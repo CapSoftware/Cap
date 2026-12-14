@@ -176,16 +176,105 @@ unsafe fn unpad_rgba_to_bgra_ssse3(
 }
 
 pub fn swap_red_blue(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    let count = pixels.len() / 4;
+    if count == 0 {
+        return;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: feature detected; `count * 4 <= pixels.len()`.
+            unsafe { swap_red_blue_in_place_avx2(pixels.as_mut_ptr(), count) };
+            return;
+        }
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: feature detected; `count * 4 <= pixels.len()`.
+            unsafe { swap_red_blue_in_place_ssse3(pixels.as_mut_ptr(), count) };
+            return;
+        }
+    }
+    swap_red_blue_in_place_scalar(pixels.as_mut_ptr(), 0, count);
 }
 
 pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
-    target.resize(source.len(), 0);
-    let pixels_end = source.len() / 4 * 4;
-    reorder_32bit_row::<2, 1, 0, 3>(&source[..pixels_end], &mut target[..pixels_end]);
-    target[pixels_end..].copy_from_slice(&source[pixels_end..]);
+    let len = source.len();
+    target.clear();
+    target.reserve(len);
+    let pixels = len / 4;
+    let pixels_end = pixels * 4;
+    // SAFETY: `target` has spare capacity for `len` bytes; every byte is written before `set_len`.
+    unsafe {
+        let dst = target.as_mut_ptr();
+        reorder_32bit_pixels::<2, 1, 0, 3>(source.as_ptr(), dst, pixels);
+        if pixels_end < len {
+            std::ptr::copy_nonoverlapping(
+                source.as_ptr().add(pixels_end),
+                dst.add(pixels_end),
+                len - pixels_end,
+            );
+        }
+        target.set_len(len);
+    }
+}
+
+#[inline(always)]
+fn swap_red_blue_in_place_scalar(ptr: *mut u8, start: usize, count: usize) {
+    for col in start..count {
+        // SAFETY: caller guarantees `col * 4 + 3 < len`.
+        unsafe {
+            let p = ptr.add(col * 4);
+            let r = *p;
+            *p = *p.add(2);
+            *p.add(2) = r;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn swap_red_blue_in_place_avx2(ptr: *mut u8, count: usize) {
+    use std::arch::x86_64::*;
+
+    let shuffle = _mm256_setr_epi8(
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11,
+        14, 13, 12, 15,
+    );
+    let simd_pixels = count & !7;
+    let simd_bytes = simd_pixels * 4;
+    let mut offset = 0;
+    while offset < simd_bytes {
+        // SAFETY: `offset + 32 <= count * 4`.
+        unsafe {
+            let p = ptr.add(offset);
+            let loaded = _mm256_loadu_si256(p.cast());
+            let shuffled = _mm256_shuffle_epi8(loaded, shuffle);
+            _mm256_storeu_si256(p.cast(), shuffled);
+        }
+        offset += 32;
+    }
+    swap_red_blue_in_place_scalar(ptr, simd_pixels, count);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn swap_red_blue_in_place_ssse3(ptr: *mut u8, count: usize) {
+    use std::arch::x86_64::*;
+
+    let shuffle = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    let simd_pixels = count & !3;
+    let simd_bytes = simd_pixels * 4;
+    let mut offset = 0;
+    while offset < simd_bytes {
+        // SAFETY: `offset + 16 <= count * 4`.
+        unsafe {
+            let p = ptr.add(offset);
+            let loaded = _mm_loadu_si128(p.cast());
+            let shuffled = _mm_shuffle_epi8(loaded, shuffle);
+            _mm_storeu_si128(p.cast(), shuffled);
+        }
+        offset += 16;
+    }
+    swap_red_blue_in_place_scalar(ptr, simd_pixels, count);
 }
 
 pub fn crop_bgra_to_rgb(
@@ -320,33 +409,274 @@ pub fn convert_32bit_rows(
         return Some(Vec::new());
     }
 
-    let mut rgba_data = vec![0; row_bytes.checked_mul(height)?];
-    for y in 0..height {
-        let row_start = y * bytes_per_row;
-        let row = &raw_data[row_start..row_start + row_bytes];
-        let output = &mut rgba_data[y * row_bytes..(y + 1) * row_bytes];
-        match order {
-            ChannelOrder::Bgra => reorder_32bit_row::<2, 1, 0, 3>(row, output),
-            ChannelOrder::Rgba => output.copy_from_slice(row),
-            ChannelOrder::Argb => reorder_32bit_row::<1, 2, 3, 0>(row, output),
-            ChannelOrder::Abgr => reorder_32bit_row::<3, 2, 1, 0>(row, output),
+    let output_len = row_bytes.checked_mul(height)?;
+    let mut rgba_data: Vec<u8> = Vec::with_capacity(output_len);
+    let dst_base = rgba_data.as_mut_ptr();
+    let src_base = raw_data.as_ptr();
+
+    match order {
+        ChannelOrder::Rgba => {
+            // SAFETY: `readable_rows >= height` guarantees every source row is in bounds,
+            // and `rgba_data` has capacity `output_len`.
+            unsafe {
+                for y in 0..height {
+                    std::ptr::copy_nonoverlapping(
+                        src_base.add(y * bytes_per_row),
+                        dst_base.add(y * row_bytes),
+                        row_bytes,
+                    );
+                }
+                rgba_data.set_len(output_len);
+            }
+        }
+        ChannelOrder::Bgra => {
+            // SAFETY: same row bounds as above.
+            unsafe {
+                reorder_32bit_rows::<2, 1, 0, 3>(src_base, dst_base, bytes_per_row, width, height);
+                rgba_data.set_len(output_len);
+            }
+        }
+        ChannelOrder::Argb => {
+            // SAFETY: same row bounds as above.
+            unsafe {
+                reorder_32bit_rows::<1, 2, 3, 0>(src_base, dst_base, bytes_per_row, width, height);
+                rgba_data.set_len(output_len);
+            }
+        }
+        ChannelOrder::Abgr => {
+            // SAFETY: same row bounds as above.
+            unsafe {
+                reorder_32bit_rows::<3, 2, 1, 0>(src_base, dst_base, bytes_per_row, width, height);
+                rgba_data.set_len(output_len);
+            }
         }
     }
 
     Some(rgba_data)
 }
 
-fn reorder_32bit_row<const R: usize, const G: usize, const B: usize, const A: usize>(
-    source: &[u8],
-    target: &mut [u8],
+unsafe fn reorder_32bit_rows<const R: usize, const G: usize, const B: usize, const A: usize>(
+    src_base: *const u8,
+    dst_base: *mut u8,
+    bytes_per_row: usize,
+    width: usize,
+    height: usize,
 ) {
-    for (source, target) in source
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(target.as_chunks_mut::<4>().0)
+    let row_bytes = width * 4;
+    #[cfg(target_arch = "x86_64")]
     {
-        *target = [source[R], source[G], source[B], source[A]];
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: feature detected; caller guarantees all `height` rows are in bounds.
+            unsafe {
+                reorder_32bit_rows_avx2::<R, G, B, A>(
+                    src_base,
+                    dst_base,
+                    bytes_per_row,
+                    width,
+                    height,
+                    row_bytes,
+                );
+            }
+            return;
+        }
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: feature detected; caller guarantees all `height` rows are in bounds.
+            unsafe {
+                reorder_32bit_rows_ssse3::<R, G, B, A>(
+                    src_base,
+                    dst_base,
+                    bytes_per_row,
+                    width,
+                    height,
+                    row_bytes,
+                );
+            }
+            return;
+        }
+    }
+    for y in 0..height {
+        // SAFETY: caller guarantees row bounds.
+        unsafe {
+            reorder_32bit_pixels_scalar::<R, G, B, A>(
+                src_base.add(y * bytes_per_row),
+                dst_base.add(y * row_bytes),
+                0,
+                width,
+            );
+        }
+    }
+}
+
+unsafe fn reorder_32bit_pixels<const R: usize, const G: usize, const B: usize, const A: usize>(
+    src: *const u8,
+    dst: *mut u8,
+    pixels: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: feature detected; caller guarantees `pixels * 4` bytes are valid.
+            unsafe { reorder_32bit_rows_avx2::<R, G, B, A>(src, dst, 0, pixels, 1, pixels * 4) };
+            return;
+        }
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: feature detected; caller guarantees `pixels * 4` bytes are valid.
+            unsafe { reorder_32bit_rows_ssse3::<R, G, B, A>(src, dst, 0, pixels, 1, pixels * 4) };
+            return;
+        }
+    }
+    // SAFETY: caller guarantees `pixels * 4` bytes are valid.
+    unsafe { reorder_32bit_pixels_scalar::<R, G, B, A>(src, dst, 0, pixels) };
+}
+
+#[inline(always)]
+unsafe fn reorder_32bit_pixels_scalar<
+    const R: usize,
+    const G: usize,
+    const B: usize,
+    const A: usize,
+>(
+    src: *const u8,
+    dst: *mut u8,
+    start: usize,
+    width: usize,
+) {
+    for col in start..width {
+        // SAFETY: caller guarantees `col < width` is inside both buffers.
+        unsafe {
+            let s = src.add(col * 4);
+            let d = dst.add(col * 4);
+            *d = *s.add(R);
+            *d.add(1) = *s.add(G);
+            *d.add(2) = *s.add(B);
+            *d.add(3) = *s.add(A);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn reorder_32bit_rows_avx2<
+    const R: usize,
+    const G: usize,
+    const B: usize,
+    const A: usize,
+>(
+    src_base: *const u8,
+    dst_base: *mut u8,
+    bytes_per_row: usize,
+    width: usize,
+    height: usize,
+    row_bytes: usize,
+) {
+    use std::arch::x86_64::*;
+
+    let (r, g, b, a) = (R as i8, G as i8, B as i8, A as i8);
+    let shuffle = _mm256_setr_epi8(
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+    );
+    let simd_pixels = width & !7;
+    let simd_bytes = simd_pixels * 4;
+    for y in 0..height {
+        // SAFETY: caller guarantees every row has `row_bytes` readable and writable bytes.
+        unsafe {
+            let src = src_base.add(y * bytes_per_row);
+            let dst = dst_base.add(y * row_bytes);
+            let mut offset = 0;
+            while offset < simd_bytes {
+                let loaded = _mm256_loadu_si256(src.add(offset).cast());
+                let shuffled = _mm256_shuffle_epi8(loaded, shuffle);
+                _mm256_storeu_si256(dst.add(offset).cast(), shuffled);
+                offset += 32;
+            }
+            reorder_32bit_pixels_scalar::<R, G, B, A>(src, dst, simd_pixels, width);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn reorder_32bit_rows_ssse3<
+    const R: usize,
+    const G: usize,
+    const B: usize,
+    const A: usize,
+>(
+    src_base: *const u8,
+    dst_base: *mut u8,
+    bytes_per_row: usize,
+    width: usize,
+    height: usize,
+    row_bytes: usize,
+) {
+    use std::arch::x86_64::*;
+
+    let (r, g, b, a) = (R as i8, G as i8, B as i8, A as i8);
+    let shuffle = _mm_setr_epi8(
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+    );
+    let simd_pixels = width & !3;
+    let simd_bytes = simd_pixels * 4;
+    for y in 0..height {
+        // SAFETY: caller guarantees every row has `row_bytes` readable and writable bytes.
+        unsafe {
+            let src = src_base.add(y * bytes_per_row);
+            let dst = dst_base.add(y * row_bytes);
+            let mut offset = 0;
+            while offset < simd_bytes {
+                let loaded = _mm_loadu_si128(src.add(offset).cast());
+                let shuffled = _mm_shuffle_epi8(loaded, shuffle);
+                _mm_storeu_si128(dst.add(offset).cast(), shuffled);
+                offset += 16;
+            }
+            reorder_32bit_pixels_scalar::<R, G, B, A>(src, dst, simd_pixels, width);
+        }
     }
 }
 
@@ -393,29 +723,321 @@ pub fn convert_nv12_planes(
         return None;
     }
 
-    let mut rgba_data = vec![0u8; rgba_len];
+    let planes = Nv12Planes {
+        y: y_plane,
+        y_stride,
+        uv: uv_plane,
+        uv_stride,
+        width,
+        height,
+        range,
+    };
 
-    for y_idx in 0..height {
-        let y_row_start = y_idx * y_stride;
-        let y_row = &y_plane[y_row_start..y_row_start + width];
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: feature detected; plane lengths and strides were validated above.
+        return Some(unsafe { convert_nv12_planes_avx2(&planes, rgba_len) });
+    }
 
-        let uv_row_start = (y_idx / 2) * uv_stride;
-        let uv_row = &uv_plane[uv_row_start..uv_row_start + uv_row_bytes];
+    Some(convert_nv12_planes_scalar(&planes, rgba_len))
+}
 
-        let dst_row = &mut rgba_data[y_idx * width * 4..(y_idx + 1) * width * 4];
-        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate() {
-            let uv_index = (x / 2) * 2;
-            let cb = uv_row[uv_index];
-            let cr = uv_row[uv_index + 1];
-            let (r, g, b) = ycbcr_to_rgb(y_val, cb, cr, range);
-            dst[0] = r;
-            dst[1] = g;
-            dst[2] = b;
-            dst[3] = 255;
+struct Nv12Planes<'a> {
+    y: &'a [u8],
+    y_stride: usize,
+    uv: &'a [u8],
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    range: Nv12Range,
+}
+
+fn convert_nv12_planes_scalar(planes: &Nv12Planes<'_>, rgba_len: usize) -> Vec<u8> {
+    let Nv12Planes {
+        y: y_plane,
+        y_stride,
+        uv: uv_plane,
+        uv_stride,
+        width,
+        height,
+        range,
+    } = *planes;
+    let mut rgba_data: Vec<u8> = Vec::with_capacity(rgba_len);
+    let dst_base = rgba_data.as_mut_ptr();
+    let dst_stride = width * 4;
+    let pairs = width / 2;
+    let has_odd_col = !width.is_multiple_of(2);
+
+    let mut y_idx = 0;
+    while y_idx + 1 < height {
+        let y_row0 = &y_plane[y_idx * y_stride..y_idx * y_stride + width];
+        let y_row1 = &y_plane[(y_idx + 1) * y_stride..(y_idx + 1) * y_stride + width];
+        let uv_start = (y_idx / 2) * uv_stride;
+        let uv_row = &uv_plane[uv_start..uv_start + width.div_ceil(2) * 2];
+        // SAFETY: `dst_base` has capacity `rgba_len`; each row writes `dst_stride` bytes.
+        unsafe {
+            let dst0 = dst_base.add(y_idx * dst_stride);
+            let dst1 = dst_base.add((y_idx + 1) * dst_stride);
+            for pair in 0..pairs {
+                let x = pair * 2;
+                let cb = uv_row[x] as f32 - 128.0;
+                let cr = uv_row[x + 1] as f32 - 128.0;
+                let cr_r = 1.596027_f32 * cr;
+                let cb_g = 0.391762_f32 * cb;
+                let cr_g = 0.812968_f32 * cr;
+                let cb_b = 2.017232_f32 * cb;
+                write_nv12_pixel(dst0.add(x * 4), y_row0[x], cr_r, cb_g, cr_g, cb_b, range);
+                write_nv12_pixel(
+                    dst0.add((x + 1) * 4),
+                    y_row0[x + 1],
+                    cr_r,
+                    cb_g,
+                    cr_g,
+                    cb_b,
+                    range,
+                );
+                write_nv12_pixel(dst1.add(x * 4), y_row1[x], cr_r, cb_g, cr_g, cb_b, range);
+                write_nv12_pixel(
+                    dst1.add((x + 1) * 4),
+                    y_row1[x + 1],
+                    cr_r,
+                    cb_g,
+                    cr_g,
+                    cb_b,
+                    range,
+                );
+            }
+            if has_odd_col {
+                let x = pairs * 2;
+                let (r0, g0, b0) = ycbcr_to_rgb(y_row0[x], uv_row[x], uv_row[x + 1], range);
+                let p0 = dst0.add(x * 4);
+                *p0 = r0;
+                *p0.add(1) = g0;
+                *p0.add(2) = b0;
+                *p0.add(3) = 255;
+                let (r1, g1, b1) = ycbcr_to_rgb(y_row1[x], uv_row[x], uv_row[x + 1], range);
+                let p1 = dst1.add(x * 4);
+                *p1 = r1;
+                *p1.add(1) = g1;
+                *p1.add(2) = b1;
+                *p1.add(3) = 255;
+            }
+        }
+        y_idx += 2;
+    }
+
+    if y_idx < height {
+        let y_row = &y_plane[y_idx * y_stride..y_idx * y_stride + width];
+        let uv_start = (y_idx / 2) * uv_stride;
+        let uv_row = &uv_plane[uv_start..uv_start + width.div_ceil(2) * 2];
+        // SAFETY: `dst_base` has capacity `rgba_len`; row writes `dst_stride` bytes.
+        unsafe {
+            let dst = dst_base.add(y_idx * dst_stride);
+            convert_nv12_row_tail_scalar(y_row, uv_row, dst, 0, width, range);
         }
     }
 
-    Some(rgba_data)
+    // SAFETY: every pixel in `0..height` x `0..width` was written.
+    unsafe { rgba_data.set_len(rgba_len) };
+    rgba_data
+}
+
+#[inline(always)]
+unsafe fn write_nv12_pixel(
+    dst: *mut u8,
+    y: u8,
+    cr_r: f32,
+    cb_g: f32,
+    cr_g: f32,
+    cb_b: f32,
+    range: Nv12Range,
+) {
+    let sy = match range {
+        Nv12Range::Video => 1.164383_f32 * (y as f32 - 16.0).max(0.0),
+        Nv12Range::_Full => y as f32,
+    };
+    let r = clamp_channel(sy + cr_r);
+    let g = clamp_channel(sy - cb_g - cr_g);
+    let b = clamp_channel(sy + cb_b);
+    // SAFETY: caller guarantees 4 writable bytes at `dst`.
+    unsafe {
+        *dst = r;
+        *dst.add(1) = g;
+        *dst.add(2) = b;
+        *dst.add(3) = 255;
+    }
+}
+
+#[inline(always)]
+unsafe fn convert_nv12_row_tail_scalar(
+    y_row: &[u8],
+    uv_row: &[u8],
+    dst: *mut u8,
+    start: usize,
+    width: usize,
+    range: Nv12Range,
+) {
+    for (x, &y_val) in y_row.iter().enumerate().take(width).skip(start) {
+        let uv_index = (x / 2) * 2;
+        let (r, g, b) = ycbcr_to_rgb(y_val, uv_row[uv_index], uv_row[uv_index + 1], range);
+        // SAFETY: caller guarantees `x < width` is inside `dst`.
+        unsafe {
+            let p = dst.add(x * 4);
+            *p = r;
+            *p.add(1) = g;
+            *p.add(2) = b;
+            *p.add(3) = 255;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn convert_nv12_planes_avx2(planes: &Nv12Planes<'_>, rgba_len: usize) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let Nv12Planes {
+        y: y_plane,
+        y_stride,
+        uv: uv_plane,
+        uv_stride,
+        width,
+        height,
+        range,
+    } = *planes;
+    let mut rgba_data: Vec<u8> = Vec::with_capacity(rgba_len);
+    let dst_base = rgba_data.as_mut_ptr();
+    let dst_stride = width * 4;
+    let simd_width = width & !7;
+    let is_video = matches!(range, Nv12Range::Video);
+
+    let cb_dup_mask = _mm_setr_epi8(0, 0, 2, 2, 4, 4, 6, 6, -1, -1, -1, -1, -1, -1, -1, -1);
+    let cr_dup_mask = _mm_setr_epi8(1, 1, 3, 3, 5, 5, 7, 7, -1, -1, -1, -1, -1, -1, -1, -1);
+    let k_128 = _mm256_set1_ps(128.0);
+    let k_16 = _mm256_set1_ps(16.0);
+    let k_0 = _mm256_setzero_ps();
+    let k_255 = _mm256_set1_ps(255.0);
+    let k_scale = _mm256_set1_ps(1.164383_f32);
+    let k_cr_r = _mm256_set1_ps(1.596027_f32);
+    let k_cb_g = _mm256_set1_ps(0.391762_f32);
+    let k_cr_g = _mm256_set1_ps(0.812968_f32);
+    let k_cb_b = _mm256_set1_ps(2.017232_f32);
+    let alpha_mask = _mm256_set1_epi32(0xFF00_0000_u32 as i32);
+
+    let mut y_idx = 0;
+    while y_idx + 1 < height {
+        let y_row0 = &y_plane[y_idx * y_stride..y_idx * y_stride + width];
+        let y_row1 = &y_plane[(y_idx + 1) * y_stride..(y_idx + 1) * y_stride + width];
+        let uv_start = (y_idx / 2) * uv_stride;
+        let uv_row = &uv_plane[uv_start..uv_start + width.div_ceil(2) * 2];
+        // SAFETY: `y_row0`, `y_row1`, `uv_row`, and `dst` bounds were validated by caller.
+        unsafe {
+            let y0_ptr = y_row0.as_ptr();
+            let y1_ptr = y_row1.as_ptr();
+            let uv_ptr = uv_row.as_ptr();
+            let dst0 = dst_base.add(y_idx * dst_stride);
+            let dst1 = dst_base.add((y_idx + 1) * dst_stride);
+
+            let mut x = 0;
+            while x < simd_width {
+                let uv_raw = _mm_loadl_epi64(uv_ptr.add(x).cast());
+                let cb_i32 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(uv_raw, cb_dup_mask));
+                let cr_i32 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(uv_raw, cr_dup_mask));
+                let cb = _mm256_sub_ps(_mm256_cvtepi32_ps(cb_i32), k_128);
+                let cr = _mm256_sub_ps(_mm256_cvtepi32_ps(cr_i32), k_128);
+
+                let cr_r = _mm256_mul_ps(k_cr_r, cr);
+                let cb_g = _mm256_mul_ps(k_cb_g, cb);
+                let cr_g = _mm256_mul_ps(k_cr_g, cr);
+                let cb_b = _mm256_mul_ps(k_cb_b, cb);
+
+                for (y_ptr, dst) in [(y0_ptr, dst0), (y1_ptr, dst1)] {
+                    let y_raw = _mm_loadl_epi64(y_ptr.add(x).cast());
+                    let yf = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(y_raw));
+                    let sy = if is_video {
+                        _mm256_mul_ps(k_scale, _mm256_max_ps(_mm256_sub_ps(yf, k_16), k_0))
+                    } else {
+                        yf
+                    };
+                    let r = _mm256_cvttps_epi32(_mm256_min_ps(
+                        _mm256_max_ps(_mm256_add_ps(sy, cr_r), k_0),
+                        k_255,
+                    ));
+                    let g = _mm256_cvttps_epi32(_mm256_min_ps(
+                        _mm256_max_ps(_mm256_sub_ps(_mm256_sub_ps(sy, cb_g), cr_g), k_0),
+                        k_255,
+                    ));
+                    let b = _mm256_cvttps_epi32(_mm256_min_ps(
+                        _mm256_max_ps(_mm256_add_ps(sy, cb_b), k_0),
+                        k_255,
+                    ));
+                    let rg = _mm256_or_si256(r, _mm256_slli_epi32::<8>(g));
+                    let ba = _mm256_or_si256(_mm256_slli_epi32::<16>(b), alpha_mask);
+                    _mm256_storeu_si256(dst.add(x * 4).cast(), _mm256_or_si256(rg, ba));
+                }
+
+                x += 8;
+            }
+
+            convert_nv12_row_tail_scalar(y_row0, uv_row, dst0, simd_width, width, range);
+            convert_nv12_row_tail_scalar(y_row1, uv_row, dst1, simd_width, width, range);
+        }
+        y_idx += 2;
+    }
+
+    if y_idx < height {
+        let y_row = &y_plane[y_idx * y_stride..y_idx * y_stride + width];
+        let uv_start = (y_idx / 2) * uv_stride;
+        let uv_row = &uv_plane[uv_start..uv_start + width.div_ceil(2) * 2];
+        // SAFETY: validated row bounds.
+        unsafe {
+            let y_ptr = y_row.as_ptr();
+            let uv_ptr = uv_row.as_ptr();
+            let dst = dst_base.add(y_idx * dst_stride);
+            let mut x = 0;
+            while x < simd_width {
+                let uv_raw = _mm_loadl_epi64(uv_ptr.add(x).cast());
+                let cb_i32 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(uv_raw, cb_dup_mask));
+                let cr_i32 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(uv_raw, cr_dup_mask));
+                let cb = _mm256_sub_ps(_mm256_cvtepi32_ps(cb_i32), k_128);
+                let cr = _mm256_sub_ps(_mm256_cvtepi32_ps(cr_i32), k_128);
+
+                let cr_r = _mm256_mul_ps(k_cr_r, cr);
+                let cb_g = _mm256_mul_ps(k_cb_g, cb);
+                let cr_g = _mm256_mul_ps(k_cr_g, cr);
+                let cb_b = _mm256_mul_ps(k_cb_b, cb);
+
+                let y_raw = _mm_loadl_epi64(y_ptr.add(x).cast());
+                let yf = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(y_raw));
+                let sy = if is_video {
+                    _mm256_mul_ps(k_scale, _mm256_max_ps(_mm256_sub_ps(yf, k_16), k_0))
+                } else {
+                    yf
+                };
+                let r = _mm256_cvttps_epi32(_mm256_min_ps(
+                    _mm256_max_ps(_mm256_add_ps(sy, cr_r), k_0),
+                    k_255,
+                ));
+                let g = _mm256_cvttps_epi32(_mm256_min_ps(
+                    _mm256_max_ps(_mm256_sub_ps(_mm256_sub_ps(sy, cb_g), cr_g), k_0),
+                    k_255,
+                ));
+                let b = _mm256_cvttps_epi32(_mm256_min_ps(
+                    _mm256_max_ps(_mm256_add_ps(sy, cb_b), k_0),
+                    k_255,
+                ));
+                let rg = _mm256_or_si256(r, _mm256_slli_epi32::<8>(g));
+                let ba = _mm256_or_si256(_mm256_slli_epi32::<16>(b), alpha_mask);
+                _mm256_storeu_si256(dst.add(x * 4).cast(), _mm256_or_si256(rg, ba));
+                x += 8;
+            }
+            convert_nv12_row_tail_scalar(y_row, uv_row, dst, simd_width, width, range);
+        }
+    }
+
+    // SAFETY: every pixel in `0..height` x `0..width` was written.
+    unsafe { rgba_data.set_len(rgba_len) };
+    rgba_data
 }
 
 pub fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8, range: Nv12Range) -> (u8, u8, u8) {
@@ -811,5 +1433,165 @@ mod tests {
         assert!(unpad_rows(&data, 4, 6, 3).is_none());
         assert!(unpad_rows(&data, 8, 4, 1).is_none());
         assert!(unpad_rows(&data, usize::MAX, usize::MAX, 2).is_none());
+    }
+
+    #[test]
+    fn swap_red_blue_and_into_match_scalar_across_lengths_and_tails() {
+        for len in [
+            0usize, 1, 3, 4, 5, 7, 12, 15, 16, 17, 28, 31, 32, 33, 60, 64, 67, 131, 4096, 4099,
+        ] {
+            let source: Vec<u8> = (0..len).map(|i| (i * 19 + 7) as u8).collect();
+            let mut expected = source.clone();
+            for pixel in expected.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+
+            let mut in_place = source.clone();
+            swap_red_blue(&mut in_place);
+            assert_eq!(in_place, expected, "in-place len={len}");
+
+            let mut into = vec![0xEEu8; len.saturating_add(13)];
+            swap_red_blue_into(&source, &mut into);
+            assert_eq!(into, expected, "into-shrink len={len}");
+
+            let mut grow = Vec::new();
+            swap_red_blue_into(&source, &mut grow);
+            assert_eq!(grow, expected, "into-grow len={len}");
+
+            #[cfg(target_arch = "x86_64")]
+            {
+                let count = len / 4;
+                if is_x86_feature_detected!("ssse3") {
+                    let mut buf = source.clone();
+                    unsafe { swap_red_blue_in_place_ssse3(buf.as_mut_ptr(), count) };
+                    assert_eq!(buf, expected, "ssse3 in-place len={len}");
+                }
+                if is_x86_feature_detected!("avx2") {
+                    let mut buf = source.clone();
+                    unsafe { swap_red_blue_in_place_avx2(buf.as_mut_ptr(), count) };
+                    assert_eq!(buf, expected, "avx2 in-place len={len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn convert_32bit_rows_matches_reference_across_orders_and_strides() {
+        let orders = [
+            (ChannelOrder::Bgra, [2, 1, 0, 3]),
+            (ChannelOrder::Rgba, [0, 1, 2, 3]),
+            (ChannelOrder::Argb, [1, 2, 3, 0]),
+            (ChannelOrder::Abgr, [3, 2, 1, 0]),
+        ];
+        for width in [1usize, 3, 4, 7, 8, 9, 15, 16, 17, 33] {
+            for height in [1usize, 2, 5] {
+                let row_bytes = width * 4;
+                for stride in [row_bytes, row_bytes + 4, row_bytes.next_multiple_of(64)] {
+                    let data: Vec<u8> = (0..stride * height).map(|i| (i * 23 + 5) as u8).collect();
+                    for (order, map) in orders {
+                        let mut expected = Vec::with_capacity(row_bytes * height);
+                        for y in 0..height {
+                            let row = &data[y * stride..y * stride + row_bytes];
+                            for px in row.chunks_exact(4) {
+                                expected.extend_from_slice(&[
+                                    px[map[0]], px[map[1]], px[map[2]], px[map[3]],
+                                ]);
+                            }
+                        }
+                        let actual =
+                            convert_32bit_rows(&data, stride, width, height, order).unwrap();
+                        assert_eq!(
+                            actual, expected,
+                            "order={order:?} {width}x{height} stride={stride}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn convert_nv12_planes_matches_ycbcr_to_rgb_byte_for_byte() {
+        let naive = |y_plane: &[u8],
+                     y_stride: usize,
+                     uv_plane: &[u8],
+                     uv_stride: usize,
+                     width: usize,
+                     height: usize,
+                     range: Nv12Range| {
+            let mut out = vec![0u8; width * height * 4];
+            for y_idx in 0..height {
+                for x in 0..width {
+                    let y_val = y_plane[y_idx * y_stride + x];
+                    let uv_idx = (y_idx / 2) * uv_stride + (x / 2) * 2;
+                    let (r, g, b) =
+                        ycbcr_to_rgb(y_val, uv_plane[uv_idx], uv_plane[uv_idx + 1], range);
+                    let d = (y_idx * width + x) * 4;
+                    out[d] = r;
+                    out[d + 1] = g;
+                    out[d + 2] = b;
+                    out[d + 3] = 255;
+                }
+            }
+            out
+        };
+
+        for (width, height) in [
+            (1usize, 1usize),
+            (2, 1),
+            (3, 3),
+            (7, 5),
+            (8, 2),
+            (9, 4),
+            (15, 7),
+            (16, 8),
+            (17, 9),
+            (33, 19),
+            (64, 32),
+        ] {
+            let y_stride = width + 7;
+            let uv_row_bytes = width.div_ceil(2) * 2;
+            let uv_stride = uv_row_bytes + 5;
+            let y_plane: Vec<u8> = (0..y_stride * height)
+                .map(|i| (i.wrapping_mul(37) + 11) as u8)
+                .collect();
+            let uv_plane: Vec<u8> = (0..uv_stride * height.div_ceil(2))
+                .map(|i| (i.wrapping_mul(53) + 3) as u8)
+                .collect();
+
+            for range in [Nv12Range::Video, Nv12Range::_Full] {
+                let expected = naive(
+                    &y_plane, y_stride, &uv_plane, uv_stride, width, height, range,
+                );
+                let actual = convert_nv12_planes(
+                    &y_plane, y_stride, &uv_plane, uv_stride, width, height, range,
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "dispatch {width}x{height}");
+
+                let planes = Nv12Planes {
+                    y: &y_plane,
+                    y_stride,
+                    uv: &uv_plane,
+                    uv_stride,
+                    width,
+                    height,
+                    range,
+                };
+                assert_eq!(
+                    convert_nv12_planes_scalar(&planes, expected.len()),
+                    expected,
+                    "scalar {width}x{height}"
+                );
+                #[cfg(target_arch = "x86_64")]
+                if is_x86_feature_detected!("avx2") {
+                    assert_eq!(
+                        unsafe { convert_nv12_planes_avx2(&planes, expected.len()) },
+                        expected,
+                        "avx2 {width}x{height}"
+                    );
+                }
+            }
+        }
     }
 }
