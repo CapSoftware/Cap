@@ -1447,6 +1447,7 @@ impl SettingsWindow {
                 cx,
             ),
         ));
+        rows.extend(self.meetings_share_rows(cx));
         self.section(
             tr::settings::meetings::notes::title(),
             None,
@@ -1455,6 +1456,38 @@ impl SettingsWindow {
         )
         .into_any_element()
     }
+
+    pub(super) fn meetings_share_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let s = &self.pages.meetings.settings.notes;
+        let available = crate::meetings::share::available(cx);
+        let mut rows = Vec::new();
+        if available || s.auto_share {
+            rows.push(self.setting_row(
+                tr::settings::meetings::notes::auto_share(),
+                Some(tr::settings::meetings::notes::auto_share_description()),
+                self.meetings_flag(
+                    "meetings-auto-share",
+                    tr::settings::meetings::notes::auto_share(),
+                    Flag::AutoShare,
+                    cx,
+                ),
+            ));
+        }
+        if s.auto_share && (available || s.auto_share_transcript) {
+            rows.push(self.setting_row(
+                tr::settings::meetings::notes::auto_share_transcript(),
+                Some(tr::settings::meetings::notes::auto_share_transcript_description()),
+                self.meetings_flag(
+                    "meetings-auto-share-transcript",
+                    tr::settings::meetings::notes::auto_share_transcript(),
+                    Flag::AutoShareTranscript,
+                    cx,
+                ),
+            ));
+        }
+        rows
+    }
+
     fn cap_ai_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::meetings::{AiAccess, Meetings};
         let meetings = Meetings::try_global(cx)?;

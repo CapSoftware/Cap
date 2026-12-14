@@ -26,6 +26,8 @@ fn defaults_match_the_spec() {
     assert_eq!(s.transcription.language, Language::Auto);
     assert!(s.transcription.live);
     assert!(s.notes.auto_generate);
+    assert!(!s.notes.auto_share);
+    assert!(!s.notes.auto_share_transcript);
     assert_eq!(s.notes.default_template_id, "general");
     assert!(s.calendar.show_next_in_menu_bar);
     assert!(s.calendar.hide_declined && s.calendar.hide_all_day);
@@ -63,6 +65,17 @@ fn empty_partial_and_unknown_json_loads() {
     assert_eq!(s.transcription.engine, Engine::Local);
     assert_eq!(s.transcription.language, Language::Code("de".into()));
     assert_eq!(s.calendar, CalendarSettings::default());
+}
+
+#[test]
+fn existing_automatic_links_do_not_start_including_transcripts() {
+    let mut s = MeetingSettings::from_json(r#"{"notes":{"autoShare":true}}"#);
+    assert!(s.notes.auto_share);
+    assert!(!s.notes.auto_share_transcript);
+    s.notes.auto_share_transcript = true;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""autoShareTranscript":true"#));
+    assert_eq!(MeetingSettings::from_json(&json), s);
 }
 
 #[test]

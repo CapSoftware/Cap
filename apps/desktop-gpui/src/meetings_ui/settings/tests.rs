@@ -136,6 +136,41 @@ fn every_toggle_round_trips_through_the_page(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn automatic_sharing_can_only_be_turned_off_without_server_support(cx: &mut TestAppContext) {
+    let (settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
+    let support = |note_sharing, cx: &mut VisualTestContext| {
+        meetings.update(cx, |m, cx| {
+            m.set_capabilities_for_tests(
+                crate::meetings::Capabilities {
+                    note_sharing,
+                    ..crate::meetings::Capabilities::default()
+                },
+                cx,
+            );
+        });
+    };
+    let rows =
+        |cx: &mut VisualTestContext| settings.update(cx, |s, cx| s.meetings_share_rows(cx).len());
+    let toggle = |flag, cx: &mut VisualTestContext| {
+        settings.update(cx, |s, cx| s.meetings_toggle_flag(flag, cx));
+    };
+    assert_eq!(rows(&mut cx), 0);
+    support(false, &mut cx);
+    assert_eq!(rows(&mut cx), 0);
+    support(true, &mut cx);
+    assert_eq!(rows(&mut cx), 1);
+    toggle(Flag::AutoShare, &mut cx);
+    assert_eq!(rows(&mut cx), 2);
+    toggle(Flag::AutoShareTranscript, &mut cx);
+    support(false, &mut cx);
+    assert_eq!(rows(&mut cx), 2);
+    toggle(Flag::AutoShareTranscript, &mut cx);
+    assert_eq!(rows(&mut cx), 1);
+    toggle(Flag::AutoShare, &mut cx);
+    assert_eq!(rows(&mut cx), 0);
+}
+
 fn live_on_page(settings: &Entity<SettingsWindow>, cx: &mut VisualTestContext) -> bool {
     settings.read_with(cx, |s, _| s.meetings_live())
 }

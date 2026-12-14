@@ -40,6 +40,7 @@ pub struct Limits {
 pub struct Capabilities {
     pub transcription: bool,
     pub notes: bool,
+    pub note_sharing: bool,
     pub limits: Limits,
     pub notes_trial_remaining: Option<u32>,
 }
