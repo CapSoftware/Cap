@@ -347,11 +347,11 @@ impl<'a> ShownShortcuts<'a> {
     /// down while one is struck. Each occurrence of a source range decides
     /// on its own; a modifier carries over only into a clip that continues
     /// straight on, so a split between a modifier and its key keeps both.
-    fn heard(
+    fn heard<'take>(
         &self,
         windows: &[ClipWindow<'_>],
-        takes: &[InputSoundTake<'_>],
-        ordered: &[Vec<&KeyPressEvent>],
+        takes: &[InputSoundTake<'take>],
+        ordered: &mut [Option<Vec<&'take KeyPressEvent>>],
         holds: &[(f64, f64)],
     ) -> Vec<Vec<bool>> {
         let mut heard: Vec<Vec<bool>> = vec![Vec::new(); windows.len()];
@@ -377,7 +377,8 @@ impl<'a> ShownShortcuts<'a> {
                 held.clear();
             }
             previous = Some((clip.recording_clip, clip.end, window.edited_end));
-            let presses = &ordered[clip.recording_clip as usize];
+            let presses =
+                ordered[clip.recording_clip as usize].get_or_insert_with(|| ordered_presses(take));
             let source_start = clip.start + take.keyboard_offset_secs;
             let source_end = clip.end + take.keyboard_offset_secs;
             let first = presses.partition_point(|press| press.time_ms / 1000.0 < source_start);
@@ -399,8 +400,7 @@ impl<'a> ShownShortcuts<'a> {
                 std::collections::HashMap::new();
             for (index, press) in presses.iter().enumerate().rev() {
                 if press.down && !is_modifier_key(&press.key) {
-                    next_strike[index] = upcoming.get(press.key.as_str()).copied();
-                    upcoming.insert(press.key.as_str(), output_time(press));
+                    next_strike[index] = upcoming.insert(press.key.as_str(), output_time(press));
                 }
             }
             for (index, press) in presses.iter().enumerate() {
@@ -477,38 +477,44 @@ const MANUAL_KEY_HOLD_SECS: f64 = 0.085;
 /// time. Recording time maps to output time exactly as the keyboard track
 /// does, so sounds stay on the frames that show them through cuts, speed
 /// changes, transitions and fullscreen-text holds.
+#[inline]
 pub fn input_sound_events(
     project: &ProjectConfiguration,
     takes: &[InputSoundTake<'_>],
 ) -> Vec<InputSoundEvent> {
-    let keys = key_sounds_enabled(project);
-    let clicks = click_sounds_enabled(project);
-    let Some(timeline) = project.timeline.as_ref().filter(|_| keys || clicks) else {
+    let Some(timeline) = &project.timeline else {
         return Vec::new();
     };
+    let keys = !timeline.keyboard_segments.is_empty() && key_sounds_enabled(project);
+    let clicks = click_sounds_enabled(project);
+    if !keys && !clicks {
+        return Vec::new();
+    }
+    timeline_sound_events(project, timeline, takes, keys, clicks)
+}
+
+fn timeline_sound_events(
+    project: &ProjectConfiguration,
+    timeline: &crate::TimelineConfiguration,
+    takes: &[InputSoundTake<'_>],
+    keys: bool,
+    clicks: bool,
+) -> Vec<InputSoundEvent> {
     let spans = if keys {
         shown_keyboard_spans(&timeline.keyboard_segments)
     } else {
         Vec::new()
     };
     let shown = shown_key_ranges(&timeline.keyboard_segments, &spans);
-    let shortcuts = project
-        .keyboard
-        .as_ref()
-        .filter(|keyboard| keys && !keyboard.settings.show_typing)
-        .map(|_| ShownShortcuts::new(project));
     let holds = timeline.hold_windows();
     let mut events = Vec::new();
     let mut ordered_keys: Vec<Option<Vec<&KeyPressEvent>>> = vec![None; takes.len()];
     let windows = clip_windows(timeline);
-    let heard = shortcuts.as_ref().map(|shortcuts| {
-        let ordered = takes.iter().map(ordered_presses).collect::<Vec<_>>();
-        let heard = shortcuts.heard(&windows, takes, &ordered, &holds);
-        for (slot, presses) in ordered_keys.iter_mut().zip(ordered) {
-            *slot = Some(presses);
-        }
-        heard
-    });
+    let heard = project
+        .keyboard
+        .as_ref()
+        .filter(|keyboard| !shown.is_empty() && !keyboard.settings.show_typing)
+        .map(|_| ShownShortcuts::new(project).heard(&windows, takes, &mut ordered_keys, &holds));
     let mut ordered_clicks: Vec<Option<Vec<&CursorClickEvent>>> = vec![None; takes.len()];
     let visibility = std::cell::LazyCell::new(|| timeline.cursor_visibility());
     let mut held: Vec<&str> = Vec::new();
