@@ -397,22 +397,6 @@ fn special_key_symbol(key: &str) -> Option<&'static str> {
         .map(|&(_, symbol)| symbol)
 }
 
-fn display_char_for_key(key: &str) -> Option<String> {
-    if key.len() == 1 {
-        return Some(key.to_string());
-    }
-
-    if let Some(symbol) = special_key_symbol(key) {
-        return Some(symbol.to_string());
-    }
-
-    if is_modifier_key(key) {
-        return None;
-    }
-
-    None
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Modifiers {
     control: bool,
@@ -1170,24 +1154,24 @@ pub fn group_key_events(
 ) -> Vec<KeyboardTrackSegment> {
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
 
-    let down_events: Vec<&KeyPressEvent> = events.presses.iter().filter(|e| e.down).collect();
-
-    if down_events.is_empty() {
+    let Some(first_press) = events.presses.iter().position(|event| event.down) else {
         return segments;
-    }
-
-    let ordered = events.presses.iter().all(|event| event.time_ms.is_finite())
-        && events
-            .presses
-            .windows(2)
-            .all(|pair| pair[0].time_ms <= pair[1].time_ms);
+    };
+    let mut last_lookup = f64::NEG_INFINITY;
     let mut next_modifier_event = 0;
-    let mut active = Vec::new();
-    let mut active_modifiers_at = |time_ms: f64| -> Vec<String> {
-        if !ordered {
+    let mut active: Vec<&str> = Vec::new();
+    let mut held = Modifiers::default();
+    let mut active_modifiers_at = |time_ms: f64| {
+        if !show_modifiers {
+            return Modifiers::default();
+        }
+        // A later lookup can reuse the scanned prefix even if other presses arrived out of order.
+        let mut changed = time_ms < last_lookup || last_lookup.is_nan();
+        if changed {
             next_modifier_event = 0;
             active.clear();
         }
+        last_lookup = time_ms;
         while let Some(event) = events.presses.get(next_modifier_event) {
             if event.time_ms > time_ms {
                 break;
@@ -1196,15 +1180,19 @@ pub fn group_key_events(
             next_modifier_event += 1;
             if is_modifier_key(&event.key) {
                 if event.down {
-                    if !active.contains(&event.key) {
-                        active.push(event.key.clone());
+                    if !active.contains(&event.key.as_str()) {
+                        active.push(&event.key);
                     }
                 } else {
-                    active.retain(|k| k != &event.key);
+                    active.retain(|key| *key != event.key);
                 }
+                changed = true;
             }
         }
-        active.clone()
+        if changed {
+            held = Modifiers::from_keys(&active);
+        }
+        held
     };
 
     let mut current_group_start: Option<f64> = None;
@@ -1213,14 +1201,18 @@ pub fn group_key_events(
     let mut last_key_time: f64 = 0.0;
     let mut segment_counter: u64 = 0;
 
-    for event in &down_events {
+    for event in events.presses[first_press..]
+        .iter()
+        .filter(|event| event.down)
+    {
         let is_modifier = is_modifier_key(&event.key);
 
         if is_modifier && !show_modifiers {
             continue;
         }
 
-        let is_special = special_key_symbol(&event.key).is_some() && event.key != "Space";
+        let symbol = special_key_symbol(&event.key);
+        let is_special = symbol.is_some() && event.key != "Space";
 
         if is_special && !show_special_keys && !is_modifier {
             continue;
@@ -1329,7 +1321,7 @@ pub fn group_key_events(
 
         if is_modifier {
             let modifiers = active_modifiers_at(event.time_ms);
-            let prefix = Modifiers::from_keys(&modifiers).prefix();
+            let prefix = modifiers.prefix();
             if !prefix.is_empty() {
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
@@ -1353,17 +1345,9 @@ pub fn group_key_events(
         }
 
         let active_mods = active_modifiers_at(event.time_ms);
-        let has_command_mod = active_mods.iter().any(|m| {
-            matches!(
-                m.as_str(),
-                "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
-            )
-        });
-
-        if has_command_mod && show_modifiers {
-            let prefix = Modifiers::from_keys(&active_mods).prefix();
-            let key_display = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
-            let combo = format!("{prefix}{}", key_display.to_uppercase());
+        if active_mods.command || active_mods.control {
+            let mut combo = active_mods.prefix();
+            combo.push_str(&symbol.unwrap_or(&event.key).to_uppercase());
 
             segment_counter += 1;
             segments.push(KeyboardTrackSegment {
@@ -1390,13 +1374,14 @@ pub fn group_key_events(
             continue;
         }
 
-        if let Some(display_char) = display_char_for_key(&event.key) {
+        if let Some(display_char) = symbol.or((event.key.len() == 1).then_some(event.key.as_str()))
+        {
             if current_group_start.is_none() {
                 current_group_start = Some(event.time_ms);
             }
 
             let offset = event.time_ms - current_group_start.unwrap();
-            current_display.push_str(&display_char);
+            current_display.push_str(display_char);
             current_keys.push(KeyPressDisplay {
                 key: event.key.clone(),
                 time_offset: offset,
@@ -2390,6 +2375,33 @@ mod tests {
     }
 
     #[test]
+    fn typing_tracks_each_physical_modifier_until_its_release() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("LMeta", 10.0),
+                key_down("RMeta", 20.0),
+                key_up("LMeta", 30.0),
+                key_down("a", 40.0),
+                key_down("Left", 50.0),
+                key_down("b", 60.0),
+                key_up("RMeta", 60.0),
+                key_down("c", 70.0),
+            ],
+        };
+        for (visible, expected) in [(true, vec!["⌘", "⌘A", "⌘←", "bc"]), (false, vec!["a←bc"])]
+        {
+            let segments = group_key_events(&events, 300.0, 500.0, visible, true);
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|segment| segment.display_text.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn modifiers_at_the_same_timestamp_include_later_presses_and_releases() {
         for (presses, expected) in [
             (
@@ -2481,6 +2493,20 @@ mod tests {
         assert_eq!(segments[1].display_text, "⌘b");
         assert_eq!(segments[1].start, 0.3);
         assert_eq!(segments[1].keys[1].time_offset, -100.0);
+    }
+
+    #[test]
+    fn modifier_lookup_rewinds_after_a_nan_timestamp_consumes_the_release() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("LMeta", 100.0),
+                key_down("a", f64::NAN),
+                key_up("LMeta", 200.0),
+                key_down("b", 150.0),
+            ],
+        };
+        let segments = group_key_events(&events, 300.0, 500.0, true, true);
+        assert_eq!(segments.last().unwrap().display_text, "⌘B");
     }
 
     #[test]
