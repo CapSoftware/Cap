@@ -30,6 +30,11 @@ mod preparing_observer;
 mod preparing_projection;
 mod recording_lock;
 mod retirement;
+#[cfg(any(windows, test))]
+mod windows_links;
+
+#[cfg(windows)]
+pub use windows_links::check_recording_folder;
 
 type PreparingRecoveryLock = retirement::RecoveryLease;
 
@@ -4999,20 +5004,14 @@ pub fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
 
 #[cfg(windows)]
 fn require_single_link(file: &std::fs::File) -> Result<(), RecoveryError> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-        .map_err(std::io::Error::other)?;
-    if info.nNumberOfLinks != 1 {
-        return Err(RecoveryError::Validation(
-            "Recovery input has multiple links".into(),
-        ));
-    }
-    Ok(())
+    windows_links::check_file(file).map_err(|error| {
+        if error.kind() != std::io::ErrorKind::InvalidData {
+            return RecoveryError::Io(error);
+        }
+        RecoveryError::Validation(format!(
+            "{error}. Copy the whole .cap folder to a local drive and recover the copy."
+        ))
+    })
 }
 
 fn reject_recovery_link(metadata: &std::fs::Metadata) -> Result<(), RecoveryError> {
@@ -6480,6 +6479,55 @@ mod instant_cleanup_tests {
         }
         .save_for_project()
         .unwrap();
+    }
+
+    #[test]
+    fn both_finalizers_recheck_hard_links_before_changing_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let studio = needs_remux_tests::needs_remux_project(root.path(), "Studio.cap", 2);
+        let instant = playable_instant_project();
+        let instant = instant.path();
+        save_instant_status(
+            instant,
+            cap_project::InstantRecordingMeta::InProgress { recording: false },
+        );
+        let content = instant.join("content");
+        let output = content.join("output.mp4");
+        let finalize_instant = || {
+            RecoveryManager::finalize_instant_output(
+                &content.join("display"),
+                &content.join("audio"),
+                &output,
+            )
+        };
+        for project in [instant, &studio] {
+            drop(RecoveryLock::acquire(project).unwrap());
+        }
+        for name in ["recording-meta.json", ".recovery.lock"] {
+            let instant_link = root.path().join("instant-link");
+            let studio_link = root.path().join("studio-link");
+            fs::hard_link(instant.join(name), &instant_link).unwrap();
+            fs::hard_link(studio.join(name), &studio_link).unwrap();
+            let before = [instant, &studio].map(|path| recovery_snapshot(path).unwrap());
+            assert!(matches!(
+                finalize_instant(),
+                Err(RecoveryError::Validation(_))
+            ));
+            assert!(matches!(
+                RecoveryManager::remux_if_needed(&studio),
+                Err(RecoveryError::Validation(_))
+            ));
+            assert!(!output.exists());
+            assert_eq!(
+                before,
+                [instant, &studio].map(|path| recovery_snapshot(path).unwrap())
+            );
+            fs::remove_file(instant_link).unwrap();
+            fs::remove_file(studio_link).unwrap();
+        }
+        finalize_instant().unwrap();
+        RecoveryManager::validate_instant_output(instant, false).unwrap();
+        assert!(RecoveryManager::remux_if_needed(&studio).unwrap());
     }
 
     #[test]
