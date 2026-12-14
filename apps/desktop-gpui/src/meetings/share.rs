@@ -222,17 +222,20 @@ impl Note {
                 fits_without_transcript: false,
             });
         }
-        let transcript = match transcript.filter(|t| !t.is_empty()) {
+        let transcript = match transcript {
             Some(transcript) => {
                 let turns: Vec<Turn> = export::transcript_lines(meta, transcript)
                     .into_iter()
-                    .filter(|line| !line.text.trim().is_empty())
                     .map(|line| Turn {
                         speaker: clip(&line.speaker, NAME_MAX_CHARS),
                         start_ms: line.start_ms.min(MEETING_MAX_SECONDS * 1000),
                         text: clean(line.text),
                     })
+                    .filter(|turn| !turn.text.trim().is_empty())
                     .collect();
+                if turns.is_empty() {
+                    return Err(ShareError::TranscriptUnreadable);
+                }
                 let mut total = 0usize;
                 let fits = turns.len() <= TRANSCRIPT_MAX_TURNS
                     && turns.iter().all(|turn| {
@@ -245,7 +248,7 @@ impl Note {
                         fits_without_transcript: true,
                     });
                 }
-                (!turns.is_empty()).then_some(turns)
+                Some(turns)
             }
             None => None,
         };
@@ -838,7 +841,7 @@ async fn run(
         };
     let mut include_transcript = is_meeting && include_transcript;
     let transcript = if include_transcript {
-        read_transcript(&library, id, cx).await?
+        Some(read_transcript(&library, id, cx).await?)
     } else {
         None
     };
@@ -895,7 +898,7 @@ async fn read_transcript(
     library: &Library,
     id: &str,
     cx: &mut AsyncApp,
-) -> Result<Option<Transcript>, ShareError> {
+) -> Result<Transcript, ShareError> {
     let live = cx.update(|cx| {
         super::Meetings::try_global(cx).and_then(|meetings| {
             meetings.update(cx, |meetings, _| {
@@ -907,17 +910,23 @@ async fn read_transcript(
             })
         })
     });
-    if live.is_some() {
-        return Ok(live);
+    let transcript = if let Some(live) = live {
+        live
+    } else {
+        let path = library
+            .transcript_path(id)
+            .map_err(|_| ShareError::TranscriptUnreadable)?;
+        let (saved, _) = cx
+            .background_executor()
+            .spawn(async move { Transcript::load_jsonl(&path) })
+            .await
+            .map_err(|_| ShareError::TranscriptUnreadable)?;
+        saved
+    };
+    if transcript.is_empty() {
+        return Err(ShareError::TranscriptUnreadable);
     }
-    let path = library
-        .transcript_path(id)
-        .map_err(|_| ShareError::TranscriptUnreadable)?;
-    cx.background_executor()
-        .spawn(async move { Transcript::load_jsonl(&path) })
-        .await
-        .map(|(transcript, _)| Some(transcript))
-        .map_err(|_| ShareError::TranscriptUnreadable)
+    Ok(transcript)
 }
 
 async fn save_state(
@@ -1018,6 +1027,16 @@ mod tests {
                 {"speaker": "Others", "startMs": 5000, "text": "Yes"},
             ])
         );
+    }
+
+    #[test]
+    fn an_included_transcript_needs_readable_words() {
+        for t in [Transcript::new(), transcript(&[(Source::Mic, " \0 ")])] {
+            assert_eq!(
+                Note::compose(&meeting(), None, Some("Decision".into()), Some(&t), None),
+                Err(ShareError::TranscriptUnreadable)
+            );
+        }
     }
 
     #[test]

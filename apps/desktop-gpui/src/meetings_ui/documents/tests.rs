@@ -3964,7 +3964,7 @@ fn an_unreadable_transcript_sends_nothing_and_keeps_the_shared_copy(cx: &mut Tes
         Outcome, ShareError, ShareLink, ShareOp, ShareState, Sharing, SharingEvent,
     };
     let (f, cx) = fixture(cx);
-    let id = meeting_id(&f, cx);
+    let id = meeting_with_summary(&f, cx);
     let mut meta = f.library.load(&id).unwrap();
     ShareState::shared(
         ShareLink {
@@ -4014,6 +4014,71 @@ fn an_unreadable_transcript_sends_nothing_and_keeps_the_shared_copy(cx: &mut Tes
         ShareState::of(&f.library.load(&id).unwrap()),
         ShareState::of(&meta)
     );
+}
+
+#[gpui::test]
+fn a_missing_transcript_cannot_replace_a_shared_transcript(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Call, ShareError, ShareOp, ShareState, Sharing, SharingEvent};
+    use cap_meetings::transcript::append_jsonl;
+
+    let (f, cx) = fixture(cx);
+    let id = meeting_with_summary(&f, cx);
+    sharing_server(&f, cx, true);
+    let path = f.library.transcript_path(&id).unwrap();
+    append_jsonl(
+        &path,
+        &[utterance("u1", Source::Mic, 0, "Keep these words", true)],
+    )
+    .unwrap();
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = errors.clone();
+    cx.update(|_, cx| {
+        let sharing = Sharing::global(cx);
+        cx.subscribe(&sharing, move |_, event: &SharingEvent, _| {
+            if let SharingEvent::Finished {
+                result: Err(error), ..
+            } = event
+            {
+                seen.borrow_mut().push(error.clone());
+            }
+        })
+        .detach();
+    });
+    let send = |op, include, cx: &mut VisualTestContext| {
+        f.pane.update(cx, |pane, cx| {
+            pane.request_share(id.clone(), op, include, cx)
+        });
+        settle(cx);
+    };
+    let saved = || ShareState::of(&f.library.load(&id).unwrap());
+    script.answer_now(Ok(Some(shared("cap1"))));
+    send(ShareOp::Auto, true, cx);
+    let before = saved();
+    assert!(before.include_transcript);
+    assert!(
+        before
+            .link
+            .as_ref()
+            .unwrap()
+            .transcript_fingerprint
+            .is_some()
+    );
+    std::fs::remove_file(&path).unwrap();
+    script.answer_now(Ok(Some(shared("cap1"))));
+    send(ShareOp::Update, true, cx);
+    assert_eq!(
+        errors.borrow().as_slice(),
+        &[ShareError::TranscriptUnreadable]
+    );
+    assert_eq!(script.calls().len(), 1);
+    assert_eq!(saved(), before);
+
+    send(ShareOp::Transcript(false), false, cx);
+    assert!(
+        matches!(script.calls().as_slice(), [Call::Publish(first), Call::Publish(last)] if first.transcript.is_some() && last.transcript.is_none())
+    );
+    assert!(!saved().include_transcript);
 }
 
 #[gpui::test]
