@@ -138,6 +138,12 @@ pub fn caption_word_chunks(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
 /// and open the segment after them, so the captions break exactly where a
 /// transcript without them would.
 pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    if words.len() <= TARGET_CAPTION_WORDS_PER_SEGMENT {
+        return vec![words];
+    }
     let spoken: Vec<usize> = words
         .iter()
         .enumerate()
@@ -146,6 +152,9 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
         .collect();
     if spoken.is_empty() {
         return caption_word_chunks(words);
+    }
+    if spoken.len() <= TARGET_CAPTION_WORDS_PER_SEGMENT {
+        return vec![words];
     }
     let spans = chunk_spans(spoken.len(), |index| {
         caption_boundary_word_is_weak(&words[spoken[index]])
@@ -420,6 +429,19 @@ mod tests {
             .iter()
             .map(|chunk| chunk.iter().map(|word| word.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn short_groups_keep_every_word_when_hiding_fillers() {
+        let group = words(&[
+            "Um,", "we", "can", "do", "this", "uh,", "right", "now", "ah.",
+        ]);
+        for len in 1..=group.len() {
+            let input = &group[..len];
+            let chunks = caption_word_chunks_skipping_fillers(input);
+            assert_eq!(chunks.len(), 1);
+            assert!(std::ptr::eq(chunks[0], input));
+        }
     }
 
     #[test]
