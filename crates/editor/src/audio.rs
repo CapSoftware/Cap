@@ -5596,22 +5596,27 @@ mod tests {
         let seg1 = music_track_segment("stereo.wav", 0.0, 0.4, 0.05, 0.05);
         let seg2 = music_track_segment("mono.wav", 0.5, 0.9, 0.3, 0.3);
         let seg3 = music_track_segment("stereo.wav", 0.2, 0.35, 0.0, 0.0);
+        let seg4 = music_track_segment("stereo.wav", 0.0, 0.005, 0.0, 0.0);
+        let seg5 = music_track_segment("mono.wav", 0.012, 0.018, 0.0, 0.0);
         let project = music_project(vec![seg1, seg2, seg3]);
         let timeline = project.timeline.as_ref().unwrap();
+        let stack_project = music_project(vec![seg4, seg5]);
+        let stack_timeline = stack_project.timeline.as_ref().unwrap();
 
-        for &(frame_start, samples) in &[
-            (0usize, 1024usize),
-            (2000, 1600),
-            (18_000, 8192),
-            (40_000, 5000),
+        for &(frame_start, samples, tl) in &[
+            (0usize, 1024usize, timeline),
+            (2000, 1600, timeline),
+            (18_000, 8192, timeline),
+            (40_000, 5000, timeline),
+            (0, 1024, stack_timeline),
         ] {
             let base: Vec<f32> = (0..samples * 2)
                 .map(|i| if i % 7 == 0 { 1.35 } else { -0.25 })
                 .collect();
             let mut expected = base.clone();
             let mut actual = base;
-            reference_mix_music(&music, timeline, frame_start, samples, &mut expected);
-            mix_music(&music, timeline, frame_start, samples, &mut actual);
+            reference_mix_music(&music, tl, frame_start, samples, &mut expected);
+            mix_music(&music, tl, frame_start, samples, &mut actual);
             for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
                 assert_eq!(
                     a.to_bits(),
