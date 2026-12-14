@@ -6,7 +6,7 @@ use cidre::{
     av::{self},
     cm,
     cv::{self},
-    ns,
+    ns, objc,
 };
 use ffmpeg::{codec as avcodec, format as avformat};
 use tokio::runtime::Handle as TokioHandle;
@@ -444,10 +444,45 @@ fn reader_start_time(keyframe_index: Option<&Arc<KeyframeIndex>>, requested_time
         .unwrap_or_else(|| cm::Time::with_secs(requested_time as f64, 100))
 }
 
+// A seek reads a window from the keyframe to just past the request, with
+// random access enabled, so the next seek can move the same reader and its
+// decompression session to a new range instead of building both again. The
+// output only accepts a new range once the current one is read to its end, so
+// the window stops a frame past the request to keep that drain short.
+//
+// The reader trims a frame that straddles a range edge and vends the rest of
+// it again at the start of the next range. Ending the window half a track tick
+// past a tick means no real frame starts there, so a sample at exactly the old
+// window end after reading on is always that leftover.
+const MAX_DRAINED_SAMPLES: usize = 8;
+
+fn seek_window(
+    keyframe_index: &KeyframeIndex,
+    requested_time: f32,
+    track_end: cm::Time,
+) -> Option<cm::TimeRange> {
+    let numerator = i64::from(keyframe_index.time_base.numerator());
+    let denominator = keyframe_index.time_base.denominator();
+    if numerator <= 0 || denominator <= 0 || denominator > i32::MAX / 2 {
+        return None;
+    }
+    let start = keyframe_index.exact_time(seek_keyframe_time(keyframe_index, requested_time)?);
+    let frame_secs = 1.0 / keyframe_index.fps().max(1.0);
+    let target = f64::from(requested_time) + frame_secs;
+    let ticks = (target * f64::from(denominator) / numerator as f64).floor() as i64;
+    let end = cm::Time::min(
+        cm::Time::new((2 * ticks + 1) * numerator, 2 * denominator),
+        track_end,
+    );
+    (start < end).then_some(cm::TimeRange {
+        start,
+        duration: end.sub(start),
+    })
+}
+
 pub struct AVAssetReaderDecoder {
     path: PathBuf,
     pixel_format: cv::PixelFormat,
-    tokio_handle: TokioHandle,
     source: ReaderSource,
     width: u32,
     height: u32,
@@ -514,21 +549,34 @@ impl AVAssetReaderDecoder {
         };
 
         let seek_time = compute_seek_time(keyframe_index.as_ref(), start_time);
+        let range = cm::TimeRange {
+            start: reader_start_time(keyframe_index.as_ref(), start_time),
+            duration: cm::Time::infinity(),
+        };
 
-        let source = Self::get_reader_track_output(
-            &path,
-            reader_start_time(keyframe_index.as_ref(), start_time),
-            &tokio_handle,
-            pixel_format,
-            width,
-            height,
-        )?;
+        #[cfg(feature = "scripted")]
+        if let Some(state) = crate::scripted::lookup(&path) {
+            return Ok(Self {
+                path,
+                pixel_format,
+                source: ReaderSource::Scripted(crate::scripted::AvfReader::start(
+                    state,
+                    range.start,
+                )),
+                width,
+                height,
+                keyframe_index,
+                current_position_secs: seek_time,
+            });
+        }
+
+        let track = NativeTrack::load(&path, &tokio_handle, pixel_format, width, height)?;
+        let reader = track.start_reader(range, false)?;
 
         Ok(Self {
             path,
             pixel_format,
-            tokio_handle,
-            source,
+            source: ReaderSource::Native { track, reader },
             width,
             height,
             keyframe_index,
@@ -537,18 +585,38 @@ impl AVAssetReaderDecoder {
     }
 
     pub fn reset(&mut self, requested_time: f32) -> Result<(), String> {
-        self.source.cancel_reading();
-
         let seek_time = compute_seek_time(self.keyframe_index.as_ref(), requested_time);
+        let start = reader_start_time(self.keyframe_index.as_ref(), requested_time);
 
-        self.source = Self::get_reader_track_output(
-            &self.path,
-            reader_start_time(self.keyframe_index.as_ref(), requested_time),
-            &self.tokio_handle,
-            self.pixel_format,
-            self.width,
-            self.height,
-        )?;
+        match &mut self.source {
+            ReaderSource::Native { track, reader } => {
+                let window = self
+                    .keyframe_index
+                    .as_deref()
+                    .and_then(|index| seek_window(index, requested_time, track.end));
+                match window {
+                    Some(window) if reader.move_to(window) => {}
+                    Some(window) => {
+                        reader.cancel_reading();
+                        *reader = track.start_reader(window, true)?;
+                    }
+                    None => {
+                        reader.cancel_reading();
+                        let range = cm::TimeRange {
+                            start,
+                            duration: cm::Time::infinity(),
+                        };
+                        *reader = track.start_reader(range, false)?;
+                    }
+                }
+            }
+            #[cfg(feature = "scripted")]
+            ReaderSource::Scripted(reader) => {
+                let state = crate::scripted::lookup(&self.path)
+                    .ok_or_else(|| format!("No script for {:?}", self.path))?;
+                *reader = crate::scripted::AvfReader::start(state, start);
+            }
+        }
 
         self.current_position_secs = seek_time;
 
@@ -583,81 +651,6 @@ impl AVAssetReaderDecoder {
         self.keyframe_index.clone()
     }
 
-    fn get_reader_track_output(
-        path: &Path,
-        start: cm::Time,
-        handle: &TokioHandle,
-        pixel_format: cv::PixelFormat,
-        width: u32,
-        height: u32,
-    ) -> Result<ReaderSource, String> {
-        let time_range = cm::TimeRange {
-            start,
-            duration: cm::Time::infinity(),
-        };
-
-        #[cfg(feature = "scripted")]
-        if let Some(state) = crate::scripted::lookup(path) {
-            return Ok(ReaderSource::Scripted(crate::scripted::AvfReader::start(
-                state,
-                time_range.start,
-            )));
-        }
-
-        let asset = av::UrlAsset::with_url(
-            &ns::Url::with_fs_path_str(
-                path.to_str()
-                    .ok_or_else(|| format!("Invalid UTF-8 in path: {path:?}"))?,
-                false,
-            ),
-            None,
-        )
-        .ok_or_else(|| format!("UrlAsset::with_url{{{path:?}}}"))?;
-
-        let mut reader = av::AssetReader::with_asset(&asset)
-            .map_err(|e| format!("AssetReader::with_asset: {e}"))?;
-
-        reader.set_time_range(time_range);
-
-        let tracks = handle
-            .block_on(asset.load_tracks_with_media_type(av::MediaType::video()))
-            .map_err(|e| format!("asset.load_tracks_with_media_type: {e}"))?;
-
-        let track = tracks.get(0).map_err(|e| e.to_string())?;
-
-        let mut reader_track_output = av::AssetReaderTrackOutput::with_track(
-            &track,
-            Some(&ns::Dictionary::with_keys_values(
-                &[
-                    cv::pixel_buffer::keys::pixel_format().as_ns(),
-                    cv::pixel_buffer::keys::width().as_ns(),
-                    cv::pixel_buffer::keys::height().as_ns(),
-                ],
-                &[
-                    pixel_format.to_cf_number().as_ns().as_id_ref(),
-                    ns::Number::with_u32(width).as_id_ref(),
-                    ns::Number::with_u32(height).as_id_ref(),
-                ],
-            )),
-        )
-        .map_err(|e| format!("asset.reader_track_output{{{pixel_format:?}}}): {e}"))?;
-
-        reader_track_output.set_always_copies_sample_data(false);
-
-        reader
-            .add_output(&reader_track_output)
-            .map_err(|e| format!("reader.add_output: {e}"))?;
-
-        reader
-            .start_reading()
-            .map_err(|e| format!("reader.start_reading: {e}"))?;
-
-        Ok(ReaderSource::Native {
-            track_output: reader_track_output,
-            reader,
-        })
-    }
-
     pub fn frames(&mut self) -> FramesIter<'_> {
         FramesIter {
             source: &mut self.source,
@@ -669,8 +662,8 @@ impl AVAssetReaderDecoder {
     pub fn failure(&self) -> Option<String> {
         match &self.source {
             ReaderSource::Native { reader, .. } => {
-                (reader.status() == av::AssetReaderStatus::Failed).then(|| {
-                    reader.error().map_or_else(
+                (reader.reader.status() == av::AssetReaderStatus::Failed).then(|| {
+                    reader.reader.error().map_or_else(
                         || "unknown error".to_string(),
                         |error| format!("{} ({})", error.localized_description(), error.code()),
                     )
@@ -692,10 +685,203 @@ impl AVAssetReaderDecoder {
     }
 }
 
+struct NativeTrack {
+    asset: R<av::UrlAsset>,
+    end: cm::Time,
+    track: R<av::asset::Track>,
+    output_settings: R<ns::Dictionary<ns::String, ns::Id>>,
+}
+
+impl NativeTrack {
+    fn load(
+        path: &Path,
+        handle: &TokioHandle,
+        pixel_format: cv::PixelFormat,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        let asset = av::UrlAsset::with_url(
+            &ns::Url::with_fs_path_str(
+                path.to_str()
+                    .ok_or_else(|| format!("Invalid UTF-8 in path: {path:?}"))?,
+                false,
+            ),
+            None,
+        )
+        .ok_or_else(|| format!("UrlAsset::with_url{{{path:?}}}"))?;
+
+        let tracks = handle
+            .block_on(asset.load_tracks_with_media_type(av::MediaType::video()))
+            .map_err(|e| format!("asset.load_tracks_with_media_type: {e}"))?;
+
+        let track = tracks.get(0).map_err(|e| e.to_string())?;
+
+        let output_settings = ns::Dictionary::with_keys_values(
+            &[
+                cv::pixel_buffer::keys::pixel_format().as_ns(),
+                cv::pixel_buffer::keys::width().as_ns(),
+                cv::pixel_buffer::keys::height().as_ns(),
+            ],
+            &[
+                pixel_format.to_cf_number().as_ns().as_id_ref(),
+                ns::Number::with_u32(width).as_id_ref(),
+                ns::Number::with_u32(height).as_id_ref(),
+            ],
+        );
+
+        let range = track.time_range();
+        Ok(Self {
+            asset,
+            end: range.start.add(range.duration),
+            track,
+            output_settings,
+        })
+    }
+
+    /// A seek window reads with random access, so the reader can be moved to
+    /// a later seek, and reads on to the end of the track past its range.
+    fn start_reader(
+        &self,
+        range: cm::TimeRange,
+        seek_window: bool,
+    ) -> Result<NativeReader, String> {
+        let mut reader = av::AssetReader::with_asset(&self.asset)
+            .map_err(|e| format!("AssetReader::with_asset: {e}"))?;
+
+        reader.set_time_range(range);
+
+        let mut track_output =
+            av::AssetReaderTrackOutput::with_track(&self.track, Some(&self.output_settings))
+                .map_err(|e| format!("asset.reader_track_output: {e}"))?;
+
+        track_output.set_always_copies_sample_data(false);
+        if seek_window {
+            set_supports_random_access(&mut track_output);
+        }
+
+        reader
+            .add_output(&track_output)
+            .map_err(|e| format!("reader.add_output: {e}"))?;
+
+        reader
+            .start_reading()
+            .map_err(|e| format!("reader.start_reading: {e}"))?;
+
+        Ok(NativeReader {
+            reader,
+            track_output,
+            track_end: self.end,
+            window_end: seek_window.then(|| range.start.add(range.duration)),
+            exhausted: false,
+            leftover_at: None,
+        })
+    }
+}
+
+fn set_supports_random_access(output: &mut av::AssetReaderTrackOutput) {
+    #[link(name = "objc", kind = "dylib")]
+    unsafe extern "C" {
+        fn objc_msgSend();
+    }
+
+    // Must be set before the reader starts; it only throws after that.
+    unsafe {
+        let send: unsafe extern "C" fn(&mut av::AssetReaderTrackOutput, &objc::Sel, bool) =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        send(
+            output,
+            objc::sel_reg_name(c"setSupportsRandomAccess:".as_ptr()),
+            true,
+        );
+    }
+}
+
+struct NativeReader {
+    reader: R<av::AssetReader>,
+    track_output: R<av::AssetReaderTrackOutput>,
+    track_end: cm::Time,
+    window_end: Option<cm::Time>,
+    exhausted: bool,
+    leftover_at: Option<cm::Time>,
+}
+
+impl NativeReader {
+    // AVAssetReader only takes new ranges while it is still reading and after
+    // the output has returned NULL for the current range.
+    fn reset_ranges(&mut self, range: cm::TimeRange) -> bool {
+        if self.reader.status() != av::AssetReaderStatus::Reading {
+            return false;
+        }
+        let value = ns::Value::with_cm_time_range(&range);
+        let ranges = ns::Array::from_slice(&[value.as_ref()]);
+        if ns::try_catch(|| self.track_output.reset_for_reading_time_ranges(&ranges)).is_err() {
+            return false;
+        }
+        self.exhausted = false;
+        true
+    }
+
+    fn move_to(&mut self, window: cm::TimeRange) -> bool {
+        if self.window_end.is_none() {
+            return false;
+        }
+        self.leftover_at = None;
+        let mut drained = 0;
+        while !self.exhausted {
+            if drained == MAX_DRAINED_SAMPLES {
+                return false;
+            }
+            match self.track_output.next_sample_buf() {
+                Ok(Some(_)) => drained += 1,
+                Ok(None) => self.exhausted = true,
+                Err(_) => return false,
+            }
+        }
+        if !self.reset_ranges(window) {
+            return false;
+        }
+        self.window_end = Some(window.start.add(window.duration));
+        true
+    }
+
+    fn next_sample_buf(&mut self) -> Option<ns::ExResult<'static, R<cm::SampleBuf>>> {
+        loop {
+            match self.track_output.next_sample_buf() {
+                Ok(Some(buf)) => {
+                    if self.leftover_at.take() == Some(buf.pts()) {
+                        continue;
+                    }
+                    return Some(Ok(buf));
+                }
+                Ok(None) => {
+                    self.exhausted = true;
+                    let window_end = self.window_end.filter(|end| *end < self.track_end)?;
+                    // A random-access range that runs past the track vends
+                    // its last frame a second time at the track's end.
+                    let rest = cm::TimeRange {
+                        start: window_end,
+                        duration: self.track_end.sub(window_end),
+                    };
+                    if !self.reset_ranges(rest) {
+                        return None;
+                    }
+                    self.window_end = None;
+                    self.leftover_at = Some(window_end);
+                }
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+
+    fn cancel_reading(&mut self) {
+        self.reader.cancel_reading();
+    }
+}
+
 enum ReaderSource {
     Native {
-        track_output: R<av::AssetReaderTrackOutput>,
-        reader: R<av::AssetReader>,
+        track: NativeTrack,
+        reader: NativeReader,
     },
     #[cfg(feature = "scripted")]
     Scripted(crate::scripted::AvfReader),
@@ -726,7 +912,7 @@ impl<'a> Iterator for FramesIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.source {
-            ReaderSource::Native { track_output, .. } => track_output.next_sample_buf().transpose(),
+            ReaderSource::Native { reader, .. } => reader.next_sample_buf(),
             #[cfg(feature = "scripted")]
             ReaderSource::Scripted(reader) => reader.next_sample_buf().map(Ok),
         }
@@ -811,6 +997,122 @@ mod tests {
         assert_eq!((start.value, start.scale), (1147, 600));
         let start = reader_start_time(None, 1.5);
         assert_eq!((start.value, start.scale), (150, 100));
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    fn pts_secs(buf: &cm::SampleBuf) -> f64 {
+        buf.pts().as_secs()
+    }
+
+    fn read_to_end(decoder: &mut AVAssetReaderDecoder) -> Vec<f64> {
+        let times = decoder
+            .frames()
+            .map(|frame| pts_secs(&frame.unwrap()))
+            .collect();
+        assert_eq!(decoder.failure(), None);
+        times
+    }
+
+    fn read_through(decoder: &mut AVAssetReaderDecoder, time: f32) -> Vec<f64> {
+        let mut times = Vec::new();
+        for frame in decoder.frames() {
+            let secs = pts_secs(&frame.unwrap());
+            times.push(secs);
+            if secs + 1e-6 >= f64::from(time) {
+                break;
+            }
+        }
+        times
+    }
+
+    fn native_reader(decoder: &AVAssetReaderDecoder) -> *const av::AssetReader {
+        match &decoder.source {
+            ReaderSource::Native { reader, .. } => &*reader.reader,
+            #[cfg(feature = "scripted")]
+            ReaderSource::Scripted(_) => panic!("expected a native reader"),
+        }
+    }
+
+    fn open(name: &str, start: f32) -> (tokio::runtime::Runtime, AVAssetReaderDecoder) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let decoder =
+            AVAssetReaderDecoder::new_at_position(fixture(name), runtime.handle().clone(), start)
+                .unwrap();
+        (runtime, decoder)
+    }
+
+    fn expected_from(name: &str, time: f32) -> Vec<f64> {
+        let (_runtime, mut decoder) = open(name, time);
+        read_to_end(&mut decoder)
+    }
+
+    fn keyframe_at_or_before(decoder: &AVAssetReaderDecoder, time: f32) -> f64 {
+        seek_keyframe_time(decoder.keyframe_index().unwrap(), time).unwrap()
+    }
+
+    #[test]
+    fn random_seeks_reuse_one_reader_and_land_on_their_keyframes() {
+        for name in ["h264-no-reordering.mp4", "h264-decoder-lifecycle.mp4"] {
+            let (_runtime, mut decoder) = open(name, 0.0);
+            let full = expected_from(name, 0.0);
+            let mut reused = None;
+            for time in [1.7f32, 0.2, 2.6, 0.9, 1.0, 0.0, 2.95, 1.45, 0.6] {
+                decoder.reset(time).unwrap();
+                let reader = native_reader(&decoder);
+                assert_eq!(*reused.get_or_insert(reader), reader, "{name} at {time}");
+
+                let times = read_through(&mut decoder, time);
+                let keyframe = keyframe_at_or_before(&decoder, time);
+                assert!((times[0] - keyframe).abs() < 1e-6, "{name} at {time}");
+                let first = full.iter().position(|t| (t - times[0]).abs() < 1e-6);
+                let first = first.unwrap_or_else(|| panic!("{name} at {time}: {times:?}"));
+                assert_eq!(times, full[first..first + times.len()], "{name} at {time}");
+                assert_eq!(decoder.failure(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn reading_on_past_a_seek_window_matches_a_fresh_read_to_the_end() {
+        for name in ["h264-no-reordering.mp4", "h264-decoder-lifecycle.mp4"] {
+            for time in [0.0f32, 0.3, 1.1, 1.5, 1.98] {
+                let (_runtime, mut decoder) = open(name, 0.0);
+                decoder.reset(2.5).unwrap();
+                read_through(&mut decoder, 2.5);
+                decoder.reset(time).unwrap();
+                let keyframe = keyframe_at_or_before(&decoder, time) as f32;
+                assert_eq!(
+                    read_to_end(&mut decoder),
+                    expected_from(name, keyframe),
+                    "{name} at {time}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seeking_after_a_sequential_read_returns_to_random_access() {
+        let name = "h264-no-reordering.mp4";
+        let (_runtime, mut decoder) = open(name, 0.0);
+        let sequential = read_to_end(&mut decoder);
+        assert_eq!(sequential.len(), 90);
+
+        decoder.reset(1.2).unwrap();
+        let reader = native_reader(&decoder);
+        assert_eq!(read_through(&mut decoder, 1.2)[0], 1.0);
+        decoder.reset(0.4).unwrap();
+        assert_eq!(native_reader(&decoder), reader);
+        assert_eq!(read_through(&mut decoder, 0.4)[0], 0.0);
+
+        decoder.reset(2.1).unwrap();
+        assert_eq!(read_to_end(&mut decoder), expected_from(name, 2.0));
+        decoder.reset(0.7).unwrap();
+        assert_eq!(read_to_end(&mut decoder), expected_from(name, 0.5));
     }
 
     fn both_indexes(path: &Path) -> Option<(Option<Keyframes>, Keyframes)> {
