@@ -460,6 +460,28 @@ struct CameraPreviewWorkerConfig {
     mirrored: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     blur: Arc<AtomicU8>,
+    target: Arc<AtomicU64>,
+}
+
+/// The smallest exact fraction (1/2 to 1/4) of the camera frame that still
+/// covers the bubble's device pixels. Integer divisors keep the frame's
+/// aspect exact, so the bubble's size, which follows that aspect, cannot
+/// oscillate as the preview resolution changes.
+#[cfg(any(not(target_os = "macos"), test))]
+fn bubble_preview_dims(source: (u32, u32), target: (u32, u32)) -> Option<(u32, u32)> {
+    let (width, height) = source;
+    if target.0 == 0 || target.1 == 0 {
+        return None;
+    }
+    (2..=4)
+        .rev()
+        .find(|divisor| {
+            width % divisor == 0
+                && height % divisor == 0
+                && width / divisor >= target.0
+                && height / divisor >= target.1
+        })
+        .map(|divisor| (width / divisor, height / divisor))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -471,6 +493,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         mirrored,
         active,
         blur,
+        target,
     } = config;
     let mut scaler = None;
     let mut processor = None;
@@ -610,7 +633,23 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         if published_yuyv && !active.load(Ordering::Acquire) {
             continue;
         }
-        let max_dims = blur_mode.map(|_| crate::camera_blur_portable::MAX_DIMS);
+        #[cfg(target_os = "linux")]
+        let preview_only = recording.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let preview_only = true;
+        let max_dims = blur_mode
+            .map(|_| crate::camera_blur_portable::MAX_DIMS)
+            .or_else(|| {
+                let target = target.load(Ordering::Relaxed);
+                preview_only
+                    .then(|| {
+                        bubble_preview_dims(
+                            (frame.inner.width(), frame.inner.height()),
+                            ((target >> 32) as u32, target as u32),
+                        )
+                    })
+                    .flatten()
+            });
         let Some((mut image, dims)) =
             camera_preview_image(&frame.inner, &mut scaler, requested_mirror, max_dims)
         else {
@@ -775,6 +814,8 @@ pub struct Feeds {
     #[cfg(not(target_os = "macos"))]
     camera_preview_blur: Arc<AtomicU8>,
     #[cfg(not(target_os = "macos"))]
+    camera_preview_target: Arc<AtomicU64>,
+    #[cfg(not(target_os = "macos"))]
     camera_preview_reset: Option<flume::Sender<CameraWorkerCommand>>,
     camera_input_epoch: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
@@ -867,6 +908,8 @@ impl Feeds {
             camera_preview_active: Arc::new(AtomicBool::new(true)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_blur: Arc::new(AtomicU8::new(0)),
+            #[cfg(not(target_os = "macos"))]
+            camera_preview_target: Arc::new(AtomicU64::new(0)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_reset: None,
             camera_input_epoch: Arc::new(AtomicU64::new(0)),
@@ -962,6 +1005,14 @@ impl Feeds {
                 crate::store::BlurMode::Heavy => 2,
                 crate::store::BlurMode::Remove => 0,
             },
+            Ordering::Relaxed,
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn set_camera_preview_target(&self, width: u32, height: u32) {
+        self.camera_preview_target.store(
+            (u64::from(width) << 32) | u64::from(height),
             Ordering::Relaxed,
         );
     }
@@ -1545,6 +1596,7 @@ impl Feeds {
             let mirrored = self.camera_preview_mirrored.clone();
             let active = self.camera_preview_active.clone();
             let blur = self.camera_preview_blur.clone();
+            let target = self.camera_preview_target.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name("camera-preview".into())
                 .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
@@ -1556,6 +1608,7 @@ impl Feeds {
                         mirrored,
                         active,
                         blur,
+                        target,
                     });
                 })
             {
@@ -1661,6 +1714,12 @@ pub(crate) fn camera_preview_image(
     {
         frame
     } else {
+        let filter =
+            if width < source_width && source_width % width == 0 && source_height % height == 0 {
+                ffmpeg::software::scaling::Flags::AREA
+            } else {
+                ffmpeg::software::scaling::Flags::BILINEAR
+            };
         let definition = scaler.as_ref().map(|context| context.input());
         let output = scaler.as_ref().map(|context| context.output());
         if definition.is_none_or(|input| {
@@ -1677,7 +1736,7 @@ pub(crate) fn camera_preview_image(
                     ffmpeg::format::Pixel::BGRA,
                     width,
                     height,
-                    ffmpeg::software::scaling::Flags::BILINEAR,
+                    filter,
                 )
                 .ok()?,
             );
@@ -2510,6 +2569,29 @@ mod tests {
         let (_, recapped) =
             camera_preview_image(&frame, &mut scaler, false, Some((16, 16))).unwrap();
         assert_eq!(recapped, (16, 8));
+    }
+
+    #[test]
+    fn bubble_preview_uses_the_smallest_exact_fraction_covering_the_bubble() {
+        assert_eq!(bubble_preview_dims((1920, 1080), (0, 0)), None);
+        assert_eq!(
+            bubble_preview_dims((1920, 1080), (230, 230)),
+            Some((480, 270))
+        );
+        assert_eq!(
+            bubble_preview_dims((1920, 1080), (345, 345)),
+            Some((640, 360))
+        );
+        assert_eq!(
+            bubble_preview_dims((1920, 1080), (460, 460)),
+            Some((960, 540))
+        );
+        assert_eq!(bubble_preview_dims((1920, 1080), (1200, 1200)), None);
+        assert_eq!(
+            bubble_preview_dims((1280, 720), (230, 230)),
+            Some((640, 360))
+        );
+        assert_eq!(bubble_preview_dims((1279, 720), (230, 230)), None);
     }
 }
 

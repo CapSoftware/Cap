@@ -1395,6 +1395,15 @@ impl CameraPreviewView {
 
 impl Render for CameraPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let viewport = window.viewport_size();
+            let scale = window.scale_factor();
+            Feeds::global(cx).read(cx).set_camera_preview_target(
+                (f32::from(viewport.width) * scale).ceil() as u32,
+                (f32::from(viewport.height) * scale).ceil() as u32,
+            );
+        }
         #[cfg(target_os = "macos")]
         if self.painted_cutout_frame.as_ref().is_some_and(|painted| {
             self.cutout_frame
