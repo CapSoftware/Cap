@@ -3841,6 +3841,7 @@ title = "更新 Cap"
 [message.recording]
 microphone_unavailable = "Cap 无法使用所选麦克风。请检查声音设置或选择其他麦克风。"
 task_failed = "录制任务失败。"
+folder_unavailable = "Cap 无法在此处安全保存录制。请在「设置」→「通用」→「存储」中选择本地文件夹。"
 startup_failed = "录制启动失败"
 ended_unexpectedly = "录制意外结束。"
 stop_task_failed_plain = "停止任务失败。"

@@ -1838,13 +1838,18 @@ fn prepare_recording_project(
     mode: RecordMode,
     required_audio: bool,
 ) -> Result<Option<UploadLock>, String> {
-    if let Some(parent) = path
+    let parent = path
         .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("Failed to create recording parent directory: {error}"))?;
     }
+    #[cfg(windows)]
+    cap_recording::recovery::check_recording_folder(parent.unwrap_or_else(|| Path::new(".")))
+        .map_err(|error| {
+            format!("Cap cannot safely save recordings here ({error}). Choose a local folder with --path.")
+        })?;
     std::fs::create_dir(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             "Recording project already exists; choose a fresh --path".to_string()

@@ -3479,6 +3479,8 @@ fn records_desktop(
     }
 }
 
+pub(crate) const RECORDING_FOLDER_UNAVAILABLE: &str =
+    "Cap can't safely save recordings here. Choose a local folder in Settings → General → Storage.";
 pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone.";
 
 pub(crate) fn is_missing_microphone(error: &str) -> bool {
@@ -4082,6 +4084,12 @@ fn create_project_dir(
         Ok(_) => {}
         Err(error) => return Err(anyhow!("Could not check recording storage: {error}")),
     }
+
+    #[cfg(windows)]
+    cap_recording::recovery::check_recording_folder(&base).map_err(|error| {
+        tracing::warn!(%error, "Recording folder failed the recovery check");
+        anyhow!(RECORDING_FOLDER_UNAVAILABLE)
+    })?;
 
     let target_name = target.title().unwrap_or_else(|| "Unknown".into());
     let now = chrono::Local::now();

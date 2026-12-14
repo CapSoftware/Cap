@@ -3841,6 +3841,7 @@ title = "Actualizar Cap"
 [message.recording]
 microphone_unavailable = "Cap no pudo acceder al micrófono seleccionado. Revisa los ajustes de sonido o elige otro micrófono."
 task_failed = "La tarea de grabación ha fallado."
+folder_unavailable = "Cap no puede guardar grabaciones aquí de forma segura. Elige una carpeta local en Ajustes → General → Almacenamiento."
 startup_failed = "No se pudo iniciar la grabación"
 ended_unexpectedly = "La grabación terminó de forma inesperada."
 stop_task_failed_plain = "La tarea de detención ha fallado."

@@ -3841,6 +3841,7 @@ title = "Capをアップデート"
 [message.recording]
 microphone_unavailable = "選択したマイクを使用できませんでした。サウンド設定を確認するか、別のマイクを選んでください。"
 task_failed = "録画タスクが失敗しました。"
+folder_unavailable = "ここには録画を安全に保存できません。「設定」→「一般」→「保存先」でローカルフォルダを選択してください。"
 startup_failed = "録画を開始できませんでした"
 ended_unexpectedly = "録画が予期せず終了しました。"
 stop_task_failed_plain = "停止タスクが失敗しました。"
