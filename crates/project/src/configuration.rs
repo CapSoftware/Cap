@@ -4697,8 +4697,10 @@ mod tests {
             (AspectRatio::FourByFive, OldAspectRatio::Tall),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let mut config = ProjectConfiguration::default();
-            config.aspect_ratio = Some(ratio.clone());
+            let config = ProjectConfiguration {
+                aspect_ratio: Some(ratio.clone()),
+                ..Default::default()
+            };
             config.write(dir.path()).unwrap();
             let file = std::fs::read_to_string(dir.path().join("project-config.json")).unwrap();
             let older: OldConfig = serde_json::from_str(&file).unwrap();
@@ -4710,8 +4712,10 @@ mod tests {
             );
         }
 
-        let mut classic = ProjectConfiguration::default();
-        classic.aspect_ratio = Some(AspectRatio::Classic);
+        let classic = ProjectConfiguration {
+            aspect_ratio: Some(AspectRatio::Classic),
+            ..Default::default()
+        };
         assert_eq!(
             classic.to_file_json().unwrap(),
             serde_json::to_string_pretty(&classic).unwrap(),
