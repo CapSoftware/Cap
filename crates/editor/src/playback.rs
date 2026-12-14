@@ -457,6 +457,36 @@ fn receive_prefetched_frame(
     }
 }
 
+fn make_room_for_slowdown(
+    receiver: &PrefetchReceiver,
+    buffer: &mut VecDeque<PrefetchedFrame>,
+    seek_generation: u64,
+    current: u32,
+    limit: usize,
+    largest_frame_bytes: &mut usize,
+) {
+    // The producer rewinds on slowdown. Keep one copy of each nearby frame and
+    // free the channel before sleeping so it can send the missing frames.
+    let mut queued = [false; MAX_PREFETCH_BUFFER_SIZE + 1];
+    let mut keep = |frame: &PrefetchedFrame| {
+        let Some(offset) = frame.frame_number.checked_sub(current) else {
+            return false;
+        };
+        let offset = offset as usize;
+        offset <= limit && !std::mem::replace(&mut queued[offset], true)
+    };
+    buffer.retain(&mut keep);
+    for _ in 0..PREFETCH_CHANNEL_SIZE {
+        let Ok(frame) = receive_prefetched_frame(receiver, seek_generation, Duration::ZERO) else {
+            break;
+        };
+        if keep(&frame) {
+            observe_prefetched_frame(&frame, largest_frame_bytes);
+            buffer.push_back(frame);
+        }
+    }
+}
+
 fn should_reset_prefetch(
     seek_generation: u64,
     next_frame: u32,
@@ -1850,6 +1880,16 @@ impl Playback {
                     self.preview_speed.get()
                 };
                 if requested_speed != speed {
+                    if speed > PreviewSpeed::NORMAL && requested_speed <= PreviewSpeed::NORMAL {
+                        make_room_for_slowdown(
+                            &prefetch_rx,
+                            &mut prefetch_buffer,
+                            seek_generation,
+                            frame_number,
+                            limit_now,
+                            &mut largest_prefetched_frame_bytes,
+                        );
+                    }
                     start += speed.wall_time(
                         frame_duration,
                         frame_number.saturating_sub(clock_anchor_frame),
@@ -2563,35 +2603,35 @@ mod tests {
         };
 
         // Nothing asked for, nothing built.
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         // The first change starts building; asking never waits for it.
         rebuild.request(1);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         // The drag moves on twice while that build runs: neither starts.
         rebuild.request(2);
         rebuild.request(3);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         assert_eq!(*started.borrow(), [1]);
 
         // The first build lands and is handed over; only the newest value is
         // built next. The one in between never is.
         builds.borrow()[0].send("one").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("one"));
+        assert_eq!(rebuild.poll(start), Some("one"));
         assert_eq!(*started.borrow(), [1, 3]);
         // Asking again for the value being built queues nothing.
         rebuild.request(4);
         rebuild.request(3);
         builds.borrow()[1].send("three").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("three"));
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), Some("three"));
+        assert_eq!(rebuild.poll(start), None);
 
         // A build that died is forgotten, and the next request starts.
         rebuild.request(5);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         builds.borrow_mut().pop();
         rebuild.request(6);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         assert_eq!(*started.borrow(), [1, 3, 5, 6]);
     }
@@ -2979,6 +3019,66 @@ mod tests {
             segment_index: 0,
             transition: None,
         }
+    }
+
+    #[test]
+    fn slowdown_releases_a_full_channel_and_keeps_nearby_frames_from_this_seek() {
+        let (sender, receiver) = prefetch_channel(PREFETCH_CHANNEL_SIZE);
+        let mut queued = (0..INITIAL_PREFETCH_BUFFER_SIZE)
+            .map(|i| prefetched_frame(2, 99 + 3 * i as u32))
+            .collect();
+        for (generation, frame) in [(1, 103), (2, 132), (2, 104), (2, 135)] {
+            assert!(sender.try_send(prefetched_frame(generation, frame)).is_ok());
+        }
+        let mut largest = 0;
+        make_room_for_slowdown(
+            &receiver,
+            &mut queued,
+            2,
+            102,
+            INITIAL_PREFETCH_BUFFER_SIZE,
+            &mut largest,
+        );
+        assert_eq!(
+            queued
+                .iter()
+                .map(|frame| frame.frame_number)
+                .collect::<Vec<_>>(),
+            [102, 105, 108, 111, 104]
+        );
+        assert_eq!(largest, prefetched_frame(2, 104).byte_len());
+        for frame in [103, 106, 107, 109] {
+            assert!(sender.try_send(prefetched_frame(2, frame)).is_ok());
+        }
+    }
+
+    #[test]
+    fn repeated_slowdowns_keep_one_copy_per_frame_in_the_new_window() {
+        let (sender, receiver) = prefetch_channel(PREFETCH_CHANNEL_SIZE);
+        let first = u32::MAX - MAX_PREFETCH_BUFFER_SIZE as u32;
+        let mut queued: VecDeque<_> = (first..=u32::MAX)
+            .chain([first, u32::MAX])
+            .map(|number| prefetched_frame(1, number))
+            .collect();
+        for number in [first, first + 1, first + 2, u32::MAX] {
+            assert!(sender.try_send(prefetched_frame(1, number)).is_ok());
+        }
+        let mut largest = 0;
+        make_room_for_slowdown(
+            &receiver,
+            &mut queued,
+            1,
+            first,
+            MAX_PREFETCH_BUFFER_SIZE,
+            &mut largest,
+        );
+        assert!(
+            queued
+                .iter()
+                .map(|frame| frame.frame_number)
+                .eq(first..=u32::MAX)
+        );
+        assert!(receiver.frames.try_recv().is_err());
     }
 
     #[test]
