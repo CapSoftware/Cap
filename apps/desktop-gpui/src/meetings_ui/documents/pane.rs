@@ -2593,6 +2593,7 @@ impl Pane {
             return;
         };
         match event {
+            MeetingEvent::CapabilitiesChanged => cx.notify(),
             MeetingEvent::TranscriptChanged { doc_id }
                 if *doc_id == id && !self.bar.read(cx).recording(cx) =>
             {

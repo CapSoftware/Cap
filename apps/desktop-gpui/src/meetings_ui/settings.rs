@@ -364,6 +364,7 @@ impl PageState {
                     MeetingEvent::SettingsChanged => {
                         this.pages.meetings.settings = meetings.read(cx).settings().clone();
                     }
+                    MeetingEvent::CapabilitiesChanged => {}
                     MeetingEvent::CalendarChanged => {
                         this.pages
                             .meetings

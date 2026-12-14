@@ -3585,12 +3585,24 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-fn enable_automatic_links(f: &Fixture, cx: &mut VisualTestContext) {
-    let mut settings = cap_meetings::settings::MeetingSettings::default();
-    settings.notes.auto_share = true;
-    settings.notes.auto_share_transcript = true;
+fn sharing_server(f: &Fixture, cx: &mut VisualTestContext, supported: bool) {
+    use crate::meetings::{Capabilities, Meetings};
     cx.update(|_, cx| {
-        crate::meetings::Meetings::install_for_tests(settings, f._dir.path().join("calendar"), cx);
+        let meetings = Meetings::try_global(cx).unwrap_or_else(|| {
+            let mut settings = cap_meetings::settings::MeetingSettings::default();
+            settings.notes.auto_share = true;
+            settings.notes.auto_share_transcript = true;
+            Meetings::install_for_tests(settings, f._dir.path().join("calendar"), cx)
+        });
+        meetings.update(cx, |m, cx| {
+            m.set_capabilities_for_tests(
+                Capabilities {
+                    note_sharing: supported,
+                    ..Capabilities::default()
+                },
+                cx,
+            );
+        });
     });
 }
 
@@ -3623,6 +3635,50 @@ fn meeting_id(f: &Fixture, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
+fn sharing_waits_for_server_support_and_keeps_existing_links_reachable(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Call, ShareOp, Sharing};
+
+    let (f, cx) = fixture(cx);
+    let id = meeting_with_summary(&f, cx);
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    settle(cx);
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let visible = |cx: &mut VisualTestContext| {
+        f.pane
+            .update(cx, |pane, cx| pane.render_share(cx).is_some())
+    };
+    let send = |op, cx: &mut VisualTestContext| {
+        f.pane
+            .update(cx, |pane, cx| pane.request_share(id.clone(), op, false, cx));
+        settle(cx);
+    };
+    assert!(!visible(cx));
+    sharing_server(&f, cx, false);
+    assert!(!visible(cx));
+    f.pane
+        .update_in(cx, |pane, window, cx| pane.share_action(window, cx));
+    settle(cx);
+    assert!(!cx.has_pending_prompt());
+    send(ShareOp::Create, cx);
+    send(ShareOp::Auto, cx);
+    assert!(script.calls().is_empty());
+
+    sharing_server(&f, cx, true);
+    assert!(visible(cx));
+    script.answer_now(Ok(Some(shared("cap1"))));
+    send(ShareOp::Create, cx);
+    sharing_server(&f, cx, false);
+    assert!(visible(cx));
+    send(ShareOp::Update, cx);
+    script.answer_now(Ok(None));
+    send(ShareOp::Stop, cx);
+    assert!(!visible(cx));
+    assert!(
+        matches!(script.calls().as_slice(), [Call::Publish(_), Call::Unpublish(doc)] if doc == &id)
+    );
+}
+
+#[gpui::test]
 fn sharing_a_meeting_asks_before_sending_my_notes(cx: &mut TestAppContext) {
     share_with_summary(cx, false);
 }
@@ -3643,6 +3699,7 @@ fn share_with_summary(cx: &mut TestAppContext, include_my_notes: bool) {
         "secret": { "api_key": "key" }
     }))));
     let (f, cx) = fixture(cx);
+    sharing_server(&f, cx, true);
     let id = meeting_with_summary(&f, cx);
     f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
     settle(cx);
@@ -3691,6 +3748,7 @@ fn sharing_a_meeting_without_a_summary_needs_explicit_consent(cx: &mut TestAppCo
         "secret": { "api_key": "key" }
     }))));
     let (f, cx) = fixture(cx);
+    sharing_server(&f, cx, true);
     let id = meeting_id(&f, cx);
     f.store.update(cx, |s, cx| s.open(Some(id), cx));
     settle(cx);
@@ -3714,7 +3772,7 @@ fn share_choices_are_independent_and_only_saved_on_success(cx: &mut TestAppConte
     use cap_meetings::transcript::append_jsonl;
     let (f, cx) = fixture(cx);
     let id = meeting_with_summary(&f, cx);
-    enable_automatic_links(&f, cx);
+    sharing_server(&f, cx, true);
     append_jsonl(
         &f.library.transcript_path(&id).unwrap(),
         &[utterance("u1", Source::Mic, 0, "Spoken words", true)],
@@ -3810,7 +3868,7 @@ fn stop_sharing_wins_over_a_share_after_the_meeting(cx: &mut TestAppContext) {
     use crate::meetings::share::{Call, ShareOp, ShareState, Sharing};
     let (f, cx) = fixture(cx);
     let id = meeting_with_summary(&f, cx);
-    enable_automatic_links(&f, cx);
+    sharing_server(&f, cx, true);
     let script = cx.update(|_, cx| Sharing::script(cx));
     let after_meeting = script.answer_later();
     script.answer_now(Ok(None));
@@ -4014,6 +4072,7 @@ fn a_share_refused_right_after_signing_in_does_not_sign_in_again(cx: &mut TestAp
     }))));
     cx.update(SignIn::init);
     let (f, cx) = fixture(cx);
+    sharing_server(&f, cx, true);
     let script = cx.update(|_, cx| Sharing::script(cx));
     let press = |cx: &mut VisualTestContext| {
         f.pane

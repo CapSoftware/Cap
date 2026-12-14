@@ -543,7 +543,31 @@ enum Transport {
     Scripted(std::sync::Arc<Scripted>),
 }
 
+fn cached_support(cx: &App) -> Option<bool> {
+    let meetings = super::Meetings::try_global(cx)?;
+    Some(meetings.read(cx).capabilities()?.note_sharing)
+}
+
+pub fn available(cx: &App) -> bool {
+    cached_support(cx).unwrap_or(false)
+}
+
 impl Transport {
+    async fn supports_sharing(&self, cx: &AsyncApp) -> Result<bool, ShareError> {
+        if let Some(supported) = cx.update(|cx| cached_support(cx)) {
+            return Ok(supported);
+        }
+        match self {
+            Transport::Http => gpui_tokio::Tokio::spawn(cx, cloud::capabilities())
+                .await
+                .map_err(|_| ShareError::Failed)?
+                .map(|caps| caps.note_sharing)
+                .map_err(ShareError::from),
+            #[cfg(test)]
+            Transport::Scripted(_) => Ok(true),
+        }
+    }
+
     async fn publish(&self, note: Note, cx: &AsyncApp) -> Result<Published, ShareError> {
         match self {
             Transport::Http => gpui_tokio::Tokio::spawn(cx, publish(note))
@@ -650,8 +674,14 @@ impl AutoShare {
         (settings.auto_share && settings.auto_generate).then_some(settings.auto_share_transcript)
     }
 
-    pub(super) fn new(settings: &NotesSettings) -> Option<Self> {
-        let include_transcript = Self::transcript_choice(settings)?;
+    pub(super) fn new(meetings: &super::Meetings) -> Option<Self> {
+        let include_transcript = Self::transcript_choice(&meetings.settings.notes)?;
+        if meetings
+            .capabilities()
+            .is_some_and(|caps| !caps.note_sharing)
+        {
+            return None;
+        }
         crate::store::auth_snapshot().signed_in().then(|| Self {
             account: Account::now(),
             include_transcript,
@@ -664,7 +694,7 @@ impl AutoShare {
         doc_id: String,
         cx: &mut Context<super::Meetings>,
     ) {
-        let Some(current) = Self::new(&meetings.settings.notes) else {
+        let Some(current) = Self::new(meetings) else {
             return;
         };
         if current.account != self.account {
@@ -826,6 +856,13 @@ async fn run(
         .await
         .ok_or(ShareError::Failed)??
     };
+    if !transport.supports_sharing(cx).await? {
+        return if op == ShareOp::Auto {
+            Ok(Outcome::Skipped)
+        } else {
+            Err(ShareError::Unavailable)
+        };
+    }
     if Account::now() != account {
         return Err(ShareError::Failed);
     }

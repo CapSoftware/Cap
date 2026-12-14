@@ -3871,12 +3871,8 @@ fn auto_share_uses_only_the_transcript_and_rechecks_the_choice(cx: &mut gpui::Te
         meetings.update(cx, |m, _| {
             m.settings.notes.auto_share = enabled;
             m.settings.notes.auto_share_transcript = transcript;
-            m.prepare_notes(
-                &doc,
-                &super::GenerateOptions::default(),
-                AutoShare::new(&m.settings.notes),
-            )
-            .unwrap()
+            m.prepare_notes(&doc, &super::GenerateOptions::default(), AutoShare::new(m))
+                .unwrap()
         })
     };
     let private = prepare(false, true, cx);
@@ -3957,6 +3953,26 @@ fn auto_share_uses_only_the_transcript_and_rechecks_the_choice(cx: &mut gpui::Te
         ShareState::default().store(&mut meta);
         library.save(&meta).unwrap();
     }
+    meetings.update(cx, |m, cx| {
+        m.set_capabilities_for_tests(super::Capabilities::default(), cx);
+    });
+    let unsupported = prepare(true, true, cx);
+    assert!(unsupported.auto_share.is_none());
+    assert!(
+        unsupported.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    meetings.update(cx, |m, cx| {
+        m.set_capabilities_for_tests(
+            super::Capabilities {
+                note_sharing: true,
+                ..super::Capabilities::default()
+            },
+            cx,
+        );
+    });
     std::fs::write(library.transcript_path(&doc).unwrap(), "").unwrap();
     let unspoken = prepare(true, true, cx);
     assert!(unspoken.auto_share.is_none());

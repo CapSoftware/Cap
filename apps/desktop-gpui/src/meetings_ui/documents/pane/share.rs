@@ -68,10 +68,10 @@ pub(super) fn share_entries(
     changed: bool,
     has_my_notes: bool,
     has_transcript: bool,
-    trashed: bool,
+    read_only: bool,
 ) -> Vec<Entry<PaneAction>> {
     let mut entries = Vec::new();
-    if changed && !trashed {
+    if changed && !read_only {
         entries.push(Entry::disabled(tr::documents::share::changed()));
         entries.push(Entry::new(
             tr::documents::share::update(),
@@ -87,10 +87,10 @@ pub(super) fn share_entries(
         tr::documents::share::open(),
         PaneAction::ShareOpen,
     ));
-    if !trashed && (has_my_notes || has_transcript) {
+    if !read_only && (has_my_notes || has_transcript) {
         entries.push(Entry::separator());
     }
-    if has_my_notes && !trashed {
+    if has_my_notes && !read_only {
         entries.push(
             Entry::new(
                 tr::documents::share::include_my_notes(),
@@ -99,7 +99,7 @@ pub(super) fn share_entries(
             .checked(state.include_my_notes),
         );
     }
-    if has_transcript && !trashed {
+    if has_transcript && !read_only {
         entries.push(
             Entry::new(
                 tr::documents::share::include_transcript(),
@@ -139,7 +139,7 @@ impl Pane {
         }
         if self.share.link.is_some() {
             self.open_share_menu(cx);
-        } else if !meta.is_trashed() {
+        } else if !meta.is_trashed() && share::available(cx) {
             if self.is_meeting() && self.notes_typed(cx) {
                 self.choose_meeting_content(meta.id.clone(), window, cx);
             } else {
@@ -208,7 +208,7 @@ impl Pane {
             self.share_differs(),
             self.is_meeting() && (self.notes_typed(cx) || self.share.include_my_notes),
             self.is_meeting() && (self.has_transcript(cx) || self.share.include_transcript),
-            meta.is_trashed(),
+            meta.is_trashed() || !share::available(cx),
         );
         self.menu = Some(OpenMenu {
             id: SHARE_MENU,
@@ -533,10 +533,13 @@ impl Pane {
         }));
     }
 
-    pub(super) fn render_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::meetings_ui::documents) fn render_share(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let meta = self.doc.as_ref()?;
         let shared = self.share.link.is_some();
-        if meta.is_trashed() && !shared {
+        if !shared && (meta.is_trashed() || !share::available(cx)) {
             return None;
         }
         let palette = self.palette;

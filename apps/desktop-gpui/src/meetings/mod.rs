@@ -552,6 +552,7 @@ impl ChoiceUndo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeetingEvent {
     SettingsChanged,
+    CapabilitiesChanged,
     MicNotSwitched {
         doc_id: String,
         name: String,
@@ -2589,6 +2590,17 @@ impl Meetings {
             .map(|(_, caps)| caps)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_capabilities_for_tests(
+        &mut self,
+        caps: Capabilities,
+        cx: &mut Context<Self>,
+    ) {
+        self.capabilities = Some((auth_key(), caps));
+        cx.emit(MeetingEvent::CapabilitiesChanged);
+        cx.notify();
+    }
+
     pub fn capabilities_pending(&self) -> bool {
         self.capabilities_task.is_some()
     }
@@ -2641,6 +2653,7 @@ impl Meetings {
                     this.capabilities_error = None;
                     this.capabilities = Some((key, caps.clone()));
                 }
+                cx.emit(MeetingEvent::CapabilitiesChanged);
                 this.resolve_pending_engine(caps.as_ref(), cx);
                 match retry_after {
                     // Meetings waiting on a free account's trial are asked again
