@@ -563,6 +563,7 @@ impl RecordingsTab {
 /// thread).
 struct RecordingRow {
     item: RecordingItem,
+    size_bytes: Option<u64>,
     thumbnail: Option<Arc<RenderImage>>,
     thumbnail_stale: bool,
 }
@@ -593,6 +594,7 @@ struct Recordings {
     /// The scan task. Dropping it cancels, so a refresh that arrives mid-scan
     /// replaces the old one rather than racing it.
     scan: Option<gpui::Task<()>>,
+    sizes: Option<gpui::Task<()>>,
     /// The thumbnail decode for the rows on screen, replaced whenever more of
     /// them come into view.
     decode: Option<gpui::Task<()>>,
@@ -610,6 +612,7 @@ impl Recordings {
             search: String::new(),
             visible_count: RECORDINGS_PAGE_SIZE,
             scan: None,
+            sizes: None,
             decode: None,
             tick: None,
         }
@@ -1287,12 +1290,14 @@ impl SettingsWindow {
         if self.page == Page::Screenshots {
             self.recordings.scan = None;
             self.recordings.decode = None;
+            self.recordings.sizes = None;
             self.recordings.tick = None;
             self.refresh_screenshots(window, cx);
             return;
         }
         self.recordings.scan = None;
         self.recordings.decode = None;
+        self.recordings.sizes = None;
         self.recordings.tick = None;
         self.screenshots.scan = None;
         self.screenshots.decode = None;
@@ -1338,6 +1343,7 @@ impl SettingsWindow {
 
             this.update_in(cx, |this, window, cx| {
                 this.set_recordings(items, window, cx);
+                this.measure_visible_recordings(window, cx);
                 let pending = this.recordings.pending_thumbnails();
                 this.decode_recording_thumbnails(pending, window, cx);
             })
@@ -1349,10 +1355,44 @@ impl SettingsWindow {
     /// screen. With nothing new the running batch, and the poll it arms when it
     /// finishes, are left alone.
     fn decode_visible_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.measure_visible_recordings(window, cx);
         let pending = self.recordings.pending_thumbnails();
         if !pending.is_empty() {
             self.decode_recording_thumbnails(pending, window, cx);
         }
+    }
+
+    fn measure_visible_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let indices = self.recordings.visible_rows().indices;
+        let rows = self.recordings.items.as_deref().unwrap_or_default();
+        let paths: Vec<_> = indices
+            .into_iter()
+            .map(|i| rows[i].item.path.clone())
+            .collect();
+        self.recordings.sizes = Some(cx.spawn_in(window, async move |this, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            let size = crate::recording_size::bytes(&path).ok();
+                            (path, size)
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for row in this.recordings.items.iter_mut().flatten() {
+                    if let Some(size) = sizes.get(&row.item.path) {
+                        row.size_bytes = *size;
+                    }
+                }
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        }));
     }
 
     /// Replaces the running batch rather than adding a second pool: its
@@ -1444,9 +1484,11 @@ impl SettingsWindow {
                         || row.thumbnail_stale
                         || row.thumbnail.is_none()
                 });
+                let size_bytes = previous.as_ref().and_then(|row| row.size_bytes);
                 let thumbnail = previous.and_then(|row| row.thumbnail);
                 RecordingRow {
                     item,
+                    size_bytes,
                     thumbnail,
                     thumbnail_stale: changed,
                 }
@@ -3487,7 +3529,7 @@ impl SettingsWindow {
                             .into_owned(),
                         ),
                     )
-                    .child(self.render_recording_badges(item)),
+                    .child(self.render_recording_badges(item, row.size_bytes)),
             );
 
         div()
@@ -3525,7 +3567,11 @@ impl SettingsWindow {
 
     /// The badge row: `flex space-x-1`, each pill `px-2 py-0.5 gap-1.5
     /// font-medium text-[11px] text-gray-12 rounded-full w-fit`.
-    fn render_recording_badges(&self, item: &RecordingItem) -> impl IntoElement {
+    fn render_recording_badges(
+        &self,
+        item: &RecordingItem,
+        size_bytes: Option<u64>,
+    ) -> impl IntoElement {
         let theme = self.theme;
 
         let pill = |bg: Hsla| {
@@ -3566,6 +3612,12 @@ impl SettingsWindow {
                 .child(glyph(item.mode.icon()))
                 .child(item.mode.label()),
             )
+            .when_some(size_bytes, |this, bytes| {
+                this.child(
+                    pill(theme.settings_fill())
+                        .child(crate::recordings_overlay::format_size(bytes)),
+                )
+            })
             .when_some(item.upload.clone(), |this, upload| {
                 let label = upload.label();
                 let message = upload
@@ -6745,6 +6797,7 @@ mod tests {
         let mut item = recording(&format!("Recording {index}"), RecordingMode::Studio);
         item.thumbnail = Some(item.path.join("screenshots/display.jpg"));
         RecordingRow {
+            size_bytes: None,
             item,
             thumbnail: None,
             thumbnail_stale: !decoded,
