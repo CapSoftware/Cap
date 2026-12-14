@@ -2,7 +2,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use cap_project::{CaptionWord, XY, caption_words::caption_display_segment};
+use cap_project::{
+    CaptionWord, XY,
+    caption_words::{caption_display_segment, caption_segment_effective_end},
+};
 use glyphon::cosmic_text::LayoutRunIter;
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
@@ -221,11 +224,6 @@ const SOFT_EDGE: f32 = 0.16;
 /// on a dark background.
 const SOFT_RIM: f32 = 0.3;
 const BOUNCE_OFFSET_PIXELS: f32 = 8.0;
-// Safety net for caption segments whose trailing word end was stretched across a
-// silence by transcription (e.g. a 16s "seconds."). Without this, such a segment
-// stays on screen for the whole inflated duration. Value comes from the shared
-// caption word utilities so it stays in sync with the transcription layers.
-const MAX_CAPTION_WORD_DURATION: f64 = cap_project::caption_words::MAX_CAPTION_WORD_DURATION as f64;
 
 fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -1322,15 +1320,6 @@ struct ActiveCaptionSegment<'a> {
     segment: Cow<'a, cap_project::CaptionTrackSegment>,
 }
 
-fn caption_segment_effective_end(segment: &cap_project::CaptionTrackSegment) -> f64 {
-    match segment.words.last() {
-        Some(last) => segment
-            .end
-            .min(last.start as f64 + MAX_CAPTION_WORD_DURATION),
-        None => segment.end,
-    }
-}
-
 fn find_active_caption_segment<'a>(
     time: f64,
     segments: &'a [cap_project::CaptionTrackSegment],
@@ -1687,9 +1676,18 @@ mod tests {
     fn effective_end_clamps_inflated_trailing_word() {
         let seg = segment(36.1, 42.31, vec![word(36.1, 42.31)]);
         assert!(
-            (caption_segment_effective_end(&seg) - (36.1 + super::MAX_CAPTION_WORD_DURATION)).abs()
+            (caption_segment_effective_end(&seg)
+                - (36.1 + f64::from(cap_project::MAX_CAPTION_WORD_DURATION)))
+            .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn out_of_order_word_times_stay_visible_through_the_latest_word() {
+        let segments = [segment(1.0, 4.5, vec![word(4.0, 4.5), word(1.0, 1.5)])];
+        assert!(find_active_caption_segment(4.25, &segments, 0.0, false).is_some());
+        assert!(find_active_caption_segment(4.5, &segments, 0.0, false).is_none());
     }
 
     #[test]

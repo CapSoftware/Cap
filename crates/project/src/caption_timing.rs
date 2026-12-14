@@ -415,6 +415,8 @@ fn map_captions_to_edited_timeline(
                     continue;
                 }
 
+                let mut earliest = f32::INFINITY;
+                let mut latest = f32::NEG_INFINITY;
                 let mut mapped_words = Vec::new();
                 for word in &caption.words {
                     let Some((start, end)) = map_time_range_within_mapping(
@@ -425,6 +427,8 @@ fn map_captions_to_edited_timeline(
                         continue;
                     };
                     let (start, end) = hold_adjusted(start, end);
+                    earliest = earliest.min(start as f32);
+                    latest = latest.max(end as f32);
                     mapped_words.push(CaptionWord {
                         text: word.text.clone(),
                         start: start as f32,
@@ -436,16 +440,10 @@ fn map_captions_to_edited_timeline(
                     continue;
                 }
 
-                let start = mapped_words
-                    .first()
-                    .map_or(f64::from(caption.start), |word| f64::from(word.start));
-                let end = mapped_words
-                    .last()
-                    .map_or(f64::from(caption.end), |word| f64::from(word.end));
                 mapped_caption_segments.push(MappedCaption {
                     id: caption.id.clone(),
-                    start,
-                    end,
+                    start: f64::from(earliest),
+                    end: f64::from(latest),
                     text: caption_text_from_words(&mapped_words),
                     words: mapped_words,
                 });
@@ -865,8 +863,8 @@ mod tests {
         let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
         assert_eq!(track.len(), 2);
         assert_eq!(track[0].id, "unsorted::edl0");
-        assert_eq!(track[0].start, 4.0);
-        assert_eq!(track[0].end, 1.5);
+        assert_eq!(track[0].start, 1.0);
+        assert_eq!(track[0].end, 4.5);
         assert_eq!(track[0].text, "late-first early-last");
         assert_eq!(
             track[0]
