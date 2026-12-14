@@ -413,28 +413,44 @@ fn display_char_for_key(key: &str) -> Option<String> {
     None
 }
 
-fn modifier_prefix(active_modifiers: &[String]) -> String {
-    let mut parts = Vec::new();
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Modifiers {
+    control: bool,
+    option: bool,
+    shift: bool,
+    command: bool,
+}
 
-    let has = |names: &[&str]| active_modifiers.iter().any(|m| names.contains(&m.as_str()));
-
-    if has(&["LControl", "RControl"]) {
-        parts.push("⌃");
-    }
-    if has(&["LAlt", "RAlt", "LOption", "ROption"]) {
-        parts.push("⌥");
-    }
-    if has(&["LShift", "RShift"]) {
-        parts.push("⇧");
-    }
-    if has(&["LMeta", "RMeta", "Meta", "Command", "RCommand"]) {
-        parts.push("⌘");
+impl Modifiers {
+    fn from_keys(keys: &[impl AsRef<str>]) -> Self {
+        let has = |names: &[&str]| keys.iter().any(|key| names.contains(&key.as_ref()));
+        Self {
+            control: has(&["LControl", "RControl"]),
+            option: has(&["LAlt", "RAlt", "LOption", "ROption"]),
+            shift: has(&["LShift", "RShift"]),
+            command: has(&["LMeta", "RMeta", "Meta", "Command", "RCommand"]),
+        }
     }
 
-    if parts.is_empty() {
-        String::new()
-    } else {
-        parts.join("")
+    fn shift_only(self) -> bool {
+        self.shift && !self.control && !self.option && !self.command
+    }
+
+    fn prefix(self) -> String {
+        let mut prefix = String::new();
+        if self.control {
+            prefix.push('⌃');
+        }
+        if self.option {
+            prefix.push('⌥');
+        }
+        if self.shift {
+            prefix.push('⇧');
+        }
+        if self.command {
+            prefix.push('⌘');
+        }
+        prefix
     }
 }
 
@@ -1313,7 +1329,7 @@ pub fn group_key_events(
 
         if is_modifier {
             let modifiers = active_modifiers_at(event.time_ms);
-            let prefix = modifier_prefix(&modifiers);
+            let prefix = Modifiers::from_keys(&modifiers).prefix();
             if !prefix.is_empty() {
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
@@ -1345,7 +1361,7 @@ pub fn group_key_events(
         });
 
         if has_command_mod && show_modifiers {
-            let prefix = modifier_prefix(&active_mods);
+            let prefix = Modifiers::from_keys(&active_mods).prefix();
             let key_display = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
             let combo = format!("{prefix}{}", key_display.to_uppercase());
 
@@ -1481,10 +1497,11 @@ pub fn group_shortcuts(
     linger_duration_ms: f64,
     show_single_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
-    struct Press {
-        time_ms: f64,
-        key: String,
-        display: String,
+    struct Stroke<'a> {
+        event: &'a KeyPressEvent,
+        held: Modifiers,
+        character: bool,
+        typing: bool,
     }
 
     let mut ordered: Vec<&KeyPressEvent> = events
@@ -1495,99 +1512,99 @@ pub fn group_shortcuts(
     ordered.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
 
     // Each struck key with the modifiers held as it went down.
-    let mut active: Vec<String> = Vec::new();
-    let mut strokes: Vec<(&KeyPressEvent, Vec<String>)> = Vec::new();
+    let mut active: Vec<&str> = Vec::new();
+    let mut held = Modifiers::default();
+    let mut strokes: Vec<Stroke> = Vec::new();
+    let mut previous_plain: Option<usize> = None;
     for event in ordered {
         if is_modifier_key(&event.key) {
             if event.down {
-                if !active.contains(&event.key) {
-                    active.push(event.key.clone());
+                if !active.contains(&event.key.as_str()) {
+                    active.push(&event.key);
                 }
             } else {
-                active.retain(|key| key != &event.key);
+                active.retain(|key| *key != event.key);
             }
+            held = Modifiers::from_keys(&active);
             continue;
         }
         if event.down {
-            strokes.push((event, active.clone()));
-        }
-    }
-
-    let mut presses: Vec<Press> = Vec::new();
-    let mut plain: Vec<(usize, f64)> = Vec::new();
-    for (index, (event, held)) in strokes.iter().enumerate() {
-        let character = is_single_character(&event.key);
-        // Only Shift on its own, on a character or space, can be typing; Cmd
-        // or Ctrl with Shift is a shortcut even when typing follows (a command
-        // palette, then a query), and so is Shift on a named key (Shift+Tab).
-        let shift = !held.is_empty()
-            && held
-                .iter()
-                .all(|key| matches!(key.as_str(), "LShift" | "RShift"))
-            && (character || event.key == "Space");
-        // Typing carries on when the next key comes within a second with
-        // nothing held, or with Shift still held on a character or space
-        // (a word in capitals, a question mark and a space).
-        let typing_on = strokes.get(index + 1).is_some_and(|(next, next_held)| {
-            let shift_only = next_held
-                .iter()
-                .all(|key| matches!(key.as_str(), "LShift" | "RShift"));
-            let typed = is_single_character(&next.key) || next.key == "Space";
-            next.time_ms - event.time_ms < SHIFT_TYPING_MS
-                && (next_held.is_empty() || (shift_only && typed))
-        });
-        if shift && typing_on {
-            continue;
-        }
-        let display_key = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
-        if !held.is_empty() {
-            presses.push(Press {
-                time_ms: event.time_ms,
-                key: event.key.clone(),
-                display: format!("{}{}", modifier_prefix(held), display_key.to_uppercase()),
-            });
-        } else if show_single_keys || SOLO_SHORTCUT_KEYS.contains(&event.key.as_str()) {
-            if show_single_keys && character {
-                plain.push((presses.len(), event.time_ms));
+            let character = is_single_character(&event.key);
+            let mut typing = false;
+            if show_single_keys && active.is_empty() && character {
+                if let Some(previous) = previous_plain
+                    && event.time_ms - strokes[previous].event.time_ms <= TYPING_GAP_MS
+                {
+                    strokes[previous].typing = true;
+                    typing = true;
+                }
+                previous_plain = Some(strokes.len());
             }
-            presses.push(Press {
-                time_ms: event.time_ms,
-                key: event.key.clone(),
-                display: if character {
-                    display_key.to_uppercase()
-                } else {
-                    display_key
-                },
+            strokes.push(Stroke {
+                event,
+                held,
+                character,
+                typing,
             });
         }
     }
-
-    // Lone characters next to other characters within a second are typing.
-    let typing: std::collections::HashSet<usize> = plain
-        .windows(2)
-        .filter(|pair| pair[1].1 - pair[0].1 <= TYPING_GAP_MS)
-        .flat_map(|pair| [pair[0].0, pair[1].0])
-        .collect();
 
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
     let mut last_press_ms = f64::NEG_INFINITY;
-    for (index, press) in presses.into_iter().enumerate() {
-        if typing.contains(&index) {
+    for (index, stroke) in strokes.iter().enumerate() {
+        let event = stroke.event;
+        let held = stroke.held;
+        if stroke.typing
+            || (held == Modifiers::default()
+                && !show_single_keys
+                && !SOLO_SHORTCUT_KEYS.contains(&event.key.as_str()))
+        {
             continue;
         }
+        let character = stroke.character;
+        // Only Shift on its own, on a character or space, can be typing; Cmd
+        // or Ctrl with Shift is a shortcut even when typing follows (a command
+        // palette, then a query), and so is Shift on a named key (Shift+Tab).
+        let shift = held.shift_only() && (character || event.key == "Space");
+        // Typing carries on when the next key comes within a second with
+        // nothing held, or with Shift still held on a character or space
+        // (a word in capitals, a question mark and a space).
+        let typing_on = shift
+            && strokes.get(index + 1).is_some_and(|next| {
+                let typed = next.character || next.event.key == "Space";
+                next.event.time_ms - event.time_ms < SHIFT_TYPING_MS
+                    && (next.held == Modifiers::default() || (next.held.shift_only() && typed))
+            });
+        if typing_on {
+            continue;
+        }
+        let display_key = if character {
+            event.key.as_str()
+        } else {
+            special_key_symbol(&event.key).unwrap_or(&event.key)
+        };
+        let display = if held != Modifiers::default() {
+            let mut label = held.prefix();
+            label.push_str(&display_key.to_uppercase());
+            label
+        } else if character {
+            display_key.to_uppercase()
+        } else {
+            display_key.to_string()
+        };
         if let Some(previous) = segments.last_mut()
-            && previous.display_text == press.display
-            && press.time_ms - last_press_ms <= SHORTCUT_REPEAT_MS
+            && previous.display_text == display
+            && event.time_ms - last_press_ms <= SHORTCUT_REPEAT_MS
         {
             previous.keys.push(KeyPressDisplay {
-                key: press.key,
-                time_offset: press.time_ms - previous.start * 1000.0,
+                key: event.key.clone(),
+                time_offset: event.time_ms - previous.start * 1000.0,
             });
-            previous.end = (press.time_ms + linger_duration_ms) / 1000.0;
-            last_press_ms = press.time_ms;
+            previous.end = (event.time_ms + linger_duration_ms) / 1000.0;
+            last_press_ms = event.time_ms;
             continue;
         }
-        let mut start = ((press.time_ms - SHORTCUT_LEAD_MS) / 1000.0).max(0.0);
+        let mut start = ((event.time_ms - SHORTCUT_LEAD_MS) / 1000.0).max(0.0);
         if let Some(previous) = segments.last_mut() {
             previous.end = previous
                 .end
@@ -1598,11 +1615,11 @@ pub fn group_shortcuts(
         segments.push(KeyboardTrackSegment {
             id: format!("kb-{}", segments.len() + 1),
             start,
-            end: (press.time_ms + linger_duration_ms) / 1000.0,
-            display_text: press.display,
+            end: (event.time_ms + linger_duration_ms) / 1000.0,
+            display_text: display,
             keys: vec![KeyPressDisplay {
-                key: press.key,
-                time_offset: (press.time_ms - start * 1000.0).max(0.0),
+                key: event.key.clone(),
+                time_offset: (event.time_ms - start * 1000.0).max(0.0),
             }],
             fade_duration_override: None,
             position_override: None,
@@ -1611,7 +1628,7 @@ pub fn group_shortcuts(
             font_size_override: None,
             uppercase_override: None,
         });
-        last_press_ms = press.time_ms;
+        last_press_ms = event.time_ms;
     }
     segments.retain(|segment| segment.end > segment.start);
     segments
@@ -1820,6 +1837,52 @@ mod tests {
             .map(|s| s.display_text)
             .collect();
         assert_eq!(texts, ["⎋", "X"]);
+    }
+
+    #[test]
+    fn typing_spans_a_shortcut_and_respects_the_exact_gap() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("a", 1000.0),
+                key_down("LMeta", 1200.0),
+                key_down("RMeta", 1300.0),
+                key_up("LMeta", 1400.0),
+                key_down("s", 1500.0),
+                key_up("RMeta", 1600.0),
+                key_down("字", 2000.0),
+                key_down("b", 3000.0),
+                key_down("ß", 4000.1),
+            ],
+        };
+        let segments = group_shortcuts(&events, 1500.0, true);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].display_text, "⌘S");
+        assert_eq!(segments[0].keys[0].key, "s");
+        assert_eq!(segments[0].start, 1.4);
+        assert_eq!(segments[1].display_text, "SS");
+        assert_eq!(segments[1].keys[0].key, "ß");
+    }
+
+    #[test]
+    fn shift_looks_ahead_to_a_hidden_stroke_before_grouping() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("RShift", 100.0),
+                key_down("a", 200.0),
+                key_up("RShift", 300.0),
+                key_down("b", 400.0),
+                key_down("c", 500.0),
+                key_down("LShift", 1500.0),
+                key_down("d", 1600.0),
+                key_up("LShift", 1700.0),
+                key_down("e", 2600.0),
+            ],
+        };
+        for show_single_keys in [false, true] {
+            let segments = group_shortcuts(&events, 1500.0, show_single_keys);
+            assert_eq!(segments[0].display_text, "⇧D");
+            assert_eq!(segments.len(), if show_single_keys { 2 } else { 1 });
+        }
     }
 
     #[test]
