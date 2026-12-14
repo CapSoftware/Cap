@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690" role="img" aria-labelledby="title description">
+	<title id="title">Cap timeline frame lookup benchmark</title>
+	<desc id="description">Frame lookup speedups for transition-heavy timelines, comparing Cap main with the pull request.</desc>
+	<defs>
+		<linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#101827" />
+			<stop offset="1" stop-color="#19243a" />
+		</linearGradient>
+		<linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+			<stop offset="0" stop-color="#65e7be" />
+			<stop offset="1" stop-color="#42c9a2" />
+		</linearGradient>
+	</defs>
+	<rect width="1200" height="690" rx="28" fill="url(#background)" />
+	<circle cx="1080" cy="96" r="150" fill="#4dd8b0" opacity="0.06" />
+	<text x="72" y="76" fill="#79e8c4" font-family="Inter, Arial, sans-serif" font-size="17" font-weight="700" letter-spacing="2.2">CAP · GPUI PLAYBACK &amp; EXPORT</text>
+	<text x="72" y="132" fill="#f4f7fb" font-family="Inter, Arial, sans-serif" font-size="39" font-weight="700">Faster timeline frame lookup</text>
+	<text x="72" y="170" fill="#a9b6c9" font-family="Inter, Arial, sans-serif" font-size="19">Measured speedup on timelines with transitions · higher is faster</text>
+	<g font-family="Inter, Arial, sans-serif">
+		<text x="72" y="242" fill="#dce5f0" font-size="17" font-weight="600">20 clips · every 4th boundary</text>
+		<rect x="72" y="260" width="225" height="12" rx="6" fill="#273247" />
+		<rect x="72" y="260" width="111" height="12" rx="6" fill="url(#bar)" />
+		<text x="330" y="269" fill="#76e8c1" font-size="22" font-weight="700">1.33×</text>
+		<text x="72" y="322" fill="#dce5f0" font-size="17" font-weight="600">20 clips · every boundary</text>
+		<rect x="72" y="340" width="225" height="12" rx="6" fill="#273247" />
+		<rect x="72" y="340" width="129" height="12" rx="6" fill="url(#bar)" />
+		<text x="330" y="349" fill="#76e8c1" font-size="22" font-weight="700">1.54×</text>
+		<text x="72" y="402" fill="#dce5f0" font-size="17" font-weight="600">100 clips · every 4th boundary</text>
+		<rect x="72" y="420" width="225" height="12" rx="6" fill="#273247" />
+		<rect x="72" y="420" width="180" height="12" rx="6" fill="url(#bar)" />
+		<text x="330" y="429" fill="#76e8c1" font-size="22" font-weight="700">2.14×</text>
+		<text x="72" y="482" fill="#dce5f0" font-size="17" font-weight="600">100 clips · every boundary</text>
+		<rect x="72" y="500" width="225" height="12" rx="6" fill="#273247" />
+		<rect x="72" y="500" width="161" height="12" rx="6" fill="url(#bar)" />
+		<text x="330" y="509" fill="#76e8c1" font-size="22" font-weight="700">1.92×</text>
+		<text x="72" y="562" fill="#dce5f0" font-size="17" font-weight="600">100 clips · every 4th boundary · fullscreen card</text>
+		<rect x="72" y="580" width="225" height="12" rx="6" fill="#273247" />
+		<rect x="72" y="580" width="202" height="12" rx="6" fill="url(#bar)" />
+		<text x="330" y="589" fill="#76e8c1" font-size="22" font-weight="700">2.69×</text>
+		<text x="72" y="642" fill="#a9b6c9" font-size="16">Up to 2.71× · 1,000 clips with transitions and a fullscreen card</text>
+	</g>
+	<g transform="translate(884 192)" font-family="Inter, Arial, sans-serif">
+		<rect width="244" height="452" rx="22" fill="#202d43" stroke="#31415b" />
+		<text x="26" y="46" fill="#a9b6c9" font-size="14" font-weight="700" letter-spacing="1.4">HIGHLIGHT</text>
+		<text x="26" y="122" fill="#77e8c2" font-size="57" font-weight="700">2.71×</text>
+		<text x="26" y="156" fill="#f4f7fb" font-size="16" font-weight="600">faster per frame lookup</text>
+		<path d="M26 186H218" stroke="#34445e" />
+		<text x="26" y="229" fill="#a9b6c9" font-size="14">1,000 clips · dense transitions</text>
+		<text x="26" y="272" fill="#f4f7fb" font-size="25" font-weight="700">30.293 → 11.178</text>
+		<text x="26" y="299" fill="#a9b6c9" font-size="15">microseconds per lookup</text>
+		<path d="M26 327H218" stroke="#34445e" />
+		<text x="26" y="365" fill="#77e8c2" font-size="14" font-weight="700">5 PAIRED RUNS</text>
+		<text x="26" y="396" fill="#dce5f0" font-size="15">Output fingerprints matched</text>
+		<text x="26" y="421" fill="#dce5f0" font-size="15">on every benchmark fixture</text>
+	</g>
+</svg>
