@@ -136,18 +136,74 @@ pub(crate) fn rgba_to_nv12(
     height: usize,
     dst: &mut [u8],
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-    if is_x86_feature_detected!("avx2")
-        && rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len())
-    {
-        // SAFETY: AVX2 is enabled on this CPU, and the bounds check covers every
-        // byte the kernel reads or writes, including the width%8 scalar tail.
-        unsafe {
-            rgba_to_nv12_avx2(src, src_stride, width, height, dst);
-        }
+    use rayon::prelude::*;
+
+    if !rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len()) {
+        rgba_to_nv12_scalar(src, src_stride, width, height, dst);
         return;
     }
-    rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    let use_avx2 = is_x86_feature_detected!("avx2");
+
+    let paired_rows = height / 2;
+    let parallel = width * height >= 512 * 512 && paired_rows >= 32;
+    if !parallel {
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+        if use_avx2 {
+            // SAFETY: AVX2 is enabled on this CPU, and `rgba_nv12_bounds_ok`
+            // validated every byte read or written, including the width%8 tail.
+            unsafe {
+                rgba_to_nv12_avx2(src, src_stride, width, height, dst);
+            }
+            return;
+        }
+        rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+        return;
+    }
+
+    let (y_dst, uv_dst) = dst.split_at_mut(width * height);
+    let y_paired = &mut y_dst[..paired_rows * 2 * width];
+    let uv_paired = &mut uv_dst[..paired_rows * width];
+    let num_threads = rayon::current_num_threads().max(1);
+    let pairs_per_band = (paired_rows / num_threads).max(16);
+
+    y_paired
+        .par_chunks_mut(pairs_per_band * 2 * width)
+        .zip(uv_paired.par_chunks_mut(pairs_per_band * width))
+        .enumerate()
+        .for_each(|(band_idx, (y_band, uv_band))| {
+            let start_row = band_idx * pairs_per_band * 2;
+            let band_pairs = uv_band.len() / width;
+            #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+            if use_avx2 {
+                // SAFETY: AVX2 detected; `rgba_nv12_bounds_ok` covers all rows
+                // in `start_row..start_row + band_pairs * 2`, and `y_band`/`uv_band`
+                // are disjoint slices of exact band dimensions.
+                unsafe {
+                    rgba_nv12_avx2::convert_band(
+                        src, src_stride, width, start_row, band_pairs, y_band, uv_band,
+                    );
+                }
+                return;
+            }
+            rgba_to_nv12_band_scalar(
+                src, src_stride, width, start_row, band_pairs, y_band, uv_band,
+            );
+        });
+
+    if !height.is_multiple_of(2) {
+        let row = height - 1;
+        let src_row = &src[row * src_stride..row * src_stride + width * 4];
+        let y_row = &mut y_dst[row * width..height * width];
+        for (pixel, y) in src_row.chunks_exact(4).zip(y_row.iter_mut()) {
+            *y = bt709_luma(
+                i32::from(pixel[0]),
+                i32::from(pixel[1]),
+                i32::from(pixel[2]),
+            );
+        }
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -163,7 +219,6 @@ unsafe fn rgba_to_nv12_avx2(
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn rgba_nv12_bounds_ok(
     src_len: usize,
     src_stride: usize,
@@ -202,6 +257,75 @@ fn rgba_nv12_bounds_ok(
 
 fn rgba_to_nv12_scalar(src: &[u8], src_stride: usize, width: usize, height: usize, dst: &mut [u8]) {
     rgba_to_nv12_rect(src, src_stride, width, height, 0, width, 0, height, dst);
+}
+
+fn rgba_to_nv12_band_scalar(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    start_row: usize,
+    band_pairs: usize,
+    y_band: &mut [u8],
+    uv_band: &mut [u8],
+) {
+    rgba_to_nv12_band_tail_scalar(
+        src, src_stride, width, 0, start_row, band_pairs, y_band, uv_band,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rgba_to_nv12_band_tail_scalar(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    x0: usize,
+    start_row: usize,
+    band_pairs: usize,
+    y_band: &mut [u8],
+    uv_band: &mut [u8],
+) {
+    let tail_w = width - x0;
+    for pair in 0..band_pairs {
+        let r0 = start_row + pair * 2;
+        let r1 = r0 + 1;
+        for (local_row, src_row_idx) in [(pair * 2, r0), (pair * 2 + 1, r1)] {
+            let src_off = src_row_idx * src_stride + x0 * 4;
+            let src_row = &src[src_off..src_off + tail_w * 4];
+            let y_off = local_row * width + x0;
+            let y_row = &mut y_band[y_off..y_off + tail_w];
+            for (pixel, y) in src_row.chunks_exact(4).zip(y_row.iter_mut()) {
+                *y = bt709_luma(
+                    i32::from(pixel[0]),
+                    i32::from(pixel[1]),
+                    i32::from(pixel[2]),
+                );
+            }
+        }
+        let src0 = r0 * src_stride;
+        let src1 = r1 * src_stride;
+        let uv_row = &mut uv_band[pair * width..(pair + 1) * width];
+        for col in (x0 / 2)..(width / 2) {
+            let r = (i32::from(src[src0 + col * 8])
+                + i32::from(src[src0 + col * 8 + 4])
+                + i32::from(src[src1 + col * 8])
+                + i32::from(src[src1 + col * 8 + 4])
+                + 2)
+                / 4;
+            let g = (i32::from(src[src0 + col * 8 + 1])
+                + i32::from(src[src0 + col * 8 + 5])
+                + i32::from(src[src1 + col * 8 + 1])
+                + i32::from(src[src1 + col * 8 + 5])
+                + 2)
+                / 4;
+            let b = (i32::from(src[src0 + col * 8 + 2])
+                + i32::from(src[src0 + col * 8 + 6])
+                + i32::from(src[src1 + col * 8 + 2])
+                + i32::from(src[src1 + col * 8 + 6])
+                + 2)
+                / 4;
+            [uv_row[col * 2], uv_row[col * 2 + 1]] = bt709_chroma(r, g, b);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -339,6 +463,55 @@ mod rgba_nv12_avx2 {
     ) {
         unsafe {
             convert_avx2(src, src_stride, width, height, dst);
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn convert_band(
+        src: &[u8],
+        src_stride: usize,
+        width: usize,
+        start_row: usize,
+        band_pairs: usize,
+        y_band: &mut [u8],
+        uv_band: &mut [u8],
+    ) {
+        let vector_width = (width / 8) * 8;
+        // SAFETY: caller validated that `src` has at least `start_row + band_pairs * 2` rows
+        // and `y_band`/`uv_band` cover `band_pairs * 2 * width` and `band_pairs * width` bytes.
+        unsafe {
+            let coeffs = Coeffs::new();
+            let job = Job {
+                src: src.as_ptr().add(start_row * src_stride),
+                src_stride,
+                y: y_band.as_mut_ptr(),
+                uv: uv_band.as_mut_ptr(),
+                stride: width,
+            };
+            for pair in 0..band_pairs {
+                let y = pair * 2;
+                let mut x = 0;
+                while x + 16 <= vector_width {
+                    kernel8(&job, &coeffs, x, y);
+                    kernel8(&job, &coeffs, x + 8, y);
+                    x += 16;
+                }
+                if x + 8 <= vector_width {
+                    kernel8(&job, &coeffs, x, y);
+                }
+            }
+        }
+        if vector_width < width {
+            super::rgba_to_nv12_band_tail_scalar(
+                src,
+                src_stride,
+                width,
+                vector_width,
+                start_row,
+                band_pairs,
+                y_band,
+                uv_band,
+            );
         }
     }
 
@@ -2761,6 +2934,42 @@ mod tests {
             let speedup = scalar_ms / avx2_ms;
             println!(
                 "| {width}x{height} | {stride} | {scalar_ms:.3} | {avx2_ms:.3} | {speedup:.2}x | {max_diff} |"
+            );
+        }
+    }
+
+    #[test]
+    fn rgba_to_nv12_parallel_matches_scalar_on_odd_sizes_and_padding() {
+        for (width, height) in [(1025usize, 601usize), (1031, 513), (1280, 720)] {
+            let stride = (width * 4).next_multiple_of(256);
+            let src = rgba_frame(width, height, stride);
+            let mut expected = vec![0u8; nv12_len(width, height)];
+            let mut actual = vec![0u8; nv12_len(width, height)];
+            rgba_to_nv12_scalar(&src, stride, width, height, &mut expected);
+            rgba_to_nv12(&src, stride, width, height, &mut actual);
+            assert_eq!(actual, expected, "parallel {width}x{height}");
+
+            let paired_rows = height / 2;
+            let mut band_dst = vec![0u8; nv12_len(width, height)];
+            let (y_dst, uv_dst) = band_dst.split_at_mut(width * height);
+            rgba_to_nv12_band_scalar(
+                &src,
+                stride,
+                width,
+                0,
+                paired_rows,
+                &mut y_dst[..paired_rows * 2 * width],
+                &mut uv_dst[..paired_rows * width],
+            );
+            assert_eq!(
+                &y_dst[..paired_rows * 2 * width],
+                &expected[..paired_rows * 2 * width],
+                "band scalar Y {width}x{height}"
+            );
+            assert_eq!(
+                &uv_dst[..paired_rows * width],
+                &expected[width * height..width * height + paired_rows * width],
+                "band scalar UV {width}x{height}"
             );
         }
     }
