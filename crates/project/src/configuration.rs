@@ -2714,14 +2714,26 @@ impl TimelineConfiguration {
     /// pre-hold arithmetic. A title after the clips runs over the empty
     /// canvas without holding a frame. A title exactly at the end still holds.
     pub fn hold_windows(&self) -> Vec<(f64, f64)> {
+        if self.text_segments.is_empty() {
+            return Vec::new();
+        }
+        self.hold_windows_until(|| self.clips_duration())
+    }
+
+    fn hold_windows_until(&self, clips_end: impl FnOnce() -> f64) -> Vec<(f64, f64)> {
+        let is_hold = |s: &TextSegment| {
+            s.enabled && s.layout == TextLayout::Fullscreen && valid_track_interval(s.start, s.end)
+        };
+        if let [title] = self.text_segments.as_slice() {
+            if !is_hold(title) || title.start > clips_end() + CLOSING_HOLD_TOLERANCE {
+                return Vec::new();
+            }
+            return vec![(title.start, title.end)];
+        }
         let mut windows: Vec<(f64, f64)> = self
             .text_segments
             .iter()
-            .filter(|s| {
-                s.enabled
-                    && s.layout == TextLayout::Fullscreen
-                    && valid_track_interval(s.start, s.end)
-            })
+            .filter(|s| is_hold(s))
             .map(|s| (s.start, s.end))
             .collect();
         if windows.is_empty() {
@@ -2736,21 +2748,28 @@ impl TimelineConfiguration {
                 false
             }
         });
-        let clips_end = self.clips_duration();
+        let clips_end = clips_end();
         let mut held = 0.0;
-        windows.retain(|(start, end)| {
+        for (index, &(start, end)) in windows.iter().enumerate() {
             if start - held > clips_end + CLOSING_HOLD_TOLERANCE {
-                return false;
+                windows.truncate(index);
+                break;
             }
             held += end - start;
-            true
-        });
+        }
         windows
     }
 
     /// Total output seconds inserted by fullscreen text holds.
     pub fn held_duration(&self) -> f64 {
-        self.hold_windows().iter().map(|(s, e)| e - s).sum()
+        self.held_duration_until(|| self.clips_duration())
+    }
+
+    fn held_duration_until(&self, clips_end: impl FnOnce() -> f64) -> f64 {
+        self.hold_windows_until(clips_end)
+            .iter()
+            .map(|(start, end)| end - start)
+            .sum()
     }
 
     pub fn get_frame_mapping(&self, frame_time: f64) -> Option<TimelineFrameMapping<'_>> {
@@ -2976,7 +2995,11 @@ impl TimelineConfiguration {
     }
 
     pub fn video_duration(&self) -> f64 {
-        self.clips_duration() + self.held_duration()
+        let clips_end = self.clips_duration();
+        if self.text_segments.is_empty() {
+            return clips_end;
+        }
+        clips_end + self.held_duration_until(|| clips_end)
     }
 
     /// Output seconds covered by the clips, without fullscreen text holds.
@@ -5913,6 +5936,28 @@ mod tests {
         assert_eq!(timeline.held_duration(), 6.0);
         assert_eq!(timeline.text_segments[0].start, 8.0);
         assert_eq!(timeline.text_segments[3].end, 5.0);
+    }
+
+    #[test]
+    fn video_duration_counts_merged_and_closing_titles_after_transition_overlap() {
+        let mut timeline = timeline_with_transitions(vec![ClipTransition {
+            segment_index: 1,
+            kind: ClipTransitionType::CrossFade,
+            duration: 1.0,
+        }]);
+        timeline.text_segments = vec![fullscreen_text(10.0, 12.0)];
+        assert_eq!(timeline.held_duration().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(timeline.video_duration(), 9.0);
+        timeline.text_segments = vec![
+            fullscreen_text(14.0, 16.0),
+            fullscreen_text(11.0, 12.5),
+            fullscreen_text(1.0, 2.0),
+            fullscreen_text(0.0, 1.5),
+        ];
+        assert_eq!(timeline.hold_windows(), vec![(0.0, 2.0), (11.0, 12.5)]);
+        assert_eq!(timeline.held_duration(), 3.5);
+        assert_eq!(timeline.video_duration(), 12.5);
+        assert_eq!(timeline.duration(), 16.0);
     }
 
     #[test]
