@@ -4756,6 +4756,7 @@ mod tests {
             .decoder()
             .video()
             .unwrap();
+        drop(input);
         decoder.send_packet(&packet).unwrap();
         decoder.send_eof().unwrap();
         let mut frame = ffmpeg::frame::Video::empty();
@@ -4918,16 +4919,26 @@ mod tests {
         };
         let project = root.join("new.cap");
         std::fs::create_dir(&project).unwrap();
-        std::fs::write(project.join("recording-meta.json"), b"{}").unwrap();
+        let metadata = project.join("recording-meta.json");
+        std::fs::write(&metadata, b"{}").unwrap();
         let result = import_video(
             &source,
             &project.join("display.mp4"),
             Some(&project.join("audio.ogg")),
             &project,
-            &|_| std::fs::remove_dir_all(&project).unwrap(),
+            &|_| {
+                // Windows locks the open media files. Removing the metadata alone
+                // signals the same cancellation while the output handles are live.
+                #[cfg(windows)]
+                std::fs::remove_file(&metadata).unwrap();
+                #[cfg(not(windows))]
+                std::fs::remove_dir_all(&project).unwrap();
+            },
             None,
         );
         assert_eq!(result.unwrap_err(), IMPORT_CANCELLED);
+        assert!(!metadata.exists());
+        #[cfg(not(windows))]
         assert!(!project.exists());
         assert!(source.exists());
         std::fs::remove_dir_all(root).unwrap();
