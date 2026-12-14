@@ -98,7 +98,7 @@ test("brands: the publish key's spaces wear PUBLISH_BRAND; owner spaces wear the
 
 	const unknown = await space(on, owner, { brand: "acme" });
 	assert.equal(unknown.status, 400);
-	assert.equal(unknown.body.error, `A brand is one of ${fork.slug}, jacks.`);
+	assert.equal(unknown.body.error, `A brand is one of ${fork.slug}, jacks, sengi, mezze, potluck.`);
 
 	const overridden = await space(on, publisher, { brand: fork.slug });
 	assert.equal(overridden.status, 400);

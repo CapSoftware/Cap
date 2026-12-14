@@ -25,6 +25,9 @@ pub struct UploadArgs {
     /// Days until the link expires (1-30); defaults to the sharing setting
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=30))]
     expires_in_days: Option<u32>,
+    /// Brand the share wears on a sharing server that knows it (jacks, sengi, mezze, potluck)
+    #[arg(long)]
+    brand: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 }
@@ -150,6 +153,7 @@ impl UploadArgs {
             if let Some(days) = self.expires_in_days {
                 client = client.expiring_in_days(days);
             }
+            client = client.with_brand(self.brand.clone());
             let (file_path, content_type) = match shared_file_type(&self.file) {
                 Some(content_type) if self.file.is_file() => (self.file.clone(), content_type),
                 _ => (self.resolve_upload_file().await?, "video/mp4"),
@@ -181,6 +185,9 @@ impl UploadArgs {
         }
         if self.expires_in_days.is_some() {
             return Err("--expires-in-days needs a sharing server.".to_string());
+        }
+        if self.brand.is_some() {
+            return Err("--brand needs a sharing server.".to_string());
         }
         let file_path = self.resolve_upload_file().await?;
         let meta = probe_video_meta(&file_path)?;

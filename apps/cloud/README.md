@@ -313,3 +313,13 @@ To watch one, open `https://YOUR_SERVER/rewind/REPORT_ID` and enter the owner cr
 `npm run check` regenerates binding types, typechecks, tests real R2 multipart/range/authorization/revocation behavior and the feedback API's origin, size, rate-limit, owner-access and delete rules, the rewind's size, format, owner-only read, delete and replay-page rules, and packages a deployment dry run. `worker-configuration.d.ts` is generated, never edited manually. Native CI checks the shared Rust client, desktop and CLI and builds an isolated macOS preview.
 
 The platform roadmap and capture handoff contract are in [CLOUD-PLATFORM.md](../../CLOUD-PLATFORM.md). Source remains available under the repository's [license](../../LICENSE).
+
+### Share brands
+
+A share can wear a product's brand (`worm`, `jacks`, `sengi`, `mezze`, `potluck`; `src/brands.ts`): the viewer's name, icon, home link and top bar, the tab icon, the og/twitter tags and `/s/<id>/card`. Name it on create with an optional `brand` (unknown ids are ignored; none keeps the default look), or set it later with the upload credential: `PUT /api/v1/shares/<id>/brand` with `{"brand":"sengi"}` (`{"brand":null}` clears it; unknown ids are a 400). `cap upload <file> --brand <id>` passes it on create. Re-brand an existing link:
+
+```sh
+curl -fsS -X PUT "https://capux.jaxtrell.workers.dev/api/v1/shares/<id>/brand" -H "Authorization: Bearer $UPLOAD_TOKEN" -H "Content-Type: application/json" -d '{"brand":"sengi"}'
+```
+
+Logos are the products' own: Sengi `site/public/sengi/icon-512.png` (claycantrell/sengi), Potluck `site/public/icon-512.png` (sengirunners/potluck), Mezze `docs/brand/mezze-icon/GitHubLogo-1024.png` (sengirunners/peoplescommune), jacks the existing icon.

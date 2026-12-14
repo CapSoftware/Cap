@@ -201,6 +201,7 @@ pub struct SharingClient {
     base: Url,
     token: String,
     days: u32,
+    brand: Option<String>,
 }
 
 impl SharingClient {
@@ -227,11 +228,17 @@ impl SharingClient {
             base,
             token,
             days: settings.expires_in_days.clamp(1, 30),
+            brand: None,
         })
     }
 
     pub fn expiring_in_days(mut self, days: u32) -> Self {
         self.days = days.clamp(1, 30);
+        self
+    }
+
+    pub fn with_brand(mut self, brand: Option<String>) -> Self {
+        self.brand = brand.filter(|id| !id.is_empty());
         self
     }
 
@@ -261,9 +268,20 @@ impl SharingClient {
             return Err("Share a video or image smaller than 20 GB.".into());
         }
         cancelled(cancel)?;
-        let prepared: Prepared = decode(self.http.post(self.url("api/v1/shares")).bearer_auth(&self.token)
-            .json(&serde_json::json!({ "title": title.chars().take(240).collect::<String>(), "contentType": content_type, "size": size, "expiresInDays": self.days }))
-            .send().await.map_err(|_| "Could not reach your sharing server.")?).await?;
+        let mut body = serde_json::json!({ "title": title.chars().take(240).collect::<String>(), "contentType": content_type, "size": size, "expiresInDays": self.days });
+        if let Some(brand) = &self.brand {
+            body["brand"] = serde_json::Value::String(brand.clone());
+        }
+        let prepared: Prepared = decode(
+            self.http
+                .post(self.url("api/v1/shares"))
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| "Could not reach your sharing server.")?,
+        )
+        .await?;
         let prefix = format!("/s/{}#", prepared.id);
         let capability = prepared
             .share_path

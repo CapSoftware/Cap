@@ -498,3 +498,24 @@ iframe.page {
 		color: #ffe29a;
 	}
 }
+body[data-brand="jacks"] {
+	--accent: #2f6bb0;
+}
+body[data-brand="sengi"] {
+	--accent: #075ee5;
+}
+body[data-brand="mezze"] {
+	--accent: #5e7a2c;
+}
+body[data-brand="potluck"] {
+	--accent: #c8402f;
+}
+body[data-brand="jacks"]::before,
+body[data-brand="sengi"]::before,
+body[data-brand="mezze"]::before,
+body[data-brand="potluck"]::before {
+	content: "";
+	display: block;
+	height: 4px;
+	background: var(--accent);
+}

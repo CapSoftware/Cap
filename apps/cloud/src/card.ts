@@ -32,7 +32,11 @@ const TEXT_WIDTH = CARD_WIDTH - MARGIN * 2;
 const BACKGROUND: Rgb = [0xf5, 0xf7, 0xfb];
 const INK: Rgb = [0x19, 0x23, 0x37];
 const MUTED: Rgb = [0x52, 0x60, 0x78];
-const ACCENT: Rgb = [0x24, 0x5d, 0xe8];
+const accentOf = (brand: Brand): Rgb => [
+	Number.parseInt(brand.color.slice(1, 3), 16),
+	Number.parseInt(brand.color.slice(3, 5), 16),
+	Number.parseInt(brand.color.slice(5, 7), 16),
+];
 
 let atlas: Atlas | undefined;
 
@@ -269,6 +273,6 @@ export async function renderCard(
 		canvas.text(font, body, line, MARGIN, baseline, MUTED);
 		baseline += bodyLeading;
 	}
-	canvas.fill(0, CARD_HEIGHT - 14, CARD_WIDTH, 14, ACCENT);
+	canvas.fill(0, CARD_HEIGHT - 14, CARD_WIDTH, 14, accentOf(brand));
 	return png(canvas);
 }

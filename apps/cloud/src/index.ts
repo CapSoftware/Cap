@@ -1,4 +1,11 @@
-import { type Brand, brandOf, DEFAULT_BRAND, fillBrand } from "./brands";
+import {
+	type Brand,
+	BRANDS,
+	brandOf,
+	DEFAULT_BRAND,
+	fillBrand,
+	knownBrand,
+} from "./brands";
 import {
 	answerToken,
 	ownerAnswers,
@@ -64,6 +71,7 @@ interface Share {
 	answerHash?: string;
 	spaceSlug?: string;
 	publishKey?: true;
+	brand?: string;
 }
 
 const SELF_HOSTED_OWNER = "self-hosted-owner";
@@ -312,6 +320,10 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 			: parseCommentBinding(body.comments);
 	const description = parseDescription(body.description, contentType);
 	const origin = shareOrigin(request, env);
+	const brand =
+		body.space === undefined && !who.publish && knownBrand(body.brand)
+			? body.brand
+			: undefined;
 	const space =
 		published ??
 		(body.space === undefined
@@ -362,6 +374,7 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 			: {}),
 		...(space ? { spaceSlug: space.slug } : {}),
 		...(who.publish ? { publishKey: true as const } : {}),
+		...(brand ? { brand } : {}),
 	};
 	const sharePath = space ? `/${space.slug}` : `/s/${id}#${token}`;
 	const shareUrl = space
@@ -605,6 +618,23 @@ function pngSize(bytes: Uint8Array): { width: number; height: number } {
 		: { width: 0, height: 0 };
 }
 
+async function putBrand(
+	request: Request,
+	env: RuntimeEnv,
+	share: Share,
+): Promise<Response> {
+	const { brand } = await json(request);
+	if (brand !== null && !knownBrand(brand))
+		throw new HttpError(400, "Choose a known brand id, or null for the default.");
+	if (share.spaceSlug)
+		throw new HttpError(409, "A space wears the brand it was made with.");
+	if (!share.ready)
+		throw new HttpError(409, "Brand a share once it is published.");
+	const next: Share = { ...share, brand: brand ?? undefined };
+	await env.MEDIA.put(`shares/${share.id}.json`, JSON.stringify(next));
+	return response({ id: share.id, brand: next.brand ?? null });
+}
+
 async function putShareCard(
 	request: Request,
 	env: RuntimeEnv,
@@ -672,6 +702,19 @@ async function slugBrand(env: RuntimeEnv, slug: string): Promise<Brand> {
 	}
 }
 
+const generatedCardKey = (id: string, brand: Brand) =>
+	brand === DEFAULT_BRAND
+		? `generated-cards/${id}`
+		: `generated-cards/${id}-${brand.id}`;
+
+async function shareBrand(env: RuntimeEnv, id: string): Promise<Brand> {
+	try {
+		return brandOf((await load(env, id)).brand);
+	} catch {
+		return DEFAULT_BRAND;
+	}
+}
+
 interface Preview {
 	title: string;
 	brand: Brand;
@@ -720,16 +763,18 @@ async function livePreview(
 		const share = await load(env, id);
 		if (!share.ready || share.spaceSlug) return;
 		const page = share.contentType === PAGE_TYPE;
+		const brand = brandOf(share.brand);
+		const branded = brand !== DEFAULT_BRAND;
 		const card =
 			(await previewCard(env, id)) ??
-			(page ? drawnCard(`generated-cards/${id}`) : undefined);
+			(page ? drawnCard(generatedCardKey(id, brand)) : undefined);
 		if (!card) return;
 		return {
 			...card,
 			title: share.title,
-			brand: DEFAULT_BRAND,
+			brand,
 			...(page ? { description: share.description ?? PAGE_DESCRIPTION } : {}),
-			image: `/s/${id}/card`,
+			image: `/s/${id}/card${branded ? `?v=${brand.id}` : ""}`,
 		};
 	} catch {
 		// A storage error must not fail the viewer page for people who hold the key.
@@ -989,7 +1034,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 	if (url.pathname === "/api/v1/shares" && request.method === "POST")
 		return create(request, env);
 	const match =
-		/^\/api\/v1\/shares\/([a-f0-9-]{36})(?:\/(access|answers|comments|media|page|metadata|captions|card|complete|parts\/(\d+)))?$/.exec(
+		/^\/api\/v1\/shares\/([a-f0-9-]{36})(?:\/(access|answers|comments|media|page|metadata|captions|brand|card|complete|parts\/(\d+)))?$/.exec(
 			url.pathname,
 		);
 	if (match) {
@@ -1010,7 +1055,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		const writing =
 			request.method === "DELETE" ||
 			(request.method === "PUT" &&
-				(action === "captions" || action === "card")) ||
+				(action === "captions" || action === "card" || action === "brand")) ||
 			action === "complete" ||
 			part !== undefined;
 		const who = writing ? await caller(request, env) : undefined;
@@ -1045,10 +1090,12 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 				`media/${id}`,
 				`captions/${id}`,
 				`cards/${id}`,
-				`generated-cards/${id}`,
+				...Object.values(BRANDS).map((brand) => generatedCardKey(id, brand)),
 			]);
 			return new Response(null, { status: 204 });
 		}
+		if (request.method === "PUT" && action === "brand")
+			return putBrand(request, env, share);
 		if (request.method === "PUT" && action === "captions")
 			return putCaptions(request, env, share);
 		if (request.method === "PUT" && action === "card")
@@ -1187,17 +1234,21 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 	const headers = new Headers(asset.headers);
 	headers.delete("content-length");
 	headers.delete("etag");
-	const brand =
-		spaceView && spaceSlug ? await slugBrand(env, spaceSlug) : DEFAULT_BRAND;
-	const page = new Response(fillBrand(await asset.text(), brand, url.origin), {
-		status: asset.status,
-		headers,
-	});
 	const preview = viewerId
 		? await livePreview(env, viewerId)
 		: spaceView && spaceSlug
 			? await spacePreview(env, spaceSlug)
 			: undefined;
+	const brand =
+		spaceView && spaceSlug
+			? await slugBrand(env, spaceSlug)
+			: viewerId
+				? (preview?.brand ?? (await shareBrand(env, viewerId)))
+				: DEFAULT_BRAND;
+	const page = new Response(fillBrand(await asset.text(), brand, url.origin), {
+		status: asset.status,
+		headers,
+	});
 	if (preview) return withPreview(page, url.origin, preview);
 	return spaceView && spaceSlug
 		? withSlugPreview(page, spaceSlug, brand)
