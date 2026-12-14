@@ -14,6 +14,7 @@ use tokio::runtime::Handle as TokioHandle;
 #[derive(Clone)]
 pub struct KeyframeIndex {
     keyframes: Vec<(u32, f64)>,
+    sample_secs: Vec<f64>,
     time_base: ffmpeg::Rational,
     fps: f64,
     duration_secs: f64,
@@ -21,6 +22,8 @@ pub struct KeyframeIndex {
     width: u32,
     height: u32,
 }
+
+type SampleTimes = (Vec<(u32, f64)>, Vec<f64>);
 
 fn ticks_to_secs(ticks: i64, time_base: ffmpeg::Rational) -> f64 {
     ticks as f64 * time_base.numerator() as f64 / time_base.denominator() as f64
@@ -35,7 +38,7 @@ fn container_keyframes(
     stream: &avformat::stream::Stream,
     fps: f64,
     duration_secs: f64,
-) -> Option<Vec<(u32, f64)>> {
+) -> Option<SampleTimes> {
     let time_base = stream.time_base();
     let raw = unsafe { stream.as_ptr() };
     if unsafe { (*(*raw).codecpar).video_delay } > 0 {
@@ -47,6 +50,7 @@ fn container_keyframes(
     }
 
     let mut keyframes = Vec::new();
+    let mut samples = Vec::with_capacity(count as usize);
     let mut last_secs = f64::MIN;
     for index in 0..count {
         let entry =
@@ -54,6 +58,9 @@ fn container_keyframes(
         let secs = ticks_to_secs(entry.timestamp, time_base);
         last_secs = last_secs.max(secs);
         let flags = entry.flags();
+        if flags & ffmpeg::ffi::AVINDEX_DISCARD_FRAME == 0 {
+            samples.push(secs);
+        }
         if flags & ffmpeg::ffi::AVINDEX_KEYFRAME != 0 {
             keyframes.push(((secs * fps).round() as u32, secs));
         }
@@ -61,10 +68,20 @@ fn container_keyframes(
 
     let covers_stream =
         duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
-    (covers_stream && !keyframes.is_empty()).then_some(keyframes)
+    (covers_stream && !keyframes.is_empty()).then(|| (keyframes, sorted_samples(samples)))
+}
+
+fn sorted_samples(mut samples: Vec<f64>) -> Vec<f64> {
+    samples.retain(|secs| secs.is_finite());
+    samples.sort_by(f64::total_cmp);
+    samples.dedup();
+    samples.shrink_to_fit();
+    samples
 }
 
 const INDEX_COVERAGE_SLACK_SECS: f64 = 1.0;
+
+const SAMPLE_MATCH_TOLERANCE_SECS: f64 = 1e-3;
 
 const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -183,16 +200,23 @@ fn scan_keyframes(
     stream_index: usize,
     time_base: ffmpeg::Rational,
     fps: f64,
-) -> Vec<(u32, f64)> {
+) -> SampleTimes {
     let mut keyframes = Vec::new();
+    let mut samples = Vec::new();
     for (stream, packet) in input.packets() {
-        if stream.index() != stream_index || !packet.is_key() {
+        if stream.index() != stream_index {
+            continue;
+        }
+        if let Some(pts) = packet.pts() {
+            samples.push(ticks_to_secs(pts, time_base));
+        }
+        if !packet.is_key() {
             continue;
         }
         let time_secs = ticks_to_secs(packet.pts().unwrap_or(0), time_base);
         keyframes.push(((time_secs * fps).round() as u32, time_secs));
     }
-    keyframes
+    (keyframes, sorted_samples(samples))
 }
 
 impl KeyframeIndex {
@@ -259,8 +283,8 @@ impl KeyframeIndex {
         };
 
         let from_container = indexed.is_some();
-        let keyframes = match indexed {
-            Some(keyframes) => keyframes,
+        let (keyframes, sample_secs) = match indexed {
+            Some(indexed) => indexed,
             None => scan_keyframes(&mut input, stream_index, time_base, fps),
         };
 
@@ -277,6 +301,7 @@ impl KeyframeIndex {
 
         Ok(Self {
             keyframes,
+            sample_secs,
             time_base,
             fps,
             duration_secs,
@@ -298,8 +323,14 @@ impl KeyframeIndex {
                 ((secs * fps).round() as u32, secs)
             })
             .collect();
+        let sample_secs = script
+            .frames
+            .iter()
+            .map(|frame| script.secs(frame.pts))
+            .collect();
         Self {
             keyframes,
+            sample_secs,
             time_base: ffmpeg::Rational::new(script.time_base.0, script.time_base.1),
             fps,
             duration_secs: script.duration_secs(),
@@ -391,6 +422,34 @@ impl KeyframeIndex {
 
     pub fn duration_secs(&self) -> f64 {
         self.duration_secs
+    }
+
+    /// How long the container presents the sample at `pts_secs`, which must
+    /// be one of the stream's own sample times.
+    pub fn sample_duration_at(&self, pts_secs: f64) -> Option<f64> {
+        if !pts_secs.is_finite() {
+            return None;
+        }
+        let samples = &self.sample_secs;
+        let after = samples.partition_point(|&secs| secs < pts_secs);
+        let index = [after.checked_sub(1), Some(after)]
+            .into_iter()
+            .flatten()
+            .filter(|&index| index < samples.len())
+            .min_by(|&a, &b| {
+                (samples[a] - pts_secs)
+                    .abs()
+                    .total_cmp(&(samples[b] - pts_secs).abs())
+            })?;
+        if (samples[index] - pts_secs).abs() > SAMPLE_MATCH_TOLERANCE_SECS {
+            return None;
+        }
+        let end = samples
+            .get(index + 1)
+            .copied()
+            .unwrap_or(samples[0] + self.duration_secs);
+        let duration = end - samples[index];
+        (duration.is_finite() && duration > 0.0).then_some(duration)
     }
 
     pub fn keyframe_count(&self) -> usize {
@@ -769,6 +828,7 @@ mod tests {
     fn seek_index(keyframes: Keyframes) -> Arc<KeyframeIndex> {
         Arc::new(KeyframeIndex {
             keyframes,
+            sample_secs: Vec::new(),
             time_base: ffmpeg::Rational::new(1, 600),
             fps: 2.0,
             duration_secs: 8.0,
@@ -814,6 +874,11 @@ mod tests {
     }
 
     fn both_indexes(path: &Path) -> Option<(Option<Keyframes>, Keyframes)> {
+        let (indexed, scanned) = both_sample_indexes(path)?;
+        Some((indexed.map(|(keyframes, _)| keyframes), scanned.0))
+    }
+
+    fn both_sample_indexes(path: &Path) -> Option<(Option<SampleTimes>, SampleTimes)> {
         ffmpeg::init().unwrap();
         let mut input = avformat::input(path).ok()?;
         let (stream_index, time_base, fps, indexed) = {
@@ -828,6 +893,77 @@ mod tests {
         };
         let scanned = scan_keyframes(&mut input, stream_index, time_base, fps);
         Some((indexed, scanned))
+    }
+
+    fn sample_index(sample_secs: Vec<f64>, duration_secs: f64) -> KeyframeIndex {
+        KeyframeIndex {
+            sample_secs,
+            duration_secs,
+            ..(*seek_index(Vec::new())).clone()
+        }
+    }
+
+    fn assert_close(actual: Option<f64>, expected: f64) {
+        let actual = actual.expect("a sample duration");
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn sample_durations_follow_variable_frame_timing() {
+        let index = sample_index(vec![0.0, 0.1, 0.35, 0.4], 0.5);
+        assert_close(index.sample_duration_at(0.0), 0.1);
+        assert_close(index.sample_duration_at(0.1), 0.25);
+        assert_close(index.sample_duration_at(0.35), 0.05);
+        assert_close(index.sample_duration_at(0.4), 0.1);
+        assert_close(index.sample_duration_at(0.3504), 0.05);
+    }
+
+    #[test]
+    fn sample_durations_are_only_given_for_the_streams_own_samples() {
+        let index = sample_index(vec![0.0, 0.1, 0.35, 0.4], 0.4);
+        assert_eq!(index.sample_duration_at(0.2), None);
+        assert_eq!(index.sample_duration_at(5.0), None);
+        assert_eq!(index.sample_duration_at(-1.0), None);
+        assert_eq!(index.sample_duration_at(f64::NAN), None);
+        assert_eq!(index.sample_duration_at(0.4), None);
+        assert_eq!(sample_index(Vec::new(), 1.0).sample_duration_at(0.0), None);
+    }
+
+    #[test]
+    fn sample_table_and_packet_scan_give_the_same_sample_durations() {
+        ffmpeg::init().unwrap();
+        for (fixture, from_table) in [
+            ("h264-no-reordering.mp4", true),
+            ("h264-varying-composition-offset.mp4", false),
+            ("h264-decoder-lifecycle.mp4", false),
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(fixture);
+            let (indexed, scanned) = both_sample_indexes(&path).unwrap();
+            assert_eq!(indexed.is_some(), from_table, "{fixture}");
+            if let Some((_, samples)) = &indexed {
+                assert_eq!(*samples, scanned.1, "{fixture}");
+            }
+            let index = KeyframeIndex::build(&path).unwrap();
+            assert_eq!(index.sample_secs, scanned.1, "{fixture}");
+            assert!(!index.sample_secs.is_empty(), "{fixture}");
+            for (position, secs) in index.sample_secs.iter().enumerate() {
+                let end = index
+                    .sample_secs
+                    .get(position + 1)
+                    .copied()
+                    .unwrap_or(index.sample_secs[0] + index.duration_secs);
+                assert_close(index.sample_duration_at(*secs), end - secs);
+            }
+        }
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-no-reordering.mp4");
+        let index = KeyframeIndex::build(&path).unwrap();
+        assert_eq!(index.sample_secs.len(), 90);
+        for secs in &index.sample_secs {
+            assert_close(index.sample_duration_at(*secs), 1.0 / 30.0);
+        }
     }
 
     #[test]

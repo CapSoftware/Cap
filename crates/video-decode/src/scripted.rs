@@ -105,6 +105,7 @@ pub(crate) struct ScriptState {
     ffmpeg_failures: Mutex<Vec<usize>>,
     hardware_failures: Mutex<Vec<usize>>,
     hardware_falls_back: AtomicBool,
+    omits_sample_durations: AtomicBool,
     #[cfg(target_os = "macos")]
     samples: Mutex<HashMap<usize, avf::SharedSample>>,
 }
@@ -258,6 +259,14 @@ impl Registration {
             .hardware_falls_back
             .store(true, Ordering::Relaxed);
     }
+
+    /// The native reader vends samples with an invalid duration, as
+    /// AVAssetReader does for ScreenCaptureKit recordings.
+    pub fn omit_native_sample_durations(&self) {
+        self.state
+            .omits_sample_durations
+            .store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Registration {
@@ -289,6 +298,7 @@ pub fn register_with_stream_start(script: Script, stream_start: i64) -> Registra
         ffmpeg_failures: Mutex::new(Vec::new()),
         hardware_failures: Mutex::new(Vec::new()),
         hardware_falls_back: AtomicBool::new(false),
+        omits_sample_durations: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         samples: Mutex::new(HashMap::new()),
     });
@@ -504,7 +514,11 @@ mod avf {
                 .frames
                 .get(index + 1)
                 .map_or(script.end_pts(), |next| next.pts);
-            let duration = cm::Time::new((end - frame.pts) * num as i64, den);
+            let duration = if self.state.omits_sample_durations.load(Ordering::Relaxed) {
+                cm::Time::invalid()
+            } else {
+                cm::Time::new((end - frame.pts) * num as i64, den)
+            };
 
             let mut pixel_buf = cv::PixelBuf::new(
                 FRAME_WIDTH as usize,

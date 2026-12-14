@@ -1098,7 +1098,15 @@ impl AVAssetReaderDecoder {
                         pts_to_frame(frame.pts().value, Rational::new(1, frame.pts().scale), fps);
                     let current_secs = frame.pts().value as f64 / f64::from(frame.pts().scale);
 
-                    let duration_secs = frame.duration().as_secs();
+                    let duration_secs = Some(frame.duration().as_secs())
+                        .filter(|secs| secs.is_finite() && *secs > 0.0)
+                        .or_else(|| {
+                            decoder
+                                .keyframe_index
+                                .as_ref()?
+                                .sample_duration_at(current_secs)
+                        })
+                        .unwrap_or(0.0);
                     let vended_before = decoder.prev_vended;
                     if let Some(prev) = vended_before
                         && current_frame > prev + 1

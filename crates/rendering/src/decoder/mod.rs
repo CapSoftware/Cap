@@ -4324,6 +4324,63 @@ mod managed_worker_tests {
         join.join().unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_clip_frames_without_reader_durations_skip_software_verification() {
+        let pts: Vec<i64> = (0..120)
+            .filter(|index| !(20..23).contains(index) && !(50..60).contains(index))
+            .map(|index| (index * 1_500 - index % 7).max(0))
+            .collect();
+        let script = cap_video_decode::scripted::Script {
+            time_base: (1, 90_000),
+            frames: pts
+                .iter()
+                .enumerate()
+                .map(|(index, &pts)| cap_video_decode::scripted::ScriptFrame {
+                    pts,
+                    keyframe: index % 30 == 0,
+                })
+                .collect(),
+            last_duration: 1_500,
+        };
+        let end = script.duration_secs();
+        let registration = cap_video_decode::scripted::register(script);
+        registration.omit_native_sample_durations();
+        let decoder = spawn_decoder("screen", registration.path().to_owned(), 60, 0.0, false)
+            .await
+            .unwrap();
+        for request in 0..120u32 {
+            let expected = pts
+                .iter()
+                .rposition(|&pts| pts <= i64::from(request) * 1_500)
+                .map(|index| index as u32);
+            let frame = decoder
+                .get_frame_for_clip(request as f32 / 60.0, request == 0, end)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&frame), expected, "request {request}");
+        }
+        assert_eq!(decoder.decoder_type(), DecoderType::AVAssetReader);
+        let verifier = decoder.preview_verifier.as_ref().unwrap();
+        assert!(verifier.decoder.get().is_none());
+    }
+
+    #[test]
+    fn container_sample_durations_only_cover_their_own_presentation() {
+        let sample = |secs: f64, duration_secs: f64| SamplePresentation {
+            secs,
+            duration_secs,
+            verified_clip: false,
+            verified_start: false,
+            damaged: false,
+        };
+        assert!(sample(0.105, 0.025).covers_clip_time(0.1167, 60, 1.0));
+        assert!(!sample(0.105, 0.0).covers_clip_time(0.1167, 60, 1.0));
+        assert!(!sample(0.0, 1.0 / 30.0).covers_clip_time(5.0, 30, f64::INFINITY));
+        assert!(!sample(0.105, 0.005).covers_clip_time(0.1167, 60, 1.0));
+    }
+
     /// A decode error leaves no correct picture for the samples after it until
     /// the next keyframe. An export must then get the exact frame or an error,
     /// never an older picture passed off as the frame on screen.
