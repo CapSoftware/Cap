@@ -2490,6 +2490,17 @@ impl DirectPlayback {
             let count = count.min(frames * 2 - channel);
             let available = if channel == 0
                 && count.is_multiple_of(2)
+                && self.second.is_none()
+                && self.first.data.channels() == 1
+                && let Some(mono) = self.first.slice(start / 2, frames)
+            {
+                for (sample, out) in mono.iter().zip(remaining[..count].chunks_exact_mut(2)) {
+                    let center = convert((0.0 + sample * 0.707).clamp(-1.0, 1.0));
+                    out.fill(center);
+                }
+                count
+            } else if channel == 0
+                && count.is_multiple_of(2)
                 && let Some(second) = &self.second
                 && self.first.data.channels() == 1
                 && second.data.channels() == 2
@@ -6017,31 +6028,30 @@ mod tests {
                 no_offset,
             )
         };
-        let segments = vec![AudioSegment {
-            tracks: vec![
-                track(vec![-0.0, -0.5, 1.0, -1.0, 0.8, -0.4], 1),
-                track(
-                    vec![
-                        -0.0, 0.0, 0.125, -0.5, -0.25, 0.5, -0.5, 0.25, 1.0, -1.0, -0.1, 0.9,
-                    ],
-                    2,
-                ),
+        let mic = track(vec![-0.0, -0.5, 1.0, -1.0, 0.8, -0.4, 2.0, -2.0], 1);
+        let system = track(
+            vec![
+                -0.0, 0.0, 0.125, -0.5, -0.25, 0.5, -0.5, 0.25, 1.0, -1.0, -0.1, 0.9,
             ],
-        }];
-        let expected = reference_progressive_render(
-            segments.clone(),
-            MusicTracks::new(),
-            &project,
-            stereo_48k(),
-            1.0,
-            0.0,
+            2,
         );
-        let mut source =
-            DirectPlayback::new(&segments, &project, stereo_48k(), 1.0, 0.0, expected.len())
-                .unwrap();
-        let mut actual = [f32::NAN; 12];
-        source.fill(&mut actual, 0.0, std::convert::identity);
-        assert_bit_identical(&actual, &expected[..12], "mono and stereo");
+        for tracks in [vec![mic.clone(), system], vec![mic]] {
+            let segments = vec![AudioSegment { tracks }];
+            let expected = reference_progressive_render(
+                segments.clone(),
+                MusicTracks::new(),
+                &project,
+                stereo_48k(),
+                1.0,
+                0.0,
+            );
+            let mut source =
+                DirectPlayback::new(&segments, &project, stereo_48k(), 1.0, 0.0, expected.len())
+                    .unwrap();
+            let mut actual = [f32::NAN; 16];
+            source.fill(&mut actual, 0.0, std::convert::identity);
+            assert_bit_identical(&actual, &expected[..actual.len()], "mono and stereo");
+        }
     }
 
     #[test]
