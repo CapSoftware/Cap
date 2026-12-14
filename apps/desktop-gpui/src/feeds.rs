@@ -463,10 +463,8 @@ struct CameraPreviewWorkerConfig {
     target: Arc<AtomicU64>,
 }
 
-/// The smallest exact fraction (1/2 to 1/4) of the camera frame that still
-/// covers the bubble's device pixels. Integer divisors keep the frame's
-/// aspect exact, so the bubble's size, which follows that aspect, cannot
-/// oscillate as the preview resolution changes.
+/// Integer divisors keep the frame's aspect exact: the bubble's size follows
+/// that aspect, so a rounded one could resize it on every frame.
 #[cfg(any(not(target_os = "macos"), test))]
 fn bubble_preview_dims(source: (u32, u32), target: (u32, u32)) -> Option<(u32, u32)> {
     let (width, height) = source;
@@ -2592,6 +2590,56 @@ mod tests {
             Some((640, 360))
         );
         assert_eq!(bubble_preview_dims((1279, 720), (230, 230)), None);
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --release --ignored --nocapture"]
+    fn bench_camera_preview_full_size_against_bubble_size() {
+        ffmpeg::init().unwrap();
+        println!("median of 31 after 5 warmup runs, per frame");
+        for format in [
+            ffmpeg::format::Pixel::YUYV422,
+            ffmpeg::format::Pixel::NV12,
+            ffmpeg::format::Pixel::YUVJ420P,
+        ] {
+            let mut frame = ffmpeg::frame::Video::new(format, 1920, 1080);
+            let mut seed = 0x9e37_79b9u32;
+            for plane in 0..frame.planes() {
+                for byte in frame.data_mut(plane) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *byte = (seed >> 24) as u8;
+                }
+            }
+            let mut time = |max_dims: Option<(u32, u32)>| {
+                let mut scaler = None;
+                for _ in 0..5 {
+                    camera_preview_image(&frame, &mut scaler, true, max_dims).unwrap();
+                }
+                let mut samples: Vec<f64> = (0..31)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        std::hint::black_box(
+                            camera_preview_image(&frame, &mut scaler, true, max_dims).unwrap(),
+                        );
+                        start.elapsed().as_secs_f64() * 1e3
+                    })
+                    .collect();
+                samples.sort_by(f64::total_cmp);
+                samples[15]
+            };
+            let full = time(None);
+            println!("{format:?} 1920x1080 full size (before): {full:.3} ms");
+            for (label, bubble) in [("1x", 230), ("1.5x", 345), ("2x", 460)] {
+                let dims = bubble_preview_dims((1920, 1080), (bubble, bubble));
+                let after = time(dims);
+                println!(
+                    "{format:?} default bubble at {label} scale -> {dims:?}: {after:.3} ms, x{:.1}",
+                    full / after
+                );
+            }
+        }
     }
 }
 

@@ -396,10 +396,9 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     true
 }
 
-// Plain Rust that LLVM vectorizes for the baseline ISA (NEON on aarch64, SSE4.1 or
-// SSE2 on x86-64 without AVX2), with the fixed-point arithmetic of `convert_range`
-// and `convert_box2`, bit for bit. Each pass is one flat loop over one channel
-// layout: luma per pixel, 2×2 sums into per-channel `u16` tiles, chroma per sum.
+// Plain Rust that LLVM vectorizes for NEON and SSE4.1, bit for bit with
+// `convert_range` and `convert_box2`. Each pass is one flat loop: the 2×2 block
+// loop this replaced compiled to scalar code on aarch64.
 mod portable {
     use super::*;
 
