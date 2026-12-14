@@ -2760,6 +2760,29 @@ impl TimelineConfiguration {
         windows
     }
 
+    /// The same windows as [`Self::hold_windows`], without building the sorted
+    /// vector when a project has no fullscreen title or a single one. The
+    /// frame mapping and the cursor visibility ask for them once per rendered
+    /// frame, so the common projects skip that allocation entirely.
+    fn hold_windows_inline(&self) -> HoldWindows {
+        match self.text_segments.as_slice() {
+            [] => HoldWindows::Empty,
+            [title] => match self.single_hold_window(title) {
+                Some(window) => HoldWindows::One(window),
+                None => HoldWindows::Empty,
+            },
+            _ => HoldWindows::Many(self.hold_windows()),
+        }
+    }
+
+    fn single_hold_window(&self, title: &TextSegment) -> Option<(f64, f64)> {
+        let is_hold = title.enabled
+            && title.layout == TextLayout::Fullscreen
+            && valid_track_interval(title.start, title.end);
+        (is_hold && title.start <= self.clips_duration() + CLOSING_HOLD_TOLERANCE)
+            .then_some((title.start, title.end))
+    }
+
     /// Total output seconds inserted by fullscreen text holds.
     pub fn held_duration(&self) -> f64 {
         self.held_duration_until(|| self.clips_duration())
@@ -2776,13 +2799,14 @@ impl TimelineConfiguration {
         if self.text_segments.is_empty() {
             return self.get_frame_mapping_unheld(frame_time);
         }
-        let holds = self.hold_windows();
+        let holds = self.hold_windows_inline();
+        let holds = holds.as_slice();
         if holds.is_empty() {
             return self.get_frame_mapping_unheld(frame_time);
         }
 
-        if let Some((hold_start, hold_end)) = active_hold_window(&holds, frame_time) {
-            let effective = hold_start - held_time_before(&holds, hold_start);
+        if let Some((hold_start, hold_end)) = active_hold_window(holds, frame_time) {
+            let effective = hold_start - held_time_before(holds, hold_start);
             let source = match self.get_frame_mapping_unheld(effective) {
                 Some(
                     TimelineFrameMapping::Single { source, .. }
@@ -2801,7 +2825,7 @@ impl TimelineConfiguration {
             });
         }
 
-        let effective = frame_time - held_time_before(&holds, frame_time);
+        let effective = frame_time - held_time_before(holds, frame_time);
         let next_hold_start = holds
             .iter()
             .map(|(start, _)| *start)
@@ -2811,7 +2835,7 @@ impl TimelineConfiguration {
         // (audio chunking) never render contiguous recording samples across a
         // pause.
         let clamp_end = |output_end: f64| {
-            let output_end = effective_to_output(&holds, output_end);
+            let output_end = effective_to_output(holds, output_end);
             next_hold_start.map_or(output_end, |hold| output_end.min(hold))
         };
         Some(match self.get_frame_mapping_unheld(effective)? {
@@ -3045,9 +3069,42 @@ impl TimelineConfiguration {
     /// hidden run. The ramp is skipped at the timeline's own start and end so
     /// the cursor never blinks in for a hidden first or last clip.
     pub fn cursor_visibility_at(&self, output_time: f64) -> f64 {
-        self.cursor_visibility().map_or(1.0, |visibility| {
-            visibility.at(output_time, &self.hold_windows())
-        })
+        if !self.segments.iter().any(TimelineSegment::hides_cursor) {
+            return 1.0;
+        }
+        let holds = self.hold_windows_inline();
+        let time = output_time - held_time_before(holds.as_slice(), output_time);
+        let mut segment_start = 0.0;
+        let mut run: Option<(f64, f64)> = None;
+        for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
+            let next_duration = transition.map_or(0.0, |transition| transition.duration);
+            let end = segment_start + segment.duration() - next_duration;
+            if segment.hides_cursor() {
+                run = match run {
+                    Some((start, run_end)) if (run_end - segment_start).abs() < 1e-9 => {
+                        Some((start, end))
+                    }
+                    previous => {
+                        if let Some(window) =
+                            previous.filter(|(start, end)| time >= *start && time < *end)
+                        {
+                            return cursor_fade(time, window, self.clips_duration());
+                        }
+                        if segment_start > time {
+                            return 1.0;
+                        }
+                        Some((segment_start, end))
+                    }
+                };
+            } else if run.is_none() && segment_start > time {
+                return 1.0;
+            }
+            segment_start = end;
+        }
+        run.filter(|(start, end)| time >= *start && time < *end)
+            .map_or(1.0, |window| {
+                cursor_fade(time, window, self.clips_duration())
+            })
     }
 
     pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
@@ -3069,28 +3126,48 @@ pub(crate) struct CursorVisibility {
 impl CursorVisibility {
     pub(crate) fn at(&self, output_time: f64, holds: &[(f64, f64)]) -> f64 {
         let time = output_time - held_time_before(holds, output_time);
-        for &(start, end) in &self.windows {
-            if time < start || time >= end {
-                continue;
-            }
-            let from_start = if start <= 1e-9 {
-                f64::INFINITY
-            } else {
-                time - start
-            };
-            let from_end = if end >= self.total - 1e-9 {
-                f64::INFINITY
-            } else {
-                end - time
-            };
-            let edge = from_start.min(from_end);
-            if edge >= CLIP_CURSOR_FADE_SECS {
-                return 0.0;
-            }
-            let t = (edge / CLIP_CURSOR_FADE_SECS).clamp(0.0, 1.0);
-            return 1.0 - t * t * (3.0 - 2.0 * t);
+        self.windows
+            .iter()
+            .copied()
+            .find(|(start, end)| time >= *start && time < *end)
+            .map_or(1.0, |window| cursor_fade(time, window, self.total))
+    }
+}
+
+/// Smoothstep ramp from 1 down to 0 across a hidden-cursor window, skipping
+/// the ramp at the timeline's own start and end.
+fn cursor_fade(time: f64, (start, end): (f64, f64), total: f64) -> f64 {
+    let from_start = if start <= 1e-9 {
+        f64::INFINITY
+    } else {
+        time - start
+    };
+    let from_end = if end >= total - 1e-9 {
+        f64::INFINITY
+    } else {
+        end - time
+    };
+    let edge = from_start.min(from_end);
+    if edge >= CLIP_CURSOR_FADE_SECS {
+        return 0.0;
+    }
+    let t = (edge / CLIP_CURSOR_FADE_SECS).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+enum HoldWindows {
+    Empty,
+    One((f64, f64)),
+    Many(Vec<(f64, f64)>),
+}
+
+impl HoldWindows {
+    fn as_slice(&self) -> &[(f64, f64)] {
+        match self {
+            Self::Empty => &[],
+            Self::One(window) => std::slice::from_ref(window),
+            Self::Many(windows) => windows,
         }
-        1.0
     }
 }
 
