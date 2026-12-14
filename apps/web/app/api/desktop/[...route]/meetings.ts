@@ -237,6 +237,7 @@ app.get("/capabilities", async (c) => {
 				isEntitled(user, "transcription") &&
 				isConfigured("transcription", config),
 			notes,
+			noteSharing: true,
 			...(notesTrialRemaining === undefined ? {} : { notesTrialRemaining }),
 			limits: {
 				maxClipSeconds: MEETING_CLIP_MAX_SECONDS,

@@ -351,13 +351,14 @@ describe("GET /capabilities", () => {
 		expect(response.status).toBe(401);
 	});
 
-	it("reports nothing for a free user, with limits", async () => {
+	it("offers note sharing to free users and reports their trial limits", async () => {
 		signIn("canceled");
 		const response = await call("/capabilities", { method: "GET" });
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual({
 			transcription: false,
 			notes: false,
+			noteSharing: true,
 			notesTrialRemaining: 3,
 			limits: {
 				maxClipSeconds: 120,
@@ -376,7 +377,7 @@ describe("GET /capabilities", () => {
 		mocks.aiConfigured = false;
 		expect(
 			await (await call("/capabilities", { method: "GET" })).json(),
-		).toMatchObject({ transcription: false, notes: false });
+		).toMatchObject({ transcription: false, notes: false, noteSharing: true });
 	});
 });
 
