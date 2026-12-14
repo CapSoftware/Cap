@@ -1,16 +1,38 @@
-pub fn is_opaque(rgba: &[u8]) -> bool {
-    const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
-    let mut chunks = rgba.chunks_exact(64);
-    for chunk in &mut chunks {
-        let b0 = u128::from_le_bytes(chunk[0..16].try_into().unwrap());
-        let b1 = u128::from_le_bytes(chunk[16..32].try_into().unwrap());
-        let b2 = u128::from_le_bytes(chunk[32..48].try_into().unwrap());
-        let b3 = u128::from_le_bytes(chunk[48..64].try_into().unwrap());
-        if (b0 & b1 & b2 & b3) & ALPHA_MASK != ALPHA_MASK {
-            return false;
-        }
+const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
+
+enum Backdrop {
+    Transparent,
+    Opaque,
+    Mixed,
+}
+
+fn classify_block(chunk: &[u8; 64]) -> Backdrop {
+    let b0 = u128::from_le_bytes(chunk[0..16].try_into().unwrap());
+    let b1 = u128::from_le_bytes(chunk[16..32].try_into().unwrap());
+    let b2 = u128::from_le_bytes(chunk[32..48].try_into().unwrap());
+    let b3 = u128::from_le_bytes(chunk[48..64].try_into().unwrap());
+    if (b0 & b1 & b2 & b3) & ALPHA_MASK == ALPHA_MASK {
+        Backdrop::Opaque
+    } else if (b0 | b1 | b2 | b3) & ALPHA_MASK == 0 {
+        Backdrop::Transparent
+    } else {
+        Backdrop::Mixed
     }
-    let mut rem = chunks.remainder().chunks_exact(16);
+}
+
+fn opaque_prefix_blocks(blocks: &[[u8; 64]]) -> usize {
+    blocks
+        .iter()
+        .position(|block| !matches!(classify_block(block), Backdrop::Opaque))
+        .unwrap_or(blocks.len())
+}
+
+pub fn is_opaque(rgba: &[u8]) -> bool {
+    let (chunks, tail) = rgba.as_chunks::<64>();
+    if opaque_prefix_blocks(chunks) != chunks.len() {
+        return false;
+    }
+    let mut rem = tail.chunks_exact(16);
     for block in &mut rem {
         if u128::from_le_bytes(block.try_into().unwrap()) & ALPHA_MASK != ALPHA_MASK {
             return false;
@@ -28,29 +50,19 @@ pub fn has_translucent_pixel(rgba: &[u8]) -> bool {
 }
 
 pub fn flatten_onto_white(rgba: &[u8]) -> Vec<u8> {
-    if is_opaque(rgba) {
-        return rgba.to_vec();
-    }
     let mut rgba = rgba.to_vec();
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = pixel[3];
-        if alpha == 255 {
-            continue;
-        }
-        if alpha == 0 {
-            pixel[0] = 255;
-            pixel[1] = 255;
-            pixel[2] = 255;
+    map_alpha_blocks(
+        &mut rgba,
+        |block| block.fill(255),
+        |pixel| {
+            let alpha = u16::from(pixel[3]);
+            let white = 255 * (255 - alpha);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + white + 127) / 255) as u8;
+            }
             pixel[3] = 255;
-            continue;
-        }
-        let a = u32::from(alpha);
-        let inv = 255 - a;
-        for channel in &mut pixel[..3] {
-            *channel = ((u32::from(*channel) * a + 255 * inv + 127) / 255) as u8;
-        }
-        pixel[3] = 255;
-    }
+        },
+    );
     rgba
 }
 
@@ -137,15 +149,8 @@ pub fn blit_over_offset(
     }
 }
 
-enum Backdrop {
-    Transparent,
-    Opaque,
-    Mixed,
-}
-
 // One pass over the destination alpha bytes instead of two predicate scans.
 fn classify_backdrop(rgba: &[u8]) -> Backdrop {
-    const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
     let (mut transparent, mut opaque) = (true, true);
     let mut blocks = rgba.chunks_exact(16);
     for block in blocks.by_ref() {
@@ -183,7 +188,6 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
             // Blocks of four pixels: a fully opaque block is a straight copy,
             // anything else takes the branchless integer blend so the common
             // run of opaque pixels never pays for per-pixel branching.
-            const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
             let mut targets = target.chunks_exact_mut(16);
             let mut sources = source.chunks_exact(16);
             for (target, source) in targets.by_ref().zip(sources.by_ref()) {
@@ -211,35 +215,51 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
     }
 }
 
+fn map_alpha_blocks(
+    rgba: &mut [u8],
+    transparent: impl Fn(&mut [u8]),
+    convert: impl Fn(&mut [u8; 4]),
+) {
+    let (blocks, tail) = rgba.as_chunks_mut::<64>();
+    let start = opaque_prefix_blocks(blocks);
+    for block in &mut blocks[start..] {
+        match classify_block(block) {
+            Backdrop::Opaque => {}
+            Backdrop::Transparent => transparent(block),
+            Backdrop::Mixed => block.as_chunks_mut::<4>().0.iter_mut().for_each(&convert),
+        }
+    }
+    tail.as_chunks_mut::<4>().0.iter_mut().for_each(convert);
+}
+
 pub fn premultiply(rgba: &mut [u8]) {
-    if is_opaque(rgba) {
-        return;
-    }
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u16::from(pixel[3]);
-        if alpha == 255 {
-            continue;
-        }
-        for channel in &mut pixel[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-        }
-    }
+    map_alpha_blocks(
+        rgba,
+        |block| block.fill(0),
+        |pixel| {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        },
+    );
 }
 
 pub fn demultiply(rgba: &mut [u8]) {
-    if is_opaque(rgba) {
-        return;
-    }
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        if alpha == 255 || alpha == 0 {
-            continue;
-        }
-        for channel in &mut pixel[..3] {
-            let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
-            *channel = value.min(255) as u8;
-        }
-    }
+    map_alpha_blocks(
+        rgba,
+        |_| {},
+        |pixel| {
+            let alpha = u32::from(pixel[3]);
+            if alpha == 255 || alpha == 0 {
+                return;
+            }
+            for channel in &mut pixel[..3] {
+                let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+                *channel = value.min(255) as u8;
+            }
+        },
+    );
 }
 
 pub fn blend_rect_premultiplied(
@@ -2060,6 +2080,34 @@ mod tests {
         premultiply(&mut rgba);
         demultiply(&mut rgba);
         assert_eq!(rgba, vec![13, 200, 91, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn alpha_conversions_handle_uniform_blocks_mixed_pixels_and_trailing_bytes() {
+        let opaque = [13, 200, 91, 255];
+        let hidden = [7, 19, 23, 0];
+        let half = [128, 64, 32, 128];
+        let frame = |clear: [u8; 4], partial: [u8; 4]| {
+            let mut bytes = opaque.repeat(16);
+            bytes.extend(clear.repeat(16));
+            bytes.extend(opaque.repeat(15));
+            bytes.extend(partial);
+            bytes.extend(opaque.repeat(16));
+            bytes.extend(partial);
+            bytes.extend([1, 2, 3]);
+            bytes
+        };
+        let input = frame(hidden, half);
+        let mut premultiplied = input.clone();
+        premultiply(&mut premultiplied);
+        assert_eq!(premultiplied, frame([0; 4], [64, 32, 16, 128]));
+        let mut straight = input.clone();
+        demultiply(&mut straight);
+        assert_eq!(straight, frame(hidden, [255, 128, 64, 128]));
+        assert_eq!(
+            flatten_onto_white(&input),
+            frame([255; 4], [191, 159, 143, 255])
+        );
     }
 
     #[test]
