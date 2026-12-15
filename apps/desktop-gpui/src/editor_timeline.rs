@@ -1891,6 +1891,12 @@ fn patch_times<T: TrackSegmentOps>(
         return false;
     }
     let end_of = |source: &T| clamp_end.map_or(source.end(), |total| source.end().min(total));
+    let key = |source: &T| (source.lane(), source.start(), end_of(source));
+    // A reorder only hides behind matching edges when two segments draw the
+    // same box, so a tie leaves no way to tell which detail belongs where.
+    if config.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+        return false;
+    }
     let others_match = drawn
         .iter()
         .zip(config)
@@ -5952,6 +5958,33 @@ mod tests {
                 .clone()
                 .patch_segment_times(timeline, TrackKind::Zoom, 0)
         );
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_clamping_hides_a_reorder() {
+        let mut config = live_drag_config();
+        config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline")
+            .keyboard_segments = serde_json::from_value(serde_json::json!([
+            { "id": "a", "start": 8.0, "end": 11.0, "displayText": "A" },
+            { "id": "b", "start": 8.0, "end": 12.0, "displayText": "B" }
+        ]))
+        .expect("the segments parse");
+        let mut model = TimelineModel::build(&config, false, false);
+        let timeline = config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_end(
+            timeline,
+            TrackKind::Keyboard,
+            1,
+            10.0
+        ));
+        assert_eq!(timeline.keyboard_segments[0].display_text, "B");
+        assert!(!model.patch_segment_times(timeline, TrackKind::Keyboard, 1));
     }
 
     #[test]

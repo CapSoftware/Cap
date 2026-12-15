@@ -355,7 +355,10 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
             let label = format!("{}-input", scenario.label());
             draw_bench::report("timeline-bench", &label, &mut step_us);
             if handle
-                .update(cx, |view, window, cx| view.drag_mouse_up(window, cx))
+                .update(cx, |view, window, cx| {
+                    view.drag_mouse_up(window, cx);
+                    view.pending_save().borrow_mut().discard();
+                })
                 .is_err()
             {
                 eprintln!("timeline-bench: the editor window closed");
