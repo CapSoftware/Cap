@@ -1362,6 +1362,17 @@ fn the_farm_standing_in_cancels_the_after_stop_pass() {
     live.cancel_after_stop_nemotron();
     live.finish();
     assert!(live.stats().nemotron_applied);
+    // catch-up is deferred work like after-Stop: the farm stands in
+    let mut catch = diarizer(speakers(2));
+    catch.set_nemotron_with(
+        Box::new(Alternate { step: 0 }),
+        crate::nemotron::Schedule::CatchUp,
+        || {},
+    );
+    one_voice_call(&mut catch);
+    catch.cancel_after_stop_nemotron();
+    catch.finish();
+    assert!(!catch.stats().nemotron_applied);
 }
 
 #[test]

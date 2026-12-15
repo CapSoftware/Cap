@@ -79,6 +79,9 @@ const WORDLESS_TRANSCRIBED: f64 = 0.6;
 const TALKER_OF_MAIN: f64 = 0.5;
 /// How far back `transcribed` looks for its segment's stretches.
 const TRANSCRIBED_LOOKBACK: usize = 2_000;
+/// Catch-up audio deferred past this leaves the rest to the background pass
+/// after Stop rather than holding the final labels back.
+const CATCH_UP_LATE_SAMPLES: u64 = 16_000 * 120;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -431,12 +434,16 @@ impl MeetingDiarizer {
         }
     }
 
+    /// Stops a deferred or catch-up Nemotron before the final pass, when
+    /// another source of its voices (the farm) stands in. A `Live` runner is
+    /// already in the final pass's answer, so it stays.
     pub fn cancel_after_stop_nemotron(&mut self) {
-        if self
-            .nemotron
-            .as_ref()
-            .is_some_and(|n| n.schedule() == crate::nemotron::Schedule::AfterStop)
-        {
+        if self.nemotron.as_ref().is_some_and(|n| {
+            matches!(
+                n.schedule(),
+                crate::nemotron::Schedule::AfterStop | crate::nemotron::Schedule::CatchUp
+            )
+        }) {
             self.nemotron = None;
         }
     }
@@ -1668,10 +1675,12 @@ impl MeetingDiarizer {
             user: user.map(|f| ids[f]),
             enrolment,
         };
-        if let Some(runner) = self
-            .nemotron
-            .take_if(|n| n.schedule() == crate::nemotron::Schedule::AfterStop)
-        {
+        let late = self.nemotron.as_ref().is_some_and(|n| {
+            n.schedule() == crate::nemotron::Schedule::AfterStop
+                || (n.schedule() == crate::nemotron::Schedule::CatchUp
+                    && n.pending_deferred_samples() >= CATCH_UP_LATE_SAMPLES)
+        });
+        if late && let Some(runner) = self.nemotron.take() {
             let mut later = pass.clone();
             // the voice profile is learnt once, from this pass
             later.enrolment = None;

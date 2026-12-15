@@ -106,13 +106,23 @@ pub fn load_nemotron() -> Option<Box<dyn cap_diarize::nemotron::NemoModel>> {
         tracing::warn!(error = %format!("{error:#}"), "Nemotron needs the ONNX runtime, keeping the speaker model's labels");
         return None;
     }
-    match cap_diarize::nemotron::OnnxNemotron::load(&dir.join(NEMOTRON_GRAPH), 2) {
+    match cap_diarize::nemotron::OnnxNemotron::load(&dir.join(NEMOTRON_GRAPH), nemotron_threads()) {
         Ok(model) => Some(Box::new(model)),
         Err(error) => {
             tracing::warn!(%error, "Nemotron could not load, keeping the speaker model's labels");
             None
         }
     }
+}
+
+fn nemotron_threads() -> usize {
+    if let Ok(value) = std::env::var("CAP_NEMOTRON_THREADS")
+        && let Ok(threads) = value.trim().parse::<usize>()
+    {
+        return threads.clamp(1, 8);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if cores >= 8 { 4 } else { 2 }
 }
 
 /// Fetches Nemotron in the background when it is missing (after the speaker

@@ -332,8 +332,6 @@ impl Voices {
             match load() {
                 Ok(embedder) => {
                     let mut diarizer = MeetingDiarizer::new(Config::default(), embedder, self.profile.take());
-                    // the end-of-meeting pass also asks Nemotron when it is downloaded:
-                    // once, after Stop (see Schedule::for_this_machine)
                     if let Some(model) = super::speakers::load_nemotron() {
                         diarizer.set_nemotron_with(
                             model,
