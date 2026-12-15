@@ -208,7 +208,28 @@ pub fn crop_bgra_to_rgb(
         .checked_add(row_bytes)?;
     let rows = data.get(start..start.checked_add(span)?)?;
     let rgb_stride = (width as usize).checked_mul(3)?;
-    let mut rgb = vec![0; rgb_stride.checked_mul(height as usize)?];
+    let len = rgb_stride.checked_mul(height as usize)?;
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("ssse3") {
+        // SAFETY: feature detected. `rows` holds `height` rows spaced `stride` bytes
+        // apart, and the last one still has `row_bytes` bytes, as checked above.
+        return Some(unsafe {
+            crop_bgra_to_rgb_ssse3(rows, stride, row_bytes, rgb_stride, height as usize, len)
+        });
+    }
+    Some(crop_bgra_to_rgb_scalar(
+        rows, stride, row_bytes, rgb_stride, len,
+    ))
+}
+
+fn crop_bgra_to_rgb_scalar(
+    rows: &[u8],
+    stride: usize,
+    row_bytes: usize,
+    rgb_stride: usize,
+    len: usize,
+) -> Vec<u8> {
+    let mut rgb = vec![0; len];
     for (row, out) in rows.chunks(stride).zip(rgb.chunks_exact_mut(rgb_stride)) {
         for (src, dst) in row[..row_bytes]
             .as_chunks::<4>()
@@ -219,7 +240,58 @@ pub fn crop_bgra_to_rgb(
             *dst = [src[2], src[1], src[0]];
         }
     }
-    Some(rgb)
+    rgb
+}
+
+/// Packs four BGRA pixels into 12 RGB bytes per `pshufb` and stores all 16 lanes
+/// straight into the output. The 4 extra bytes land on pixels that the next store,
+/// the scalar tail or the next row writes afterwards; the last row's extra bytes land
+/// in 4 bytes of spare capacity. The output is never zero-filled first.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn crop_bgra_to_rgb_ssse3(
+    rows: &[u8],
+    stride: usize,
+    row_bytes: usize,
+    rgb_stride: usize,
+    height: usize,
+    len: usize,
+) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let shuffle = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    let pixels = row_bytes / 4;
+    let simd_pixels = pixels & !3;
+    let mut rgb: Vec<u8> = Vec::with_capacity(len + 4);
+    let out = rgb.as_mut_ptr();
+    for row in 0..height {
+        // SAFETY: row `row` starts at `row * stride` and has `row_bytes` readable bytes
+        // (the caller's bounds check covers the last row's `row_bytes`). Loads read
+        // `src[4p..4p + 16]` with `p + 4 <= pixels`, inside the row. Stores write
+        // `dst[3p..3p + 16]`, which ends at most at `(row + 1) * rgb_stride + 4 <= len + 4`,
+        // the capacity. Every byte of `dst[..rgb_stride]` is written by the vector stores
+        // or the scalar tail, and rows are written in order, so a later write always
+        // replaces the 4 spill bytes of an earlier store.
+        unsafe {
+            let src = rows.as_ptr().add(row * stride);
+            let dst = out.add(row * rgb_stride);
+            let mut p = 0;
+            while p < simd_pixels {
+                let packed = _mm_shuffle_epi8(_mm_loadu_si128(src.add(p * 4).cast()), shuffle);
+                _mm_storeu_si128(dst.add(p * 3).cast(), packed);
+                p += 4;
+            }
+            while p < pixels {
+                *dst.add(p * 3) = *src.add(p * 4 + 2);
+                *dst.add(p * 3 + 1) = *src.add(p * 4 + 1);
+                *dst.add(p * 3 + 2) = *src.add(p * 4);
+                p += 1;
+            }
+        }
+    }
+    // SAFETY: every byte in `0..len` was written above.
+    unsafe { rgb.set_len(len) };
+    rgb
 }
 
 pub fn copy_rows(
@@ -631,10 +703,17 @@ mod tests {
 
     #[test]
     fn crop_bgra_to_rgb_matches_each_source_pixel_at_odd_widths() {
-        for width in [1, 3, 15, 16, 17, 31, 32, 33, 257] {
+        for width in (1..=70).chain([127, 128, 129, 257]) {
             let data: Vec<u8> = (0..width * 5 * 4).map(|i| (i * 7 + 3) as u8).collect();
-            for (x, y, w, h) in [(0, 0, width, 5), (width / 2, 1, width - width / 2, 3)] {
-                let actual = crop_bgra_to_rgb(&data, (width, 5), (x, y, w, h)).unwrap();
+            for (x, y, w, h) in [
+                (0, 0, width, 5),
+                (width / 2, 1, width - width / 2, 3),
+                (width / 3, 2, width - width / 3, 3),
+                (0, 4, width, 1),
+            ] {
+                // End the input at the crop's last byte so no kernel has slack to read into.
+                let end = (((y + h - 1) * width + x + w) * 4) as usize;
+                let actual = crop_bgra_to_rgb(&data[..end], (width, 5), (x, y, w, h)).unwrap();
                 let mut expected = Vec::new();
                 for row in y..y + h {
                     for col in x..x + w {
@@ -643,6 +722,15 @@ mod tests {
                     }
                 }
                 assert_eq!(actual, expected);
+                let start = ((y * width + x) * 4) as usize;
+                let scalar = crop_bgra_to_rgb_scalar(
+                    &data[start..end],
+                    width as usize * 4,
+                    w as usize * 4,
+                    w as usize * 3,
+                    (w * h) as usize * 3,
+                );
+                assert_eq!(scalar, expected);
             }
         }
     }
