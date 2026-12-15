@@ -1,20 +1,73 @@
 use crate::{AudioSampleSource, VoiceProfile, voice_level::VoiceFilter};
 use cap_rnnoise::{DELAY_SAMPLES, DenoiseState, FRAME_SIZE};
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, sync::mpsc};
 
 const FRAME: usize = FRAME_SIZE;
 pub const VOICE_PREROLL_SAMPLES: usize = 24_000;
 pub const VOICE_WINDOW_PADDING_SAMPLES: usize = FRAME * 9;
 
+const PARALLEL_FRAMES: usize = 4;
+const MAX_BATCH_FRAMES: usize = 256;
+const LEVELING_CHANNEL_CAPACITY: usize = 8;
+
+struct Lane {
+    state: DenoiseState,
+    input: Vec<f32>,
+    dry: Vec<f32>,
+    output: Vec<f32>,
+    probabilities: Vec<f32>,
+}
+
+impl Lane {
+    fn new() -> Self {
+        Self {
+            state: DenoiseState::new(),
+            input: Vec::new(),
+            dry: vec![0.0; DELAY_SAMPLES],
+            output: Vec::new(),
+            probabilities: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self, state: bool) {
+        if state {
+            self.state = DenoiseState::new();
+        }
+        self.dry.clear();
+        self.dry.resize(DELAY_SAMPLES, 0.0);
+    }
+
+    fn process(&mut self, wet: f32, mut emit: impl FnMut(usize, &[f32])) {
+        let mut clean = [0.0; FRAME];
+        self.output.clear();
+        self.probabilities.clear();
+        for (index, input) in self.input.chunks_exact(FRAME).enumerate() {
+            let input = input.try_into().unwrap();
+            self.probabilities
+                .push(self.state.process_frame(&mut clean, input));
+            let dry = &self.dry[index * FRAME..][..FRAME];
+            self.output.extend(
+                clean
+                    .iter()
+                    .zip(dry)
+                    .map(|(&clean, &dry)| clean / 32_768.0 * wet + dry * (1.0 - wet)),
+            );
+            emit(index, &self.output[index * FRAME..]);
+        }
+        let consumed = self.input.len();
+        self.dry.copy_within(consumed.., 0);
+        self.dry.truncate(DELAY_SAMPLES);
+    }
+}
+
 pub struct VoiceEnhancer {
-    states: Vec<DenoiseState>,
+    lanes: Vec<Lane>,
     next_input: usize,
     expected_start: Option<usize>,
     warm_start: usize,
     pending_start: usize,
     pending: VecDeque<f32>,
-    previous: Vec<f32>,
-    frame: Vec<f32>,
+    mixed: Vec<f32>,
     wet: f32,
     profile: Option<VoiceProfile>,
     leveler: Option<VoiceFilter>,
@@ -25,14 +78,13 @@ impl VoiceEnhancer {
     pub fn new(channels: u16) -> Self {
         let channels = usize::from(channels.clamp(1, 2));
         Self {
-            states: (0..channels).map(|_| DenoiseState::new()).collect(),
+            lanes: (0..channels).map(|_| Lane::new()).collect(),
             next_input: 0,
             expected_start: None,
             warm_start: 0,
             pending_start: 0,
             pending: VecDeque::new(),
-            previous: vec![0.0; DELAY_SAMPLES * channels],
-            frame: vec![0.0; FRAME * channels],
+            mixed: Vec::new(),
             wet: 0.9,
             profile: None,
             leveler: None,
@@ -57,7 +109,7 @@ impl VoiceEnhancer {
 
     pub fn is_contiguous(&self, start: usize) -> bool {
         self.expected_start == Some(start)
-            || (self.pending_start..self.pending_start + self.pending.len() / self.states.len())
+            || (self.pending_start..self.pending_start + self.pending.len() / self.lanes.len())
                 .contains(&start)
     }
 
@@ -95,7 +147,7 @@ impl VoiceEnhancer {
         start: usize,
         count: usize,
     ) -> VoiceAudio {
-        let channels = self.states.len();
+        let channels = self.lanes.len();
         let count = count.min(source.sample_count().saturating_sub(start));
         if count == 0 {
             return VoiceAudio {
@@ -110,9 +162,9 @@ impl VoiceEnhancer {
             self.warm_start = self.next_input;
             self.pending_start = self.next_input;
             self.pending.clear();
-            self.previous.fill(0.0);
-            if self.expected_start.is_some() {
-                self.states = (0..channels).map(|_| DenoiseState::new()).collect();
+            let fresh_state = self.expected_start.is_some();
+            for lane in &mut self.lanes {
+                lane.reset(fresh_state);
             }
             self.speech_frames = 0;
             self.leveler = self.profile.and_then(|profile| {
@@ -123,8 +175,15 @@ impl VoiceEnhancer {
                     .ok()
             });
         }
-        while count > 0 && self.pending_start + self.pending.len() / channels < start + count {
-            self.process_frame(source);
+        loop {
+            let available = self.pending_start + self.pending.len() / channels;
+            if available >= start + count {
+                break;
+            }
+            let frames = (start + count - available)
+                .div_ceil(FRAME)
+                .min(MAX_BATCH_FRAMES);
+            self.process_frames(source, frames);
         }
         let first = (start - self.pending_start) * channels;
         let samples = self
@@ -150,46 +209,127 @@ impl VoiceEnhancer {
         }
     }
 
-    fn process_frame<T: AudioSampleSource>(&mut self, source: &T) {
-        let channels = self.states.len();
-        let mut input = [0.0; FRAME];
-        let mut output = [0.0; FRAME];
-        let delayed = (self.next_input / FRAME % 2) * FRAME * channels;
-        let mut speech = false;
-        for (channel, state) in self.states.iter_mut().enumerate() {
-            for (index, sample) in input.iter_mut().enumerate() {
+    fn process_frames<T: AudioSampleSource>(&mut self, source: &T, frames: usize) {
+        let channels = self.lanes.len();
+        let first = self.next_input;
+        for (channel, lane) in self.lanes.iter_mut().enumerate() {
+            lane.input.clear();
+            lane.input.extend((0..frames * FRAME).map(|index| {
                 let value = source
-                    .sample((self.next_input + index) * channels + channel)
+                    .sample((first + index) * channels + channel)
                     .copied()
                     .unwrap_or(0.0);
-                *sample = if value.is_finite() {
+                if value.is_finite() {
                     value.clamp(-1.0, 1.0) * 32_768.0
                 } else {
                     0.0
-                };
-            }
-            speech |= state.process_frame(&mut output, &input) > 0.6;
-            for (index, (&clean, &raw)) in output.iter().zip(&input).enumerate() {
-                let index = index * channels + channel;
-                self.frame[index] =
-                    clean / 32_768.0 * self.wet + self.previous[delayed + index] * (1.0 - self.wet);
-                self.previous[delayed + index] = raw / 32_768.0;
-            }
-        }
-        self.speech_frames += usize::from(speech);
-        if self.next_input >= self.warm_start + DELAY_SAMPLES {
-            if let Some(leveler) = &mut self.leveler {
-                if let Err(error) = leveler.process(&self.frame, &mut self.pending) {
-                    tracing::warn!(%error, "Studio Sound leveling failed");
-                    self.leveler = None;
-                    self.pending.extend(&self.frame);
                 }
-            } else {
-                self.pending.extend(&self.frame);
-            }
+            }));
+            lane.dry.extend(lane.input.iter().map(|raw| raw / 32_768.0));
         }
-        self.next_input += FRAME;
+        let wet = self.wet;
+        let skipped = (self.warm_start + DELAY_SAMPLES)
+            .saturating_sub(first)
+            .div_ceil(FRAME)
+            .min(frames);
+        self.next_input += frames * FRAME;
+        let leveled = frames - skipped;
+        let failed = match (&mut self.leveler, &mut self.lanes[..]) {
+            (Some(leveler), [first_lane, rest @ ..]) if leveled >= PARALLEL_FRAMES => {
+                let pending = &mut self.pending;
+                let mixed = &mut self.mixed;
+                std::thread::scope(|scope| {
+                    let (senders, receivers): (Vec<_>, Vec<_>) = (0..=rest.len())
+                        .map(|_| mpsc::sync_channel::<Vec<f32>>(LEVELING_CHANNEL_CAPACITY))
+                        .unzip();
+                    let mut senders = senders.into_iter();
+                    let first_sender = senders.next().unwrap();
+                    for (lane, sender) in rest.iter_mut().zip(senders) {
+                        scope.spawn(move || {
+                            lane.process(wet, |index, output| {
+                                if index >= skipped {
+                                    let _ = sender.send(output.to_vec());
+                                }
+                            })
+                        });
+                    }
+                    let leveling = scope.spawn(move || {
+                        let mut failed = false;
+                        for _ in 0..leveled {
+                            let Ok(chunks) = receivers
+                                .iter()
+                                .map(|receiver| receiver.recv())
+                                .collect::<Result<Vec<_>, _>>()
+                            else {
+                                break;
+                            };
+                            mixed.clear();
+                            mixed.extend(
+                                (0..FRAME).flat_map(|index| chunks.iter().map(move |c| c[index])),
+                            );
+                            failed |= level((!failed).then_some(&mut *leveler), mixed, pending);
+                        }
+                        failed
+                    });
+                    first_lane.process(wet, |index, output| {
+                        if index >= skipped {
+                            let _ = first_sender.send(output.to_vec());
+                        }
+                    });
+                    leveling.join().unwrap()
+                })
+            }
+            (_, [left, right]) if frames >= PARALLEL_FRAMES => {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| right.process(wet, |_, _| {}));
+                    left.process(wet, |_, _| {});
+                });
+                self.level_outputs(skipped, frames)
+            }
+            (_, lanes) => {
+                lanes
+                    .iter_mut()
+                    .for_each(|lane| lane.process(wet, |_, _| {}));
+                self.level_outputs(skipped, frames)
+            }
+        };
+        if failed {
+            self.leveler = None;
+        }
+        self.speech_frames += (0..frames)
+            .filter(|&frame| {
+                self.lanes
+                    .iter()
+                    .any(|lane| lane.probabilities[frame] > 0.6)
+            })
+            .count();
     }
+
+    fn level_outputs(&mut self, skipped: usize, frames: usize) -> bool {
+        if skipped == frames {
+            return false;
+        }
+        let lanes = &self.lanes;
+        self.mixed.clear();
+        self.mixed.extend(
+            (skipped * FRAME..frames * FRAME)
+                .flat_map(|index| lanes.iter().map(move |lane| lane.output[index])),
+        );
+        level(self.leveler.as_mut(), &self.mixed, &mut self.pending)
+    }
+}
+
+fn level(leveler: Option<&mut VoiceFilter>, samples: &[f32], pending: &mut VecDeque<f32>) -> bool {
+    let failed = match leveler.map(|leveler| leveler.process(samples, pending)) {
+        Some(Ok(())) => return false,
+        Some(Err(error)) => {
+            tracing::warn!(%error, "Studio Sound leveling failed");
+            true
+        }
+        None => false,
+    };
+    pending.extend(samples);
+    failed
 }
 
 pub struct VoiceAudio {
@@ -546,8 +686,7 @@ mod tests {
                 .iter()
                 .all(|sample| sample.is_finite() && sample.abs() <= 1.0)
         );
-        assert_eq!(enhancer.states.len(), 1);
-        assert_eq!(enhancer.frame.len(), FRAME);
-        assert_eq!(enhancer.previous.len(), DELAY_SAMPLES);
+        assert_eq!(enhancer.lanes.len(), 1);
+        assert_eq!(enhancer.lanes[0].dry.len(), DELAY_SAMPLES);
     }
 }
