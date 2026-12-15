@@ -170,7 +170,8 @@ fn seed_caption_fields(
             background_color_override: None,
             font_size_override: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     for index in 0..SEEDED_CAPTION_SEGMENTS {
         for key in [
             FieldKey::CaptionText(index),

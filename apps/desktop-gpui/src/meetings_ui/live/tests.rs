@@ -384,6 +384,7 @@ fn chime_is_short_and_soft() {
     assert!(samples.last().is_some_and(|s| s.abs() < 1e-3));
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn seeded_actions_route_through_the_live_hub(cx: &mut gpui::TestAppContext) {
     use crate::meetings::{StartSource, StopReason};
@@ -498,11 +499,18 @@ fn the_indicator_shows_the_first_health_concern_in_short() {
     use crate::meetings::health::Concern;
     let mut live = active(crate::meetings::ActiveState::Recording);
     assert_eq!(super::indicator::health_text(&live), None);
-    live.health = vec![Concern::NotHearingApp(Some("Zoom".into())), Concern::MicSilent];
+    live.health = vec![
+        Concern::NotHearingApp(Some("Zoom".into())),
+        Concern::MicSilent,
+    ];
     let text = super::indicator::health_text(&live).unwrap();
     assert!(text.contains("Zoom"), "{text}");
     live.health = vec![Concern::NoModel];
-    assert_eq!(super::indicator::health_text(&live), None, "the notes window says this one");
+    assert_eq!(
+        super::indicator::health_text(&live),
+        None,
+        "the notes window says this one"
+    );
 }
 
 #[test]
@@ -589,6 +597,7 @@ fn the_indicator_remembers_where_it_was_left_and_reads_old_files() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn pressing_indicator_button_does_not_block_later_body_press_or_drag(
     cx: &mut gpui::TestAppContext,

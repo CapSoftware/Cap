@@ -12,7 +12,7 @@ use cap_cursor_info::CursorFamily;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{AudioVisualsConfiguration, DisplayNotch};
+use crate::{AudioVisualsConfiguration, DisplayNotch, Shared};
 
 #[cfg(test)]
 mod clip_transition_tests;
@@ -22,7 +22,7 @@ mod style_resolution_tests;
 
 pub use markers::{PlacedMarker, TimelineMarker};
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum AspectRatio {
     #[default]
@@ -64,7 +64,7 @@ impl AspectRatio {
 
 pub type Color = [u16; 3];
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum BackgroundSource {
     Wallpaper {
@@ -265,7 +265,7 @@ impl PaddingMode {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Crop {
     pub position: XY<u32>,
@@ -278,7 +278,7 @@ impl Crop {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct ShadowConfiguration {
     pub size: f32,
@@ -402,7 +402,7 @@ impl NotchConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackgroundConfiguration {
     pub source: BackgroundSource,
@@ -465,7 +465,7 @@ impl Default for BackgroundConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraXPosition {
     Left,
@@ -474,7 +474,7 @@ pub enum CameraXPosition {
     Right,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraYPosition {
     Top,
@@ -482,7 +482,7 @@ pub enum CameraYPosition {
     Bottom,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CameraPosition {
     pub x: CameraXPosition,
@@ -499,7 +499,7 @@ pub enum BackgroundBlurMode {
     Remove,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackgroundBlurConfig {
     pub mode: BackgroundBlurMode,
@@ -602,7 +602,7 @@ impl Default for ColorCorrectionConfiguration {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Camera {
     pub hide: bool,
@@ -627,7 +627,7 @@ pub struct Camera {
     pub background_blur: BackgroundBlurConfig,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraShape {
     #[default]
@@ -1071,14 +1071,14 @@ pub enum CursorPressAnimation {
     Held,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct CursorSmoothingPreset {
     pub tension: f32,
     pub mass: f32,
     pub friction: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClickSpringConfig {
     pub tension: f32,
@@ -1197,7 +1197,7 @@ impl CursorAnimationStyle {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CursorConfiguration {
     pub hide: bool,
@@ -1355,13 +1355,13 @@ impl CursorConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HotkeysConfiguration {
     show: bool,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineSegment {
     #[serde(default, rename = "recordingSegment")]
@@ -1649,7 +1649,7 @@ pub enum ZoomMode {
     Manual { x: f32, y: f32 },
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskKind {
     Sensitive,
@@ -1675,14 +1675,14 @@ pub fn mask_effect_contract() -> &'static MaskEffectContract {
     &MASK_EFFECT_CONTRACT
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskScalarKeyframe {
     pub time: f64,
     pub value: f64,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskVectorKeyframe {
     pub time: f64,
@@ -1690,7 +1690,7 @@ pub struct MaskVectorKeyframe {
     pub y: f64,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskKeyframes {
     #[serde(default)]
@@ -1701,7 +1701,7 @@ pub struct MaskKeyframes {
     pub intensity: Vec<MaskScalarKeyframe>,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskSegment {
     pub start: f64,
@@ -1803,7 +1803,7 @@ pub enum TextLayout {
     SplitRight,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TextSegment {
     pub start: f64,
@@ -1931,7 +1931,7 @@ impl TextSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum SceneMode {
     #[default]
@@ -1945,7 +1945,7 @@ pub enum SceneMode {
     Floating,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SplitLayout {
     pub screen_zoom: f64,
@@ -1969,7 +1969,7 @@ fn default_scene_transition() -> f64 {
     0.3
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSegment {
     pub start: f64,
@@ -2153,7 +2153,7 @@ pub struct Camera3DKeyframe {
 /// Per-property keyframe tracks. A property with an empty track holds the
 /// segment's base value; each track holds independently before its first and
 /// after its last keyframe.
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera3DTracks {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2214,7 +2214,7 @@ impl Camera3DTracks {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera3DSegment {
     pub start: f64,
@@ -2248,7 +2248,7 @@ impl Camera3DSegment {
 /// these segments live in output/timeline time exactly like zoom/text/mask
 /// segments. `path` is resolved relative to the project directory so projects
 /// stay portable when moved.
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackSegment {
     pub start: f64,
@@ -2281,7 +2281,7 @@ impl AudioTrackSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StyleOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2294,7 +2294,7 @@ pub struct StyleOverrides {
     pub camera_only_padding: Option<f64>,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StyleSegment {
     pub start: f64,
@@ -2324,7 +2324,7 @@ impl StyleSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageSegment {
     pub start: f64,
@@ -2541,7 +2541,7 @@ where
     Ok(segments)
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineConfiguration {
     pub segments: Vec<TimelineSegment>,
@@ -2559,9 +2559,9 @@ pub struct TimelineConfiguration {
     #[serde(default)]
     pub text_segments: Vec<TextSegment>,
     #[serde(default)]
-    pub caption_segments: Vec<CaptionTrackSegment>,
+    pub caption_segments: Shared<Vec<CaptionTrackSegment>>,
     #[serde(default)]
-    pub keyboard_segments: Vec<crate::KeyboardTrackSegment>,
+    pub keyboard_segments: Shared<Vec<crate::KeyboardTrackSegment>>,
     #[serde(default)]
     pub audio_segments: Vec<AudioTrackSegment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2576,14 +2576,14 @@ pub struct TimelineConfiguration {
     pub camera3d_segments: Vec<Camera3DSegment>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimelineSource<'a> {
     pub source_time: f64,
     pub segment_index: usize,
     pub segment: &'a TimelineSegment,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TimelineFrameMapping<'a> {
     Single {
         source: TimelineSource<'a>,
@@ -2607,7 +2607,7 @@ pub enum TimelineFrameMapping<'a> {
     },
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     pub id: String,
@@ -3124,7 +3124,7 @@ fn effective_to_output(windows: &[(f64, f64)], effective: f64) -> f64 {
 
 pub const WALLPAPERS_PATH: &str = "assets/backgrounds/macOS";
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionWord {
     pub text: String,
@@ -3132,7 +3132,7 @@ pub struct CaptionWord {
     pub end: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
     pub id: String,
@@ -3168,7 +3168,7 @@ pub enum CaptionPosition {
     BottomRight,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CaptionSettings {
     pub enabled: bool,
@@ -3324,10 +3324,10 @@ impl Default for CaptionSettings {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionsData {
-    pub segments: Vec<CaptionSegment>,
+    pub segments: Shared<Vec<CaptionSegment>>,
     pub settings: CaptionSettings,
     /// When true, `segments` are stored in source/recording time and the
     /// rendered `timeline.caption_segments` are derived by projecting them
@@ -3339,7 +3339,7 @@ pub struct CaptionsData {
     pub source_timed: bool,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeyboardSettings {
     pub enabled: bool,
@@ -3511,13 +3511,13 @@ impl Default for KeyboardSettings {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardData {
     pub settings: KeyboardSettings,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipOffsets {
     #[serde(default)]
     pub camera: f32,
@@ -3527,7 +3527,7 @@ pub struct ClipOffsets {
     pub system_audio: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipConfiguration {
     pub index: u32,
@@ -3600,7 +3600,7 @@ impl fmt::Display for AnnotationValidationError {
 
 impl std::error::Error for AnnotationValidationError {}
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Annotation {
     pub id: String,
@@ -3822,7 +3822,7 @@ pub struct OverlayTrack {
     pub track: u32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfiguration {
     pub aspect_ratio: Option<AspectRatio>,
@@ -3831,7 +3831,7 @@ pub struct ProjectConfiguration {
     pub audio: AudioConfiguration,
     pub cursor: CursorConfiguration,
     pub hotkeys: HotkeysConfiguration,
-    pub timeline: Option<TimelineConfiguration>,
+    pub timeline: Option<Shared<TimelineConfiguration>>,
     /// The saved stacking order, restricted to [`OverlayTrackKind::is_legacy`]
     /// kinds so older builds can still open the project. Read and write the
     /// order through [`ProjectConfiguration::overlay_order`] and
@@ -3843,7 +3843,7 @@ pub struct ProjectConfiguration {
     /// `overlay_order`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_order_with_shapes: Vec<OverlayTrack>,
-    pub captions: Option<CaptionsData>,
+    pub captions: Option<Shared<CaptionsData>>,
     pub keyboard: Option<KeyboardData>,
     pub clips: Vec<ClipConfiguration>,
     pub annotations: Vec<Annotation>,
@@ -4085,7 +4085,10 @@ impl ProjectConfiguration {
     }
 
     pub fn with_preset(&self, mut preset: Self) -> Self {
-        let settings = preset.captions.take().map(|captions| captions.settings);
+        let settings = preset
+            .captions
+            .take()
+            .map(|captions| captions.into_inner().settings);
         preset.captions = match (self.captions.clone(), settings) {
             (Some(mut captions), settings) => {
                 let filler_language = captions.settings.filler_language.take();
@@ -4095,13 +4098,16 @@ impl ProjectConfiguration {
                 };
                 Some(captions)
             }
-            (None, Some(settings)) => Some(CaptionsData {
-                settings: CaptionSettings {
-                    filler_language: None,
-                    ..settings
-                },
-                ..Default::default()
-            }),
+            (None, Some(settings)) => Some(
+                CaptionsData {
+                    settings: CaptionSettings {
+                        filler_language: None,
+                        ..settings
+                    },
+                    ..Default::default()
+                }
+                .into(),
+            ),
             (None, None) => None,
         };
         preset.timeline = self.timeline.clone();
@@ -5180,8 +5186,8 @@ mod tests {
             scene_segments: Vec::new(),
             mask_segments: Vec::new(),
             text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
+            caption_segments: Vec::new().into(),
+            keyboard_segments: Vec::new().into(),
             audio_segments: Vec::new(),
             style_segments: Vec::new(),
             image_segments: Vec::new(),
@@ -5192,10 +5198,13 @@ mod tests {
 
     fn project_with_styles(style_segments: Vec<StyleSegment>) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                style_segments,
-                ..timeline_with_transitions(Vec::new())
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    style_segments,
+                    ..timeline_with_transitions(Vec::new())
+                }
+                .into(),
+            ),
             ..Default::default()
         }
     }
@@ -6981,53 +6990,56 @@ mod tests {
         text_size_version: Option<u32>,
     ) {
         let config = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: vec![TextSegment {
-                    start: 0.0,
-                    end: 1.0,
-                    track: 0,
-                    enabled: true,
-                    content: "Text".to_string(),
-                    center: XY::new(0.5, 0.5),
-                    size: XY::new(0.35, size_y),
-                    font_family: "sans-serif".to_string(),
-                    font_size,
-                    font_weight: 700.0,
-                    italic: false,
-                    color: "#ffffff".to_string(),
-                    background_color: None,
-                    background_style: TextBackgroundStyle::Box,
-                    uppercase: false,
-                    stroke_width: 0.0,
-                    stroke_color: "#000000".to_string(),
-                    gradient_color: None,
-                    glow: 0.0,
-                    fade_duration: 0.15,
-                    align: TextAlign::Center,
-                    letter_spacing: 0.0,
-                    line_height: 1.2,
-                    opacity: 1.0,
-                    shadow: 0.0,
-                    animation_in: TextAnimation::Fade,
-                    animation_out: TextAnimation::Fade,
-                    animation_in_duration: 0.15,
-                    animation_out_duration: 0.15,
-                    layout: TextLayout::Overlay,
-                    layout_transition: 0.5,
-                }],
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: vec![TextSegment {
+                        start: 0.0,
+                        end: 1.0,
+                        track: 0,
+                        enabled: true,
+                        content: "Text".to_string(),
+                        center: XY::new(0.5, 0.5),
+                        size: XY::new(0.35, size_y),
+                        font_family: "sans-serif".to_string(),
+                        font_size,
+                        font_weight: 700.0,
+                        italic: false,
+                        color: "#ffffff".to_string(),
+                        background_color: None,
+                        background_style: TextBackgroundStyle::Box,
+                        uppercase: false,
+                        stroke_width: 0.0,
+                        stroke_color: "#000000".to_string(),
+                        gradient_color: None,
+                        glow: 0.0,
+                        fade_duration: 0.15,
+                        align: TextAlign::Center,
+                        letter_spacing: 0.0,
+                        line_height: 1.2,
+                        opacity: 1.0,
+                        shadow: 0.0,
+                        animation_in: TextAnimation::Fade,
+                        animation_out: TextAnimation::Fade,
+                        animation_in_duration: 0.15,
+                        animation_out_duration: 0.15,
+                        layout: TextLayout::Overlay,
+                        layout_transition: 0.5,
+                    }],
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            ),
             ..Default::default()
         };
 
@@ -7091,53 +7103,56 @@ mod tests {
 
     fn write_config_with_text_fade(project_path: &std::path::Path, fade_duration: f64) {
         let mut config = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: vec![TextSegment {
-                    start: 0.0,
-                    end: 1.0,
-                    track: 0,
-                    enabled: true,
-                    content: "Text".to_string(),
-                    center: XY::new(0.5, 0.5),
-                    size: XY::new(0.35, 0.2),
-                    font_family: "sans-serif".to_string(),
-                    font_size: 48.0,
-                    font_weight: 700.0,
-                    italic: false,
-                    color: "#ffffff".to_string(),
-                    background_color: None,
-                    background_style: TextBackgroundStyle::Box,
-                    uppercase: false,
-                    stroke_width: 0.0,
-                    stroke_color: "#000000".to_string(),
-                    gradient_color: None,
-                    glow: 0.0,
-                    fade_duration,
-                    align: TextAlign::Center,
-                    letter_spacing: 0.0,
-                    line_height: 1.2,
-                    opacity: 1.0,
-                    shadow: 0.0,
-                    animation_in: TextAnimation::Fade,
-                    animation_out: TextAnimation::Fade,
-                    animation_in_duration: 0.15,
-                    animation_out_duration: 0.15,
-                    layout: TextLayout::Overlay,
-                    layout_transition: 0.5,
-                }],
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: vec![TextSegment {
+                        start: 0.0,
+                        end: 1.0,
+                        track: 0,
+                        enabled: true,
+                        content: "Text".to_string(),
+                        center: XY::new(0.5, 0.5),
+                        size: XY::new(0.35, 0.2),
+                        font_family: "sans-serif".to_string(),
+                        font_size: 48.0,
+                        font_weight: 700.0,
+                        italic: false,
+                        color: "#ffffff".to_string(),
+                        background_color: None,
+                        background_style: TextBackgroundStyle::Box,
+                        uppercase: false,
+                        stroke_width: 0.0,
+                        stroke_color: "#000000".to_string(),
+                        gradient_color: None,
+                        glow: 0.0,
+                        fade_duration,
+                        align: TextAlign::Center,
+                        letter_spacing: 0.0,
+                        line_height: 1.2,
+                        opacity: 1.0,
+                        shadow: 0.0,
+                        animation_in: TextAnimation::Fade,
+                        animation_out: TextAnimation::Fade,
+                        animation_in_duration: 0.15,
+                        animation_out_duration: 0.15,
+                        layout: TextLayout::Overlay,
+                        layout_transition: 0.5,
+                    }],
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         config.text_anim_version = 0;

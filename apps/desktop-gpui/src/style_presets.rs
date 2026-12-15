@@ -1138,10 +1138,13 @@ pub fn seed_default_captions(project: &mut ProjectConfiguration) {
     let Some(style) = default_style::<CaptionStyle>() else {
         return;
     };
-    project.captions = Some(cap_project::CaptionsData {
-        settings: style.applied_to(&CaptionSettings::default()),
-        ..Default::default()
-    });
+    project.captions = Some(
+        cap_project::CaptionsData {
+            settings: style.applied_to(&CaptionSettings::default()),
+            ..Default::default()
+        }
+        .into(),
+    );
 }
 
 #[cfg(test)]
@@ -1721,7 +1724,7 @@ mod tests {
         assert_eq!(settings.size, 64);
 
         let mut existing = timeline_project();
-        existing.captions = Some(cap_project::CaptionsData::default());
+        existing.captions = Some(cap_project::CaptionsData::default().into());
         seed_default_captions(&mut existing);
         assert_eq!(
             existing.captions.unwrap().settings.size,
@@ -1874,14 +1877,17 @@ mod tests {
         assert!(mask.keyframes.intensity.is_empty());
         assert!(!apply_to_all(&mut project, &style));
 
-        project.captions = Some(cap_project::CaptionsData {
-            settings: CaptionSettings {
-                enabled: true,
-                export_with_subtitles: true,
-                ..CaptionSettings::default()
-            },
-            ..Default::default()
-        });
+        project.captions = Some(
+            cap_project::CaptionsData {
+                settings: CaptionSettings {
+                    enabled: true,
+                    export_with_subtitles: true,
+                    ..CaptionSettings::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
         let captions = CaptionStyle(CaptionSettings {
             size: 70,
             ..CaptionSettings::default()

@@ -2875,7 +2875,7 @@ mod tests {
             h: 0.1,
         };
         let mut project = cap_project::ProjectConfiguration {
-            captions: Some(cap_project::CaptionsData::default()),
+            captions: Some(cap_project::CaptionsData::default().into()),
             ..Default::default()
         };
         project.captions.as_mut().unwrap().settings.position = "bottom-center".into();
@@ -2894,8 +2894,8 @@ mod tests {
             scene_segments: Vec::new(),
             mask_segments: Vec::new(),
             text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
+            caption_segments: Vec::new().into(),
+            keyboard_segments: Vec::new().into(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
             style_segments: Vec::new(),
@@ -2917,7 +2917,7 @@ mod tests {
                 background_color_override: None,
                 font_size_override: None,
             });
-        project.timeline = Some(timeline);
+        project.timeline = Some(timeline.into());
         assert!(switch_captions_to_manual(&mut project, 1., drawn));
         let segment = &project.timeline.as_ref().unwrap().caption_segments[0];
         assert_eq!(segment.position_override.as_deref(), Some("manual"));
@@ -2952,7 +2952,7 @@ mod tests {
         let mut captions = cap_project::CaptionsData::default();
         captions.settings.position = "manual".into();
         captions.settings.fade_duration = 0.5;
-        project.captions = Some(captions);
+        project.captions = Some(captions.into());
         project.timeline.as_mut().unwrap().caption_segments.push(
             cap_project::CaptionTrackSegment {
                 id: "a".into(),

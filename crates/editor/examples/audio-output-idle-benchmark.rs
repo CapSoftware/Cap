@@ -55,7 +55,7 @@ fn quiet_tone() -> Arc<AudioData> {
 }
 
 fn spec(tone: &Arc<AudioData>) -> PlaySpec {
-    let project = ProjectConfiguration::default();
+    let project = Arc::new(ProjectConfiguration::default());
     let (_, playhead_rx) = watch::channel(0.0);
     PlaySpec {
         segments: vec![audio_segment_from_decoded(

@@ -103,7 +103,7 @@ async fn run(project_path: PathBuf, ticks: u32) -> anyhow::Result<()> {
     .await
     .map_err(anyhow::Error::msg)?;
 
-    let mut project = instance.project_config.1.borrow().clone();
+    let mut project = (**instance.project_config.1.borrow()).clone();
     let duration = project
         .timeline
         .as_ref()
@@ -128,7 +128,11 @@ async fn run(project_path: PathBuf, ticks: u32) -> anyhow::Result<()> {
             project.background.padding = base_padding + f64::from(tick % 20) * 0.5;
             while frame_rx.try_recv().is_ok() {}
             let edited = Instant::now();
-            instance.project_config.0.send(project.clone()).ok();
+            instance
+                .project_config
+                .0
+                .send(Arc::new(project.clone()))
+                .ok();
             render(&instance, &frame_rx, frame).await?;
             latencies.push(edited.elapsed().as_secs_f64() * 1000.0);
         }

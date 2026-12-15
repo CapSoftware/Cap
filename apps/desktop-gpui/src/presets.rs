@@ -268,21 +268,24 @@ mod tests {
     #[test]
     fn applying_keeps_the_current_timeline_clips_and_layer_order() {
         let current = ProjectConfiguration {
-            timeline: Some(cap_project::TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-            }),
+            timeline: Some(
+                cap_project::TimelineConfiguration {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                }
+                .into(),
+            ),
             overlay_order: vec![cap_project::OverlayTrack {
                 kind: cap_project::OverlayTrackKind::Image,
                 track: 2,
@@ -402,14 +405,17 @@ mod tests {
     #[test]
     fn presets_neither_save_nor_replace_the_transcript_language() {
         let mut english = ProjectConfiguration::default();
-        english.captions = Some(cap_project::CaptionsData {
-            settings: cap_project::CaptionSettings {
-                filler_language: Some("en".into()),
-                size: 40,
+        english.captions = Some(
+            cap_project::CaptionsData {
+                settings: cap_project::CaptionSettings {
+                    filler_language: Some("en".into()),
+                    size: 40,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        });
+            }
+            .into(),
+        );
         let preset = preset_config(&english);
         assert!(
             preset["captions"]["settings"]
@@ -425,7 +431,7 @@ mod tests {
         assert_eq!(applied.captions.unwrap().settings.filler_language, None);
 
         let applied = apply_preset(&preset, &english).unwrap();
-        let settings = applied.captions.unwrap().settings;
+        let settings = applied.captions.unwrap().into_inner().settings;
         assert_eq!(settings.filler_language.as_deref(), Some("en"));
         assert_eq!(settings.size, 40);
 

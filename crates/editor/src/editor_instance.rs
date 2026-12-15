@@ -313,7 +313,7 @@ impl PreviewCursorCache {
 }
 
 fn refresh_project_snapshot(
-    project_rx: &mut watch::Receiver<ProjectConfiguration>,
+    project_rx: &mut watch::Receiver<Arc<ProjectConfiguration>>,
     snapshot: &mut Arc<ProjectConfiguration>,
 ) -> Option<Arc<ProjectConfiguration>> {
     let refreshed = {
@@ -321,7 +321,7 @@ fn refresh_project_snapshot(
         if !project.has_changed() {
             return None;
         }
-        Arc::new(project.clone())
+        Arc::clone(&*project)
     };
     Some(std::mem::replace(snapshot, refreshed))
 }
@@ -405,8 +405,8 @@ pub struct EditorInstance {
     on_state_change: Box<dyn Fn(&EditorState) + Send + Sync + 'static>,
     pub preview_tx: watch::Sender<Option<PreviewFrameInstruction>>,
     pub project_config: (
-        watch::Sender<ProjectConfiguration>,
-        watch::Receiver<ProjectConfiguration>,
+        watch::Sender<Arc<ProjectConfiguration>>,
+        watch::Receiver<Arc<ProjectConfiguration>>,
     ),
     pub segment_medias: Arc<Vec<SegmentMedia>>,
     music_cache: Arc<std::sync::Mutex<crate::MusicTracks>>,
@@ -666,21 +666,24 @@ impl EditorInstance {
             };
 
             if !timeline_segments.is_empty() {
-                project.timeline = Some(TimelineConfiguration {
-                    segments: timeline_segments,
-                    transitions: Vec::new(),
-                    zoom_segments: Vec::new(),
-                    scene_segments: Vec::new(),
-                    style_segments: Vec::new(),
-                    image_segments: Vec::new(),
-                    shape_segments: Vec::new(),
-                    mask_segments: Vec::new(),
-                    text_segments: Vec::new(),
-                    caption_segments: Vec::new(),
-                    keyboard_segments: Vec::new(),
-                    audio_segments: Vec::new(),
-                    camera3d_segments: Vec::new(),
-                });
+                project.timeline = Some(
+                    TimelineConfiguration {
+                        segments: timeline_segments,
+                        transitions: Vec::new(),
+                        zoom_segments: Vec::new(),
+                        scene_segments: Vec::new(),
+                        style_segments: Vec::new(),
+                        image_segments: Vec::new(),
+                        shape_segments: Vec::new(),
+                        mask_segments: Vec::new(),
+                        text_segments: Vec::new(),
+                        caption_segments: Vec::new().into(),
+                        keyboard_segments: Vec::new().into(),
+                        audio_segments: Vec::new(),
+                        camera3d_segments: Vec::new(),
+                    }
+                    .into(),
+                );
 
                 if let Err(e) = project.write(&recording_meta.project_path) {
                     warn!("Failed to save auto-generated timeline: {}", e);
@@ -865,7 +868,7 @@ impl EditorInstance {
             })),
             on_state_change: Box::new(on_state_change),
             preview_tx,
-            project_config: watch::channel(project),
+            project_config: watch::channel(Arc::new(project)),
             segment_medias: Arc::new(segments),
             music_cache,
             meta: recording_meta,
@@ -1212,7 +1215,7 @@ impl EditorInstance {
     /// Decodes (and caches) the music tracks referenced by the current project
     /// config off the async runtime so playback start isn't blocked by ffmpeg.
     async fn load_music_tracks(&self) -> crate::MusicTracks {
-        let project = self.project_config.1.borrow().clone();
+        let project = (**self.project_config.1.borrow()).clone();
         self.load_music_tracks_for(project).await
     }
 
@@ -1431,7 +1434,7 @@ impl EditorInstance {
             let mut last_presented: Option<Instant> = None;
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
-            let mut project = Arc::new(project_rx.borrow_and_update().clone());
+            let mut project = Arc::clone(&project_rx.borrow_and_update());
             let mut zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
             let mut outgoing_zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
             let has_source_video = self
@@ -3216,12 +3219,13 @@ mod tests {
 
     #[test]
     fn preview_project_snapshot_is_shared_until_the_project_changes() {
-        let (_untouched_tx, untouched_rx) = watch::channel(ProjectConfiguration::default());
-        let (edited_tx, edited_rx) = watch::channel(ProjectConfiguration::default());
-        edited_tx.send_modify(|project| project.background.padding = 12.0);
+        let (_untouched_tx, untouched_rx) =
+            watch::channel(Arc::new(ProjectConfiguration::default()));
+        let (edited_tx, edited_rx) = watch::channel(Arc::new(ProjectConfiguration::default()));
+        edited_tx.send_modify(|project| Arc::make_mut(project).background.padding = 12.0);
 
         for (mut project_rx, padding) in [(untouched_rx, 0.0), (edited_rx, 12.0)] {
-            let mut snapshot = Arc::new(project_rx.borrow_and_update().clone());
+            let mut snapshot = Arc::clone(&project_rx.borrow_and_update());
             let initial = Arc::clone(&snapshot);
             for _ in 0..3 {
                 assert!(refresh_project_snapshot(&mut project_rx, &mut snapshot).is_none());
@@ -3233,12 +3237,15 @@ mod tests {
 
     #[test]
     fn preview_project_snapshot_refreshes_once_to_the_latest_project() {
-        let (project_tx, mut project_rx) = watch::channel(ProjectConfiguration::default());
-        let mut snapshot = Arc::new(project_rx.borrow_and_update().clone());
+        let (project_tx, mut project_rx) =
+            watch::channel(Arc::new(ProjectConfiguration::default()));
+        let mut snapshot = Arc::clone(&project_rx.borrow_and_update());
         let initial = Arc::clone(&snapshot);
 
         for padding in [4.0, 8.0, 16.0] {
-            project_tx.send_modify(|project| project.background.padding = padding);
+            project_tx.send_modify(|project| {
+                Arc::make_mut(project).background.padding = padding;
+            });
         }
 
         let previous = refresh_project_snapshot(&mut project_rx, &mut snapshot).unwrap();

@@ -364,7 +364,7 @@ impl RecordingMeta {
                     "Successfully loaded captions with {} segments",
                     captions_data.segments.len()
                 );
-                config.captions = Some(captions_data);
+                config.captions = Some(captions_data.into());
             } else {
                 warn!("Failed to parse captions.json");
             }
@@ -398,7 +398,7 @@ impl RecordingMeta {
                     .collect();
 
                 if let Some(ref mut timeline) = config.timeline {
-                    timeline.caption_segments = caption_track_segments;
+                    timeline.caption_segments = caption_track_segments.into();
                 }
             }
         }
@@ -1217,7 +1217,8 @@ mod metadata_save_tests {
                     end: 2.0,
                 }],
                 recording_clip: None,
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let saved: crate::CaptionTrackSegment = serde_json::from_value(serde_json::json!({
@@ -1237,7 +1238,7 @@ mod metadata_save_tests {
                 let directory = tempfile::tempdir().unwrap();
                 let meta = recording(directory.path());
                 let mut config = ProjectConfiguration {
-                    captions: (!sidecar).then(|| captions.clone()),
+                    captions: (!sidecar).then(|| captions.clone().into()),
                     ..Default::default()
                 };
                 if timeline > 0 {
@@ -1265,7 +1266,7 @@ mod metadata_save_tests {
                     assert!(loaded.timeline.is_none());
                 } else {
                     assert_eq!(
-                        serde_json::to_value(loaded.timeline.unwrap().caption_segments).unwrap(),
+                        serde_json::to_value(&loaded.timeline.unwrap().caption_segments).unwrap(),
                         if timeline == 1 {
                             generated.clone()
                         } else {
@@ -1290,11 +1291,12 @@ mod metadata_save_tests {
                 text: text.into(),
                 words: Vec::new(),
                 recording_clip: None,
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let config = ProjectConfiguration {
-            captions: Some(captions("edited")),
+            captions: Some(captions("edited").into()),
             ..Default::default()
         };
         config.write(directory.path()).unwrap();

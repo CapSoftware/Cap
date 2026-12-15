@@ -1,8 +1,8 @@
 #![allow(dead_code)]
+use std::sync::Arc;
 
-//! Shared pieces of the audio, captions and editing tests: marker fixtures,
-//! the offline playback driver and export helpers.
-
+// Shared pieces of the audio, captions and editing tests: marker fixtures,
+/// the offline playback driver and export helpers.
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -178,7 +178,7 @@ impl OfflinePlayer {
                 segments: self.segments.clone(),
                 music: self.music.clone(),
                 input_sounds: None,
-                project: self.config.clone(),
+                project: Arc::new(self.config.clone()),
                 duration_secs: self.duration,
                 start_playhead_secs: start,
                 playhead_rx: rx,

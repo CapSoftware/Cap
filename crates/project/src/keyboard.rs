@@ -24,7 +24,7 @@ impl PartialOrd for KeyPressEvent {
     }
 }
 
-#[derive(Default, Serialize, Deserialize, Debug, Clone, Type)]
+#[derive(Default, Serialize, Deserialize, Debug, Clone, Type, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardEvents {
     pub presses: Vec<KeyPressEvent>,
@@ -438,14 +438,14 @@ impl Modifiers {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyPressDisplay {
     pub key: String,
     pub time_offset: f64,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardTrackSegment {
     pub id: String,
@@ -933,7 +933,8 @@ pub fn synchronize_legacy_keyboard(
             legacy_keyboard_tracks_match(&projected, &timeline.keyboard_segments)
         });
     if !unchanged && !stale_cut_track {
-        timeline.keyboard_segments = project_legacy_keyboard_track(meta, timeline, &settings);
+        timeline.keyboard_segments =
+            project_legacy_keyboard_track(meta, timeline, &settings).into();
         return;
     }
     let mut generated =
@@ -980,7 +981,7 @@ pub fn synchronize_legacy_keyboard(
         segment.font_size_override = previous.font_size_override;
         segment.uppercase_override = previous.uppercase_override;
     }
-    timeline.keyboard_segments = generated;
+    timeline.keyboard_segments = generated.into();
 }
 
 struct PreparedKeyboardEvents<'a> {
@@ -2638,14 +2639,17 @@ mod timing_tests {
             keyboard: Some(crate::KeyboardData {
                 settings: typing_settings(),
             }),
-            timeline: Some(timeline(serde_json::json!([
-                {"start":0.0,"end":5.0,"timescale":1.0},
-                {"start":6.0,"end":10.0,"timescale":1.0}
-            ]))),
+            timeline: Some(
+                timeline(serde_json::json!([
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":6.0,"end":10.0,"timescale":1.0}
+                ]))
+                .into(),
+            ),
             ..Default::default()
         };
         project.timeline.as_mut().unwrap().keyboard_segments =
-            group_key_events(&captured, 500.0, 800.0, true, true);
+            group_key_events(&captured, 500.0, 800.0, true, true).into();
         project.timeline.as_mut().unwrap().keyboard_segments[0].color_override =
             Some("#123456".into());
         let mut manual = project.clone();
@@ -2690,10 +2694,13 @@ mod timing_tests {
             keyboard: Some(crate::KeyboardData {
                 settings: typing_settings(),
             }),
-            timeline: Some(timeline(serde_json::json!([
-                {"start":0.0,"end":5.0,"timescale":1.0},
-                {"start":6.0,"end":10.0,"timescale":1.0}
-            ]))),
+            timeline: Some(
+                timeline(serde_json::json!([
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":6.0,"end":10.0,"timescale":1.0}
+                ]))
+                .into(),
+            ),
             ..Default::default()
         };
         let mut track = group_key_events(&captured, 500.0, 800.0, true, true).remove(0);
@@ -2764,7 +2771,7 @@ mod timing_tests {
             group_key_events(&events(&[("b", 0.5), ("a", 4.5)]), 500.0, 800.0, true, true);
         legacy[0].color_override = Some("#222222".into());
         legacy[1].color_override = Some("#111111".into());
-        project.timeline.as_mut().unwrap().keyboard_segments = legacy;
+        project.timeline.as_mut().unwrap().keyboard_segments = legacy.into();
         synchronize_legacy_keyboard(&meta, &mut project);
         let segments = &project.timeline.unwrap().keyboard_segments;
         assert_eq!(segments.len(), 2);
@@ -2790,10 +2797,13 @@ mod timing_tests {
         }))
         .unwrap();
         let mut project = crate::ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!([
-                {"start":2.0,"end":6.0,"timescale":2.0},
-                {"start":2.0,"end":6.0,"timescale":1.0}
-            ]))),
+            timeline: Some(
+                timeline(serde_json::json!([
+                    {"start":2.0,"end":6.0,"timescale":2.0},
+                    {"start":2.0,"end":6.0,"timescale":1.0}
+                ]))
+                .into(),
+            ),
             ..Default::default()
         };
         let mut track = group_key_events(
@@ -2846,10 +2856,13 @@ mod timing_tests {
         }))
         .unwrap();
         let mut project = crate::ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!([
-                {"start":1.0,"end":4.0,"timescale":1.0},
-                {"start":6.0,"end":9.0,"timescale":1.0}
-            ]))),
+            timeline: Some(
+                timeline(serde_json::json!([
+                    {"start":1.0,"end":4.0,"timescale":1.0},
+                    {"start":6.0,"end":9.0,"timescale":1.0}
+                ]))
+                .into(),
+            ),
             ..Default::default()
         };
         let mut track = group_key_events(

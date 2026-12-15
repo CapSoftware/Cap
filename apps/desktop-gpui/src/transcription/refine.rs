@@ -230,7 +230,7 @@ pub fn apply_refined_captions(
         return false;
     };
     if words_signature(&captions.segments) == refined.input_signature {
-        captions.segments = refined.segments.clone();
+        captions.segments = refined.segments.clone().into();
     } else {
         let mut changed = false;
         for segment in &mut captions.segments {

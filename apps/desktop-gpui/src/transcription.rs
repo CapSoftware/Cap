@@ -3493,31 +3493,34 @@ pub fn apply_caption_result(
     };
 
     if project.timeline.is_none() {
-        project.timeline = Some(TimelineConfiguration {
-            segments: vec![TimelineSegment {
-                recording_clip: 0,
-                timescale: 1.0,
-                start: 0.0,
-                end: recording_duration,
-                name: None,
-                speed_audio_mode: None,
-                hide_cursor: None,
-                voice_eq: None,
-                volume: None,
-            }],
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-        });
+        project.timeline = Some(
+            TimelineConfiguration {
+                segments: vec![TimelineSegment {
+                    recording_clip: 0,
+                    timescale: 1.0,
+                    start: 0.0,
+                    end: recording_duration,
+                    name: None,
+                    speed_audio_mode: None,
+                    hide_cursor: None,
+                    voice_eq: None,
+                    volume: None,
+                }],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+            }
+            .into(),
+        );
     }
     let timeline = project
         .timeline
@@ -3541,13 +3544,16 @@ pub fn apply_caption_result(
     }
 
     timeline.caption_segments =
-        derive_caption_track_segments(&segments, timeline, recording_durations);
+        derive_caption_track_segments(&segments, timeline, recording_durations).into();
 
-    project.captions = Some(CaptionsData {
-        segments,
-        settings,
-        source_timed: true,
-    });
+    project.captions = Some(
+        CaptionsData {
+            segments: segments.into(),
+            settings,
+            source_timed: true,
+        }
+        .into(),
+    );
 }
 
 /// `getCaptionGenerationErrorMessage` (`captions.ts:634-662`).
@@ -4075,25 +4081,32 @@ mod tests {
     fn caption_text_edits_survive_source_write_and_reload() {
         for text in ["hello new world", "hello"] {
             let mut project = ProjectConfiguration {
-                timeline: Some(timeline(serde_json::json!({
-                    "segments": [
-                        { "recordingSegment": 1, "timescale": 2.0, "start": 1.0, "end": 6.0 }
-                    ],
-                    "zoomSegments": [],
-                    "textSegments": [
-                        { "start": 0.5, "end": 1.5, "layout": "fullscreen" }
-                    ]
-                }))),
-                captions: Some(CaptionsData {
-                    segments: vec![caption(
-                        "caption",
-                        11.0,
-                        13.0,
-                        &[("hello", 11.0, 11.5), ("world", 11.5, 13.0)],
-                    )],
-                    source_timed: true,
-                    ..Default::default()
-                }),
+                timeline: Some(
+                    timeline(serde_json::json!({
+                        "segments": [
+                            { "recordingSegment": 1, "timescale": 2.0, "start": 1.0, "end": 6.0 }
+                        ],
+                        "zoomSegments": [],
+                        "textSegments": [
+                            { "start": 0.5, "end": 1.5, "layout": "fullscreen" }
+                        ]
+                    }))
+                    .into(),
+                ),
+                captions: Some(
+                    CaptionsData {
+                        segments: vec![caption(
+                            "caption",
+                            11.0,
+                            13.0,
+                            &[("hello", 11.0, 11.5), ("world", 11.5, 13.0)],
+                        )]
+                        .into(),
+                        source_timed: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
                 ..Default::default()
             };
             let durations = [10.0, 10.0];
@@ -4539,7 +4552,7 @@ mod tests {
         assert!((track[0].start - 1.0).abs() < 1e-6);
         assert!((track[1].start - 4.0).abs() < 1e-6);
 
-        timeline.caption_segments = track;
+        timeline.caption_segments = track.into();
         timeline.caption_segments[1].font_size_override = Some(42);
 
         let rederived = derive_caption_track_segments(&source, &timeline, &[10.0]);
@@ -4577,19 +4590,26 @@ mod tests {
     #[test]
     fn a_new_transcript_keeps_captions_typed_in_by_hand() {
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: vec![
-                    caption("segment-0", 1.0, 2.0, &[("old", 1.0, 2.0)]),
-                    caption("caption-1-a", 5.0, 7.0, &[]),
-                    caption("segment-legacy", 8.0, 9.0, &[]),
-                ],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: vec![
+                        caption("segment-0", 1.0, 2.0, &[("old", 1.0, 2.0)]),
+                        caption("caption-1-a", 5.0, 7.0, &[]),
+                        caption("segment-legacy", 8.0, 9.0, &[]),
+                    ]
+                    .into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         project.captions.as_mut().unwrap().segments[1].text = "Chapter two".into();
@@ -4629,15 +4649,21 @@ mod tests {
     #[test]
     fn editing_a_caption_typed_in_by_hand_keeps_it_out_of_the_transcript() {
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: vec![caption("caption-1-a", 5.0, 7.0, &[])],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: vec![caption("caption-1-a", 5.0, 7.0, &[])].into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let durations = [10.0];
@@ -4664,18 +4690,24 @@ mod tests {
     #[test]
     fn a_caption_moved_onto_a_held_tail_stays_on_its_clip() {
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [
-                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
-                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
-                ],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: vec![caption("caption-1-a", 6.0, 7.0, &[])],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                        { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                    ],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: vec![caption("caption-1-a", 6.0, 7.0, &[])].into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let durations = [10.0, 10.0];
@@ -4713,19 +4745,26 @@ mod tests {
         tied.recording_clip = Some(0);
         tied.text = "typed".into();
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [
-                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
-                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
-                ],
-                "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 1.0 }],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: vec![tied, caption("next", 10.2, 10.8, &[("next", 10.2, 10.8)])],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                        { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                    ],
+                    "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 1.0 }],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: vec![tied, caption("next", 10.2, 10.8, &[("next", 10.2, 10.8)])]
+                        .into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let durations = [10.0, 10.0];
@@ -4817,12 +4856,15 @@ mod tests {
         captions: Vec<CaptionSegment>,
     ) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(timeline(timeline_json)),
-            captions: Some(CaptionsData {
-                segments: captions,
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(timeline(timeline_json).into()),
+            captions: Some(
+                CaptionsData {
+                    segments: captions.into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         }
     }
@@ -4987,19 +5029,25 @@ mod tests {
             moved.recording_clip = tie;
             moved.text = "typed".into();
             let mut project = ProjectConfiguration {
-                timeline: Some(timeline(serde_json::json!({
-                    "segments": [
-                        { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
-                        { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 },
-                        { "recordingSegment": 2, "timescale": 1.0, "start": 0.0, "end": 10.0 }
-                    ],
-                    "zoomSegments": []
-                }))),
-                captions: Some(CaptionsData {
-                    segments: vec![moved],
-                    source_timed: true,
-                    ..Default::default()
-                }),
+                timeline: Some(
+                    timeline(serde_json::json!({
+                        "segments": [
+                            { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                            { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                            { "recordingSegment": 2, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                        ],
+                        "zoomSegments": []
+                    }))
+                    .into(),
+                ),
+                captions: Some(
+                    CaptionsData {
+                        segments: vec![moved].into(),
+                        source_timed: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
                 ..Default::default()
             };
             let durations = [10.0, 10.0, 10.0];
@@ -5708,20 +5756,27 @@ mod tests {
     #[test]
     fn retyping_a_cleared_transcribed_caption_brings_its_words_back() {
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: vec![caption(
-                    "segment-0",
-                    1.0,
-                    3.0,
-                    &[("hello", 1.0, 2.0), ("world", 2.0, 3.0)],
-                )],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: vec![caption(
+                        "segment-0",
+                        1.0,
+                        3.0,
+                        &[("hello", 1.0, 2.0), ("world", 2.0, 3.0)],
+                    )]
+                    .into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let durations = [10.0];
@@ -5757,15 +5812,18 @@ mod tests {
             }
         }))
         .unwrap();
-        project.captions = Some(CaptionsData {
-            segments: Vec::new(),
-            settings: CaptionSettings {
-                enabled: false,
-                size: 72,
-                ..CaptionSettings::default()
-            },
-            source_timed: false,
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: Vec::new().into(),
+                settings: CaptionSettings {
+                    enabled: false,
+                    size: 72,
+                    ..CaptionSettings::default()
+                },
+                source_timed: false,
+            }
+            .into(),
+        );
 
         apply_caption_result(
             &mut project,
@@ -5835,7 +5893,7 @@ mod tests {
         assert_eq!(captions[0].words[2].end, 2.6);
         let mut expected = timeline.clone();
         expected.caption_segments =
-            derive_caption_track_segments(&refined_segments, timeline, &[10.0]);
+            derive_caption_track_segments(&refined_segments, timeline, &[10.0]).into();
         let derived = |segments: &[cap_project::CaptionTrackSegment]| -> Vec<(String, f32, f32)> {
             segments
                 .iter()
@@ -5996,15 +6054,21 @@ mod tests {
             &[("so", 1.0, 1.4), ("it", 2.0, 2.1), ("'s", 2.1, 2.3)],
         )];
         let mut project = ProjectConfiguration {
-            timeline: Some(timeline(serde_json::json!({
-                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
-                "zoomSegments": []
-            }))),
-            captions: Some(CaptionsData {
-                segments: input.clone(),
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                timeline(serde_json::json!({
+                    "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                    "zoomSegments": []
+                }))
+                .into(),
+            ),
+            captions: Some(
+                CaptionsData {
+                    segments: input.clone().into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let words = &mut project.captions.as_mut().unwrap().segments[0].words;
@@ -6076,7 +6140,7 @@ mod tests {
                 &[10.0],
                 10.0,
             );
-            project.captions.unwrap().settings.filler_language
+            project.captions.unwrap().settings.filler_language.clone()
         };
 
         assert_eq!(filler_language("de"), None);

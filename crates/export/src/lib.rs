@@ -430,21 +430,24 @@ pub fn synthesize_default_timeline(
         })
         .collect();
     if !segments.is_empty() {
-        project_config.timeline = Some(TimelineConfiguration {
-            segments,
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-        });
+        project_config.timeline = Some(
+            TimelineConfiguration {
+                segments,
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }
+            .into(),
+        );
     }
 }
 
@@ -1428,7 +1431,7 @@ mod subtitle_export_tests {
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let mut builder = ExporterBase::builder(temp.path().to_path_buf());
         let output = builder.load_project_config().unwrap();
-        let settings = output.captions.unwrap().settings;
+        let settings = &output.captions.unwrap().settings.clone();
         assert!(settings.enabled);
         assert!(!settings.export_with_subtitles);
     }

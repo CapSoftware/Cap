@@ -116,7 +116,7 @@ fn audible_spec_with_duration(duration_secs: usize) -> PlaySpec {
         )],
         music: MusicTracks::new(),
         input_sounds: None,
-        project: ProjectConfiguration::default(),
+        project: Arc::new(ProjectConfiguration::default()),
         duration_secs: duration_secs as f64,
         start_playhead_secs: 0.0,
         playhead_rx,
@@ -410,27 +410,30 @@ fn preparing_test_sources(
     duration: f64,
 ) -> PreparingAudioSources {
     let project = Arc::new(ProjectConfiguration {
-        timeline: Some(cap_project::TimelineConfiguration {
-            segments: vec![cap_project::TimelineSegment {
-                recording_clip: 0,
-                start: 0.0,
-                end: duration,
-                timescale: 1.0,
-                ..Default::default()
-            }],
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-            transitions: Vec::new(),
-        }),
+        timeline: Some(
+            cap_project::TimelineConfiguration {
+                segments: vec![cap_project::TimelineSegment {
+                    recording_clip: 0,
+                    start: 0.0,
+                    end: duration,
+                    timescale: 1.0,
+                    ..Default::default()
+                }],
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+                transitions: Vec::new(),
+            }
+            .into(),
+        ),
         clips: vec![cap_project::ClipConfiguration::default()],
         audio: cap_project::AudioConfiguration {
             mic_stereo_mode: cap_project::StereoMode::Stereo,
@@ -766,7 +769,7 @@ fn marker_spec(samples: Vec<f32>, duration_secs: f64) -> (PlaySpec, watch::Sende
         )],
         music: MusicTracks::new(),
         input_sounds: None,
-        project: ProjectConfiguration::default(),
+        project: Arc::new(ProjectConfiguration::default()),
         duration_secs,
         start_playhead_secs: 0.0,
         playhead_rx,
@@ -943,13 +946,19 @@ fn clip_volume_refresh_changes_live_pcm_and_preserves_mute() {
 fn studio_sound_refresh_changes_live_pcm_and_cannot_restart_stopped_audio() {
     let original = audible_spec_with_duration(10);
     let mut enhanced = audible_spec_with_duration(10);
-    enhanced.project.audio.improve = true;
+    Arc::make_mut(&mut enhanced.project).audio.improve = true;
     let mut strong = audible_spec_with_duration(10);
-    strong.project.audio.improve = true;
-    strong.project.audio.isolation = cap_project::VoiceIsolation::Strong;
+    {
+        let project = Arc::make_mut(&mut strong.project);
+        project.audio.improve = true;
+        project.audio.isolation = cap_project::VoiceIsolation::Strong;
+    }
     let mut light = audible_spec_with_duration(10);
-    light.project.audio.improve = true;
-    light.project.audio.isolation = cap_project::VoiceIsolation::Light;
+    {
+        let project = Arc::make_mut(&mut light.project);
+        project.audio.improve = true;
+        project.audio.isolation = cap_project::VoiceIsolation::Light;
+    }
     let late_refresh = audible_spec();
     let (tx, rx) = std_mpsc::channel();
     let output = AudioOutput::new_headless(Box::new(move |samples, _| {

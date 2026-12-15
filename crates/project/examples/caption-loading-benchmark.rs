@@ -33,7 +33,8 @@ fn main() {
                         .collect(),
                     recording_clip: None,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             ..Default::default()
         };
         let directory = tempfile::tempdir().unwrap();
@@ -45,7 +46,7 @@ fn main() {
         .unwrap();
         meta.project_path = directory.path().to_path_buf();
         let mut config = ProjectConfiguration {
-            captions: (!sidecar).then(|| captions.clone()),
+            captions: (!sidecar).then(|| captions.clone().into()),
             ..Default::default()
         };
         if timeline > 0 {

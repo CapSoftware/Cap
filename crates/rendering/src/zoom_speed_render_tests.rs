@@ -101,7 +101,7 @@ fn project(zoom_segments: Vec<ZoomSegment>) -> ProjectConfiguration {
         }))
         .expect("timeline");
     timeline.zoom_segments = zoom_segments;
-    project.timeline = Some(timeline);
+    project.timeline = Some(timeline.into());
     project
 }
 

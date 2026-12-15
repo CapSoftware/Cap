@@ -216,7 +216,7 @@ impl PreparingPlaybackSession {
             source_metadata: input.recording_meta.clone(),
             clock,
             options,
-            project: input.project.clone(),
+            project: Arc::new(input.project.clone()),
             expected_finalized_metadata,
             audio_output,
             audio_ticket: None,
@@ -344,7 +344,7 @@ struct PreparingPlaybackRunner {
     source_metadata: cap_project::RecordingMeta,
     clock: PreparingPlaybackClock,
     options: PreparingPlaybackOptions,
-    project: cap_project::ProjectConfiguration,
+    project: Arc<cap_project::ProjectConfiguration>,
     expected_finalized_metadata: cap_project::RecordingMeta,
     audio_output: Arc<crate::AudioOutput>,
     audio_ticket: Option<crate::audio_output::PreparingAudioPlayTicket>,
@@ -504,7 +504,7 @@ impl PreparingPlaybackRunner {
             self.repairs.push(audio.timing_repair);
         }
         let sources = crate::preparing_audio::PreparingAudioSources {
-            project: Arc::new(self.project.clone()),
+            project: Arc::clone(&self.project),
             tracks: self
                 .audio
                 .iter()

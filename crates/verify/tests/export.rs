@@ -2138,29 +2138,33 @@ fn camera_blur_and_captions(config: &mut ProjectConfiguration) {
             .unwrap()
         })
         .collect();
-    config.captions = Some(cap_project::CaptionsData {
-        segments: segments
-            .iter()
-            .map(|segment| cap_project::CaptionSegment {
-                id: segment.id.clone(),
-                start: segment.start as f32,
-                end: segment.end as f32,
-                text: segment.text.clone(),
-                words: Vec::new(),
-                recording_clip: None,
-            })
-            .collect(),
-        settings: cap_project::CaptionSettings {
-            enabled: true,
+    config.captions = Some(
+        cap_project::CaptionsData {
+            segments: segments
+                .iter()
+                .map(|segment| cap_project::CaptionSegment {
+                    id: segment.id.clone(),
+                    start: segment.start as f32,
+                    end: segment.end as f32,
+                    text: segment.text.clone(),
+                    words: Vec::new(),
+                    recording_clip: None,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            settings: cap_project::CaptionSettings {
+                enabled: true,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
-    config
+        }
+        .into(),
+    );
+    *config
         .timeline
         .as_mut()
         .expect("verification projects have a timeline")
-        .caption_segments = segments;
+        .caption_segments = segments.into();
 }
 
 /// Every export with camera background blur starts a segmentation session.

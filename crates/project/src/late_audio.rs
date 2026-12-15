@@ -353,7 +353,7 @@ fn shift_captions(
     }
 
     let mut moved = !split_ids.is_empty();
-    captions.segments = Vec::with_capacity(segments.len());
+    captions.segments = Vec::with_capacity(segments.len()).into();
     for (clip, mut segment) in segments {
         let start_clip = clip.or_else(|| clip_of(segment.start));
         let mut end_clip = start_clip;
@@ -757,11 +757,14 @@ mod tests {
             }],
             recording_clip: None,
         };
-        project.captions = Some(CaptionsData {
-            segments: vec![caption("first", 2.0), caption("second", 11.0)],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![caption("first", 2.0), caption("second", 11.0)].into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         migrate_late_audio_alignment(&mut project, &meta(4.05), || vec![10.0, 10.0]);
         let captions = project.captions.as_ref().unwrap();
         assert_eq!(captions.segments[0].start, 2.0);
@@ -794,11 +797,14 @@ mod tests {
             }],
             recording_clip: None,
         };
-        project.captions = Some(CaptionsData {
-            segments: vec![caption(7.0), caption(12.0)],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![caption(7.0), caption(12.0)].into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         migrate_late_audio_alignment(&mut project, &meta, || vec![10.0, 10.0]);
         let starts: Vec<_> = project
             .captions
@@ -841,11 +847,14 @@ mod tests {
     #[test]
     fn caption_spanning_into_a_late_clip_moves_only_its_late_words() {
         let mut project = legacy_project();
-        project.captions = Some(CaptionsData {
-            segments: vec![spanning_caption()],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![spanning_caption()].into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         migrate_late_audio_alignment(&mut project, &meta(4.05), || vec![10.0, 10.0]);
         let (start, end, words) = word_times(&project);
         assert_eq!(start, 5.0);
@@ -864,11 +873,14 @@ mod tests {
         };
         inner.segments[0].mic.as_mut().unwrap().start_time = Some(4.05);
         let meta = StudioRecordingMeta::MultipleSegments { inner };
-        project.captions = Some(CaptionsData {
-            segments: vec![spanning_caption()],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![spanning_caption()].into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         migrate_late_audio_alignment(&mut project, &meta, || vec![10.0, 10.0]);
         let (start, end, words) = word_times(&project);
         assert!(close(start, 9.0));
@@ -974,29 +986,33 @@ mod tests {
         .unwrap();
         project.clips = vec![clip(0, 0.04, 0.0, true), clip(1, 0.02, 4.07, true)];
         project.markers = vec![TimelineMarker::new(1, 2.5)];
-        project.captions = Some(CaptionsData {
-            segments: vec![CaptionSegment {
-                id: "c".into(),
-                start: 11.5,
-                end: 12.5,
-                text: "hi there".into(),
-                words: vec![
-                    CaptionWord {
-                        text: "hi".into(),
-                        start: 11.5,
-                        end: 11.9,
-                    },
-                    CaptionWord {
-                        text: "there".into(),
-                        start: 12.0,
-                        end: 12.5,
-                    },
-                ],
-                recording_clip: None,
-            }],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![CaptionSegment {
+                    id: "c".into(),
+                    start: 11.5,
+                    end: 12.5,
+                    text: "hi there".into(),
+                    words: vec![
+                        CaptionWord {
+                            text: "hi".into(),
+                            start: 11.5,
+                            end: 11.9,
+                        },
+                        CaptionWord {
+                            text: "there".into(),
+                            start: 12.0,
+                            end: 12.5,
+                        },
+                    ],
+                    recording_clip: None,
+                }]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations());
         project
     }
@@ -1187,7 +1203,7 @@ mod tests {
             let Ok(parsed) = parsed else {
                 panic!("{track}: {}", parsed.unwrap_err());
             };
-            let start = migrated_late_clip_start(|p| p.timeline = Some(parsed));
+            let start = migrated_late_clip_start(|p| p.timeline = Some(parsed.into()));
             assert!((start - 4.0).abs() < 1e-9, "{track}");
         }
     }
@@ -1298,21 +1314,25 @@ mod tests {
         };
         // Store the derived track as legacy edited-time captions.
         let track = before.timeline.as_ref().unwrap().caption_segments.clone();
-        before.captions = Some(CaptionsData {
-            segments: track
-                .iter()
-                .map(|c| CaptionSegment {
-                    id: "legacy".into(),
-                    start: c.start as f32,
-                    end: c.end as f32,
-                    text: c.text.clone(),
-                    words: c.words.clone(),
-                    recording_clip: None,
-                })
-                .collect(),
-            source_timed: false,
-            ..Default::default()
-        });
+        before.captions = Some(
+            CaptionsData {
+                segments: track
+                    .iter()
+                    .map(|c| CaptionSegment {
+                        id: "legacy".into(),
+                        start: c.start as f32,
+                        end: c.end as f32,
+                        text: c.text.clone(),
+                        words: c.words.clone(),
+                        recording_clip: None,
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+                source_timed: false,
+                ..Default::default()
+            }
+            .into(),
+        );
         let legacy_words = words(before.captions.as_ref().unwrap());
         let mut after = before.clone();
         migrate_late_audio_alignment(&mut after, &meta, durations);
@@ -1489,18 +1509,22 @@ mod tests {
         manual.words.clear();
         let mut across = words_caption("caption-across", &[("across", 19.75, 20.3)]);
         across.words.clear();
-        before.captions = Some(CaptionsData {
-            segments: vec![
-                words_caption("zero", &[("zero", 5.0, 6.0)]),
-                words_caption("a", &[("one", 13.0, 13.5), ("two", 18.0, 19.0)]),
-                manual,
-                words_caption("span", &[("three", 19.4, 19.7), ("four", 20.5, 21.0)]),
-                across,
-                words_caption("next", &[("five", 22.0, 22.5)]),
-            ],
-            source_timed: true,
-            ..Default::default()
-        });
+        before.captions = Some(
+            CaptionsData {
+                segments: vec![
+                    words_caption("zero", &[("zero", 5.0, 6.0)]),
+                    words_caption("a", &[("one", 13.0, 13.5), ("two", 18.0, 19.0)]),
+                    manual,
+                    words_caption("span", &[("three", 19.4, 19.7), ("four", 20.5, 21.0)]),
+                    across,
+                    words_caption("next", &[("five", 22.0, 22.5)]),
+                ]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut before, &durations);
         // A style override on the spanning caption, carried by its source id.
         for item in &mut before.timeline.as_mut().unwrap().caption_segments {
@@ -1547,11 +1571,14 @@ mod tests {
         // The same word when the late clip is the last one.
         let mut before = legacy_project();
         before.timeline.as_mut().unwrap().segments[1].start = 1.0;
-        before.captions = Some(CaptionsData {
-            segments: vec![words_caption("late", &[("late", 18.0, 19.0)])],
-            source_timed: true,
-            ..Default::default()
-        });
+        before.captions = Some(
+            CaptionsData {
+                segments: vec![words_caption("late", &[("late", 18.0, 19.0)])].into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut before, &[10.0, 10.0]);
         assert_eq!(rendered_track(&before).len(), 1);
         assert_captions_render_the_same(&before, &meta(4.05), &[10.0, 10.0]);
@@ -1578,15 +1605,19 @@ mod tests {
             }
         }))
         .unwrap();
-        before.captions = Some(CaptionsData {
-            segments: vec![
-                words_caption("into", &[("into", 9.5, 10.5)]),
-                words_caption("tail", &[("a", 15.0, 15.4), ("b", 19.7, 20.3)]),
-                words_caption("out", &[("over", 19.9, 20.4), ("out", 20.6, 20.9)]),
-            ],
-            source_timed: true,
-            ..Default::default()
-        });
+        before.captions = Some(
+            CaptionsData {
+                segments: vec![
+                    words_caption("into", &[("into", 9.5, 10.5)]),
+                    words_caption("tail", &[("a", 15.0, 15.4), ("b", 19.7, 20.3)]),
+                    words_caption("out", &[("over", 19.9, 20.4), ("out", 20.6, 20.9)]),
+                ]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut before, &durations);
         assert_eq!(rendered_track(&before).len(), 6);
         let after = assert_captions_render_the_same(&before, &meta_late_middle(), &durations);
@@ -1609,11 +1640,14 @@ mod tests {
         );
         // Each side is its own caption, so editing one's text keeps the other.
         let mut project = legacy_project();
-        project.captions = Some(CaptionsData {
-            segments: word(),
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: word().into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations());
         migrate_late_audio_alignment(&mut project, &meta(4.05), durations);
         let captions: Vec<_> = project
@@ -1656,14 +1690,18 @@ mod tests {
             words: Vec::new(),
             recording_clip: None,
         };
-        project.captions = Some(CaptionsData {
-            segments: vec![
-                typed("caption-into", 8.0, 12.0),
-                typed("caption-out", 18.0, 22.0),
-            ],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![
+                    typed("caption-into", 8.0, 12.0),
+                    typed("caption-out", 18.0, 22.0),
+                ]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations);
         migrate_late_audio_alignment(&mut project, &meta_late_middle(), || durations.to_vec());
         assert_eq!(late_clip_start(&project), 0.0, "restored, not edited");
@@ -1716,15 +1754,19 @@ mod tests {
             }
         }))
         .unwrap();
-        project.captions = Some(CaptionsData {
-            segments: vec![
-                words_caption("early", &[("early", 12.0, 13.0)]),
-                words_caption("late", &[("late", 18.0, 19.0)]),
-                words_caption("next", &[("next", 20.5, 21.0)]),
-            ],
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![
+                    words_caption("early", &[("early", 12.0, 13.0)]),
+                    words_caption("late", &[("late", 18.0, 19.0)]),
+                    words_caption("next", &[("next", 20.5, 21.0)]),
+                ]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations);
         migrate_late_audio_alignment(&mut project, &meta_late_middle(), || durations.to_vec());
         assert_eq!(late_clip_start(&project), 0.0, "restored, not edited");
@@ -1757,11 +1799,14 @@ mod tests {
         inner.segments[late].mic.as_mut().unwrap().start_time = Some(4.05);
         let meta = StudioRecordingMeta::MultipleSegments { inner };
         let mut project = legacy_project();
-        project.captions = Some(CaptionsData {
-            segments: captions,
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: captions.into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations());
         let timeline = project.timeline.as_ref().unwrap().segments.clone();
         migrate_late_audio_alignment(&mut project, &meta, durations);
@@ -1877,22 +1922,26 @@ mod tests {
             }
         }))
         .unwrap();
-        project.captions = Some(CaptionsData {
-            segments: vec![CaptionSegment {
-                id: "next".into(),
-                start: 11.0,
-                end: 11.5,
-                text: "hi".into(),
-                words: vec![CaptionWord {
-                    text: "hi".into(),
+        project.captions = Some(
+            CaptionsData {
+                segments: vec![CaptionSegment {
+                    id: "next".into(),
                     start: 11.0,
                     end: 11.5,
-                }],
-                recording_clip: None,
-            }],
-            source_timed: true,
-            ..Default::default()
-        });
+                    text: "hi".into(),
+                    words: vec![CaptionWord {
+                        text: "hi".into(),
+                        start: 11.0,
+                        end: 11.5,
+                    }],
+                    recording_clip: None,
+                }]
+                .into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations());
         let track: Vec<_> = project
             .timeline
@@ -2035,11 +2084,14 @@ mod tests {
                 .collect();
             captions.push(words_caption(&format!("c{caption}"), &words));
         }
-        project.captions = Some(CaptionsData {
-            segments: captions,
-            source_timed: true,
-            ..Default::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                segments: captions.into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         crate::synchronize_captions(&mut project, &durations);
         MigrationCase {
             project,

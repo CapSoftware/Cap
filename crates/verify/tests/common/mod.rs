@@ -1277,7 +1277,7 @@ pub async fn realtime_playback(
         frame_cb,
         layers_rx,
     )?);
-    let (_project_tx, project_rx) = tokio::sync::watch::channel(config);
+    let (_project_tx, project_rx) = tokio::sync::watch::channel(Arc::new(config));
     let (audio_output, _audio_sink) = cap_editor::AudioOutput::new_offline();
     let (telemetry, mut telemetry_rx) = cap_editor::PlaybackTelemetry::channel();
     let playback = cap_editor::Playback {

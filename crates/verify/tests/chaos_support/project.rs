@@ -1442,7 +1442,7 @@ async fn editor_config(
         Ok(instance) => instance,
         Err(e) => return Ok(Verdict::rejected(format!("editor: {e}"))),
     };
-    let _ = instance.project_config.0.send(config);
+    let _ = instance.project_config.0.send(Arc::new(config));
     for frame in [0, 7, 15, 30, 45] {
         let _ = instance
             .preview_tx

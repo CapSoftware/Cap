@@ -8,27 +8,30 @@ use cap_project::{
 fn sources(duration: f64, loader: Option<ProgressiveAudio>) -> PreparingAudioSources {
     PreparingAudioSources {
         project: Arc::new(ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![TimelineSegment {
-                    recording_clip: 0,
-                    start: 0.0,
-                    end: duration,
-                    timescale: 1.0,
-                    ..Default::default()
-                }],
-                transitions: vec![],
-                zoom_segments: vec![],
-                scene_segments: vec![],
-                mask_segments: vec![],
-                text_segments: vec![],
-                caption_segments: vec![],
-                keyboard_segments: vec![],
-                audio_segments: vec![],
-                style_segments: vec![],
-                image_segments: vec![],
-                shape_segments: Vec::new(),
-                camera3d_segments: vec![],
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: vec![TimelineSegment {
+                        recording_clip: 0,
+                        start: 0.0,
+                        end: duration,
+                        timescale: 1.0,
+                        ..Default::default()
+                    }],
+                    transitions: vec![],
+                    zoom_segments: vec![],
+                    scene_segments: vec![],
+                    mask_segments: vec![],
+                    text_segments: vec![],
+                    caption_segments: vec![].into(),
+                    keyboard_segments: vec![].into(),
+                    audio_segments: vec![],
+                    style_segments: vec![],
+                    image_segments: vec![],
+                    shape_segments: Vec::new(),
+                    camera3d_segments: vec![],
+                }
+                .into(),
+            ),
             clips: vec![ClipConfiguration::default()],
             ..Default::default()
         }),

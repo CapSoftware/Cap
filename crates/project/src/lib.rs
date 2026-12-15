@@ -8,11 +8,13 @@ mod config_write_tests;
 mod configuration;
 pub mod cursor;
 pub mod disfluency;
+mod history;
 pub mod input_sounds;
 pub mod keyboard;
 mod late_audio;
 mod meta;
 mod shapes;
+mod shared;
 
 pub use animated_gradient::*;
 pub use audio_visuals::*;
@@ -27,10 +29,12 @@ pub use caption_words::{
 };
 pub use configuration::*;
 pub use cursor::*;
+pub use history::ProjectHistory;
 pub use keyboard::*;
 pub use late_audio::{late_audio_trim_limits, migrate_late_audio_alignment};
 pub use meta::*;
 pub use shapes::*;
+pub use shared::Shared;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

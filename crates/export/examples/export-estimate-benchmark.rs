@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         segment.audio.get().await?;
         segment.system_audio.get().await?;
     }
-    let project = editor.project_config.1.borrow().clone();
+    let project = (**editor.project_config.1.borrow()).clone();
     let (resolution_base, compression_bpp) = match settings {
         ExportSettings::Mp4(settings) => (settings.resolution_base, settings.effective_bpp()),
         ExportSettings::Gif(settings) => (settings.resolution_base, 0.3),

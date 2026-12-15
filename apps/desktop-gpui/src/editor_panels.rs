@@ -3731,7 +3731,7 @@ fn set_zoom_speed(
 
 impl EditorWindow {
     fn timeline(&self) -> Option<&TimelineConfiguration> {
-        self.project.timeline.as_ref()
+        self.project.timeline.as_ref().map(|v| &**v)
     }
 
     pub(crate) fn panel_slider_limits(&self, slider: PanelSlider, index: usize) -> (f32, f32, f32) {

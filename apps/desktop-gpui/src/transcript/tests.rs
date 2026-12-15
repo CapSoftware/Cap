@@ -52,9 +52,9 @@ fn captions(words: &[(&str, f64, f64)]) -> CaptionsData {
                 .collect(),
             recording_clip: None,
         })
-        .collect();
+        .collect::<Vec<_>>();
     CaptionsData {
-        segments,
+        segments: segments.into(),
         settings: Default::default(),
         source_timed: true,
     }
@@ -82,7 +82,7 @@ fn borrowed(words: &[(String, f64, f64)]) -> Vec<(&str, f64, f64)> {
 fn project(words: &[(&str, f64, f64)], durations: &[f64]) -> ProjectConfiguration {
     let mut project = ProjectConfiguration::default();
     assert!(editor_edits::ensure_timeline(&mut project, durations));
-    project.captions = Some(captions(words));
+    project.captions = Some(captions(words).into());
     project
 }
 
@@ -555,7 +555,7 @@ fn hostile_transcripts_do_not_panic() {
     cut_words(&mut project, &durations, &[(0, 2), (3, 4)]);
     let mut empty = ProjectConfiguration::default();
     assert!(editor_edits::ensure_timeline(&mut empty, &durations));
-    empty.captions = Some(captions(&[]));
+    empty.captions = Some(captions(&[]).into());
     let doc = TranscriptDoc::build(empty.captions.as_ref().unwrap());
     assert!(doc.is_empty());
     assert!(plan_word_cuts(&doc, None, None, std::slice::from_ref(&(0..3))).is_empty());
@@ -1975,7 +1975,8 @@ fn landing_a_refinement_moves_the_cut_in_the_project_and_in_undo_entries_that_ha
     cut_words(&mut cut, &durations, &[(3, 4)]);
     cap_project::synchronize_captions(&mut cut, &durations);
     let input = uncut.captions.as_ref().unwrap().segments.clone();
-    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments.to_vec());
     let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
 
     let mut entry = uncut.clone();
@@ -2347,7 +2348,7 @@ fn punctuation_in_the_next_caption_is_replaced_with_its_word() {
     tail[0].id = "segment-1".to_string();
     data.segments.extend(tail);
     let mut project = project(&[], &[5.0]);
-    project.captions = Some(data);
+    project.captions = Some(data.into());
     assert_eq!(doc_texts(&project), ["hello,", "world"]);
 
     assert!(edit_word(&mut project, 0, "Hey"));
@@ -2406,7 +2407,8 @@ fn a_correction_survives_a_refinement_and_the_word_cut_still_follows() {
     assert!(edit_word(&mut project, 4, "worked"));
     cap_project::synchronize_captions(&mut project, &durations);
     let input = uncut.captions.as_ref().unwrap().segments.clone();
-    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments.to_vec());
     let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
 
     assert_eq!(landing.land(&mut project), Some(1));

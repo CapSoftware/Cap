@@ -312,7 +312,7 @@ impl EditorWindow {
         let Some(timeline) = self.project.timeline.as_mut() else {
             return;
         };
-        *timeline = next;
+        **timeline = next.into();
         // The ripple moves caption boxes but not the words inside them, so
         // they are projected again from recording time, as `project_changed`
         // does for every other transition edit.

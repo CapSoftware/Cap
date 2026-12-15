@@ -182,13 +182,16 @@ fn with_overlay(kind: &str, path: &str) -> ProjectConfiguration {
             .unwrap(),
         ),
         "captions" => {
-            project.captions = Some(cap_project::CaptionsData {
-                settings: cap_project::CaptionSettings {
-                    enabled: true,
+            project.captions = Some(
+                cap_project::CaptionsData {
+                    settings: cap_project::CaptionSettings {
+                        enabled: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            });
+                }
+                .into(),
+            );
             timeline.caption_segments.push(
                 serde_json::from_value(serde_json::json!({
                     "id": "caption", "start": 0.0, "end": 3.0, "text": "Visible caption"
@@ -307,7 +310,7 @@ async fn reused_export_layers_follow_keyboard_settings_and_segments() {
     let captions = with_overlay("captions", "");
     project.captions = captions.captions;
     project.timeline.as_mut().unwrap().caption_segments =
-        captions.timeline.unwrap().caption_segments;
+        captions.timeline.unwrap().caption_segments.clone();
     let new_export = |project: &ProjectConfiguration| {
         RendererLayers::new_for_project_export(&constants, project, XY::new(320, 240), &[])
     };
@@ -645,11 +648,15 @@ fn every_overlay() -> ProjectConfiguration {
         let overlay = with_overlay(kind, "");
         let segments = overlay.timeline.unwrap();
         let timeline = project.timeline.as_mut().unwrap();
-        timeline.text_segments.extend(segments.text_segments);
-        timeline.caption_segments.extend(segments.caption_segments);
+        timeline
+            .text_segments
+            .extend(segments.text_segments.clone());
+        timeline
+            .caption_segments
+            .extend(segments.caption_segments.clone());
         timeline
             .keyboard_segments
-            .extend(segments.keyboard_segments);
+            .extend(segments.keyboard_segments.clone());
         project.captions = project.captions.or(overlay.captions);
         project.keyboard = project.keyboard.or(overlay.keyboard);
     }

@@ -893,14 +893,17 @@ mod subtitle_preview_tests {
         let path = temp.path().join("project-config.json");
         for export in [false, true] {
             let current = ProjectConfiguration {
-                captions: Some(cap_project::CaptionsData {
-                    settings: cap_project::CaptionSettings {
-                        enabled: true,
-                        export_with_subtitles: export,
+                captions: Some(
+                    cap_project::CaptionsData {
+                        settings: cap_project::CaptionSettings {
+                            enabled: true,
+                            export_with_subtitles: export,
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                    }
+                    .into(),
+                ),
                 ..Default::default()
             };
             let original = serde_json::to_value(&current).unwrap();
@@ -940,14 +943,17 @@ mod subtitle_preview_tests {
     #[test]
     fn current_config_export_preview_preserves_cursor_only_override() {
         let current = ProjectConfiguration {
-            captions: Some(cap_project::CaptionsData {
-                settings: cap_project::CaptionSettings {
-                    enabled: true,
-                    export_with_subtitles: true,
+            captions: Some(
+                cap_project::CaptionsData {
+                    settings: cap_project::CaptionSettings {
+                        enabled: true,
+                        export_with_subtitles: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            }),
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let mut builder = preview_builder_with_config(

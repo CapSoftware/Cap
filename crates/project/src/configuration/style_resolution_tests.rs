@@ -54,7 +54,7 @@ fn fixture(count: usize, overlap: bool) -> ProjectConfiguration {
         })
         .collect();
     ProjectConfiguration {
-        timeline: Some(timeline),
+        timeline: Some(timeline.into()),
         ..Default::default()
     }
 }

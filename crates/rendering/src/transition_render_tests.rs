@@ -124,7 +124,7 @@ async fn fixture_with(with_overlay: bool, with_mask: bool) -> Fixture {
             keyframes: Default::default(),
         });
     }
-    project.timeline = Some(timeline);
+    project.timeline = Some(timeline.into());
 
     Fixture {
         constants,

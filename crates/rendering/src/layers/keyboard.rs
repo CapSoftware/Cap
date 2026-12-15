@@ -2446,21 +2446,24 @@ mod gpu_tests {
                 ..Default::default()
             },
         });
-        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(TimelineConfiguration {
-            segments: vec![],
-            transitions: vec![],
-            zoom_segments: vec![],
-            scene_segments: vec![],
-            mask_segments: vec![],
-            text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: segments.to_vec(),
-            audio_segments: vec![],
-            style_segments: vec![],
-            image_segments: vec![],
-            shape_segments: Vec::new(),
-            camera3d_segments: vec![],
-        });
+        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(
+            TimelineConfiguration {
+                segments: vec![],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: vec![].into(),
+                keyboard_segments: segments.to_vec().into(),
+                audio_segments: vec![],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: Vec::new(),
+                camera3d_segments: vec![],
+            }
+            .into(),
+        );
         uniforms
     }
 
@@ -3192,7 +3195,8 @@ mod gpu_tests {
                         &cap_project::KeyboardEvents { presses },
                         settings.linger_duration as f64 * 1000.0,
                         settings.show_special_keys,
-                    ),
+                    )
+                    .into(),
                     Some(KeyboardData { settings }),
                 )
             }
@@ -3297,14 +3301,17 @@ mod gpu_tests {
                 let mut uniforms = uniforms(&constants, std::slice::from_ref(&segment), size);
                 with_keycaps(&mut uniforms, style, theme);
                 let project = std::sync::Arc::make_mut(&mut uniforms.project);
-                project.captions = Some(cap_project::CaptionsData {
-                    segments: vec![caption.clone()],
-                    settings: cap_project::CaptionSettings {
-                        enabled: true,
-                        ..Default::default()
-                    },
-                    source_timed: false,
-                });
+                project.captions = Some(
+                    cap_project::CaptionsData {
+                        segments: vec![caption.clone()].into(),
+                        settings: cap_project::CaptionSettings {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        source_timed: false,
+                    }
+                    .into(),
+                );
                 if let Some(timeline) = project.timeline.as_mut() {
                     timeline.caption_segments = vec![cap_project::CaptionTrackSegment {
                         id: caption.id.clone(),
@@ -3318,7 +3325,8 @@ mod gpu_tests {
                         color_override: None,
                         background_color_override: None,
                         font_size_override: None,
-                    }];
+                    }]
+                    .into();
                 }
                 uniforms.frame_number = 66;
                 let mut captions =

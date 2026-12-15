@@ -179,6 +179,7 @@ impl gpui::Render for Host {
 
 /// The real page, drawn: folding keeps the header and summary floating over
 /// the list, and a linked point in the summary opens the lines at its source.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn the_real_page_folds_and_a_source_opens_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

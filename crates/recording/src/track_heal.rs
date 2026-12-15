@@ -1249,13 +1249,13 @@ mod tests {
             shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: vec![],
+            caption_segments: vec![].into(),
+            keyboard_segments: vec![].into(),
             audio_segments: vec![],
             camera3d_segments: Vec::new(),
         };
         let config = ProjectConfiguration {
-            timeline: Some(timeline),
+            timeline: Some(timeline.into()),
             ..Default::default()
         };
         config.write(dir.path()).unwrap();
@@ -1300,8 +1300,8 @@ mod tests {
             shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: vec![],
+            caption_segments: vec![].into(),
+            keyboard_segments: vec![].into(),
             audio_segments: vec![],
             camera3d_segments: vec![Camera3DSegment {
                 start: 100.0,
@@ -1331,7 +1331,7 @@ mod tests {
             }],
         };
         let config = ProjectConfiguration {
-            timeline: Some(timeline),
+            timeline: Some(timeline.into()),
             ..Default::default()
         };
         config.write(dir.path()).unwrap();
@@ -1406,13 +1406,13 @@ mod tests {
             shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: vec![],
+            caption_segments: vec![].into(),
+            keyboard_segments: vec![].into(),
             audio_segments: vec![],
             camera3d_segments: Vec::new(),
         };
         let config = ProjectConfiguration {
-            timeline: Some(timeline),
+            timeline: Some(timeline.into()),
             ..Default::default()
         };
         config.write(dir.path()).unwrap();

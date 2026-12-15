@@ -32,7 +32,8 @@ fn fixture(seconds: usize, clips: usize, spacing: usize) -> ProjectConfiguration
                 recording_clip: None,
             }
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let segments: Vec<_> = (0..clips)
         .map(|index| {
             let start = index * spacing;
@@ -53,12 +54,15 @@ fn fixture(seconds: usize, clips: usize, spacing: usize) -> ProjectConfiguration
             .all(|clip| clip.recording_clip == 1)
     );
     ProjectConfiguration {
-        captions: Some(CaptionsData {
-            source_timed: true,
-            segments: source_segments,
-            ..Default::default()
-        }),
-        timeline: Some(timeline),
+        captions: Some(
+            CaptionsData {
+                source_timed: true,
+                segments: source_segments,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        timeline: Some(timeline.into()),
         ..Default::default()
     }
 }

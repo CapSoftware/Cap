@@ -1654,8 +1654,8 @@ impl ZoomTransformTimeline {
         screen_size: XY<u32>,
         camera_size: Option<XY<u32>>,
     ) -> bool {
-        let before_timeline = before.timeline.as_ref();
-        let after_timeline = after.timeline.as_ref();
+        let before_timeline = before.timeline.as_deref();
+        let after_timeline = after.timeline.as_deref();
         let before_zooms = before_timeline
             .map(|timeline| timeline.zoom_segments.as_slice())
             .unwrap_or_default();
@@ -1762,7 +1762,7 @@ impl ZoomTransformTimeline {
                 .as_ref()
                 .map(|t| t.zoom_segments.as_slice())
                 .unwrap_or(&[]),
-            project.timeline.as_ref(),
+            project.timeline.as_deref(),
             cursor_events,
             project.screen_movement_spring,
             duration_secs,
@@ -2704,21 +2704,24 @@ mod tests {
         style_segments: Vec<StyleSegment>,
     ) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments,
-                scene_segments: Vec::new(),
-                style_segments,
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments,
+                    scene_segments: Vec::new(),
+                    style_segments,
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            ),
             ..Default::default()
         }
     }
@@ -3139,7 +3142,7 @@ mod tests {
                 .and_then(|crop| CursorCropMap::from_crop(crop, XY::new(1000, 1000)));
             let reference = ZoomTransformTimeline::new(
                 &project.timeline.as_ref().unwrap().zoom_segments,
-                project.timeline.as_ref(),
+                project.timeline.as_ref().map(|v| &**v),
                 &cursor,
                 project.screen_movement_spring,
                 10.0,
@@ -3308,7 +3311,7 @@ mod tests {
                 ZoomTransformTimeline::from_project(&project, &cursor, 10.0, XY::new(1000, 1000));
             let mut reference = ZoomTransformTimeline::new(
                 &segments,
-                project.timeline.as_ref(),
+                project.timeline.as_ref().map(|v| &**v),
                 &cursor,
                 project.screen_movement_spring,
                 10.0,
@@ -4836,8 +4839,8 @@ mod tests {
             shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: vec![],
+            caption_segments: vec![].into(),
+            keyboard_segments: vec![].into(),
             audio_segments: vec![],
             camera3d_segments: Vec::new(),
         };
@@ -4915,8 +4918,8 @@ mod tests {
             shape_segments: Vec::new(),
             mask_segments: Vec::new(),
             text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
+            caption_segments: Vec::new().into(),
+            keyboard_segments: Vec::new().into(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
         };

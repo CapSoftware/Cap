@@ -395,21 +395,24 @@ async fn load_recording(
         };
 
         if !timeline_segments.is_empty() {
-            project.timeline = Some(TimelineConfiguration {
-                segments: timeline_segments,
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            });
+            project.timeline = Some(
+                TimelineConfiguration {
+                    segments: timeline_segments,
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            );
         }
     }
 
@@ -688,7 +691,7 @@ async fn main() {
 
     let base_padding = project.background.padding;
     let base_tension = project.cursor.tension;
-    let (project_tx, project_rx) = watch::channel(project);
+    let (project_tx, project_rx) = watch::channel(Arc::new(project));
 
     // One persistent output stream shared across presses, like the real app.
     let audio_output = Arc::new(if args.iter().any(|arg| arg == "--headless") {
@@ -782,9 +785,14 @@ async fn main() {
                 _ = async { edit_timer.as_mut().unwrap().tick().await }, if edit_timer.is_some() => {
                     live_edit_high = !live_edit_high;
                     let offset = if live_edit_high { 1.0 } else { 0.0 };
-                    project_tx.send_modify(|project| match live_edit.unwrap() {
-                        LiveEdit::Background => project.background.padding = base_padding + offset,
-                        LiveEdit::CursorSpring => project.cursor.tension = base_tension + offset as f32,
+                    project_tx.send_modify(|project| {
+                        let project = Arc::make_mut(project);
+                        match live_edit.unwrap() {
+                            LiveEdit::Background => project.background.padding = base_padding + offset,
+                            LiveEdit::CursorSpring => {
+                                project.cursor.tension = base_tension + offset as f32;
+                            }
+                        }
                     });
                     live_edit_count += 1;
                 }

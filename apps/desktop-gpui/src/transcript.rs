@@ -301,7 +301,7 @@ impl TranscriptState {
             self.voiced_for = energy_key;
             changed = true;
         }
-        let key = timeline_key(project.timeline.as_ref(), recording_durations);
+        let key = timeline_key(project.timeline.as_ref().map(|v| &**v), recording_durations);
         if changed || key != self.edl_key || self.edl.is_none() {
             self.edl_key = key;
             let doc = self.doc.as_ref().expect("document was just built");

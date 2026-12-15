@@ -2280,26 +2280,32 @@ mod gpu_tests {
             &zoom,
         );
         uniforms.output_size = (size.x, size.y);
-        std::sync::Arc::make_mut(&mut uniforms.project).captions = Some(CaptionsData {
-            segments: vec![],
-            settings,
-            source_timed: false,
-        });
-        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(TimelineConfiguration {
-            segments: vec![],
-            transitions: vec![],
-            zoom_segments: vec![],
-            scene_segments: vec![],
-            mask_segments: vec![],
-            text_segments: vec![],
-            caption_segments: segments.to_vec(),
-            keyboard_segments: vec![],
-            audio_segments: vec![],
-            style_segments: vec![],
-            image_segments: vec![],
-            shape_segments: Vec::new(),
-            camera3d_segments: vec![],
-        });
+        std::sync::Arc::make_mut(&mut uniforms.project).captions = Some(
+            CaptionsData {
+                segments: vec![].into(),
+                settings,
+                source_timed: false,
+            }
+            .into(),
+        );
+        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(
+            TimelineConfiguration {
+                segments: vec![],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: segments.to_vec().into(),
+                keyboard_segments: vec![].into(),
+                audio_segments: vec![],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: Vec::new(),
+                camera3d_segments: vec![],
+            }
+            .into(),
+        );
         uniforms
     }
 

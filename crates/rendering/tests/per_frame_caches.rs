@@ -100,13 +100,17 @@ fn wallpaper(directory: &std::path::Path) -> BackgroundSource {
     }
 }
 
-fn timeline(value: serde_json::Value) -> Option<cap_project::TimelineConfiguration> {
+fn timeline(
+    value: serde_json::Value,
+) -> Option<cap_project::Shared<cap_project::TimelineConfiguration>> {
     let mut timeline = serde_json::json!({ "segments": [], "zoomSegments": [] });
     timeline
         .as_object_mut()
         .unwrap()
         .extend(value.as_object().unwrap().clone());
-    Some(serde_json::from_value(timeline).unwrap())
+    Some(cap_project::Shared::new(
+        serde_json::from_value(timeline).unwrap(),
+    ))
 }
 
 fn scenarios(directory: &std::path::Path) -> Vec<(&'static str, ProjectConfiguration)> {

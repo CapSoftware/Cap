@@ -3875,21 +3875,24 @@ impl RecoveryManager {
         };
 
         if !recording.is_audio_only() || config.timeline.is_none() {
-            config.timeline = Some(TimelineConfiguration {
-                segments: timeline_segments,
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            });
+            config.timeline = Some(
+                TimelineConfiguration {
+                    segments: timeline_segments,
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            );
         }
 
         config
@@ -10432,16 +10435,20 @@ mod sound_without_picture_tests {
         if !saved_timeline {
             config.timeline = None;
         }
-        config.captions = Some(cap_project::CaptionsData {
-            segments: [Some(0), Some(1), None]
-                .into_iter()
-                .map(|recording_clip| cap_project::CaptionSegment {
-                    recording_clip,
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        });
+        config.captions = Some(
+            cap_project::CaptionsData {
+                segments: [Some(0), Some(1), None]
+                    .into_iter()
+                    .map(|recording_clip| cap_project::CaptionSegment {
+                        recording_clip,
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+        );
         config.clips = vec![cap_project::ClipConfiguration::default()];
         if let Some(mic) = mic_offset {
             config.clips.push(cap_project::ClipConfiguration {
@@ -10466,7 +10473,7 @@ mod sound_without_picture_tests {
         if saved_timeline {
             assert_eq!((clip.start, clip.end), (1.0, 2.0));
         }
-        let captions = saved.captions.unwrap().segments;
+        let captions = saved.captions.unwrap().segments.clone();
         assert_eq!(captions.len(), 2);
         assert_eq!(captions[0].recording_clip, Some(0));
         assert_eq!(captions[1].recording_clip, None);

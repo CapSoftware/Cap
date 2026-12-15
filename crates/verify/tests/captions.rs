@@ -431,11 +431,14 @@ fn set_captions(
     captions: Vec<CaptionSegment>,
     source_timed: bool,
 ) {
-    config.captions = Some(CaptionsData {
-        segments: captions,
-        settings: caption_settings(),
-        source_timed,
-    });
+    config.captions = Some(
+        CaptionsData {
+            segments: captions.into(),
+            settings: caption_settings(),
+            source_timed,
+        }
+        .into(),
+    );
 }
 
 /// Style overrides on some current track pieces. `per_source` styles every
@@ -940,11 +943,14 @@ fn round_trip_on_disk() {
             },
         );
         let mut config = edits::replay(&base, &ops);
-        config.captions = Some(CaptionsData {
-            segments: random_captions(&mut rng, durations.iter().sum()),
-            settings: styled_settings(&mut rng),
-            source_timed: true,
-        });
+        config.captions = Some(
+            CaptionsData {
+                segments: random_captions(&mut rng, durations.iter().sum()).into(),
+                settings: styled_settings(&mut rng),
+                source_timed: true,
+            }
+            .into(),
+        );
         cap_project::synchronize_captions(&mut config, &durations);
         random_overrides(&mut rng, &mut config, true);
         let project = dir.path().join(format!("seed-{seed}"));
@@ -988,7 +994,7 @@ fn round_trip_on_disk() {
     copy_project(&project.path, &copy);
     let mut rng = Rng::new(0xCA97_2FFF);
     let legacy = CaptionsData {
-        segments: random_captions(&mut rng, 5.0),
+        segments: random_captions(&mut rng, 5.0).into(),
         settings: styled_settings(&mut rng),
         source_timed: false,
     };
@@ -1496,11 +1502,14 @@ fn templates(
             recording_clip: None,
         })
         .collect();
-    config.captions = Some(CaptionsData {
-        segments: captions,
-        settings: render_settings(),
-        source_timed: true,
-    });
+    config.captions = Some(
+        CaptionsData {
+            segments: captions.into(),
+            settings: render_settings(),
+            source_timed: true,
+        }
+        .into(),
+    );
     // Projected here so the templates do not depend on the export's own
     // projection (which `render_*` checks).
     cap_project::synchronize_captions(&mut config, durations);
@@ -1557,11 +1566,14 @@ fn render_case(
     if !edit.stale_track {
         (edit.apply)(&mut config);
     }
-    config.captions = Some(CaptionsData {
-        segments: captions.clone(),
-        settings: render_settings(),
-        source_timed: true,
-    });
+    config.captions = Some(
+        CaptionsData {
+            segments: captions.clone().into(),
+            settings: render_settings(),
+            source_timed: true,
+        }
+        .into(),
+    );
     cap_project::synchronize_captions(&mut config, &durations);
     if edit.stale_track {
         (edit.apply)(&mut config);
@@ -1809,7 +1821,7 @@ fn open_in_editor(
             None,
         )
         .await?;
-        let loaded = editor.project_config.1.borrow().clone();
+        let loaded = (**editor.project_config.1.borrow()).clone();
         editor.dispose().await;
         Ok(loaded)
     })
@@ -1867,7 +1879,7 @@ fn editor_open() {
                     (migrated, None)
                 } else {
                     let sidecar = CaptionsData {
-                        segments: legacy,
+                        segments: legacy.into(),
                         settings: caption_settings(),
                         source_timed: false,
                     };

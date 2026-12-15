@@ -688,7 +688,7 @@ mod distinct_tests {
     #[test]
     fn edits_beside_a_hovered_looks_settings_outlive_the_look() {
         let mut project = ProjectConfiguration::for_new_project();
-        project.captions = Some(cap_project::CaptionsData::default());
+        project.captions = Some(cap_project::CaptionsData::default().into());
         project.keyboard = Some(KeyboardData::default());
         project.background.frame = Some(FrameConfiguration::default());
         let nudged = Some(cap_project::XY::new(0.3, 0.7));

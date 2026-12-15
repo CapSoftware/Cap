@@ -134,229 +134,10 @@ pub fn select_all_on_track(current: Option<&Selection>, count: usize) -> Option<
 // Undo / redo
 // ---------------------------------------------------------------------------
 
-/// `options.limit ?? 100` inside `createUndoHistory`
-/// (`@solid-primitives/history/dist/index.js`).
+pub use cap_project::ProjectHistory;
+
+#[cfg(test)]
 const HISTORY_LIMIT: usize = 100;
-
-/// `createStoreHistory` (`ED/context.ts:1913-1961`) over `createUndoHistory`.
-///
-/// The source's history is a list of *whole store snapshots*: the tracked memo
-/// `structuredClone`s `unwrap(state)` on every change and returns a closure
-/// that reconciles it back. `count` is how far back the cursor has walked, so
-/// `canUndo` is "more than one entry behind the cursor" and a fresh change
-/// truncates the redo tail. All of that is transcribed literally; the entries
-/// are `ProjectConfiguration`s rather than closures because there is only one
-/// store here.
-#[derive(Debug, Clone)]
-pub struct ProjectHistory {
-    entries: Vec<ProjectConfiguration>,
-    /// `history().count` -- steps walked back from the newest entry.
-    count: usize,
-    /// `pauseCount` (`:1917`). A drag brackets itself with `pause`/`resume` so
-    /// its sixty intermediate states become one entry.
-    paused: u32,
-    /// Whether anything was actually written while paused. The source pushes an
-    /// entry on *every* resume because the memo re-runs when `pauseCount`
-    /// changes -- so a click that never moved leaves a duplicate snapshot on
-    /// the stack, and the first undo after one appears to do nothing. That is a
-    /// wart, not a contract; see the README deviation.
-    dirty: bool,
-    /// Entries ever recorded. `entries.len()` stops growing at the limit.
-    recorded: usize,
-    /// Whether the newest entry went straight onto the one recorded before
-    /// it, rather than onto an older one after an undo.
-    newest_follows: bool,
-}
-
-impl ProjectHistory {
-    pub fn new(initial: ProjectConfiguration) -> Self {
-        Self {
-            entries: vec![initial],
-            count: 0,
-            paused: 0,
-            dirty: false,
-            recorded: 1,
-            newest_follows: false,
-        }
-    }
-
-    /// One store change. Truncates the redo tail (`newLength = list.length -
-    /// count`), pushes, and keeps at most [`HISTORY_LIMIT`] entries.
-    pub fn record(&mut self, config: &ProjectConfiguration) {
-        if self.paused > 0 {
-            self.dirty = true;
-            return;
-        }
-        let new_length = self.entries.len() - self.count;
-        self.entries.truncate(new_length);
-        if self.entries.len() >= HISTORY_LIMIT {
-            let excess = self.entries.len() - HISTORY_LIMIT + 1;
-            self.entries.drain(0..excess);
-        }
-        self.entries.push(config.clone());
-        self.newest_follows = self.count == 0;
-        self.count = 0;
-        self.recorded += 1;
-    }
-
-    /// Applies `change` to every entry, for a result that belongs to the
-    /// whole history rather than being a step in it.
-    pub fn amend_all(&mut self, mut change: impl FnMut(&mut ProjectConfiguration)) {
-        for entry in &mut self.entries {
-            change(entry);
-        }
-    }
-
-    #[cfg(test)]
-    pub fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// A gesture such as a slider drag holds history until it ends.
-    pub fn is_paused(&self) -> bool {
-        self.paused > 0
-    }
-
-    /// Folds the newest entry into the one before it, so a single undo goes
-    /// back past both. Only when nothing has been undone, so redo is never
-    /// touched.
-    pub fn fold_into_previous(&mut self) {
-        if self.count == 0 && self.entries.len() >= 3 {
-            let previous = self.entries.len() - 2;
-            self.entries.remove(previous);
-        }
-    }
-
-    /// A mark for the newest entry, for [`Self::fold_step_after`].
-    pub fn step(&self) -> usize {
-        self.recorded
-    }
-
-    /// Folds the newest entry into the one before it when it is the one
-    /// entry recorded since `step` was taken, and went straight onto the
-    /// entry `step` marks. Returns whether it folded.
-    pub fn fold_step_after(&mut self, step: usize) -> bool {
-        if self.recorded != step + 1 || !self.newest_follows {
-            return false;
-        }
-        let entries = self.entries.len();
-        self.fold_into_previous();
-        let folded = self.entries.len() < entries;
-        if folded {
-            self.newest_follows = false;
-        }
-        folded
-    }
-
-    /// `projectHistory.pause()`.
-    pub fn pause(&mut self) {
-        self.paused += 1;
-    }
-
-    /// The closure `pause()` returns. Records the state the drag ended on, as
-    /// one entry.
-    pub fn resume(&mut self, config: &ProjectConfiguration) {
-        self.paused = self.paused.saturating_sub(1);
-        if self.paused == 0 && std::mem::take(&mut self.dirty) {
-            let current = &self.entries[self.entries.len() - self.count - 1];
-            if serializes_equal(current, config) {
-                return;
-            }
-            self.record(config);
-        }
-    }
-
-    pub fn removed_takes(
-        &self,
-        timeline: &cap_project::TimelineConfiguration,
-    ) -> Vec<cap_project::TimelineSegment> {
-        let mut seen: std::collections::HashSet<u32> = timeline
-            .segments
-            .iter()
-            .map(|segment| segment.recording_clip)
-            .collect();
-        let mut found = Vec::new();
-        let current = self.entries.len() - self.count;
-        for entry in self.entries[..current].iter().rev() {
-            let Some(past) = entry.timeline.as_ref() else {
-                continue;
-            };
-            for segment in &past.segments {
-                if seen.insert(segment.recording_clip) {
-                    found.push(segment.clone());
-                }
-            }
-        }
-        found
-    }
-
-    /// `canUndo = list.length - count > 1`.
-    pub fn can_undo(&self) -> bool {
-        self.entries.len() - self.count > 1
-    }
-
-    /// `canRedo = count > 0`.
-    pub fn can_redo(&self) -> bool {
-        self.count > 0
-    }
-
-    /// A paused gesture changes the project before it records an entry, so
-    /// `can_undo` alone reads a drag in progress as untouched.
-    pub fn is_untouched(&self) -> bool {
-        self.entries.len() == 1 && self.paused == 0 && !self.dirty
-    }
-
-    /// `move(1)`: step the cursor back one and hand back the state there.
-    pub fn undo(&mut self) -> Option<&ProjectConfiguration> {
-        if !self.can_undo() {
-            return None;
-        }
-        self.count += 1;
-        self.entries.get(self.entries.len() - self.count - 1)
-    }
-
-    /// `move(-1)`.
-    pub fn redo(&mut self) -> Option<&ProjectConfiguration> {
-        if !self.can_redo() {
-            return None;
-        }
-        self.count -= 1;
-        self.entries.get(self.entries.len() - self.count - 1)
-    }
-
-    #[cfg(test)]
-    fn depth(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-/// Compares the JSON the two configs save as, stopping at the first differing
-/// byte. Building two `serde_json::Value` trees instead took ~14 ms on every
-/// drag release in a captioned 20 minute project.
-fn serializes_equal(before: &ProjectConfiguration, after: &ProjectConfiguration) -> bool {
-    struct Unmatched<'a>(&'a [u8]);
-
-    impl std::io::Write for Unmatched<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let rest = self
-                .0
-                .strip_prefix(bytes)
-                .ok_or(std::io::ErrorKind::InvalidData)?;
-            self.0 = rest;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let Ok(before) = serde_json::to_vec(before) else {
-        return false;
-    };
-    let mut unmatched = Unmatched(&before);
-    serde_json::to_writer(&mut unmatched, after).is_ok() && unmatched.0.is_empty()
-}
 
 // ---------------------------------------------------------------------------
 // Hit testing
@@ -2496,12 +2277,13 @@ pub fn add_caption_segment(
     {
         cap_project::synchronize_captions(project, recording_durations);
     }
-    let captions = project
-        .captions
-        .get_or_insert_with(|| cap_project::CaptionsData {
+    let captions = project.captions.get_or_insert_with(|| {
+        cap_project::CaptionsData {
             source_timed: true,
             ..Default::default()
-        });
+        }
+        .into()
+    });
     if !captions.source_timed {
         return None;
     }
@@ -2573,35 +2355,38 @@ pub fn ensure_timeline(project: &mut ProjectConfiguration, clip_display_duration
     if clip_display_durations.is_empty() {
         return false;
     }
-    project.timeline = Some(TimelineConfiguration {
-        segments: clip_display_durations
-            .iter()
-            .enumerate()
-            .map(|(index, duration)| TimelineSegment {
-                recording_clip: index as u32,
-                timescale: 1.0,
-                start: 0.0,
-                end: *duration,
-                name: None,
-                speed_audio_mode: None,
-                hide_cursor: None,
-                voice_eq: None,
-                volume: None,
-            })
-            .collect(),
-        transitions: Vec::new(),
-        zoom_segments: Vec::new(),
-        scene_segments: Vec::new(),
-        mask_segments: Vec::new(),
-        text_segments: Vec::new(),
-        caption_segments: Vec::new(),
-        keyboard_segments: Vec::new(),
-        audio_segments: Vec::new(),
-        camera3d_segments: Vec::new(),
-        style_segments: Vec::new(),
-        image_segments: Vec::new(),
-        shape_segments: Vec::new(),
-    });
+    project.timeline = Some(
+        TimelineConfiguration {
+            segments: clip_display_durations
+                .iter()
+                .enumerate()
+                .map(|(index, duration)| TimelineSegment {
+                    recording_clip: index as u32,
+                    timescale: 1.0,
+                    start: 0.0,
+                    end: *duration,
+                    name: None,
+                    speed_audio_mode: None,
+                    hide_cursor: None,
+                    voice_eq: None,
+                    volume: None,
+                })
+                .collect(),
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new().into(),
+            keyboard_segments: Vec::new().into(),
+            audio_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+            style_segments: Vec::new(),
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+        }
+        .into(),
+    );
     true
 }
 
@@ -3545,6 +3330,7 @@ mod tests {
         }))
         .timeline
         .expect("timeline")
+        .into_inner()
     }
 
     fn clip_edges(timeline: &TimelineConfiguration) -> Vec<(f64, f64)> {
@@ -3955,12 +3741,15 @@ mod tests {
                     recording_clip: None,
                 }
             })
-            .collect();
-        project.captions = Some(cap_project::CaptionsData {
-            segments,
-            source_timed: true,
-            ..Default::default()
-        });
+            .collect::<Vec<_>>();
+        project.captions = Some(
+            cap_project::CaptionsData {
+                segments: segments.into(),
+                source_timed: true,
+                ..Default::default()
+            }
+            .into(),
+        );
         cap_project::synchronize_captions(&mut project, &[1200.0]);
         project
     }

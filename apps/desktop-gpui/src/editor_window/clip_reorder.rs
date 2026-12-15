@@ -614,22 +614,26 @@ mod tests {
     fn clip_reorder_keeps_recording_time_and_independent_tracks_through_history_and_disk() {
         let mut project = project();
         edits::insert_zoom_segment(project.timeline.as_mut().unwrap(), 2., 3., 1.5);
-        project.captions = Some(CaptionsData {
-            source_timed: true,
-            segments: vec![CaptionSegment {
-                id: "word".into(),
-                text: "Hello".into(),
-                start: 8.,
-                end: 9.,
-                words: vec![CaptionWord {
+        project.captions = Some(
+            CaptionsData {
+                source_timed: true,
+                segments: vec![CaptionSegment {
+                    id: "word".into(),
                     text: "Hello".into(),
                     start: 8.,
                     end: 9.,
-                }],
-                recording_clip: None,
-            }],
-            ..Default::default()
-        });
+                    words: vec![CaptionWord {
+                        text: "Hello".into(),
+                        start: 8.,
+                        end: 9.,
+                    }],
+                    recording_clip: None,
+                }]
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+        );
         cap_project::synchronize_captions(&mut project, &[10., 5.]);
         let mut history = ProjectHistory::new(project.clone());
         let clips = timeline::TimelineModel::build(&project, false, true).clips;

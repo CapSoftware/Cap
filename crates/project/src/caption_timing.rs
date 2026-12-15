@@ -600,14 +600,15 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                     recording_clip: None,
                 })
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         captions
             .segments
             .sort_by(|a, b| a.start.total_cmp(&b.start));
         captions.source_timed = true;
     }
     timeline.caption_segments =
-        derive_caption_track_segments(&captions.segments, timeline, recording_durations);
+        derive_caption_track_segments(&captions.segments, timeline, recording_durations).into();
 }
 
 #[cfg(test)]
@@ -715,7 +716,7 @@ mod tests {
                 "segments":[{"start":0.0,"end":5.0,"timescale":1.0},{"start":6.0,"end":10.0,"timescale":1.0}],
                 "zoomSegments":[]
             })).unwrap()),
-            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
+            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }].into(), ..Default::default() }.into()),
             ..Default::default()
         }
     }
@@ -780,7 +781,7 @@ mod tests {
             }
             let end = timeline.duration() as f32;
             let mut project = project(false, end - 0.5, end);
-            project.timeline = Some(timeline);
+            project.timeline = Some(timeline.into());
 
             synchronize_captions(&mut project, &durations);
 

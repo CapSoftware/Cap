@@ -101,8 +101,8 @@ struct BuiltAudio {
 }
 
 impl BuiltAudio {
-    fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
-        self.project = Arc::new(project.clone());
+    fn rebuilt_from(&mut self, project: &Arc<ProjectConfiguration>) {
+        self.project = Arc::clone(project);
         self.sounds_stale = false;
     }
 
@@ -357,7 +357,7 @@ pub struct Playback {
     pub renderer: Arc<editor::RendererHandle>,
     pub render_constants: Arc<RenderVideoConstants>,
     pub start_frame_number: u32,
-    pub project: watch::Receiver<ProjectConfiguration>,
+    pub project: watch::Receiver<Arc<ProjectConfiguration>>,
     pub segment_medias: Arc<Vec<SegmentMedia>>,
     pub music: crate::audio::MusicTracks,
     pub audio_output: Arc<AudioOutput>,
@@ -951,7 +951,7 @@ impl Playback {
             let mut request_changed = false;
             let mut in_flight: FuturesUnordered<PrefetchFuture> = FuturesUnordered::new();
             let mut frames_decoded: u32 = 0;
-            let mut cached_project = prefetch_project.borrow().clone();
+            let mut cached_project: Arc<ProjectConfiguration> = prefetch_project.borrow().clone();
             let mut pending_frame: Option<PrefetchedFrame> = None;
 
             loop {
@@ -1200,7 +1200,7 @@ impl Playback {
         };
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
-        let sounds_project = Arc::new(self.project.borrow().clone());
+        let sounds_project = Arc::clone(&self.project.borrow());
         let input_sounds = if audio_enabled {
             let project = sounds_project.clone();
             let segment_medias = self.segment_medias.clone();
@@ -1389,7 +1389,7 @@ impl Playback {
                 .sort_by_key(|p| p.frame_number);
 
             let playback_start_frame = frame_number;
-            let mut cached_project = Arc::new(self.project.borrow().clone());
+            let mut cached_project = Arc::clone(&self.project.borrow());
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
@@ -1667,7 +1667,7 @@ impl Playback {
                     segments: audio_segments.clone(),
                     music: self.music.clone(),
                     input_sounds: input_sounds.clone(),
-                    project: self.project.borrow().clone(),
+                    project: Arc::clone(&self.project.borrow()),
                     duration_secs: duration,
                     start_playhead_secs: playback_start_frame as f64 / fps_f64,
                     playhead_rx: audio_playhead_tx.subscribe(),
@@ -1735,7 +1735,7 @@ impl Playback {
                     drop(adopted.take());
                     preparing_owns_clock.store(false, Ordering::Release);
                     preparing_audio_released.store(true, Ordering::Release);
-                    let project = self.project.borrow().clone();
+                    let project = Arc::clone(&self.project.borrow());
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
@@ -1821,7 +1821,7 @@ impl Playback {
                 }
 
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
-                    let next_project = Arc::new(self.project.borrow_and_update().clone());
+                    let next_project = Arc::clone(&self.project.borrow_and_update());
                     let audio_changed = built_audio.changed_by(&next_project);
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
@@ -1840,7 +1840,7 @@ impl Playback {
                             segments: audio_segments.clone(),
                             music: self.music.clone(),
                             input_sounds,
-                            project: (*cached_project).clone(),
+                            project: Arc::clone(&cached_project),
                             duration_secs: duration,
                             start_playhead_secs: frame_number as f64 / fps_f64,
                             playhead_rx: audio_playhead_rx.clone(),

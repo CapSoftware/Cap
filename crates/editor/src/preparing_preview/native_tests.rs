@@ -196,7 +196,8 @@ fn fixture_with_display_phase(svg: bool, display_phase: f64) -> Fixture {
                 "segments": [{"recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.25}],
                 "zoomSegments": [{"start": 0.3, "end": 2.7, "amount": 1.6, "mode": "auto"}]
             }))
-            .unwrap(),
+            .unwrap()
+            .into(),
         ),
         clips: vec![ClipConfiguration {
             index: 0,
@@ -1692,7 +1693,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         candidate
             .project_config
             .0
-            .send_modify(|project| project.audio.improve = initially_enabled);
+            .send_modify(|project| Arc::make_mut(project).audio.improve = initially_enabled);
         let mut updates = session.updates();
         tokio::time::timeout(Duration::from_secs(30), async {
             while !updates.borrow_and_update().progress.preview_available {
@@ -1738,7 +1739,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         candidate
             .project_config
             .0
-            .send_modify(|project| project.audio.improve = true);
+            .send_modify(|project| Arc::make_mut(project).audio.improve = true);
         tokio::time::timeout(Duration::from_secs(10), async {
             while candidate.preparing_adoption().is_some() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1866,6 +1867,7 @@ async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
             .all(|media| media.cursor.clicks.len() == 2)
     );
     candidate.project_config.0.send_modify(|project| {
+        let project = Arc::make_mut(project);
         project.audio.improve = false;
         project.cursor.hide = false;
         project.cursor.click_sounds = matches!(edit, SoundEdit::ClickSoundsOnBeforeAdoption);
@@ -1919,7 +1921,7 @@ async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
         candidate
             .project_config
             .0
-            .send_modify(|project| project.audio.mic_volume_db = -6.0);
+            .send_modify(|project| Arc::make_mut(project).audio.mic_volume_db = -6.0);
         // Frames drawn after the edit, so the playback has most likely read
         // it, and it does not own the preparing audio yet.
         frames_drawn(4).await;
@@ -1944,7 +1946,7 @@ async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
         candidate
             .project_config
             .0
-            .send_modify(|project| project.cursor.click_sounds = true);
+            .send_modify(|project| Arc::make_mut(project).cursor.click_sounds = true);
     }
     tokio::time::timeout(Duration::from_secs(10), async {
         while !playback.preparing_audio_released() {
@@ -2051,7 +2053,7 @@ async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
     editor
         .project_config
         .0
-        .send_modify(|project| project.cursor.hover_anchors = true);
+        .send_modify(|project| Arc::make_mut(project).cursor.hover_anchors = true);
     editor
         .preview_tx
         .send(Some((0, 30, XY::new(160, 120))))

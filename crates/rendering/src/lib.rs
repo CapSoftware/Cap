@@ -1327,7 +1327,7 @@ pub(crate) fn export_may_need_layer_filters(
             audio_segments: _,
             image_segments: _,
             shape_segments: _,
-        } = timeline;
+        } = &**timeline;
         !zoom_segments.is_empty()
             || !scene_segments.is_empty()
             || !transitions.is_empty()
@@ -7940,7 +7940,7 @@ mod style_image_tests {
             size: XY::new(0.2, 0.4),
             ..Default::default()
         });
-        project.timeline = Some(timeline);
+        project.timeline = Some(timeline.into());
         let cursor = CursorEvents::default();
         let frames = DecodedSegmentFrames {
             screen_size: XY::new(160, 90),
@@ -12271,7 +12271,7 @@ mod project_uniforms_tests {
             if zoomed {
                 timeline.zoom_segments.push(zoom_segment.clone());
             }
-            project.timeline = Some(timeline);
+            project.timeline = Some(timeline.into());
             let zoom = ZoomTransformTimeline::from_project(&project, &events, 2.0, size);
             let project_arc = Arc::new(project.clone());
             let time = frame_number as f32 / 30.0;

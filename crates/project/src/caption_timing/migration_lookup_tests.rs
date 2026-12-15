@@ -30,15 +30,19 @@ fn fixture(clips: usize, words_per_clip: usize) -> (ProjectConfiguration, Vec<f6
             words: words.to_vec(),
             recording_clip: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     (
         ProjectConfiguration {
             timeline: Some(timeline),
-            captions: Some(CaptionsData {
-                segments,
-                source_timed: false,
-                ..Default::default()
-            }),
+            captions: Some(
+                CaptionsData {
+                    segments,
+                    source_timed: false,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         },
         vec![clips as f64 * (duration + 3.0)],
@@ -254,12 +258,13 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                     recording_clip: None,
                 })
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         captions
             .segments
             .sort_by(|a, b| a.start.total_cmp(&b.start));
         captions.source_timed = true;
     }
     timeline.caption_segments =
-        derive_caption_track_segments(&captions.segments, timeline, recording_durations);
+        derive_caption_track_segments(&captions.segments, timeline, recording_durations).into();
 }

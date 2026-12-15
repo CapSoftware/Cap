@@ -1899,7 +1899,7 @@ struct PreparedMp4Import {
     target: PathBuf,
     original_meta: Vec<u8>,
     meta: RecordingMeta,
-    fallback_timeline: Option<TimelineConfiguration>,
+    fallback_timeline: Option<cap_project::Shared<TimelineConfiguration>>,
     segment: MultipleSegment,
     name: Option<String>,
     duration: f64,
@@ -1950,7 +1950,9 @@ impl PreparedMp4Import {
         let segments = ensure_multiple_segments(&mut meta)?.segments.clone();
         let fallback_timeline = if config.timeline.is_none() {
             let mut fallback = ProjectConfiguration::default();
-            Some(ensure_project_timeline(&mut fallback, &target, &segments)?.clone())
+            Some(cap_project::Shared::new(
+                ensure_project_timeline(&mut fallback, &target, &segments)?.clone(),
+            ))
         } else {
             None
         };
@@ -2616,26 +2618,29 @@ fn ensure_project_timeline<'a>(
     segments: &[MultipleSegment],
 ) -> Result<&'a mut TimelineConfiguration, String> {
     if config.timeline.is_none() {
-        config.timeline = Some(TimelineConfiguration {
-            segments: full_timeline_for_segments(project_path, segments)?,
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-        });
+        config.timeline = Some(
+            TimelineConfiguration {
+                segments: full_timeline_for_segments(project_path, segments)?,
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+            }
+            .into(),
+        );
     }
 
     config
         .timeline
-        .as_mut()
+        .as_deref_mut()
         .ok_or_else(|| "Failed to prepare project timeline".to_string())
 }
 
@@ -3369,7 +3374,7 @@ fn source_timeline_segments_for_import(
     let limits = cap_project::late_audio_trim_limits(studio, &durations);
     let mut imported_segments = Vec::new();
 
-    for segment in timeline.segments {
+    for segment in &timeline.segments {
         let source_index = segment.recording_clip;
         if canvas == Some(source_index) {
             continue;
@@ -3412,7 +3417,7 @@ fn source_timeline_segments_for_import(
             },
             start,
             end,
-            name: segment.name,
+            name: segment.name.clone(),
             speed_audio_mode: segment.speed_audio_mode,
             hide_cursor: segment.hide_cursor,
             voice_eq: segment.voice_eq,
@@ -3987,7 +3992,7 @@ mod tests {
             .save_for_project()
             .unwrap();
             let mut config = ProjectConfiguration::default();
-            config.timeline = Some(timeline(vec![segment(0, 0.0, 0.5)]));
+            config.timeline = Some(timeline(vec![segment(0, 0.0, 0.5)]).into());
             add_clip_configs(&mut config, 0, &[recording_segment]);
             config.write(&project).unwrap();
             Self {
@@ -4578,7 +4583,7 @@ mod tests {
             Some(8.),
         ));
         let mut project = ProjectConfiguration {
-            timeline: Some(clips),
+            timeline: Some(clips.into()),
             ..Default::default()
         };
         let mut history = edits::ProjectHistory::new(project.clone());
@@ -5483,7 +5488,7 @@ mod tests {
             std::fs::remove_file(source.join("mic.m4a")).unwrap();
             let mut config = target.config.clone();
             config.clip_alignment_version = 0;
-            config.timeline = Some(timeline(vec![segment(0, 8.0, 10.0)]));
+            config.timeline = Some(timeline(vec![segment(0, 8.0, 10.0)]).into());
             config.write(&source).unwrap();
             let before = target.project_bytes();
 
@@ -5508,7 +5513,7 @@ mod tests {
         config.clip_alignment_version = 0;
         config.clips[0].offsets.mic = 0.25;
         config.clips[0].offsets_auto_calculated = false;
-        config.timeline = Some(timeline(vec![segment(0, 0.0, 2.0), segment(0, 9.0, 10.0)]));
+        config.timeline = Some(timeline(vec![segment(0, 0.0, 2.0), segment(0, 9.0, 10.0)]).into());
         config.markers = vec![cap_project::TimelineMarker::new(0, 0.25)];
         let path = source.join("project-config.json");
         let mut legacy = serde_json::to_value(&config).unwrap();
@@ -5562,7 +5567,7 @@ mod tests {
         let mut source_config = target.config.clone();
         let mut named = segment(0, 0.0, 0.25);
         named.name = Some("Intro".to_string());
-        source_config.timeline = Some(timeline(vec![named, segment(0, 0.25, 0.5)]));
+        source_config.timeline = Some(timeline(vec![named, segment(0, 0.25, 0.5)]).into());
         source_config.write(&source).unwrap();
 
         assert_eq!(
@@ -5572,10 +5577,11 @@ mod tests {
         let config = ProjectConfiguration::load(&target.project).unwrap();
         let names: Vec<_> = config
             .timeline
+            .as_ref()
             .unwrap()
             .segments
-            .into_iter()
-            .map(|segment| (segment.recording_clip, segment.name))
+            .iter()
+            .map(|segment| (segment.recording_clip, segment.name.clone()))
             .collect();
         assert_eq!(
             names,

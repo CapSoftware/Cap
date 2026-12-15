@@ -786,41 +786,44 @@ mod tests {
 
     fn style_frame_project(timeline_segments: usize, with_override: bool) -> ProjectConfiguration {
         let mut project = ProjectConfiguration::default();
-        project.timeline = Some(cap_project::TimelineConfiguration {
-            segments: (0..timeline_segments)
-                .map(|index| cap_project::TimelineSegment {
-                    timescale: 1.,
-                    start: index as f64,
-                    end: index as f64 + 1.,
-                    ..Default::default()
-                })
-                .collect(),
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            style_segments: vec![cap_project::StyleSegment {
-                overrides: cap_project::StyleOverrides {
-                    background: with_override.then(|| BackgroundConfiguration {
-                        frame: Some(FrameConfiguration {
-                            style: FrameStyle::MacOS,
+        project.timeline = Some(
+            cap_project::TimelineConfiguration {
+                segments: (0..timeline_segments)
+                    .map(|index| cap_project::TimelineSegment {
+                        timescale: 1.,
+                        start: index as f64,
+                        end: index as f64 + 1.,
+                        ..Default::default()
+                    })
+                    .collect(),
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                style_segments: vec![cap_project::StyleSegment {
+                    overrides: cap_project::StyleOverrides {
+                        background: with_override.then(|| BackgroundConfiguration {
+                            frame: Some(FrameConfiguration {
+                                style: FrameStyle::MacOS,
+                                ..Default::default()
+                            }),
+                            padding: 77.5,
                             ..Default::default()
                         }),
-                        padding: 77.5,
                         ..Default::default()
-                    }),
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            }],
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-        });
+                }],
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }
+            .into(),
+        );
         project
     }
 

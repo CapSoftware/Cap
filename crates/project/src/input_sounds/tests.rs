@@ -132,7 +132,7 @@ fn settings_round_trip_through_json() {
 #[test]
 fn presses_follow_cuts_speed_and_clip_order() {
     let mut project = project(cut_and_sped_timeline(), true, true);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)].into();
     let offset = 0.25;
     let first = KeyboardEvents {
         presses: [1.0, 3.0, 5.0]
@@ -208,7 +208,7 @@ fn presses_follow_cuts_speed_and_clip_order() {
 #[test]
 fn key_sounds_play_only_where_the_keyboard_track_shows_keys() {
     let mut project = project(cut_and_sped_timeline(), true, false);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.9, 1.2)];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.9, 1.2)].into();
     let keyboard = KeyboardEvents {
         presses: vec![
             press("LShift", 800.0, true),
@@ -301,7 +301,7 @@ fn transitions_and_holds_match_the_keyboard_track() {
         })
         .collect();
     shown_times.sort_by(f64::total_cmp);
-    project.timeline.as_mut().unwrap().keyboard_segments = track;
+    project.timeline.as_mut().unwrap().keyboard_segments = track.into();
     let takes = [InputSoundTake {
         keyboard: &keyboard,
         keyboard_offset_secs: 0.0,
@@ -317,7 +317,7 @@ fn transitions_and_holds_match_the_keyboard_track() {
 #[test]
 fn events_are_deterministic_and_vary_per_press() {
     let mut project = project(cut_and_sped_timeline(), true, true);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)].into();
     let keyboard = KeyboardEvents {
         presses: (0..20)
             .flat_map(|index| {
@@ -361,7 +361,7 @@ fn keys_are_classed_and_placed_across_the_keyboard() {
 #[test]
 fn muted_clips_stay_silent_and_clip_volume_carries_over() {
     let mut project = project(cut_and_sped_timeline(), true, true);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)].into();
     let keyboard = KeyboardEvents {
         presses: vec![press("a", 1_000.0, true), press("a", 5_000.0, true)],
     };
@@ -409,7 +409,7 @@ fn a_split_keeps_a_held_key_and_a_cut_drops_its_release() {
             true,
             false,
         );
-        project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 3.0)];
+        project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 3.0)].into();
         input_sound_events(&project, &takes)
     };
     let whole = events_for(serde_json::json!([
@@ -532,7 +532,7 @@ fn a_transition_never_sounds_a_release_before_its_press() {
         true,
         false,
     );
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 4.0)];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 4.0)].into();
     let events = input_sound_events(&project, &takes);
     let downs = key_times(&events, true);
     let ups = key_times(&events, false);
@@ -620,7 +620,7 @@ fn keys_added_by_hand_sound_as_their_text_strikes_them() {
     typed.id = format!("{}2", crate::keyboard::MANUAL_KEYBOARD_PREFIX);
     typed.display_text = "hi".into();
     typed.keys = crate::keyboard::manual_key_presses("hi");
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut, typed];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut, typed].into();
 
     let events = input_sound_events(&project, &takes);
     let downs: Vec<(f64, KeySoundClass)> = events
@@ -667,7 +667,7 @@ fn a_key_added_by_hand_sounds_only_its_own_keys_over_recorded_typing() {
     shortcut.id = format!("{}0", crate::keyboard::MANUAL_KEYBOARD_PREFIX);
     shortcut.display_text = "⌘K".into();
     shortcut.keys = crate::keyboard::manual_key_presses("⌘K");
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut].into();
     let downs = key_times(&input_sound_events(&project, &takes), true);
     assert_eq!(downs.len(), 2, "{downs:?}");
     assert!(downs.iter().all(|time| (*time - 2.2).abs() > 1e-6));
@@ -693,7 +693,7 @@ fn a_function_key_shortcut_added_by_hand_sounds_once_per_key() {
     shortcut.id = format!("{}0", crate::keyboard::MANUAL_KEYBOARD_PREFIX);
     shortcut.display_text = crate::keyboard::manual_key_text("ctrl F5");
     shortcut.keys = crate::keyboard::manual_key_presses(&shortcut.display_text);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut].into();
     let events = input_sound_events(&project, &takes);
     // Control, then F5 once: two presses and two releases.
     assert_eq!(key_times(&events, true).len(), 2);
@@ -721,7 +721,7 @@ fn a_joined_character_typed_by_hand_sounds_once() {
     typed.display_text = "a👍🏽b".into();
     typed.keys = crate::keyboard::manual_key_presses("a👍🏽b");
     assert_eq!(typed.keys.len(), 4);
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![typed];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![typed].into();
 
     let events = input_sound_events(&project, &takes);
     let downs = key_times(&events, true);
@@ -760,7 +760,8 @@ fn typing_hidden_under_a_shortcut_stays_silent() {
     assert!(!settings.show_typing);
     let timeline = project.timeline.as_mut().unwrap();
     timeline.keyboard_segments =
-        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings);
+        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings)
+            .into();
     assert_eq!(timeline.keyboard_segments.len(), 1);
     let segment = &timeline.keyboard_segments[0];
     assert!(
@@ -786,7 +787,8 @@ fn typing_hidden_under_a_shortcut_stays_silent() {
     };
     let timeline = project.timeline.as_mut().unwrap();
     timeline.keyboard_segments =
-        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &typing);
+        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &typing)
+            .into();
     let events = input_sound_events(
         &project,
         &[InputSoundTake {
@@ -821,7 +823,8 @@ fn a_shortcut_whose_label_waits_for_the_one_before_still_sounds() {
     assert!(!settings.show_typing);
     let timeline = project.timeline.as_mut().unwrap();
     timeline.keyboard_segments =
-        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings);
+        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings)
+            .into();
     assert_eq!(timeline.keyboard_segments.len(), 2);
     let paste = &timeline.keyboard_segments[1];
     assert!(paste.start > 1.2, "the second label waits for the first");
@@ -866,7 +869,8 @@ fn hidden_typing_just_before_a_waiting_shortcut_stays_silent() {
     assert!(!settings.show_typing);
     let timeline = project.timeline.as_mut().unwrap();
     timeline.keyboard_segments =
-        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings);
+        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings)
+            .into();
     assert_eq!(timeline.keyboard_segments.len(), 2);
     assert!(timeline.keyboard_segments[1].start > 1.2);
 
@@ -906,7 +910,8 @@ fn a_split_between_a_modifier_and_its_key_keeps_both_sounds() {
     let settings = project.keyboard.as_ref().unwrap().settings.clone();
     let timeline = project.timeline.as_mut().unwrap();
     timeline.keyboard_segments =
-        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings);
+        crate::keyboard::project_keyboard_events(&[(keyboard.clone(), 0.0)], timeline, &settings)
+            .into();
     let events = input_sound_events(
         &project,
         &[InputSoundTake {
@@ -950,7 +955,7 @@ fn a_repeated_range_sounds_only_the_shortcut_each_place_shows() {
         "keys": [{ "key": "J", "timeOffset": 300.0 }]
     }))
     .unwrap();
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut, other];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shortcut, other].into();
     let events = input_sound_events(
         &project,
         &[InputSoundTake {
@@ -1005,7 +1010,7 @@ fn only_the_keyboard_segment_on_screen_makes_sound_where_two_overlap() {
     // Keys added by hand over a recorded segment hide it while they run.
     let mut project = one_clip(true);
     project.timeline.as_mut().unwrap().keyboard_segments =
-        vec![shown(2.0, 8.0), manual("1", 4.0, 5.0, "hi")];
+        vec![shown(2.0, 8.0), manual("1", 4.0, 5.0, "hi")].into();
     assert_times(
         &key_times(&input_sound_events(&project, &takes), true),
         &[3.0, 4.0, 4.11, 6.0],
@@ -1013,7 +1018,7 @@ fn only_the_keyboard_segment_on_screen_makes_sound_where_two_overlap() {
 
     // A recorded segment that starts later hides the hand-made keys after it.
     project.timeline.as_mut().unwrap().keyboard_segments =
-        vec![manual("1", 2.9, 6.0, "hi"), shown(3.0, 8.0)];
+        vec![manual("1", 2.9, 6.0, "hi"), shown(3.0, 8.0)].into();
     assert_times(
         &key_times(&input_sound_events(&project, &takes), true),
         &[2.9, 3.0, 4.05, 6.0],
@@ -1036,7 +1041,7 @@ fn keys_trimmed_off_a_hand_made_segment_stay_silent() {
     for key in &mut typed.keys {
         key.time_offset -= 50.0;
     }
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![typed];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![typed].into();
     let events = input_sound_events(&project, &takes);
     assert_times(&key_times(&events, true), &[2.11]);
     assert_eq!(key_times(&events, false).len(), 1);
@@ -1120,7 +1125,7 @@ fn keys_added_by_hand_over_a_closing_title_sound_as_the_last_clip_does() {
         clicks: &[],
     }];
     let mut project = titled_clips();
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 5.0, 6.2, "⌘K")];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 5.0, 6.2, "⌘K")].into();
     let events = input_sound_events(&project, &takes);
     assert_times(&key_times(&events, true), &[5.0, 5.07]);
     assert_eq!(key_times(&events, false).len(), 2);
@@ -1148,7 +1153,7 @@ fn keys_added_by_hand_over_an_opening_title_sound_as_the_first_clip_does() {
         clicks: &[],
     }];
     let mut project = titled_clips();
-    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 0.0, 0.9, "⌘K")];
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 0.0, 0.9, "⌘K")].into();
     let events = input_sound_events(&project, &takes);
     assert_times(&key_times(&events, true), &[0.0, 0.07]);
     assert_eq!(key_times(&events, false).len(), 2);
@@ -1170,7 +1175,8 @@ fn a_shift_shortcut_added_by_hand_sounds_once_per_key() {
     ] {
         let mut project = one_clip(true);
         let text = crate::keyboard::manual_key_text(typed);
-        project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 2.0, 3.2, &text)];
+        project.timeline.as_mut().unwrap().keyboard_segments =
+            vec![manual("1", 2.0, 3.2, &text)].into();
         let events = input_sound_events(&project, &takes);
         let downs: Vec<(f64, KeySoundClass)> = events
             .iter()

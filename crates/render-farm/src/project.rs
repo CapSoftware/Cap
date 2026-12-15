@@ -226,40 +226,43 @@ mod tests {
 
     fn config(second_clip: u32) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![
-                    TimelineSegment {
-                        recording_clip: 0,
-                        start: 0.0,
-                        end: 6.0,
-                        timescale: 1.0,
-                        ..Default::default()
-                    },
-                    TimelineSegment {
-                        recording_clip: second_clip,
-                        start: 10.0,
-                        end: 16.0,
-                        timescale: 1.0,
-                        ..Default::default()
-                    },
-                ],
-                transitions: vec![ClipTransition {
-                    segment_index: 1,
-                    kind: ClipTransitionType::CrossFade,
-                    duration: 2.0,
-                }],
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: vec![
+                        TimelineSegment {
+                            recording_clip: 0,
+                            start: 0.0,
+                            end: 6.0,
+                            timescale: 1.0,
+                            ..Default::default()
+                        },
+                        TimelineSegment {
+                            recording_clip: second_clip,
+                            start: 10.0,
+                            end: 16.0,
+                            timescale: 1.0,
+                            ..Default::default()
+                        },
+                    ],
+                    transitions: vec![ClipTransition {
+                        segment_index: 1,
+                        kind: ClipTransitionType::CrossFade,
+                        duration: 2.0,
+                    }],
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            ),
             ..Default::default()
         }
     }

@@ -1722,7 +1722,7 @@ impl EditorWindow {
                 }
             }
         }
-        instance.project_config.0.send(config).ok();
+        instance.project_config.0.send(Arc::new(config)).ok();
         crate::editor_window::request_frame(
             instance,
             (time * f64::from(EDITOR_PREVIEW_FPS)).floor() as u32,

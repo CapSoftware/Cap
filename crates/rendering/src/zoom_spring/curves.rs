@@ -2267,8 +2267,8 @@ fn clips_with(pieces: &[(f64, f64)], transitions: Vec<ClipTransition>) -> Timeli
         shape_segments: Vec::new(),
         mask_segments: Vec::new(),
         text_segments: Vec::new(),
-        caption_segments: Vec::new(),
-        keyboard_segments: Vec::new(),
+        caption_segments: Vec::new().into(),
+        keyboard_segments: Vec::new().into(),
         audio_segments: Vec::new(),
         camera3d_segments: Vec::new(),
     }

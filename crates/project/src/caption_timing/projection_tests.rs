@@ -476,7 +476,7 @@ fn caption_overrides_match_owned_map_for_repeated_source_ids() {
         ]))
         .unwrap();
         for saved_track in [Vec::new(), saved.clone(), saved.into_iter().rev().collect()] {
-            timeline.caption_segments = saved_track;
+            timeline.caption_segments = saved_track.into();
             let before = serde_json::to_vec(&timeline).unwrap();
             for durations in [&[8.0][..], &[][..]] {
                 let expected = baseline_derivation(&captions, &timeline, durations);
@@ -512,7 +512,7 @@ fn caption_overrides_preserve_nonfinite_float_bits() {
         recording_clip: None,
     }];
     let mut timeline = timeline(&[(0.0, 4.0)]);
-    timeline.caption_segments = derive_caption_track_segments(&captions, &timeline, &[4.0]);
+    timeline.caption_segments = derive_caption_track_segments(&captions, &timeline, &[4.0]).into();
     for value in [
         f32::from_bits(0x7fc01234),
         f32::INFINITY,

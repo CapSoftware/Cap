@@ -3322,7 +3322,7 @@ impl EditorWindow {
                                 .cloned(),
                         );
                         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
-                        timeline.keyboard_segments = segments;
+                        timeline.keyboard_segments = segments.into();
                         true
                     });
                     if has_segments {
@@ -5247,7 +5247,7 @@ impl EditorWindow {
         let recording_duration = summary.recording_duration;
         let timeline = self.project.timeline.clone();
         let transcribed_ranges =
-            transcription_source_ranges(timeline.as_ref(), &recording_durations);
+            transcription_source_ranges(timeline.as_ref().map(|v| &**v), &recording_durations);
         let project_path = self.project_path.clone();
         let model = self.selected_caption_model().name;
         let language = self.sidebar.caption_language;
@@ -5266,7 +5266,7 @@ impl EditorWindow {
                         &task_path,
                         model,
                         language,
-                        timeline.as_ref(),
+                        timeline.as_ref().map(|v| &**v),
                         &task_durations,
                     )
                 })
@@ -5282,7 +5282,7 @@ impl EditorWindow {
                 Ok(transcript) => this
                     .update_in(cx, |this, window, cx| {
                         let current_ranges = transcription_source_ranges(
-                            this.project.timeline.as_ref(),
+                            this.project.timeline.as_ref().map(|v| &**v),
                             &recording_durations,
                         );
                         if !transcription_ranges_cover(&transcribed_ranges, &current_ranges) {
@@ -5821,10 +5821,13 @@ mod tests {
             Some((0.2, 1.0))
         );
         let mut project = ProjectConfiguration::default();
-        project.captions = Some(CaptionsData {
-            settings: settings.clone(),
-            ..CaptionsData::default()
-        });
+        project.captions = Some(
+            CaptionsData {
+                settings: settings.clone(),
+                ..CaptionsData::default()
+            }
+            .into(),
+        );
         assert_eq!(CaptionSlider::ManualX.read(&project), 20.);
         assert_eq!(CaptionSlider::ManualY.read(&project), 100.);
 
@@ -6026,7 +6029,7 @@ mod tests {
         assert!(!with_caption_settings(&mut project, |settings| {
             settings.size = 99
         }));
-        project.captions = Some(default_captions());
+        project.captions = Some(default_captions().into());
         assert!(with_caption_settings(&mut project, |settings| {
             settings.size = 99
         }));

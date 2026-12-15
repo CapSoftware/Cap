@@ -477,7 +477,7 @@ fn preview_speed_av_sync() {
             frame_cb,
             layers,
         )?);
-        let (_project_tx, project_rx) = tokio::sync::watch::channel(config);
+        let (_project_tx, project_rx) = tokio::sync::watch::channel(Arc::new(config));
         let playback = cap_editor::Playback {
             renderer: renderer.clone(),
             render_constants: constants,

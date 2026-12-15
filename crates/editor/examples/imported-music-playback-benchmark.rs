@@ -95,7 +95,11 @@ async fn main() {
     let open_seconds = opened.elapsed().as_secs_f64();
     if delayed_cold {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        editor.project_config.0.send(playback_project).unwrap();
+        editor
+            .project_config
+            .0
+            .send(Arc::new(playback_project))
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     for phase in [

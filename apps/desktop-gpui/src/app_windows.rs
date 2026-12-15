@@ -220,13 +220,20 @@ pub(crate) fn gpui_display_id(
 /// `display`'s bounds in gpui's points on an X11 screen with more than one
 /// monitor; `None` with one, where the screen is the monitor.
 #[cfg(target_os = "linux")]
-pub(crate) fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Option<Bounds<Pixels>> {
+pub(crate) fn x11_monitor_area(
+    display: &scap_targets::Display,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
     if scap_targets::Display::list().len() < 2 {
         return None;
     }
     let (root_width, _) = crate::x11_query::root_size()?;
     let screen = cx.primary_display()?.bounds();
-    x11_points(capture_display_bounds(display)?, root_width, screen.size.width)
+    x11_points(
+        capture_display_bounds(display)?,
+        root_width,
+        screen.size.width,
+    )
 }
 
 /// `area` (gpui's points) less the window manager's panels and docks on an
@@ -290,7 +297,11 @@ pub(crate) fn x11_monitor_at(point: (f32, f32), cx: &App) -> Option<(f32, f32, f
 /// Monitor `bounds` in X11 pixels as gpui points, given the root's width in
 /// pixels and in points.
 #[cfg(target_os = "linux")]
-fn x11_points(bounds: Bounds<Pixels>, root_pixels: u32, root_points: Pixels) -> Option<Bounds<Pixels>> {
+fn x11_points(
+    bounds: Bounds<Pixels>,
+    root_pixels: u32,
+    root_points: Pixels,
+) -> Option<Bounds<Pixels>> {
     let points = f32::from(root_points);
     if root_pixels == 0 || points <= 0. {
         return None;
@@ -2867,7 +2878,10 @@ struct PreparedScreen {
 fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
     CaptureTurn::advance(cx);
     captures_taken_over(cx);
-    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+    if cx
+        .try_global::<PickerIconsHeld>()
+        .is_some_and(|held| held.0)
+    {
         return PreparedScreen::default();
     }
     // macOS leaves Cap's own windows out of the freeze grab and puts them
@@ -2924,7 +2938,10 @@ fn picker_screen_ready(cx: &mut App) {
     crate::pinned_screenshots::release_picker_hold(cx);
     crate::controls_window::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
-    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+    if cx
+        .try_global::<PickerIconsHeld>()
+        .is_some_and(|held| held.0)
+    {
         cx.global_mut::<PickerIconsHeld>().0 = false;
         crate::desktop_icons::end_capture(cx);
     }
@@ -3049,7 +3066,8 @@ fn restore_captures_after_cancel(cx: &mut App) {
 }
 
 fn take_picker_cleared_history(cx: &mut App) -> bool {
-    cx.try_global::<PickerClearedHistory>().is_some_and(|cleared| cleared.0)
+    cx.try_global::<PickerClearedHistory>()
+        .is_some_and(|cleared| cleared.0)
         && std::mem::take(&mut cx.global_mut::<PickerClearedHistory>().0)
 }
 
@@ -3431,7 +3449,14 @@ fn dismiss_overlays(restore_captures: bool, cx: &mut App) {
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
     let keep_hidden = crate::store::GeneralSettings::load().keep_main_hidden_on_cancel;
     let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
-    tracing::info!(hidden, was_visible, idle, keep_hidden, screenshot, "picker dismissed");
+    tracing::info!(
+        hidden,
+        was_visible,
+        idle,
+        keep_hidden,
+        screenshot,
+        "picker dismissed"
+    );
     if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden, screenshot) {
         show_main_window(cx);
     }
@@ -3556,7 +3581,8 @@ struct CapturesHeldForNext(bool);
 impl Global for CapturesHeldForNext {}
 
 fn captures_held_for_next(cx: &App) -> bool {
-    cx.try_global::<CapturesHeldForNext>().is_some_and(|held| held.0)
+    cx.try_global::<CapturesHeldForNext>()
+        .is_some_and(|held| held.0)
 }
 
 /// A picker opened or a capture finished: it puts the captures back itself.
@@ -4217,9 +4243,8 @@ fn open_overlay(
                     return;
                 }
                 if let Some(native) = &native {
-                    let place = || {
-                        platform::place_overlay_panel(native, x, y, width, height, level)
-                    };
+                    let place =
+                        || platform::place_overlay_panel(native, x, y, width, height, level);
                     #[cfg(target_os = "macos")]
                     if crate::scrolling_capture::picker_armed() {
                         platform::fade_in_native(
@@ -4949,7 +4974,11 @@ fn screenshot_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
         .collect()
 }
 
-fn set_screenshot_ui_capture_hidden(windows: Vec<gpui::AnyWindowHandle>, hidden: bool, cx: &mut App) {
+fn set_screenshot_ui_capture_hidden(
+    windows: Vec<gpui::AnyWindowHandle>,
+    hidden: bool,
+    cx: &mut App,
+) {
     let natives: Vec<_> = windows
         .into_iter()
         .filter_map(|handle| {
@@ -6570,7 +6599,11 @@ fn visible_controls_window(height: f32, cx: &App) -> Option<VisibleControlsWindo
 /// Where a display or area recording can keep the controls on screen, or
 /// `None` where Cap has to hide while it records.
 #[cfg(target_os = "linux")]
-fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Option<VisibleCapture> {
+fn visible_capture_for(
+    config: &StartConfig,
+    wayland: bool,
+    cx: &mut App,
+) -> Option<VisibleCapture> {
     use crate::linux_controls_place::{Desktop, Rect, Request, controls_place};
 
     let area = match &config.target {
@@ -6587,14 +6620,10 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     {
         return None;
     }
-    let Some((display, display_bounds)) = config
-        .target
-        .display()
-        .and_then(|display| {
-            let bounds = display.raw_handle().logical_bounds()?;
-            Some((display, bounds))
-        })
-    else {
+    let Some((display, display_bounds)) = config.target.display().and_then(|display| {
+        let bounds = display.raw_handle().logical_bounds()?;
+        Some((display, bounds))
+    }) else {
         tracing::info!("the recorded display has no bounds; Cap hides while it records");
         return None;
     };
@@ -6605,7 +6634,10 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     } else {
         Desktop::Placed
     };
-    tracing::info!(?desktop, "looking for a place for the controls outside the capture");
+    tracing::info!(
+        ?desktop,
+        "looking for a place for the controls outside the capture"
+    );
     let screens = capture_screens();
     // On Wayland every display has to be one Cap can name to the desktop.
     let outputs = if wayland {
@@ -6652,7 +6684,11 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         gap: 16. * capture_scale,
         growth: f64::from(crate::controls_window::linux_settings_growth()) * capture_scale,
     }) else {
-        tracing::info!(?desktop, ?preferred, "no place for the controls outside the capture; Cap hides while it records");
+        tracing::info!(
+            ?desktop,
+            ?preferred,
+            "no place for the controls outside the capture; Cap hides while it records"
+        );
         return None;
     };
     let x11_recorded = if wayland {
@@ -6669,15 +6705,26 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     // GNOME puts a window that leaves full screen back on its primary
     // display, so only the primary display can hold the controls there.
     if desktop == Desktop::Placed && place.screen() != &scap_targets::Display::primary().id() {
-        tracing::info!(?place, "GNOME keeps the controls on its primary display only; Cap hides while it records");
+        tracing::info!(
+            ?place,
+            "GNOME keeps the controls on its primary display only; Cap hides while it records"
+        );
         return None;
     }
     // The window has to be one Cap can open where it decided.
     if controls_window_for(desktop, &place, capture_scale, CONTROLS_HEIGHT, cx).is_none() {
-        tracing::info!(?desktop, ?place, "the controls' display has no matching output; Cap hides while it records");
+        tracing::info!(
+            ?desktop,
+            ?place,
+            "the controls' display has no matching output; Cap hides while it records"
+        );
         return None;
     }
-    tracing::info!(?desktop, ?place, "recording with the controls on screen, outside the capture");
+    tracing::info!(
+        ?desktop,
+        ?place,
+        "recording with the controls on screen, outside the capture"
+    );
     Some(VisibleCapture {
         desktop,
         display,
@@ -6811,7 +6858,10 @@ fn end_visible_capture(cx: &mut App) {
             let cleanup = crate::hotkeys::begin_wayland_stop_cleanup(cx);
             let cleanup = gpui_tokio::Tokio::spawn(cx, cleanup);
             cx.spawn(async move |cx| {
-                let result = cleanup.await.map_err(|error| error.to_string()).and_then(|result| result);
+                let result = cleanup
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
                 if let Err(error) = &result {
                     tracing::warn!(%error, "the extra Stop control was not cleaned up");
                 }
@@ -6878,11 +6928,18 @@ pub(crate) fn visible_capture_before_arm(cx: &mut App) -> VisibleArm {
             .and_then(|controls| window_capture_displays(controls.into(), &outputs, cx)),
     }
     .unwrap_or_default();
-    tracing::info!(?share, ?shared, ?controls_on, "checking the screen share against Cap's controls");
+    tracing::info!(
+        ?share,
+        ?shared,
+        ?controls_on,
+        "checking the screen share against Cap's controls"
+    );
     let Some(shared) = shared.filter(|shared| {
         controls_clear_of_share(&place, area, &recorded, Some(shared), &controls_on)
     }) else {
-        tracing::warn!("Cap's controls are on the shared display; recording with Cap hidden instead");
+        tracing::warn!(
+            "Cap's controls are on the shared display; recording with Cap hidden instead"
+        );
         return VisibleArm::HideCap(config);
     };
     if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut() {
@@ -7076,10 +7133,16 @@ fn watch_placed_controls(
                 if cx.global::<AppWindows>().controls != Some(handle) {
                     return false;
                 }
-                let Some((watched, outputs)) =
-                    cx.global::<AppWindows>().visible_capture.as_ref().map(|visible| {
+                let Some((watched, outputs)) = cx
+                    .global::<AppWindows>()
+                    .visible_capture
+                    .as_ref()
+                    .map(|visible| {
                         (
-                            visible.shared.clone().unwrap_or_else(|| visible.display.id()),
+                            visible
+                                .shared
+                                .clone()
+                                .unwrap_or_else(|| visible.display.id()),
                             visible.outputs.clone(),
                         )
                     })
@@ -9146,7 +9209,7 @@ fn load_editor_project_candidate(
                 // cannot replace the saved project with the initial defaults.
                 view.pending_save().borrow_mut().discard();
                 view.set_summary(summary, window, cx);
-                view.set_project(config, window, cx);
+                view.set_project((*config).clone(), window, cx);
                 view.set_instance(instance.clone());
                 view.apply_pending_auto_zoom(window, cx);
                 view.refine_caption_timings(window, cx);
@@ -10655,14 +10718,22 @@ fn set_linux_editor_visible(
         EditorVisibilityRoute::Retained => match window.set_retained_visibility(visible) {
             Ok(receipt) => {
                 let previous = window.window_handle();
-                observe_editor_visibility(receipt, visible, project_path.to_path_buf(), previous, cx);
+                observe_editor_visibility(
+                    receipt,
+                    visible,
+                    project_path.to_path_buf(),
+                    previous,
+                    cx,
+                );
                 if visible {
                     tracing::info!("editor window shown");
                 } else {
                     tracing::info!("editor window hidden for picker");
                 }
             }
-            Err(error) => tracing::warn!(%error, visible, "could not set the editor window visibility"),
+            Err(error) => {
+                tracing::warn!(%error, visible, "could not set the editor window visibility")
+            }
         },
         EditorVisibilityRoute::X11 => match platform::set_x11_window_visible(window, visible) {
             Ok(()) if !visible => tracing::info!("editor window hidden for picker"),
@@ -11069,7 +11140,10 @@ fn open_controls(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             #[cfg(target_os = "linux")]
             window_bounds: Some(
-                if visible.as_ref().is_some_and(|visible| visible.pin_to_output) {
+                if visible
+                    .as_ref()
+                    .is_some_and(|visible| visible.pin_to_output)
+                {
                     WindowBounds::Fullscreen(bounds)
                 } else {
                     WindowBounds::Windowed(bounds)
@@ -12646,7 +12720,9 @@ mod tests {
                         asks.set(asks.get() + 1);
                         asks.get() <= 2
                     };
-                    done.set(Some(wait_until_off_screen(&[7], on_screen, &executor).await));
+                    done.set(Some(
+                        wait_until_off_screen(&[7], on_screen, &executor).await,
+                    ));
                 }
             })
             .detach();
@@ -13129,7 +13205,8 @@ mod tests {
         let pin = cx.add_window(|_, _| Pin);
         cx.update(|cx| {
             assert_eq!(
-                pin.update(cx, |_, window, _| window.retained_visibility()).unwrap(),
+                pin.update(cx, |_, window, _| window.retained_visibility())
+                    .unwrap(),
                 None
             );
             let mut windows = test_app_windows(Vec::new());
@@ -14128,22 +14205,42 @@ mod tests {
 
     #[test]
     fn cancelling_a_picker_keeps_main_hidden_only_when_asked() {
-        assert!(reveal_main_after_picker_cancel(true, false, true, false, false));
-        assert!(reveal_main_after_picker_cancel(true, true, true, false, false));
-        assert!(!reveal_main_after_picker_cancel(true, false, true, true, false));
-        assert!(reveal_main_after_picker_cancel(true, true, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(false, true, true, false, false));
-        assert!(!reveal_main_after_picker_cancel(true, true, false, false, false));
+        assert!(reveal_main_after_picker_cancel(
+            true, false, true, false, false
+        ));
+        assert!(reveal_main_after_picker_cancel(
+            true, true, true, false, false
+        ));
+        assert!(!reveal_main_after_picker_cancel(
+            true, false, true, true, false
+        ));
+        assert!(reveal_main_after_picker_cancel(
+            true, true, true, true, false
+        ));
+        assert!(!reveal_main_after_picker_cancel(
+            false, true, true, false, false
+        ));
+        assert!(!reveal_main_after_picker_cancel(
+            true, true, false, false, false
+        ));
     }
 
     #[test]
     fn cancelling_a_screenshot_picker_leaves_main_as_it_was() {
         // Closed before the picker: stays closed, with or without the setting.
-        assert!(!reveal_main_after_picker_cancel(true, false, true, false, true));
-        assert!(!reveal_main_after_picker_cancel(true, false, true, true, true));
+        assert!(!reveal_main_after_picker_cancel(
+            true, false, true, false, true
+        ));
+        assert!(!reveal_main_after_picker_cancel(
+            true, false, true, true, true
+        ));
         // Open before: comes back.
-        assert!(reveal_main_after_picker_cancel(true, true, true, false, true));
-        assert!(reveal_main_after_picker_cancel(true, true, true, true, true));
+        assert!(reveal_main_after_picker_cancel(
+            true, true, true, false, true
+        ));
+        assert!(reveal_main_after_picker_cancel(
+            true, true, true, true, true
+        ));
     }
 
     #[test]
@@ -14170,11 +14267,19 @@ mod tests {
         // screenshot cancel, and after a recording cancel under "Stay
         // hidden", as on macOS. "Show Cap" still brings it back.
         let closed = picker_main_visibility(Some(false), || None);
-        assert!(!reveal_main_after_picker_cancel(true, closed, true, false, true));
-        assert!(!reveal_main_after_picker_cancel(true, closed, true, true, false));
-        assert!(reveal_main_after_picker_cancel(true, closed, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(
+            true, closed, true, false, true
+        ));
+        assert!(!reveal_main_after_picker_cancel(
+            true, closed, true, true, false
+        ));
+        assert!(reveal_main_after_picker_cancel(
+            true, closed, true, false, false
+        ));
         let open = picker_main_visibility(Some(true), || None);
-        assert!(reveal_main_after_picker_cancel(true, open, true, true, true));
+        assert!(reveal_main_after_picker_cancel(
+            true, open, true, true, true
+        ));
     }
 
     #[test]

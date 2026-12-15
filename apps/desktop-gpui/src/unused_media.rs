@@ -369,7 +369,7 @@ fn same_result(
         cap_project::synchronize_captions(&mut config, durations);
         config
             .timeline
-            .map(|timeline| timeline.caption_segments)
+            .map(|timeline| timeline.caption_segments.clone())
             .unwrap_or_default()
     };
     let (old_captions, new_captions) = (captions(old, old_durations), captions(new, new_durations));
@@ -618,7 +618,7 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
     if let Some(captions) = new_config.captions.as_mut()
         && captions.source_timed
     {
-        captions.segments = remap_captions(&captions.segments, &old_durations, &removed);
+        captions.segments = remap_captions(&captions.segments, &old_durations, &removed).into();
     }
 
     if new_config.validate().is_err() {

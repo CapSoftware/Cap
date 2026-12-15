@@ -68,7 +68,7 @@ fn paused_preview_at_timeline_end() {
                 let mut config = project.config();
                 common::set_cuts(&mut config, &cuts);
                 let model = project.model(&config);
-                instance.project_config.0.send(config).unwrap();
+                instance.project_config.0.send(Arc::new(config)).unwrap();
                 instance
                     .preview_tx
                     .send(Some((requested, 30, XY::new(RES.0, RES.1))))

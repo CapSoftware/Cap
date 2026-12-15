@@ -74,7 +74,8 @@ fn seeded_captions(words: usize, duration: f64) -> cap_project::CaptionsData {
                 words: chunk.to_vec(),
                 recording_clip: None,
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
         settings: Default::default(),
         source_timed: true,
     }
@@ -125,7 +126,7 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
                     let count: usize = captions.segments.iter().map(|s| s.words.len()).sum();
                     view.edit_timeline_project(
                         |project| {
-                            project.captions = Some(captions);
+                            project.captions = Some(captions.into());
                             true
                         },
                         window,

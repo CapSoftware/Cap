@@ -29,9 +29,9 @@ impl PendingProjectSave {
         }
     }
 
-    pub(crate) fn queue(&mut self, config: ProjectConfiguration) {
+    pub(crate) fn queue(&mut self, config: impl Into<Arc<ProjectConfiguration>>) {
         self.revision += 1;
-        self.config = Some(Arc::new(config));
+        self.config = Some(config.into());
     }
 
     pub(crate) fn snapshot(&self) -> Option<ProjectSave> {

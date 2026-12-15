@@ -819,38 +819,41 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
     // for the second or two before the instance exists -- the timeline the
     // instance hands over then replaces it wholesale.
     if config.timeline.is_none() {
-        config.timeline = Some(cap_project::TimelineConfiguration {
-            segments: recordings
-                .segments
-                .iter()
-                .enumerate()
-                .map(|(index, segment)| cap_project::TimelineSegment {
-                    recording_clip: index as u32,
-                    timescale: 1.0,
-                    start: 0.0,
-                    end: segment.duration(),
-                    name: None,
-                    speed_audio_mode: None,
-                    hide_cursor: None,
-                    voice_eq: None,
-                    volume: None,
-                })
-                .collect(),
-            // `TimelineConfiguration` has no `Default`, so the eight other
-            // track vectors are spelled out empty.
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-        });
+        config.timeline = Some(
+            cap_project::TimelineConfiguration {
+                segments: recordings
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, segment)| cap_project::TimelineSegment {
+                        recording_clip: index as u32,
+                        timescale: 1.0,
+                        start: 0.0,
+                        end: segment.duration(),
+                        name: None,
+                        speed_audio_mode: None,
+                        hide_cursor: None,
+                        voice_eq: None,
+                        volume: None,
+                    })
+                    .collect(),
+                // `TimelineConfiguration` has no `Default`, so the eight other
+                // track vectors are spelled out empty.
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new().into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+            }
+            .into(),
+        );
     }
 
     let timeline = TimelineModel::build_for(
@@ -2221,7 +2224,7 @@ pub struct EditorWindow {
     transition_popover: Option<TransitionPopover>,
     /// The timeline as it was when a transition drag began; every step of the
     /// drag is applied to a copy of it.
-    transition_drag_base: Option<TimelineConfiguration>,
+    transition_drag_base: Option<cap_project::Shared<TimelineConfiguration>>,
     timeline_scroll: gpui::ScrollHandle,
     minimap_drag: Option<timeline::MinimapDrag>,
     /// Magnetic edges for the live drag: playhead, clip cuts and every other
@@ -3311,7 +3314,7 @@ impl EditorWindow {
         self.refresh_blank_start(false);
         if self.summary().is_some_and(|summary| summary.blank) {
             self.timeline
-                .label_blank_canvas(self.project.timeline.as_ref());
+                .label_blank_canvas(self.project.timeline.as_ref().map(|v| &**v));
         }
         self.timeline.mic_waveforms = mic;
         self.timeline.system_waveforms = system;
@@ -3851,7 +3854,7 @@ impl EditorWindow {
         let mut config = self.project.clone();
         config.screen_enhancement = self.preview_screen_enhancement();
         self.preview_clip_transition(&mut config);
-        instance.project_config.0.send(config).ok();
+        instance.project_config.0.send(Arc::new(config)).ok();
         if !self.playing {
             let time = self.view.preview_time.unwrap_or(self.playhead).max(0.0);
             request_frame(
@@ -3885,7 +3888,9 @@ impl EditorWindow {
         if self.keep_edit_under_look_preview() {
             self.publish_project();
         }
-        self.pending_save.borrow_mut().queue(self.project.clone());
+        self.pending_save
+            .borrow_mut()
+            .queue(Arc::new(self.project.clone()));
         let pending = self.pending_save.clone();
         self.save_task = Some(cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(PROJECT_SAVE_DEBOUNCE).await;
@@ -4322,7 +4327,7 @@ impl EditorWindow {
         instance
             .project_config
             .0
-            .send_modify(|config| config.screen_enhancement = enhancement);
+            .send_modify(|config| Arc::make_mut(config).screen_enhancement = enhancement);
         self.instance = Some(instance);
     }
 
@@ -10541,7 +10546,7 @@ impl EditorWindow {
                 self.edit_project("caption-enabled", window, cx, move |project| {
                     let captions = project
                         .captions
-                        .get_or_insert_with(cap_project::CaptionsData::default);
+                        .get_or_insert_with(|| cap_project::CaptionsData::default().into());
                     if captions.settings.enabled == next {
                         return false;
                     }
@@ -16347,8 +16352,9 @@ mod tests {
             words: Vec::new(),
             recording_clip,
         };
-        let project = |recording_clip| {
-            let mut project = ProjectConfiguration {
+        let project =
+            |recording_clip| {
+                let mut project = ProjectConfiguration {
                 timeline: Some(
                     serde_json::from_value(serde_json::json!({
                         "segments": [
@@ -16360,15 +16366,15 @@ mod tests {
                     .unwrap(),
                 ),
                 captions: Some(cap_project::CaptionsData {
-                    segments: vec![caption(recording_clip)],
+                    segments: vec![caption(recording_clip)].into(),
                     source_timed: true,
                     ..Default::default()
-                }),
+                }.into()),
                 ..Default::default()
             };
-            cap_project::synchronize_captions(&mut project, &durations);
-            project
-        };
+                cap_project::synchronize_captions(&mut project, &durations);
+                project
+            };
 
         let tied = project(Some(0));
         let item = &tied.timeline.as_ref().unwrap().caption_segments[0];
@@ -18026,43 +18032,50 @@ mod tests {
             font_size_override: None,
         };
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![cap_project::TimelineSegment {
-                    recording_clip: 0,
-                    start: 0.0,
-                    end: 10.0,
-                    timescale: 1.0,
-                    name: None,
-                    speed_audio_mode: None,
-                    hide_cursor: None,
-                    voice_eq: None,
-                    volume: None,
-                }],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: vec![track],
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-            }),
-            captions: Some(cap_project::CaptionsData {
-                segments: vec![cap_project::CaptionSegment {
-                    id: "spoken".into(),
-                    start: 1.0,
-                    end: 4.0,
-                    text: "hello world".into(),
-                    words,
-                    recording_clip: None,
-                }],
-                source_timed: true,
-                ..Default::default()
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: vec![cap_project::TimelineSegment {
+                        recording_clip: 0,
+                        start: 0.0,
+                        end: 10.0,
+                        timescale: 1.0,
+                        name: None,
+                        speed_audio_mode: None,
+                        hide_cursor: None,
+                        voice_eq: None,
+                        volume: None,
+                    }],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: vec![track].into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                }
+                .into(),
+            ),
+            captions: Some(
+                cap_project::CaptionsData {
+                    segments: vec![cap_project::CaptionSegment {
+                        id: "spoken".into(),
+                        start: 1.0,
+                        end: 4.0,
+                        text: "hello world".into(),
+                        words,
+                        recording_clip: None,
+                    }]
+                    .into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         }
     }
@@ -18377,67 +18390,74 @@ mod tests {
     #[test]
     fn caption_split_delete_survives_a_repeated_trimmed_edl() {
         let mut project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![
-                    cap_project::TimelineSegment {
-                        recording_clip: 0,
-                        start: 0.5,
-                        end: 4.5,
-                        timescale: 1.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    cap_project::TimelineSegment {
-                        recording_clip: 0,
-                        start: 0.5,
-                        end: 4.5,
-                        timescale: 1.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                ],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-            }),
-            captions: Some(cap_project::CaptionsData {
-                segments: vec![cap_project::CaptionSegment {
-                    id: "spoken".into(),
-                    start: 1.0,
-                    end: 4.0,
-                    text: "hello world".into(),
-                    words: vec![
-                        cap_project::CaptionWord {
-                            text: "hello".into(),
-                            start: 1.0,
-                            end: 2.0,
+            timeline: Some(
+                TimelineConfiguration {
+                    segments: vec![
+                        cap_project::TimelineSegment {
+                            recording_clip: 0,
+                            start: 0.5,
+                            end: 4.5,
+                            timescale: 1.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
                         },
-                        cap_project::CaptionWord {
-                            text: "world".into(),
-                            start: 3.0,
-                            end: 4.0,
+                        cap_project::TimelineSegment {
+                            recording_clip: 0,
+                            start: 0.5,
+                            end: 4.5,
+                            timescale: 1.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
                         },
                     ],
-                    recording_clip: None,
-                }],
-                source_timed: true,
-                ..Default::default()
-            }),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                }
+                .into(),
+            ),
+            captions: Some(
+                cap_project::CaptionsData {
+                    segments: vec![cap_project::CaptionSegment {
+                        id: "spoken".into(),
+                        start: 1.0,
+                        end: 4.0,
+                        text: "hello world".into(),
+                        words: vec![
+                            cap_project::CaptionWord {
+                                text: "hello".into(),
+                                start: 1.0,
+                                end: 2.0,
+                            },
+                            cap_project::CaptionWord {
+                                text: "world".into(),
+                                start: 3.0,
+                                end: 4.0,
+                            },
+                        ],
+                        recording_clip: None,
+                    }]
+                    .into(),
+                    source_timed: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         cap_project::synchronize_captions(&mut project, &[10.0]);
@@ -18660,24 +18680,27 @@ mod tests {
         use crate::editor_tabs::SidebarMenu;
 
         let mut project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: vec![
-                    edits::default_camera3d_segment(0.0, 2.0),
-                    edits::default_camera3d_segment(2.0, 4.0),
-                ],
-            }),
+            timeline: Some(
+                TimelineConfiguration {
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: vec![
+                        edits::default_camera3d_segment(0.0, 2.0),
+                        edits::default_camera3d_segment(2.0, 4.0),
+                    ],
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let mut history = ProjectHistory::new(project.clone());
@@ -19567,29 +19590,33 @@ mod tests {
         fn a_transition_drag_moves_caption_words_with_their_clip(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = split_clip(cx);
             editor.update(cx, |editor, cx| {
-                editor.project.captions = Some(cap_project::CaptionsData {
-                    segments: vec![cap_project::CaptionSegment {
-                        id: "said".into(),
-                        start: 6.0,
-                        end: 7.0,
-                        text: "hello there".into(),
-                        words: vec![
-                            cap_project::CaptionWord {
-                                text: "hello".into(),
-                                start: 6.0,
-                                end: 6.5,
-                            },
-                            cap_project::CaptionWord {
-                                text: "there".into(),
-                                start: 6.5,
-                                end: 7.0,
-                            },
-                        ],
-                        recording_clip: None,
-                    }],
-                    settings: Default::default(),
-                    source_timed: true,
-                });
+                editor.project.captions = Some(
+                    cap_project::CaptionsData {
+                        segments: vec![cap_project::CaptionSegment {
+                            id: "said".into(),
+                            start: 6.0,
+                            end: 7.0,
+                            text: "hello there".into(),
+                            words: vec![
+                                cap_project::CaptionWord {
+                                    text: "hello".into(),
+                                    start: 6.0,
+                                    end: 6.5,
+                                },
+                                cap_project::CaptionWord {
+                                    text: "there".into(),
+                                    start: 6.5,
+                                    end: 7.0,
+                                },
+                            ],
+                            recording_clip: None,
+                        }]
+                        .into(),
+                        settings: Default::default(),
+                        source_timed: true,
+                    }
+                    .into(),
+                );
                 editor.synchronize_caption_track(true);
                 editor.rebuild_timeline();
                 cx.notify();
@@ -19643,22 +19670,26 @@ mod tests {
                 })
             };
             editor.update(cx, |editor, _| {
-                editor.project.captions = Some(cap_project::CaptionsData {
-                    segments: vec![cap_project::CaptionSegment {
-                        id: "said".into(),
-                        start: 6.0,
-                        end: 7.0,
-                        text: "hello".into(),
-                        words: vec![cap_project::CaptionWord {
-                            text: "hello".into(),
+                editor.project.captions = Some(
+                    cap_project::CaptionsData {
+                        segments: vec![cap_project::CaptionSegment {
+                            id: "said".into(),
                             start: 6.0,
                             end: 7.0,
-                        }],
-                        recording_clip: None,
-                    }],
-                    settings: Default::default(),
-                    source_timed: true,
-                });
+                            text: "hello".into(),
+                            words: vec![cap_project::CaptionWord {
+                                text: "hello".into(),
+                                start: 6.0,
+                                end: 7.0,
+                            }],
+                            recording_clip: None,
+                        }]
+                        .into(),
+                        settings: Default::default(),
+                        source_timed: true,
+                    }
+                    .into(),
+                );
                 editor.transcript.open = true;
                 editor.transcript.dirty = true;
             });
