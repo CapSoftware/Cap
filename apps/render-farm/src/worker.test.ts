@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
+import { ANNEX_B_PARAMETER_SETS } from "./boxes.test-util";
+import { avcC, buildHeader } from "./mp4";
 import {
 	MIN_PART,
 	type TranscodeTask,
@@ -14,11 +17,14 @@ import * as transcode from "./transcode";
 function harness(
 	options: {
 		presignGate?: Promise<void>;
+		presignUrl?: string;
 		probeStalls?: boolean;
+		probeOutput?: string;
 		stashFails?: boolean;
 	} = {},
 ) {
 	const spawned: string[] = [];
+	const spawnedArgs: string[][] = [];
 	const killed: string[] = [];
 	const removed: string[] = [];
 	const intervals: (() => void)[] = [];
@@ -51,7 +57,7 @@ function harness(
 		S3: class {
 			async presignFresh() {
 				await options.presignGate;
-				return "https://media.test/source";
+				return options.presignUrl ?? "https://media.test/source";
 			}
 			async uploadFile() {
 				uploads++;
@@ -73,9 +79,10 @@ function harness(
 		setInterval: (callback: () => void) => intervals.push(callback),
 		console: { log() {}, warn() {}, error() {} },
 		Bun: {
-			spawn: ([command]: string[]) => {
-				const name = command ?? "";
+			spawn: (args: string[]) => {
+				const name = args[0] ?? "";
 				spawned.push(name);
+				spawnedArgs.push(args);
 				const exit = Promise.withResolvers<number>();
 				let output: ReadableStreamDefaultController<Uint8Array>;
 				let exitCode: number | null = null;
@@ -83,6 +90,11 @@ function harness(
 					start(controller) {
 						output = controller;
 						if (name !== "ffprobe" || options.probeStalls === false) {
+							if (name === "ffprobe" && options.probeOutput) {
+								controller.enqueue(
+									new TextEncoder().encode(options.probeOutput),
+								);
+							}
 							controller.close();
 							exitCode = 0;
 							exit.resolve(0);
@@ -140,6 +152,7 @@ function harness(
 	return {
 		...worker,
 		spawned,
+		spawnedArgs,
 		killed,
 		removed,
 		intervals,
@@ -206,6 +219,94 @@ describe("transcode cancellation", () => {
 		expect(h.uploads()).toBe(1);
 		expect(h.transcoders.size).toBe(0);
 		expect(h.progress.size).toBe(0);
+	});
+
+	test("header-eligible MP4 decides remux from moov without a second ffprobe scan", async () => {
+		const sizes = new Uint32Array(150).fill(1024);
+		const payloadSize = sizes.reduce((sum, size) => sum + size, 0);
+		const header = buildHeader({
+			width: 640,
+			height: 360,
+			fps: 30,
+			video: {
+				sizes,
+				runs: [{ first: 0, count: 150, offset: 0 }],
+				keyframes: Uint32Array.from([0, 60, 120]),
+				avcC: avcC(ANNEX_B_PARAMETER_SETS),
+			},
+			audio: null,
+			payloadSize,
+			minimumSize: 0,
+		});
+		const file = new Uint8Array(header.byteLength + payloadSize);
+		file.set(header, 0);
+
+		const server = http.createServer((req, res) => {
+			const match = req.headers.range?.match(/^bytes=(\d+)-(\d+)$/);
+			const start = Number(match?.[1] ?? 0);
+			const end = Math.min(
+				Number(match?.[2] ?? file.byteLength - 1),
+				file.byteLength - 1,
+			);
+			const slice = file.subarray(start, end + 1);
+			res.writeHead(206, {
+				"content-range": `bytes ${start}-${end}/${file.byteLength}`,
+				"content-length": slice.byteLength,
+			});
+			res.end(slice);
+		});
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", resolve),
+		);
+		const { port } = server.address() as { port: number };
+		try {
+			const h = harness({
+				probeStalls: false,
+				presignUrl: `http://127.0.0.1:${port}/video.mp4`,
+				probeOutput:
+					"codec_name=h264|width=640|height=360|has_b_frames=0|pix_fmt=yuv420p\n",
+			});
+			expect(await h.runTranscode(task, 0)).toBe(42);
+			expect(h.spawned).toEqual(["ffprobe", "ffmpeg"]);
+			expect(h.spawnedArgs[1]).toContain("copy");
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	test("cancelling during moov fetch aborts without starting fallback ffprobe or ffmpeg", async () => {
+		const requestSeen = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const server = http.createServer((_req, res) => {
+			requestSeen.resolve();
+			void release.promise.then(() => {
+				if (!res.destroyed) res.end();
+			});
+		});
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", resolve),
+		);
+		const { port } = server.address() as { port: number };
+		try {
+			const h = harness({
+				probeStalls: false,
+				presignUrl: `http://127.0.0.1:${port}/stall.mp4`,
+				probeOutput:
+					"codec_name=h264|width=640|height=360|has_b_frames=0|pix_fmt=yuv420p\n",
+			});
+			h.busy.set(0, task);
+			const pending = h.runTranscode(task, 0);
+			await requestSeen.promise;
+			h.cancel([task.taskId]);
+			await expect(pending).rejects.toThrow("transcode cancelled");
+			expect(h.spawned).toEqual(["ffprobe"]);
+			expect(h.uploads()).toBe(0);
+		} finally {
+			release.resolve();
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
 	});
 });
 

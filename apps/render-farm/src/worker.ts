@@ -21,11 +21,9 @@ import {
 import { mediaS3ConfigFromEnv, S3, s3ConfigFromEnv } from "./s3";
 import { stashBytes } from "./stitch";
 import {
-	canRemux,
+	decideRemux,
 	encodedSeconds,
-	probeArgs,
 	remuxArgs,
-	sourceSizeError,
 	transcodeArgs,
 } from "./transcode";
 
@@ -711,6 +709,27 @@ async function runAudio(task: AudioTask, engine: Engine, queuedMs: number) {
 
 const TRANSCODE_ENCODER = process.env.RF_TRANSCODE_ENCODER ?? "h264_nvenc";
 
+async function runProbe(
+	args: string[],
+	run: TranscodeRun,
+	entry: { lastProgressAt: number },
+) {
+	const probe = Bun.spawn(["ffprobe", ...args], {
+		stdout: "pipe",
+		stderr: "ignore",
+	});
+	run.process = probe;
+	const probeDecoder = new TextDecoder();
+	let output = "";
+	for await (const bytes of probe.stdout) {
+		output += probeDecoder.decode(bytes, { stream: true });
+		entry.lastProgressAt = Date.now();
+	}
+	output += probeDecoder.decode();
+	const exitCode = await probe.exited;
+	return { output, exitCode };
+}
+
 async function runTranscode(task: TranscodeTask, slot: number) {
 	const dir = join(WORK_DIR, `transcode-${randomUUID()}`);
 	mkdirSync(dir, { recursive: true });
@@ -729,22 +748,13 @@ async function runTranscode(task: TranscodeTask, slot: number) {
 		const output = join(dir, "output.mp4");
 		const input = await s3.presignFresh("GET", task.source, 6 * 3600);
 		run.controller.signal.throwIfAborted();
-		const probe = Bun.spawn(["ffprobe", ...probeArgs(input)], {
-			stdout: "pipe",
-			stderr: "ignore",
+		const { remux } = await decideRemux(input, {
+			signal: run.controller.signal,
+			onProgress: () => {
+				entry.lastProgressAt = Date.now();
+			},
+			runProbe: (args) => runProbe(args, run, entry),
 		});
-		run.process = probe;
-		const probeDecoder = new TextDecoder();
-		let probed = "";
-		for await (const bytes of probe.stdout) {
-			probed += probeDecoder.decode(bytes, { stream: true });
-			entry.lastProgressAt = Date.now();
-		}
-		probed += probeDecoder.decode();
-		const probeExit = await probe.exited;
-		const tooLarge = sourceSizeError(probed);
-		if (tooLarge) throw new Error(tooLarge);
-		const remux = probeExit === 0 && canRemux(probed);
 		run.controller.signal.throwIfAborted();
 		entry.lastProgressAt = Date.now();
 		console.log(`${task.taskId}: ${remux ? "remuxing" : "transcoding"}`);

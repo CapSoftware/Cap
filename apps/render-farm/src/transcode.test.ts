@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import http from "node:http";
+import { ANNEX_B_PARAMETER_SETS } from "./boxes.test-util";
+import { avcC, buildHeader } from "./mp4";
 import {
 	canRemux,
+	canRemuxStream,
 	encodedSeconds,
 	MAX_DECODE_PIXELS,
 	probeArgs,
+	probeMoovRemux,
 	remuxArgs,
 	sourceSizeError,
+	streamProbeArgs,
 	transcodeArgs,
 } from "./transcode";
 
@@ -116,6 +122,7 @@ describe("source size", () => {
 
 	test("every ffmpeg run on a source decodes under the pixel limit", () => {
 		for (const args of [
+			streamProbeArgs("https://in"),
 			probeArgs("https://in"),
 			remuxArgs("https://in", "/tmp/out.mp4"),
 			transcodeArgs("https://in", "/tmp/out.mp4", 1, "h264_nvenc"),
@@ -126,5 +133,251 @@ describe("source size", () => {
 			expect(args[limit + 1]).toBe(String(MAX_DECODE_PIXELS));
 			expect(limit).toBeLessThan(args.indexOf("https://in"));
 		}
+	});
+});
+
+describe("canRemuxStream", () => {
+	test("accepts only H.264 yuv420p without B-frame reordering", () => {
+		expect(
+			canRemuxStream(
+				"codec_name=h264|width=1920|height=1080|has_b_frames=0|pix_fmt=yuv420p",
+			),
+		).toBe(true);
+		expect(
+			canRemuxStream(
+				"codec_name=vp9|width=1920|height=1080|has_b_frames=0|pix_fmt=yuv420p",
+			),
+		).toBe(false);
+		expect(
+			canRemuxStream(
+				"codec_name=h264|width=1920|height=1080|has_b_frames=2|pix_fmt=yuv420p",
+			),
+		).toBe(false);
+		expect(
+			canRemuxStream(
+				"codec_name=h264|width=1920|height=1080|has_b_frames=0|pix_fmt=yuv444p",
+			),
+		).toBe(false);
+		expect(canRemuxStream("")).toBe(false);
+	});
+});
+
+describe("probeMoovRemux over HTTP", () => {
+	function makeSyntheticMp4(options: {
+		keyframes: number[];
+		frameCount: number;
+		payloadSize: number;
+		moovAtEnd?: boolean;
+	}) {
+		const sizes = new Uint32Array(options.frameCount).fill(
+			Math.max(1, Math.floor(options.payloadSize / options.frameCount)),
+		);
+		const actualPayload = sizes.reduce((sum, size) => sum + size, 0);
+		const header = buildHeader({
+			width: 640,
+			height: 360,
+			fps: 30,
+			video: {
+				sizes,
+				runs: [{ first: 0, count: options.frameCount, offset: 0 }],
+				keyframes: Uint32Array.from(options.keyframes),
+				avcC: avcC(ANNEX_B_PARAMETER_SETS),
+			},
+			audio: null,
+			payloadSize: actualPayload,
+			minimumSize: 0,
+		});
+		if (!options.moovAtEnd) {
+			const file = new Uint8Array(header.byteLength + actualPayload);
+			file.set(header, 0);
+			return file;
+		}
+		const view = new DataView(
+			header.buffer,
+			header.byteOffset,
+			header.byteLength,
+		);
+		const ftypSize = view.getUint32(0);
+		const moovSize = view.getUint32(ftypSize);
+		const ftyp = header.subarray(0, ftypSize);
+		const moov = header.subarray(ftypSize, ftypSize + moovSize);
+		const mdatHeader = new Uint8Array(16);
+		const mdatView = new DataView(mdatHeader.buffer);
+		mdatView.setUint32(0, 1);
+		mdatHeader.set(new TextEncoder().encode("mdat"), 4);
+		mdatView.setBigUint64(8, BigInt(16 + actualPayload));
+		const file = new Uint8Array(
+			ftyp.byteLength + mdatHeader.byteLength + actualPayload + moov.byteLength,
+		);
+		let offset = 0;
+		file.set(ftyp, offset);
+		offset += ftyp.byteLength;
+		file.set(mdatHeader, offset);
+		offset += mdatHeader.byteLength + actualPayload;
+		file.set(moov, offset);
+		return file;
+	}
+
+	async function withServer(
+		handler: http.RequestListener,
+		run: (baseUrl: string) => Promise<void>,
+	) {
+		const server = http.createServer(handler);
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", resolve),
+		);
+		const { port } = server.address() as { port: number };
+		try {
+			await run(`http://127.0.0.1:${port}`);
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	}
+
+	test("reads faststart and moov-at-end MP4s via Range without downloading mdat", async () => {
+		const faststart = makeSyntheticMp4({
+			frameCount: 150,
+			keyframes: [0, 60, 120],
+			payloadSize: 512 * 1024,
+		});
+		const moovEnd = makeSyntheticMp4({
+			frameCount: 150,
+			keyframes: [0, 60, 120],
+			payloadSize: 512 * 1024,
+			moovAtEnd: true,
+		});
+		const largeGop = makeSyntheticMp4({
+			frameCount: 300,
+			keyframes: [0],
+			payloadSize: 512 * 1024,
+		});
+		const files: Record<string, Uint8Array> = {
+			"/faststart.mp4": faststart,
+			"/moov-end.mp4": moovEnd,
+			"/large-gop.mp4": largeGop,
+		};
+		let bytesServed = 0;
+		let requestCount = 0;
+
+		await withServer(
+			(req, res) => {
+				const data = files[req.url ?? ""];
+				if (!data) {
+					res.writeHead(404);
+					res.end();
+					return;
+				}
+				requestCount++;
+				const range = req.headers.range?.match(/^bytes=(\d+)-(\d+)$/);
+				if (!range) {
+					res.writeHead(200, { "content-length": data.byteLength });
+					bytesServed += data.byteLength;
+					res.end(data);
+					return;
+				}
+				const start = Number(range[1]);
+				const end = Math.min(Number(range[2]), data.byteLength - 1);
+				const slice = data.subarray(start, end + 1);
+				bytesServed += slice.byteLength;
+				res.writeHead(206, {
+					"content-range": `bytes ${start}-${end}/${data.byteLength}`,
+					"content-length": slice.byteLength,
+					etag: '"v1"',
+				});
+				res.end(slice);
+			},
+			async (baseUrl) => {
+				bytesServed = 0;
+				requestCount = 0;
+				expect(await probeMoovRemux(`${baseUrl}/faststart.mp4`)).toBe(true);
+				expect(requestCount).toBe(1);
+				expect(bytesServed).toBe(128 * 1024);
+
+				bytesServed = 0;
+				requestCount = 0;
+				expect(await probeMoovRemux(`${baseUrl}/moov-end.mp4`)).toBe(true);
+				expect(requestCount).toBe(2);
+				expect(bytesServed).toBeLessThan(160 * 1024);
+
+				bytesServed = 0;
+				requestCount = 0;
+				expect(await probeMoovRemux(`${baseUrl}/large-gop.mp4`)).toBe(false);
+				expect(requestCount).toBe(1);
+			},
+		);
+	});
+
+	test("falls back cleanly when server ignores Range, returns errors, mismatches ETag, or moov exceeds limit", async () => {
+		const moovEnd = makeSyntheticMp4({
+			frameCount: 150,
+			keyframes: [0, 60, 120],
+			payloadSize: 512 * 1024,
+			moovAtEnd: true,
+		});
+		let etagCalls = 0;
+
+		await withServer(
+			(req, res) => {
+				if (req.url === "/no-range") {
+					res.writeHead(200, { "content-length": 500 * 1024 * 1024 });
+					res.end();
+					return;
+				}
+				if (req.url === "/error") {
+					res.writeHead(500);
+					res.end();
+					return;
+				}
+				if (req.url === "/etag-change") {
+					etagCalls++;
+					const range = req.headers.range?.match(/^bytes=(\d+)-(\d+)$/);
+					const start = Number(range?.[1] ?? 0);
+					const end = Math.min(Number(range?.[2] ?? 0), moovEnd.byteLength - 1);
+					const slice = moovEnd.subarray(start, end + 1);
+					res.writeHead(206, {
+						"content-range": `bytes ${start}-${end}/${moovEnd.byteLength}`,
+						"content-length": slice.byteLength,
+						etag: etagCalls === 1 ? '"v1"' : '"v2"',
+					});
+					res.end(slice);
+					return;
+				}
+				res.writeHead(404);
+				res.end();
+			},
+			async (baseUrl) => {
+				expect(await probeMoovRemux(`${baseUrl}/no-range`)).toBeNull();
+				expect(await probeMoovRemux(`${baseUrl}/error`)).toBeNull();
+				expect(await probeMoovRemux(`${baseUrl}/etag-change`)).toBeNull();
+				expect(
+					await probeMoovRemux(`${baseUrl}/etag-change`, { maxMoovBytes: 64 }),
+				).toBeNull();
+			},
+		);
+	});
+
+	test("propagates AbortSignal cancellation instead of swallowing it as fallback", async () => {
+		const requestSeen = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+
+		await withServer(
+			(_req, res) => {
+				requestSeen.resolve();
+				void release.promise.then(() => {
+					if (!res.destroyed) res.end();
+				});
+			},
+			async (baseUrl) => {
+				const controller = new AbortController();
+				const pending = probeMoovRemux(`${baseUrl}/stall`, {
+					signal: controller.signal,
+				});
+				await requestSeen.promise;
+				controller.abort(new Error("transcode cancelled"));
+				await expect(pending).rejects.toThrow("transcode cancelled");
+				release.resolve();
+			},
+		);
 	});
 });

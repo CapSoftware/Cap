@@ -204,6 +204,413 @@ export function indexVideoTrack(moov: Uint8Array): TrackIndex {
 	throw new Error("no video track");
 }
 
+const KEYFRAME_GAP_BOUNDARY_EPSILON = 1e-5;
+
+function readBoxesStrict(
+	data: Uint8Array,
+	start: number,
+	end: number,
+): Box[] | null {
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const boxes: Box[] = [];
+	let offset = start;
+	while (offset < end) {
+		if (offset + 8 > end) return null;
+		let size = view.getUint32(offset);
+		const type = String.fromCharCode(...data.subarray(offset + 4, offset + 8));
+		let headerSize = 8;
+		if (size === 1) {
+			if (offset + 16 > end) return null;
+			const bigSize = view.getBigUint64(offset + 8);
+			if (bigSize < 16n || bigSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+				return null;
+			}
+			size = Number(bigSize);
+			headerSize = 16;
+		} else if (size === 0) {
+			size = end - offset;
+		}
+		if (size < headerSize || offset + size > end) return null;
+		boxes.push({ type, start: offset, headerSize, size });
+		offset += size;
+	}
+	return boxes;
+}
+
+export function canRemuxMoov(
+	moov: Uint8Array,
+	maxKeyframeGapSeconds: number,
+	fileSize?: number,
+): boolean | null {
+	if (!Number.isFinite(maxKeyframeGapSeconds) || maxKeyframeGapSeconds <= 0) {
+		return null;
+	}
+	const top = readBoxesStrict(moov, 0, moov.byteLength);
+	if (!top || top.length !== 1 || top[0]?.type !== "moov") return null;
+	const root = top[0];
+	const moovChildren = readBoxesStrict(
+		moov,
+		root.start + root.headerSize,
+		root.start + root.size,
+	);
+	if (!moovChildren) return null;
+	if (moovChildren.some((b) => b.type === "mvex" || b.type === "cmov")) {
+		return null;
+	}
+
+	const view = new DataView(moov.buffer, moov.byteOffset, moov.byteLength);
+	const mvhd = moovChildren.find((b) => b.type === "mvhd");
+	let mvhdTimescale = 0;
+	if (mvhd) {
+		const body = mvhd.start + mvhd.headerSize;
+		const bodySize = mvhd.size - mvhd.headerSize;
+		if (bodySize < 1) return null;
+		const version = moov[body];
+		if (version === 0) {
+			if (bodySize < 20) return null;
+			mvhdTimescale = view.getUint32(body + 12);
+		} else if (version === 1) {
+			if (bodySize < 32) return null;
+			mvhdTimescale = view.getUint32(body + 20);
+		} else {
+			return null;
+		}
+	}
+
+	let videoTrack: { trakChildren: Box[]; mdiaChildren: Box[] } | null = null;
+	for (const trak of moovChildren) {
+		if (trak.type !== "trak") continue;
+		const trakChildren = readBoxesStrict(
+			moov,
+			trak.start + trak.headerSize,
+			trak.start + trak.size,
+		);
+		if (!trakChildren) return null;
+		const mdia = trakChildren.find((b) => b.type === "mdia");
+		if (!mdia) continue;
+		const mdiaChildren = readBoxesStrict(
+			moov,
+			mdia.start + mdia.headerSize,
+			mdia.start + mdia.size,
+		);
+		if (!mdiaChildren) return null;
+		const hdlr = mdiaChildren.find((b) => b.type === "hdlr");
+		if (!hdlr || hdlr.size - hdlr.headerSize < 12) return null;
+		const handler = String.fromCharCode(
+			...moov.subarray(
+				hdlr.start + hdlr.headerSize + 8,
+				hdlr.start + hdlr.headerSize + 12,
+			),
+		);
+		if (handler !== "vide") continue;
+		if (videoTrack !== null) return null;
+		videoTrack = { trakChildren, mdiaChildren };
+	}
+	if (!videoTrack) return null;
+
+	const mdhd = videoTrack.mdiaChildren.find((b) => b.type === "mdhd");
+	if (!mdhd) return null;
+	const mdhdBody = mdhd.start + mdhd.headerSize;
+	const mdhdBodySize = mdhd.size - mdhd.headerSize;
+	if (mdhdBodySize < 1) return null;
+	const mdhdVersion = moov[mdhdBody];
+	let timescale: number;
+	if (mdhdVersion === 0) {
+		if (mdhdBodySize < 20) return null;
+		timescale = view.getUint32(mdhdBody + 12);
+	} else if (mdhdVersion === 1) {
+		if (mdhdBodySize < 32) return null;
+		timescale = view.getUint32(mdhdBody + 20);
+	} else {
+		return null;
+	}
+	if (timescale === 0) return null;
+
+	const minf = videoTrack.mdiaChildren.find((b) => b.type === "minf");
+	if (!minf) return null;
+	const minfChildren = readBoxesStrict(
+		moov,
+		minf.start + minf.headerSize,
+		minf.start + minf.size,
+	);
+	if (!minfChildren) return null;
+	const stbl = minfChildren.find((b) => b.type === "stbl");
+	if (!stbl) return null;
+	const stblChildren = readBoxesStrict(
+		moov,
+		stbl.start + stbl.headerSize,
+		stbl.start + stbl.size,
+	);
+	if (!stblChildren) return null;
+
+	const tables = new Map<string, Box>();
+	for (const entry of stblChildren) {
+		if (
+			entry.type === "ctts" ||
+			entry.type === "cslg" ||
+			entry.type === "sdtp" ||
+			entry.type === "stps" ||
+			entry.type === "sgpd" ||
+			entry.type === "sbgp" ||
+			entry.type === "stz2"
+		) {
+			return null;
+		}
+		if (
+			entry.type === "stsd" ||
+			entry.type === "stsz" ||
+			entry.type === "stts" ||
+			entry.type === "stss" ||
+			entry.type === "stsc" ||
+			entry.type === "stco" ||
+			entry.type === "co64"
+		) {
+			if (tables.has(entry.type)) return null;
+			tables.set(entry.type, entry);
+		}
+	}
+
+	const stsd = tables.get("stsd");
+	if (!stsd || stsd.size - stsd.headerSize < 8) return null;
+	if (view.getUint32(stsd.start + stsd.headerSize + 4) !== 1) return null;
+
+	const stsz = tables.get("stsz");
+	if (!stsz || stsz.size - stsz.headerSize < 12) return null;
+	const stszBody = stsz.start + stsz.headerSize;
+	const stszBodySize = stsz.size - stsz.headerSize;
+	const uniformSize = view.getUint32(stszBody + 4);
+	const sampleCount = view.getUint32(stszBody + 8);
+	if (sampleCount === 0 || sampleCount > MAX_SAMPLES) return null;
+	if (uniformSize === 0 && 12 + sampleCount * 4 > stszBodySize) return null;
+
+	const stco = tables.get("stco");
+	const co64 = tables.get("co64");
+	if ((stco && co64) || (!stco && !co64)) return null;
+	const chunkBox = (stco ?? co64) as Box;
+	const chunkBody = chunkBox.start + chunkBox.headerSize;
+	const chunkBodySize = chunkBox.size - chunkBox.headerSize;
+	const chunkEntrySize = stco ? 4 : 8;
+	if (chunkBodySize < 8) return null;
+	const chunkCount = view.getUint32(chunkBody + 4);
+	if (
+		chunkCount === 0 ||
+		chunkCount > MAX_SAMPLES ||
+		8 + chunkCount * chunkEntrySize > chunkBodySize
+	) {
+		return null;
+	}
+
+	const stsc = tables.get("stsc");
+	if (!stsc || stsc.size - stsc.headerSize < 8) return null;
+	const stscBody = stsc.start + stsc.headerSize;
+	const stscBodySize = stsc.size - stsc.headerSize;
+	const stscEntries = view.getUint32(stscBody + 4);
+	if (
+		stscEntries === 0 ||
+		stscEntries > MAX_SAMPLES ||
+		8 + stscEntries * 12 > stscBodySize
+	) {
+		return null;
+	}
+
+	let mappedSamples = 0;
+	let prevFirstChunk = 0;
+	for (
+		let entry = 0;
+		entry < stscEntries && mappedSamples < sampleCount;
+		entry++
+	) {
+		const firstChunk = view.getUint32(stscBody + 8 + entry * 12);
+		const perChunk = view.getUint32(stscBody + 12 + entry * 12);
+		const sampleDescIndex = view.getUint32(stscBody + 16 + entry * 12);
+		if (entry === 0 && firstChunk !== 1) return null;
+		if (firstChunk <= prevFirstChunk) return null;
+		prevFirstChunk = firstChunk;
+		if (firstChunk > chunkCount) break;
+		if (sampleDescIndex !== 1) return null;
+		const nextFirstChunk =
+			entry + 1 < stscEntries
+				? view.getUint32(stscBody + 8 + (entry + 1) * 12)
+				: chunkCount + 1;
+		if (nextFirstChunk <= firstChunk) return null;
+		const lastChunk = Math.min(chunkCount, nextFirstChunk - 1);
+		for (
+			let chunk = firstChunk - 1;
+			chunk < lastChunk && mappedSamples < sampleCount;
+			chunk++
+		) {
+			let offset: number;
+			if (stco) {
+				offset = view.getUint32(chunkBody + 8 + chunk * 4);
+			} else {
+				const bigOffset = view.getBigUint64(chunkBody + 8 + chunk * 8);
+				if (bigOffset > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+				offset = Number(bigOffset);
+			}
+			const countInChunk = Math.min(perChunk, sampleCount - mappedSamples);
+			if (uniformSize > 0) {
+				offset += countInChunk * uniformSize;
+				mappedSamples += countInChunk;
+			} else {
+				for (let index = 0; index < countInChunk; index++) {
+					const size = view.getUint32(stszBody + 12 + mappedSamples * 4);
+					if (size === 0) return null;
+					offset += size;
+					mappedSamples++;
+				}
+			}
+			if (!Number.isSafeInteger(offset)) return null;
+			if (fileSize !== undefined && offset > fileSize) return null;
+		}
+	}
+	if (mappedSamples !== sampleCount) return null;
+
+	const stts = tables.get("stts");
+	if (!stts || stts.size - stts.headerSize < 8) return null;
+	const sttsBody = stts.start + stts.headerSize;
+	const sttsBodySize = stts.size - stts.headerSize;
+	const sttsEntries = view.getUint32(sttsBody + 4);
+	if (
+		sttsEntries === 0 ||
+		sttsEntries > MAX_SAMPLES ||
+		8 + sttsEntries * 8 > sttsBodySize
+	) {
+		return null;
+	}
+
+	// FFmpeg's H.264 parser derives keyframe flags from the bitstream when
+	// stss is absent or empty, so fall back to ffprobe in both cases.
+	const stss = tables.get("stss");
+	if (!stss || stss.size - stss.headerSize < 8) return null;
+	const stssBody = stss.start + stss.headerSize;
+	const stssBodySize = stss.size - stss.headerSize;
+	const stssEntries = view.getUint32(stssBody + 4);
+	if (
+		stssEntries === 0 ||
+		stssEntries > sampleCount ||
+		8 + stssEntries * 4 > stssBodySize
+	) {
+		return null;
+	}
+	let prevKeySample = 0;
+	for (let index = 0; index < stssEntries; index++) {
+		const sampleNum = view.getUint32(stssBody + 8 + index * 4);
+		if (sampleNum <= prevKeySample || sampleNum > sampleCount) return null;
+		prevKeySample = sampleNum;
+	}
+
+	let sampleIndex = 0;
+	let ticks = 0;
+	let lastSampleTicks = 0;
+	let stssCursor = 0;
+	let previousKeyTime = 0;
+	let gapExceeded = false;
+	let nearBoundary = false;
+
+	for (let entry = 0; entry < sttsEntries; entry++) {
+		const runCount = view.getUint32(sttsBody + 8 + entry * 8);
+		const delta = view.getUint32(sttsBody + 12 + entry * 8);
+		if (runCount === 0) continue;
+		if (delta === 0 || delta > 0x7fffffff) return null;
+		const runEnd = sampleIndex + runCount;
+		if (runEnd > sampleCount) return null;
+		while (stssCursor < stssEntries) {
+			const keySample = view.getUint32(stssBody + 8 + stssCursor * 4) - 1;
+			if (keySample >= runEnd) break;
+			const keyTicks = ticks + (keySample - sampleIndex) * delta;
+			if (!Number.isSafeInteger(keyTicks)) return null;
+			const keyTime = Number((keyTicks / timescale).toFixed(6));
+			const gap = keyTime - previousKeyTime;
+			if (gap > maxKeyframeGapSeconds + KEYFRAME_GAP_BOUNDARY_EPSILON) {
+				gapExceeded = true;
+			} else if (
+				Math.abs(gap - maxKeyframeGapSeconds) <= KEYFRAME_GAP_BOUNDARY_EPSILON
+			) {
+				nearBoundary = true;
+			}
+			previousKeyTime = keyTime;
+			stssCursor++;
+		}
+		lastSampleTicks = ticks + (runCount - 1) * delta;
+		ticks += runCount * delta;
+		if (
+			!Number.isSafeInteger(lastSampleTicks) ||
+			!Number.isSafeInteger(ticks)
+		) {
+			return null;
+		}
+		sampleIndex = runEnd;
+	}
+	if (sampleIndex !== sampleCount || stssCursor !== stssEntries) return null;
+	const lastTime = Number((lastSampleTicks / timescale).toFixed(6));
+	const tailGap = lastTime - previousKeyTime;
+	if (tailGap > maxKeyframeGapSeconds + KEYFRAME_GAP_BOUNDARY_EPSILON) {
+		gapExceeded = true;
+	} else if (
+		Math.abs(tailGap - maxKeyframeGapSeconds) <= KEYFRAME_GAP_BOUNDARY_EPSILON
+	) {
+		nearBoundary = true;
+	}
+
+	const edtsBoxes = videoTrack.trakChildren.filter((b) => b.type === "edts");
+	if (edtsBoxes.length > 1) return null;
+	const edts = edtsBoxes[0];
+	if (edts) {
+		const edtsChildren = readBoxesStrict(
+			moov,
+			edts.start + edts.headerSize,
+			edts.start + edts.size,
+		);
+		if (!edtsChildren) return null;
+		const elstBoxes = edtsChildren.filter((b) => b.type === "elst");
+		if (elstBoxes.length > 1) return null;
+		const elst = elstBoxes[0];
+		if (elst) {
+			const body = elst.start + elst.headerSize;
+			const bodySize = elst.size - elst.headerSize;
+			if (bodySize < 8) return null;
+			const version = moov[body];
+			const entryCount = view.getUint32(body + 4);
+			if (entryCount > 1) return null;
+			if (entryCount === 1) {
+				let segDur: bigint;
+				let mediaTime: bigint;
+				let rateInt: number;
+				let rateFrac: number;
+				if (version === 0) {
+					if (bodySize < 20) return null;
+					segDur = BigInt(view.getUint32(body + 8));
+					mediaTime = BigInt(view.getInt32(body + 12));
+					rateInt = view.getInt16(body + 16);
+					rateFrac = view.getInt16(body + 18);
+				} else if (version === 1) {
+					if (bodySize < 28) return null;
+					segDur = view.getBigUint64(body + 8);
+					mediaTime = view.getBigInt64(body + 16);
+					rateInt = view.getInt16(body + 24);
+					rateFrac = view.getInt16(body + 26);
+				} else {
+					return null;
+				}
+				if (mediaTime !== 0n || rateInt !== 1 || rateFrac !== 0) return null;
+				if (segDur !== 0n) {
+					if (mvhdTimescale === 0) return null;
+					const coversTrack =
+						segDur * BigInt(timescale) >= BigInt(ticks) * BigInt(mvhdTimescale);
+					const coversLastSample =
+						segDur <= BigInt(Number.MAX_SAFE_INTEGER) &&
+						Number(segDur) / mvhdTimescale > lastSampleTicks / timescale + 1e-3;
+					if (!coversTrack && !coversLastSample) return null;
+				}
+			}
+		}
+	}
+
+	if (gapExceeded) return false;
+	if (nearBoundary) return null;
+	return true;
+}
+
 /**
  * Byte range covering every sample a decoder needs for [from, to] seconds:
  * back to the keyframe at or before `from`, forward through `to`.
