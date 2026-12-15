@@ -2286,7 +2286,7 @@ const FORWARD_STEP_FALLBACK_US: i64 = 350_000;
 fn normalize_thumbnail_time(time: f64) -> f64 {
     if time.is_finite() {
         time.max(0.0)
-    } else if time.is_sign_positive() {
+    } else if time == f64::INFINITY {
         f64::MAX
     } else {
         0.0
@@ -2407,12 +2407,26 @@ fn drain_thumbnail_queue(
             std::thread::scope(|scope| {
                 let mut chunks = resolved.chunks(chunk_size);
                 let first = chunks.next();
+                let mut fallback_chunks = Vec::new();
                 for chunk in chunks {
-                    scope.spawn(move || {
-                        decode_thumbnail_chunk(chunk, threads_per_worker, &worker.cancelled, tx);
-                    });
+                    let spawn_result = std::thread::Builder::new()
+                        .name("cap-clip-thumb".into())
+                        .spawn_scoped(scope, move || {
+                            decode_thumbnail_chunk(
+                                chunk,
+                                threads_per_worker,
+                                &worker.cancelled,
+                                tx,
+                            );
+                        });
+                    if spawn_result.is_err() {
+                        fallback_chunks.push(chunk);
+                    }
                 }
                 if let Some(chunk) = first {
+                    decode_thumbnail_chunk(chunk, threads_per_worker, &worker.cancelled, tx);
+                }
+                for chunk in fallback_chunks {
                     decode_thumbnail_chunk(chunk, threads_per_worker, &worker.cancelled, tx);
                 }
             });
@@ -2498,6 +2512,9 @@ impl ThumbnailDecoderSession {
             .ok_or("No video stream found")?;
         let stream_index = stream.index();
         let stream_time_base = stream.time_base();
+        if stream_time_base.numerator() <= 0 || stream_time_base.denominator() <= 0 {
+            return Err("Invalid video stream time base".to_string());
+        }
         let stream_start = match stream.start_time() {
             ffmpeg::ffi::AV_NOPTS_VALUE => 0,
             timestamp => timestamp,
@@ -2556,11 +2573,15 @@ impl ThumbnailDecoderSession {
         &self.path
     }
 
-    fn preceding_keyframe_timestamp(&self, target_timestamp: i64) -> Option<i64> {
-        let stream = self.ictx.stream(self.stream_index)?;
+    fn preceding_keyframe_timestamp(&mut self, target_timestamp: i64) -> Option<i64> {
+        let mut stream = self.ictx.stream_mut(self.stream_index)?;
+        let stream_ptr = unsafe { stream.as_mut_ptr() };
+        if stream_ptr.is_null() {
+            return None;
+        }
         let entry = unsafe {
             ffmpeg::ffi::avformat_index_get_entry_from_timestamp(
-                stream.as_ptr().cast_mut(),
+                stream_ptr,
                 target_timestamp,
                 ffmpeg::ffi::AVSEEK_FLAG_BACKWARD,
             )
@@ -2762,6 +2783,9 @@ impl ThumbnailDecoderSession {
                 self.needs_seek = false;
             }
         } else {
+            if target_kf_ts.is_some() {
+                self.current_gop_kf_ts = target_kf_ts;
+            }
             // Frame-threaded decoding buffers packets ahead of the last returned frame,
             // so drain ready frames before pulling more packets from the demuxer.
             match self.drain_decoder_frames(
@@ -4523,14 +4547,14 @@ mod tests {
     fn corrupt_truncated_and_out_of_range_thumbnails_do_not_panic() {
         let fixture = ImportFixture::new(include_bytes!("../tests/data/clip-thumbnail-gop.mp4"));
         let mut session = ThumbnailDecoderSession::open(&fixture.source, 4).unwrap();
-        for time in [
-            -5.0,
-            f64::NAN,
-            f64::NEG_INFINITY,
-            0.0,
-            999_999.0,
-            f64::INFINITY,
-        ] {
+        let frame_zero = session.decode_at(0.0).unwrap();
+        let frame_zero_bytes = frame_zero.as_bytes(0).unwrap().to_vec();
+        assert!(!frame_zero_bytes.is_empty());
+        for time in [-5.0, f64::NAN, -f64::NAN, f64::NEG_INFINITY, 0.0] {
+            let image = session.decode_at(time).unwrap();
+            assert_eq!(image.as_bytes(0).unwrap(), frame_zero_bytes.as_slice());
+        }
+        for time in [999_999.0, f64::INFINITY] {
             let image = session.decode_at(time).unwrap();
             assert!(!image.as_bytes(0).unwrap().is_empty());
         }
