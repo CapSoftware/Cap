@@ -622,6 +622,31 @@ impl WindowsFragmentedM4SMuxer {
                 Ok(())
             };
 
+            let encode_repeat_fn = |timestamp: Duration,
+                                    total_frames: &mut u64,
+                                    encoder: &Arc<Mutex<SegmentedVideoEncoder>>|
+             -> anyhow::Result<bool> {
+                let mut enc = encoder.lock().map_err(|_| {
+                    anyhow!("Encoder mutex poisoned - all subsequent frames would be lost")
+                })?;
+                let result = match enc.queue_repeat(timestamp) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => Ok(()),
+                    Err(error) => Err(error),
+                };
+                if report_encode_result(
+                    &mut enc,
+                    result,
+                    &encode_failures,
+                    &encode_drops,
+                    &health_tx,
+                    "screen",
+                ) {
+                    *total_frames += 1;
+                }
+                Ok(true)
+            };
+
             loop {
                 if matches!(
                     disk_monitor.poll(&base_path, &health_tx),
@@ -671,6 +696,17 @@ impl WindowsFragmentedM4SMuxer {
                             continue;
                         };
                         duplicated_frames += 1;
+                        let normalized_ts = normalize_timestamp(ts, &mut first_timestamp);
+                        match encode_repeat_fn(normalized_ts, &mut total_frames, &encoder_clone) {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(e) => {
+                                error!(
+                                    "Encoder mutex poisoned - encoder thread likely panicked, stopping"
+                                );
+                                return Err(e);
+                            }
+                        }
                         (reference_video_frame(f), ts)
                     }
                     Paced::End => {

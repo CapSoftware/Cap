@@ -1076,6 +1076,28 @@ impl SegmentedVideoEncoder {
         frame: frame::Video,
         timestamp: Duration,
     ) -> Result<(), QueueFrameError> {
+        self.queue_with(timestamp, |encoder, sink| {
+            encoder
+                .queue_frame_to(frame, timestamp, sink)
+                .map(|()| true)
+        })
+        .map(|_| ())
+    }
+
+    pub fn queue_repeat(&mut self, timestamp: Duration) -> Result<bool, QueueFrameError> {
+        self.queue_with(timestamp, |encoder, sink| {
+            encoder.queue_repeat_to(timestamp, sink)
+        })
+    }
+
+    fn queue_with(
+        &mut self,
+        timestamp: Duration,
+        queue: impl FnOnce(
+            &mut H264Encoder,
+            &mut SinkProbe<'_, MuxSink<SegmentMux>>,
+        ) -> Result<bool, EncodeError>,
+    ) -> Result<bool, QueueFrameError> {
         // Encode with the frame's real capture-derived timestamp. The encoder
         // anchors pts at the first frame, so capture gaps (static content,
         // stream restarts, dropped frames) stay in the timeline instead of
@@ -1085,14 +1107,15 @@ impl SegmentedVideoEncoder {
         }
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
-        let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
+        let result = queue(&mut self.encoder, &mut sink);
         let sink_failed = sink.failed;
         if inline {
             self.packets_written
                 .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
         }
         match result {
-            Ok(()) => self.codec_failures.record(false),
+            Ok(false) => return Ok(false),
+            Ok(true) => self.codec_failures.record(false),
             Err(EncodeError::Encode(error)) if !sink_failed => {
                 if !self.recover_from_codec_failure(error) {
                     return Err(EncodeError::Encode(error).into());
@@ -1103,7 +1126,7 @@ impl SegmentedVideoEncoder {
 
         self.mux.frame_queued();
 
-        Ok(())
+        Ok(true)
     }
 
     fn recover_from_codec_failure(&mut self, error: ffmpeg::Error) -> bool {

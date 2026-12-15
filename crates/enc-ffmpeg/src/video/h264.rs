@@ -437,6 +437,7 @@ impl H264EncoderBuilder {
             input_width,
             input_height,
             converted_frame_pool,
+            converted_frame_current: false,
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
@@ -481,6 +482,7 @@ impl H264EncoderBuilder {
             input_width,
             input_height,
             converted_frame_pool,
+            converted_frame_current: false,
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
@@ -650,6 +652,7 @@ impl H264EncoderBuilder {
             input_width: input_config.width,
             input_height: input_config.height,
             converted_frame_pool: None,
+            converted_frame_current: false,
             hw_upload: HwUpload::default(),
             videotoolbox_hw: Some(Arc::new(hw_frames)),
             software_fallback: Some(software_fallback),
@@ -1191,6 +1194,7 @@ pub struct H264Encoder {
     input_width: u32,
     input_height: u32,
     converted_frame_pool: Option<frame::Video>,
+    converted_frame_current: bool,
     hw_upload: HwUpload,
     #[cfg(target_os = "macos")]
     videotoolbox_hw: Option<Arc<VideoToolboxHwFrames>>,
@@ -1360,6 +1364,7 @@ impl H264Encoder {
         self.past_ceiling_hardware = false;
         self.converter = opened.converter;
         self.converted_frame_pool = opened.converted_frame_pool;
+        self.converted_frame_current = false;
         self.output_format = opened.output_format;
         self.hw_upload = opened.hw_upload;
         #[cfg(test)]
@@ -1422,6 +1427,7 @@ impl H264Encoder {
         self.past_ceiling_hardware = false;
         self.converter = opened.converter;
         self.converted_frame_pool = opened.converted_frame_pool;
+        self.converted_frame_current = false;
         self.output_format = opened.output_format;
         #[cfg(test)]
         {
@@ -1583,12 +1589,14 @@ impl H264Encoder {
         self.base
             .update_pts(&mut frame, timestamp, &mut self.encoder);
 
+        self.converted_frame_current = false;
         let frame_to_send = if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().unwrap();
             super::convert_or_scale(&frame, converted, converter)
                 .map_err(QueueFrameError::Converter)?;
             converted.set_pts(pts);
+            self.converted_frame_current = true;
             converted as &frame::Video
         } else {
             &frame
@@ -1605,6 +1613,36 @@ impl H264Encoder {
         Ok(())
     }
 
+    pub fn queue_repeat_to<S: PacketSink + ?Sized>(
+        &mut self,
+        timestamp: Duration,
+        output: &mut S,
+    ) -> Result<bool, QueueFrameError> {
+        if !self.converted_frame_current || self.converted_frame_pool.is_none() {
+            return Ok(false);
+        }
+
+        #[cfg(test)]
+        if let Some(error) = self.injected_codec_failure() {
+            return Err(QueueFrameError::Encode(error));
+        }
+
+        let Some(converted) = self.converted_frame_pool.as_mut() else {
+            return Ok(false);
+        };
+
+        self.base
+            .update_pts(converted, timestamp, &mut self.encoder);
+        let frame_to_send = self
+            .hw_upload
+            .frame(converted)
+            .map_err(QueueFrameError::Encode)?;
+        self.base
+            .send_frame(frame_to_send, output, &mut self.encoder)
+            .map_err(QueueFrameError::Encode)?;
+        Ok(true)
+    }
+
     pub fn queue_frame_reusable<S: PacketSink + ?Sized>(
         &mut self,
         frame: &mut frame::Video,
@@ -1612,6 +1650,7 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut S,
     ) -> Result<(), QueueFrameError> {
+        self.converted_frame_current = false;
         self.base.update_pts(frame, timestamp, &mut self.encoder);
 
         let frame_to_send = if let Some(converter) = &mut self.converter {
@@ -1644,6 +1683,7 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut format::context::Output,
     ) -> Result<(), QueueFrameError> {
+        self.converted_frame_current = false;
         trace!(
             "Encoding pre-converted frame: format={:?}, size={}x{}, expected={:?} {}x{}",
             frame.format(),
@@ -3599,5 +3639,130 @@ mod video_bitrate_tests {
                 encoder.bit_rate()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+    use crate::base::PacketSink;
+    use ffmpeg::{Packet, Rational};
+
+    type Packets = Vec<(Option<i64>, Option<i64>, Vec<u8>)>;
+
+    #[derive(Default)]
+    struct Collect {
+        packets: Packets,
+    }
+
+    impl PacketSink for Collect {
+        fn stream_time_base(&self, _stream_index: usize) -> Rational {
+            Rational(1, 90_000)
+        }
+
+        fn write_packet(&mut self, packet: Packet) -> Result<(), ffmpeg::Error> {
+            self.packets.push((
+                packet.pts(),
+                packet.dts(),
+                packet.data().unwrap_or_default().to_vec(),
+            ));
+            Ok(())
+        }
+    }
+
+    fn encoder(format: format::Pixel, width: u32, height: u32) -> H264Encoder {
+        let directory = tempfile::tempdir().unwrap();
+        let mut output = ffmpeg::format::output(&directory.path().join("out.mp4")).unwrap();
+        let info = VideoInfo::from_raw_ffmpeg(format, width, height, 30);
+        H264Encoder::builder(info)
+            .with_encoder_priority_override(&["libx264"])
+            .build(&mut output)
+            .unwrap()
+    }
+
+    fn bgra(seed: u8, width: u32, height: u32) -> frame::Video {
+        let mut frame = frame::Video::new(format::Pixel::BGRA, width, height);
+        let stride = frame.stride(0);
+        let data = frame.data_mut(0);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let offset = y * stride + x * 4;
+                data[offset] = (x as u8).wrapping_mul(3).wrapping_add(seed);
+                data[offset + 1] = (y as u8).wrapping_mul(5).wrapping_add(seed);
+                data[offset + 2] = ((x ^ y) as u8).wrapping_add(seed.wrapping_mul(7));
+                data[offset + 3] = 255;
+            }
+        }
+        frame
+    }
+
+    const SCRIPT: [(u8, usize); 4] = [(1, 5), (40, 0), (90, 12), (200, 3)];
+
+    fn run(width: u32, height: u32, reuse: bool) -> (Packets, usize) {
+        let mut encoder = encoder(format::Pixel::BGRA, width, height);
+        let mut sink = Collect::default();
+        let mut index = 0u64;
+        let mut reused = 0;
+        let at = |index: &mut u64| {
+            let timestamp = Duration::from_micros(*index * 33_333);
+            *index += 1;
+            timestamp
+        };
+        for (seed, repeats) in SCRIPT {
+            let timestamp = at(&mut index);
+            encoder
+                .queue_frame_to(bgra(seed, width, height), timestamp, &mut sink)
+                .unwrap();
+            for _ in 0..repeats {
+                let timestamp = at(&mut index);
+                if reuse && encoder.queue_repeat_to(timestamp, &mut sink).unwrap() {
+                    reused += 1;
+                } else {
+                    encoder
+                        .queue_frame_to(bgra(seed, width, height), timestamp, &mut sink)
+                        .unwrap();
+                }
+            }
+        }
+        encoder.flush_to(&mut sink).unwrap();
+        (sink.packets, reused)
+    }
+
+    #[test]
+    fn repeats_from_the_converted_copy_encode_the_same_packets() {
+        for (width, height) in [(320, 240), (322, 182)] {
+            let (converted_again, _) = run(width, height, false);
+            let (reused_copy, reused) = run(width, height, true);
+            assert_eq!(
+                reused,
+                SCRIPT.iter().map(|(_, repeats)| repeats).sum::<usize>()
+            );
+            assert_eq!(converted_again.len(), reused_copy.len());
+            assert!(
+                converted_again == reused_copy,
+                "packets differ at {width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeat_without_a_converted_frame_queues_nothing() {
+        let mut bgra_encoder = encoder(format::Pixel::BGRA, 320, 240);
+        let mut sink = Collect::default();
+        assert!(
+            !bgra_encoder
+                .queue_repeat_to(Duration::ZERO, &mut sink)
+                .unwrap()
+        );
+
+        let mut nv12 = encoder(format::Pixel::NV12, 320, 240);
+        let frame = frame::Video::new(format::Pixel::NV12, 320, 240);
+        nv12.queue_frame_to(frame, Duration::ZERO, &mut sink)
+            .unwrap();
+        assert!(
+            !nv12
+                .queue_repeat_to(Duration::from_millis(33), &mut sink)
+                .unwrap()
+        );
     }
 }
