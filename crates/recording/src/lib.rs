@@ -23,7 +23,6 @@ pub mod sources;
 #[cfg(windows)]
 mod stop_progress;
 pub mod studio_recording;
-pub mod sync_calibration;
 pub mod track_heal;
 pub mod upload_preparation;
 pub mod upload_resume;

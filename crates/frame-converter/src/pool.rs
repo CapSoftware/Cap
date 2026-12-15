@@ -241,22 +241,12 @@ impl AsyncConverterPool {
         self.output_rx.recv_timeout(timeout).ok()
     }
 
-    pub fn output_receiver(&self) -> flume::Receiver<ConvertedFrame> {
-        self.output_rx.clone()
-    }
-
     pub fn stats(&self) -> ConverterPoolStats {
         ConverterPoolStats {
             frames_received: self.stats.frames_received.load(Ordering::Relaxed),
             frames_converted: self.stats.frames_converted.load(Ordering::Relaxed),
             frames_dropped: self.stats.frames_dropped.load(Ordering::Relaxed),
             current_queue_depth: self.input_tx.as_ref().map(|tx| tx.len()).unwrap_or(0),
-        }
-    }
-
-    pub fn return_frame(&self, frame: frame::Video) {
-        if let Some(pool) = &self.frame_pool {
-            pool.put(frame);
         }
     }
 

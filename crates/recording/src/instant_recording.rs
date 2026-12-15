@@ -1216,25 +1216,6 @@ impl ActorBuilder {
     }
 }
 
-pub async fn spawn_instant_recording_actor(
-    recording_dir: PathBuf,
-    inputs: RecordingBaseInputs,
-    max_output_size: Option<u32>,
-    max_fps: u32,
-) -> anyhow::Result<ActorHandle> {
-    spawn_instant_recording_actor_inner(
-        recording_dir,
-        inputs,
-        max_output_size,
-        max_fps,
-        #[cfg(target_os = "linux")]
-        LinuxCameraConfig::default(),
-        #[cfg(target_os = "linux")]
-        InstantLifetimeOwner::new(),
-    )
-    .await
-}
-
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct LinuxCameraConfig {

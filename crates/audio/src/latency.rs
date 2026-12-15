@@ -209,11 +209,6 @@ impl LatencyCorrector {
     pub fn estimator(&self) -> &OutputLatencyEstimator {
         &self.estimator
     }
-
-    /// Get the underlying latency estimator mutably for advanced use cases
-    pub fn estimator_mut(&mut self) -> &mut OutputLatencyEstimator {
-        &mut self.estimator
-    }
 }
 
 const MAX_LATENCY_SECS: f64 = 3.0;
@@ -310,14 +305,6 @@ impl OutputLatencyEstimator {
         self.set_floor_and_ceiling(floor, ceiling);
     }
 
-    /// Observes a callback invocation and updates the latency estimate when the backend reports a
-    /// playback timestamp.
-    pub fn observe_callback(&mut self, info: &OutputCallbackInfo) -> Option<f64> {
-        let timestamp = info.timestamp();
-        let latency = timestamp.playback.duration_since(&timestamp.callback);
-        self.observe_latency(latency)
-    }
-
     /// Observes a latency duration directly. Exposed for tests.
     pub fn observe_latency(&mut self, latency: Option<Duration>) -> Option<f64> {
         if let Some(duration) = latency {
@@ -335,17 +322,8 @@ impl OutputLatencyEstimator {
         self.smoothed_latency_secs
     }
 
-    pub fn current_duration(&self) -> Option<Duration> {
-        self.smoothed_latency_secs
-            .map(|secs| Duration::from_secs_f64(secs.max(0.0)))
-    }
-
     pub fn bias_secs(&self) -> f64 {
         self.bias_secs
-    }
-
-    pub fn last_raw_secs(&self) -> Option<f64> {
-        self.last_raw_latency_secs
     }
 
     pub fn update_count(&self) -> u64 {

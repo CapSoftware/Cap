@@ -103,35 +103,8 @@ impl CalibrationStore {
         self.calibrations.insert(key, stored);
     }
 
-    pub fn remove_calibration(&mut self, camera_id: &str, microphone_id: &str) {
-        let key = Self::make_key(camera_id, microphone_id);
-        self.calibrations.remove(&key);
-    }
-
-    pub fn list_calibrations(&self) -> impl Iterator<Item = &StoredCalibration> {
-        self.calibrations.values()
-    }
-
     pub fn clear(&mut self) {
         self.calibrations.clear();
-    }
-}
-
-pub fn apply_calibration_to_offset(
-    base_offset: f64,
-    camera_id: Option<&str>,
-    microphone_id: Option<&str>,
-    store: &CalibrationStore,
-) -> f64 {
-    match (camera_id, microphone_id) {
-        (Some(cam), Some(mic)) => {
-            if let Some(cal_offset) = store.get_offset(cam, mic) {
-                base_offset + cal_offset
-            } else {
-                base_offset
-            }
-        }
-        _ => base_offset,
     }
 }
 

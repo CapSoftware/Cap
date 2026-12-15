@@ -2,7 +2,7 @@ use std::ops::{Add, Deref, Mul, Sub, SubAssign};
 
 use cap_project::{ProjectConfiguration, XY};
 
-use crate::{ProjectUniforms, RenderOptions, zoom::InterpolatedZoom};
+use crate::{ProjectUniforms, RenderOptions};
 
 /// Coordinate system for display frames
 /// `(0, 0)` is the top left of the frame,
@@ -114,29 +114,6 @@ impl Coord<CroppedDisplaySpace> {
         let position_ratio = self.coord / crop.size.map(|v| v as f64);
 
         Coord::new(padding_offset.coord + display_size.coord * position_ratio)
-    }
-}
-
-impl Coord<FrameSpace> {
-    pub fn to_zoomed_frame_space(
-        &self,
-        options: &RenderOptions,
-        project: &ProjectConfiguration,
-        resolution_base: XY<u32>,
-        zoom: &InterpolatedZoom,
-    ) -> Coord<ZoomedFrameSpace> {
-        let padding_offset = ProjectUniforms::display_offset(options, project, resolution_base);
-        let display_size = ProjectUniforms::display_size(options, project, resolution_base);
-
-        let size_ratio = zoom.bounds.bottom_right - zoom.bounds.top_left;
-
-        let screen_position = (*self - padding_offset).coord;
-
-        Coord::new(
-            screen_position * size_ratio
-                + zoom.bounds.top_left * display_size.coord
-                + padding_offset.coord,
-        )
     }
 }
 

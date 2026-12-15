@@ -21,10 +21,6 @@ impl MarkSet {
         self.0.binary_search(mark).is_ok()
     }
 
-    pub fn contains_kind(&self, mark: &Mark) -> bool {
-        self.0.iter().any(|m| m.kind_eq(mark))
-    }
-
     pub fn insert(&mut self, mark: Mark) {
         if mark.is_exclusive() {
             self.0.retain(|m| !m.is_exclusive());

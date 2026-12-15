@@ -1,5 +1,5 @@
 #[cfg(target_os = "macos")]
-use cidre::{arc::R, cv, io, mtl};
+use cidre::{arc::R, io, mtl};
 
 #[cfg(target_os = "macos")]
 use foreign_types::ForeignType;
@@ -166,31 +166,6 @@ pub struct IOSurfaceYuvTextures {
     pub uv_texture: R<mtl::Texture>,
     pub width: u32,
     pub height: u32,
-}
-
-#[cfg(target_os = "macos")]
-impl IOSurfaceYuvTextures {
-    pub fn from_cv_image_buf(
-        cache: &IOSurfaceTextureCache,
-        image_buf: &cv::ImageBuf,
-    ) -> Result<Self, IOSurfaceTextureError> {
-        let io_surface = image_buf
-            .io_surf()
-            .ok_or(IOSurfaceTextureError::NoIOSurface)?;
-
-        let width = image_buf.width() as u32;
-        let height = image_buf.height() as u32;
-
-        let y_texture = cache.create_y_texture(io_surface, width, height)?;
-        let uv_texture = cache.create_uv_texture(io_surface, width, height)?;
-
-        Ok(Self {
-            y_texture,
-            uv_texture,
-            width,
-            height,
-        })
-    }
 }
 
 #[cfg(target_os = "macos")]

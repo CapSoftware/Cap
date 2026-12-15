@@ -655,16 +655,6 @@ fn audio_hints_from_microphones(microphones: &[MicrophoneDiagnostics]) -> Vec<Au
         .collect()
 }
 
-/// Probes the machine and derives the hints from it. [`collect_report`] builds
-/// its hints from the displays and microphones it already probed instead; this
-/// is for callers that have neither.
-pub fn collect_matrix_hints(configured_max_fps: Option<u32>, fragmented: bool) -> SyncMatrixHints {
-    SyncMatrixHints {
-        video: video_hints_from_displays(&collect_displays(), configured_max_fps, fragmented),
-        audio_inputs: audio_hints_from_microphones(&collect_microphones()),
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {

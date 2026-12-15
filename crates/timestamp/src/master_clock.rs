@@ -37,20 +37,6 @@ impl MasterClock {
         })
     }
 
-    pub fn with_chunk_size(timestamps: Timestamps, sample_rate: u32, chunk_size: u64) -> Arc<Self> {
-        Arc::new(Self {
-            start_instant: timestamps.instant(),
-            timestamps,
-            sample_rate: sample_rate.max(1),
-            chunk_size: chunk_size.max(1),
-            samples_committed: AtomicU64::new(0),
-        })
-    }
-
-    pub fn default_arc() -> Arc<Self> {
-        Self::new(Timestamps::now(), DEFAULT_SAMPLE_RATE)
-    }
-
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
