@@ -149,6 +149,11 @@ fn report_encode_result(
     encoded
 }
 
+enum ScreenPicture<'a> {
+    Captured(ffmpeg::frame::Video),
+    Last(&'a ffmpeg::frame::Video),
+}
+
 const ENCODER_FINISH_LIMIT: Duration = Duration::from_secs(5);
 
 /// Shared by the muxers of one recording. Once a stop asks for it, finishing
@@ -575,7 +580,7 @@ impl WindowsFragmentedM4SMuxer {
                 }
             };
 
-            let encode_frame_fn = |ffmpeg_frame: ffmpeg::frame::Video,
+            let encode_frame_fn = |picture: ScreenPicture<'_>,
                                    timestamp: Duration,
                                    slow_encode_count: &mut u32,
                                    total_frames: &mut u64,
@@ -585,7 +590,17 @@ impl WindowsFragmentedM4SMuxer {
 
                 let encoded = match encoder.lock() {
                     Ok(mut enc) => {
-                        let result = enc.queue_frame(ffmpeg_frame, timestamp);
+                        let result = match picture {
+                            ScreenPicture::Captured(frame) => enc.queue_frame(frame, timestamp),
+                            ScreenPicture::Last(last) => match enc.queue_repeat(timestamp) {
+                                Ok(true) => Ok(()),
+                                Ok(false) => match reference_video_frame(last) {
+                                    Some(frame) => enc.queue_frame(frame, timestamp),
+                                    None => return Ok(()),
+                                },
+                                Err(error) => Err(error),
+                            },
+                        };
                         report_encode_result(
                             &mut enc,
                             result,
@@ -622,31 +637,6 @@ impl WindowsFragmentedM4SMuxer {
                 Ok(())
             };
 
-            let encode_repeat_fn = |timestamp: Duration,
-                                    total_frames: &mut u64,
-                                    encoder: &Arc<Mutex<SegmentedVideoEncoder>>|
-             -> anyhow::Result<bool> {
-                let mut enc = encoder.lock().map_err(|_| {
-                    anyhow!("Encoder mutex poisoned - all subsequent frames would be lost")
-                })?;
-                let result = match enc.queue_repeat(timestamp) {
-                    Ok(false) => return Ok(false),
-                    Ok(true) => Ok(()),
-                    Err(error) => Err(error),
-                };
-                if report_encode_result(
-                    &mut enc,
-                    result,
-                    &encode_failures,
-                    &encode_drops,
-                    &health_tx,
-                    "screen",
-                ) {
-                    *total_frames += 1;
-                }
-                Ok(true)
-            };
-
             loop {
                 if matches!(
                     disk_monitor.poll(&base_path, &health_tx),
@@ -659,7 +649,7 @@ impl WindowsFragmentedM4SMuxer {
                     break;
                 }
 
-                let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                let (picture, timestamp) = match pacer.next(&video_rx, &pause_flag) {
                     Paced::Frame((), ts) => {
                         let (frame, convert_elapsed_ms) = pixels
                             .recv()
@@ -679,15 +669,15 @@ impl WindowsFragmentedM4SMuxer {
                         match frame {
                             Ok(f) => {
                                 last_ffmpeg_frame = reference_video_frame(&f);
-                                (Some(f), ts)
+                                (ScreenPicture::Captured(f), ts)
                             }
                             Err(e) => {
                                 warn!("Failed to convert D3D11 frame: {e:?}");
                                 duplicated_frames += 1;
-                                (
-                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
-                                    ts,
-                                )
+                                let Some(last) = &last_ffmpeg_frame else {
+                                    continue;
+                                };
+                                (ScreenPicture::Last(last), ts)
                             }
                         }
                     }
@@ -696,18 +686,7 @@ impl WindowsFragmentedM4SMuxer {
                             continue;
                         };
                         duplicated_frames += 1;
-                        let normalized_ts = normalize_timestamp(ts, &mut first_timestamp);
-                        match encode_repeat_fn(normalized_ts, &mut total_frames, &encoder_clone) {
-                            Ok(true) => continue,
-                            Ok(false) => {}
-                            Err(e) => {
-                                error!(
-                                    "Encoder mutex poisoned - encoder thread likely panicked, stopping"
-                                );
-                                return Err(e);
-                            }
-                        }
-                        (reference_video_frame(f), ts)
+                        (ScreenPicture::Last(f), ts)
                     }
                     Paced::End => {
                         let mut drained = 0u64;
@@ -724,7 +703,7 @@ impl WindowsFragmentedM4SMuxer {
                                         let normalized_ts =
                                             normalize_timestamp(ts, &mut first_timestamp);
                                         if let Err(e) = encode_frame_fn(
-                                            f,
+                                            ScreenPicture::Captured(f),
                                             normalized_ts,
                                             &mut slow_encode_count,
                                             &mut total_frames,
@@ -753,13 +732,9 @@ impl WindowsFragmentedM4SMuxer {
                     }
                 };
 
-                let Some(ffmpeg_frame) = ffmpeg_frame else {
-                    continue;
-                };
-
                 let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
                 if let Err(e) = encode_frame_fn(
-                    ffmpeg_frame,
+                    picture,
                     normalized_ts,
                     &mut slow_encode_count,
                     &mut total_frames,

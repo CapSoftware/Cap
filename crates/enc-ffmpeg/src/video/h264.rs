@@ -1574,6 +1574,8 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut S,
     ) -> Result<(), QueueFrameError> {
+        self.converted_frame_current = false;
+
         #[cfg(test)]
         if let Some(error) = self.injected_codec_failure() {
             return Err(QueueFrameError::Encode(error));
@@ -1589,7 +1591,6 @@ impl H264Encoder {
         self.base
             .update_pts(&mut frame, timestamp, &mut self.encoder);
 
-        self.converted_frame_current = false;
         let frame_to_send = if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().unwrap();
@@ -1618,7 +1619,7 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut S,
     ) -> Result<bool, QueueFrameError> {
-        if !self.converted_frame_current || self.converted_frame_pool.is_none() {
+        if !self.converted_frame_current {
             return Ok(false);
         }
 
@@ -3764,5 +3765,107 @@ mod repeat_tests {
                 .queue_repeat_to(Duration::from_millis(33), &mut sink)
                 .unwrap()
         );
+    }
+
+    fn codec_failure() -> ffmpeg::Error {
+        ffmpeg::Error::Other {
+            errno: ffmpeg::error::EIO,
+        }
+    }
+
+    fn at(frame: u64) -> Duration {
+        Duration::from_micros(frame * 33_333)
+    }
+
+    #[test]
+    fn repeat_after_a_frame_that_did_not_convert_queues_nothing() {
+        let mut encoder = encoder(format::Pixel::BGRA, 320, 240);
+        let mut sink = Collect::default();
+        encoder
+            .queue_frame_to(bgra(1, 320, 240), at(0), &mut sink)
+            .unwrap();
+        assert!(matches!(
+            encoder.queue_frame_to(bgra(2, 160, 120), at(1), &mut sink),
+            Err(QueueFrameError::Converter(_))
+        ));
+        assert!(!encoder.queue_repeat_to(at(2), &mut sink).unwrap());
+    }
+
+    #[test]
+    fn repeat_after_a_frame_that_failed_to_queue_queues_nothing() {
+        let mut encoder = encoder(format::Pixel::BGRA, 320, 240);
+        let mut sink = Collect::default();
+        encoder
+            .queue_frame_to(bgra(1, 320, 240), at(0), &mut sink)
+            .unwrap();
+        encoder.inject_codec_failure_after(0, codec_failure(), None);
+        assert!(
+            encoder
+                .queue_frame_to(bgra(2, 320, 240), at(1), &mut sink)
+                .is_err()
+        );
+        encoder.injected_failure = None;
+        assert!(!encoder.queue_repeat_to(at(2), &mut sink).unwrap());
+    }
+
+    #[test]
+    fn repeat_after_a_frame_queued_from_another_buffer_queues_nothing() {
+        let mut encoder = encoder(format::Pixel::BGRA, 320, 240);
+        let mut sink = Collect::default();
+        encoder
+            .queue_frame_to(bgra(1, 320, 240), at(0), &mut sink)
+            .unwrap();
+        let mut converted = None;
+        encoder
+            .queue_frame_reusable(&mut bgra(2, 320, 240), &mut converted, at(1), &mut sink)
+            .unwrap();
+        assert!(!encoder.queue_repeat_to(at(2), &mut sink).unwrap());
+    }
+
+    #[test]
+    fn repeat_after_a_preconverted_frame_queues_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut output = ffmpeg::format::output(&directory.path().join("out.mp4")).unwrap();
+        let info = VideoInfo::from_raw_ffmpeg(format::Pixel::BGRA, 320, 240, 30);
+        let mut encoder = H264Encoder::builder(info)
+            .with_encoder_priority_override(&["libx264"])
+            .build(&mut output)
+            .unwrap();
+        output.write_header().unwrap();
+        encoder
+            .queue_frame(bgra(1, 320, 240), at(0), &mut output)
+            .unwrap();
+        let preconverted = frame::Video::new(encoder.output_format, 320, 240);
+        encoder
+            .queue_preconverted_frame(preconverted, at(1), &mut output)
+            .unwrap();
+        assert!(!encoder.queue_repeat_to(at(2), &mut output).unwrap());
+    }
+
+    #[test]
+    fn repeat_after_the_encoder_is_replaced_waits_for_a_new_frame() {
+        for hand_over in [false, true] {
+            let mut encoder = encoder(format::Pixel::BGRA, 320, 240);
+            let mut sink = Collect::default();
+            encoder.inject_codec_failure_after(
+                usize::MAX,
+                codec_failure(),
+                Some(H264Preset::Ultrafast),
+            );
+            encoder
+                .queue_frame_to(bgra(1, 320, 240), at(0), &mut sink)
+                .unwrap();
+            assert!(encoder.queue_repeat_to(at(1), &mut sink).unwrap());
+            if hand_over {
+                encoder.hand_over_to_software(&mut sink).unwrap();
+            } else {
+                encoder.replace_with_software().unwrap();
+            }
+            assert!(!encoder.queue_repeat_to(at(2), &mut sink).unwrap());
+            encoder
+                .queue_frame_to(bgra(1, 320, 240), at(3), &mut sink)
+                .unwrap();
+            assert!(encoder.queue_repeat_to(at(4), &mut sink).unwrap());
+        }
     }
 }
