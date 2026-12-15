@@ -219,7 +219,15 @@ impl InputSounds {
                     .as_ref()
                     .filter(|_| clicks)
                     .and_then(|path| {
-                        cap_project::CursorEvents::load_clicks_from_file(&recording.path(path)).ok()
+                        let path = recording.path(path);
+                        cap_project::CursorEvents::load_clicks_from_file(&path)
+                            .map_err(|error| {
+                                warn!(
+                                    "Failed to load cursor clicks from {}: {error}",
+                                    path.display()
+                                );
+                            })
+                            .ok()
                     })
                     .unwrap_or_default();
                 vec![(KeyboardEvents::default(), 0.0, clicks)]
@@ -240,10 +248,15 @@ impl InputSounds {
                                 .cursor
                                 .as_ref()
                                 .and_then(|path| {
-                                    cap_project::CursorEvents::load_clicks_from_file(
-                                        &recording.path(path),
-                                    )
-                                    .ok()
+                                    let path = recording.path(path);
+                                    cap_project::CursorEvents::load_clicks_from_file(&path)
+                                        .map_err(|error| {
+                                            warn!(
+                                                "Failed to load cursor clicks from {}: {error}",
+                                                path.display()
+                                            );
+                                        })
+                                        .ok()
                                 })
                                 .unwrap_or_default()
                         } else {
