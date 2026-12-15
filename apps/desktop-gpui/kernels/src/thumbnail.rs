@@ -1022,4 +1022,18 @@ mod tests {
             }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vimage_scale_succeeds_and_matches_lanczos3() {
+        let source = interface(640, 360);
+        let actual = vimage::scale(&source, 320, 180).expect("vImage scale should succeed");
+        let expected =
+            image::imageops::resize(&source, 320, 180, image::imageops::FilterType::Lanczos3);
+        assert_eq!(actual.dimensions(), (320, 180));
+        let difference = mean_difference(&expected, &actual);
+        assert!(difference < 2.0, "vimage mean difference {difference:.3}");
+        assert!(vimage::scale(&source, 0, 180).is_none());
+        assert!(vimage::scale(&RgbaImage::new(0, 10), 4, 3).is_none());
+    }
 }
