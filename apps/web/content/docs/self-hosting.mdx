@@ -150,7 +150,16 @@ MEDIA_SERVER_MAX_CONCURRENT_VIDEO_PROCESSES=2   # Video jobs at once
 MEDIA_SERVER_MAX_CONCURRENT_DIRECT_CONVERSIONS=1 # Direct conversions at once (default 1)
 ```
 
-Raise them only if the container has the memory for it: each job is budgeted 768 MB.
+Check CPU and memory usage before raising either limit. The server budgets 768 MB per job and can still turn away work under CPU or memory pressure.
+
+With the bundled Compose files, put the two limits in `.env` next to your Compose file, then recreate the media server:
+
+- For `docker-compose.yml`, run `docker compose up -d --force-recreate media-server`.
+- For `docker-compose.template.yml`, run `docker compose -f docker-compose.template.yml up -d --force-recreate cap-media-server`.
+
+In Coolify, set the variables in the deployment settings and redeploy `media-server`. If you maintain your own Compose file, also add both variables to the service's `environment` mapping so Compose passes them into the container.
+
+When you run `docker compose stop`, the media server stops accepting new work. The bundled Compose files give active jobs up to 25 seconds to finish (`MEDIA_SERVER_SHUTDOWN_GRACE_MS=25000`). The server then cancels remaining jobs, sends cancellation webhooks and cleans up temporary files. Docker waits 60 seconds in total (`stop_grace_period: 60s`) to allow time for webhook retries and cleanup. If you increase the shutdown grace period, increase `stop_grace_period` by the same amount.
 
 ## Optional Features
 
