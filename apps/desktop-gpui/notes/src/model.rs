@@ -669,25 +669,23 @@ pub(crate) fn max_indent_after(prev: Option<&Block>) -> u8 {
     }
 }
 
-pub(crate) fn clamp_indent(prev: Option<&Block>, block: &mut Block) -> bool {
-    let target = if block.kind.is_list() {
+pub(crate) fn clamped_indent(prev: Option<&Block>, block: &Block) -> u8 {
+    if block.kind.is_list() {
         block.indent.min(max_indent_after(prev))
     } else {
         0
-    };
-    let changed = target != block.indent;
-    block.indent = target;
-    changed
+    }
 }
 
 pub(crate) fn fix_indents(blocks: &mut [Block], from: usize, until: usize) -> usize {
     let mut i = from;
     while i < blocks.len() {
         let (head, tail) = blocks.split_at_mut(i);
-        let changed = clamp_indent(head.last(), &mut tail[0]);
-        if !changed && i >= until {
+        let indent = clamped_indent(head.last(), &tail[0]);
+        if indent == tail[0].indent && i >= until {
             break;
         }
+        tail[0].indent = indent;
         i += 1;
     }
     i

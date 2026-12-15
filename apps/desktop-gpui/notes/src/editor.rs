@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::history::{History, Op, Step};
-use crate::model::{Block, BlockId, Document, Pos, Selection, clamp_indent};
+use crate::model::{Block, BlockId, Document, Pos, Selection, clamped_indent};
 use crate::spans::MarkSet;
 use crate::unicode::{
     clamp_to_grapheme, next_grapheme, next_word, prev_grapheme, prev_word, word_range_at,
@@ -196,21 +196,21 @@ impl Editor {
         if start == 0 && end == len && new.is_empty() {
             new.push(self.empty_paragraph());
         }
+        let before = self.doc.blocks[..start].last();
+        let mut prev = before;
         for block in &mut new {
             block.normalize();
+            block.indent = clamped_indent(prev, block);
+            prev = Some(block);
         }
-        let mut prev = start.checked_sub(1).map(|i| self.doc.blocks[i].clone());
-        for block in &mut new {
-            clamp_indent(prev.as_ref(), block);
-            prev = Some(block.clone());
-        }
-        while end < len {
-            let mut next = self.doc.blocks[end].clone();
-            if !clamp_indent(prev.as_ref(), &mut next) {
+        while let Some(next) = self.doc.blocks.get(end) {
+            let indent = clamped_indent(new.last().or(before), next);
+            if indent == next.indent {
                 break;
             }
-            prev = Some(next.clone());
-            new.push(next);
+            let mut adjusted = next.clone();
+            adjusted.indent = indent;
+            new.push(adjusted);
             end += 1;
         }
         let inserted = new.len();

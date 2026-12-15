@@ -697,3 +697,22 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn removing_a_list_parent_reindents_descendants_and_undo_restores_them() {
+    let mut editor = editor("- parent\n    - child\n        - grandchild\n- sibling");
+    let original = editor.document().clone();
+    let indents = |editor: &Editor| {
+        editor
+            .document()
+            .blocks
+            .iter()
+            .map(|block| block.indent)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(indents(&editor), [0, 1, 2, 0]);
+    editor.delete_range(Pos::new(0, 0), Pos::new(1, 0));
+    assert_eq!(indents(&editor), [0, 1, 0]);
+    editor.undo();
+    assert_eq!(editor.document(), &original);
+}
