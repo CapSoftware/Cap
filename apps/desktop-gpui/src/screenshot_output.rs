@@ -619,6 +619,17 @@ impl Source {
     }
 }
 
+fn spawn_output<T: 'static>(
+    cx: &mut App,
+    output: impl AsyncFnOnce(&mut gpui::AsyncApp) -> T + 'static,
+) -> Task<T> {
+    let activity = crate::screenshot::CaptureActivity::begin(cx);
+    cx.spawn(async move |cx| {
+        let _activity = activity;
+        output(cx).await
+    })
+}
+
 pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     let open = editor_open(&bundle, cx);
     after_open_edits(open, bundle, cx, save_bundle_now)
@@ -651,7 +662,7 @@ fn after_open_edits<T: 'static>(
     if !open {
         return then(bundle, cx);
     }
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         take_open_edits(&bundle, cx).await?;
         cx.update(|cx| then(bundle, cx)).await
     })
@@ -754,7 +765,7 @@ pub(crate) fn save_bundle_to_now(
     let info = CaptureInfo::load(&bundle);
     let source = bundle.clone();
     let pixels = prepare_save(Source::Bundle(bundle), &settings, &info, cx);
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         let dest = cx
             .background_executor()
@@ -787,7 +798,7 @@ pub fn rewrite_saved_file(
     let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         cx.background_executor()
             .spawn(async move { write_to(path, image, &settings, &info, Some(&source)) })
@@ -940,7 +951,7 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     let info = source.bundle().map(CaptureInfo::load).unwrap_or_default();
     let bundle = source.bundle().map(Path::to_path_buf);
     let pixels = prepare_save(source, &settings, &info, cx);
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         let dir = settings.export_dir();
         std::fs::create_dir_all(&dir)
@@ -1080,7 +1091,7 @@ fn copy_with_retry(
     let copied = after_open_edits(open, bundle.clone(), cx, move |bundle, cx| {
         copy_bundle_now(bundle, copy, cx)
     });
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         let result = copied.await;
         if result.is_err() {
             cx.update(|cx| failed(bundle, copy, cx));
@@ -1126,7 +1137,8 @@ fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<bool
         && settings.clipboard_format == ClipboardFormat::Image
         && let Some(png) = crate::screenshot_editor::bundle_image_path(&bundle)
     {
-        return crate::platform::try_copy_claimed_image_to_clipboard(png, copy, cx);
+        let copy = crate::platform::try_copy_claimed_image_to_clipboard(png, copy, cx);
+        return spawn_output(cx, async move |_| copy.await);
     }
     // A capture's own 8-bit RGB PNG is byte for byte what encoding its pixels
     // as a PNG file writes (the same encoder and compression rule), so it is
@@ -1143,7 +1155,7 @@ fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<bool
     let pixels = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
-    cx.spawn(async move |cx| {
+    spawn_output(cx, async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         copy_pixels(image, copy, settings, info, Some(source), cx).await
     })
@@ -1157,7 +1169,9 @@ pub fn copy_image(
 ) -> Task<Result<bool, String>> {
     let settings = OutputSettings::load();
     let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
-    cx.spawn(async move |cx| copy_pixels(image, copy, settings, info, bundle, cx).await)
+    spawn_output(cx, async move |cx| {
+        copy_pixels(image, copy, settings, info, bundle, cx).await
+    })
 }
 
 /// The copy of a capture whose own PNG is the file and the image: the file is
@@ -1301,6 +1315,42 @@ pub fn migrate_settings() {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn a_detached_screenshot_write_blocks_updates_until_it_finishes(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shot.png");
+        let destination = path.clone();
+        let owner = cx.open_window(size(px(200.), px(200.)), |_, _| gpui::Empty);
+        let (finish, waiting) = flume::bounded::<()>(1);
+        owner
+            .update(cx, |_, window, cx| {
+                spawn_output(cx, async move |_| {
+                    waiting.recv_async().await.unwrap();
+                    write_to(
+                        destination,
+                        RgbaImage::new(8, 8),
+                        &OutputSettings::default(),
+                        &info(),
+                        None,
+                    )
+                    .unwrap();
+                })
+                .detach();
+                assert!(crate::updates::work_in_flight(cx));
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(crate::updates::work_in_flight));
+        assert!(!path.exists());
+        finish.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(image::image_dimensions(path).unwrap(), (8, 8));
+        assert!(!cx.update(|cx| crate::screenshot::CaptureActivity::in_flight(cx)));
+    }
+
     /// With an editor open, a hand-out starts only once the editor has
     /// written what it shows; with none, at once.
     #[gpui::test]
@@ -1318,8 +1368,13 @@ mod tests {
                 })
             });
             assert_eq!(ran.get(), at_once, "editor open: {open}");
+            assert_eq!(
+                cx.update(|cx| crate::screenshot::CaptureActivity::in_flight(cx)),
+                open
+            );
             cx.run_until_parked();
             assert!(ran.get(), "editor open: {open}");
+            assert!(!cx.update(|cx| crate::screenshot::CaptureActivity::in_flight(cx)));
         }
     }
 
