@@ -1535,7 +1535,11 @@ impl ScreenshotEditorWindow {
         let Some((_, previous)) = self.previous_transform else {
             return false;
         };
-        if self.project.annotations.is_empty() || same_rect(&previous, &current) {
+        if same_rect(&previous, &current) {
+            return false;
+        }
+        self.ruler = Default::default();
+        if self.project.annotations.is_empty() {
             return false;
         }
         annotations::rescale_annotations(&mut self.project.annotations, &previous, &current);

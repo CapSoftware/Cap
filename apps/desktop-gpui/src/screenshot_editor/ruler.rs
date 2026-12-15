@@ -18,7 +18,7 @@ struct Span {
     delta: Point2,
 }
 
-fn run(length: usize, at: usize, pixel: impl Fn(usize) -> [u8; 3]) -> (usize, usize) {
+fn run(length: usize, at: usize, pixel: impl Fn(usize) -> [u8; 4]) -> (usize, usize) {
     let sample = pixel(at);
     let same = |i| pixel(i).iter().zip(sample).all(|(a, b)| a.abs_diff(b) <= 8);
     let mut first = at;
@@ -114,7 +114,7 @@ impl ScreenshotEditorWindow {
         let (n, at) = if vertical { (h, y) } else { (w, x) };
         let (first, end) = run(n, at, |i| {
             let k = 4 * if vertical { i * w + x } else { y * w + i };
-            [bytes[k], bytes[k + 1], bytes[k + 2]]
+            [bytes[k], bytes[k + 1], bytes[k + 2], bytes[k + 3]]
         });
         let r = self.annotation_image_rect();
         let (start, limit, scale) = if vertical {
@@ -212,8 +212,7 @@ impl ScreenshotEditorWindow {
                         text.x = (s.origin.0 + s.delta.0 / 2. - text.width / 2.)
                             .clamp(6., (self.frame_size.0 as f64 - text.width - 6.).max(6.));
                         text.y = (s.origin.1 + s.delta.1 / 2. + 10.)
-                            .min(self.frame_size.1 as f64 - 26.)
-                            .max(4.);
+                            .clamp(4., (self.frame_size.1 as f64 - 26.).max(4.));
                         text.text = Some(label);
                         self.toggle_ruler(window, cx);
                         self.edit_project(
@@ -256,7 +255,7 @@ impl ScreenshotEditorWindow {
                     .bg(gpui::rgb(0x1967d2)),
             );
             x = (left + w / 2. - 95.).clamp(0., (size.0 - 210.).max(0.));
-            y = (top + h / 2. + 10.).min(size.1 - 30.).max(0.);
+            y = (top + h / 2. + 10.).clamp(0., (size.1 - 30.).max(0.));
             label = format!("{}  ↵", self.ruler_label(s));
         }
         Some(
@@ -279,8 +278,12 @@ impl ScreenshotEditorWindow {
 
 #[test]
 fn scan_stops_at_first_edge_without_drifting() {
+    assert_eq!(
+        run(4, 1, |i| [0, 0, 0, if i == 2 { 0 } else { 255 }]),
+        (0, 2)
+    );
     let pixels = [0, 100, 107, 109, 100];
-    assert_eq!(run(5, 1, |i| [pixels[i]; 3]), (1, 3));
-    assert_eq!(run(5, 4, |i| [pixels[i]; 3]), (4, 5));
-    assert_eq!(run(5, 0, |_| [0; 3]), (0, 5));
+    assert_eq!(run(5, 1, |i| [pixels[i]; 4]), (1, 3));
+    assert_eq!(run(5, 4, |i| [pixels[i]; 4]), (4, 5));
+    assert_eq!(run(5, 0, |_| [0; 4]), (0, 5));
 }
