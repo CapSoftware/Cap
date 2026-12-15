@@ -31,25 +31,67 @@ async function segmentExists(
 	throw new Error(`Loom segment check failed: ${response.status}`);
 }
 
-async function countSegments(
+const PROBE_CONCURRENCY = 16;
+const ABSENT_TRACK_SAMPLES = 16;
+
+async function anyExists(
 	exists: (index: number) => Promise<boolean>,
-): Promise<number> {
+	indexes: number[],
+): Promise<boolean> {
+	let next = 0;
+	let found = false;
+	await Promise.all(
+		Array.from(
+			{ length: Math.min(PROBE_CONCURRENCY, indexes.length) },
+			async () => {
+				while (!found && next < indexes.length) {
+					const index = indexes[next++];
+					if (index !== undefined && (await exists(index))) found = true;
+				}
+			},
+		),
+	);
+	return found;
+}
+
+function range(start: number, end: number): number[] {
+	return Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i);
+}
+
+export async function countSegments(
+	exists: (index: number) => Promise<boolean>,
+): Promise<number | null> {
 	if (!(await exists(0))) return 0;
 	let present = 0;
 	let missing = 1;
 	while (await exists(missing)) {
 		present = missing;
 		missing *= 2;
-		if (missing > MAX_SEGMENTS) return 0;
+		if (missing > MAX_SEGMENTS) return null;
 	}
 	while (missing - present > 1) {
 		const middle = Math.floor((present + missing) / 2);
 		if (await exists(middle)) present = middle;
 		else missing = middle;
 	}
-	for (let offset = 1; offset <= PAST_END_CHECKS; offset++)
-		if (await exists(present + offset)) return 0;
+	const denseEnd = present + 1 + Math.max(PAST_END_CHECKS, present + 1);
+	if (await anyExists(exists, range(present + 1, denseEnd))) return null;
+	for (let index = denseEnd; index <= MAX_SEGMENTS; index *= 2)
+		if (await exists(index)) return null;
 	return present + 1;
+}
+
+export async function isTrackAbsent(
+	exists: (index: number) => Promise<boolean>,
+	segments: number,
+): Promise<boolean> {
+	const samples = new Set(
+		Array.from({ length: ABSENT_TRACK_SAMPLES }, (_, i) =>
+			Math.floor((i * segments) / ABSENT_TRACK_SAMPLES),
+		),
+	);
+	samples.add(segments - 1);
+	return !(await anyExists(exists, [...samples]));
 }
 
 function mediaPlaylist(segmentUrl: (index: number) => string, count: number) {
@@ -92,15 +134,15 @@ export async function rebuildLoomHlsFromSegments(
 	const baseUrl = new URL(".", parsed).toString();
 	const segmentUrl = (name: string) => (index: number) =>
 		`${baseUrl}${loomId}-${name}-${index}.ts${parsed.search}`;
-	const counter = (name: string) =>
-		countSegments((index) =>
-			segmentExists(fetchImpl, segmentUrl(name)(index), signal),
-		);
+	const probe = (name: string) => (index: number) =>
+		segmentExists(fetchImpl, segmentUrl(name)(index), signal);
 	const [videoCount, audioCount] = await Promise.all([
-		counter(videoName),
-		counter("audio"),
+		countSegments(probe(videoName)),
+		countSegments(probe("audio")),
 	]);
-	if (videoCount === 0) return null;
+	if (!videoCount || audioCount === null) return null;
+	if (audioCount === 0 && !(await isTrackAbsent(probe("audio"), videoCount)))
+		return null;
 	if (audioCount > 0 && Math.abs(audioCount - videoCount) > 1) return null;
 
 	const videoPath = join(dirPath, "rebuilt-video.m3u8");
