@@ -22,6 +22,18 @@ pub(crate) fn find_ci(haystack: &str, needle: &[char]) -> Option<(usize, usize)>
     if needle.is_empty() {
         return None;
     }
+    if haystack.is_ascii() {
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .position(|window| {
+                window
+                    .iter()
+                    .zip(needle)
+                    .all(|(byte, &c)| char::from(byte.to_ascii_lowercase()) == c)
+            })
+            .map(|start| (start, start + needle.len()));
+    }
     let units = search_units(haystack);
     if units.len() < needle.len() {
         return None;
