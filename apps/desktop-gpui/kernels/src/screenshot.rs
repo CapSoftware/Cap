@@ -782,7 +782,7 @@ fn ink_height_on<F: Fn(&[u8]) -> i32>(
             break;
         }
         let row = &rgba[y as usize * stride..][start..end];
-        if run == 0 && row == previous {
+        if run == 0 && (row == previous || row[4..] == row[..row.len() - 4]) {
             continue;
         }
         previous = row;
@@ -2083,6 +2083,9 @@ mod tests {
     #[test]
     fn repeated_quiet_rows_do_not_hide_or_join_strokes_at_the_crop_edge() {
         let mut rgba = vec![255; 80 * 40 * 4];
+        for (y, row) in rgba.as_chunks_mut::<320>().0.iter_mut().take(4).enumerate() {
+            row.fill(200 + y as u8);
+        }
         for y in (4..12).chain(20..33) {
             let start = (y * 80 + 65) * 4;
             rgba[start..start + 3].fill(0);
