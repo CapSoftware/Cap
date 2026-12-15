@@ -20,7 +20,11 @@ use std::{
 };
 use tracing::warn;
 
-pub const STEM_ALGORITHM_VERSION: u32 = 1;
+// Version 2 switches the voice leveler to the native DSP implementation. The
+// rendered samples differ slightly from the FFmpeg graph (RMS relative error
+// below 0.1%), so cached version-1 stems must not be mixed with live version-2
+// renders; the on-disk format and block grid are unchanged.
+pub const STEM_ALGORITHM_VERSION: u32 = 2;
 pub const STEM_SAMPLE_RATE: u32 = 48_000;
 pub const STEM_BLOCK_FRAMES: usize = 96_000;
 
@@ -2286,7 +2290,7 @@ fn write_all_at(file: &File, buffer: &[u8], offset: u64) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cap_audio::{DeclickStrength, ToneFilter};
+    use cap_audio::{AudioData, DeclickStrength, ToneFilter};
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 

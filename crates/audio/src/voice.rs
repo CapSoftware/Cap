@@ -115,12 +115,8 @@ impl VoiceEnhancer {
                 self.states = (0..channels).map(|_| DenoiseState::new()).collect();
             }
             self.speech_frames = 0;
-            self.leveler = self.profile.and_then(|profile| {
-                VoiceFilter::new(channels as u16, &profile.filter(channels as u16))
-                    .map_err(|error| {
-                        tracing::warn!(%error, "Studio Sound leveling is unavailable");
-                    })
-                    .ok()
+            self.leveler = self.profile.map(|profile| {
+                VoiceFilter::new(channels as u16, profile.gain_db, profile.makeup_db)
             });
         }
         while count > 0 && self.pending_start + self.pending.len() / channels < start + count {
@@ -179,11 +175,7 @@ impl VoiceEnhancer {
         self.speech_frames += usize::from(speech);
         if self.next_input >= self.warm_start + DELAY_SAMPLES {
             if let Some(leveler) = &mut self.leveler {
-                if let Err(error) = leveler.process(&self.frame, &mut self.pending) {
-                    tracing::warn!(%error, "Studio Sound leveling failed");
-                    self.leveler = None;
-                    self.pending.extend(&self.frame);
-                }
+                leveler.process(&self.frame, &mut self.pending);
             } else {
                 self.pending.extend(&self.frame);
             }

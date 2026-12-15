@@ -1,4 +1,4 @@
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
 pub const FRAME_SIZE: usize = 480;
 pub const DELAY_SAMPLES: usize = FRAME_SIZE * 2;
@@ -10,18 +10,29 @@ static MODEL: AlignedModel = AlignedModel(*include_bytes!("../vendor/weights.bin
 
 unsafe extern "C" {
     fn rnnoise_model_from_buffer(data: *const c_void, length: i32) -> *mut c_void;
-    fn rnnoise_model_free(model: *mut c_void);
     fn rnnoise_create(model: *mut c_void) -> *mut c_void;
     fn rnnoise_destroy(state: *mut c_void);
     fn rnnoise_process_frame(state: *mut c_void, output: *mut f32, input: *const f32) -> f32;
 }
 
-pub struct DenoiseState {
-    state: NonNull<c_void>,
-    model: NonNull<c_void>,
+static SHARED_MODEL: OnceLock<usize> = OnceLock::new();
+
+fn shared_model() -> NonNull<c_void> {
+    let pointer = *SHARED_MODEL.get_or_init(|| {
+        NonNull::new(unsafe {
+            rnnoise_model_from_buffer(MODEL.0.as_ptr().cast(), MODEL.0.len() as i32)
+        })
+        .expect("the bundled RNNoise model must load")
+        .as_ptr() as usize
+    });
+    NonNull::new(pointer as *mut c_void).expect("the shared RNNoise model pointer is non-null")
 }
 
-// Each state owns its C allocations; the only shared storage is the immutable, aligned model.
+pub struct DenoiseState {
+    state: NonNull<c_void>,
+}
+
+// Each state owns its C allocations; the shared model is parsed once and only read by states.
 unsafe impl Send for DenoiseState {}
 
 impl Default for DenoiseState {
@@ -32,17 +43,11 @@ impl Default for DenoiseState {
 
 impl DenoiseState {
     pub fn new() -> Self {
-        let model = NonNull::new(unsafe {
-            rnnoise_model_from_buffer(MODEL.0.as_ptr().cast(), MODEL.0.len() as i32)
-        })
-        .expect("the bundled RNNoise model must load");
+        let model = shared_model();
         let state = NonNull::new(unsafe { rnnoise_create(model.as_ptr()) });
         match state {
-            Some(state) => Self { state, model },
-            None => {
-                unsafe { rnnoise_model_free(model.as_ptr()) };
-                panic!("the bundled RNNoise model must initialize");
-            }
+            Some(state) => Self { state },
+            None => panic!("the bundled RNNoise model must initialize"),
         }
     }
 
@@ -57,10 +62,7 @@ impl DenoiseState {
 
 impl Drop for DenoiseState {
     fn drop(&mut self) {
-        unsafe {
-            rnnoise_destroy(self.state.as_ptr());
-            rnnoise_model_free(self.model.as_ptr());
-        }
+        unsafe { rnnoise_destroy(self.state.as_ptr()) };
     }
 }
 

@@ -7,6 +7,7 @@ mod streaming;
 mod sync_analysis;
 mod transcription_timing;
 mod voice;
+mod voice_dsp;
 mod voice_level;
 mod voice_tone;
 
