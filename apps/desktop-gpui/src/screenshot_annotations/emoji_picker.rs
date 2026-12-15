@@ -775,8 +775,14 @@ mod tests {
                     editor.history = ProjectHistory::new(editor.project.clone());
                     editor.frame_size = (800., 600.);
                     editor.image_size = Some((800, 600));
-                    editor.frame = Some(crate::library::rgba_to_render_image(
-                        image::RgbaImage::from_pixel(800, 600, image::Rgba([236, 236, 236, 255])),
+                    let rows =
+                        image::RgbaImage::from_pixel(800, 600, image::Rgba([236, 236, 236, 255]));
+                    assert!(editor.show_frame(
+                        crate::screenshot_editor::FrameRows {
+                            data: std::sync::Arc::new(rows.into_raw()),
+                            stride: 800 * 4,
+                        },
+                        (800, 600),
                     ));
                     editor.ready = true;
                     editor.selected_annotation = Some("t".into());

@@ -11713,14 +11713,9 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         let primed = match &source {
             Ok(source) => {
                 let prepared = screenshot_editor::first_frame_source(source);
-                match prepared {
-                    Some((rgba, size)) => cx
-                        .background_executor()
-                        .spawn(async move { screenshot_editor::first_frame_image(rgba, size) })
-                        .await
-                        .map(|image| (image, size)),
-                    None => None,
-                }
+                prepared.and_then(|(rgba, size)| {
+                    Some((screenshot_editor::first_frame_rows(rgba, size)?, size))
+                })
             }
             Err(_) => None,
         };
@@ -11743,7 +11738,7 @@ fn open_screenshot_editor_window(
     key: PathBuf,
     done: bool,
     source: Result<screenshot_editor::LoadedSource, String>,
-    primed: Option<(std::sync::Arc<gpui::RenderImage>, (u32, u32))>,
+    primed: Option<(screenshot_editor::FrameRows, (u32, u32))>,
     cx: &mut App,
 ) {
     let primed_config = match (&primed, &source) {
@@ -11799,8 +11794,8 @@ fn open_screenshot_editor_window(
             move |window, cx| {
                 cx.new(|cx| {
                     let mut view = ScreenshotEditorWindow::new(key, window, cx);
-                    if let Some(((image, size), config)) = primed {
-                        view.prime_first_frame(image, size, config);
+                    if let Some(((rows, size), config)) = primed {
+                        view.prime_first_frame(rows, size, config);
                     }
                     view
                 })

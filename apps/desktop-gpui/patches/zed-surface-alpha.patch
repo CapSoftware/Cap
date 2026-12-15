@@ -1,0 +1,260 @@
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index ebeb308..385d65b 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -908,6 +908,18 @@ impl From<PolychromeSprite> for Primitive {
+     }
+ }
+ 
++/// How a [`PaintSurface`]'s BGRA alpha channel is read.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum SurfaceAlpha {
++    /// Alpha is ignored and the surface covers what is behind it.
++    #[default]
++    Opaque,
++    /// Color and alpha are independent.
++    Straight,
++    /// Color is already multiplied by alpha.
++    Premultiplied,
++}
++
+ #[derive(Clone, Debug)]
+ #[allow(missing_docs)]
+ pub struct PaintSurface {
+@@ -918,6 +930,8 @@ pub struct PaintSurface {
+     /// Normalized sub-rect of the source texture to sample, for object-fit
+     /// crops. The full texture is `(0,0)..(1,1)`.
+     pub source_uv: Bounds<f32>,
++    /// How a BGRA buffer's alpha is blended. Biplanar YCbCr is always opaque.
++    pub alpha: SurfaceAlpha,
+     #[cfg(target_os = "macos")]
+     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e930148..d42b1bc 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -4884,6 +4884,28 @@ impl Window {
+         fitted: Bounds<Pixels>,
+         corner_radii: Corners<Pixels>,
+         image_buffer: CVPixelBuffer,
++    ) {
++        self.paint_surface_with_alpha(
++            visible,
++            fitted,
++            corner_radii,
++            image_buffer,
++            crate::SurfaceAlpha::Opaque,
++        );
++    }
++
++    /// [`Self::paint_surface_fitted`] for a BGRA buffer whose alpha channel
++    /// is blended as `alpha` says, instead of being drawn opaque.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    #[cfg(target_os = "macos")]
++    pub fn paint_surface_with_alpha(
++        &mut self,
++        visible: Bounds<Pixels>,
++        fitted: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        image_buffer: CVPixelBuffer,
++        alpha: crate::SurfaceAlpha,
+     ) {
+         use crate::PaintSurface;
+ 
+@@ -4917,6 +4939,7 @@ impl Window {
+             content_mask,
+             corner_radii,
+             source_uv,
++            alpha,
+             image_buffer,
+         });
+     }
+diff --git a/crates/gpui_macos/src/metal_renderer.rs b/crates/gpui_macos/src/metal_renderer.rs
+index 0285c9e..d67e017 100644
+--- a/crates/gpui_macos/src/metal_renderer.rs
++++ b/crates/gpui_macos/src/metal_renderer.rs
+@@ -9,7 +9,7 @@ use cocoa::{
+ use gpui::{
+     AtlasTextureId, AtlasTextureKind, BackdropBlur, Background, Bounds, ContentMask, Corners,
+     DevicePixels, DrawOrder, MonochromeSprite, PaintSurface, Path, Point, PolychromeSprite,
+-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline, point, size,
++    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, SurfaceAlpha, Underline, point, size,
+ };
+ #[cfg(any(test, feature = "test-support"))]
+ use image::RgbaImage;
+@@ -2144,6 +2144,11 @@ impl MetalRenderer {
+                         content_mask: surface.content_mask,
+                         corner_radii: surface.corner_radii,
+                         source_uv: surface.source_uv,
++                        alpha: match surface.alpha {
++                            SurfaceAlpha::Opaque => 0,
++                            SurfaceAlpha::Straight => 1,
++                            SurfaceAlpha::Premultiplied => 2,
++                        },
+                     },
+                 );
+             }
+@@ -2529,6 +2534,7 @@ pub struct SurfaceBounds {
+     pub content_mask: ContentMask<ScaledPixels>,
+     pub corner_radii: Corners<ScaledPixels>,
+     pub source_uv: Bounds<f32>,
++    pub alpha: u32,
+ }
+ 
+ #[cfg(any(test, feature = "test-support"))]
+@@ -3235,3 +3241,131 @@ mod streaming_image_tests {
+         assert!(render(&mut renderer, Some(tile)) == render(&mut renderer, None));
+     }
+ }
++
++#[cfg(test)]
++mod surface_alpha_tests {
++    use super::*;
++    use core_foundation::{
++        base::CFType, boolean::CFBoolean, dictionary::CFDictionary, string::CFString,
++    };
++    use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferKeys, kCVPixelFormatType_32BGRA};
++    use gpui::{Edges, Hsla, solid_background, transparent_black};
++
++    const VIEW: i32 = 16;
++
++    fn view() -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(0.), ScaledPixels(0.)),
++            size: size(ScaledPixels(VIEW as f32), ScaledPixels(VIEW as f32)),
++        }
++    }
++
++    fn filled_bgra(pixel: [u8; 4]) -> CVPixelBuffer {
++        let no_properties: CFDictionary<CFString, CFType> = CFDictionary::from_CFType_pairs(&[]);
++        let options = CFDictionary::from_CFType_pairs(&[
++            (
++                CFString::from(CVPixelBufferKeys::IOSurfaceProperties),
++                no_properties.as_CFType(),
++            ),
++            (
++                CFString::from(CVPixelBufferKeys::MetalCompatibility),
++                CFBoolean::true_value().as_CFType(),
++            ),
++        ]);
++        let buffer = CVPixelBuffer::new(kCVPixelFormatType_32BGRA, 4, 4, Some(&options))
++            .expect("an IOSurface-backed BGRA buffer");
++        assert_eq!(buffer.lock_base_address(0), 0);
++        let stride = buffer.get_bytes_per_row();
++        let base = unsafe { buffer.get_base_address() }.cast::<u8>();
++        for y in 0..4 {
++            for x in 0..4 {
++                unsafe {
++                    ptr::copy_nonoverlapping(pixel.as_ptr(), base.add(y * stride + x * 4), 4)
++                };
++            }
++        }
++        assert_eq!(buffer.unlock_base_address(0), 0);
++        buffer
++    }
++
++    /// The center pixel of `bgra` drawn with `alpha` over opaque white.
++    fn over_white(bgra: [u8; 4], alpha: SurfaceAlpha) -> Option<[u8; 3]> {
++        metal::Device::system_default()?;
++        let mut scene = Scene::default();
++        scene.insert_primitive(Quad {
++            order: 0,
++            border_style: Default::default(),
++            bounds: view(),
++            content_mask: ContentMask { bounds: view() },
++            background: solid_background(Hsla {
++                h: 0.,
++                s: 0.,
++                l: 1.,
++                a: 1.,
++            }),
++            border_color: transparent_black(),
++            corner_radii: Corners::default(),
++            border_widths: Edges::default(),
++            fade: Default::default(),
++        });
++        scene.push_layer(view());
++        scene.insert_primitive(PaintSurface {
++            order: 0,
++            bounds: view(),
++            content_mask: ContentMask { bounds: view() },
++            corner_radii: Corners::default(),
++            source_uv: Bounds {
++                origin: point(0., 0.),
++                size: size(1., 1.),
++            },
++            alpha,
++            image_buffer: filled_bgra(bgra),
++        });
++        scene.pop_layer();
++        scene.finish();
++        let image =
++            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))
++                .expect("failed to initialize headless renderer")
++                .render_scene_to_image(&scene, size(DevicePixels(VIEW), DevicePixels(VIEW)))
++                .expect("render_scene_to_image failed");
++        let pixel = image.get_pixel(VIEW as u32 / 2, VIEW as u32 / 2);
++        Some([pixel[0], pixel[1], pixel[2]])
++    }
++
++    fn assert_near(actual: [u8; 3], expected: [u8; 3]) {
++        assert!(
++            actual
++                .iter()
++                .zip(expected)
++                .all(|(&a, e)| a.abs_diff(e) <= 2),
++            "drew {actual:?}, expected {expected:?}"
++        );
++    }
++
++    #[test]
++    fn opaque_surfaces_ignore_their_alpha() {
++        let Some(pixel) = over_white([0, 0, 64, 128], SurfaceAlpha::Opaque) else {
++            return;
++        };
++        assert_near(pixel, [64, 0, 0]);
++    }
++
++    #[test]
++    fn straight_surfaces_blend_their_color_by_alpha() {
++        let Some(pixel) = over_white([0, 0, 64, 128], SurfaceAlpha::Straight) else {
++            return;
++        };
++        assert_near(pixel, [159, 127, 127]);
++    }
++
++    #[test]
++    fn premultiplied_surfaces_blend_like_their_straight_color() {
++        let Some(premultiplied) = over_white([0, 0, 32, 128], SurfaceAlpha::Premultiplied) else {
++            return;
++        };
++        let straight = over_white([0, 0, 64, 128], SurfaceAlpha::Straight).unwrap();
++        assert_near(premultiplied, straight);
++        let clear = over_white([0, 0, 0, 0], SurfaceAlpha::Premultiplied).unwrap();
++        assert_near(clear, [255, 255, 255]);
++    }
++}
+diff --git a/crates/gpui_macos/src/shaders.metal b/crates/gpui_macos/src/shaders.metal
+index 4692c8f..9d4fcdf 100644
+--- a/crates/gpui_macos/src/shaders.metal
++++ b/crates/gpui_macos/src/shaders.metal
+@@ -929,8 +929,15 @@ fragment float4 surface_bgra_fragment(SurfaceFragmentInput input [[stage_in]],
+                                       texture2d<float> color_texture
+                                       [[texture(SurfaceInputIndex_YTexture)]]) {
+   constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+-  float4 color = float4(
+-      color_texture.sample(texture_sampler, input.texture_position).rgb, 1.0);
++  float4 sample = color_texture.sample(texture_sampler, input.texture_position);
++  float4 color = float4(sample.rgb, 1.0);
++  if (surfaces[0].alpha == 1) {
++    color = sample;
++  } else if (surfaces[0].alpha == 2) {
++    // The blend takes straight color; filtering stayed premultiplied.
++    color = sample.a > 0. ? float4(sample.rgb / sample.a, sample.a)
++                          : float4(0.);
++  }
+   color.a *= surface_corner_alpha(input.position.xy, surfaces[0]);
+   return color;
+ }

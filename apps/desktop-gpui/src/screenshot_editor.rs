@@ -316,7 +316,7 @@ pub async fn run_still_renderer(
     source: LoadedSource,
     mut config_rx: tokio::sync::watch::Receiver<ConfigUpdate>,
     mut export_rx: tokio::sync::mpsc::Receiver<ExportRequest>,
-    frame_tx: flume::Sender<(RenderedFrame, u64)>,
+    frame_tx: flume::Sender<(StillFrame, u64)>,
     setup_tx: flume::Sender<Result<(), String>>,
 ) {
     let options = RenderOptions {
@@ -355,6 +355,8 @@ pub async fn run_still_renderer(
         constants.is_software_adapter,
     );
 
+    #[cfg(target_os = "macos")]
+    let mut on_gpu = !constants.is_software_adapter;
     let mut dirty = true;
     loop {
         if dirty {
@@ -362,16 +364,27 @@ pub async fn run_still_renderer(
             let update = config_rx.borrow_and_update().clone();
             let preview =
                 if let Some(stride) = unstyled_capture_stride(&decoded, &update.config, limit) {
-                    Ok(RenderedFrame {
+                    Ok(StillFrame::Rows(RenderedFrame {
                         data: source.rgba.clone(),
                         width: source.width,
                         height: source.height,
                         padded_bytes_per_row: stride,
                         frame_number: 0,
                         target_time_ns: 0,
-                    })
+                    }))
                 } else {
-                    render_still(
+                    #[cfg(target_os = "macos")]
+                    let rendered = render_preview(
+                        &constants,
+                        &mut frame_renderer,
+                        &mut layers,
+                        &decoded,
+                        &update.config,
+                        &mut on_gpu,
+                    )
+                    .await;
+                    #[cfg(not(target_os = "macos"))]
+                    let rendered = render_still(
                         &constants,
                         &mut frame_renderer,
                         &mut layers,
@@ -380,6 +393,8 @@ pub async fn run_still_renderer(
                         None,
                     )
                     .await
+                    .map(StillFrame::Rows);
+                    rendered
                 };
             match preview {
                 Ok(frame) => {
@@ -433,8 +448,69 @@ async fn render_still(
     config: &ProjectConfiguration,
     resolution_base: Option<cap_project::XY<u32>>,
 ) -> Result<RenderedFrame, String> {
-    // The source becomes one texture: past the device's limit wgpu fails the
-    // allocation and the frame's readback panics, so refuse it here instead.
+    fits_one_texture(constants, source)?;
+    let (segment_frames, uniforms) = still_inputs(constants, source, config, resolution_base);
+    let mut frame = frame_renderer
+        .render_immediate(
+            segment_frames,
+            uniforms,
+            &cap_project::CursorEvents::default(),
+            true,
+            layers,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    restore_still_alpha(&mut frame, &config.background.source);
+    Ok(frame)
+}
+
+/// The macOS preview's render: the still stays on the GPU, drawn into an
+/// IOSurface the window composites as it is, so no frame is read back,
+/// demultiplied or uploaded again per edit. The first time that path fails,
+/// `on_gpu` turns off and this preview reads its frames back from then on,
+/// rather than retrying the surface on every edit.
+#[cfg(target_os = "macos")]
+async fn render_preview(
+    constants: &RenderVideoConstants,
+    frame_renderer: &mut FrameRenderer<'_>,
+    layers: &mut RendererLayers,
+    source: &DecodedFrame,
+    config: &ProjectConfiguration,
+    on_gpu: &mut bool,
+) -> Result<StillFrame, String> {
+    if *on_gpu {
+        fits_one_texture(constants, source)?;
+        let (segment_frames, uniforms) = still_inputs(constants, source, config, None);
+        match frame_renderer
+            .render_immediate_bgra_surface(
+                segment_frames,
+                uniforms,
+                &cap_project::CursorEvents::default(),
+                true,
+                layers,
+            )
+            .await
+        {
+            Ok(frame) => {
+                return Ok(StillFrame::Surface(SurfaceShot {
+                    frame: Arc::new(frame),
+                    premultiplied: renders_premultiplied(&config.background.source),
+                }));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "screenshot surface render failed, reading frames back");
+                *on_gpu = false;
+            }
+        }
+    }
+    render_still(constants, frame_renderer, layers, source, config, None)
+        .await
+        .map(StillFrame::Rows)
+}
+
+/// The source becomes one texture: past the device's limit wgpu fails the
+/// allocation and the frame's readback panics, so refuse it here instead.
+fn fits_one_texture(constants: &RenderVideoConstants, source: &DecodedFrame) -> Result<(), String> {
     let limit = constants.device.limits().max_texture_dimension_2d;
     crate::screenshot_canvas::note_gpu_texture_limit(limit);
     if source.width() > limit || source.height() > limit {
@@ -443,6 +519,17 @@ async fn render_still(
             source.height(),
         ));
     }
+    Ok(())
+}
+
+/// What one render of the still draws from: the source as frame 0 at 30fps
+/// with no cursor and a zoom timeline precomputed to that one frame.
+fn still_inputs(
+    constants: &RenderVideoConstants,
+    source: &DecodedFrame,
+    config: &ProjectConfiguration,
+    resolution_base: Option<cap_project::XY<u32>>,
+) -> (DecodedSegmentFrames, ProjectUniforms) {
     let segment_frames = DecodedSegmentFrames {
         screen_size: cap_project::XY::new(source.width(), source.height()),
         screen_frame: Some(source.clone()),
@@ -477,25 +564,23 @@ async fn render_still(
         0.0,
         &zoom_timeline,
     );
-
-    let mut frame = frame_renderer
-        .render_immediate(segment_frames, uniforms, &cursor_events, true, layers)
-        .await
-        .map_err(|e| e.to_string())?;
-    restore_still_alpha(&mut frame, &config.background.source);
-    Ok(frame)
+    (segment_frames, uniforms)
 }
 
-fn restore_still_alpha(frame: &mut RenderedFrame, source: &BackgroundSource) {
-    // The display blends into premultiplied color or clear targets. Real image
-    // backgrounds are copied as straight RGBA and cannot use this conversion.
-    let premultiplied = match source {
+/// The display blends into premultiplied color or clear targets. Real image
+/// backgrounds are copied as straight RGBA and cannot use this conversion.
+fn renders_premultiplied(source: &BackgroundSource) -> bool {
+    match source {
         BackgroundSource::Color { alpha, .. } => *alpha < 255,
         BackgroundSource::Image { path } | BackgroundSource::Wallpaper { path } => {
             path.as_deref().is_none_or(str::is_empty)
         }
         BackgroundSource::Gradient { .. } | BackgroundSource::AnimatedGradient { .. } => false,
-    };
+    }
+}
+
+fn restore_still_alpha(frame: &mut RenderedFrame, source: &BackgroundSource) {
+    let premultiplied = renders_premultiplied(source);
     let stride = frame.padded_bytes_per_row as usize;
     let row_bytes = frame.width as usize * 4;
     if !premultiplied || row_bytes == 0 || stride < row_bytes {
@@ -1138,10 +1223,9 @@ pub struct ScreenshotEditorWindow {
     /// renders.
     pub(crate) exporting: bool,
     pub(crate) export_status: ExportStatus,
-    /// The latest GPU frame, already BGRA in gpui's atlas format. `Preview.tsx`
-    /// reads the preview canvas back to blur/pixelate mask regions
-    /// (`:537-687`); the mask overlay resamples these same pixels.
-    pub(crate) frame: Option<Arc<RenderImage>>,
+    pub(crate) frame: Option<ShownFrame>,
+    /// Paints the frames that arrive as rows.
+    preview: gpui::StreamingImage,
     pub(crate) mask_frame_revision: u64,
     pub(crate) frame_size: (f32, f32),
     /// `originalImageSize` -- the source PNG's dimensions, which the crop
@@ -1243,6 +1327,7 @@ impl ScreenshotEditorWindow {
             exporting: false,
             export_status: ExportStatus::Idle,
             frame: None,
+            preview: gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8),
             mask_frame_revision: 0,
             frame_size: (1., 1.),
             image_size: None,
@@ -1436,20 +1521,32 @@ impl ScreenshotEditorWindow {
     /// with it, so the window opens complete.
     pub(crate) fn prime_first_frame(
         &mut self,
-        image: Arc<RenderImage>,
+        rows: FrameRows,
         size: (u32, u32),
         config: ProjectConfiguration,
     ) {
         self.project = config;
         self.image_size = Some(size);
         self.frame_size = (size.0.max(1) as f32, size.1.max(1) as f32);
-        self.frame = Some(image);
-        self.ready = true;
+        self.ready = self.show_frame(rows, size);
     }
 
-    pub fn frame_arrived(
+    pub(crate) fn show_frame(&mut self, frame: impl Into<PreviewFrame>, size: (u32, u32)) -> bool {
+        match present(&self.preview, frame.into(), size) {
+            Ok(shown) => {
+                self.frame = Some(shown);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a screenshot frame could not be shown");
+                false
+            }
+        }
+    }
+
+    pub(crate) fn frame_arrived(
         &mut self,
-        image: Arc<RenderImage>,
+        frame: impl Into<PreviewFrame>,
         size: (u32, u32),
         revision: u64,
         window: &mut Window,
@@ -1473,8 +1570,7 @@ impl ScreenshotEditorWindow {
         };
         // Before the first frame there is no overlay to keep over an older
         // one: the skeleton stays until the frame for this layout.
-        if !current && self.frame.is_none() {
-            let _ = window.drop_image(image);
+        if (!current && self.frame.is_none()) || !self.show_frame(frame, size) {
             return;
         }
         let moved = current && self.rescale_annotations_for(next);
@@ -1489,9 +1585,6 @@ impl ScreenshotEditorWindow {
             .checked_add(1)
             .expect("frame revision");
         self.ready = true;
-        if let Some(previous) = self.frame.replace(image) {
-            let _ = window.drop_image(previous);
-        }
         // The content rect moves with the frame, so every mask is re-clipped
         // into it (`AnnotationLayer.tsx:88-141`) before the overlays resample.
         // A new frame never deletes one: a saved redaction stays saved.
@@ -4378,7 +4471,8 @@ impl ScreenshotEditorWindow {
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let geometry = self.preview_geometry();
-        let frame = self.frame.clone();
+        let shown = self.frame.is_some();
+        let painted = (self.frame.clone(), self.preview.clone());
         let checker = self.checker.clone();
         let area_cell = self.preview_area.clone();
         let viewport_cell = self.viewport.clone();
@@ -4457,7 +4551,7 @@ impl ScreenshotEditorWindow {
                     .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
                         this.preview_pinch(event, window, cx);
                     }))
-                    .children(match (&self.error, frame, geometry) {
+                    .children(match (&self.error, shown, geometry) {
                         (Some(message), _, _) => Some(
                             div()
                                 .text_size(px(13.))
@@ -4465,7 +4559,7 @@ impl ScreenshotEditorWindow {
                                 .child(message.clone())
                                 .into_any_element(),
                         ),
-                        (None, Some(frame), Some(geometry)) => Some(
+                        (None, true, Some(geometry)) => Some(
                             // The `size`d viewport, centred, with the content
                             // wrapper placed inside it (`Preview.tsx:700-788`).
                             div()
@@ -4530,7 +4624,21 @@ impl ScreenshotEditorWindow {
                                             .absolute()
                                             .size_full(),
                                         )
-                                        .child(img(frame).size_full())
+                                        .child(
+                                            canvas(
+                                                |_, _, _| {},
+                                                move |bounds, _, window, _cx| {
+                                                    let (frame, preview) = &painted;
+                                                    paint_preview(
+                                                        frame.as_ref(),
+                                                        preview,
+                                                        bounds,
+                                                        window,
+                                                    );
+                                                },
+                                            )
+                                            .size_full(),
+                                        )
                                         .children(self.render_annotation_layer(
                                             geometry.scaled,
                                             image_rect,
@@ -5013,6 +5121,38 @@ fn checkerboard_tile() -> Arc<RenderImage> {
     crate::library::rgba_to_render_image(tile)
 }
 
+/// The frame drawn the way `img` drew it: contained in `bounds`, centred.
+fn paint_preview(
+    frame: Option<&ShownFrame>,
+    preview: &gpui::StreamingImage,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let Some(frame) = frame else {
+        return;
+    };
+    let fitted = gpui::ObjectFit::Contain.get_bounds(bounds, frame.size());
+    match frame {
+        ShownFrame::Rows(_) => {
+            let _ = window.paint_streaming_image_fitted(
+                fitted,
+                fitted,
+                gpui::Corners::default(),
+                preview,
+                false,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        ShownFrame::Surface(shot) => window.paint_surface_with_alpha(
+            fitted,
+            fitted,
+            gpui::Corners::default(),
+            shot.pixel_buffer(),
+            shot.alpha(),
+        ),
+    }
+}
+
 /// Tile the cached checkerboard across `bounds`. One `paint_image` per tile,
 /// clipped by a content mask so the edges are cropped rather than squashed.
 fn paint_checkerboard(window: &mut Window, bounds: Bounds<Pixels>, tile: Arc<RenderImage>) {
@@ -5237,21 +5377,279 @@ pub fn first_frame_source(source: &LoadedSource) -> Option<(Arc<Vec<u8>>, (u32, 
     renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
 }
 
-/// [`first_frame_source`] as a displayable image (BGRA, as frames are).
-pub fn first_frame_image(
-    rgba: Arc<Vec<u8>>,
+/// One render of the still, as the renderer hands it over.
+pub enum StillFrame {
+    /// Straight RGBA rows: the source itself, or a render read back.
+    Rows(RenderedFrame),
+    /// A render left on the GPU, which the window draws as it is.
+    #[cfg(target_os = "macos")]
+    Surface(SurfaceShot),
+}
+
+impl StillFrame {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Rows(frame) => (frame.width, frame.height),
+            #[cfg(target_os = "macos")]
+            Self::Surface(shot) => shot.size(),
+        }
+    }
+}
+
+/// A frame on its way to the preview.
+pub(crate) enum PreviewFrame {
+    Rows(FrameRows),
+    #[cfg(target_os = "macos")]
+    Surface(SurfaceShot),
+}
+
+impl From<FrameRows> for PreviewFrame {
+    fn from(rows: FrameRows) -> Self {
+        Self::Rows(rows)
+    }
+}
+
+impl From<StillFrame> for PreviewFrame {
+    fn from(frame: StillFrame) -> Self {
+        match frame {
+            StillFrame::Rows(frame) => Self::Rows(FrameRows::rendered(frame)),
+            #[cfg(target_os = "macos")]
+            StillFrame::Surface(shot) => Self::Surface(shot),
+        }
+    }
+}
+
+/// The frame on screen. `Preview.tsx` reads the preview canvas back to
+/// blur/pixelate mask regions (`:537-687`); the mask overlay, the color
+/// picker and highlight snapping read these same pixels.
+#[derive(Clone)]
+pub(crate) enum ShownFrame {
+    Rows(gpui::StreamFrame),
+    #[cfg(target_os = "macos")]
+    Surface(SurfaceShot),
+}
+
+impl ShownFrame {
+    pub(crate) fn size(&self) -> gpui::Size<gpui::DevicePixels> {
+        match self {
+            Self::Rows(frame) => frame.size(),
+            #[cfg(target_os = "macos")]
+            Self::Surface(shot) => {
+                let (width, height) = shot.size();
+                gpui::size(
+                    gpui::DevicePixels(i32::try_from(width).unwrap_or(i32::MAX)),
+                    gpui::DevicePixels(i32::try_from(height).unwrap_or(i32::MAX)),
+                )
+            }
+        }
+    }
+
+    /// One pixel, as straight `[r, g, b]`.
+    pub(crate) fn rgb(&self, x: usize, y: usize) -> Option<[u8; 3]> {
+        self.with_pixels(|pixel| pixel(x, y)).flatten()
+    }
+
+    /// Runs `read` with a sampler of single pixels as straight `[r, g, b]`,
+    /// `None` outside the frame. A surface stays locked for the whole read,
+    /// so sampling many pixels locks it once.
+    pub(crate) fn with_pixels<R>(
+        &self,
+        read: impl FnOnce(&dyn Fn(usize, usize) -> Option<[u8; 3]>) -> R,
+    ) -> Option<R> {
+        let size = self.size();
+        let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let at = move |x: usize, y: usize, stride: usize| {
+            (x < width && y < height)
+                .then(|| y.checked_mul(stride)?.checked_add(x.checked_mul(4)?))
+                .flatten()
+        };
+        match self {
+            Self::Rows(frame) => {
+                let (bytes, stride) = (frame.bytes(), frame.stride());
+                Some(read(&|x, y| {
+                    let start = at(x, y, stride)?;
+                    let pixel = bytes.get(start..start + 3)?;
+                    Some([pixel[0], pixel[1], pixel[2]])
+                }))
+            }
+            #[cfg(target_os = "macos")]
+            Self::Surface(shot) => shot.read(|bytes, stride| {
+                Some(read(&|x, y| {
+                    let start = at(x, y, stride)?;
+                    let pixel = bytes.get(start..start + 4)?;
+                    let mut rgba = [pixel[2], pixel[1], pixel[0], pixel[3]];
+                    if shot.premultiplied {
+                        cap_gpui_kernels::screenshot::demultiply(&mut rgba);
+                    }
+                    Some([rgba[0], rgba[1], rgba[2]])
+                }))
+            }),
+        }
+    }
+
+    /// The whole frame as packed straight RGBA.
+    pub(crate) fn packed_rgba(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let size = self.size();
+        let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let row = width * 4;
+        match self {
+            Self::Rows(frame) if frame.stride() == row => frame
+                .bytes()
+                .get(..row * height)
+                .map(std::borrow::Cow::Borrowed),
+            Self::Rows(frame) => {
+                cap_gpui_kernels::frame::unpad_rows(frame.bytes(), row, frame.stride(), height)
+                    .map(std::borrow::Cow::Owned)
+            }
+            #[cfg(target_os = "macos")]
+            Self::Surface(shot) => shot.packed_rgba().map(std::borrow::Cow::Owned),
+        }
+    }
+}
+
+/// A render in a BGRA IOSurface. Its color is premultiplied over a
+/// transparent background and straight over an image, as
+/// [`renders_premultiplied`] says.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct SurfaceShot {
+    frame: Arc<cap_rendering::SurfaceFrame>,
+    premultiplied: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl SurfaceShot {
+    fn size(&self) -> (u32, u32) {
+        (self.frame.width, self.frame.height)
+    }
+
+    fn alpha(&self) -> gpui::SurfaceAlpha {
+        if self.premultiplied {
+            gpui::SurfaceAlpha::Premultiplied
+        } else {
+            gpui::SurfaceAlpha::Straight
+        }
+    }
+
+    fn pixel_buffer(&self) -> core_video::pixel_buffer::CVPixelBuffer {
+        use core_foundation::base::TCFType as _;
+        use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
+        let raw =
+            self.frame.pixel_buffer.as_ref() as *const cidre::cv::PixelBuf as CVPixelBufferRef;
+        unsafe { CVPixelBuffer::wrap_under_get_rule(raw) }
+    }
+
+    /// Runs `read` over the surface's BGRA rows and their stride while the
+    /// buffer is locked for reading.
+    fn read<R>(&self, read: impl FnOnce(&[u8], usize) -> Option<R>) -> Option<R> {
+        use core_video::pixel_buffer::{kCVPixelBufferLock_ReadOnly, kCVPixelFormatType_32BGRA};
+        let buffer = self.pixel_buffer();
+        let (width, height) = (buffer.get_width(), buffer.get_height());
+        let stride = buffer.get_bytes_per_row();
+        let required = height
+            .checked_sub(1)?
+            .checked_mul(stride)?
+            .checked_add(width.checked_mul(4)?)?;
+        if buffer.get_pixel_format() != kCVPixelFormatType_32BGRA
+            || stride < width * 4
+            || required > buffer.get_data_size()
+            || buffer.lock_base_address(kCVPixelBufferLock_ReadOnly) != 0
+        {
+            return None;
+        }
+        let base = unsafe { buffer.get_base_address() }.cast::<u8>();
+        let result = if base.is_null() {
+            None
+        } else {
+            let bytes = unsafe { std::slice::from_raw_parts(base, required) };
+            read(bytes, stride)
+        };
+        if buffer.unlock_base_address(kCVPixelBufferLock_ReadOnly) != 0 {
+            return None;
+        }
+        result
+    }
+
+    fn packed_rgba(&self) -> Option<Vec<u8>> {
+        let (width, height) = self.size();
+        self.read(|data, stride| {
+            let mut rgba = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
+                data,
+                width as usize,
+                stride,
+                height as usize,
+            )?;
+            if self.premultiplied {
+                cap_gpui_kernels::screenshot::demultiply(&mut rgba);
+            }
+            Some(rgba)
+        })
+    }
+}
+
+/// Straight RGBA rows, `stride` bytes apart: a rendered frame's readback or
+/// the decoded source, shown as they are.
+pub(crate) struct FrameRows {
+    pub(crate) data: Arc<Vec<u8>>,
+    pub(crate) stride: usize,
+}
+
+impl FrameRows {
+    fn rendered(frame: RenderedFrame) -> Self {
+        Self {
+            stride: frame.padded_bytes_per_row as usize,
+            data: frame.data,
+        }
+    }
+}
+
+/// [`first_frame_source`] as rows to show, when the source holds the whole
+/// image.
+pub fn first_frame_rows(rgba: Arc<Vec<u8>>, (width, height): (u32, u32)) -> Option<FrameRows> {
+    let stride = (width as usize).checked_mul(4)?;
+    let whole = stride.checked_mul(height as usize)?;
+    (whole > 0 && rgba.len() >= whole).then_some(FrameRows { data: rgba, stride })
+}
+
+/// Puts `frame` on screen: rows go to the preview's streaming texture, and a
+/// surface replaces them, so the texture lets its last rows go.
+fn present(
+    preview: &gpui::StreamingImage,
+    frame: PreviewFrame,
+    size: (u32, u32),
+) -> anyhow::Result<ShownFrame> {
+    match frame {
+        PreviewFrame::Rows(rows) => {
+            use anyhow::Context as _;
+            stream_rows(preview, rows, size)?;
+            preview
+                .current()
+                .map(ShownFrame::Rows)
+                .context("the streamed frame is not current")
+        }
+        #[cfg(target_os = "macos")]
+        PreviewFrame::Surface(shot) => {
+            preview.clear();
+            Ok(ShownFrame::Surface(shot))
+        }
+    }
+}
+
+/// Hands `rows` to the preview texture: moved when nothing else holds them,
+/// copied when the source shares them.
+fn stream_rows(
+    stream: &gpui::StreamingImage,
+    rows: FrameRows,
     (width, height): (u32, u32),
-) -> Option<Arc<RenderImage>> {
-    let bgra = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
-        &rgba,
-        width as usize,
-        (width as usize).checked_mul(4)?,
-        height as usize,
-    )?;
-    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec::smallvec![
-        image::Frame::new(buffer)
-    ])))
+) -> anyhow::Result<()> {
+    let size = gpui::size(
+        gpui::DevicePixels(i32::try_from(width)?),
+        gpui::DevicePixels(i32::try_from(height)?),
+    );
+    match Arc::try_unwrap(rows.data) {
+        Ok(data) => stream.set_frame(size, rows.stride, data).map(drop),
+        Err(data) => stream.copy_frame(size, rows.stride, &data),
+    }
 }
 
 pub fn load_screenshot_project(
@@ -5363,23 +5761,17 @@ pub(crate) async fn run_renderer(
     // window). Where that frame is the source image itself, the decoded
     // source shows first, so the editor appears with its final layout at
     // once; the rendered frame then replaces it at the same size.
-    if let Some((rgba, size)) = placeholder {
-        let image = cx
-            .background_executor()
-            .spawn(async move { first_frame_image(rgba, size) })
-            .await;
-        if let Some(image) = image {
-            handle
-                .update(cx, |view, window, cx| {
-                    if view.canvas.renderer_generation == generation && view.frame.is_none() {
-                        tracing::info!("screenshot editor showing the source while it renders");
-                        view.frame_arrived(image, size, 0, window, cx);
-                    } else {
-                        let _ = window.drop_image(image);
-                    }
-                })
-                .ok();
-        }
+    if let Some((rows, size)) =
+        placeholder.and_then(|(rgba, size)| Some((first_frame_rows(rgba, size)?, size)))
+    {
+        handle
+            .update(cx, |view, window, cx| {
+                if view.canvas.renderer_generation == generation && view.frame.is_none() {
+                    tracing::info!("screenshot editor showing the source while it renders");
+                    view.frame_arrived(rows, size, 0, window, cx);
+                }
+            })
+            .ok();
     }
 
     if let Ok(Err(message)) = setup_rx.recv_async().await {
@@ -5391,15 +5783,7 @@ pub(crate) async fn run_renderer(
 
     while let Ok(frame) = frame_rx.recv_async().await {
         let (frame, revision) = latest_frame(frame, &frame_rx);
-        let size = (frame.width, frame.height);
-        let image = cx
-            .background_executor()
-            .spawn(async move { crate::editor_window::frame_image(&frame) })
-            .await;
-        let Some(image) = image else {
-            tracing::warn!("a rendered screenshot frame could not be converted for display");
-            continue;
-        };
+        let size = frame.size();
         tracing::debug!(
             revision,
             width = size.0,
@@ -5408,10 +5792,9 @@ pub(crate) async fn run_renderer(
         );
         let current = handle.update(cx, |view, window, cx| {
             if view.canvas.renderer_generation != generation {
-                let _ = window.drop_image(image);
                 return false;
             }
-            view.frame_arrived(image, size, revision, window, cx);
+            view.frame_arrived(frame, size, revision, window, cx);
             true
         });
         if !matches!(current, Ok(true)) {
@@ -5718,24 +6101,49 @@ mod tests {
     }
 
     #[test]
-    fn the_source_placeholder_is_bgra_at_the_source_size() {
+    fn the_source_placeholder_streams_the_sources_own_rows() {
         let mut source = synthetic_source(2, 1);
         assert!(first_frame_source(&source).is_none());
         source.config.annotations.clear();
         source.rgba = Arc::new(vec![10, 20, 30, 255, 40, 50, 60, 128]);
         let (rgba, size) = first_frame_source(&source).unwrap();
         assert!(Arc::ptr_eq(&rgba, &source.rgba));
-        let image = first_frame_image(rgba, size).unwrap();
+        let rows = first_frame_rows(rgba, size).unwrap();
+        assert_eq!(rows.stride, 8);
+        assert!(Arc::ptr_eq(&rows.data, &source.rgba));
+
+        let stream = gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8);
+        stream_rows(&stream, rows, size).unwrap();
+        let shown = stream.current().unwrap();
         assert_eq!(
-            image.size(0),
+            shown.size(),
             gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1))
         );
-        assert_eq!(
-            image.as_bytes(0).unwrap(),
-            &[30, 20, 10, 255, 60, 50, 40, 128]
-        );
+        assert_eq!(shown.bytes(), &[10, 20, 30, 255, 40, 50, 60, 128]);
         assert_eq!(source.rgba.as_slice(), &[10, 20, 30, 255, 40, 50, 60, 128]);
-        assert!(first_frame_image(Arc::new(vec![0; 4]), size).is_none());
+        assert!(first_frame_rows(Arc::new(vec![0; 4]), size).is_none());
+    }
+
+    #[test]
+    fn a_rendered_frame_streams_its_padded_rows_without_a_copy() {
+        let (width, height, stride) = (3u32, 2u32, 256u32);
+        let data: Vec<u8> = (0..stride as usize * height as usize)
+            .map(|index| index as u8)
+            .collect();
+        let address = data.as_ptr();
+        let frame = RenderedFrame {
+            data: Arc::new(data),
+            width,
+            height,
+            padded_bytes_per_row: stride,
+            frame_number: 0,
+            target_time_ns: 0,
+        };
+        let stream = gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8);
+        stream_rows(&stream, FrameRows::rendered(frame), (width, height)).unwrap();
+        let shown = stream.current().unwrap();
+        assert_eq!(shown.stride(), stride as usize);
+        assert_eq!(shown.bytes().as_ptr(), address);
     }
 
     #[test]
@@ -6249,6 +6657,9 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             setup_rx.recv_async().await.unwrap().unwrap();
             let (frame, _) = frame_rx.recv_async().await.unwrap();
+            let StillFrame::Rows(frame) = frame else {
+                panic!("an unstyled capture is shown from its own rows");
+            };
             assert_eq!((frame.width, frame.height), (640, 360));
             assert!(Arc::ptr_eq(&frame.data, &expected));
             let preview = cap_gpui_kernels::frame::unpad_rows(
@@ -6297,13 +6708,138 @@ mod tests {
                 .unwrap();
             let (frame, revision) = frame_rx.recv_async().await.unwrap();
             assert_eq!(revision, 1);
-            assert!(!Arc::ptr_eq(&frame.data, &expected));
-            assert_eq!(&frame.data[4..8], &expected[4..8]);
+            assert!(
+                !matches!(&frame, StillFrame::Rows(rows) if Arc::ptr_eq(&rows.data, &expected))
+            );
+            assert_eq!(&still_rgba(frame)[4..8], &expected[4..8]);
             drop(export_tx);
             renderer.await.unwrap();
         })
         .await
         .expect("screenshot renderer timed out");
+    }
+
+    /// The macOS preview draws the still from an IOSurface instead of reading
+    /// it back. What the editor reads from that surface -- masks, the color
+    /// picker, highlight snapping -- is the readback's pixels exactly, for
+    /// premultiplied, straight and opaque renders alike.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_surface_preview_reads_the_same_pixels_as_the_readback() {
+        let mut source = synthetic_source(321, 203);
+        for (index, pixel) in Arc::make_mut(&mut source.rgba)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            pixel[3] = ((index * 13) % 256) as u8;
+        }
+        let options = RenderOptions {
+            screen_size: cap_project::XY::new(source.width, source.height),
+            camera_size: None,
+            preserve_screen_alpha: true,
+        };
+        let constants = RenderVideoConstants::from_shared_device(
+            crate::app_windows::shared_wgpu_device().await.unwrap(),
+            options,
+            source.studio_meta.clone(),
+            source.meta.clone(),
+            Arc::new(cap_rendering::BackgroundTextureCache::default()),
+        );
+        let decoded = DecodedFrame::new_with_arc(source.rgba.clone(), source.width, source.height);
+        let mut frame_renderer = FrameRenderer::new(&constants);
+        let mut layers = RendererLayers::new_with_options(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+        );
+        for background in [
+            BackgroundSource::Color {
+                value: [255, 255, 255],
+                alpha: 0,
+            },
+            BackgroundSource::Color {
+                value: [40, 90, 200],
+                alpha: 128,
+            },
+            BackgroundSource::Color {
+                value: [40, 90, 200],
+                alpha: 255,
+            },
+            BackgroundSource::Gradient {
+                from: [10, 20, 30],
+                to: [200, 100, 50],
+                angle: 45,
+                noise_intensity: None,
+                noise_scale: None,
+                animated: None,
+                animation_speed: None,
+            },
+        ] {
+            let mut config = source.config.clone();
+            config.background.source = background.clone();
+            config.background.padding = 12.;
+            config.background.rounding = 30.;
+            let read_back = render_still(
+                &constants,
+                &mut frame_renderer,
+                &mut layers,
+                &decoded,
+                &config,
+                None,
+            )
+            .await
+            .unwrap();
+            let (width, height) = (read_back.width, read_back.height);
+            let mut on_gpu = true;
+            let preview = render_preview(
+                &constants,
+                &mut frame_renderer,
+                &mut layers,
+                &decoded,
+                &config,
+                &mut on_gpu,
+            )
+            .await
+            .unwrap();
+            assert!(on_gpu);
+            let StillFrame::Surface(shot) = preview else {
+                panic!("the macOS preview stays on the GPU");
+            };
+            assert_eq!(shot.size(), (width, height));
+            let rows = still_rgba(StillFrame::Rows(read_back));
+            let shown = ShownFrame::Surface(shot);
+            assert_eq!(
+                shown.packed_rgba().unwrap().as_ref(),
+                rows.as_slice(),
+                "{background:?}"
+            );
+            for (x, y) in [(0, 0), (width as usize / 2, height as usize / 2), (40, 17)] {
+                let at = (y * width as usize + x) * 4;
+                assert_eq!(
+                    shown.rgb(x, y),
+                    Some([rows[at], rows[at + 1], rows[at + 2]]),
+                    "{background:?} at {x},{y}"
+                );
+            }
+            assert_eq!(shown.rgb(width as usize, 0), None);
+        }
+    }
+
+    /// A rendered still as packed straight RGBA, however it arrived.
+    fn still_rgba(frame: StillFrame) -> Vec<u8> {
+        match frame {
+            StillFrame::Rows(frame) => cap_gpui_kernels::frame::unpad_rows(
+                &frame.data,
+                frame.width as usize * 4,
+                frame.padded_bytes_per_row as usize,
+                frame.height as usize,
+            )
+            .unwrap(),
+            #[cfg(target_os = "macos")]
+            StillFrame::Surface(shot) => shot.packed_rgba().unwrap(),
+        }
     }
 
     struct DragResult {
@@ -6330,7 +6866,9 @@ mod tests {
         ));
         setup_rx.recv_async().await.unwrap().unwrap();
         let (first, _) = frame_rx.recv_async().await.unwrap();
-        assert!(crate::editor_window::frame_image(&first).is_some());
+        let preview = gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8);
+        let size = first.size();
+        let mut shown = present(&preview, first.into(), size).unwrap();
 
         let renders = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let render_ms = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -6342,12 +6880,8 @@ mod tests {
                 (renders.clone(), render_ms.clone(), sent_at.clone());
             tokio::spawn(async move {
                 while let Ok((frame, revision)) = frame_rx.recv_async().await {
-                    let image = tokio::task::spawn_blocking(move || {
-                        crate::editor_window::frame_image(&frame)
-                    })
-                    .await
-                    .unwrap();
-                    assert!(image.is_some());
+                    let size = frame.size();
+                    shown = present(&preview, frame.into(), size).unwrap();
                     if let Some(sent) = sent_at.lock().unwrap().remove(&revision) {
                         render_ms
                             .lock()
@@ -6356,6 +6890,7 @@ mod tests {
                     }
                     renders.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                drop(shown);
             })
         };
 
@@ -6594,9 +7129,12 @@ mod tests {
         let shown = editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = crate::screenshot_canvas::apply::frame_layout((200, 100), &editor.project);
             let image = image::RgbaImage::new(frame.0 as u32, frame.1 as u32);
-            let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image)]));
+            let rows = FrameRows {
+                data: Arc::new(image.into_raw()),
+                stride: frame.0 as usize * 4,
+            };
             let revision = editor.revision;
-            editor.frame_arrived(image, (frame.0 as u32, frame.1 as u32), revision, window, cx);
+            editor.frame_arrived(rows, (frame.0 as u32, frame.1 as u32), revision, window, cx);
             on_capture(&editor.project)
         });
         assert!(close(shown, before), "the first frame moves nothing: {shown:?} vs {before:?}");
