@@ -219,11 +219,11 @@ pub async fn render_preview_with_config(
 /// Everything a preview frame needs, borrowed from whichever owner already
 /// holds the decoders and GPU pipelines.
 struct PreviewSource<'a> {
-    project_config: &'a ProjectConfiguration,
-    render_constants: &'a RenderVideoConstants,
+    render_constants: &'a Arc<RenderVideoConstants>,
     segments: Vec<PreviewSegment<'a>>,
     total_duration: f64,
     layers_cache: Option<&'a std::sync::Mutex<Option<RendererLayers>>>,
+    renderer_cache: Option<&'a std::sync::Mutex<Option<FrameRenderer<'static>>>>,
     zoom_cache: Option<&'a ZoomTimelineCache>,
 }
 
@@ -250,58 +250,539 @@ impl PreviewSegment<'_> {
     }
 }
 
-async fn render_preview_with_base(
-    exporter_base: ExporterBase,
-    frame_time: f64,
-    settings: ExportPreviewSettings,
-) -> Result<ExportPreviewResult, ExportError> {
-    let total_duration = cap_rendering::get_duration(
-        &exporter_base.recordings,
-        &exporter_base.recording_meta,
-        &exporter_base.studio_meta,
-        &exporter_base.project_config,
-    );
-    let source = PreviewSource {
-        project_config: &exporter_base.project_config,
-        render_constants: &exporter_base.render_constants,
-        segments: exporter_base
-            .segments
-            .iter()
-            .map(|segment| PreviewSegment {
-                decoders: &segment.decoders,
-                cursor: &segment.cursor,
-                hover_changes: &segment.hover_changes,
-                cursor_timelines: None,
-            })
-            .collect(),
-        total_duration,
-        layers_cache: None,
-        zoom_cache: None,
-    };
-    render_preview_frame(source, frame_time, settings).await
+pub const DISPLAY_PREVIEW_MAX_DIMENSION: u32 = 1280;
+const PREVIEW_RESULT_CACHE_CAPACITY: usize = 32;
+const PREVIEW_RESULT_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportPreviewRenderOptions {
+    pub max_dimension: Option<u32>,
+    pub use_cache: bool,
 }
 
-/// Render the preview through an open editor's decoders and GPU pipelines
-/// instead of building a fresh exporter (a new wgpu device, every shader, and
-/// a cold decoder per recording segment) for each frame. This is what makes the
-/// export page's preview respond in one frame's worth of work rather than
-/// seconds.
-pub async fn render_preview_with_editor(
+impl ExportPreviewRenderOptions {
+    pub const fn display() -> Self {
+        Self {
+            max_dimension: Some(DISPLAY_PREVIEW_MAX_DIMENSION),
+            use_cache: true,
+        }
+    }
+
+    pub const fn uncached() -> Self {
+        Self {
+            max_dimension: None,
+            use_cache: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EncodedExportPreview {
+    pub jpeg: Arc<[u8]>,
+    pub estimated_size_mb: f64,
+    pub actual_width: u32,
+    pub actual_height: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub frame_render_time_ms: f64,
+    pub total_frames: u32,
+    pub frame_key: u64,
+    pub cache_hit: bool,
+}
+
+impl EncodedExportPreview {
+    pub fn into_legacy_result(self) -> ExportPreviewResult {
+        ExportPreviewResult {
+            jpeg_base64: STANDARD.encode(self.jpeg.as_ref()),
+            estimated_size_mb: self.estimated_size_mb,
+            actual_width: self.actual_width,
+            actual_height: self.actual_height,
+            frame_render_time_ms: self.frame_render_time_ms,
+            total_frames: self.total_frames,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExportPreviewCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+struct PreviewCacheEntry {
+    key: PreviewCacheKey,
+    preview: EncodedExportPreview,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct PreviewResultCache {
+    entries: Vec<PreviewCacheEntry>,
+    hits: u64,
+    misses: u64,
+    bytes: usize,
+}
+
+pub struct ExportPreviewContext {
+    cache: std::sync::Mutex<PreviewResultCache>,
+}
+
+impl Default for ExportPreviewContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExportPreviewContext {
+    pub fn new() -> Self {
+        Self {
+            cache: std::sync::Mutex::new(PreviewResultCache::default()),
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cache = PreviewResultCache::default();
+    }
+
+    pub fn cache_stats(&self) -> ExportPreviewCacheStats {
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ExportPreviewCacheStats {
+            hits: cache.hits,
+            misses: cache.misses,
+            entries: cache.entries.len(),
+            bytes: cache.bytes,
+        }
+    }
+
+    fn lookup(&self, key: &PreviewCacheKey) -> Option<EncodedExportPreview> {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = cache.entries.iter().position(|entry| &entry.key == key) else {
+            cache.misses += 1;
+            return None;
+        };
+        let mut entry = cache.entries.remove(index);
+        entry.preview.cache_hit = true;
+        cache.hits += 1;
+        let preview = entry.preview.clone();
+        cache.entries.push(entry);
+        Some(preview)
+    }
+
+    fn insert(&self, key: PreviewCacheKey, mut preview: EncodedExportPreview) {
+        preview.cache_hit = false;
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = cache.entries.iter().position(|entry| entry.key == key) {
+            let removed = cache.entries.remove(index);
+            cache.bytes = cache.bytes.saturating_sub(removed.bytes);
+        }
+        let bytes = preview.jpeg.len();
+        cache.entries.push(PreviewCacheEntry {
+            key,
+            preview,
+            bytes,
+        });
+        cache.bytes += bytes;
+        while cache.entries.len() > PREVIEW_RESULT_CACHE_CAPACITY
+            || cache.bytes > PREVIEW_RESULT_CACHE_MAX_BYTES
+        {
+            if cache.entries.is_empty() {
+                break;
+            }
+            let removed = cache.entries.remove(0);
+            cache.bytes = cache.bytes.saturating_sub(removed.bytes);
+        }
+    }
+}
+
+struct PreviewSourceKey {
+    editor: usize,
+    recordings: [u64; 2],
+    audio_levels: Option<Arc<cap_rendering::AudioLevels>>,
+    hover_generations: Vec<u64>,
+    cursor_events: Vec<(usize, usize, usize)>,
+}
+
+impl PartialEq for PreviewSourceKey {
+    fn eq(&self, other: &Self) -> bool {
+        let audio_eq = match (&self.audio_levels, &other.audio_levels) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        self.editor == other.editor
+            && self.recordings == other.recordings
+            && audio_eq
+            && self.hover_generations == other.hover_generations
+            && self.cursor_events == other.cursor_events
+    }
+}
+
+impl Eq for PreviewSourceKey {}
+
+impl Clone for PreviewSourceKey {
+    fn clone(&self) -> Self {
+        Self {
+            editor: self.editor,
+            recordings: self.recordings,
+            audio_levels: self.audio_levels.clone(),
+            hover_generations: self.hover_generations.clone(),
+            cursor_events: self.cursor_events.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PreviewCacheKey {
+    project: [u64; 2],
+    source: PreviewSourceKey,
+    frame_number: u32,
+    fps: u32,
+    resolution_base: (u32, u32),
+    render_resolution_base: (u32, u32),
+    image_size: (u32, u32),
+    compression_bpp_bits: u32,
+    cursor_only: bool,
+    gif_quality: Option<(Option<u8>, Option<bool>)>,
+}
+
+impl std::fmt::Debug for PreviewCacheKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewCacheKey")
+            .field("project", &self.project)
+            .field("editor", &self.source.editor)
+            .field("frame_number", &self.frame_number)
+            .field("fps", &self.fps)
+            .field("resolution_base", &self.resolution_base)
+            .field("render_resolution_base", &self.render_resolution_base)
+            .field("image_size", &self.image_size)
+            .field("compression_bpp_bits", &self.compression_bpp_bits)
+            .field("cursor_only", &self.cursor_only)
+            .field("gif_quality", &self.gif_quality)
+            .finish()
+    }
+}
+
+impl PartialEq for PreviewCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.project == other.project
+            && self.source == other.source
+            && self.frame_number == other.frame_number
+            && self.fps == other.fps
+            && self.resolution_base == other.resolution_base
+            && self.render_resolution_base == other.render_resolution_base
+            && self.image_size == other.image_size
+            && self.compression_bpp_bits == other.compression_bpp_bits
+            && self.cursor_only == other.cursor_only
+            && self.gif_quality == other.gif_quality
+    }
+}
+
+impl Eq for PreviewCacheKey {}
+
+impl PreviewCacheKey {
+    fn frame_key(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mix = |hash: &mut u64, value: u64| {
+            *hash ^= value;
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+        };
+        mix(&mut hash, self.project[0]);
+        mix(&mut hash, self.project[1]);
+        mix(&mut hash, self.source.editor as u64);
+        mix(&mut hash, self.source.recordings[0]);
+        mix(&mut hash, self.source.recordings[1]);
+        mix(
+            &mut hash,
+            self.source
+                .audio_levels
+                .as_ref()
+                .map_or(0, |levels| Arc::as_ptr(levels) as usize as u64),
+        );
+        for generation in &self.source.hover_generations {
+            mix(&mut hash, *generation);
+        }
+        for &(ptr, moves, clicks) in &self.source.cursor_events {
+            mix(&mut hash, ptr as u64);
+            mix(&mut hash, moves as u64);
+            mix(&mut hash, clicks as u64);
+        }
+        mix(&mut hash, u64::from(self.frame_number));
+        mix(&mut hash, u64::from(self.fps));
+        mix(
+            &mut hash,
+            u64::from(self.resolution_base.0) << 32 | u64::from(self.resolution_base.1),
+        );
+        mix(
+            &mut hash,
+            u64::from(self.render_resolution_base.0) << 32
+                | u64::from(self.render_resolution_base.1),
+        );
+        mix(
+            &mut hash,
+            u64::from(self.image_size.0) << 32 | u64::from(self.image_size.1),
+        );
+        mix(&mut hash, u64::from(self.compression_bpp_bits));
+        mix(&mut hash, u64::from(self.cursor_only));
+        if let Some((quality, fast)) = self.gif_quality {
+            mix(
+                &mut hash,
+                u64::from(quality.unwrap_or(u8::MAX)) << 8 | u64::from(fast.unwrap_or(false)),
+            );
+        } else {
+            mix(&mut hash, u64::MAX);
+        }
+        hash
+    }
+}
+
+struct PreviewFingerprint {
+    a: u64,
+    b: u64,
+}
+
+impl PreviewFingerprint {
+    fn new() -> Self {
+        Self {
+            a: 0x243f_6a88_85a3_08d3,
+            b: 0x1319_8a2e_0370_7344,
+        }
+    }
+
+    fn mix(&mut self, value: u64) {
+        self.a = (self.a.rotate_left(13) ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.b =
+            (self.b.rotate_left(29) ^ value.rotate_left(7)).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let word: [u8; 8] = chunk.try_into().expect("chunk is eight bytes");
+            self.mix(u64::from_le_bytes(word));
+        }
+        let remainder = chunks.remainder();
+        if !remainder.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..remainder.len()].copy_from_slice(remainder);
+            self.mix(u64::from_le_bytes(tail) ^ ((remainder.len() as u64) << 56));
+        }
+    }
+
+    fn finish(self) -> [u64; 2] {
+        [self.a, self.b]
+    }
+}
+
+struct FingerprintWriter {
+    hasher: PreviewFingerprint,
+    buffer: [u8; 1024],
+    len: usize,
+}
+
+impl FingerprintWriter {
+    fn new() -> Self {
+        Self {
+            hasher: PreviewFingerprint::new(),
+            buffer: [0; 1024],
+            len: 0,
+        }
+    }
+
+    fn spill(&mut self) {
+        if self.len > 0 {
+            self.hasher.write(&self.buffer[..self.len]);
+            self.len = 0;
+        }
+    }
+
+    fn write_bytes(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let take = (self.buffer.len() - self.len).min(bytes.len());
+            self.buffer[self.len..self.len + take].copy_from_slice(&bytes[..take]);
+            self.len += take;
+            bytes = &bytes[take..];
+            if self.len == self.buffer.len() {
+                self.spill();
+            }
+        }
+    }
+
+    fn write_tag(&mut self, tag: u8) {
+        self.spill();
+        self.hasher.write(&[tag, 0xa5]);
+    }
+
+    fn finish(mut self) -> [u64; 2] {
+        self.spill();
+        self.hasher.mix(1);
+        self.hasher.finish()
+    }
+}
+
+impl std::io::Write for FingerprintWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_bytes(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn project_fingerprint(project: &ProjectConfiguration) -> Option<[u64; 2]> {
+    let mut writer = FingerprintWriter::new();
+    serde_json::to_writer(&mut writer, project).ok()?;
+    writer.write_tag(1);
+    serde_json::to_writer(&mut writer, &project.hidden_text_segments).ok()?;
+    writer.write_tag(2);
+    writer.write_bytes(&[u8::from(project.screen_enhancement.enabled)]);
+    writer.write_bytes(&project.screen_enhancement.strength.to_bits().to_le_bytes());
+    Some(writer.finish())
+}
+
+fn editor_source_key(
     editor: &EditorInstance,
-    project_config: ProjectConfiguration,
-    frame_time: f64,
+    audio_levels: Option<Arc<cap_rendering::AudioLevels>>,
+) -> PreviewSourceKey {
+    let mut fingerprint = PreviewFingerprint::new();
+    fingerprint.mix(editor.recordings.segments.len() as u64);
+    for segment in &editor.recordings.segments {
+        fingerprint.mix(segment.display.duration.to_bits());
+        fingerprint.mix(segment.display.width as u64);
+        fingerprint.mix(segment.display.height as u64);
+        fingerprint.mix(segment.display.fps as u64);
+        fingerprint.mix(segment.display.start_time.to_bits());
+        if let Some(camera) = &segment.camera {
+            fingerprint.mix(1);
+            fingerprint.mix(camera.duration.to_bits());
+            fingerprint.mix(camera.width as u64);
+            fingerprint.mix(camera.height as u64);
+            fingerprint.mix(camera.fps as u64);
+            fingerprint.mix(camera.start_time.to_bits());
+        } else {
+            fingerprint.mix(0);
+        }
+    }
+    PreviewSourceKey {
+        editor: Arc::as_ptr(&editor.render_constants) as usize,
+        recordings: fingerprint.finish(),
+        audio_levels,
+        hover_generations: editor
+            .segment_medias
+            .iter()
+            .map(|segment| segment.hover_changes.generation())
+            .collect(),
+        cursor_events: editor
+            .segment_medias
+            .iter()
+            .map(|segment| {
+                (
+                    Arc::as_ptr(&segment.cursor) as usize,
+                    segment.cursor.moves.len(),
+                    segment.cursor.clicks.len(),
+                )
+            })
+            .collect(),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PreviewGeometry {
+    full_output: (u32, u32),
+    render_resolution_base: XY<u32>,
+    render_output: (u32, u32),
+}
+
+fn preview_geometry(
+    options: &cap_rendering::RenderOptions,
+    project: &ProjectConfiguration,
     settings: ExportPreviewSettings,
-) -> Result<ExportPreviewResult, ExportError> {
-    let recording_meta = editor.meta();
-    let studio_meta = recording_meta
-        .studio_meta()
-        .ok_or_else(|| ExportError::Other("Cannot preview non-studio recordings".to_string()))?;
-    let mut project_config = project_config;
+    max_dimension: Option<u32>,
+) -> PreviewGeometry {
+    let full_output = ProjectUniforms::get_output_size(options, project, settings.resolution_base);
+    let Some(max_edge) = max_dimension.filter(|max| *max > 0) else {
+        return PreviewGeometry {
+            full_output,
+            render_resolution_base: settings.resolution_base,
+            render_output: full_output,
+        };
+    };
+    if full_output.0.max(full_output.1) <= max_edge {
+        return PreviewGeometry {
+            full_output,
+            render_resolution_base: settings.resolution_base,
+            render_output: full_output,
+        };
+    }
+    let scale = f64::from(max_edge) / f64::from(full_output.0.max(full_output.1));
+    let mut candidate = XY::new(
+        ((f64::from(settings.resolution_base.x) * scale).ceil() as u32).max(4),
+        ((f64::from(settings.resolution_base.y) * scale).ceil() as u32).max(2),
+    );
+    let mut render_output = ProjectUniforms::get_output_size(options, project, candidate);
+    while render_output.0.max(render_output.1) > max_edge {
+        let excess = render_output.0.max(render_output.1) - max_edge;
+        let next = XY::new(
+            candidate.x.saturating_sub(excess.max(1)).max(4),
+            candidate.y.saturating_sub(excess.max(1)).max(2),
+        );
+        if next == candidate {
+            break;
+        }
+        let next_output = ProjectUniforms::get_output_size(options, project, next);
+        candidate = next;
+        if next_output == render_output {
+            break;
+        }
+        render_output = next_output;
+    }
+    PreviewGeometry {
+        full_output,
+        render_resolution_base: candidate,
+        render_output,
+    }
+}
+
+fn preview_frame_number(
+    frame_time: f64,
+    total_duration: f64,
+    fps: u32,
+) -> Result<u32, ExportError> {
+    if !frame_time.is_finite() || frame_time < 0. || frame_time >= total_duration || fps == 0 {
+        return Err(ExportError::Other(
+            "Frame time is outside project duration".to_string(),
+        ));
+    }
+    Ok((frame_time * f64::from(fps)).floor() as u32)
+}
+
+fn normalize_editor_preview_project(
+    editor: &EditorInstance,
+    mut project_config: ProjectConfiguration,
+    settings: ExportPreviewSettings,
+) -> ProjectConfiguration {
     if settings.cursor_only {
         project_config = make_cursor_only_project(project_config);
     }
     synthesize_default_timeline(&mut project_config, &editor.recordings);
-    cap_project::synchronize_legacy_keyboard(recording_meta, &mut project_config);
+    cap_project::synchronize_legacy_keyboard(editor.meta(), &mut project_config);
     cap_project::synchronize_captions(
         &mut project_config,
         &editor
@@ -311,16 +792,11 @@ pub async fn render_preview_with_editor(
             .map(|segment| segment.display.duration)
             .collect::<Vec<_>>(),
     );
-    let total_duration = cap_rendering::get_duration(
-        &editor.recordings,
-        recording_meta,
-        studio_meta,
-        &project_config,
-    );
+    project_config
+}
 
-    let _pause_prefetch = EditorPreviewGuard::new(editor);
-    let source = PreviewSource {
-        project_config: &project_config,
+fn editor_preview_source<'a>(editor: &'a EditorInstance, total_duration: f64) -> PreviewSource<'a> {
+    PreviewSource {
         render_constants: &editor.render_constants,
         segments: editor
             .segment_medias
@@ -334,9 +810,167 @@ pub async fn render_preview_with_editor(
             .collect(),
         total_duration,
         layers_cache: Some(&editor.preview_layers),
+        renderer_cache: Some(&editor.preview_renderer),
         zoom_cache: Some(&editor.preview_zoom_timelines),
+    }
+}
+
+async fn render_preview_with_base(
+    exporter_base: ExporterBase,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+) -> Result<ExportPreviewResult, ExportError> {
+    let preview = render_encoded_preview_with_base(
+        exporter_base,
+        frame_time,
+        settings,
+        ExportPreviewRenderOptions::uncached(),
+    )
+    .await?;
+    Ok(preview.into_legacy_result())
+}
+
+async fn render_encoded_preview_with_base(
+    exporter_base: ExporterBase,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+    options: ExportPreviewRenderOptions,
+) -> Result<EncodedExportPreview, ExportError> {
+    let total_duration = cap_rendering::get_duration(
+        &exporter_base.recordings,
+        &exporter_base.recording_meta,
+        &exporter_base.studio_meta,
+        &exporter_base.project_config,
+    );
+    let geometry = preview_geometry(
+        &exporter_base.render_constants.options,
+        &exporter_base.project_config,
+        settings,
+        options.max_dimension,
+    );
+    let source = PreviewSource {
+        render_constants: &exporter_base.render_constants,
+        segments: exporter_base
+            .segments
+            .iter()
+            .map(|segment| PreviewSegment {
+                decoders: &segment.decoders,
+                cursor: &segment.cursor,
+                hover_changes: &segment.hover_changes,
+                cursor_timelines: None,
+            })
+            .collect(),
+        total_duration,
+        layers_cache: None,
+        renderer_cache: None,
+        zoom_cache: None,
     };
-    render_preview_frame(source, frame_time, settings).await
+    let project_config = Arc::new(exporter_base.project_config.clone());
+    render_preview_frame(source, project_config, frame_time, settings, geometry).await
+}
+
+/// Render the preview through an open editor's decoders and GPU pipelines
+/// instead of building a fresh exporter (a new wgpu device, every shader, and
+/// a cold decoder per recording segment) for each frame. This is what makes the
+/// export page's preview respond in one frame's worth of work rather than
+/// seconds.
+pub async fn render_preview_with_editor(
+    editor: &EditorInstance,
+    project_config: ProjectConfiguration,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+) -> Result<ExportPreviewResult, ExportError> {
+    let preview = render_encoded_preview_with_editor(
+        &ExportPreviewContext::new(),
+        editor,
+        project_config,
+        frame_time,
+        settings,
+        ExportPreviewRenderOptions::uncached(),
+    )
+    .await?;
+    Ok(preview.into_legacy_result())
+}
+
+pub async fn render_encoded_preview_with_editor(
+    context: &ExportPreviewContext,
+    editor: &EditorInstance,
+    project_config: ProjectConfiguration,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+    options: ExportPreviewRenderOptions,
+) -> Result<EncodedExportPreview, ExportError> {
+    let recording_meta = editor.meta();
+    let studio_meta = recording_meta
+        .studio_meta()
+        .ok_or_else(|| ExportError::Other("Cannot preview non-studio recordings".to_string()))?;
+    let project_config = normalize_editor_preview_project(editor, project_config, settings);
+    let total_duration = cap_rendering::get_duration(
+        &editor.recordings,
+        recording_meta,
+        studio_meta,
+        &project_config,
+    );
+    let frame_number = preview_frame_number(frame_time, total_duration, settings.fps)?;
+    let geometry = preview_geometry(
+        &editor.render_constants.options,
+        &project_config,
+        settings,
+        options.max_dimension,
+    );
+    let cache_key = options.use_cache.then(|| {
+        project_fingerprint(&project_config).map(|project| PreviewCacheKey {
+            project,
+            source: editor_source_key(editor, editor.render_constants.audio_levels()),
+            frame_number,
+            fps: settings.fps,
+            resolution_base: (settings.resolution_base.x, settings.resolution_base.y),
+            render_resolution_base: (
+                geometry.render_resolution_base.x,
+                geometry.render_resolution_base.y,
+            ),
+            image_size: geometry.render_output,
+            compression_bpp_bits: settings.compression_bpp.to_bits(),
+            cursor_only: settings.cursor_only,
+            gif_quality: settings
+                .gif_quality
+                .map(|quality| (quality.quality, quality.fast)),
+        })
+    });
+    if let Some(Some(key)) = &cache_key
+        && let Some(preview) = context.lookup(key)
+    {
+        return Ok(preview);
+    }
+    let _pause_prefetch = EditorPreviewGuard::new(editor);
+    let source = editor_preview_source(editor, total_duration);
+    let project_config = Arc::new(project_config);
+    let mut preview =
+        render_preview_frame(source, project_config, frame_time, settings, geometry).await?;
+    if let Some(Some(key)) = cache_key {
+        preview.frame_key = key.frame_key();
+        preview.cache_hit = false;
+        if options.use_cache {
+            context.insert(key, preview.clone());
+        }
+    }
+    Ok(preview)
+}
+
+pub async fn render_encoded_preview_with_config(
+    project_path: PathBuf,
+    project_config: ProjectConfiguration,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+    force_ffmpeg_decoder: bool,
+    options: ExportPreviewRenderOptions,
+) -> Result<EncodedExportPreview, ExportError> {
+    let exporter_base =
+        preview_builder_with_config(project_path, project_config, settings, force_ffmpeg_decoder)
+            .build_video_only()
+            .await
+            .map_err(|error| ExportError::Other(format!("Exporter build error: {error}")))?;
+    render_encoded_preview_with_base(exporter_base, frame_time, settings, options).await
 }
 
 /// Holds the editor's `export_preview_active` flag so its idle prefetch does
@@ -362,29 +996,21 @@ impl Drop for EditorPreviewGuard<'_> {
 
 async fn render_preview_frame(
     source: PreviewSource<'_>,
+    project_config: Arc<ProjectConfiguration>,
     frame_time: f64,
     settings: ExportPreviewSettings,
-) -> Result<ExportPreviewResult, ExportError> {
+    geometry: PreviewGeometry,
+) -> Result<EncodedExportPreview, ExportError> {
     let PreviewSource {
-        project_config,
         render_constants,
         segments,
         total_duration,
         layers_cache,
+        renderer_cache,
         zoom_cache,
     } = source;
-    if !frame_time.is_finite()
-        || frame_time < 0.
-        || frame_time >= total_duration
-        || settings.fps == 0
-    {
-        return Err(ExportError::Other(
-            "Frame time is outside project duration".to_string(),
-        ));
-    }
-    let frame_number = (frame_time * f64::from(settings.fps)).floor() as u32;
+    let frame_number = preview_frame_number(frame_time, total_duration, settings.fps)?;
     let frame_time = f64::from(frame_number) / f64::from(settings.fps);
-    let project_config = &Arc::new(project_config.clone());
     let transition_mapping = project_config.timeline.as_ref().and_then(|timeline| {
         if timeline.transitions.is_empty() {
             return None;
@@ -400,7 +1026,7 @@ async fn render_preview_frame(
         }
     });
     let (segment_time, clip_index) =
-        cap_rendering::timeline_frame_source(project_config, frame_time).ok_or_else(|| {
+        cap_rendering::timeline_frame_source(&project_config, frame_time).ok_or_else(|| {
             ExportError::Other("Frame time is outside project duration".to_string())
         })?;
     let recording_clip = clip_index as u32;
@@ -430,17 +1056,17 @@ async fn render_preview_frame(
     };
 
     let timeline_secs = (frame_number as f32 + 1.0) / settings.fps as f32;
-    let cursor_timeline = segment_media.cursor_timeline(project_config);
+    let cursor_timeline = segment_media.cursor_timeline(&project_config);
     let build_uniforms = |zoom_timeline: &ZoomTransformTimeline,
                           cursor_events: &CursorEvents,
                           frames: &cap_rendering::DecodedSegmentFrames,
                           cursor: &PrecomputedCursorTimeline| {
         ProjectUniforms::new_with_precomputed_cursor(
             render_constants,
-            project_config,
+            &project_config,
             frame_number,
             settings.fps,
-            settings.resolution_base,
+            geometry.render_resolution_base,
             cursor_events,
             frames,
             total_duration,
@@ -452,7 +1078,7 @@ async fn render_preview_frame(
     let uniforms = if let Some(zoom_cache) = zoom_cache {
         zoom_cache.with_timeline(
             ZoomTimelineRequest {
-                project: project_config,
+                project: &project_config,
                 cursor: segment_media.cursor,
                 duration_secs: total_duration,
                 screen_size: render_constants.options.screen_size,
@@ -475,7 +1101,7 @@ async fn render_preview_frame(
         )
     } else {
         let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
-            project_config,
+            &project_config,
             segment_media.cursor,
             total_duration,
             render_constants.options.screen_size,
@@ -494,7 +1120,6 @@ async fn render_preview_frame(
         )
     };
 
-    let mut frame_renderer = FrameRenderer::new(render_constants);
     let mut layers = layers_cache
         .and_then(|cache| {
             let mut guard = cache.lock().ok()?;
@@ -511,6 +1136,13 @@ async fn render_preview_frame(
                 render_constants.is_software_adapter,
             )
         });
+
+    let mut frame_renderer = renderer_cache
+        .and_then(|cache| {
+            let mut guard = cache.lock().ok()?;
+            guard.take()
+        })
+        .unwrap_or_else(|| FrameRenderer::new_owned(Arc::clone(render_constants)));
 
     let frame = if let Some((outgoing, kind, progress)) = transition_mapping {
         let outgoing_media = segments
@@ -541,7 +1173,7 @@ async fn render_preview_frame(
         let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
-            Some(outgoing_media.cursor_timeline(project_config))
+            Some(outgoing_media.cursor_timeline(&project_config))
         };
         let outgoing_cursor = outgoing_cursor_timeline
             .as_ref()
@@ -549,7 +1181,7 @@ async fn render_preview_frame(
         let outgoing_uniforms = if let Some(zoom_cache) = zoom_cache {
             zoom_cache.with_timeline(
                 ZoomTimelineRequest {
-                    project: project_config,
+                    project: &project_config,
                     cursor: outgoing_media.cursor,
                     duration_secs: total_duration,
                     screen_size: render_constants.options.screen_size,
@@ -572,7 +1204,7 @@ async fn render_preview_frame(
             )
         } else {
             let mut outgoing_zoom = ZoomTransformTimeline::from_project_for_outgoing_clip(
-                project_config,
+                &project_config,
                 outgoing_media.cursor,
                 total_duration,
                 render_constants.options.screen_size,
@@ -622,9 +1254,16 @@ async fn render_preview_frame(
             .await?
     };
 
+    if let Some(cache) = renderer_cache
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = Some(frame_renderer);
+    }
+
     let frame_render_time_ms = render_start.elapsed().as_secs_f64() * 1000.0;
-    let width = frame.width;
-    let height = frame.height;
+    let image_width = frame.width;
+    let image_height = frame.height;
+    let (actual_width, actual_height) = geometry.full_output;
 
     let jpeg_buffer = match settings.gif_quality.filter(|_| !settings.cursor_only) {
         Some(quality) => match encode_gif_preview_jpeg(&frame, quality) {
@@ -660,13 +1299,17 @@ async fn render_preview_frame(
         *guard = Some(layers);
     }
 
-    Ok(ExportPreviewResult {
-        jpeg_base64: STANDARD.encode(&jpeg_buffer),
+    Ok(EncodedExportPreview {
+        jpeg: Arc::from(jpeg_buffer),
         estimated_size_mb,
-        actual_width: width,
-        actual_height: height,
+        actual_width,
+        actual_height,
+        image_width,
+        image_height,
         frame_render_time_ms,
         total_frames,
+        frame_key: 0,
+        cache_hit: false,
     })
 }
 
@@ -1042,7 +1685,7 @@ mod subtitle_preview_tests {
 mod video_only_preview_tests {
     use super::*;
 
-    fn studio_project() -> tempfile::TempDir {
+    pub(super) fn studio_project() -> tempfile::TempDir {
         let project = tempfile::tempdir().unwrap();
         let generated = std::process::Command::new("ffmpeg")
             .args([
@@ -2019,5 +2662,438 @@ mod preview_cache_benchmark {
         let mut values: Vec<_> = values.collect();
         values.sort_by(f64::total_cmp);
         values[values.len() / 2]
+    }
+}
+
+#[cfg(test)]
+mod encoded_preview_tests {
+    use super::*;
+    use cap_editor::EditorInstance;
+    use cap_project::BackgroundSource;
+    use std::sync::Arc;
+
+    fn render_options(screen: (u32, u32)) -> cap_rendering::RenderOptions {
+        cap_rendering::RenderOptions {
+            camera_size: None,
+            screen_size: XY::new(screen.0, screen.1),
+            preserve_screen_alpha: false,
+        }
+    }
+
+    fn preview_settings(resolution: (u32, u32)) -> ExportPreviewSettings {
+        ExportPreviewSettings {
+            fps: 30,
+            resolution_base: XY::new(resolution.0, resolution.1),
+            compression_bpp: 0.15,
+            cursor_only: false,
+            gif_quality: None,
+        }
+    }
+
+    #[test]
+    fn preview_geometry_caps_rendering_to_display_edge_without_changing_output_size() {
+        let project = ProjectConfiguration::default();
+        let options = render_options((1920, 1080));
+        let uncapped = preview_geometry(&options, &project, preview_settings((3840, 2160)), None);
+        assert_eq!(uncapped.full_output, (3840, 2160));
+        assert_eq!(uncapped.render_output, (3840, 2160));
+
+        let capped = preview_geometry(
+            &options,
+            &project,
+            preview_settings((3840, 2160)),
+            Some(DISPLAY_PREVIEW_MAX_DIMENSION),
+        );
+        assert_eq!(capped.full_output, (3840, 2160));
+        assert_eq!(capped.render_output, (1280, 720));
+        assert_eq!(
+            (
+                capped.render_resolution_base.x,
+                capped.render_resolution_base.y
+            ),
+            (1280, 720)
+        );
+
+        let hd = preview_geometry(
+            &options,
+            &project,
+            preview_settings((1920, 1080)),
+            Some(DISPLAY_PREVIEW_MAX_DIMENSION),
+        );
+        assert_eq!(hd.full_output, (1920, 1080));
+        assert_eq!(hd.render_output, (1280, 720));
+
+        let below_cap = preview_geometry(
+            &options,
+            &project,
+            preview_settings((1280, 720)),
+            Some(DISPLAY_PREVIEW_MAX_DIMENSION),
+        );
+        assert_eq!(below_cap.full_output, (1280, 720));
+        assert_eq!(below_cap.render_output, (1280, 720));
+        assert_eq!(
+            (
+                below_cap.render_resolution_base.x,
+                below_cap.render_resolution_base.y
+            ),
+            (1280, 720)
+        );
+    }
+
+    #[test]
+    fn preview_geometry_keeps_fit_rules_for_mismatched_request_and_padding() {
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 10.0;
+        let options = render_options((1920, 1080));
+        let uncapped = preview_geometry(&options, &project, preview_settings((1920, 1920)), None);
+        let capped = preview_geometry(
+            &options,
+            &project,
+            preview_settings((1920, 1920)),
+            Some(DISPLAY_PREVIEW_MAX_DIMENSION),
+        );
+        assert_eq!(capped.full_output, uncapped.full_output);
+        assert!(
+            capped.render_output.0.max(capped.render_output.1) <= DISPLAY_PREVIEW_MAX_DIMENSION
+        );
+        let full_aspect = uncapped.full_output.0 as f64 / uncapped.full_output.1 as f64;
+        let capped_aspect = capped.render_output.0 as f64 / capped.render_output.1 as f64;
+        assert!(
+            (full_aspect - capped_aspect).abs() < 0.02,
+            "{full_aspect} vs {capped_aspect}"
+        );
+    }
+
+    #[test]
+    fn preview_fingerprint_changes_for_serialized_and_skipped_visual_fields() {
+        let base = ProjectConfiguration::default();
+        let base_digest = project_fingerprint(&base).unwrap();
+        assert_eq!(base_digest, project_fingerprint(&base.clone()).unwrap());
+
+        let mut background = base.clone();
+        background.background.source = BackgroundSource::Color {
+            value: [65535, 0, 0],
+            alpha: 255,
+        };
+        assert_ne!(base_digest, project_fingerprint(&background).unwrap());
+
+        let mut padding = base.clone();
+        padding.background.padding = 12.0;
+        assert_ne!(base_digest, project_fingerprint(&padding).unwrap());
+
+        let mut cursor = base.clone();
+        cursor.cursor.hide = true;
+        assert_ne!(base_digest, project_fingerprint(&cursor).unwrap());
+
+        let mut hidden_text = base.clone();
+        hidden_text.hidden_text_segments.push(0);
+        assert_ne!(base_digest, project_fingerprint(&hidden_text).unwrap());
+
+        let mut enhanced = base.clone();
+        enhanced.screen_enhancement = cap_project::ScreenEnhancement::on();
+        assert_ne!(base_digest, project_fingerprint(&enhanced).unwrap());
+    }
+
+    fn test_source_key() -> PreviewSourceKey {
+        PreviewSourceKey {
+            editor: 7,
+            recordings: [11, 13],
+            audio_levels: None,
+            hover_generations: vec![0],
+            cursor_events: vec![(17, 19, 23)],
+        }
+    }
+
+    fn test_cache_key(frame_number: u32, bpp_bits: u32) -> PreviewCacheKey {
+        PreviewCacheKey {
+            project: [1, 2],
+            source: test_source_key(),
+            frame_number,
+            fps: 30,
+            resolution_base: (1920, 1080),
+            render_resolution_base: (1280, 720),
+            image_size: (1280, 720),
+            compression_bpp_bits: bpp_bits,
+            cursor_only: false,
+            gif_quality: None,
+        }
+    }
+
+    fn test_preview(tag: u8) -> EncodedExportPreview {
+        EncodedExportPreview {
+            jpeg: Arc::from(vec![tag; 16]),
+            estimated_size_mb: 1.0,
+            actual_width: 1920,
+            actual_height: 1080,
+            image_width: 1280,
+            image_height: 720,
+            frame_render_time_ms: 5.0,
+            total_frames: 300,
+            frame_key: 0,
+            cache_hit: false,
+        }
+    }
+
+    #[test]
+    fn preview_context_memoizes_hits_and_evicts_old_entries() {
+        let context = ExportPreviewContext::new();
+        let key = test_cache_key(30, 0.15f32.to_bits());
+        let mut first = test_preview(1);
+        first.frame_key = key.frame_key();
+        assert!(context.lookup(&key).is_none());
+        context.insert(key.clone(), first.clone());
+        let hit = context.lookup(&key).unwrap();
+        assert!(hit.cache_hit);
+        assert!(Arc::ptr_eq(&hit.jpeg, &first.jpeg));
+        assert_eq!(context.cache_stats().hits, 1);
+        assert_eq!(context.cache_stats().misses, 1);
+
+        assert!(
+            context
+                .lookup(&test_cache_key(31, 0.15f32.to_bits()))
+                .is_none()
+        );
+        assert!(
+            context
+                .lookup(&test_cache_key(30, 0.2f32.to_bits()))
+                .is_none()
+        );
+
+        for frame in 0..PREVIEW_RESULT_CACHE_CAPACITY as u32 + 4 {
+            context.insert(
+                test_cache_key(frame, 0.1f32.to_bits()),
+                test_preview(frame as u8),
+            );
+        }
+        let stats = context.cache_stats();
+        assert_eq!(stats.entries, PREVIEW_RESULT_CACHE_CAPACITY);
+        assert!(stats.bytes <= PREVIEW_RESULT_CACHE_MAX_BYTES);
+        assert!(
+            context
+                .lookup(&test_cache_key(0, 0.1f32.to_bits()))
+                .is_none()
+        );
+        assert!(
+            context
+                .lookup(&test_cache_key(
+                    PREVIEW_RESULT_CACHE_CAPACITY as u32 + 3,
+                    0.1f32.to_bits()
+                ))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn preview_cache_keys_separate_frames_quality_sizes_and_sources() {
+        let base = test_cache_key(30, 0.15f32.to_bits());
+        assert_ne!(
+            base.frame_key(),
+            test_cache_key(31, 0.15f32.to_bits()).frame_key()
+        );
+        assert_ne!(
+            base.frame_key(),
+            test_cache_key(30, 0.2f32.to_bits()).frame_key()
+        );
+
+        let mut source = test_cache_key(30, 0.15f32.to_bits());
+        source.source.cursor_events.push((29, 31, 37));
+        assert_ne!(source, base);
+
+        let mut quality = test_cache_key(30, 0.15f32.to_bits());
+        quality.gif_quality = Some((Some(90), None));
+        assert_ne!(quality, base);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn encoded_editor_preview_hits_cache_and_invalidates_on_pixel_edits() {
+        let project = super::video_only_preview_tests::studio_project();
+        let editor: Arc<EditorInstance> = EditorInstance::new(
+            project.path().to_path_buf(),
+            |_| {},
+            Box::new(|_, _| {}),
+            None,
+        )
+        .await
+        .unwrap();
+        let config = ProjectConfiguration::load(project.path()).unwrap();
+        let settings = ExportPreviewSettings {
+            fps: 15,
+            resolution_base: XY::new(1920, 1920),
+            compression_bpp: 0.2,
+            cursor_only: false,
+            gif_quality: None,
+        };
+        let context = ExportPreviewContext::new();
+        let options = ExportPreviewRenderOptions::display();
+        let render = |config: ProjectConfiguration, settings: ExportPreviewSettings| {
+            let editor = Arc::clone(&editor);
+            let context = &context;
+            async move {
+                render_encoded_preview_with_editor(context, &editor, config, 0.5, settings, options)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let first = render(config.clone(), settings).await;
+        assert!(!first.cache_hit);
+        assert_eq!((first.actual_width, first.actual_height), (1920, 1920));
+        assert_eq!((first.image_width, first.image_height), (1280, 1280));
+        let second = render(config.clone(), settings).await;
+        assert!(second.cache_hit);
+        assert!(Arc::ptr_eq(&first.jpeg, &second.jpeg));
+        assert_eq!(first.frame_key, second.frame_key);
+
+        let other_time = render_encoded_preview_with_editor(
+            &context,
+            &editor,
+            config.clone(),
+            0.75,
+            settings,
+            options,
+        )
+        .await
+        .unwrap();
+        assert!(!other_time.cache_hit);
+        assert_ne!(other_time.frame_key, first.frame_key);
+
+        let back = render(config.clone(), settings).await;
+        assert!(back.cache_hit);
+        assert!(Arc::ptr_eq(&first.jpeg, &back.jpeg));
+
+        let mut background = config.clone();
+        background.background.source = BackgroundSource::Color {
+            value: [65535, 0, 0],
+            alpha: 255,
+        };
+        let changed_background = render(background, settings).await;
+        assert!(!changed_background.cache_hit);
+        assert_ne!(changed_background.frame_key, first.frame_key);
+
+        let mut hidden = config.clone();
+        hidden.hidden_text_segments.push(0);
+        let hidden_preview = render(hidden, settings).await;
+        assert!(!hidden_preview.cache_hit);
+
+        let mut enhanced = config.clone();
+        enhanced.screen_enhancement = cap_project::ScreenEnhancement::on();
+        let enhanced_preview = render(enhanced, settings).await;
+        assert!(!enhanced_preview.cache_hit);
+
+        let mut other_quality = settings;
+        other_quality.compression_bpp = 0.3;
+        let quality_preview = render(config.clone(), other_quality).await;
+        assert!(!quality_preview.cache_hit);
+
+        let mut other_size = settings;
+        other_size.resolution_base = XY::new(640, 640);
+        let size_preview = render(config.clone(), other_size).await;
+        assert!(!size_preview.cache_hit);
+        assert_eq!(
+            (size_preview.actual_width, size_preview.actual_height),
+            (640, 640)
+        );
+        assert_eq!(
+            (size_preview.image_width, size_preview.image_height),
+            (640, 640)
+        );
+
+        let stats = context.cache_stats();
+        assert_eq!(stats.misses, 7);
+        assert_eq!(stats.hits, 2);
+        editor.dispose().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn capped_preview_matches_scaled_full_preview_within_jpeg_tolerance() {
+        let project = super::video_only_preview_tests::studio_project();
+        let editor: Arc<EditorInstance> = EditorInstance::new(
+            project.path().to_path_buf(),
+            |_| {},
+            Box::new(|_, _| {}),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut config = ProjectConfiguration::load(project.path()).unwrap();
+        config.background.source = BackgroundSource::Color {
+            value: [9000, 12000, 20000],
+            alpha: 255,
+        };
+        config.background.padding = 12.0;
+        let timeline: cap_project::TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{"recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0}],
+            "zoomSegments": [{"start": 0.0, "end": 1.5, "amount": 1.8, "mode": "auto"}],
+            "textSegments": [{"start": 0.0, "end": 2.0, "text": "Preview framing", "layout": "fullscreen"}]
+        }))
+        .unwrap();
+        config.timeline = Some(timeline);
+        let settings = ExportPreviewSettings {
+            fps: 15,
+            resolution_base: XY::new(1920, 1920),
+            compression_bpp: 0.2,
+            cursor_only: false,
+            gif_quality: None,
+        };
+        let context = ExportPreviewContext::new();
+        let full = render_encoded_preview_with_editor(
+            &context,
+            &editor,
+            config.clone(),
+            0.5,
+            settings,
+            ExportPreviewRenderOptions {
+                max_dimension: None,
+                use_cache: false,
+            },
+        )
+        .await
+        .unwrap();
+        let capped = render_encoded_preview_with_editor(
+            &context,
+            &editor,
+            config,
+            0.5,
+            settings,
+            ExportPreviewRenderOptions {
+                max_dimension: Some(640),
+                use_cache: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((full.actual_width, full.actual_height), (1920, 1920));
+        assert_eq!((full.image_width, full.image_height), (1920, 1920));
+        assert_eq!((capped.actual_width, capped.actual_height), (1920, 1920));
+        assert_eq!((capped.image_width, capped.image_height), (640, 640));
+
+        let full_image = image::load_from_memory_with_format(&full.jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let capped_image =
+            image::load_from_memory_with_format(&capped.jpeg, image::ImageFormat::Jpeg)
+                .unwrap()
+                .to_rgb8();
+        let scaled = image::imageops::resize(
+            &full_image,
+            capped_image.width(),
+            capped_image.height(),
+            image::imageops::FilterType::Triangle,
+        );
+        let mut total = 0u64;
+        let mut largest = 0u64;
+        for (left, right) in scaled.pixels().zip(capped_image.pixels()) {
+            for (left, right) in left.0.iter().zip(right.0.iter()) {
+                let diff = u64::from(left.abs_diff(*right));
+                total += diff;
+                largest = largest.max(diff);
+            }
+        }
+        let mean = total as f64 / (scaled.pixels().len() * 3) as f64;
+        println!("capped preview mean abs diff {mean:.3} largest {largest}");
+        assert!(mean < 10.0, "mean abs channel diff {mean}");
+        editor.dispose().await;
     }
 }

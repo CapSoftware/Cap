@@ -7,10 +7,10 @@ use cap_project::{
     TimelineFrameMapping, TimelineSegment, XY,
 };
 use cap_rendering::{
-    CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
-    ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
-    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
-    spring_mass_damper::SpringMassDamperSimulationConfig,
+    CursorEventOrder, FrameRenderer, HoverChanges, PrecomputedCursorTimeline,
+    ProjectRecordingsMeta, ProjectUniforms, RecordingSegmentDecoders, RenderQuality,
+    RenderVideoConstants, RendererLayers, SegmentVideoPaths, SharedWgpuDevice, Video,
+    ZoomTransformTimeline, get_duration, spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
     collections::HashMap,
@@ -545,6 +545,7 @@ pub struct EditorInstance {
     pub export_preview_active: Arc<AtomicBool>,
     pub export_active: AtomicBool,
     pub preview_layers: std::sync::Mutex<Option<RendererLayers>>,
+    pub preview_renderer: std::sync::Mutex<Option<FrameRenderer<'static>>>,
     pub preview_zoom_timelines: ZoomTimelineCache,
     runtime_handle: tokio::runtime::Handle,
     audio_output: Arc<crate::AudioOutput>,
@@ -1006,6 +1007,7 @@ impl EditorInstance {
             export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
+            preview_renderer: std::sync::Mutex::new(None),
             preview_zoom_timelines: ZoomTimelineCache::default(),
             playback_epoch: AtomicU64::new(0),
             runtime_handle: tokio::runtime::Handle::current(),
@@ -1257,6 +1259,7 @@ impl EditorInstance {
             export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
+            preview_renderer: std::sync::Mutex::new(None),
             preview_zoom_timelines: ZoomTimelineCache::default(),
             runtime_handle: self.runtime_handle.clone(),
             audio_output: self.audio_output.clone(),

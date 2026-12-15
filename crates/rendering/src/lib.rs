@@ -9206,8 +9206,24 @@ mod nv12_flush_tests {
     }
 }
 
+enum RendererConstants<'a> {
+    Borrowed(&'a RenderVideoConstants),
+    Owned(Arc<RenderVideoConstants>),
+}
+
+impl std::ops::Deref for RendererConstants<'_> {
+    type Target = RenderVideoConstants;
+
+    fn deref(&self) -> &RenderVideoConstants {
+        match self {
+            Self::Borrowed(constants) => constants,
+            Self::Owned(constants) => constants,
+        }
+    }
+}
+
 pub struct FrameRenderer<'a> {
-    constants: &'a RenderVideoConstants,
+    constants: RendererConstants<'a>,
     readiness_first_render: bool,
     session: Option<RenderSession>,
     nv12_converter: Option<frame_pipeline::RgbaToNv12Converter>,
@@ -9225,6 +9241,14 @@ impl<'a> FrameRenderer<'a> {
     const MAX_RENDER_RETRIES: u32 = 3;
 
     pub fn new(constants: &'a RenderVideoConstants) -> Self {
+        Self::with_constants(RendererConstants::Borrowed(constants))
+    }
+
+    pub fn new_owned(constants: Arc<RenderVideoConstants>) -> FrameRenderer<'static> {
+        FrameRenderer::<'static>::with_constants(RendererConstants::Owned(constants))
+    }
+
+    fn with_constants(constants: RendererConstants<'a>) -> Self {
         Self {
             constants,
             readiness_first_render: true,
@@ -9362,7 +9386,7 @@ impl<'a> FrameRenderer<'a> {
             );
 
             match produce_frame_with_timings(
-                self.constants,
+                &self.constants,
                 segment_frames.clone(),
                 uniforms.clone(),
                 cursor,
@@ -9448,7 +9472,7 @@ impl<'a> FrameRenderer<'a> {
             );
 
             let encoder = match produce_transition_texture(
-                self.constants,
+                &self.constants,
                 &outgoing,
                 &incoming,
                 (kind, progress),
@@ -9619,7 +9643,7 @@ impl<'a> FrameRenderer<'a> {
 
             if let Err(error) = layers
                 .prepare_with_encoder(
-                    self.constants,
+                    &self.constants,
                     &uniforms,
                     &segment_frames,
                     cursor,
@@ -9759,7 +9783,7 @@ impl<'a> FrameRenderer<'a> {
                 incoming.uniforms.output_size.1,
             );
             let encoder = produce_transition_texture(
-                self.constants,
+                &self.constants,
                 &outgoing,
                 &incoming,
                 (kind, progress),
@@ -9846,7 +9870,7 @@ impl<'a> FrameRenderer<'a> {
                 incoming.uniforms.output_size.1,
             );
             let encoder = match produce_transition_texture(
-                self.constants,
+                &self.constants,
                 &outgoing,
                 &incoming,
                 (kind, progress),
@@ -10007,7 +10031,7 @@ impl<'a> FrameRenderer<'a> {
 
             if let Err(e) = layers
                 .prepare_with_encoder(
-                    self.constants,
+                    &self.constants,
                     &uniforms,
                     &segment_frames,
                     cursor,
