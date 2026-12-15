@@ -129,30 +129,6 @@ async function fingerprint(
 	return hash.digest("hex");
 }
 
-async function allWithAbort<T extends readonly unknown[]>(
-	signal: AbortSignal,
-	tasks: { [K in keyof T]: (linkedSignal: AbortSignal) => Promise<T[K]> },
-): Promise<T> {
-	const controller = new AbortController();
-	const linkedSignal = AbortSignal.any([signal, controller.signal]);
-	let firstError: unknown;
-	let hasError = false;
-	const results = await Promise.all(
-		tasks.map((task) =>
-			task(linkedSignal).catch((error) => {
-				if (!hasError) {
-					hasError = true;
-					firstError = error;
-					controller.abort(error);
-				}
-				return undefined;
-			}),
-		),
-	);
-	if (hasError) throw firstError;
-	return results as unknown as T;
-}
-
 async function probe(path: string, signal: AbortSignal) {
 	const result = await run(
 		[
@@ -443,18 +419,16 @@ export async function createAudioQualityCandidate(
 			Math.abs(videoDuration - input.duration) > 0.1
 		)
 			return { status: "unchanged", reason: "source-duration-mismatch" };
-		const [sourceContinuous, sourceSha256] = await allWithAbort(signal, [
-			(linkedSignal) =>
-				hasContinuousAudioTimeline(
-					sourcePath,
-					input,
-					sourceStart,
-					linkedSignal,
-				),
-			(linkedSignal) => fingerprint(sourcePath, linkedSignal, initialStat),
-		]);
-		if (!sourceContinuous)
+		if (
+			!(await hasContinuousAudioTimeline(
+				sourcePath,
+				input,
+				sourceStart,
+				signal,
+			))
+		)
 			return { status: "unchanged", reason: "source-timeline-discontinuous" };
+		const sourceSha256 = await fingerprint(sourcePath, signal, initialStat);
 		await ensureTempDir();
 		directory = await mkdtemp(join(getTempDir(), "audio-quality-"));
 		let path = join(directory, "candidate.mp4");
@@ -537,21 +511,13 @@ export async function createAudioQualityCandidate(
 			Math.abs(inputStart - outputStart) > 1 / input.sampleRate
 		)
 			validationFailures.push("audio-start-changed");
-		const [outputContinuous, , finalSourceSha256, outputSha256] =
-			await allWithAbort(signal, [
-				(linkedSignal) =>
-					hasContinuousAudioTimeline(path, output, outputStart, linkedSignal),
-				(linkedSignal) =>
-					videoStreams.length
-						? proveRecordingPackets(sourcePath, null, path, linkedSignal)
-						: Promise.resolve(),
-				(linkedSignal) => fingerprint(sourcePath, linkedSignal),
-				(linkedSignal) => fingerprint(path, linkedSignal),
-			]);
-		if (!outputContinuous)
+		if (!(await hasContinuousAudioTimeline(path, output, outputStart, signal)))
 			validationFailures.push("output-timeline-discontinuous");
-		if (finalSourceSha256 !== sourceSha256)
+		if (videoStreams.length)
+			await proveRecordingPackets(sourcePath, null, path, signal);
+		if ((await fingerprint(sourcePath, signal)) !== sourceSha256)
 			throw new Error("Audio quality source changed during processing");
+		const outputSha256 = await fingerprint(path, signal);
 		const retainedDirectory = directory;
 		directory = undefined;
 		return {
