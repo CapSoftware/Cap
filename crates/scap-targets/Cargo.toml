@@ -9,7 +9,6 @@ workspace = true
 [dependencies]
 serde = { version = "1.0.219", features = ["derive"] }
 specta.workspace = true
-image = "0.24"
 tracing.workspace = true
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
@@ -22,6 +21,7 @@ objc = "0.2.7"
 tokio = { workspace = true, features = ["sync", "rt"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+image = { version = "0.24", default-features = false, features = ["png"] }
 windows = { workspace = true, features = [
 	"Graphics_Capture",
 	"Win32_Devices_Display",

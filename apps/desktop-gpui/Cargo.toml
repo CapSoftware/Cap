@@ -182,11 +182,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
 # Web-backed settings pages (feedback, changelog, license) and transcription
-# model downloads. rustls so Linux builds do not pick up an OpenSSL system dep.
+# model downloads. Keep the default TLS backend previously enabled by Sentry.
 # `multipart` is the log/diagnostic-report upload (`src/diagnostics.rs`):
 # `/api/desktop/logs` takes a multipart form, the same one 0.6.0 posted.
 bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = [
+    "default-tls",
     "json",
     "multipart",
     "stream",

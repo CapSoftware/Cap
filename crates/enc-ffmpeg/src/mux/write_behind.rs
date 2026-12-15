@@ -65,7 +65,8 @@ fn video_budget_for(bits_per_second: u64, total_memory: Option<u64>) -> usize {
 
 fn total_memory_bytes() -> Option<u64> {
     let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::new().with_memory(sysinfo::MemoryRefreshKind::new().with_ram()),
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
     );
     Some(system.total_memory()).filter(|memory| *memory > 0)
 }

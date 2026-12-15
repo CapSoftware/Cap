@@ -1289,11 +1289,10 @@ could have**:
   `tauri-utils`, so `tauri-utils` is in this lockfile. It was already, via
   `cap-recording`; the editor crates add no new path to it, and the `tauri`
   crate itself is still absent. It is a feature-unifier with no code.
-- **`cap-editor` is genuinely tauri-free.** The websocket, the `WSFrame`
-  repacking and the `CommandArg` extraction all live in
-  `apps/desktop/src-tauri/src/editor_window.rs`, not in the crate. `axum` and
-  `specta` are declared in `crates/editor/Cargo.toml` and referenced nowhere in
-  `crates/editor/src/` — dead deps worth dropping upstream one day.
+- **`cap-editor` is genuinely tauri-free.** The editor passes frames to a
+  callback without a web socket or a Tauri command.
+  [`preparing_editor.rs`](../../crates/editor/src/preparing_editor.rs) uses
+  `specta::Type` for the preparation and playback types.
 
 `tests/editor_frame0.rs` is the proof, and it is the shape the editor window's
 frame path will take:
