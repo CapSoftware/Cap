@@ -100,7 +100,10 @@ impl Global for UpdateScheduler {}
 enum RestartPrompt {
     #[default]
     None,
-    Waiting(u64),
+    Waiting {
+        epoch: u64,
+        manual: bool,
+    },
     Showing,
 }
 
@@ -120,28 +123,44 @@ struct RestartPromptState {
 impl RestartPromptState {
     /// A request while a wait is pending joins it; once Cap is idle it shows
     /// the dialog straight away and the pending wait is dropped.
-    fn request(&mut self, busy: bool) -> RestartStep {
-        match (self.prompt, busy) {
-            (RestartPrompt::Showing, _) | (RestartPrompt::Waiting(_), true) => RestartStep::Ignore,
+    fn request(&mut self, busy: bool, manual: bool) -> RestartStep {
+        match (&mut self.prompt, busy) {
+            (RestartPrompt::Showing, _) => RestartStep::Ignore,
+            (
+                RestartPrompt::Waiting {
+                    manual: pending, ..
+                },
+                true,
+            ) => {
+                *pending |= manual;
+                RestartStep::Ignore
+            }
             (RestartPrompt::None, true) => {
                 self.wait_epoch += 1;
-                self.prompt = RestartPrompt::Waiting(self.wait_epoch);
+                self.prompt = RestartPrompt::Waiting {
+                    epoch: self.wait_epoch,
+                    manual,
+                };
                 RestartStep::Wait(self.wait_epoch)
             }
-            (RestartPrompt::None | RestartPrompt::Waiting(_), false) => {
+            (RestartPrompt::None | RestartPrompt::Waiting { .. }, false) => {
                 self.prompt = RestartPrompt::Showing;
                 RestartStep::Show
             }
         }
     }
 
-    /// Whether the wait that armed this timer is still the pending one.
-    fn wait_elapsed(&mut self, epoch: u64) -> bool {
-        if self.prompt != RestartPrompt::Waiting(epoch) {
-            return false;
+    fn take_wait(&mut self, epoch: u64) -> Option<bool> {
+        if let RestartPrompt::Waiting {
+            epoch: pending,
+            manual,
+        } = self.prompt
+            && pending == epoch
+        {
+            self.prompt = RestartPrompt::None;
+            return Some(manual);
         }
-        self.prompt = RestartPrompt::None;
-        true
+        None
     }
 
     fn dialog_closed(&mut self) {
@@ -267,7 +286,7 @@ pub(crate) fn check_manually(cx: &mut App) {
 
     match status(cx) {
         UpdateStatus::Ready { .. } | UpdateStatus::Installed { .. } => {
-            prompt_restart(cx);
+            prompt_restart(true, cx);
             return;
         }
         UpdateStatus::Available { version } => {
@@ -327,7 +346,10 @@ fn drop_pending_update_from_previous_channel(cx: &mut App) {
     scheduler.download_epoch = scheduler.download_epoch.wrapping_add(1);
     scheduler.download = None;
     scheduler.staged = None;
-    if matches!(scheduler.restart_prompt.prompt, RestartPrompt::Waiting(_)) {
+    if matches!(
+        scheduler.restart_prompt.prompt,
+        RestartPrompt::Waiting { .. }
+    ) {
         scheduler.restart_prompt.dialog_closed();
     }
     set_status(UpdateStatus::Idle, cx);
@@ -714,6 +736,15 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
     }
     scheduler.download_policy = policy;
     scheduler.automatic_install = None;
+    if matches!(
+        policy,
+        UpdateDownloadPolicy::AutoInstall | UpdateDownloadPolicy::Never
+    ) && matches!(
+        scheduler.restart_prompt.prompt,
+        RestartPrompt::Waiting { manual: false, .. }
+    ) {
+        scheduler.restart_prompt.dialog_closed();
+    }
     let _ = scheduler.wake.try_send(());
     if policy == UpdateDownloadPolicy::AutoInstall {
         automatic::schedule(cx);
@@ -735,7 +766,7 @@ fn download_ready(version: Version, manual: bool, cx: &mut App) {
     match cx.global::<UpdateScheduler>().download_policy {
         UpdateDownloadPolicy::AutoInstall if !manual => automatic::schedule(cx),
         UpdateDownloadPolicy::Never if !manual => {}
-        _ => prompt_restart(cx),
+        _ => prompt_restart(manual, cx),
     }
 }
 
@@ -853,7 +884,7 @@ fn update_failed(message: &str, quiet: bool, cx: &mut App) {
     .detach();
 }
 
-fn prompt_restart(cx: &mut App) {
+fn prompt_restart(manual: bool, cx: &mut App) {
     let (UpdateStatus::Ready { version } | UpdateStatus::Installed { version, .. }) = status(cx)
     else {
         return;
@@ -862,7 +893,7 @@ fn prompt_restart(cx: &mut App) {
     match cx
         .global_mut::<UpdateScheduler>()
         .restart_prompt
-        .request(busy)
+        .request(busy, manual)
     {
         RestartStep::Ignore => {}
         RestartStep::Wait(epoch) => {
@@ -870,12 +901,12 @@ fn prompt_restart(cx: &mut App) {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(BUSY_RETRY_DELAY).await;
                 cx.update(|cx| {
-                    if cx
+                    if let Some(manual) = cx
                         .global_mut::<UpdateScheduler>()
                         .restart_prompt
-                        .wait_elapsed(epoch)
+                        .take_wait(epoch)
                     {
-                        prompt_restart(cx);
+                        prompt_restart(manual, cx);
                     }
                 });
             })
@@ -905,7 +936,7 @@ fn prompt_restart(cx: &mut App) {
                     if restart_installs(&version, &status(cx)) {
                         install_and_relaunch(cx);
                     } else {
-                        prompt_restart(cx);
+                        prompt_restart(true, cx);
                     }
                 });
             })
@@ -1011,7 +1042,7 @@ fn restart_after_install(version: Version, executable: PathBuf, cx: &mut App) {
             },
             cx,
         );
-        prompt_restart(cx);
+        prompt_restart(true, cx);
         return;
     }
     relaunch_into(&version, &executable, cx);
@@ -1127,25 +1158,31 @@ mod tests {
     #[test]
     fn restart_requests_share_one_wait_and_one_dialog() {
         let mut state = RestartPromptState::default();
-        assert_eq!(state.request(true), RestartStep::Wait(1));
-        assert_eq!(state.request(true), RestartStep::Ignore);
-        assert_eq!(state.request(true), RestartStep::Ignore);
+        assert_eq!(state.request(true, false), RestartStep::Wait(1));
+        assert_eq!(state.request(true, false), RestartStep::Ignore);
+        assert_eq!(state.request(true, false), RestartStep::Ignore);
 
-        assert_eq!(state.request(false), RestartStep::Show);
-        assert_eq!(state.request(false), RestartStep::Ignore);
-        assert_eq!(state.request(true), RestartStep::Ignore);
+        assert_eq!(state.request(false, false), RestartStep::Show);
+        assert_eq!(state.request(false, false), RestartStep::Ignore);
+        assert_eq!(state.request(true, false), RestartStep::Ignore);
         state.dialog_closed();
 
         // The first wait's timer fires after its prompt was already shown.
-        assert!(!state.wait_elapsed(1));
+        assert_eq!(state.take_wait(1), None);
         assert_eq!(state.prompt, RestartPrompt::None);
 
-        assert_eq!(state.request(true), RestartStep::Wait(2));
-        assert!(!state.wait_elapsed(1));
-        assert_eq!(state.prompt, RestartPrompt::Waiting(2));
-        assert!(state.wait_elapsed(2));
+        assert_eq!(state.request(true, false), RestartStep::Wait(2));
+        assert_eq!(state.take_wait(1), None);
+        assert_eq!(
+            state.prompt,
+            RestartPrompt::Waiting {
+                epoch: 2,
+                manual: false
+            }
+        );
+        assert_eq!(state.take_wait(2), Some(false));
         assert_eq!(state.prompt, RestartPrompt::None);
-        assert!(!state.wait_elapsed(2));
+        assert_eq!(state.take_wait(2), None);
     }
 
     #[test]
@@ -1313,7 +1350,10 @@ mod tests {
                 let scheduler = cx.global::<UpdateScheduler>();
                 assert!(scheduler.automatic_install.is_none());
                 assert_eq!(
-                    matches!(scheduler.restart_prompt.prompt, RestartPrompt::Waiting(_)),
+                    matches!(
+                        scheduler.restart_prompt.prompt,
+                        RestartPrompt::Waiting { .. }
+                    ),
                     policy == UpdateDownloadPolicy::Auto
                 );
                 assert_eq!(

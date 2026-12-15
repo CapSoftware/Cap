@@ -324,7 +324,7 @@ mod tests {
             });
             assert!(eligible(scheduler, &version, epoch));
             assert!(!eligible(scheduler, &Version::new(8, 0, 2), epoch));
-            scheduler.restart_prompt.request(false);
+            scheduler.restart_prompt.request(false, true);
             assert!(!eligible(scheduler, &version, epoch));
             scheduler.restart_prompt.dialog_closed();
             for policy in [
@@ -342,6 +342,47 @@ mod tests {
             assert!(scheduler.automatic_install.is_none());
             assert!(scheduler.staged.is_none());
             assert!(!eligible(scheduler, &version, epoch));
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn policy_changes_cancel_only_scheduled_restart_waits(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            super::super::schedule_startup_check(cx);
+            let _capture = crate::screenshot::CaptureActivity::begin(cx);
+            for policy in [
+                UpdateDownloadPolicy::Never,
+                UpdateDownloadPolicy::AutoInstall,
+            ] {
+                for manual in [false, true] {
+                    super::super::update_download_policy_changed(UpdateDownloadPolicy::Auto, cx);
+                    cx.global_mut::<UpdateScheduler>().staged = Some(StagedUpdate {
+                        kind: ArtifactKind::AppArchive,
+                        package: directory.path().join("no-package"),
+                        signature: String::new(),
+                    });
+                    super::super::download_ready(Version::new(8, 1, 2), false, cx);
+                    let epoch = cx.global::<UpdateScheduler>().restart_prompt.wait_epoch;
+                    if manual {
+                        super::super::check_manually(cx);
+                    }
+                    super::super::update_download_policy_changed(policy, cx);
+                    let scheduler = cx.global_mut::<UpdateScheduler>();
+                    assert_eq!(
+                        scheduler.automatic_install.is_some(),
+                        !manual
+                            && policy == UpdateDownloadPolicy::AutoInstall
+                            && supports_auto_install()
+                    );
+                    assert_eq!(
+                        scheduler.restart_prompt.take_wait(epoch),
+                        manual.then_some(true)
+                    );
+                }
+            }
         });
         crate::store::set_test_tauri_store_path(None);
     }
