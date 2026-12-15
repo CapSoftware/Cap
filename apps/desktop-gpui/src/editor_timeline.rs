@@ -579,7 +579,7 @@ pub fn format_clip_time(seconds: f64) -> String {
     } else if seconds < 9.95 {
         format!("{:.1}s", (seconds * 10.0).round() / 10.0)
     } else {
-        format!("{secs}s")
+        format!("{}s", secs.max(10))
     }
 }
 
@@ -4915,6 +4915,16 @@ pub fn wheel_zoom_delta(dom_delta_y: f64, zoom: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_duration_does_not_go_backwards_at_ten_seconds() {
+        assert_eq!(format_clip_time(9.0), "9.0s");
+        assert_eq!(format_clip_time(9.94), "9.9s");
+        assert_eq!(format_clip_time(9.95), "10s");
+        assert_eq!(format_clip_time(9.99), "10s");
+        assert_eq!(format_clip_time(10.0), "10s");
+        assert_eq!(format_clip_time(10.99), "10s");
+    }
 
     #[test]
     fn every_track_label_and_value_reads_at_aa_contrast_in_both_themes() {
