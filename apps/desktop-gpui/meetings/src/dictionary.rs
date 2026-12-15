@@ -478,42 +478,38 @@ impl Run {
 
 /// Explicit sounds-like forms match whatever the case and spacing.
 fn form_key(text: &str) -> String {
-    text.split(|c: char| c.is_whitespace() || c == '-')
-        .map(|part| {
-            part.chars()
-                .filter(|c| c.is_alphanumeric() || *c == '\'' || *c == '\u{2019}')
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        })
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut key = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() || c == '-' {
+            space = !key.is_empty();
+        } else if c.is_alphanumeric() || c == '\'' || c == '\u{2019}' {
+            if space {
+                key.push(' ');
+                space = false;
+            }
+            key.extend(c.to_lowercase());
+        }
+    }
+    key
 }
 
 /// How a word sounds, coarsely: only the hard c, k and q spellings fold
 /// together, so Kap and Cap meet but Cape, Cup, Call and Sell never move.
 fn sound_key(text: &str) -> String {
-    let lower: Vec<char> = text
+    let mut lower = text
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
-        .collect();
-    let mut out = String::with_capacity(lower.len());
-    let mut i = 0;
-    while i < lower.len() {
-        let c = lower[i];
-        let next = lower.get(i + 1).copied();
+        .peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = lower.next() {
         match c {
-            'c' if next == Some('k') => {
-                out.push('k');
-                i += 2;
-                continue;
-            }
-            'c' if matches!(next, Some('e' | 'i' | 'y')) => out.push('c'),
+            'c' if lower.next_if_eq(&'k').is_some() => out.push('k'),
+            'c' if matches!(lower.peek(), Some('e' | 'i' | 'y')) => out.push('c'),
             'c' | 'q' => out.push('k'),
             _ => out.push(c),
         }
-        i += 1;
     }
     out
 }
