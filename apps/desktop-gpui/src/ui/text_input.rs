@@ -447,6 +447,69 @@ fn rows_for_paragraph(
     paragraph_start: usize,
     rows: &mut Vec<Row>,
 ) {
+    let wraps = line.wrap_boundaries();
+    let end_index = |boundary: &gpui::WrapBoundary| {
+        line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index
+    };
+    let mut previous = 0;
+    if !wraps.is_empty()
+        && (line_height <= px(0.)
+            || !f32::from(line_height).is_finite()
+            || !wraps.iter().map(end_index).all(|end| {
+                let ordered =
+                    end > previous && end < line.text.len() && line.text.is_char_boundary(end);
+                previous = end;
+                ordered
+            }))
+    {
+        return rows_from_positions(line, line_height, paragraph, paragraph_start, rows);
+    }
+
+    // GPUI's x_for_index takes the first glyph at or beyond the byte index.
+    // Increasing wrap offsets let us keep that cursor, even for clusters
+    // with duplicate indices or glyphs in visual rather than byte order.
+    let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
+    let mut local_start = 0;
+    let mut left = glyphs.peek().map_or(px(0.), |g| g.position.x);
+    for end in wraps.iter().map(end_index) {
+        while glyphs.peek().is_some_and(|g| g.index < end) {
+            let _ = glyphs.next();
+        }
+        let right = glyphs
+            .peek()
+            .expect("the wrap glyph has this index")
+            .position
+            .x;
+        rows.push(Row {
+            range: paragraph_start + local_start..paragraph_start + end,
+            paragraph,
+            local_start,
+            width: right - left,
+        });
+        local_start = end;
+        left = right;
+    }
+
+    // WrappedLine::width is capped at the wrap width, so ask GPUI for
+    // the actual final advance, including any trailing whitespace.
+    let end = line.text.len();
+    rows.push(Row {
+        range: paragraph_start + local_start..paragraph_start + end,
+        paragraph,
+        local_start,
+        width: line
+            .position_for_index(end, line_height)
+            .map_or(px(0.), |p| p.x),
+    });
+}
+
+fn rows_from_positions(
+    line: &WrappedLine,
+    line_height: Pixels,
+    paragraph: usize,
+    paragraph_start: usize,
+    rows: &mut Vec<Row>,
+) {
     let boundaries: Vec<usize> = line
         .text
         .char_indices()
@@ -3236,6 +3299,39 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[gpui::test]
+    fn wrapped_rows_match_gpui_positions(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut wrapped = false;
+            for text in [
+                "",
+                "\n\n",
+                "a\tlong unbrokenwordwithtrailingwhitespace   \nSecond paragraph.",
+                "ﬁ office café e\u{301} हिन्दी 👩🏽‍💻 🇬🇧 中文。 مرحبا world שלום",
+                "one two three four five six seven eight nine ten",
+            ] {
+                let body = measurement_body(text, window, cx);
+                let key = body.layout_key(window, cx);
+                for width in [None, Some(px(0.)), Some(px(1.)), Some(px(70.5))] {
+                    let lines = body.shape_lines(&key, width, window);
+                    for height in [px(0.), px(16.25), px(45.)] {
+                        let mut expected = Vec::new();
+                        let mut actual = Vec::new();
+                        let mut offset = 0;
+                        for (i, line) in lines.iter().enumerate() {
+                            wrapped |= !line.wrap_boundaries().is_empty();
+                            rows_from_positions(line, height, i, offset, &mut expected);
+                            rows_for_paragraph(line, height, i, offset, &mut actual);
+                            offset += line.text.len() + 1;
+                        }
+                        assert_eq!(actual, expected, "{text:?} {width:?} {height:?}");
+                    }
+                }
+            }
+            assert!(wrapped);
+        });
     }
 
     #[gpui::test]
