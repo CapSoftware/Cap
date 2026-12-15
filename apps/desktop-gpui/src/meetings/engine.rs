@@ -1372,6 +1372,7 @@ impl Worker {
     }
 
     fn finish_voices(&mut self) {
+        self.resolve_diarize();
         let Some(voices) = self.voices.as_mut().and_then(Voices::finish) else {
             return;
         };
@@ -1425,10 +1426,18 @@ impl Worker {
         if matches!(self.mode, EngineMode::Unavailable(_)) {
             return;
         }
+        self.resolve_diarize();
         let Some(voices) = self.voices.as_mut() else {
             return;
         };
-        if let Some(speakers) = voices.push(job.source, job.start_sample, &job.samples) {
+        voices.push_async(job.source, job.start_sample, &job.samples);
+    }
+
+    fn resolve_diarize(&mut self) {
+        let Some(voices) = self.voices.as_mut() else {
+            return;
+        };
+        if let Some(speakers) = voices.finish_push() {
             let _ = self.config.events.send(EngineEvent::Speakers {
                 doc_id: self.config.doc_id.clone(),
                 speakers,
@@ -1443,6 +1452,7 @@ impl Worker {
         mut words: Vec<Word>,
         is_final: bool,
     ) -> Vec<Utterance> {
+        self.resolve_diarize();
         self.spell(&mut words);
         if is_final {
             self.repairing.remove(&(source_index(source), start_sample));
@@ -1497,6 +1507,7 @@ impl Worker {
                 );
             }
         }
+        self.resolve_diarize();
     }
 
     /// The local model that gives live captions: the meeting's own in Local,
@@ -1757,6 +1768,7 @@ impl Worker {
         // stands then, even if the user changed a spelling during the upload.
         let mut shown = words.clone();
         self.spell(&mut shown);
+        self.resolve_diarize();
         let lines = match self.voices.as_mut() {
             Some(voices) => voices.split_provisional(job.source, job.start_sample, shown),
             None => utterance(job.source, job.start_sample, shown, true)
@@ -1843,6 +1855,7 @@ impl Worker {
             return;
         };
         self.busy.store(true, Ordering::Release);
+        self.resolve_diarize();
         if let Some(voices) = self.voices.as_mut() {
             voices.peek(job.source, job.start_sample, &job.samples);
         }
@@ -2490,6 +2503,7 @@ impl Worker {
             clips.extend(batcher.push(job));
         }
         clips.extend(batcher.take());
+        self.resolve_diarize();
         let mut sent = 0;
         for mut clip in clips {
             clip.repair = Some(gap.id.clone());
@@ -2553,10 +2567,12 @@ impl Worker {
                 Err(error) => {
                     tracing::warn!(%error, "meeting repair transcription failed");
                     self.repairing.remove(&(source_index(job.source), job.start_sample));
+                    self.resolve_diarize();
                     return false;
                 }
             }
         }
+        self.resolve_diarize();
         self.close_gap(&gap.id);
         true
     }

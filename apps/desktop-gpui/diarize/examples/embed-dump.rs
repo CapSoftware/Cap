@@ -2,7 +2,8 @@
 //!
 //! embed-dump fbank <raw f32 file> <povey|hamming> <scale> <mean 0|1>
 //! embed-dump embed <model.onnx> <raw f32 file> <window samples>...
-//! embed-dump bench <model.onnx> <raw f32 file> <window samples> <batch> <rounds>
+//! embed-dump bench <model.onnx> <raw f32 file> <window samples> <batch> <rounds> [workers] [threads]
+//! embed-dump fbank-bench <raw f32 file> <window samples> <hop samples> <rounds>
 //! embed-dump shapes <model.onnx> <raw f32 file> <step samples>
 //! embed-dump segments <model.onnx> <raw f32 file> <count>
 //!
@@ -139,12 +140,20 @@ fn main() {
         return;
     }
     if args[0] == "bench" {
-        let mut embedder = OnnxEmbedder::load(
+        let workers: usize = args.get(6).map_or(1, |v| v.parse().unwrap());
+        let threads: usize = args.get(7).map_or(1, |v| v.parse().unwrap());
+        let load_started = std::time::Instant::now();
+        let mut embedder = OnnxEmbedder::load_with_workers(
             Path::new(&args[1]),
-            1,
+            threads,
+            workers,
             std::env::var_os("OPTIMIZE").is_some(),
         )
         .expect("load model");
+        eprintln!(
+            "load ms {:.1}",
+            load_started.elapsed().as_secs_f64() * 1000.0
+        );
         let audio = read(&args[2]);
         let len: usize = args[3].parse().unwrap();
         let batch: usize = args[4].parse().unwrap();
@@ -171,7 +180,50 @@ fn main() {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         eprintln!("rss after {} windows: {rss} KB", rounds * batch);
-        println!("{{\"msPerWindow\": {ms:.3}}}");
+        println!("{{\"msPerWindow\": {ms:.3}, \"workers\": {workers}, \"threads\": {threads}}}");
+        return;
+    }
+    if args[0] == "fbank-bench" {
+        use cap_diarize::fbank::StreamingFrames;
+        let audio = read(&args[1]);
+        let window: usize = args[2].parse().unwrap();
+        let hop: usize = args[3].parse().unwrap();
+        let rounds: usize = args[4].parse().unwrap();
+        let scale = 32_768.0f32;
+        let starts: Vec<usize> = (0..)
+            .map(|k| k * hop)
+            .take_while(|&a| a + window <= audio.len())
+            .collect();
+        let mut sink = 0.0f32;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            let mut fbank = Fbank::new(Window::Hamming);
+            for &a in &starts {
+                let mut out = Vec::new();
+                fbank.compute(&audio[a..a + window], scale, true, &mut out);
+                sink += out[0];
+            }
+        }
+        let per_window = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            let mut stream = StreamingFrames::new(Window::Hamming, scale);
+            stream.extend(&audio);
+            for &a in &starts {
+                let mut out = Vec::new();
+                if !stream.window_features(a, window, true, &mut out) {
+                    let mut fbank = Fbank::new(Window::Hamming);
+                    fbank.compute(&audio[a..a + window], scale, true, &mut out);
+                }
+                sink += out[0];
+            }
+        }
+        let stitched = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{{\"windows\": {}, \"rounds\": {rounds}, \"perWindowMs\": {per_window:.3}, \"stitchedMs\": {stitched:.3}, \"speedup\": {:.2}, \"sink\": {sink}}}",
+            starts.len(),
+            per_window / stitched
+        );
         return;
     }
     let mut embedder = OnnxEmbedder::load(

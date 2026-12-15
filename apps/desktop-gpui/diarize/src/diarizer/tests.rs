@@ -9,6 +9,18 @@ struct Scripted {
     table: Vec<Vec<f32>>,
 }
 
+fn scripted_embed(table: &[Vec<f32>], windows: &[&[f32]]) -> Vec<Vec<f32>> {
+    windows
+        .iter()
+        .map(|w| {
+            let mut sorted = w.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            let k = (sorted[sorted.len() / 2] * 100.0).round() as usize;
+            table[k].clone()
+        })
+        .collect()
+}
+
 impl Embed for Scripted {
     fn dim(&self) -> usize {
         DIM
@@ -19,16 +31,58 @@ impl Embed for Scripted {
     }
 
     fn embed(&mut self, windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, Error> {
-        Ok(windows
-            .iter()
-            .map(|w| {
-                let mut sorted = w.to_vec();
-                sorted.sort_by(f32::total_cmp);
-                let k = (sorted[sorted.len() / 2] * 100.0).round() as usize;
-                self.table[k].clone()
-            })
-            .collect())
+        Ok(scripted_embed(&self.table, windows))
     }
+}
+
+struct AsyncScripted {
+    table: Vec<Vec<f32>>,
+    gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Embed for AsyncScripted {
+    fn dim(&self) -> usize {
+        DIM
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted"
+    }
+
+    fn embed(&mut self, windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, Error> {
+        Ok(scripted_embed(&self.table, windows))
+    }
+
+    fn submit_windows(
+        &mut self,
+        _track: Track,
+        _key: u64,
+        samples: &[f32],
+        windows: &[(usize, usize)],
+    ) -> Result<crate::embed::EmbedTask, Error> {
+        let table = self.table.clone();
+        let gate = self.gate.clone();
+        let windows: Vec<Vec<f32>> = windows
+            .iter()
+            .map(|&(a, b)| samples[a..b].to_vec())
+            .collect();
+        Ok(crate::embed::EmbedTask::spawn(move || {
+            let (lock, ready) = &*gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = ready.wait(open).unwrap();
+            }
+            drop(open);
+            let refs: Vec<&[f32]> = windows.iter().map(Vec::as_slice).collect();
+            Ok(scripted_embed(&table, &refs))
+        }))
+    }
+}
+
+fn release(gate: &std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) {
+    let (lock, ready) = &**gate;
+    *lock.lock().unwrap() = true;
+    ready.notify_all();
 }
 
 fn axis(i: usize) -> Vec<f32> {
@@ -1764,4 +1818,50 @@ fn heard_with_the_call_handles_nested_system_spans() {
     assert_eq!(d.merged_call_spans(), vec![(0, 100)]);
     assert!(d.heard_with_the_call(|_, p| p.speaker == mic_speaker));
     assert!(!d.heard_with_the_call(|_, p| p.speaker == outside_speaker));
+}
+
+#[test]
+fn deferred_push_matches_sync_push_and_applies_in_order() {
+    let script: Vec<(usize, u64, u64)> = (0..18u64)
+        .map(|i| {
+            let k = 1 + (i % 3) as usize;
+            let at = i * 4_000;
+            let ms = 2_000 + (i % 4) * 500;
+            (k, at, ms)
+        })
+        .collect();
+    let table = speakers(4);
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let mut sync = diarizer(table.clone());
+    let mut deferred = MeetingDiarizer::new(
+        Config::default(),
+        Box::new(AsyncScripted {
+            table,
+            gate: gate.clone(),
+        }),
+        None,
+    );
+    let mut sync_labels = Vec::new();
+    let mut deferred_labels = Vec::new();
+    for &(k, at, ms) in &script {
+        let samples = audio(&[(k, ms)]);
+        let seg = Segment {
+            track: Track::System,
+            key: at,
+            start_ms: at,
+            samples: &samples,
+        };
+        sync_labels.push(sync.push(seg).unwrap());
+        let pending = deferred.push_deferred(seg).unwrap();
+        release(&gate);
+        deferred_labels.push(deferred.resolve_deferred(pending).unwrap());
+    }
+    assert_eq!(sync_labels, deferred_labels);
+    assert_eq!(sync.finish(), deferred.finish());
+    let a = sync.stats();
+    let b = deferred.stats();
+    assert_eq!(a.segments, b.segments);
+    assert_eq!(a.windows, b.windows);
+    assert_eq!(a.embed_calls, b.embed_calls);
+    assert_eq!(a.reused_windows, b.reused_windows);
 }

@@ -275,7 +275,10 @@ pub fn forget_profile() -> Result<(), String> {
 /// Loads the model for one meeting. Runs on the transcription thread.
 pub fn load_embedder(path: &Path) -> Result<Box<dyn cap_diarize::Embed>, String> {
     cap_camera_effects::initialize_onnx_runtime().map_err(|error| format!("{error:#}"))?;
-    cap_diarize::OnnxEmbedder::load(path, 1, false)
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = cores.clamp(1, 4);
+    let threads = (cores / workers).clamp(1, 4);
+    cap_diarize::OnnxEmbedder::load_with_workers(path, threads, workers, false)
         .map(|e| Box::new(e) as Box<dyn cap_diarize::Embed>)
         .map_err(|e| e.to_string())
 }

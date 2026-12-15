@@ -30,6 +30,62 @@ impl Embed for Scripted {
     }
 }
 
+struct GatedScripted {
+    gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+fn scripted_axis(windows: &[&[f32]]) -> Vec<Vec<f32>> {
+    windows
+        .iter()
+        .map(|w| {
+            let mut sorted = w.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            let k = (sorted[sorted.len() / 2] * 100.0).round() as usize;
+            let mut v = vec![0.0; DIM];
+            v[k] = 1.0;
+            v
+        })
+        .collect()
+}
+
+impl Embed for GatedScripted {
+    fn dim(&self) -> usize {
+        DIM
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted"
+    }
+
+    fn embed(&mut self, windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, cap_diarize::Error> {
+        Ok(scripted_axis(windows))
+    }
+
+    fn submit_windows(
+        &mut self,
+        _track: Track,
+        _key: u64,
+        samples: &[f32],
+        windows: &[(usize, usize)],
+    ) -> Result<cap_diarize::embed::EmbedTask, cap_diarize::Error> {
+        let gate = self.gate.clone();
+        let windows: Vec<Vec<f32>> = windows
+            .iter()
+            .map(|&(a, b)| samples[a..b].to_vec())
+            .collect();
+        Ok(cap_diarize::embed::EmbedTask::spawn(move || {
+            let (lock, ready) = &*gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = ready.wait(open).unwrap();
+            }
+            drop(open);
+            let refs: Vec<&[f32]> = windows.iter().map(Vec::as_slice).collect();
+            Ok(scripted_axis(&refs))
+        }))
+    }
+}
+
 fn voices(id_offset: u32, prior_user: Option<u32>) -> Voices {
     Voices::new(VoicesConfig {
         load: Box::new(|| Ok(Box::new(Scripted) as Box<dyn Embed>)),
@@ -584,4 +640,43 @@ fn only_a_final_mic_reply_keeps_its_echo_prefix_for_review() {
     let prefixes = v.take_echo_prefixes();
     assert_eq!(prefixes[&lines[0].id], words(0, 4_000));
     assert!(v.take_echo_prefixes().is_empty());
+}
+
+#[test]
+fn deferred_push_matches_push_and_finishes_before_split() {
+    let script: Vec<(usize, u64, u64)> = (0..10u64)
+        .map(|i| (1 + (i % 2) as usize, i * 4_000, 2_500))
+        .collect();
+    let run = |deferred: bool| {
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let worker_gate = gate.clone();
+        let mut v = Voices::new(VoicesConfig {
+            load: Box::new(move || {
+                Ok(Box::new(GatedScripted { gate: worker_gate }) as Box<dyn Embed>)
+            }),
+            profile: None,
+            id_offset: 0,
+            prior_user: None,
+        });
+        let mut lines = Vec::new();
+        for &(k, at, ms) in &script {
+            let samples = audio(&[(k, ms)]);
+            if deferred {
+                v.push_async(Source::System, sample(at), &samples);
+                let (lock, ready) = &*gate;
+                *lock.lock().unwrap() = true;
+                ready.notify_all();
+                let _ = v.finish_push();
+            } else {
+                v.push(Source::System, sample(at), &samples);
+            }
+            lines.extend(v.split(Source::System, sample(at), words(at, ms), true));
+        }
+        let done = v.finish();
+        (lines, done)
+    };
+    let (sync_lines, sync_done) = run(false);
+    let (deferred_lines, deferred_done) = run(true);
+    assert_eq!(sync_lines, deferred_lines);
+    assert_eq!(sync_done, deferred_done);
 }
