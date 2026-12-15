@@ -3,22 +3,35 @@ use crate::yuv_converter::{YuvConversionError, YuvConverterPipelines, YuvToRgbaC
 
 #[test]
 fn backward_scrub_reuses_exact_1080p_h264_frames_across_evictions() {
-    use cap_enc_ffmpeg::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
+    use cap_enc_ffmpeg::{
+        h264::{H264Encoder, H264Preset},
+        mp4::MP4File,
+    };
     use std::time::Duration;
 
     ffmpeg::init().unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("segments");
-    let mut encoder = SegmentedVideoEncoder::init(
+    let path = directory.path().join("display.mp4");
+    let video_info = cap_media_info::VideoInfo {
+        pixel_format: cap_media_info::Pixel::NV12,
+        width: 1920,
+        height: 1080,
+        time_base: ffmpeg::Rational(1, 1_000_000),
+        frame_rate: ffmpeg::Rational(60, 1),
+    };
+    // Force libx264 (g=120, keyint_min=120) so all 96 frames share one GOP across
+    // platforms; macOS VideoToolbox emits shorter GOPs that split the sweep.
+    let mut encoder = MP4File::init(
+        "backward-scrub-test",
         path.clone(),
-        cap_media_info::VideoInfo {
-            pixel_format: cap_media_info::Pixel::NV12,
-            width: 1920,
-            height: 1080,
-            time_base: ffmpeg::Rational(1, 1_000_000),
-            frame_rate: ffmpeg::Rational(60, 1),
+        false,
+        |o| {
+            H264Encoder::builder(video_info)
+                .with_preset(H264Preset::Ultrafast)
+                .with_encoder_priority_override(&["libx264"])
+                .build(o)
         },
-        SegmentedVideoEncoderConfig::default(),
+        |_| None,
     )
     .unwrap();
     for number in 0..96_u64 {
@@ -34,10 +47,22 @@ fn backward_scrub_reuses_exact_1080p_h264_frames_across_evictions() {
             }
         }
         encoder
-            .queue_frame(frame, Duration::from_micros(number * 1_000_000 / 60))
+            .queue_video_frame(frame, Duration::from_micros(number * 1_000_000 / 60))
             .unwrap();
     }
     encoder.finish().unwrap();
+
+    let mut input = ffmpeg::format::input(&path).unwrap();
+    let video_stream = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .unwrap()
+        .index();
+    let keyframes = input
+        .packets()
+        .filter(|(stream, packet)| stream.index() == video_stream && packet.is_key())
+        .count();
+    assert_eq!(keyframes, 1);
 
     with_software_decoder::<MAX_FRAME_CACHE_BYTES>(path, 60, |read| {
         let check = |number| {
