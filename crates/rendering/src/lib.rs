@@ -2050,7 +2050,8 @@ fn export_project_allows_static_dedup(project: &ProjectConfiguration) -> bool {
             || !timeline.text_segments.is_empty()
             || !timeline.shape_segments.is_empty()
             || !timeline.mask_segments.is_empty()
-            || !timeline.keyboard_segments.is_empty())
+            || !timeline.keyboard_segments.is_empty()
+            || !timeline.style_segments.is_empty())
     {
         return false;
     }

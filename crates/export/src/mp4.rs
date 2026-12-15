@@ -755,7 +755,7 @@ impl Mp4ExportSettings {
                 match &input.payload {
                     ExportFramePayload::Cpu(nv12_data) => {
                         #[cfg(target_os = "linux")]
-                        if encoder_is_hw {
+                        let handled_hw = if encoder_is_hw {
                             let mut surface = if let Some(wrapped) = wrap_nv12_buffer_as_frame(
                                 nv12_data,
                                 input.width,
@@ -788,38 +788,44 @@ impl Mp4ExportSettings {
                                     Duration::MAX,
                                 )
                                 .map_err(|err| video_failure(err.to_string()))?;
-                            continue;
-                        }
-                        if let Some(mut wrapped) = wrap_nv12_buffer_as_frame(
-                            nv12_data,
-                            input.width,
-                            input.height,
-                            input.y_stride,
-                            input.frame_number as i64,
-                        ) {
-                            encoder
-                                .queue_video_frame_reusable(
-                                    &mut wrapped,
-                                    &mut converted_frame,
-                                    Duration::MAX,
-                                )
-                                .map_err(|err| video_failure(err.to_string()))?;
+                            true
                         } else {
-                            fill_nv12_frame_direct(
-                                &mut reusable_frame,
+                            false
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        let handled_hw = false;
+                        if !handled_hw {
+                            if let Some(mut wrapped) = wrap_nv12_buffer_as_frame(
                                 nv12_data,
                                 input.width,
                                 input.height,
                                 input.y_stride,
                                 input.frame_number as i64,
-                            );
-                            encoder
-                                .queue_video_frame_reusable(
+                            ) {
+                                encoder
+                                    .queue_video_frame_reusable(
+                                        &mut wrapped,
+                                        &mut converted_frame,
+                                        Duration::MAX,
+                                    )
+                                    .map_err(|err| video_failure(err.to_string()))?;
+                            } else {
+                                fill_nv12_frame_direct(
                                     &mut reusable_frame,
-                                    &mut converted_frame,
-                                    Duration::MAX,
-                                )
-                                .map_err(|err| video_failure(err.to_string()))?;
+                                    nv12_data,
+                                    input.width,
+                                    input.height,
+                                    input.y_stride,
+                                    input.frame_number as i64,
+                                );
+                                encoder
+                                    .queue_video_frame_reusable(
+                                        &mut reusable_frame,
+                                        &mut converted_frame,
+                                        Duration::MAX,
+                                    )
+                                    .map_err(|err| video_failure(err.to_string()))?;
+                            }
                         }
                     }
                     #[cfg(target_os = "linux")]

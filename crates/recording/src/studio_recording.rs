@@ -4683,7 +4683,7 @@ async fn create_segment_pipeline(
                 .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
-                        write_behind: true,
+                        write_behind: cfg!(target_os = "macos"),
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
@@ -4695,7 +4695,9 @@ async fn create_segment_pipeline(
                 .with_audio_source::<sources::Microphone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
-                .build::<OggMuxer>(OggMuxerConfig { write_behind: true })
+                .build::<OggMuxer>(OggMuxerConfig {
+                    write_behind: cfg!(target_os = "macos"),
+                })
                 .instrument(error_span!("mic-out"))
                 .await
         };
@@ -4720,7 +4722,7 @@ async fn create_segment_pipeline(
                 .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
-                        write_behind: true,
+                        write_behind: cfg!(target_os = "macos"),
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
@@ -4733,7 +4735,9 @@ async fn create_segment_pipeline(
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<OggMuxer>(OggMuxerConfig { write_behind: true })
+                .build::<OggMuxer>(OggMuxerConfig {
+                    write_behind: cfg!(target_os = "macos"),
+                })
                 .instrument(error_span!("system-audio-out"))
                 .await
         };
