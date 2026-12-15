@@ -966,6 +966,26 @@ mod test {
             }
         }
 
+        fn channel_bits(frame: &ffmpeg::frame::Audio) -> Vec<Vec<u32>> {
+            let channels = frame.channels() as usize;
+            let samples = frame.samples();
+            (0..channels)
+                .map(|channel| {
+                    (0..samples)
+                        .map(|index| {
+                            let (plane, offset) = if frame.format().is_packed() {
+                                (0, (index * channels + channel) * size_of::<f32>())
+                            } else {
+                                (channel, index * size_of::<f32>())
+                            };
+                            let bytes = &frame.data(plane)[offset..offset + size_of::<f32>()];
+                            u32::from_ne_bytes(bytes.try_into().unwrap())
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+
         #[test]
         fn same_format_passthrough_matches_swr_convert_exact_and_rechunked() {
             for sample_format in [
@@ -1003,17 +1023,38 @@ mod test {
                     rechunked.add_frame(input);
                 }
 
+                let mut timeline = vec![Vec::new(); 2];
+                for (index, (frame, _)) in reference.iter().enumerate() {
+                    if index == 2 {
+                        for channel in &mut timeline {
+                            channel.extend(std::iter::repeat_n(0.0f32.to_bits(), 100));
+                        }
+                    }
+                    for (channel, bits) in timeline.iter_mut().zip(channel_bits(frame)) {
+                        channel.extend(bits);
+                    }
+                }
+                let expected = |range: std::ops::Range<usize>| -> Vec<Vec<u32>> {
+                    timeline
+                        .iter()
+                        .map(|channel| channel[range.clone()].to_vec())
+                        .collect()
+                };
+
                 let first = rechunked.get_frame(300).unwrap();
                 assert_eq!(first.pts(), Some(0));
                 assert_eq!(first.samples(), 300);
+                assert_eq!(channel_bits(&first), expected(0..300));
 
                 let second = rechunked.get_frame(760).unwrap();
                 assert_eq!(second.pts(), Some(300));
                 assert_eq!(second.samples(), 760);
+                assert_eq!(channel_bits(&second), expected(300..1_060));
 
                 let tail = rechunked.flush(1_024).unwrap();
                 assert_eq!(tail.pts(), Some(1_060));
                 assert_frames_match(&tail, &reference[2].0);
+                assert_eq!(channel_bits(&tail), expected(1_060..1_540));
                 assert!(rechunked.flush(1_024).is_none());
             }
         }
