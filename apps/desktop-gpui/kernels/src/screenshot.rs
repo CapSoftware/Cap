@@ -929,14 +929,13 @@ fn noisy_pixelate(
     amplitude: i32,
 ) -> image::RgbaImage {
     let out_stride = width as usize * 4;
-    let mut raw = vec![0u8; out_stride * height as usize];
+    let mut raw = Vec::with_capacity(out_stride * height as usize);
     let mut by = 0;
     while by < height && width > 0 {
         let bh = block.min(height - by);
-        let start = by as usize * out_stride;
-        let band = &mut raw[start..start + bh as usize * out_stride];
-        let (first, rest) = band.split_at_mut(out_stride);
-        let first = first.as_chunks_mut::<4>().0;
+        let start = raw.len();
+        raw.resize(start + out_stride, 0u8);
+        let first = raw[start..].as_chunks_mut::<4>().0;
         let mut bx = 0;
         while bx < width {
             let bw = block.min(width - bx);
@@ -967,8 +966,8 @@ fn noisy_pixelate(
             first[bx as usize..(bx + bw) as usize].fill(color);
             bx += block;
         }
-        for row in rest.chunks_exact_mut(out_stride) {
-            row.copy_from_slice(first.as_flattened());
+        for _ in 1..bh {
+            raw.extend_from_within(start..start + out_stride);
         }
         by += block;
     }
