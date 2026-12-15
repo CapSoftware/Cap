@@ -3134,8 +3134,6 @@ impl CursorVisibility {
     }
 }
 
-/// Smoothstep ramp from 1 down to 0 across a hidden-cursor window, skipping
-/// the ramp at the timeline's own start and end.
 fn cursor_fade(time: f64, (start, end): (f64, f64), total: f64) -> f64 {
     let from_start = if start <= 1e-9 {
         f64::INFINITY
