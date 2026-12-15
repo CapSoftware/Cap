@@ -2105,6 +2105,41 @@ impl Default for TimelineView {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PreparedSelection<'a> {
+    selection: &'a Selection,
+    range: Option<(usize, usize)>,
+}
+
+impl<'a> PreparedSelection<'a> {
+    #[inline]
+    pub fn new(selection: &'a Selection) -> Self {
+        let indices = &selection.indices;
+        let mut range = None;
+        if indices.len() >= 128 {
+            // Cmd-click can leave gaps or reorder indices, so endpoints alone aren't enough.
+            let start = indices[0];
+            if let Some(end) = start.checked_add(indices.len())
+                && indices.iter().copied().eq(start..end)
+            {
+                range = Some((start, end));
+            }
+        }
+        Self { selection, range }
+    }
+
+    #[inline]
+    fn contains(&self, track: TrackKind, index: usize) -> bool {
+        if self.selection.track != track {
+            return false;
+        }
+        match self.range {
+            Some((start, end)) => index >= start && index < end,
+            None => self.selection.indices.contains(&index),
+        }
+    }
+}
+
 /// What E4's interaction layer contributes to the picture: which segments are
 /// selected, which one the pointer is over, and whether the scissors toggle is
 /// down. Borrowed rather than folded into [`TimelineView`] because a selection
@@ -2112,7 +2147,7 @@ impl Default for TimelineView {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SegmentUi<'a> {
     /// `editorState.timeline.selection`.
-    pub selection: Option<&'a Selection>,
+    pub selection: Option<PreparedSelection<'a>>,
     pub group: &'a [Selection],
     /// `editorState.timeline.interactMode === "split"`, which swaps the cursor
     /// and turns a segment press into a cut.
@@ -2161,6 +2196,7 @@ impl SegmentUi<'_> {
 
     fn row_selected(&self, model: &TimelineModel, row: TrackRow) -> bool {
         self.selection
+            .map(|prepared| prepared.selection)
             .into_iter()
             .chain(self.group)
             .any(|selection| {
@@ -7074,6 +7110,47 @@ mod tests {
         assert!((drag.update(990., 3600.).position - 3597.).abs() < 1e-9);
         assert!(MinimapDrag::begin(10., 0., 0., 3600., &mut transform).is_none());
         assert!(MinimapDrag::begin(10., 0., 1000., 3., &mut transform).is_none());
+    }
+
+    #[test]
+    fn prepared_primary_matches_direct_membership_across_selection_shapes() {
+        let cases = [
+            (Vec::new(), None),
+            ((0..127).collect(), None),
+            ((0..128).collect(), Some((0, 128))),
+            ((32..160).collect(), Some((32, 160))),
+            ((0..129).filter(|&index| index != 64).collect(), None),
+            (
+                (0..128).map(|i| if i == 64 { 63 } else { i }).collect(),
+                None,
+            ),
+            ((0..128).rev().collect(), None),
+            ((usize::MAX - 127..=usize::MAX).collect(), None),
+        ];
+        let group = Selection::single(TrackKind::Text, 7);
+        for (indices, expected_range) in cases {
+            let primary = Selection {
+                track: TrackKind::Caption,
+                indices,
+            };
+            let prepared = PreparedSelection::new(&primary);
+            assert_eq!(prepared.range, expected_range);
+            let ui = SegmentUi {
+                selection: Some(prepared),
+                group: std::slice::from_ref(&group),
+                ..SegmentUi::default()
+            };
+            for kind in [TrackKind::Caption, TrackKind::Zoom, TrackKind::Text] {
+                for index in (0..=160).chain([usize::MAX - 1, usize::MAX]) {
+                    assert_eq!(
+                        ui.is_selected(kind, index),
+                        primary.contains(kind, index) || group.contains(kind, index),
+                        "{kind:?} {index} / {}",
+                        primary.indices.len()
+                    );
+                }
+            }
+        }
     }
 }
 
