@@ -1155,6 +1155,10 @@ pub(crate) fn exact_cache_key(
     {
         return None;
     }
+    #[cfg(feature = "test-hooks")]
+    if base.video_encoder_failure_at.is_some() || base.turbo_chunk_failure.is_some() {
+        return None;
+    }
     let fps = settings.fps;
     let total_frames = base.total_frames(fps);
     if total_frames == 0 {
