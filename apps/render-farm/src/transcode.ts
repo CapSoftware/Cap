@@ -154,6 +154,7 @@ export function canRemux(probe: string) {
 
 const HEAD_PROBE_BYTES = 128 * 1024;
 const HOP_PROBE_BYTES = 64 * 1024;
+const SPECULATIVE_TAIL_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_MOOV_BYTES = 64 * 1024 * 1024;
 const MAX_TOP_LEVEL_BOXES = 64;
 const MAX_RANGE_HOPS = 8;
@@ -260,7 +261,7 @@ async function readMoovFromSource(
 		const remaining = fileSize - found.offset;
 		if (remaining < 8) return null;
 		const fetchLen =
-			remaining <= maxMoovBytes
+			remaining <= Math.min(SPECULATIVE_TAIL_BYTES, maxMoovBytes)
 				? remaining
 				: Math.min(HOP_PROBE_BYTES, remaining);
 		const nextWindow = await reader.readRange(

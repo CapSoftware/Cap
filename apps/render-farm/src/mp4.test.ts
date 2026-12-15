@@ -538,4 +538,16 @@ describe("canRemuxMoov", () => {
 		new DataView(huge64.buffer).setBigUint64(8, 0xffffffffffffffffn);
 		expect(canRemuxMoov(huge64, 4)).toBeNull();
 	});
+
+	test("falls back on low-timescale elst durations that FFmpeg rounds down to drop the last sample", () => {
+		const moov = makeMoov({
+			timescale: 30,
+			mvhdTimescale: 1000,
+			sampleCount: 122,
+			stts: [[122, 1]],
+			stss: [1],
+			edts: makeElst([{ segDur: 4035, mediaTime: 0 }]),
+		});
+		expect(canRemuxMoov(moov, 4)).toBeNull();
+	});
 });

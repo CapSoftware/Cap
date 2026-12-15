@@ -598,8 +598,8 @@ export function canRemuxMoov(
 					const coversTrack =
 						segDur * BigInt(timescale) >= BigInt(ticks) * BigInt(mvhdTimescale);
 					const coversLastSample =
-						segDur <= BigInt(Number.MAX_SAFE_INTEGER) &&
-						Number(segDur) / mvhdTimescale > lastSampleTicks / timescale + 1e-3;
+						segDur * BigInt(timescale) >=
+						(BigInt(lastSampleTicks) + 1n) * BigInt(mvhdTimescale);
 					if (!coversTrack && !coversLastSample) return null;
 				}
 			}
