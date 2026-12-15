@@ -48,6 +48,9 @@ pub(crate) enum CpuCursorPlan<'a> {
         rotation_rad: f32,
         blur_uv: [f32; 2],
         path_kernel: bool,
+        screen_blur: [f32; 4],
+        screen_card: [f32; 4],
+        screen_reach_px: f32,
         rgba: &'a [u8],
         width: u32,
         height: u32,
@@ -715,7 +718,7 @@ impl CursorLayer {
             return CpuCursorPlan::Hidden;
         };
 
-        if cursor_uniforms.grain_params[2] >= 0.5 || cursor_uniforms.screen_blur[0] >= 0.5 {
+        if cursor_uniforms.grain_params[2] >= 0.5 {
             return CpuCursorPlan::Unsupported;
         }
 
@@ -756,6 +759,9 @@ impl CursorLayer {
             rotation_rad,
             blur_uv,
             path_kernel: cursor_uniforms.screen_reach[1] >= 0.5,
+            screen_blur: cursor_uniforms.screen_blur,
+            screen_card: cursor_uniforms.screen_card,
+            screen_reach_px: cursor_uniforms.screen_reach[0],
             rgba: &level.rgba,
             width: level.dimensions.0,
             height: level.dimensions.1,

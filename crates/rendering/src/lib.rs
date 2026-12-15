@@ -9222,6 +9222,7 @@ pub struct FrameRenderer<'a> {
     transition_compositor: Option<TransitionCompositor>,
     cpu_compositor: cpu_compositor::CpuCompositor,
     pending_cpu_nv12: Option<frame_pipeline::Nv12RenderedFrame>,
+    pending_cpu_rgba: Option<RenderedFrame>,
     export_deadlines: bool,
     owned_frames: bool,
 }
@@ -9243,6 +9244,7 @@ impl<'a> FrameRenderer<'a> {
             transition_compositor: None,
             cpu_compositor: cpu_compositor::CpuCompositor::default(),
             pending_cpu_nv12: None,
+            pending_cpu_rgba: None,
             export_deadlines: false,
             owned_frames: false,
         }
@@ -9336,6 +9338,60 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<(Option<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
+        if cpu_compositor::enabled_for_adapter(self.constants.is_software_adapter)
+            && let Some((rendered, elapsed)) = self.cpu_compositor.try_render_rgba(
+                self.constants,
+                &segment_frames,
+                &uniforms,
+                cursor,
+                render_display,
+                layers,
+                !self.owned_frames,
+            )
+        {
+            if let Some(phase) = std::mem::take(&mut self.readiness_first_render)
+                .then(|| readiness::Phase::start("frame.rgba_first_render"))
+            {
+                phase.finish("submitted");
+            }
+            let previous = if let Some(prev) = self.pending_cpu_rgba.take() {
+                Some(prev)
+            } else {
+                self.flush_gpu_pipeline().await.transpose()?
+            };
+            self.pending_cpu_rgba = Some(rendered);
+            return Ok((
+                previous,
+                FrameRenderStageTimings {
+                    layer_render_duration: elapsed,
+                    ..Default::default()
+                },
+            ));
+        }
+
+        layers.record_cpu_frames(&segment_frames);
+        let pending_cpu = self.pending_cpu_rgba.take();
+        let gpu_result = self
+            .render_gpu_with_timings(segment_frames, uniforms, cursor, render_display, layers)
+            .await;
+        match (pending_cpu, gpu_result) {
+            (Some(prev), Ok((None, timings))) => Ok((Some(prev), timings)),
+            (Some(prev), Err(err)) => {
+                self.pending_cpu_rgba = Some(prev);
+                Err(err)
+            }
+            (_, result) => result,
+        }
+    }
+
+    pub(crate) async fn render_gpu_with_timings(
+        &mut self,
+        segment_frames: DecodedSegmentFrames,
+        uniforms: ProjectUniforms,
+        cursor: &CursorEvents,
+        render_display: bool,
+        layers: &mut RendererLayers,
+    ) -> Result<(Option<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
         let phase = std::mem::take(&mut self.readiness_first_render)
             .then(|| readiness::Phase::start("frame.rgba_first_render"));
         let mut last_error = None;
@@ -9410,6 +9466,28 @@ impl<'a> FrameRenderer<'a> {
     }
 
     pub async fn render_transition(
+        &mut self,
+        outgoing: TransitionRenderInput<'_>,
+        incoming: TransitionRenderInput<'_>,
+        kind: ClipTransitionType,
+        progress: f32,
+        layers: &mut RendererLayers,
+    ) -> Result<Option<RenderedFrame>, RenderingError> {
+        let pending_cpu = self.pending_cpu_rgba.take();
+        let gpu_result = self
+            .render_transition_gpu(outgoing, incoming, kind, progress, layers)
+            .await;
+        match (pending_cpu, gpu_result) {
+            (Some(prev), Ok(None)) => Ok(Some(prev)),
+            (Some(prev), Err(err)) => {
+                self.pending_cpu_rgba = Some(prev);
+                Err(err)
+            }
+            (_, result) => result,
+        }
+    }
+
+    async fn render_transition_gpu(
         &mut self,
         outgoing: TransitionRenderInput<'_>,
         incoming: TransitionRenderInput<'_>,
@@ -9550,12 +9628,22 @@ impl<'a> FrameRenderer<'a> {
         Ok((frame, timings))
     }
 
-    pub async fn flush_pipeline(&mut self) -> Option<Result<RenderedFrame, RenderingError>> {
+    pub(crate) async fn flush_gpu_pipeline(
+        &mut self,
+    ) -> Option<Result<RenderedFrame, RenderingError>> {
         if let Some(session) = &mut self.session {
             flush_pending_readback(session, &self.constants.device).await
         } else {
             None
         }
+    }
+
+    pub async fn flush_pipeline(&mut self) -> Option<Result<RenderedFrame, RenderingError>> {
+        if let Some(frame) = self.pending_cpu_rgba.take() {
+            return Some(Ok(frame));
+        }
+
+        self.flush_gpu_pipeline().await
     }
 
     pub async fn render_immediate_nv12(
@@ -9680,7 +9768,7 @@ impl<'a> FrameRenderer<'a> {
         &mut self,
     ) -> Option<Result<frame_pipeline::Nv12RenderedFrame, RenderingError>> {
         if self.constants.is_software_adapter {
-            let frame = self.flush_pipeline().await?;
+            let frame = self.flush_gpu_pipeline().await?;
             return Some(frame.map(|frame| self.convert_rgba_to_nv12(frame)));
         }
 
@@ -9731,6 +9819,7 @@ impl<'a> FrameRenderer<'a> {
             return Ok(previous);
         }
 
+        layers.record_cpu_frames(&segment_frames);
         let pending_cpu = self.pending_cpu_nv12.take();
         let gpu_result = if self.constants.is_software_adapter {
             self.render_nv12_software_path(segment_frames, uniforms, cursor, render_display, layers)
@@ -9962,8 +10051,8 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
-        let rgba_frame = self
-            .render(
+        let (rgba_frame, _) = self
+            .render_gpu_with_timings(
                 segment_frames,
                 uniforms.clone(),
                 cursor,
@@ -10146,6 +10235,8 @@ pub struct RendererLayers {
     /// arrives at the same recording time as the old one, which the layers
     /// would otherwise take for the frame they already have.
     camera_picture_shown: Option<decoder::DecodedFrameStorageIdentity>,
+    cpu_last_screen_frame: Option<DecodedFrame>,
+    cpu_last_camera_frame: Option<DecodedFrame>,
     #[cfg(test)]
     split_layer_passes: bool,
 }
@@ -10198,10 +10289,47 @@ impl RendererLayers {
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
+        self.cpu_last_screen_frame = None;
+        self.cpu_last_camera_frame = None;
     }
 
     pub(crate) fn cursor_mut(&mut self) -> Option<&mut CursorLayer> {
         self.cursor.as_mut()
+    }
+
+    pub(crate) fn cpu_resolve_screen_frame(
+        &mut self,
+        incoming: Option<&DecodedFrame>,
+    ) -> Option<DecodedFrame> {
+        if let Some(frame) = incoming {
+            self.cpu_last_screen_frame = Some(frame.clone());
+            Some(frame.clone())
+        } else {
+            self.cpu_last_screen_frame.clone()
+        }
+    }
+
+    pub(crate) fn cpu_resolve_camera_frame(
+        &mut self,
+        incoming: Option<&DecodedFrame>,
+    ) -> Option<DecodedFrame> {
+        if let Some(frame) = incoming {
+            self.cpu_last_camera_frame = Some(frame.clone());
+            Some(frame.clone())
+        } else {
+            self.cpu_last_camera_frame.clone()
+        }
+    }
+
+    pub(crate) fn record_cpu_frames(&mut self, segment_frames: &DecodedSegmentFrames) {
+        if let Some(frame) = &segment_frames.screen_frame {
+            self.cpu_last_screen_frame = Some(frame.clone());
+        }
+        if segment_frames.segment_has_camera
+            && let Some(frame) = &segment_frames.camera_frame
+        {
+            self.cpu_last_camera_frame = Some(frame.clone());
+        }
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
@@ -10463,6 +10591,8 @@ impl RendererLayers {
                 camera_blur_unavailable: false,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
+                cpu_last_screen_frame: None,
+                cpu_last_camera_frame: None,
                 #[cfg(test)]
                 split_layer_passes: false,
             }

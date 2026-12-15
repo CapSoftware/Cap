@@ -1,13 +1,15 @@
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use cap_project::CursorEvents;
 use rayon::prelude::*;
 
 use crate::{
     CompositeVideoFrameUniforms, DecodedFrame, DecodedSegmentFrames, PixelFormat, ProjectUniforms,
-    RenderVideoConstants, RendererLayers,
+    RenderVideoConstants, RenderedFrame, RendererLayers,
     cpu_yuv::YuvMatrix,
-    frame_pipeline::{GpuOutputFormat, NV12BufferPool, Nv12RenderedFrame},
+    frame_pipeline::{GpuOutputFormat, NV12BufferPool, Nv12RenderedFrame, padded_bytes_per_row},
     layers::{
         Background, CpuCursorPlan, MAX_BACKGROUND_DIMENSION, clean_background_path,
         decode_background_rgba,
@@ -23,8 +25,13 @@ const CAP_BG_SOLID: u32 = 0;
 const CAP_BG_GRADIENT: u32 = 1;
 const CAP_BG_IMAGE: u32 = 2;
 
-const CAP_RING_ROWS: usize = 16;
-const BAND_ROWS: u32 = 32;
+const CAP_RING_ROWS: usize = 64;
+const CAP_TEMP_ROWS: usize = 5;
+const BAND_ROWS: u32 = 16;
+
+thread_local! {
+    static BAND_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 #[repr(C)]
 struct CapFastBg {
@@ -66,6 +73,10 @@ struct CapFastCard {
     border_enabled: f32,
     border_width: f32,
     border_color: [f32; 4],
+    motion_blur_vector: [f32; 2],
+    motion_blur_zoom_center: [f32; 2],
+    motion_blur_params: [f32; 4],
+    motion_blur_kernel: f32,
 }
 
 #[repr(C)]
@@ -80,6 +91,9 @@ struct CapFastCursor {
     rotation_rad: f32,
     blur_uv: [f32; 2],
     path_kernel: u32,
+    screen_blur: [f32; 4],
+    screen_card: [f32; 4],
+    screen_reach_px: f32,
 }
 
 unsafe extern "C" {
@@ -97,7 +111,6 @@ unsafe extern "C" {
         scratch: *mut u8,
     );
 
-    #[allow(dead_code)]
     fn cap_fast_composite_band_rgba(
         bg: *const CapFastBg,
         display_card: *const CapFastCard,
@@ -185,6 +198,7 @@ struct CachedBg {
 pub(crate) struct CpuCompositor {
     cached_bg: Option<CachedBg>,
     resolved_image_path: Option<(String, Option<String>)>,
+    rgba_pool: Vec<Arc<Vec<u8>>>,
 }
 
 struct SendNv12Job {
@@ -222,6 +236,41 @@ impl SendNv12Job {
     }
 }
 
+struct SendRgbaJob {
+    bg: *const CapFastBg,
+    display_card: *const CapFastCard,
+    camera_card: *const CapFastCard,
+    cursor: *const CapFastCursor,
+    out_w: u32,
+    out_h: u32,
+    dst_rgba: *mut u8,
+    dst_stride: u32,
+}
+
+unsafe impl Sync for SendRgbaJob {}
+
+impl SendRgbaJob {
+    unsafe fn run_band(&self, scratch: &mut [u8], band: u32) {
+        let y0 = band * BAND_ROWS;
+        let y1 = (y0 + BAND_ROWS).min(self.out_h);
+        unsafe {
+            cap_fast_composite_band_rgba(
+                self.bg,
+                self.display_card,
+                self.camera_card,
+                self.cursor,
+                self.out_w,
+                self.out_h,
+                y0,
+                y1,
+                self.dst_rgba,
+                self.dst_stride,
+                scratch.as_mut_ptr(),
+            );
+        }
+    }
+}
+
 struct SendRgbaTarget {
     ptr: *mut u8,
 }
@@ -244,17 +293,19 @@ impl SendConstPtr {
     }
 }
 
+fn align32(n: usize) -> usize {
+    (n + 31) & !31
+}
+
 fn f32_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 fn card_is_eligible(u: &CompositeVideoFrameUniforms) -> bool {
-    let blur_active = u.motion_blur_params[0] >= 0.5 && u.motion_blur_params[1] >= 0.001;
     let grade_active = u.grain_params[2] >= 0.5;
     let enhance_active = u.enhance_params[0] > 0.0 || u.enhance_params[1] >= 0.5;
     let preserve_alpha = u.preserve_source_alpha > 0.5;
-    !blur_active
-        && !grade_active
+    !grade_active
         && !enhance_active
         && !preserve_alpha
         && u.frame_size[0] > 0.0
@@ -373,6 +424,10 @@ fn build_card(frame: &DecodedFrame, u: &CompositeVideoFrameUniforms) -> Option<C
         border_enabled: u.border_enabled,
         border_width: u.border_width,
         border_color: u.border_color,
+        motion_blur_vector: u.motion_blur_vector,
+        motion_blur_zoom_center: u.motion_blur_zoom_center,
+        motion_blur_params: u.motion_blur_params,
+        motion_blur_kernel: u.motion_blur_kernel,
     })
 }
 
@@ -382,6 +437,90 @@ fn ring_scratch_bytes(card: &Option<CapFastCard>) -> usize {
             CAP_RING_ROWS * (c.src_w as usize) * 4
         }
         _ => 0,
+    }
+}
+
+fn scratch_bytes_for(
+    out_w: u32,
+    include_nv12_rows: bool,
+    display_card: &Option<CapFastCard>,
+    camera_card: &Option<CapFastCard>,
+) -> usize {
+    let max_src_w = display_card
+        .as_ref()
+        .map_or(0, |c| c.src_w)
+        .max(camera_card.as_ref().map_or(0, |c| c.src_w)) as usize;
+    let nv12_rows = if include_nv12_rows {
+        2 * align32((out_w as usize) * 4)
+    } else {
+        0
+    };
+    let temp_rows = CAP_TEMP_ROWS * align32(max_src_w * 4);
+    nv12_rows + temp_rows + ring_scratch_bytes(display_card) + ring_scratch_bytes(camera_card) + 64
+}
+
+fn frame_features_eligible(constants: &RenderVideoConstants, uniforms: &ProjectUniforms) -> bool {
+    !(constants.options.preserve_screen_alpha
+        || uniforms.project.background.blur > 0.0
+        || uniforms.screen_color_grade.is_active()
+        || uniforms.frame_chrome.is_some()
+        || uniforms.notch.is_some()
+        || uniforms.camera3d.is_some()
+        || !uniforms.click_ripples.is_empty()
+        || !uniforms.audio_visualizer.is_empty()
+        || !uniforms.masks.is_empty()
+        || !uniforms.shapes.is_empty()
+        || uniforms.camera_background_effect_mode().is_some()
+        || uniforms.scene.is_transitioning_camera_only()
+        || OverlayLayers::validate_omission(&uniforms.project, !uniforms.texts.is_empty()).is_err())
+}
+
+fn build_cursor_c(plan: CpuCursorPlan<'_>) -> Option<CapFastCursor> {
+    match plan {
+        CpuCursorPlan::Hidden => Some(CapFastCursor {
+            active: 0,
+            rgba: std::ptr::null(),
+            width: 0,
+            height: 0,
+            position_size: [0.0; 4],
+            screen_bounds: [0.0; 4],
+            opacity: 0.0,
+            rotation_rad: 0.0,
+            blur_uv: [0.0; 2],
+            path_kernel: 0,
+            screen_blur: [0.0; 4],
+            screen_card: [0.0; 4],
+            screen_reach_px: 0.0,
+        }),
+        CpuCursorPlan::Unsupported => None,
+        CpuCursorPlan::Eligible {
+            position_size,
+            screen_bounds,
+            opacity,
+            rotation_rad,
+            blur_uv,
+            path_kernel,
+            screen_blur,
+            screen_card,
+            screen_reach_px,
+            rgba,
+            width,
+            height,
+        } => Some(CapFastCursor {
+            active: 1,
+            rgba: rgba.as_ptr(),
+            width,
+            height,
+            position_size,
+            screen_bounds,
+            opacity,
+            rotation_rad,
+            blur_uv,
+            path_kernel: u32::from(path_kernel),
+            screen_blur,
+            screen_card,
+            screen_reach_px,
+        }),
     }
 }
 
@@ -570,6 +709,23 @@ impl CpuCompositor {
         }
     }
 
+    fn take_rgba_buffer(&mut self, byte_len: usize, recycle: bool) -> Arc<Vec<u8>> {
+        if recycle
+            && let Some(pos) = self
+                .rgba_pool
+                .iter_mut()
+                .position(|entry| Arc::get_mut(entry).is_some())
+        {
+            let mut entry = self.rgba_pool.swap_remove(pos);
+            let vec = Arc::get_mut(&mut entry).expect("checked unique");
+            if vec.len() != byte_len {
+                vec.resize(byte_len, 0);
+            }
+            return entry;
+        }
+        Arc::new(vec![0u8; byte_len])
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn try_render_nv12(
         &mut self,
@@ -585,21 +741,7 @@ impl CpuCompositor {
         if out_w < 2 || out_h < 2 || !out_w.is_multiple_of(2) || !out_h.is_multiple_of(2) {
             return None;
         }
-        if constants.options.preserve_screen_alpha
-            || uniforms.project.background.blur > 0.0
-            || uniforms.screen_color_grade.is_active()
-            || uniforms.frame_chrome.is_some()
-            || uniforms.notch.is_some()
-            || uniforms.camera3d.is_some()
-            || !uniforms.click_ripples.is_empty()
-            || !uniforms.audio_visualizer.is_empty()
-            || !uniforms.masks.is_empty()
-            || !uniforms.shapes.is_empty()
-            || uniforms.camera_background_effect_mode().is_some()
-            || uniforms.scene.is_transitioning_camera_only()
-            || OverlayLayers::validate_omission(&uniforms.project, !uniforms.texts.is_empty())
-                .is_err()
-        {
+        if !frame_features_eligible(constants, uniforms) {
             return None;
         }
 
@@ -608,15 +750,23 @@ impl CpuCompositor {
             && uniforms.scene.should_render_screen()
             && uniforms.display.opacity > 0.001;
 
+        let held_screen = layers.cpu_resolve_screen_frame(segment_frames.screen_frame.as_ref());
         let display_card = if should_render_screen {
-            let screen_frame = segment_frames.screen_frame.as_ref()?;
-            Some(build_card(screen_frame, &uniforms.display)?)
+            match held_screen.as_ref() {
+                Some(screen_frame) => Some(build_card(screen_frame, &uniforms.display)?),
+                None => None,
+            }
         } else {
             None
         };
 
         let camera_picture = if uniforms.camera_is_picture {
             constants.camera_picture(&uniforms.project)
+        } else {
+            None
+        };
+        let held_camera = if camera_picture.is_none() && segment_frames.segment_has_camera {
+            layers.cpu_resolve_camera_frame(segment_frames.camera_frame.as_ref())
         } else {
             None
         };
@@ -630,12 +780,15 @@ impl CpuCompositor {
         let camera_card = if should_render_camera {
             let cam_uniforms = uniforms.camera?;
             let cam_frame = if let Some(picture) = camera_picture.as_ref() {
-                picture
+                Some(picture)
             } else {
                 constants.options.camera_size?;
-                segment_frames.camera_frame.as_ref()?
+                held_camera.as_ref()
             };
-            Some(build_card(cam_frame, &cam_uniforms)?)
+            match cam_frame {
+                Some(frame) => Some(build_card(frame, &cam_uniforms)?),
+                None => None,
+            }
         } else {
             None
         };
@@ -655,61 +808,21 @@ impl CpuCompositor {
         } else {
             CpuCursorPlan::Hidden
         };
-        let cursor_c = match cursor_plan {
-            CpuCursorPlan::Hidden => CapFastCursor {
-                active: 0,
-                rgba: std::ptr::null(),
-                width: 0,
-                height: 0,
-                position_size: [0.0; 4],
-                screen_bounds: [0.0; 4],
-                opacity: 0.0,
-                rotation_rad: 0.0,
-                blur_uv: [0.0; 2],
-                path_kernel: 0,
-            },
-            CpuCursorPlan::Unsupported => return None,
-            CpuCursorPlan::Eligible {
-                position_size,
-                screen_bounds,
-                opacity,
-                rotation_rad,
-                blur_uv,
-                path_kernel,
-                rgba,
-                width,
-                height,
-            } => CapFastCursor {
-                active: 1,
-                rgba: rgba.as_ptr(),
-                width,
-                height,
-                position_size,
-                screen_bounds,
-                opacity,
-                rotation_rad,
-                blur_uv,
-                path_kernel: u32::from(path_kernel),
-            },
-        };
-
+        let cursor_c = build_cursor_c(cursor_plan)?;
         let bg_c = self.resolve_background(uniforms)?;
 
         let y_plane_size = (out_w as usize) * (out_h as usize);
         let uv_plane_size = (out_w as usize) * ((out_h as usize) / 2);
         let nv12_size = y_plane_size + uv_plane_size;
         let mut nv12_buf = nv12_pool.acquire(nv12_size);
-        // SAFETY: every byte of `y_plane_size + uv_plane_size` is written by the
-        // horizontal bands covering `0..out_h` (with even `out_w`, `out_h`).
+        // SAFETY: horizontal bands covering 0..out_h write every byte of the Y and UV planes.
         nv12_buf.reserve(nv12_size.saturating_sub(nv12_buf.len()));
         #[allow(clippy::uninit_vec)]
         unsafe {
             nv12_buf.set_len(nv12_size);
         }
 
-        let scratch_bytes = 2 * (out_w as usize) * 4
-            + ring_scratch_bytes(&display_card)
-            + ring_scratch_bytes(&camera_card);
+        let scratch_bytes = scratch_bytes_for(out_w, true, &display_card, &camera_card);
         let job = SendNv12Job {
             bg: &bg_c,
             display_card: display_card
@@ -727,15 +840,20 @@ impl CpuCompositor {
 
         let job_ref = &job;
         let band_count = out_h.div_ceil(BAND_ROWS);
-        (0..band_count).into_par_iter().for_each_init(
-            || vec![0u8; scratch_bytes],
-            |scratch, band| unsafe {
-                job_ref.run_band(scratch, band);
-            },
-        );
+        (0..band_count).into_par_iter().for_each(|band| {
+            BAND_SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < scratch_bytes {
+                    scratch.resize(scratch_bytes, 0);
+                }
+                unsafe {
+                    job_ref.run_band(&mut scratch, band);
+                }
+            });
+        });
 
-        let target_time_ns =
-            (uniforms.frame_number as u64 * 1_000_000_000) / uniforms.frame_rate.max(1) as u64;
+        let target_time_ns = (u64::from(uniforms.frame_number) * 1_000_000_000)
+            / u64::from(uniforms.frame_rate.max(1));
 
         Some(Nv12RenderedFrame {
             data: nv12_pool.wrap(nv12_buf),
@@ -751,12 +869,193 @@ impl CpuCompositor {
             gpu: None,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_render_rgba(
+        &mut self,
+        constants: &RenderVideoConstants,
+        segment_frames: &DecodedSegmentFrames,
+        uniforms: &ProjectUniforms,
+        cursor_events: &CursorEvents,
+        render_display: bool,
+        layers: &mut RendererLayers,
+        recycle_rgba: bool,
+    ) -> Option<(RenderedFrame, Duration)> {
+        let (out_w, out_h) = uniforms.output_size;
+        if out_w == 0 || out_h == 0 {
+            return None;
+        }
+        if !frame_features_eligible(constants, uniforms) {
+            return None;
+        }
+
+        let start = Instant::now();
+        let effective_render_display = render_display && !uniforms.timeline_tail;
+        let should_render_screen = effective_render_display
+            && uniforms.scene.should_render_screen()
+            && uniforms.display.opacity > 0.001;
+
+        let held_screen = layers.cpu_resolve_screen_frame(segment_frames.screen_frame.as_ref());
+        let display_card = if should_render_screen {
+            match held_screen.as_ref() {
+                Some(screen_frame) => Some(build_card(screen_frame, &uniforms.display)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let camera_picture = if uniforms.camera_is_picture {
+            constants.camera_picture(&uniforms.project)
+        } else {
+            None
+        };
+        let held_camera = if camera_picture.is_none() && segment_frames.segment_has_camera {
+            layers.cpu_resolve_camera_frame(segment_frames.camera_frame.as_ref())
+        } else {
+            None
+        };
+        let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
+        let should_render_camera = effective_render_display
+            && has_camera
+            && uniforms.scene.should_render_camera()
+            && uniforms.scene.regular_camera_transition_opacity() > 0.01
+            && uniforms.camera.is_some();
+
+        let camera_card = if should_render_camera {
+            let cam_uniforms = uniforms.camera?;
+            let cam_frame = if let Some(picture) = camera_picture.as_ref() {
+                Some(picture)
+            } else {
+                constants.options.camera_size?;
+                held_camera.as_ref()
+            };
+            match cam_frame {
+                Some(frame) => Some(build_card(frame, &cam_uniforms)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let should_render_cursor = if effective_render_display {
+            uniforms.scene.should_render_screen()
+        } else {
+            true
+        };
+        let cursor_plan = if should_render_cursor {
+            match layers.cursor_mut() {
+                Some(cursor_layer) => {
+                    cursor_layer.prepare_cpu(segment_frames, cursor_events, uniforms, constants)
+                }
+                None => CpuCursorPlan::Hidden,
+            }
+        } else {
+            CpuCursorPlan::Hidden
+        };
+        let cursor_c = build_cursor_c(cursor_plan)?;
+        let bg_c = self.resolve_background(uniforms)?;
+
+        let stride = padded_bytes_per_row((out_w, out_h));
+        let byte_len = (stride as usize).checked_mul(out_h as usize)?;
+        let mut rgba_arc = self.take_rgba_buffer(byte_len, recycle_rgba);
+        let dst_ptr = Arc::get_mut(&mut rgba_arc)
+            .expect("freshly taken RGBA buffer has a single owner")
+            .as_mut_ptr();
+
+        let scratch_bytes = scratch_bytes_for(out_w, false, &display_card, &camera_card);
+        let job = SendRgbaJob {
+            bg: &bg_c,
+            display_card: display_card
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+            camera_card: camera_card
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+            cursor: &cursor_c,
+            out_w,
+            out_h,
+            dst_rgba: dst_ptr,
+            dst_stride: stride,
+        };
+
+        let job_ref = &job;
+        let band_count = out_h.div_ceil(BAND_ROWS);
+        (0..band_count).into_par_iter().for_each(|band| {
+            BAND_SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < scratch_bytes {
+                    scratch.resize(scratch_bytes, 0);
+                }
+                unsafe {
+                    job_ref.run_band(&mut scratch, band);
+                }
+            });
+        });
+
+        if recycle_rgba && self.rgba_pool.len() < 4 {
+            self.rgba_pool.push(rgba_arc.clone());
+        }
+
+        let target_time_ns = (u64::from(uniforms.frame_number) * 1_000_000_000)
+            / u64::from(uniforms.frame_rate.max(1));
+
+        Some((
+            RenderedFrame {
+                data: rgba_arc,
+                width: out_w,
+                height: out_h,
+                padded_bytes_per_row: stride,
+                frame_number: uniforms.frame_number,
+                target_time_ns,
+            },
+            start.elapsed(),
+        ))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu_yuv;
+
+    fn make_synthetic_nv12(w: u32, h: u32, seed: u32) -> Vec<u8> {
+        let mut buf = vec![0u8; (w * h * 3 / 2) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                buf[(y * w + x) as usize] = (24 + ((x * 3 + y * 5 + seed * 17) % 196)) as u8;
+            }
+        }
+        let y_len = (w * h) as usize;
+        for cy in 0..(h / 2) {
+            for cx in 0..(w / 2) {
+                let idx = y_len + (cy * w + cx * 2) as usize;
+                buf[idx] = (80 + ((cx + seed) % 96)) as u8;
+                buf[idx + 1] = (90 + ((cy + seed) % 96)) as u8;
+            }
+        }
+        buf
+    }
+
+    fn psnr_bytes(a: &[u8], b: &[u8]) -> (f64, u8) {
+        assert_eq!(a.len(), b.len());
+        let mut sum_sq = 0.0f64;
+        let mut max_diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            let d = x.abs_diff(y);
+            if d > max_diff {
+                max_diff = d;
+            }
+            sum_sq += f64::from(d) * f64::from(d);
+        }
+        let mse = sum_sq / (a.len() as f64);
+        let psnr = if mse == 0.0 {
+            99.0
+        } else {
+            10.0 * (255.0f64 * 255.0 / mse).log10()
+        };
+        (psnr, max_diff)
+    }
 
     #[test]
     fn direct_c_nv12_compositor_matches_rgba_plus_cpu_yuv() {
@@ -765,20 +1064,8 @@ mod tests {
         let src_w = 640u32;
         let src_h = 360u32;
 
-        let mut nv12_src = vec![0u8; (src_w * src_h * 3 / 2) as usize];
-        for y in 0..src_h {
-            for x in 0..src_w {
-                nv12_src[(y * src_w + x) as usize] = (16 + ((x + y) % 219)) as u8;
-            }
-        }
+        let nv12_src = make_synthetic_nv12(src_w, src_h, 1);
         let y_len = (src_w * src_h) as usize;
-        for cy in 0..(src_h / 2) {
-            for cx in 0..(src_w / 2) {
-                let idx = y_len + (cy * src_w + cx * 2) as usize;
-                nv12_src[idx] = (80 + (cx % 96)) as u8;
-                nv12_src[idx + 1] = (90 + (cy % 96)) as u8;
-            }
-        }
 
         let bg = CapFastBg {
             mode: CAP_BG_GRADIENT,
@@ -816,6 +1103,10 @@ mod tests {
             border_enabled: 1.0,
             border_width: 2.0,
             border_color: [1.0, 1.0, 1.0, 0.6],
+            motion_blur_vector: [0.0; 2],
+            motion_blur_zoom_center: [0.5; 2],
+            motion_blur_params: [0.0; 4],
+            motion_blur_kernel: 0.0,
         };
         let cursor = CapFastCursor {
             active: 0,
@@ -828,9 +1119,14 @@ mod tests {
             rotation_rad: 0.0,
             blur_uv: [0.0; 2],
             path_kernel: 0,
+            screen_blur: [0.0; 4],
+            screen_card: [0.0; 4],
+            screen_reach_px: 0.0,
         };
 
-        let scratch_len = 2 * (out_w as usize) * 4 + CAP_RING_ROWS * (src_w as usize) * 4;
+        let card_opt = Some(card);
+        let scratch_len = scratch_bytes_for(out_w, true, &card_opt, &None);
+        let card = card_opt.as_ref().unwrap();
         let mut scratch = vec![0u8; scratch_len];
         let mut rgba = vec![0u8; (out_w * out_h * 4) as usize];
         let mut nv12_direct = vec![0u8; (out_w * out_h * 3 / 2) as usize];
@@ -839,7 +1135,7 @@ mod tests {
         unsafe {
             cap_fast_composite_band_rgba(
                 &bg,
-                &card,
+                card,
                 std::ptr::null(),
                 &cursor,
                 out_w,
@@ -852,7 +1148,7 @@ mod tests {
             );
             cap_fast_composite_band_nv12(
                 &bg,
-                &card,
+                card,
                 std::ptr::null(),
                 &cursor,
                 out_w,
@@ -885,22 +1181,14 @@ mod tests {
         let out_size = cap_project::XY::new(320u32, 180u32);
         constants.options.screen_size = out_size;
 
-        let mut nv12_src = vec![0u8; (src_w * src_h * 3 / 2) as usize];
-        for y in 0..src_h {
-            for x in 0..src_w {
-                nv12_src[(y * src_w + x) as usize] = (32 + ((x * 2 + y * 3) % 180)) as u8;
-            }
-        }
-        let y_len = (src_w * src_h) as usize;
-        for cy in 0..(src_h / 2) {
-            for cx in 0..(src_w / 2) {
-                let idx = y_len + (cy * src_w + cx * 2) as usize;
-                nv12_src[idx] = (96 + (cx % 64)) as u8;
-                nv12_src[idx + 1] = (96 + (cy % 64)) as u8;
-            }
-        }
-        let decoded = DecodedFrame::new_nv12(nv12_src, src_w, src_h, src_w, src_w)
-            .with_matrix(YuvMatrix::Bt709);
+        let decoded = DecodedFrame::new_nv12(
+            make_synthetic_nv12(src_w, src_h, 2),
+            src_w,
+            src_h,
+            src_w,
+            src_w,
+        )
+        .with_matrix(YuvMatrix::Bt709);
 
         let mut project = cap_project::ProjectConfiguration::default();
         project.background.source = cap_project::BackgroundSource::Gradient {
@@ -969,26 +1257,244 @@ mod tests {
             .expect("pending wgpu frame")
             .expect("wgpu frame readback");
 
-        assert_eq!(cpu_frame.data.len(), wgpu_frame.data.len());
-        let mut sum_sq = 0.0f64;
-        let mut max_diff = 0u8;
-        for (&a, &b) in cpu_frame.data.iter().zip(wgpu_frame.data.iter()) {
-            let d = a.abs_diff(b);
-            if d > max_diff {
-                max_diff = d;
-            }
-            sum_sq += f64::from(d) * f64::from(d);
-        }
-        let mse = sum_sq / (cpu_frame.data.len() as f64);
-        let psnr = if mse == 0.0 {
-            99.0
-        } else {
-            10.0 * (255.0f64 * 255.0 / mse).log10()
-        };
+        let (psnr, max_diff) = psnr_bytes(&cpu_frame.data, &wgpu_frame.data);
         println!("C compositor vs wgpu NV12: PSNR={psnr:.2} dB, max_diff={max_diff}");
         assert!(
             psnr > 40.0,
             "PSNR too low: {psnr:.2} dB (max_diff={max_diff})"
+        );
+    }
+
+    #[tokio::test]
+    async fn cpu_compositor_matches_wgpu_motion_blur_and_camera_pip() {
+        let Some(mut constants) = crate::nv12_flush_tests::nv12_test_constants(true).await else {
+            return;
+        };
+        let src_w = 640u32;
+        let src_h = 360u32;
+        let cam_w = 480u32;
+        let cam_h = 270u32;
+        let out_size = cap_project::XY::new(320u32, 180u32);
+        constants.options.screen_size = cap_project::XY::new(src_w, src_h);
+        constants.options.camera_size = Some(cap_project::XY::new(cam_w, cam_h));
+
+        let screen_decoded = DecodedFrame::new_nv12(
+            make_synthetic_nv12(src_w, src_h, 3),
+            src_w,
+            src_h,
+            src_w,
+            src_w,
+        )
+        .with_matrix(YuvMatrix::Bt709);
+        let cam_decoded = DecodedFrame::new_nv12(
+            make_synthetic_nv12(cam_w, cam_h, 7),
+            cam_w,
+            cam_h,
+            cam_w,
+            cam_w,
+        )
+        .with_matrix(YuvMatrix::Bt601);
+
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        project.background.rounding = 0.0;
+        project.camera.hide = false;
+        project.camera.size = 30.0;
+        project.camera.rounding = 100.0;
+        project.camera.rounding_type = cap_project::CornerStyle::Squircle;
+        project.cursor.hide = true;
+
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![],
+        };
+        let frames = DecodedSegmentFrames {
+            screen_size: cap_project::XY::new(src_w, src_h),
+            screen_frame: Some(screen_decoded),
+            camera_frame: Some(cam_decoded),
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: true,
+            display_placeholder: false,
+        };
+        let zoom = crate::ZoomTransformTimeline::from_project(&project, &cursor, 1.0, out_size);
+        let base_uniforms = ProjectUniforms::new(
+            &constants,
+            &std::sync::Arc::new(project),
+            0,
+            60,
+            out_size,
+            &cursor,
+            &frames,
+            1.0,
+            &zoom,
+        );
+
+        let cases: &[(&str, [f32; 2], [f32; 2], [f32; 4], f32)] = &[
+            (
+                "still_squircle_pip",
+                [0.0, 0.0],
+                [0.5, 0.5],
+                [0.0, 0.0, 0.0, 0.0],
+                0.0,
+            ),
+            (
+                "move_blur_std",
+                [0.03, 0.015],
+                [0.5, 0.5],
+                [1.0, 1.0, 0.0, 0.0],
+                0.0,
+            ),
+            (
+                "move_blur_path",
+                [0.03, -0.01],
+                [0.5, 0.5],
+                [1.0, 1.0, 0.0, 0.0],
+                1.0,
+            ),
+            (
+                "zoom_blur_std",
+                [0.0, 0.0],
+                [0.4, 0.6],
+                [2.0, 1.0, 0.05, 0.0],
+                0.0,
+            ),
+            (
+                "zoom_blur_path",
+                [0.0, 0.0],
+                [0.5, 0.5],
+                [2.0, 1.0, 0.05, 1.0],
+                1.0,
+            ),
+        ];
+
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut cpu = CpuCompositor::default();
+        let pool = NV12BufferPool::new(2);
+        let mut renderer = crate::FrameRenderer::new(&constants);
+
+        for &(label, mv, zc, params, kernel) in cases {
+            let mut u = base_uniforms.clone();
+            u.display.motion_blur_vector = mv;
+            u.display.motion_blur_zoom_center = zc;
+            u.display.motion_blur_params = params;
+            u.display.motion_blur_kernel = kernel;
+
+            let cpu_frame = cpu
+                .try_render_nv12(&constants, &frames, &u, &cursor, true, &mut layers, &pool)
+                .expect("blur+pip frame should be eligible");
+            let _ = renderer
+                .render_nv12_software_path(frames.clone(), u, &cursor, true, &mut layers)
+                .await
+                .expect("wgpu render");
+            let wgpu_frame = renderer
+                .flush_gpu_pipeline_nv12()
+                .await
+                .expect("pending")
+                .expect("readback");
+
+            let (psnr, max_diff) = psnr_bytes(&cpu_frame.data, &wgpu_frame.data);
+            println!("C compositor [{label}] vs wgpu NV12: PSNR={psnr:.2} dB, max_diff={max_diff}");
+            assert!(
+                psnr > 40.0,
+                "[{label}] PSNR too low: {psnr:.2} dB (max_diff={max_diff})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cpu_compositor_matches_wgpu_rgba_render() {
+        let Some(mut constants) = crate::nv12_flush_tests::nv12_test_constants(true).await else {
+            return;
+        };
+        let src_w = 320u32;
+        let src_h = 180u32;
+        let out_size = cap_project::XY::new(320u32, 180u32);
+        constants.options.screen_size = out_size;
+
+        let decoded = DecodedFrame::new_nv12(
+            make_synthetic_nv12(src_w, src_h, 5),
+            src_w,
+            src_h,
+            src_w,
+            src_w,
+        )
+        .with_matrix(YuvMatrix::Bt709);
+
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.background.padding = 6.0;
+        project.background.rounding = 16.0;
+        project.background.shadow = 30.0;
+        project.cursor.hide = true;
+
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![],
+        };
+        let frames = DecodedSegmentFrames {
+            screen_size: out_size,
+            screen_frame: Some(decoded),
+            camera_frame: None,
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let zoom = crate::ZoomTransformTimeline::from_project(&project, &cursor, 1.0, out_size);
+        let uniforms = ProjectUniforms::new(
+            &constants,
+            &std::sync::Arc::new(project),
+            0,
+            60,
+            out_size,
+            &cursor,
+            &frames,
+            1.0,
+            &zoom,
+        );
+
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut cpu = CpuCompositor::default();
+        let (cpu_frame, _) = cpu
+            .try_render_rgba(
+                &constants,
+                &frames,
+                &uniforms,
+                &cursor,
+                true,
+                &mut layers,
+                true,
+            )
+            .expect("frame should be eligible for CPU RGBA");
+
+        let mut renderer = crate::FrameRenderer::new(&constants);
+        let _ = renderer
+            .render_gpu_with_timings(frames, uniforms, &cursor, true, &mut layers)
+            .await
+            .expect("wgpu rgba render");
+        let wgpu_frame = renderer
+            .flush_gpu_pipeline()
+            .await
+            .expect("pending")
+            .expect("readback");
+
+        assert_eq!(
+            cpu_frame.padded_bytes_per_row,
+            wgpu_frame.padded_bytes_per_row
+        );
+        let row_bytes = (out_size.x * 4) as usize;
+        let stride = cpu_frame.padded_bytes_per_row as usize;
+        let mut cpu_packed = Vec::with_capacity(row_bytes * out_size.y as usize);
+        let mut wgpu_packed = Vec::with_capacity(row_bytes * out_size.y as usize);
+        for y in 0..out_size.y as usize {
+            cpu_packed.extend_from_slice(&cpu_frame.data[y * stride..y * stride + row_bytes]);
+            wgpu_packed.extend_from_slice(&wgpu_frame.data[y * stride..y * stride + row_bytes]);
+        }
+        let (psnr, max_diff) = psnr_bytes(&cpu_packed, &wgpu_packed);
+        println!("C compositor vs wgpu RGBA: PSNR={psnr:.2} dB, max_diff={max_diff}");
+        assert!(
+            psnr > 40.0,
+            "RGBA PSNR too low: {psnr:.2} dB (max_diff={max_diff})"
         );
     }
 
@@ -1042,6 +1548,10 @@ mod tests {
             border_enabled: 0.0,
             border_width: 0.0,
             border_color: [0.0; 4],
+            motion_blur_vector: [0.0; 2],
+            motion_blur_zoom_center: [0.5; 2],
+            motion_blur_params: [0.0; 4],
+            motion_blur_kernel: 0.0,
         };
         let cam = CapFastCard {
             format: CAP_SRC_NV12,
@@ -1070,6 +1580,10 @@ mod tests {
             border_enabled: 0.0,
             border_width: 0.0,
             border_color: [0.0; 4],
+            motion_blur_vector: [0.0; 2],
+            motion_blur_zoom_center: [0.5; 2],
+            motion_blur_params: [0.0; 4],
+            motion_blur_kernel: 0.0,
         };
         let cursor = CapFastCursor {
             active: 0,
@@ -1082,11 +1596,16 @@ mod tests {
             rotation_rad: 0.0,
             blur_uv: [0.0; 2],
             path_kernel: 0,
+            screen_blur: [0.0; 4],
+            screen_card: [0.0; 4],
+            screen_reach_px: 0.0,
         };
 
-        let scratch_bytes = 2 * (out_w as usize) * 4
+        let scratch_bytes = 2 * align32((out_w as usize) * 4)
+            + CAP_TEMP_ROWS * align32((src_w as usize) * 4)
             + CAP_RING_ROWS * (src_w as usize) * 4
-            + CAP_RING_ROWS * (cam_w as usize) * 4;
+            + CAP_RING_ROWS * (cam_w as usize) * 4
+            + 64;
         let y_len = (out_w * out_h) as usize;
         let job = SendNv12Job {
             bg: &bg,
@@ -1104,16 +1623,21 @@ mod tests {
         let iters = 200u32;
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            (0..band_count).into_par_iter().for_each_init(
-                || vec![0u8; scratch_bytes],
-                |scratch, band| unsafe {
-                    job_ref.run_band(scratch, band);
-                },
-            );
+            (0..band_count).into_par_iter().for_each(|band| {
+                BAND_SCRATCH.with(|cell| {
+                    let mut scratch = cell.borrow_mut();
+                    if scratch.len() < scratch_bytes {
+                        scratch.resize(scratch_bytes, 0);
+                    }
+                    unsafe {
+                        job_ref.run_band(&mut scratch, band);
+                    }
+                });
+            });
         }
         let elapsed = start.elapsed();
         println!(
-            "c_compositor 1080p+720p_cam -> NV12: {:.2} ms/frame ({:.1} fps)",
+            "c_compositor_v2 1080p+720p_cam -> NV12: {:.2} ms/frame ({:.1} fps)",
             elapsed.as_secs_f64() * 1000.0 / f64::from(iters),
             f64::from(iters) / elapsed.as_secs_f64()
         );
