@@ -242,6 +242,7 @@ impl Mp4ExportSettings {
         if let (Some(key), Some(cache)) = (&cache_key, &cache) {
             key_guard = cache.lock_key(crate::cache::CacheKind::Export, key).await;
             if let Some(cached) = cache.lookup_export(key) {
+                base.stage_mp4_output()?;
                 let total = base.total_frames(self.fps);
                 let keep_going = (on_progress.lock().unwrap_or_else(PoisonError::into_inner))(
                     total.saturating_sub(1),
@@ -333,6 +334,7 @@ impl Mp4ExportSettings {
         if let (Some(key), Some(cache)) = (&cache_key, &cache) {
             key_guard = cache.lock_key(crate::cache::CacheKind::Export, key).await;
             if let Some(cached) = cache.lookup_export(key) {
+                base.stage_mp4_output()?;
                 let total = base.total_frames(self.fps);
                 let keep_going = on_progress(total.saturating_sub(1));
                 if !keep_going {
