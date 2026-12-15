@@ -12,7 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc as std_mpsc,
     },
@@ -48,6 +48,7 @@ const INITIAL_PARALLEL_DECODE_TASKS: usize = 4;
 const FRAME_CACHE_SIZE: usize = 4;
 const MAX_FRAME_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const RAMP_UP_FRAME_COUNT: u32 = 15;
+const MAX_CACHED_ZOOM_DURATION_SECS: f64 = 2.0 * 60.0 * 60.0;
 
 fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfiguration) -> bool {
     let settings = |project: &ProjectConfiguration, segment: &cap_project::TimelineSegment| {
@@ -117,7 +118,13 @@ impl BuiltAudio {
 }
 
 #[derive(Default)]
-pub(crate) struct InputSoundsCache {
+pub(crate) struct PlaybackCache {
+    sounds: InputSoundsCache,
+    zoom: ZoomTimelineCache,
+}
+
+#[derive(Default)]
+struct InputSoundsCache {
     entry: std::sync::Mutex<Option<InputSoundsCacheEntry>>,
 }
 
@@ -128,7 +135,8 @@ struct InputSoundsCacheEntry {
 }
 
 impl InputSoundsCache {
-    pub(crate) fn new() -> Self {
+    #[cfg(test)]
+    fn new() -> Self {
         Self::default()
     }
 
@@ -451,6 +459,122 @@ pub struct Playback {
     pub audio_output: Arc<AudioOutput>,
     pub telemetry: Option<PlaybackTelemetry>,
     pub preview_speed: PreviewSpeedHandle,
+}
+
+struct CachedZoomTimeline {
+    timeline: ZoomTransformTimeline,
+    witness: watch::Receiver<ProjectConfiguration>,
+    duration: f64,
+}
+
+#[derive(Default)]
+struct ZoomTimelineCache {
+    slot: Mutex<Option<CachedZoomTimeline>>,
+}
+
+impl ZoomTimelineCache {
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn take(&self) -> Option<CachedZoomTimeline> {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn store(
+        &self,
+        timeline: ZoomTransformTimeline,
+        witness: watch::Receiver<ProjectConfiguration>,
+        duration: f64,
+    ) {
+        let old = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(CachedZoomTimeline {
+                timeline,
+                witness,
+                duration,
+            });
+        drop(old);
+    }
+}
+
+fn zoom_cache_eligible(
+    project: &ProjectConfiguration,
+    duration: f64,
+    segment_count: usize,
+) -> bool {
+    segment_count == 1
+        && duration.is_finite()
+        && duration > 0.0
+        && duration <= MAX_CACHED_ZOOM_DURATION_SECS
+        && project.timeline.as_ref().is_some_and(|timeline| {
+            timeline.transitions.is_empty() && !timeline.zoom_segments.is_empty()
+        })
+}
+
+struct ZoomCacheStart {
+    candidate: Option<CachedZoomTimeline>,
+    snapshot: Arc<ProjectConfiguration>,
+    witness: watch::Receiver<ProjectConfiguration>,
+}
+
+impl ZoomCacheStart {
+    fn begin(
+        project: &watch::Receiver<ProjectConfiguration>,
+        cache: Option<&ZoomTimelineCache>,
+    ) -> Self {
+        let candidate = cache.and_then(ZoomTimelineCache::take);
+        let mut witness = project.clone();
+        let snapshot = Arc::new(witness.borrow_and_update().clone());
+        Self {
+            candidate,
+            snapshot,
+            witness,
+        }
+    }
+
+    fn take_cached_timeline(
+        &mut self,
+        project: &watch::Receiver<ProjectConfiguration>,
+        duration: f64,
+        segment_count: usize,
+    ) -> Option<ZoomTransformTimeline> {
+        let cached = self.candidate.take()?;
+        if !zoom_cache_eligible(&self.snapshot, duration, segment_count)
+            || cached.duration != duration
+            || !cached.witness.same_channel(project)
+            || cached.witness.has_changed().unwrap_or(true)
+        {
+            return None;
+        }
+        Some(cached.timeline)
+    }
+
+    fn store(
+        self,
+        cache: Option<&ZoomTimelineCache>,
+        project: &watch::Receiver<ProjectConfiguration>,
+        duration: f64,
+        segment_count: usize,
+        timeline: ZoomTransformTimeline,
+    ) {
+        let Some(cache) = cache else {
+            return;
+        };
+        if !self.witness.same_channel(project)
+            || self.witness.has_changed().unwrap_or(true)
+            || !zoom_cache_eligible(&self.snapshot, duration, segment_count)
+        {
+            return;
+        }
+        cache.store(timeline, self.witness, duration);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -941,7 +1065,7 @@ impl Playback {
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
         audio_enabled: bool,
-        input_sounds_cache: Option<Arc<InputSoundsCache>>,
+        playback_cache: Option<Arc<PlaybackCache>>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1290,8 +1414,10 @@ impl Playback {
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let (sounds_project, input_sounds) = if audio_enabled {
-            input_sounds_cache
-                .unwrap_or_default()
+            playback_cache
+                .as_deref()
+                .map(|cache| &cache.sounds)
+                .unwrap_or(&InputSoundsCache::default())
                 .prepare(&self.project, &self.segment_medias)
                 .await
         } else {
@@ -1473,7 +1599,9 @@ impl Playback {
                 .sort_by_key(|p| p.frame_number);
 
             let playback_start_frame = frame_number;
-            let mut cached_project = Arc::new(self.project.borrow().clone());
+            let zoom_cache = playback_cache.as_deref().map(|cache| &cache.zoom);
+            let mut zoom_cache_start = ZoomCacheStart::begin(&self.project, zoom_cache);
+            let mut cached_project = Arc::clone(&zoom_cache_start.snapshot);
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
@@ -1576,7 +1704,15 @@ impl Playback {
                     })
                     .collect()
             };
-            let mut zoom_timelines = build_zoom_timelines(&cached_project);
+            let mut zoom_timelines = if let Some(timeline) = zoom_cache_start.take_cached_timeline(
+                &self.project,
+                duration,
+                self.segment_medias.len(),
+            ) {
+                vec![timeline]
+            } else {
+                build_zoom_timelines(&cached_project)
+            };
             let mut outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
 
             if !*stop_rx.borrow()
@@ -2560,6 +2696,19 @@ impl Playback {
             drop(transitioned_audio);
             stop_tx.send(true).ok();
 
+            if let Some(cache) = zoom_cache
+                && zoom_timelines.len() == 1
+            {
+                let timeline = zoom_timelines.remove(0);
+                zoom_cache_start.store(
+                    Some(cache),
+                    &self.project,
+                    duration,
+                    self.segment_medias.len(),
+                    timeline,
+                );
+            }
+
             event_tx.send(PlaybackEvent::Stop).ok();
         };
 
@@ -3411,6 +3560,245 @@ mod tests {
         assert_eq!(cache.cache.len(), 2);
         assert_eq!(cache.cache_bytes, 20);
         assert!(cache.get(1).is_none());
+    }
+
+    fn zoom_cache_project() -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "start": 0.0, "end": 3.0, "timescale": 1.0 }
+                ],
+                "zoomSegments": [
+                    { "start": 0.5, "end": 2.5, "amount": 1.6, "mode": "auto" }
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn zoom_cache_timeline(project: &ProjectConfiguration) -> ZoomTransformTimeline {
+        ZoomTransformTimeline::from_project_for_clip(
+            project,
+            &cap_project::CursorEvents::default(),
+            3.0,
+            XY::new(1920, 1080),
+            None,
+            0,
+        )
+    }
+
+    #[test]
+    fn zoom_timeline_cache_reuses_unchanged_project_and_invalidates_on_edit() {
+        let cache = ZoomTimelineCache::new();
+        let (project_tx, project_rx) = watch::channel(zoom_cache_project());
+        let project = project_rx.borrow().clone();
+
+        let start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(start.candidate.is_none());
+        start.store(
+            Some(&cache),
+            &project_rx,
+            3.0,
+            1,
+            zoom_cache_timeline(&project),
+        );
+
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        let cached = start
+            .take_cached_timeline(&project_rx, 3.0, 1)
+            .expect("unchanged project should reuse the cached zoom timeline");
+        start.store(Some(&cache), &project_rx, 3.0, 1, cached);
+
+        project_tx.send_modify(|project| project.screen_movement_spring.stiffness += 1.0);
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(start.take_cached_timeline(&project_rx, 3.0, 1).is_none());
+
+        let edited = project_rx.borrow().clone();
+        let start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        project_tx.send_modify(|project| project.screen_movement_spring.stiffness += 1.0);
+        start.store(
+            Some(&cache),
+            &project_rx,
+            3.0,
+            1,
+            zoom_cache_timeline(&edited),
+        );
+        assert!(cache.take().is_none());
+    }
+
+    #[test]
+    fn zoom_timeline_cache_rejects_ineligible_inputs_and_other_channels() {
+        let mut project = zoom_cache_project();
+        let cache = ZoomTimelineCache::new();
+        let (_project_tx, project_rx) = watch::channel(project.clone());
+        let (_other_tx, other_rx) = watch::channel(project.clone());
+
+        let store = |project: &ProjectConfiguration| {
+            let start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+            start.store(
+                Some(&cache),
+                &project_rx,
+                3.0,
+                1,
+                zoom_cache_timeline(project),
+            );
+        };
+
+        store(&project);
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(start.take_cached_timeline(&project_rx, 4.0, 1).is_none());
+
+        store(&project);
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(start.take_cached_timeline(&project_rx, 3.0, 2).is_none());
+
+        store(&project);
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(
+            start
+                .take_cached_timeline(&project_rx, MAX_CACHED_ZOOM_DURATION_SECS + 1.0, 1,)
+                .is_none()
+        );
+
+        store(&project);
+        let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        assert!(start.take_cached_timeline(&other_rx, 3.0, 1).is_none());
+
+        project.timeline.as_mut().unwrap().zoom_segments.clear();
+        let (_empty_tx, empty_rx) = watch::channel(project.clone());
+        let start = ZoomCacheStart::begin(&empty_rx, None);
+        start.store(None, &empty_rx, 3.0, 1, zoom_cache_timeline(&project));
+        let start = ZoomCacheStart::begin(&empty_rx, Some(&cache));
+        start.store(
+            Some(&cache),
+            &empty_rx,
+            3.0,
+            1,
+            zoom_cache_timeline(&project),
+        );
+        assert!(cache.take().is_none());
+    }
+
+    fn representative_zoom_project(duration: f64) -> ProjectConfiguration {
+        let zoom_segments: Vec<_> = (0..(duration / 30.0) as usize)
+            .map(|index| {
+                let start = 6.0 + index as f64 * 30.0;
+                serde_json::json!({
+                    "start": start,
+                    "end": start + 9.0,
+                    "amount": 1.7,
+                    "mode": "auto"
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "start": 0.0, "end": duration, "timescale": 1.0 }
+                ],
+                "zoomSegments": zoom_segments
+            }
+        }))
+        .unwrap()
+    }
+
+    fn representative_cursor(duration: f64) -> cap_project::CursorEvents {
+        cap_project::CursorEvents {
+            moves: (0..(duration * 60.0) as usize)
+                .map(|index| {
+                    let t = index as f64 / 60.0;
+                    cap_project::CursorMoveEvent {
+                        active_modifiers: Vec::new(),
+                        cursor_id: "arrow".to_string(),
+                        time_ms: t * 1000.0,
+                        x: 0.5 + 0.4 * (t * 0.19).sin(),
+                        y: 0.5 + 0.4 * (t * 0.13).cos(),
+                    }
+                })
+                .collect(),
+            clicks: Vec::new(),
+        }
+    }
+
+    fn median_duration(mut samples: Vec<Duration>) -> Duration {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    /// `cargo test -p cap-editor --release --lib zoom_timeline_cache_benchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn zoom_timeline_cache_benchmark() {
+        for duration in [120.0, 600.0, 3600.0, 7200.0] {
+            measure_zoom_resume(duration);
+        }
+    }
+
+    fn measure_zoom_resume(duration: f64) {
+        let playhead = duration as f32 * 0.9 + 8.0;
+        let project = representative_zoom_project(duration);
+        let cursor = representative_cursor(duration);
+        let screen_size = XY::new(1920, 1080);
+        let build = |snapshot: &ProjectConfiguration| {
+            ZoomTransformTimeline::from_project_for_clip(
+                snapshot,
+                &cursor,
+                duration,
+                screen_size,
+                None,
+                0,
+            )
+        };
+        let sample = |timeline: &mut ZoomTransformTimeline| {
+            timeline.ensure_precomputed_until(playhead + 1.0 / 60.0);
+            let zoom = std::hint::black_box(timeline.sample(playhead));
+            [
+                zoom.t,
+                zoom.bounds.top_left.x,
+                zoom.bounds.top_left.y,
+                zoom.bounds.bottom_right.x,
+                zoom.bounds.bottom_right.y,
+            ]
+            .map(f64::to_bits)
+        };
+        let cache = ZoomTimelineCache::new();
+        let (_project_tx, project_rx) = watch::channel(project);
+        let mut baseline = Vec::new();
+        let mut warm = Vec::new();
+        let mut expected = None;
+        for _ in 0..9 {
+            let started = Instant::now();
+            let snapshot = Arc::new(project_rx.borrow().clone());
+            let mut timeline = build(&snapshot);
+            let value = sample(&mut timeline);
+            baseline.push(started.elapsed());
+            assert_eq!(*expected.get_or_insert(value), value);
+        }
+        let started = Instant::now();
+        let start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+        let mut timeline = build(&start.snapshot);
+        assert_eq!(Some(sample(&mut timeline)), expected);
+        let first = started.elapsed();
+        start.store(Some(&cache), &project_rx, duration, 1, timeline);
+        for _ in 0..9 {
+            let started = Instant::now();
+            for _ in 0..1000 {
+                let mut start = ZoomCacheStart::begin(&project_rx, Some(&cache));
+                let mut timeline = start
+                    .take_cached_timeline(&project_rx, duration, 1)
+                    .unwrap();
+                assert_eq!(Some(sample(&mut timeline)), expected);
+                start.store(Some(&cache), &project_rx, duration, 1, timeline);
+            }
+            warm.push(started.elapsed() / 1000);
+        }
+
+        let cold_median = median_duration(baseline);
+        let warm_median = median_duration(warm);
+        println!(
+            "{duration}s zoom resume: baseline={cold_median:?} first={first:?} warm median={warm_median:?} speedup={:.2}x",
+            cold_median.as_secs_f64() / warm_median.as_secs_f64()
+        );
     }
 
     fn click_events(count: usize, interval_ms: f64) -> Vec<CursorClickEvent> {
