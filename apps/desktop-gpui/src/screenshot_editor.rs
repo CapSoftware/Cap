@@ -498,7 +498,10 @@ async fn render_preview(
                 }));
             }
             Err(error) => {
-                tracing::warn!(%error, "screenshot surface render failed, reading frames back");
+                tracing::warn!(
+                    %error,
+                    "screenshot preview left the GPU surface path; this editor reads frames back from now on"
+                );
                 *on_gpu = false;
             }
         }
@@ -5385,6 +5388,14 @@ pub enum StillFrame {
 }
 
 impl StillFrame {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Rows(_) => "rows",
+            #[cfg(target_os = "macos")]
+            Self::Surface(_) => "surface",
+        }
+    }
+
     fn size(&self) -> (u32, u32) {
         match self {
             Self::Rows(frame) => (frame.width, frame.height),
@@ -5784,6 +5795,7 @@ pub(crate) async fn run_renderer(
             revision,
             width = size.0,
             height = size.1,
+            path = frame.path(),
             "screenshot frame"
         );
         let current = handle.update(cx, |view, window, cx| {
@@ -6821,6 +6833,55 @@ mod tests {
             }
             assert_eq!(shown.rgb(width as usize, 0), None);
         }
+    }
+
+    /// A long annotation drag keeps the preview on the GPU while the editor
+    /// holds more frames than it ever does at once: the shown frame, the one
+    /// an older element tree still paints, a mask build's read and three
+    /// GPU frames in flight. The renderer's pool is never exhausted, so no
+    /// frame falls back to readback.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_drag_holding_shown_frames_never_leaves_the_surface_path() {
+        const HELD: usize = 6;
+        const EDITS: usize = 300;
+        let source = synthetic_source(1920, 1080);
+        let mut project = source.config.clone();
+        let (config_tx, config_rx) = tokio::sync::watch::channel(ConfigUpdate {
+            revision: 0,
+            config: project.clone(),
+        });
+        let (_export_tx, export_rx) = tokio::sync::mpsc::channel(1);
+        let (frame_tx, frame_rx) = flume::bounded(2);
+        let (setup_tx, setup_rx) = flume::bounded(1);
+        let renderer = tokio::spawn(run_still_renderer(
+            source, config_rx, export_rx, frame_tx, setup_tx,
+        ));
+        setup_rx.recv_async().await.unwrap().unwrap();
+        let preview = gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8);
+        let mut held = std::collections::VecDeque::new();
+        let mut surfaces = 0;
+        for edit in 1..=EDITS {
+            project.annotations[0].stroke_width = 4. + (edit % 40) as f64;
+            config_tx
+                .send(ConfigUpdate {
+                    revision: edit as u64,
+                    config: project.clone(),
+                })
+                .unwrap();
+            let (frame, _) = frame_rx.recv_async().await.unwrap();
+            assert_eq!(frame.path(), "surface", "edit {edit} fell back to readback");
+            surfaces += 1;
+            let size = frame.size();
+            held.push_back(present(&preview, frame.into(), size).unwrap());
+            if held.len() > HELD {
+                held.pop_front();
+            }
+        }
+        assert_eq!(surfaces, EDITS);
+        drop(held);
+        drop(config_tx);
+        renderer.await.unwrap();
     }
 
     /// A surface whose rows are padded past the image, as Core Video
