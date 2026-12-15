@@ -2163,6 +2163,36 @@ impl ScreenshotEditorWindow {
         }
     }
 
+    fn pick_background_color(
+        &mut self,
+        value: cap_project::Color,
+        alpha: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = BackgroundSource::Color { value, alpha };
+        let background = &self.project.background;
+        if alpha != 0
+            && (has_no_visible_background(&background.source)
+                || (background.padding == 0. && self.project.aspect_ratio.is_none()))
+        {
+            self.pick_source(source, None, window, cx);
+        } else if !matches!(
+            background.source,
+            BackgroundSource::Color { value: current, alpha: opacity }
+                if current == value && opacity == alpha
+        ) {
+            self.edit_project(
+                move |project| {
+                    project.background.source = source;
+                    true
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
     fn set_hex_color(
         &mut self,
         target: HexTarget,
@@ -2170,19 +2200,20 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == HexTarget::BackgroundColor {
+            let alpha = match &self.project.background.source {
+                BackgroundSource::Color { alpha, .. } if *alpha != 0 => *alpha,
+                _ => 255,
+            };
+            self.pick_background_color(color, alpha, window, cx);
+            return;
+        }
+        if self.hex_color(target) == Some(color) {
+            return;
+        }
         self.edit_project(
             move |project| {
                 match (target, &mut project.background.source) {
-                    (HexTarget::BackgroundColor, source) => {
-                        let alpha = match source {
-                            BackgroundSource::Color { alpha, .. } => *alpha,
-                            _ => 255,
-                        };
-                        *source = BackgroundSource::Color {
-                            value: color,
-                            alpha,
-                        };
-                    }
                     (HexTarget::GradientFrom, BackgroundSource::Gradient { from, .. }) => {
                         *from = color;
                     }
@@ -2252,9 +2283,7 @@ impl ScreenshotEditorWindow {
                     return;
                 };
                 let color = [rgba[0] as u16, rgba[1] as u16, rgba[2] as u16];
-                if self.hex_color(target) != Some(color) {
-                    self.set_hex_color(target, color, window, cx);
-                }
+                self.set_hex_color(target, color, window, cx);
             }
             ui::TextInputEvent::Confirmed | ui::TextInputEvent::Cancelled => {
                 self.commit_hex(target, window, cx);
@@ -3491,9 +3520,7 @@ impl ScreenshotEditorWindow {
             }
         }
         let (target, rgb) = (*target, picker.rgb().map(u16::from));
-        if self.hex_color(target) != Some(rgb) {
-            self.set_hex_color(target, rgb, window, cx);
-        }
+        self.set_hex_color(target, rgb, window, cx);
         cx.notify();
     }
 
@@ -3950,15 +3977,7 @@ impl ScreenshotEditorWindow {
                                     .when(alpha != 0, |this| this.bg(color_to_hsla(value)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.edit_project(
-                                            move |project| {
-                                                project.background.source =
-                                                    BackgroundSource::Color { value, alpha };
-                                                true
-                                            },
-                                            window,
-                                            cx,
-                                        );
+                                        this.pick_background_color(value, alpha, window, cx);
                                     })),
                             )
                         }),
@@ -5406,6 +5425,55 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_first_custom_colour_is_visible_and_undo_restores_the_plain_capture(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            ScreenshotEditorWindow::new(temp.path().into(), window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        editor.update(cx, |editor, cx| {
+            editor.ready = true;
+            editor.active_popover = Some(Popover::Background);
+            editor.bg_tab = BgTab::Color;
+            editor.project = crate::screenshot_output::capture_config();
+            editor.history = ProjectHistory::new(editor.project.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let swatch = cx.debug_bounds("screenshot-hex-background-swatch").unwrap();
+        cx.simulate_click(swatch.center(), Default::default());
+        let origin = editor.read_with(cx, |editor, _| editor.color_picker.unwrap().1.origin);
+        cx.simulate_click(origin + gpui::point(px(132.), px(92.)), Default::default());
+        editor.update_in(cx, |editor, window, cx| {
+            assert!(matches!(
+                editor.project.background.source,
+                BackgroundSource::Color {
+                    value: [128, 64, 64],
+                    alpha: 255
+                }
+            ));
+            assert!(editor.project.background.padding > 0.);
+            editor.undo(window, cx);
+            assert!(crate::screenshot_output::is_unstyled(&editor.project));
+            let target = HexTarget::BackgroundColor;
+            editor.sync_hex_inputs(window, cx);
+            editor.on_hex_event(target, &ui::TextInputEvent::Blurred, window, cx);
+            assert!(crate::screenshot_output::is_unstyled(&editor.project));
+            editor.on_hex_event(target, &ui::TextInputEvent::Changed, window, cx);
+            assert!(matches!(
+                editor.project.background.source,
+                BackgroundSource::Color {
+                    value: [255, 255, 255],
+                    alpha: 255
+                }
+            ));
+            assert!(editor.project.background.padding > 0.);
+        });
+    }
 
     #[gpui::test]
     fn clicking_a_swatch_opens_the_picker_over_the_style_popover(cx: &mut gpui::TestAppContext) {
