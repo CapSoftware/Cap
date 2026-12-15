@@ -948,8 +948,8 @@ static inline float rounded_rect_coverage_quad(
     float rounding_type,
     float dist
 ) {
-    if (dist <= -1.5f) return 1.0f;
-    if (dist >= 1.5f) return 0.0f;
+    if (dist <= -2.05f) return 1.0f;
+    if (dist >= 2.05f) return 0.0f;
     float px_peer = (x & 1) ? (px - 1.0f) : (px + 1.0f);
     float py_peer = (y & 1) ? (py - 1.0f) : (py + 1.0f);
     float dx = sdf_rounded_rect(px_peer, py, bx, by, r, rounding_type) - dist;
@@ -968,8 +968,8 @@ static inline float rounded_rect_coverage_quad(
 static inline float rounded_rect_coverage_fast(
     float px, float py, float bx, float by, float r, float rounding_type, float dist
 ) {
-    if (dist <= -1.5f) return 1.0f;
-    if (dist >= 1.5f) return 0.0f;
+    if (dist <= -2.05f) return 1.0f;
+    if (dist >= 2.05f) return 0.0f;
     float dx = sdf_rounded_rect(px + 1.0f, py, bx, by, r, rounding_type) - dist;
     float dy = sdf_rounded_rect(px, py + 1.0f, bx, by, r, rounding_type) - dist;
     float aa = fmaxf(fabsf(dx) + fabsf(dy), 1.0f);
@@ -1811,7 +1811,7 @@ static void composite_card_edge_span(
         int fast_bilerp =
             (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
             (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
-            (smear_px >= 2.0f);
+            (smear_px >= 3.0f);
 
         float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f;
         float alpha_sum = 0.0f;
@@ -2024,7 +2024,7 @@ static void render_card_blur_interior_span(
         const int fast_bilerp =
             (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
             (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
-            (smear_px >= 2.0f);
+            (smear_px >= 3.0f);
 
 #if CAP_X86_64
         if (fast_bilerp) {
@@ -2211,7 +2211,7 @@ static void render_card_blur_interior_span(
         const int fast_bilerp =
             (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
             (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
-            (smear_sq >= 4.0f);
+            (smear_sq >= 9.0f);
         float dither = interleaved_noise_f32((float)x + 0.5f, py_abs);
 #if CAP_X86_64
         if (fast_bilerp) {
