@@ -881,21 +881,14 @@ mod tests {
                 data: &mono_data,
                 slices: true,
             };
-            let mono_indexed = Source {
-                data: &mono_data,
-                slices: false,
-            };
             let stereo_slice = Source {
                 data: &stereo_data,
                 slices: true,
             };
-            let stereo_indexed = Source {
-                data: &stereo_data,
-                slices: false,
-            };
+            let linear_gain = gain_for_db(gain);
+            let stereo_gain = gain_for_db(-3.0);
 
             let mut out_actual = vec![0.0; special.len() * 2];
-            let mut out_expected = vec![0.0; special.len() * 2];
             render_audio(
                 &[AudioRendererTrack {
                     data: &mono_slice,
@@ -908,19 +901,14 @@ mod tests {
                 0,
                 &mut out_actual,
             );
-            render_audio(
-                &[AudioRendererTrack {
-                    data: &mono_indexed,
-                    gain,
-                    stereo_mode: StereoMode::Stereo,
-                    offset: 0,
-                }],
-                0,
-                special.len(),
-                0,
-                &mut out_expected,
-            );
-            assert_bits(&out_actual, &out_expected);
+            let expected_mono: Vec<f32> = special
+                .iter()
+                .flat_map(|&s| {
+                    let v = (0.0 + s * 0.707 * linear_gain).clamp(-1.0, 1.0);
+                    [v, v]
+                })
+                .collect();
+            assert_bits(&out_actual, &expected_mono);
 
             render_audio(
                 &[AudioRendererTrack {
@@ -934,19 +922,16 @@ mod tests {
                 0,
                 &mut out_actual,
             );
-            render_audio(
-                &[AudioRendererTrack {
-                    data: &stereo_indexed,
-                    gain,
-                    stereo_mode: StereoMode::Stereo,
-                    offset: 0,
-                }],
-                0,
-                special.len(),
-                0,
-                &mut out_expected,
-            );
-            assert_bits(&out_actual, &out_expected);
+            let expected_stereo: Vec<f32> = special
+                .iter()
+                .flat_map(|&s| {
+                    [
+                        (0.0 + s * linear_gain).clamp(-1.0, 1.0),
+                        (0.0 + (-s) * linear_gain).clamp(-1.0, 1.0),
+                    ]
+                })
+                .collect();
+            assert_bits(&out_actual, &expected_stereo);
 
             render_audio(
                 &[
@@ -968,27 +953,16 @@ mod tests {
                 0,
                 &mut out_actual,
             );
-            render_audio(
-                &[
-                    AudioRendererTrack {
-                        data: &mono_indexed,
-                        gain,
-                        stereo_mode: StereoMode::Stereo,
-                        offset: 0,
-                    },
-                    AudioRendererTrack {
-                        data: &stereo_indexed,
-                        gain: -3.0,
-                        stereo_mode: StereoMode::Stereo,
-                        offset: 0,
-                    },
-                ],
-                0,
-                special.len(),
-                0,
-                &mut out_expected,
-            );
-            assert_bits(&out_actual, &out_expected);
+            let expected_mixed: Vec<f32> = special
+                .iter()
+                .flat_map(|&s| {
+                    let m = s * 0.707 * linear_gain;
+                    let left = (0.0 + m + s * stereo_gain).clamp(-1.0, 1.0);
+                    let right = (0.0 + m + (-s) * stereo_gain).clamp(-1.0, 1.0);
+                    [left, right]
+                })
+                .collect();
+            assert_bits(&out_actual, &expected_mixed);
         }
     }
 }
