@@ -300,18 +300,15 @@ mod tests {
     #[test]
     fn equal_timestamps_fall_back_to_the_path() {
         let root = tempfile::tempdir().unwrap();
-        for (path, name) in [
-            (root.path().join("c.cap"), "C"),
-            (root.path().join("a.cap"), "A"),
-            (root.path().join("b.cap"), "B"),
-        ] {
-            write_recording(&path, name);
+        let mut libraries = Vec::new();
+        for (directory, name) in [("c", "C"), ("b", "B"), ("a", "A")] {
+            let library = root.path().join(directory);
+            std::fs::create_dir_all(&library).unwrap();
+            write_recording(&library.join("example.cap"), name);
+            libraries.push(library);
         }
 
-        let rows = collect_rows(&[root.path().to_path_buf()], false, |_| {
-            Ok(SystemTime::UNIX_EPOCH)
-        })
-        .unwrap();
+        let rows = collect_rows(&libraries, false, |_| Ok(SystemTime::UNIX_EPOCH)).unwrap();
         assert_eq!(
             rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
             ["A", "B", "C"]
