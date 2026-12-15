@@ -316,6 +316,7 @@ async fn estimate(
         staged_output: None,
         audio_cancellation: None,
         user_cancellation: None,
+        include_audio: true,
         sample_windows: Some(windows.clone()),
         sample_timing: Some(timing.clone()),
         #[cfg(feature = "test-hooks")]

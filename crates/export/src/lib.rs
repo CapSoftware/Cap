@@ -1,6 +1,8 @@
 pub mod audio;
 pub mod audio_project;
+pub mod cache;
 pub mod estimates;
+mod export_key;
 pub mod gif;
 pub mod mov;
 pub mod mp4;
@@ -351,6 +353,7 @@ impl ExporterBuilder {
             staged_output: streaming_output.map(Arc::new),
             audio_cancellation,
             user_cancellation,
+            include_audio,
             sample_windows: None,
             sample_timing: None,
             #[cfg(feature = "test-hooks")]
@@ -689,6 +692,7 @@ pub struct ExporterBase {
     staged_output: Option<Arc<mp4::TemporaryExportOutput>>,
     audio_cancellation: Option<ExportAudioCancellation>,
     user_cancellation: Option<Arc<AtomicBool>>,
+    include_audio: bool,
     sample_windows: Option<cap_rendering::FrameWindows>,
     sample_timing: Option<Arc<estimates::SampleTiming>>,
     #[cfg(feature = "test-hooks")]

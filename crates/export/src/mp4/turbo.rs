@@ -8,14 +8,20 @@
 //! silicon the single hardware encoder is the standard export's ceiling,
 //! while libx264 across all cores is 2-3x faster at matching quality.
 
+use super::turbo_cache::{ChunkCacheHandle, ChunkKeyContext, commit_spool};
 use super::*;
-use crate::estimates::SampleTiming;
+use crate::{
+    cache::{CachedChunk, ExportCache},
+    estimates::SampleTiming,
+    export_key::ExportIdentity,
+};
 use cap_editor::{InputSounds, SegmentMedia};
 use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{
-    io::{BufReader, BufWriter, Read, Write},
+    fs::File,
+    io::{BufReader, BufWriter, Read, Seek, Write},
     ops::Range,
     sync::mpsc,
 };
@@ -183,6 +189,23 @@ struct EncoderSettings {
 }
 
 impl EncoderSettings {
+    fn cache_tag(&self) -> String {
+        format!(
+            "turbo-v1:{}x{}:rate={}/{}:base={}/{}:bpp={:08x}:optimize={}:crf={}:threads={}:capped={:?}",
+            self.video_info.width,
+            self.video_info.height,
+            self.video_info.frame_rate.0,
+            self.video_info.frame_rate.1,
+            self.video_info.time_base.0,
+            self.video_info.time_base.1,
+            self.bpp.to_bits(),
+            self.optimize_filesize,
+            self.crf,
+            self.tuning.threads,
+            self.tuning.capped_crf,
+        )
+    }
+
     fn builder(&self) -> cap_enc_ffmpeg::h264::H264EncoderBuilder {
         let builder = H264Encoder::builder(self.video_info)
             .with_bpp(self.bpp)
@@ -292,12 +315,67 @@ struct Spool {
     writer: BufWriter<std::fs::File>,
     time_base: ffmpeg::Rational,
     first_packet: Option<Vec<u8>>,
+    packet_count: u32,
     error: Option<std::io::Error>,
 }
 
 struct SpooledChunk {
     path: tempfile::TempPath,
     first_packet: Option<Vec<u8>>,
+    packet_count: u32,
+}
+
+impl SpooledChunk {
+    fn into_packets(self) -> ChunkPackets {
+        ChunkPackets::Temp {
+            path: self.path,
+            first_packet: self.first_packet,
+            packet_count: self.packet_count,
+        }
+    }
+}
+
+enum ChunkPackets {
+    Temp {
+        path: tempfile::TempPath,
+        first_packet: Option<Vec<u8>>,
+        packet_count: u32,
+    },
+    Cached(CachedChunk),
+}
+
+impl ChunkPackets {
+    fn open(&self) -> std::io::Result<File> {
+        match self {
+            Self::Temp { path, .. } => File::open(path),
+            Self::Cached(chunk) => {
+                let mut file = chunk.try_clone_file()?;
+                file.seek(std::io::SeekFrom::Start(0))?;
+                Ok(file)
+            }
+        }
+    }
+
+    fn first_packet(&self) -> Option<&[u8]> {
+        match self {
+            Self::Temp { first_packet, .. } => first_packet.as_deref(),
+            Self::Cached(chunk) => chunk.first_packet(),
+        }
+    }
+
+    fn packet_count(&self) -> u32 {
+        match self {
+            Self::Temp { packet_count, .. } => *packet_count,
+            Self::Cached(chunk) => chunk.packet_count,
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Temp { path, .. } => path,
+            Self::Cached(chunk) => chunk.path(),
+        }
+    }
 }
 
 impl Spool {
@@ -312,8 +390,28 @@ impl Spool {
             writer: BufWriter::with_capacity(1 << 20, file),
             time_base,
             first_packet: None,
+            packet_count: 0,
             error: None,
         })
+    }
+
+    fn write_rescaled(
+        &mut self,
+        packet: &ffmpeg::Packet,
+        source_time_base: ffmpeg::Rational,
+    ) -> std::io::Result<()> {
+        if source_time_base == self.time_base {
+            return self.write(packet);
+        }
+        let mut spooled = ffmpeg::Packet::copy(packet.data().unwrap_or_default());
+        spooled.set_pts(packet.pts());
+        spooled.set_dts(packet.dts());
+        spooled.set_duration(packet.duration());
+        if packet.is_key() {
+            spooled.set_flags(ffmpeg::packet::Flags::KEY);
+        }
+        spooled.rescale_ts(source_time_base, self.time_base);
+        self.write(&spooled)
     }
 
     fn write(&mut self, packet: &ffmpeg::Packet) -> std::io::Result<()> {
@@ -328,7 +426,9 @@ impl Spool {
         header[24] = u8::from(packet.is_key());
         header[25..29].copy_from_slice(&(data.len() as u32).to_le_bytes());
         self.writer.write_all(&header)?;
-        self.writer.write_all(data)
+        self.writer.write_all(data)?;
+        self.packet_count += 1;
+        Ok(())
     }
 
     fn finish(mut self) -> std::io::Result<SpooledChunk> {
@@ -339,6 +439,7 @@ impl Spool {
         Ok(SpooledChunk {
             path: self.path,
             first_packet: self.first_packet,
+            packet_count: self.packet_count,
         })
     }
 }
@@ -360,16 +461,17 @@ impl PacketSink for Spool {
 }
 
 fn read_spooled_packets(
-    chunk: &SpooledChunk,
+    chunk: &ChunkPackets,
     mut packet: impl FnMut(ffmpeg::Packet) -> Result<(), TurboError>,
 ) -> Result<(), TurboError> {
-    let file = std::fs::File::open(&chunk.path).map_err(|error| error.to_string())?;
+    let file = chunk.open().map_err(|error| error.to_string())?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let mut header = [0u8; 29];
+    let mut packets_read = 0u32;
     loop {
         match reader.read_exact(&mut header) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error.to_string().into()),
         }
         let field = |range: Range<usize>| i64::from_le_bytes(header[range].try_into().unwrap());
@@ -385,8 +487,17 @@ fn read_spooled_packets(
         if header[24] != 0 {
             spooled.set_flags(ffmpeg::packet::Flags::KEY);
         }
+        packets_read += 1;
         packet(spooled)?;
     }
+    if packets_read != chunk.packet_count() {
+        return Err(TurboError::Failed(format!(
+            "Turbo chunk spool at {} contains {packets_read} packets, expected {}",
+            chunk.path().display(),
+            chunk.packet_count()
+        )));
+    }
+    Ok(())
 }
 
 fn encode_chunk<F: FnMut(u32) -> bool>(
@@ -395,6 +506,7 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
     progress: &Progress<F>,
     preroll: u32,
     fail_after: Option<u32>,
+    cache_commit: Option<ChunkCacheHandle>,
 ) -> Result<SpooledChunk, String> {
     let mut encoder = settings
         .builder()
@@ -428,7 +540,11 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
     encoder
         .flush_to(&mut spool)
         .map_err(|error| format!("Video encoding failed: {error}"))?;
-    spool.finish().map_err(|error| error.to_string())
+    let chunk = spool.finish().map_err(|error| error.to_string())?;
+    if let Some(commit) = &cache_commit {
+        commit_spool(commit, &chunk.path, chunk.packet_count);
+    }
+    Ok(chunk)
 }
 
 /// Writes chunk 0's packets to the output and keeps the first one, whose
@@ -436,6 +552,7 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
 struct FirstPacketSink<'a> {
     output: &'a mut ffmpeg::format::context::Output,
     first: Option<Vec<u8>>,
+    spool: Option<Spool>,
 }
 
 impl PacketSink for FirstPacketSink<'_> {
@@ -446,6 +563,12 @@ impl PacketSink for FirstPacketSink<'_> {
     fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
         if self.first.is_none() {
             self.first = Some(packet.data().unwrap_or_default().to_vec());
+        }
+        if let Some(spool) = &mut self.spool {
+            let source_time_base = self.output.stream_time_base(0);
+            spool
+                .write_rescaled(&packet, source_time_base)
+                .map_err(|_| ffmpeg::Error::External)?;
         }
         packet.write_interleaved(self.output)
     }
@@ -557,12 +680,31 @@ impl AudioOutput {
     }
 }
 
+enum FirstChunkSource {
+    Live {
+        frames: mpsc::Receiver<ExportFrame>,
+        cache_commit: Option<ChunkCacheHandle>,
+    },
+    Cached(CachedChunk),
+}
+
+enum LaterChunkSource {
+    Live(mpsc::Receiver<Result<SpooledChunk, String>>),
+    Cached(CachedChunk),
+}
+
+struct LaterChunk {
+    start: u32,
+    end: u32,
+    source: LaterChunkSource,
+}
+
 struct StitchInput {
     path: PathBuf,
     settings: EncoderSettings,
     total_frames: u32,
-    first_chunk: mpsc::Receiver<ExportFrame>,
-    later_chunks: Vec<(u32, mpsc::Receiver<Result<SpooledChunk, String>>)>,
+    first_chunk: FirstChunkSource,
+    later_chunks: Vec<LaterChunk>,
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
     streaming_audio: Option<ExportAudioRenderer>,
     sample_timing: Option<Arc<SampleTiming>>,
@@ -592,8 +734,6 @@ fn stitch<F: FnMut(u32) -> bool>(
     };
     let failure = |error: String| Mp4PipelineError::Failure(error);
 
-    let first_frame = first_chunk.recv().ok();
-    stopped()?;
     let mut path = path;
     path.set_extension("mp4");
     let mut output = ffmpeg::format::output(&path).map_err(|error| failure(error.to_string()))?;
@@ -653,68 +793,135 @@ fn stitch<F: FnMut(u32) -> bool>(
         _ => None,
     };
 
-    let mut frame = ffmpeg::frame::Video::new(
-        ffmpeg::format::Pixel::NV12,
-        settings.video_info.width,
-        settings.video_info.height,
-    );
-    let mut converted = None;
-    let mut sink = FirstPacketSink {
-        output: &mut output,
-        first: None,
-    };
-    let mut written = 0u32;
-    for input in first_frame
-        .into_iter()
-        .chain(std::iter::from_fn(|| first_chunk.recv().ok()))
-    {
-        stopped()?;
-        if sample_timing
-            .as_ref()
-            .is_some_and(|timing| timing.is_cancelled())
-        {
-            return Err(Mp4PipelineError::Interrupted);
-        }
-        if sampled && let Some(audio) = &mut audio_output {
-            audio.worker.request(written, input.timeline_frame);
-        }
-        fill_input(&input, &mut frame, input.frame_number as i64).map_err(failure)?;
-        encoder
-            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut sink)
-            .map_err(|error| failure(error.to_string()))?;
-        if let Some(audio) = &mut audio_output {
-            audio.write_through(written, &mut *sink.output)?;
-        }
-        if let Some(timing) = &sample_timing {
-            timing.record_frame(input.timeline_frame);
-        }
-        written += 1;
-    }
-    stopped()?;
-    encoder
-        .flush_to(&mut sink)
-        .map_err(|error| failure(format!("Video encoding failed: {error}")))?;
-    let first_packet = sink.first.take();
-
     let video_time_base = settings.video_info.time_base;
     let stream_time_base = output.stream_time_base(0);
-    for (start, chunk) in later_chunks {
+    let mut written = 0u32;
+    let first_packet: Option<Vec<u8>>;
+    match first_chunk {
+        FirstChunkSource::Live {
+            frames,
+            cache_commit,
+        } => {
+            let mut frame = ffmpeg::frame::Video::new(
+                ffmpeg::format::Pixel::NV12,
+                settings.video_info.width,
+                settings.video_info.height,
+            );
+            let mut converted = None;
+            let spool = match &cache_commit {
+                Some(_) => {
+                    Some(Spool::new(video_time_base).map_err(|error| failure(error.to_string()))?)
+                }
+                None => None,
+            };
+            let mut sink = FirstPacketSink {
+                output: &mut output,
+                first: None,
+                spool,
+            };
+            let first_frame = frames.recv().ok();
+            stopped()?;
+            for input in first_frame
+                .into_iter()
+                .chain(std::iter::from_fn(|| frames.recv().ok()))
+            {
+                stopped()?;
+                if sample_timing
+                    .as_ref()
+                    .is_some_and(|timing| timing.is_cancelled())
+                {
+                    return Err(Mp4PipelineError::Interrupted);
+                }
+                if sampled && let Some(audio) = &mut audio_output {
+                    audio.worker.request(written, input.timeline_frame);
+                }
+                fill_input(&input, &mut frame, input.frame_number as i64).map_err(failure)?;
+                encoder
+                    .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut sink)
+                    .map_err(|error| failure(error.to_string()))?;
+                if let Some(audio) = &mut audio_output {
+                    audio.write_through(written, &mut *sink.output)?;
+                }
+                if let Some(timing) = &sample_timing {
+                    timing.record_frame(input.timeline_frame);
+                }
+                written += 1;
+            }
+            stopped()?;
+            encoder
+                .flush_to(&mut sink)
+                .map_err(|error| failure(format!("Video encoding failed: {error}")))?;
+            first_packet = sink.first.take();
+            let spool = sink.spool.take();
+            drop(sink);
+            if let (Some(commit), Some(spool)) = (cache_commit, spool) {
+                match spool.finish() {
+                    Ok(chunk) => commit_spool(&commit, &chunk.path, chunk.packet_count),
+                    Err(error) => {
+                        tracing::debug!(%error, "turbo chunk spool could not be finished");
+                    }
+                }
+            }
+        }
+        FirstChunkSource::Cached(chunk) => {
+            let packets = ChunkPackets::Cached(chunk);
+            first_packet = packets.first_packet().map(ToOwned::to_owned);
+            if packets.packet_count() == 0 {
+                return Err(failure(
+                    "Turbo cached first chunk contained no packets".to_string(),
+                ));
+            }
+            read_spooled_packets(&packets, |mut packet| {
+                packet.set_stream(0);
+                packet.rescale_ts(video_time_base, stream_time_base);
+                packet
+                    .write_interleaved(&mut output)
+                    .map_err(|error| TurboError::Failed(error.to_string()))?;
+                if let Some(audio) = &mut audio_output {
+                    audio
+                        .write_through(written, &mut output)
+                        .map_err(|error| TurboError::Failed(error.message()))?;
+                }
+                written += 1;
+                Ok(())
+            })
+            .map_err(|error| match error {
+                TurboError::Cancelled => Mp4PipelineError::Interrupted,
+                TurboError::Failed(error) => failure(error),
+            })?;
+        }
+    }
+
+    for later in later_chunks {
+        let start = later.start;
+        let end = later.end;
         if written != start {
             return Err(failure(format!(
                 "Turbo chunk starting at frame {start} follows {written} written frames"
             )));
         }
-        let chunk = chunk
-            .recv()
-            .map_err(|_| failure("Turbo chunk ended without a result".to_string()))?
-            .map_err(failure)?;
+        let packets = match later.source {
+            LaterChunkSource::Live(chunk) => chunk
+                .recv()
+                .map_err(|_| failure("Turbo chunk ended without a result".to_string()))?
+                .map_err(failure)?
+                .into_packets(),
+            LaterChunkSource::Cached(chunk) => ChunkPackets::Cached(chunk),
+        };
         stopped()?;
-        if !same_parameter_sets(first_packet.as_deref(), chunk.first_packet.as_deref()) {
+        let expected_packets = end.saturating_sub(start);
+        if packets.packet_count() != expected_packets {
+            return Err(failure(format!(
+                "Turbo chunk starting at frame {start} has {} packets, expected {expected_packets}",
+                packets.packet_count()
+            )));
+        }
+        if !same_parameter_sets(first_packet.as_deref(), packets.first_packet()) {
             return Err(failure(format!(
                 "Turbo chunk starting at frame {start} has different H.264 parameter sets"
             )));
         }
-        read_spooled_packets(&chunk, |mut packet| {
+        read_spooled_packets(&packets, |mut packet| {
             let offset = i64::from(start);
             packet.set_pts(packet.pts().map(|pts| pts + offset));
             packet.set_dts(packet.dts().map(|dts| dts + offset));
@@ -735,6 +942,11 @@ fn stitch<F: FnMut(u32) -> bool>(
             TurboError::Cancelled => Mp4PipelineError::Interrupted,
             TurboError::Failed(error) => failure(error),
         })?;
+        if written != end {
+            return Err(failure(format!(
+                "Turbo chunk starting at frame {start} ended at frame {written}, expected {end}"
+            )));
+        }
     }
     if !sampled && written != total_frames {
         return Err(failure(format!(
@@ -778,6 +990,59 @@ pub(crate) async fn export_sampled(
         Err(TurboError::Cancelled) => Err(STOPPED.to_string()),
         Err(TurboError::Failed(error)) => Err(error),
     }
+}
+
+fn turbo_pipeline_tag(plan: &TurboPlan, total_frames: u32) -> String {
+    let ranges = plan
+        .chunks
+        .iter()
+        .map(|chunk| format!("{}..{}", chunk.start, chunk.end))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "turbo-v1:threads={}:total={total_frames}:chunks=[{ranges}]",
+        plan.threads
+    )
+}
+
+pub(crate) fn exact_cache_key(
+    base: &ExporterBase,
+    settings: &Mp4ExportSettings,
+    options: TurboOptions,
+) -> Option<String> {
+    if base.reserved_encoder_path.is_some()
+        || base.sample_windows.is_some()
+        || base.sample_timing.is_some()
+    {
+        return None;
+    }
+    let fps = settings.fps;
+    let total_frames = base.total_frames(fps);
+    if total_frames == 0 {
+        return None;
+    }
+    let cores = std::thread::available_parallelism()
+        .map(|cores| cores.get())
+        .unwrap_or(4);
+    let plan = plan(total_frames, fps, cores, options.chunks);
+    let identity = ExportIdentity::runtime(
+        base.render_constants.adapter_name(),
+        base.render_constants.is_software_adapter,
+    );
+    let tag = format!(
+        "{}:audio={}",
+        turbo_pipeline_tag(&plan, total_frames),
+        base.include_audio
+    );
+    crate::export_key::export_key(
+        &identity,
+        &base.project_path,
+        &base.project_config,
+        Some((&base.recording_meta, &base.studio_meta)),
+        &base.output_path,
+        settings,
+        &tag,
+    )
 }
 
 pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
@@ -829,15 +1094,110 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         },
     };
 
-    let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    for _ in 1..plan.chunks.len() {
-        extra_segments.push(cap_editor::create_segments_without_audio(
+    let chunk_cache_enabled = sample_windows.is_none()
+        && base.reserved_encoder_path.is_none()
+        && base.sample_timing.is_none();
+    let chunk_cache = if chunk_cache_enabled {
+        ChunkKeyContext::new(
+            &base.project_path,
+            &base.project_config,
+            &base.output_path,
+            base.render_constants.adapter_name(),
+            base.render_constants.is_software_adapter,
+            format!(
+                "{}:audio={}",
+                encoder_settings.cache_tag(),
+                base.include_audio
+            ),
+        )
+        .map(|context| (ExportCache::for_project(&base.project_path), context))
+    } else {
+        None
+    };
+
+    let mut cached_chunks = (0..plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
+    let mut chunk_handles = (0..plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
+    if let Some((cache, context)) = &chunk_cache {
+        let mut reference: Option<Vec<u8>> = None;
+        for (index, frames) in plan.chunks.iter().enumerate() {
+            let preroll = if index == 0 {
+                0
+            } else {
+                preroll_frames(fps, frames.start)
+            };
+            let Some(key) =
+                context.chunk_key(&base.project_config, fps, frames.start, frames.end, preroll)
+            else {
+                continue;
+            };
+            let expected_packets = frames.end.saturating_sub(frames.start);
+            if let Some(chunk) = cache.lookup_chunk(&key, expected_packets) {
+                let first_packet = chunk.first_packet().map(ToOwned::to_owned);
+                if first_packet.is_some()
+                    && reference.as_deref().is_none_or(|existing| {
+                        same_parameter_sets(Some(existing), first_packet.as_deref())
+                    })
+                {
+                    if reference.is_none() {
+                        reference = first_packet;
+                    }
+                    cached_chunks[index] = Some(chunk);
+                }
+            }
+            chunk_handles[index] = Some(ChunkCacheHandle {
+                cache: cache.clone(),
+                key,
+            });
+        }
+    }
+    let cached_chunk_count = cached_chunks.iter().filter(|chunk| chunk.is_some()).count();
+    let cached_frames = plan
+        .chunks
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| cached_chunks[*index].is_some())
+        .map(|(_, frames)| frames.end - frames.start)
+        .sum::<u32>();
+    info!(
+        cached_chunks = cached_chunk_count,
+        total_chunks = plan.chunks.len(),
+        cached_frames,
+        "turbo chunk cache"
+    );
+
+    let live_chunk_count = cached_chunks.iter().filter(|chunk| chunk.is_none()).count();
+    let boosted_threads = live_chunk_count > 0 && live_chunk_count < plan.chunks.len();
+    let live_encoder_settings = if boosted_threads {
+        EncoderSettings {
+            tuning: SoftwareEncoderTuning {
+                threads: (cores / live_chunk_count).max(plan.threads),
+                capped_crf: encoder_settings.tuning.capped_crf,
+            },
+            ..encoder_settings
+        }
+    } else {
+        encoder_settings
+    };
+    let commit_handles = if boosted_threads {
+        chunk_handles.iter().map(|_| None).collect::<Vec<_>>()
+    } else {
+        chunk_handles.clone()
+    };
+
+    let live_later = cached_chunks
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(index, chunk)| chunk.is_none().then_some(index))
+        .collect::<Vec<_>>();
+    let extra_segments = futures::future::try_join_all(live_later.iter().map(|_| {
+        cap_editor::create_segments_without_audio(
             &base.recording_meta,
             &base.studio_meta,
             settings.force_ffmpeg_decoder,
-        ));
-    }
-    let extra_segments = futures::future::try_join_all(extra_segments).await?;
+        )
+    }))
+    .await?;
     if crate::reads_recordings_forward(&base.project_config) {
         for segment in extra_segments.iter().flatten() {
             segment.decoders.prefer_sequential_access();
@@ -866,6 +1226,19 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         cancelled: AtomicBool::new(false),
         failure: Mutex::new(None),
     });
+    for (index, frames) in plan.chunks.iter().enumerate() {
+        if cached_chunks[index].is_none() {
+            continue;
+        }
+        for _ in frames.clone() {
+            if !progress.frame_rendered() {
+                break;
+            }
+        }
+        if progress.was_cancelled() {
+            return Err(TurboError::Cancelled);
+        }
+    }
 
     let unused_audio = streaming_audio
         .as_mut()
@@ -921,31 +1294,52 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             .collect::<Vec<_>>()
     };
 
-    let mut renders = Vec::with_capacity(plan.chunks.len());
-    let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    let (first_tx, first_chunk) = mpsc::sync_channel::<ExportFrame>(4);
     let spawn_failure = |error: std::io::Error| {
         stop.store(true, Ordering::Relaxed);
         TurboError::Failed(format!("Could not start a turbo export thread: {error}"))
     };
-    renders.push(
-        render_chunk(
-            shared.clone(),
-            render_segments(&base.segments),
-            sample_windows
-                .clone()
-                .unwrap_or_else(|| cap_rendering::FrameWindows::new(vec![plan.chunks[0].clone()])),
-            0,
-            first_tx,
-            progress.clone(),
-            sample_windows.is_none().then(|| base.project_path.clone()),
-        )
-        .map_err(spawn_failure)?,
-    );
-    for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
+    let mut renders = Vec::with_capacity(plan.chunks.len());
+    let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
+    let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
+    let first_source = if let Some(cached) = cached_chunks.first_mut().and_then(Option::take) {
+        FirstChunkSource::Cached(cached)
+    } else {
+        let (first_tx, first_rx) = mpsc::sync_channel::<ExportFrame>(4);
+        renders.push(
+            render_chunk(
+                shared.clone(),
+                render_segments(&base.segments),
+                sample_windows.clone().unwrap_or_else(|| {
+                    cap_rendering::FrameWindows::new(vec![plan.chunks[0].clone()])
+                }),
+                0,
+                first_tx,
+                progress.clone(),
+                sample_windows.is_none().then(|| base.project_path.clone()),
+            )
+            .map_err(spawn_failure)?,
+        );
+        FirstChunkSource::Live {
+            frames: first_rx,
+            cache_commit: commit_handles[0].clone(),
+        }
+    };
+
+    let mut extra_iter = extra_segments.iter();
+    for (index, frames) in plan.chunks.iter().enumerate().skip(1) {
+        if let Some(cached) = cached_chunks.get_mut(index).and_then(Option::take) {
+            later_chunks.push(LaterChunk {
+                start: frames.start,
+                end: frames.end,
+                source: LaterChunkSource::Cached(cached),
+            });
+            continue;
+        }
+        let segments = extra_iter
+            .next()
+            .ok_or_else(|| TurboError::Failed("Turbo chunk segments missing".to_string()))?;
         #[cfg(feature = "test-hooks")]
-        let fail_after = (base.turbo_chunk_failure == Some(index + 1)).then_some(2);
+        let fail_after = (base.turbo_chunk_failure == Some(index)).then_some(2);
         #[cfg(not(feature = "test-hooks"))]
         let fail_after = {
             let _ = index;
@@ -956,16 +1350,18 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let worker_progress = progress.clone();
+        let cache_commit = commit_handles[index].clone();
         encoders.push(
             std::thread::Builder::new()
                 .name("turbo-encode".to_string())
                 .spawn(move || {
                     let result = encode_chunk(
                         frame_rx,
-                        encoder_settings,
+                        live_encoder_settings,
                         &worker_progress,
                         preroll,
                         fail_after,
+                        cache_commit,
                     );
                     if let Err(error) = &result
                         && error != STOPPED
@@ -988,7 +1384,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             )
             .map_err(spawn_failure)?,
         );
-        later_chunks.push((frames.start, result_rx));
+        later_chunks.push(LaterChunk {
+            start: frames.start,
+            end: frames.end,
+            source: LaterChunkSource::Live(result_rx),
+        });
     }
 
     let encoder_output_path = temporary_output
@@ -997,9 +1397,9 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .unwrap_or_else(|| output_path.clone());
     let stitch_input = StitchInput {
         path: encoder_output_path,
-        settings: encoder_settings,
+        settings: live_encoder_settings,
         total_frames,
-        first_chunk,
+        first_chunk: first_source,
         later_chunks,
         audio,
         streaming_audio,

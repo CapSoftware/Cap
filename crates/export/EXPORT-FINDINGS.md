@@ -418,3 +418,35 @@ The GPU-time rows first published here (4K 4,065 µs -> 1,656 µs; no-blur 1080p
 
 **Stopping point**: Current state and any follow-up needed
 ```
+
+### Session 2026-12-16 (Persistent export cache and turbo chunk spool cache)
+
+**Goal**: Make repeat and incremental exports behave like a build system: persistent content-addressed exact-export cache with copy-on-write publish, plus reusable turbo chunk spools for edits that keep later/earlier chunks unchanged.
+
+**What was done**:
+1. Added `crates/export/src/cache.rs`: versioned (`v1`) project-local cache under `<project>/derived/export-cache/`, exact MP4 artifacts + blake3 stamps, chunk packet spools + stamps, atomic commit after publish, corrupt/partial detection (size + full blake3), LRU size cap (`CAP_EXPORT_CACHE_MAX_BYTES`, default 4 GiB), per-key in-process async + cross-process lock file, APFS `clonefile`/Linux `FICLONE` publish with copy fallback (never hardlinks). `CAP_EXPORT_CACHE_DIR` overrides the root.
+2. Added `crates/export/src/export_key.rs`: blake3 canonical key over normalized config (markers excluded, hidden text + screen enhancement explicit), `Mp4ExportSettings`, pipeline plan tag, app/OS/GPU/FFmpeg identity, recording metadata, project file walk (size/mtime-ns/inode/head-tail or full hash) and referenced external assets; `project-config.json`, `derived/`, `screenshots/`, `output/` and explicit output paths are excluded; unknown/unreadable inputs return cache miss. Any cancel/failed publish leaves no cache entry.
+3. Hooked `Mp4ExportSettings::export` (standard) and `export_prepared_turbo` (exact turbo cache) in `mp4.rs`; cache hits clone into the existing `TemporaryExportOutput` and publish through the existing atomic rename/metadata semantics.
+4. Added `crates/export/src/mp4/turbo_cache.rs` and reworked `turbo.rs` so chunk 0 is also spooled, later chunk worker spools are committed to the persistent cache, cached chunks are hash/parameter-set/packet-count verified and replayed with normal PTS offset/rescaling, and chunk keys filter timeline overlays to the chunk's rendered window (8 s lookback / 1 s lookahead). When some chunks are cached, live chunks use `cores / live_chunks` x264 threads (uncached under the nominal key, exact output still cached) so a single edited tail chunk uses the machine.
+5. Added `crates/export/tests/export_cache.rs` (ignored; requires ffmpeg+wgpu) and unit tests in `cache.rs`, `export_key.rs`, `turbo_cache.rs`; design/limitations in `crates/export/EXPORT-CACHE.md`.
+
+**Benchmark Results** (20 s 1080p30 synthetic recording, 600 frames, 4 turbo chunks, release, ffmpeg 7.1.6, Apple GPU, ffmpeg CLI 7; two interleaved rounds per cell under heavy machine load, wall time is min of rounds):
+
+| Scenario | Before wall | After wall | Before CPU | After CPU |
+|----------|-------------|------------|------------|-----------|
+| Standard fresh | 7.57 s | 9.89 s | 1.87 s | 2.04 s |
+| Standard repeat (new dest) | 8.26 s | 0.36 s (hit; cache-only portion 0.12 s) | 1.98 s | 0.06 s |
+| Standard late-caption edit | 8.24 s | 6.90 s (exact miss, full export) | 1.92 s | 1.90 s |
+| Turbo fresh (4 chunks) | 10.71 s | 8.82 s | 11.15 s | 10.57 s |
+| Turbo repeat | 12.80 s | 0.093 s (hit; cache-only portion 0.024 s) | 11.22 s | 0.05 s |
+| Turbo late-caption edit (90%) | 12.10 s | 4.03 s | 10.95 s | 2.88 s |
+
+- Exact hits return byte-identical output without rendering or encoding (600 frames rendered/encoded -> 0); turbo hit of the 28.4 MiB file spent ~24 ms total in verify+clone+publish. Standard 35.6 MiB hit cache-only ~0.07-0.12 s (build_for_mp4 dominates total).
+- Turbo 90% caption edit: 3 of 4 chunks (450/600 frames, ~20.9 MiB of spool) reused from cache; only the edited tail chunk re-encoded (150/600 frames, ~7.0 MiB packets, 166 frames rendered including 16 preroll). CPU 3.8x lower; wall 3.0x lower under load. Fresh turbo output bytes are unchanged (`28414298`); standard fresh bytes unchanged (`35614872`).
+- Load average was ~800 during runs, so wall times fluctuate; CPU times show the real work reduction.
+
+**Stopping point / next steps**:
+- Standard (non-turbo) path has exact cache only: a caption edit fully re-exports; turbo path is the incremental one.
+- Turbo chunk cache covers exact-window reuse (edits that keep total frames/chunk plan, e.g. late caption/text/zoom/audio changes). Next step: content-anchored fixed-size chunk planning or relative-time chunk keys so trim/insert edits reuse shifted chunks with PTS offset reuse (the stitch path already offsets PTS/DTS per chunk).
+- Existing turbo concurrent rendering is not bit-deterministic across fresh runs on this GPU (fresh vs fresh frame md5 differs); exact cache serves the stored valid bytes and chunk reuse reproduces stored chunk bytes. Hardware VideoToolbox standard exports have the same accepted non-determinism.
+- Streaming audio output is assumed PCM-equivalent to the renderer path and is not part of the key.

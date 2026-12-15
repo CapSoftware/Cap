@@ -21,6 +21,7 @@ cap-media-info = { path = "../media-info" }
 tokio.workspace = true
 tempfile = "3.12.0"
 same-file = "1.0.6"
+blake3 = "1.8.2"
 image = { version = "0.25.2", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 base64 = "0.22.1"
 mp4 = "0.14.0"

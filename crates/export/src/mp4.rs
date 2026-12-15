@@ -25,6 +25,7 @@ use tokio::sync::Notify;
 use tracing::{info, trace, warn};
 
 pub mod turbo;
+mod turbo_cache;
 
 enum Mp4PipelineError {
     Interrupted,
@@ -233,9 +234,43 @@ impl Mp4ExportSettings {
             .audio_cancellation
             .as_ref()
             .map(|control| control.user.clone());
+        let cache_key = turbo::exact_cache_key(&base, &self, options);
+        let cache = cache_key
+            .as_ref()
+            .map(|_| crate::cache::ExportCache::for_project(&base.project_path));
+        let mut key_guard = None;
+        if let (Some(key), Some(cache)) = (&cache_key, &cache) {
+            key_guard = cache.lock_key(crate::cache::CacheKind::Export, key).await;
+            if let Some(cached) = cache.lookup_export(key) {
+                let total = base.total_frames(self.fps);
+                let keep_going = (on_progress.lock().unwrap_or_else(PoisonError::into_inner))(
+                    total.saturating_sub(1),
+                );
+                if !keep_going {
+                    return Err("Export cancelled".into());
+                }
+                if base
+                    .user_cancellation
+                    .as_ref()
+                    .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                {
+                    return Err("Export cancelled".into());
+                }
+                return base.publish_cached_output(&cached);
+            }
+        }
         base.stage_mp4_output()?;
         match turbo::export(self, &mut base, options, on_progress.clone()).await {
-            Ok(path) => base.finish_mp4_output(path),
+            Ok(path) => {
+                let published = base.finish_mp4_output(path)?;
+                if let (Some(key), Some(cache)) = (&cache_key, &cache)
+                    && let Err(error) = cache.store_export(key, &published)
+                {
+                    warn!(%error, "could not persist the export cache entry");
+                }
+                drop(key_guard);
+                Ok(published)
+            }
             Err(turbo::TurboError::Cancelled) => Err("Export cancelled".to_string()),
             Err(turbo::TurboError::Failed(error)) if options.strict => Err(error),
             Err(turbo::TurboError::Failed(error)) => {
@@ -262,12 +297,59 @@ impl Mp4ExportSettings {
 
     pub async fn export(
         self,
-        base: ExporterBase,
-        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+        mut base: ExporterBase,
+        mut on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
         let _export_activity = cap_rendering::ExportActivity::begin();
+        let cache_key = if base.reserved_encoder_path.is_none()
+            && base.sample_windows.is_none()
+            && base.sample_timing.is_none()
+        {
+            let total_frames = base.total_frames(self.fps);
+            (total_frames > 0)
+                .then(|| {
+                    let identity = crate::export_key::ExportIdentity::runtime(
+                        base.render_constants.adapter_name(),
+                        base.render_constants.is_software_adapter,
+                    );
+                    crate::export_key::export_key(
+                        &identity,
+                        &base.project_path,
+                        &base.project_config,
+                        Some((&base.recording_meta, &base.studio_meta)),
+                        &base.output_path,
+                        &self,
+                        &format!("standard-v1:audio={}", base.include_audio),
+                    )
+                })
+                .flatten()
+        } else {
+            None
+        };
+        let cache = cache_key
+            .as_ref()
+            .map(|_| crate::cache::ExportCache::for_project(&base.project_path));
+        let mut key_guard = None;
+        if let (Some(key), Some(cache)) = (&cache_key, &cache) {
+            key_guard = cache.lock_key(crate::cache::CacheKind::Export, key).await;
+            if let Some(cached) = cache.lookup_export(key) {
+                let total = base.total_frames(self.fps);
+                let keep_going = on_progress(total.saturating_sub(1));
+                if !keep_going {
+                    return Err("Export cancelled".into());
+                }
+                if base
+                    .user_cancellation
+                    .as_ref()
+                    .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                {
+                    return Err("Export cancelled".into());
+                }
+                return base.publish_cached_output(&cached);
+            }
+        }
         use cap_utils::operation_diagnostics::{Field, observe};
-        observe(
+        let result = observe(
             "export_mp4",
             &[
                 Field::number("requested_fps", self.fps as u64),
@@ -292,7 +374,15 @@ impl Mp4ExportSettings {
             ],
             self.export_inner(base, on_progress),
         )
-        .await
+        .await;
+        if let Ok(path) = &result
+            && let (Some(key), Some(cache)) = (&cache_key, &cache)
+            && let Err(error) = cache.store_export(key, path)
+        {
+            warn!(%error, "could not persist the export cache entry");
+        }
+        drop(key_guard);
+        result
     }
 
     async fn export_inner(
@@ -1321,6 +1411,17 @@ impl ExporterBase {
         let staged = self.staged_output.take();
         self.finish_video_output(output, staged)
     }
+
+    fn publish_cached_output(&mut self, cached: &std::path::Path) -> Result<PathBuf, String> {
+        self.stage_mp4_output()?;
+        let staged = self
+            .staged_output
+            .take()
+            .ok_or_else(|| "Missing staged export output".to_string())?;
+        self.staged_output = Some(TemporaryExportOutput::replace_with_clone(staged, cached)?);
+        let output = self.output_path.clone();
+        self.finish_mp4_output(output)
+    }
 }
 
 #[derive(Debug)]
@@ -1397,6 +1498,41 @@ impl TemporaryExportOutput {
         let previous = PreviousExport::open(output).map_err(|error| error.to_string())?;
         let mut staged = temporary_export_output(output)?;
         staged.previous = previous;
+        Ok(Arc::new(staged))
+    }
+
+    pub(crate) fn replace_with_clone(
+        self: Arc<Self>,
+        source: &std::path::Path,
+    ) -> Result<Arc<Self>, String> {
+        let staged =
+            Arc::try_unwrap(self).map_err(|_| "Export output is still in use".to_string())?;
+        #[cfg(unix)]
+        let mut staged = staged;
+        #[cfg(not(unix))]
+        let staged = staged;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let path_metadata =
+                std::fs::symlink_metadata(&staged.path).map_err(|error| error.to_string())?;
+            let file_metadata = staged.file.metadata().map_err(|error| error.to_string())?;
+            if !path_metadata.is_file()
+                || path_metadata.dev() != file_metadata.dev()
+                || path_metadata.ino() != file_metadata.ino()
+            {
+                return Err("Export temporary file was replaced".to_string());
+            }
+        }
+        crate::cache::clone_or_copy(source, &staged.path).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            staged.file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&staged.path)
+                .map_err(|error| error.to_string())?;
+        }
         Ok(Arc::new(staged))
     }
 
