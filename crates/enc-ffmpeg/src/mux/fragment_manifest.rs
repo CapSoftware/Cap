@@ -1,4 +1,5 @@
 use super::fragment_metadata::read_fragment_metadata;
+use super::manifest_cadence::InProgressManifestCadence;
 use cap_media_info::VideoInfo;
 use serde::Serialize;
 use std::{
@@ -88,6 +89,7 @@ pub struct FragmentManifestTracker {
     codec_info: CodecInfo,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     init_notified: bool,
+    manifest_cadence: InProgressManifestCadence,
 }
 
 impl FragmentManifestTracker {
@@ -110,6 +112,7 @@ impl FragmentManifestTracker {
             codec_info,
             segment_tx: None,
             init_notified: false,
+            manifest_cadence: InProgressManifestCadence::default(),
         }
     }
 
@@ -214,6 +217,15 @@ impl FragmentManifestTracker {
         }
 
         if self.current_index != first_index {
+            self.maybe_write_in_progress_manifest();
+        }
+    }
+
+    fn maybe_write_in_progress_manifest(&self) {
+        if self
+            .manifest_cadence
+            .should_write(self.completed_segments.len())
+        {
             self.write_in_progress_manifest();
         }
     }
@@ -224,6 +236,8 @@ impl FragmentManifestTracker {
     }
 
     fn write_in_progress_manifest(&self) {
+        self.manifest_cadence
+            .record_write(self.completed_segments.len());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()

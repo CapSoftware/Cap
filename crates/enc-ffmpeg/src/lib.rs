@@ -32,6 +32,9 @@ pub mod segmented_stream {
 pub mod fragment_manifest {
     pub use crate::mux::fragment_manifest::*;
 }
+pub mod manifest_cadence {
+    pub use crate::mux::manifest_cadence::*;
+}
 pub mod fragmented_mp4 {
     pub use crate::mux::fragmented_mp4::*;
 }

@@ -1,3 +1,4 @@
+use super::manifest_cadence::InProgressManifestCadence;
 use crate::audio::aac::{AACEncoder, AACEncoderError};
 use cap_media_info::AudioInfo;
 use ffmpeg::{format, frame};
@@ -49,6 +50,7 @@ pub struct SegmentedAudioEncoder {
     last_frame_timestamp: Option<Duration>,
 
     completed_segments: Vec<SegmentInfo>,
+    manifest_cadence: InProgressManifestCadence,
 }
 
 struct AudioSegmentEncoder {
@@ -130,6 +132,7 @@ impl SegmentedAudioEncoder {
             segment_start_time: None,
             last_frame_timestamp: None,
             completed_segments: Vec::new(),
+            manifest_cadence: InProgressManifestCadence::default(),
         };
 
         instance.write_in_progress_manifest();
@@ -215,17 +218,22 @@ impl SegmentedAudioEncoder {
                 duration: segment_duration,
                 file_size,
             });
-
-            self.write_manifest();
         }
 
         self.current_index += 1;
         self.segment_start_time = Some(timestamp);
 
         let new_path = self.current_segment_path();
-        self.current_encoder = Some(Self::create_segment_encoder(new_path, self.audio_config)?);
+        let new_encoder = match Self::create_segment_encoder(new_path, self.audio_config) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                self.write_in_progress_manifest();
+                return Err(error.into());
+            }
+        };
+        self.current_encoder = Some(new_encoder);
 
-        self.write_in_progress_manifest();
+        self.maybe_write_in_progress_manifest();
 
         Ok(())
     }
@@ -235,39 +243,18 @@ impl SegmentedAudioEncoder {
             .join(format!("fragment_{:03}.m4a", self.current_index))
     }
 
-    fn write_manifest(&self) {
-        let manifest = Manifest {
-            version: MANIFEST_VERSION,
-            fragments: self
-                .completed_segments
-                .iter()
-                .map(|s| FragmentEntry {
-                    path: s
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    index: s.index,
-                    duration: s.duration.as_secs_f64(),
-                    is_complete: true,
-                    file_size: s.file_size,
-                })
-                .collect(),
-            total_duration: None,
-            is_complete: false,
-        };
-
-        let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
-            tracing::warn!(
-                "Failed to write manifest to {}: {e}",
-                manifest_path.display()
-            );
+    fn maybe_write_in_progress_manifest(&self) {
+        if self
+            .manifest_cadence
+            .should_write(self.completed_segments.len())
+        {
+            self.write_in_progress_manifest();
         }
     }
 
     fn write_in_progress_manifest(&self) {
+        self.manifest_cadence
+            .record_write(self.completed_segments.len());
         let mut fragments: Vec<FragmentEntry> = self
             .completed_segments
             .iter()
@@ -449,5 +436,78 @@ impl SegmentedAudioEncoder {
 
     pub fn completed_segments(&self) -> &[SegmentInfo] {
         &self.completed_segments
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cap_media_info::AudioInfo;
+
+    fn test_audio_info() -> AudioInfo {
+        AudioInfo {
+            sample_format: ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+            sample_rate: 48000,
+            channels: 1,
+            time_base: ffmpeg::Rational(1, 48000),
+            buffer_size: 1024,
+            is_wireless_transport: false,
+        }
+    }
+
+    fn create_test_audio_frame(samples: usize, sample_num: u64) -> frame::Audio {
+        let mut frame = frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+            samples,
+            ffmpeg::ChannelLayout::MONO,
+        );
+        frame.set_rate(48000);
+        frame.set_pts(Some(sample_num as i64));
+        frame.data_mut(0).fill(0);
+        frame
+    }
+
+    #[test]
+    fn segmented_audio_manifest_stays_valid_and_finalizes_all_segments() {
+        ffmpeg::init().ok();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedAudioEncoder::init(
+            base_path.clone(),
+            test_audio_info(),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        let mut sample_offset = 0u64;
+        for i in 0..100u64 {
+            let frame = create_test_audio_frame(1024, sample_offset);
+            sample_offset += 1024;
+            encoder
+                .queue_frame(frame, Duration::from_millis(i * 21))
+                .unwrap();
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            assert_eq!(manifest["is_complete"], false);
+            let fragments = manifest["fragments"].as_array().unwrap();
+            assert!(fragments.last().unwrap()["is_complete"] == false);
+        }
+        let completed = encoder.completed_segments().len();
+        assert!(completed >= 2);
+        encoder
+            .finish_with_timestamp(Duration::from_millis(100 * 21))
+            .unwrap();
+        let completed = encoder.completed_segments().len();
+        let final_manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(final_manifest["is_complete"], true);
+        let fragments = final_manifest["fragments"].as_array().unwrap();
+        assert_eq!(fragments.len(), completed);
+        assert!(
+            fragments
+                .iter()
+                .all(|fragment| fragment["is_complete"] == true)
+        );
+        assert!(final_manifest["total_duration"].as_f64().unwrap() > 0.0);
     }
 }

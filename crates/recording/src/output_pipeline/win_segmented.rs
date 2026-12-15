@@ -1,6 +1,7 @@
 use super::core::{BlockingThreadFinish, combine_finish_errors, wait_for_blocking_thread_finish};
 use crate::{AudioFrame, AudioMuxer, Muxer, TaskPool, VideoMuxer, fragmentation, screen_capture};
 use anyhow::{Context, anyhow};
+use cap_enc_ffmpeg::manifest_cadence::InProgressManifestCadence;
 use cap_media_info::{AudioInfo, VideoInfo};
 use serde::Serialize;
 use std::{
@@ -172,6 +173,7 @@ pub struct WindowsSegmentedMuxer {
 
     pause: PauseTracker,
     frame_drops: FrameDropTracker,
+    manifest_cadence: InProgressManifestCadence,
 }
 
 pub struct WindowsSegmentedMuxerConfig {
@@ -220,6 +222,7 @@ impl Muxer for WindowsSegmentedMuxer {
             encoder_preferences: config.encoder_preferences,
             pause: PauseTracker::new(pause_flag),
             frame_drops: FrameDropTracker::new(),
+            manifest_cadence: InProgressManifestCadence::default(),
         })
     }
 
@@ -308,38 +311,6 @@ impl WindowsSegmentedMuxer {
     fn current_segment_path(&self) -> PathBuf {
         self.base_path
             .join(format!("fragment_{:03}.mp4", self.current_index))
-    }
-
-    fn write_manifest(&self) {
-        let manifest = Manifest {
-            version: MANIFEST_VERSION,
-            fragments: self
-                .completed_segments
-                .iter()
-                .map(|s| FragmentEntry {
-                    path: s
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    index: s.index,
-                    duration: s.duration.as_secs_f64(),
-                    is_complete: true,
-                    file_size: s.file_size,
-                })
-                .collect(),
-            total_duration: None,
-            is_complete: false,
-        };
-
-        let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = fragmentation::atomic_write_json(&manifest_path, &manifest) {
-            warn!(
-                "Failed to write manifest to {}: {e}",
-                manifest_path.display()
-            );
-        }
     }
 
     fn finalize_manifest(&self) -> anyhow::Result<()> {
@@ -689,13 +660,15 @@ impl WindowsSegmentedMuxer {
             self.completed_segments.push(segment);
         }
 
-        self.write_manifest();
         self.frame_drops.reset();
         self.current_index += 1;
         self.segment_start_time = Some(timestamp);
 
-        self.create_segment()?;
-        self.write_in_progress_manifest();
+        if let Err(error) = self.create_segment() {
+            self.write_in_progress_manifest();
+            return Err(error);
+        }
+        self.maybe_write_in_progress_manifest();
 
         info!(
             "Rotated to segment {} at {:?}",
@@ -705,7 +678,18 @@ impl WindowsSegmentedMuxer {
         Ok(())
     }
 
+    fn maybe_write_in_progress_manifest(&self) {
+        if self
+            .manifest_cadence
+            .should_write(self.completed_segments.len())
+        {
+            self.write_in_progress_manifest();
+        }
+    }
+
     fn write_in_progress_manifest(&self) {
+        self.manifest_cadence
+            .record_write(self.completed_segments.len());
         let mut fragments: Vec<FragmentEntry> = self
             .completed_segments
             .iter()
