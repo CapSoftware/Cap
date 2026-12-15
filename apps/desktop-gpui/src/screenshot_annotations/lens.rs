@@ -5,7 +5,7 @@ use cap_project::Magnifier;
 pub(super) struct State {
     pub(super) armed: bool,
     drag: Option<Drag>,
-    overlays: Vec<(Sample, MaskOverlay)>,
+    overlays: Vec<(MaskOverlay, Sample, usize)>,
 }
 
 struct Drag {
@@ -14,15 +14,16 @@ struct Drag {
     target: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 struct Sample {
     revision: u64,
     source: Magnifier,
     round: bool,
     width: u32,
     height: u32,
-    left: u32,
-    top: u32,
+    left: i32,
+    top: i32,
+    excluded: Vec<[u32; 4]>,
 }
 
 pub(super) fn source(a: &Annotation) -> Option<Magnifier> {
@@ -35,6 +36,7 @@ impl Sample {
         list: &[Annotation],
         size: (u32, u32),
         revision: u64,
+        offset: (i64, i64),
     ) -> Option<Self> {
         let source = source(a)?;
         if !matches!(
@@ -47,34 +49,43 @@ impl Sample {
             return None;
         }
         let r = normalized_rect(a);
-        let left = r.x.round().max(0.) as u32;
-        let top = r.y.round().max(0.) as u32;
-        let right = ((r.x + r.width).round() as u32).min(size.0);
-        let bottom = ((r.y + r.height).round() as u32).min(size.1);
-        if left >= right || top >= bottom {
+        let left = r.x.round() as i32;
+        let top = r.y.round() as i32;
+        let width = r.width.round() as u32;
+        let height = r.height.round() as u32;
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 32 * 1024 * 1024 {
             return None;
         }
-        let width = right - left;
-        let height = bottom - top;
         // Never sample the raw frame beneath a redaction, even while its
         // asynchronous preview is still being built.
         let dx = width as f64 / (2. * source.zoom) + 1.;
         let dy = height as f64 / (2. * source.zoom) + 1.;
-        if list
+        let mut excluded = Vec::new();
+        for m in list
             .iter()
-            .filter(|m| m.annotation_type == AnnotationType::Mask)
-            .any(|m| {
-                let mask = normalized_rect(m);
-                source.x + dx > mask.x
-                    && source.x - dx < mask.x + mask.width
-                    && source.y + dy > mask.y
-                    && source.y - dy < mask.y + mask.height
-            })
+            .filter(|a| a.annotation_type == AnnotationType::Mask)
         {
-            return None;
+            let mask = normalized_rect(m);
+            let x = source.x + offset.0 as f64;
+            let y = source.y + offset.1 as f64;
+            if x + dx > mask.x
+                && x - dx < mask.x + mask.width
+                && y + dy > mask.y
+                && y - dy < mask.y + mask.height
+            {
+                return None;
+            }
+            let x = mask.x - f64::from(left);
+            let y = mask.y - f64::from(top);
+            let end_x = ((x + mask.width).ceil() as u32).min(width);
+            let end_y = ((y + mask.height).ceil() as u32).min(height);
+            if (x as u32) < end_x && (y as u32) < end_y {
+                excluded.push([x as u32, y as u32, end_x, end_y]);
+            }
         }
         Some(Self {
             revision,
+            excluded,
             source,
             round: a.annotation_type == AnnotationType::Circle,
             width,
@@ -84,37 +95,57 @@ impl Sample {
         })
     }
 
-    fn render(self, bytes: &[u8], size: (u32, u32)) -> Option<image::RgbaImage> {
+    fn render(&self, bytes: &[u8], size: (u32, u32)) -> Option<image::RgbaImage> {
         let (w, h) = size;
         if bytes.len() / 4 < (w as usize).checked_mul(h as usize)? {
             return None;
         }
         let (cx, cy) = (self.width as f64 / 2., self.height as f64 / 2.);
-        Some(image::RgbaImage::from_fn(
-            self.width,
-            self.height,
-            |x, y| {
-                let dx = x as f64 + 0.5 - cx;
-                let dy = y as f64 + 0.5 - cy;
-                if self.round && (dx / cx).powi(2) + (dy / cy).powi(2) > 1. {
-                    return image::Rgba([0; 4]);
-                }
-                let sx = ((self.source.x + dx / self.source.zoom) as u32).min(w - 1);
-                let sy = ((self.source.y + dy / self.source.zoom) as u32).min(h - 1);
-                let i = (sy as usize * w as usize + sx as usize) * 4;
-                image::Rgba([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
-            },
-        ))
+        let mut image = image::RgbaImage::from_fn(self.width, self.height, |x, y| {
+            let dx = x as f64 + 0.5 - cx;
+            let dy = y as f64 + 0.5 - cy;
+            if self.round && (dx / cx).powi(2) + (dy / cy).powi(2) > 1. {
+                return image::Rgba([0; 4]);
+            }
+            let sx = ((self.source.x + dx / self.source.zoom) as u32).min(w - 1);
+            let sy = ((self.source.y + dy / self.source.zoom) as u32).min(h - 1);
+            let i = (sy as usize * w as usize + sx as usize) * 4;
+            image::Rgba([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+        });
+        for &[x, y, right, bottom] in &self.excluded {
+            for j in y..bottom {
+                let row = j as usize * self.width as usize;
+                image.as_mut()[(row + x as usize) * 4..(row + right as usize) * 4].fill(0);
+            }
+        }
+        Some(image)
     }
 }
 
-pub(crate) fn composite(canvas: &mut [u8], raw: &[u8], size: (u32, u32), list: &[Annotation]) {
-    for a in list {
-        if let Some(s) = Sample::for_annotation(a, list, size, 0)
-            && let Some(region) = s.render(raw, size)
-        {
-            cap_gpui_kernels::screenshot::blit_over(canvas, size, &region, (s.left, s.top));
-        }
+pub(crate) fn draw(
+    canvas: &mut tiny_skia::PixmapMut<'_>,
+    raw: &crate::screenshot_export::RawFrame,
+    offset: (i64, i64),
+    a: &Annotation,
+    list: &[Annotation],
+) {
+    let size = (raw.width, raw.height);
+    let Some(s) = Sample::for_annotation(a, list, size, 0, offset) else {
+        return;
+    };
+    let Some(mut image) = s.render(&raw.rgba, size) else {
+        return;
+    };
+    cap_gpui_kernels::screenshot::premultiply(image.as_mut());
+    if let Some(layer) = tiny_skia::PixmapRef::from_bytes(image.as_raw(), s.width, s.height) {
+        canvas.draw_pixmap(
+            s.left,
+            s.top,
+            layer,
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -125,17 +156,18 @@ impl ScreenshotEditorWindow {
             && self.shown_frame_is_current()
         {
             let size = (frame.size(0).width.0 as u32, frame.size(0).height.0 as u32);
-            for a in &self.project.annotations {
+            for (layer, a) in self.project.annotations.iter().enumerate() {
                 let Some(s) = Sample::for_annotation(
                     a,
                     &self.project.annotations,
                     size,
                     self.mask_frame_revision,
+                    (0, 0),
                 ) else {
                     continue;
                 };
-                let image = if let Some(index) = old.iter().position(|(v, _)| *v == s) {
-                    old.swap_remove(index).1.image
+                let image = if let Some(index) = old.iter().position(|(_, v, _)| *v == s) {
+                    old.swap_remove(index).0.image
                 } else if let Some(region) =
                     frame.as_bytes(0).and_then(|bytes| s.render(bytes, size))
                 {
@@ -146,7 +178,6 @@ impl ScreenshotEditorWindow {
                     continue;
                 };
                 self.annotation_state.lens.overlays.push((
-                    s,
                     MaskOverlay {
                         rect: Rect {
                             x: s.left as f64,
@@ -156,10 +187,12 @@ impl ScreenshotEditorWindow {
                         },
                         image,
                     },
+                    s,
+                    layer,
                 ));
             }
         }
-        for (_, overlay) in old {
+        for (overlay, _, _) in old {
             let _ = window.drop_image(overlay.image);
         }
     }
@@ -261,8 +294,11 @@ impl State {
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
-    pub(super) fn images(&self) -> impl Iterator<Item = MaskOverlay> + '_ {
-        self.overlays.iter().map(|(_, overlay)| overlay.clone())
+    pub(super) fn images(&self) -> HashMap<usize, MaskOverlay> {
+        self.overlays
+            .iter()
+            .map(|(overlay, _, i)| (*i, overlay.clone()))
+            .collect()
     }
     pub(super) fn cancel(&mut self) -> bool {
         self.drag.take().is_some() | std::mem::take(&mut self.armed)
@@ -338,7 +374,7 @@ mod tests {
         let data =
             image::RgbaImage::from_fn(20, 20, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
         let sample = |a: &Annotation| {
-            Sample::for_annotation(a, &[], (20, 20), 1)
+            Sample::for_annotation(a, &[], (20, 20), 1, (0, 0))
                 .unwrap()
                 .render(data.as_raw(), (20, 20))
                 .unwrap()
@@ -352,7 +388,9 @@ mod tests {
         lens.style.as_mut().unwrap().magnifier.as_mut().unwrap().x = 0.;
         assert_eq!(sample(&lens)[(0, 0)].0, [0, 1, 0, 255]);
         lens.x = 18.;
-        assert_eq!(sample(&lens).width(), 2);
+        assert_eq!(sample(&lens).width(), 8);
+        lens.x = -4.;
+        assert_eq!(sample(&lens)[(4, 4)].0, [0, 3, 0, 255]);
     }
 
     #[test]
@@ -367,9 +405,9 @@ mod tests {
         .unwrap();
         mask.width = 2.;
         mask.height = 2.;
-        assert!(Sample::for_annotation(&lens, &[mask.clone()], (20, 20), 1).is_none());
+        assert!(Sample::for_annotation(&lens, &[mask.clone()], (20, 20), 1, (0, 0)).is_none());
         mask.x = 10.;
-        assert!(Sample::for_annotation(&lens, &[mask], (20, 20), 1).is_some());
+        assert!(Sample::for_annotation(&lens, &[mask], (20, 20), 1, (0, 0)).is_some());
         lens.style
             .as_mut()
             .unwrap()
@@ -377,7 +415,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .zoom = 0.;
-        assert!(Sample::for_annotation(&lens, &[], (20, 20), 1).is_none());
+        assert!(Sample::for_annotation(&lens, &[], (20, 20), 1, (0, 0)).is_none());
     }
 
     #[test]

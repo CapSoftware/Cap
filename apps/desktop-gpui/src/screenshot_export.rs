@@ -238,7 +238,6 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
     let mut scaled = scale_annotations(&config.annotations, scale_x, scale_y);
 
     let mut canvas = raw.rgba.clone();
-    annotations::lens::composite(&mut canvas, &raw.rgba, (width, height), &scaled);
 
     // `applyMaskAnnotations(ctx, sourceCanvas, .., {x:0,y:0,w,h})` -- every
     // mask samples the untouched `raw.rgba`, so overlapping masks never
@@ -269,7 +268,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         && bounds.width == width
         && bounds.height == height;
     if fits_frame {
-        draw_annotations_at(&mut canvas, width, height, &scaled, unit);
+        draw_annotations_at(&mut canvas, width, height, &scaled, unit, Some((raw, (0, 0))));
     }
     let mut out = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
     if !has_no_visible_background(&config.background.source) {
@@ -291,7 +290,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
             annotation.x += offset.0 as f64;
             annotation.y += offset.1 as f64;
         }
-        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit);
+        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit, Some((raw, offset)));
     }
 
     Composited {
@@ -392,7 +391,7 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
 #[cfg(test)]
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
-    draw_annotations_at(canvas, width, height, scaled, 1.);
+    draw_annotations_at(canvas, width, height, scaled, 1., None);
 }
 
 fn draw_annotations_at(
@@ -401,6 +400,7 @@ fn draw_annotations_at(
     height: u32,
     scaled: &[Annotation],
     unit: f64,
+    source: Option<(&RawFrame, (i64, i64))>,
 ) {
     let painted = |annotation: &Annotation| {
         annotation.annotation_type != AnnotationType::Mask
@@ -418,6 +418,9 @@ fn draw_annotations_at(
                     let annotation = &scaled[index];
                     if !painted(annotation) {
                         continue;
+                    }
+                    if let Some((raw, offset)) = source {
+                        annotations::lens::draw(&mut pixmap, raw, offset, annotation, scaled);
                     }
                     if annotation.style.is_some() {
                         draw_styled(

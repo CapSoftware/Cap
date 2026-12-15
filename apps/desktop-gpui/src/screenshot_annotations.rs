@@ -1527,6 +1527,7 @@ struct LayerPaint {
     annotations: Vec<Annotation>,
     temp: Option<Annotation>,
     masks: Vec<MaskOverlay>,
+    lenses: HashMap<usize, MaskOverlay>,
     selected: Option<String>,
     editing: Option<String>,
     hover: Option<String>,
@@ -3250,12 +3251,8 @@ impl ScreenshotEditorWindow {
         let paint = LayerPaint {
             annotations: self.project.annotations.clone(),
             temp,
-            masks: self
-                .annotation_state
-                .lens
-                .images()
-                .chain(self.shown_mask_overlays())
-                .collect(),
+            masks: self.shown_mask_overlays(),
+            lenses: self.annotation_state.lens.images(),
             selected: self.selected_annotation.clone(),
             editing: self
                 .annotation_state
@@ -4573,7 +4570,7 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
 
     // The blur/pixelate regions sit between the frame and the annotations, the
     // way the second canvas does over there.
-    for overlay in &paint.masks {
+    let paint_image = |overlay: &MaskOverlay, window: &mut Window| {
         let region = Bounds {
             origin: map_point(origin, scale, overlay.rect.x, overlay.rect.y),
             size: gpui::size(
@@ -4582,6 +4579,9 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
             ),
         };
         let _ = window.paint_image(region, Corners::default(), overlay.image.clone(), 0, false);
+    };
+    for overlay in &paint.masks {
+        paint_image(overlay, window);
     }
 
     let mut all = paint.annotations.clone();
@@ -4616,6 +4616,9 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         match layer {
             crate::screenshot_tools::Layer::At(index) => {
                 let annotation = &paint.annotations[index];
+                if let Some(lens) = paint.lenses.get(&index) {
+                    paint_image(lens, window);
+                }
                 let editing = paint.editing.as_deref() == Some(annotation.id.as_str());
                 if !editing
                     && paint.selected.as_deref() == Some(annotation.id.as_str())
