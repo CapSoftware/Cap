@@ -256,6 +256,9 @@ pub struct KeyboardLayer {
     keycap_buffers: Vec<Option<(ShapedKeyboardText, Buffer)>>,
     keycap_labels: Vec<PlacedLabel>,
     keycap_mode: bool,
+    /// Lookup tables over the keyboard track, rebuilt only when the project
+    /// snapshot or frame rate changes.
+    segment_index: Option<KeyboardSegmentIndex>,
 }
 
 impl KeyboardLayer {
@@ -378,6 +381,7 @@ impl KeyboardLayer {
             keycap_buffers: Vec::new(),
             keycap_labels: Vec::new(),
             keycap_mode: false,
+            segment_index: None,
         }
     }
 
@@ -415,15 +419,22 @@ impl KeyboardLayer {
         let current_time = uniforms.frame_number as f64 / uniforms.frame_rate as f64;
         let settings = &keyboard_data.settings;
 
-        let active_segment = find_active_keyboard_segment(
-            current_time,
-            &timeline.keyboard_segments,
-            settings.fade_duration,
+        let segments = &timeline.keyboard_segments;
+        let index = KeyboardSegmentIndex::for_project(
+            &mut self.segment_index,
+            &uniforms.project,
+            segments,
+            settings,
+            uniforms.frame_rate,
         );
-
-        let Some(active) = active_segment else {
+        let Some(active_index) = index.active(current_time, segments, settings.fade_duration)
+        else {
             return;
         };
+        let active = ActiveKeyboardSegment {
+            segment: &segments[active_index],
+        };
+        let styled_keys_in_track = index.styled_keys;
 
         let segment_fade = active
             .segment
@@ -517,10 +528,7 @@ impl KeyboardLayer {
         // project looks the same wherever it is exported. A key coloured on
         // its own keeps an older project on its styled label.
         let platform = constants.recording_meta.platform.as_ref();
-        let styled_keys = settings.style == "auto"
-            && timeline.keyboard_segments.iter().any(|segment| {
-                segment.color_override.is_some() || segment.background_color_override.is_some()
-            });
+        let styled_keys = settings.style == "auto" && styled_keys_in_track;
         let style = KeycapStyle::from_setting_for(
             settings.effective_style_for(platform, styled_keys),
             platform,
@@ -576,9 +584,10 @@ impl KeyboardLayer {
                 // Keys appearing, or taking over from the keys before them as
                 // those last stood.
                 _ => {
-                    let (previous, next_start) = keyboard_handoffs(
-                        active.segment,
-                        &timeline.keyboard_segments,
+                    let (previous, next_start) = KeyboardSegmentIndex::handoffs(
+                        &mut self.segment_index,
+                        active_index,
+                        segments,
                         settings,
                         uniforms.frame_rate,
                     );
@@ -606,7 +615,12 @@ impl KeyboardLayer {
             // Keys that hand straight over to the next keys stay up through
             // the gap; the rest leave once their segment ends.
             let leaving = (current_time >= active.segment.end
-                && !handed_over(active.segment, &timeline.keyboard_segments, segment_fade))
+                && !KeyboardSegmentIndex::handed_over(
+                    &mut self.segment_index,
+                    active_index,
+                    segments,
+                    segment_fade,
+                ))
             .then_some(current_time - active.segment.end);
             self.prepare_keycaps(
                 KeycapFrame {
@@ -1847,6 +1861,190 @@ struct ActiveKeyboardSegment<'a> {
     segment: &'a cap_project::KeyboardTrackSegment,
 }
 
+/// Answers the keyboard layer's per-frame questions about the track without
+/// scanning every segment: which segment is showing (two binary searches and
+/// a short backwards walk), whether any key is coloured on its own, and each
+/// segment's handoffs, which depend only on the segment and so are computed
+/// once per segment rather than once per frame. Results match
+/// `find_active_keyboard_segment`, `keyboard_handoffs` and `handed_over`
+/// exactly, including their tie-breaking.
+struct KeyboardSegmentIndex {
+    source: std::sync::Weak<cap_project::ProjectConfiguration>,
+    frame_rate: u32,
+    /// Segment indices ordered by (start, index); NaN starts or ends never
+    /// match the linear filters and are left out.
+    by_start: Vec<u32>,
+    /// Running maximum of `end` along `by_start`.
+    max_end_by_start: Vec<f64>,
+    /// Segment indices ordered by (end, index).
+    by_end: Vec<u32>,
+    /// Running maximum of `end + fade` along `by_end`.
+    max_fade_end_by_end: Vec<f64>,
+    styled_keys: bool,
+    handoffs: Vec<Option<(Option<u32>, f64)>>,
+    handed_over: Vec<Option<bool>>,
+}
+
+impl KeyboardSegmentIndex {
+    fn for_project<'a>(
+        slot: &'a mut Option<Self>,
+        project: &std::sync::Arc<cap_project::ProjectConfiguration>,
+        segments: &[cap_project::KeyboardTrackSegment],
+        settings: &cap_project::KeyboardSettings,
+        frame_rate: u32,
+    ) -> &'a Self {
+        // A Weak keeps the allocation's identity, so a new snapshot that
+        // happens to reuse the address can never match a stale index.
+        let source = std::sync::Arc::downgrade(project);
+        let fresh = slot.as_ref().is_some_and(|index| {
+            index.source.ptr_eq(&source)
+                && index.frame_rate == frame_rate
+                && index.handoffs.len() == segments.len()
+        });
+        if !fresh {
+            *slot = Some(Self::build(source, segments, settings, frame_rate));
+        }
+        slot.as_ref().unwrap()
+    }
+
+    fn build(
+        source: std::sync::Weak<cap_project::ProjectConfiguration>,
+        segments: &[cap_project::KeyboardTrackSegment],
+        settings: &cap_project::KeyboardSettings,
+        frame_rate: u32,
+    ) -> Self {
+        let fade_of = |segment: &cap_project::KeyboardTrackSegment| {
+            segment
+                .fade_duration_override
+                .unwrap_or(settings.fade_duration) as f64
+        };
+        let indexable = (0..segments.len() as u32).filter(|&i| {
+            let segment = &segments[i as usize];
+            !segment.start.is_nan() && !segment.end.is_nan()
+        });
+        let mut by_start: Vec<u32> = indexable.clone().collect();
+        by_start.sort_by(|&a, &b| {
+            segments[a as usize]
+                .start
+                .total_cmp(&segments[b as usize].start)
+                .then(a.cmp(&b))
+        });
+        let mut running = f64::NEG_INFINITY;
+        let max_end_by_start = by_start
+            .iter()
+            .map(|&i| {
+                running = running.max(segments[i as usize].end);
+                running
+            })
+            .collect();
+        let mut by_end: Vec<u32> = indexable.collect();
+        by_end.sort_by(|&a, &b| {
+            segments[a as usize]
+                .end
+                .total_cmp(&segments[b as usize].end)
+                .then(a.cmp(&b))
+        });
+        let mut running = f64::NEG_INFINITY;
+        let max_fade_end_by_end = by_end
+            .iter()
+            .map(|&i| {
+                let segment = &segments[i as usize];
+                running = running.max(segment.end + fade_of(segment));
+                running
+            })
+            .collect();
+        Self {
+            source,
+            frame_rate,
+            by_start,
+            max_end_by_start,
+            by_end,
+            max_fade_end_by_end,
+            styled_keys: segments.iter().any(|segment| {
+                segment.color_override.is_some() || segment.background_color_override.is_some()
+            }),
+            handoffs: vec![None; segments.len()],
+            handed_over: vec![None; segments.len()],
+        }
+    }
+
+    /// Same answer as `find_active_keyboard_segment`: the latest-starting
+    /// segment under `time`, else the latest-ending one still fading out.
+    fn active(
+        &self,
+        time: f64,
+        segments: &[cap_project::KeyboardTrackSegment],
+        default_fade_duration: f32,
+    ) -> Option<usize> {
+        let started = self
+            .by_start
+            .partition_point(|&i| segments[i as usize].start <= time);
+        for k in (0..started).rev() {
+            if self.max_end_by_start[k] <= time {
+                break;
+            }
+            let i = self.by_start[k] as usize;
+            if time < segments[i].end {
+                return Some(i);
+            }
+        }
+        let ended = self
+            .by_end
+            .partition_point(|&i| segments[i as usize].end <= time);
+        for k in (0..ended).rev() {
+            if self.max_fade_end_by_end[k] <= time {
+                break;
+            }
+            let i = self.by_end[k] as usize;
+            let fade = segments[i]
+                .fade_duration_override
+                .unwrap_or(default_fade_duration) as f64;
+            if time < segments[i].end + fade {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn handoffs<'a>(
+        slot: &mut Option<Self>,
+        active: usize,
+        segments: &'a [cap_project::KeyboardTrackSegment],
+        settings: &cap_project::KeyboardSettings,
+        frame_rate: u32,
+    ) -> (Option<&'a cap_project::KeyboardTrackSegment>, f64) {
+        let Some(index) = slot.as_mut() else {
+            return keyboard_handoffs(&segments[active], segments, settings, frame_rate);
+        };
+        let (previous, next_start) = *index.handoffs[active].get_or_insert_with(|| {
+            let (previous, next_start) =
+                keyboard_handoffs(&segments[active], segments, settings, frame_rate);
+            // `previous` borrows from `segments`; recover its position once.
+            let previous = previous.and_then(|previous| {
+                segments
+                    .iter()
+                    .position(|segment| std::ptr::eq(segment, previous))
+                    .map(|i| i as u32)
+            });
+            (previous, next_start)
+        });
+        (previous.map(|i| &segments[i as usize]), next_start)
+    }
+
+    fn handed_over(
+        slot: &mut Option<Self>,
+        active: usize,
+        segments: &[cap_project::KeyboardTrackSegment],
+        fade: f64,
+    ) -> bool {
+        match slot.as_mut() {
+            Some(index) => *index.handed_over[active]
+                .get_or_insert_with(|| handed_over(&segments[active], segments, fade)),
+            None => handed_over(&segments[active], segments, fade),
+        }
+    }
+}
+
 fn keyboard_handoffs<'a>(
     segment: &cap_project::KeyboardTrackSegment,
     segments: &'a [cap_project::KeyboardTrackSegment],
@@ -1887,6 +2085,8 @@ fn handed_over(
     })
 }
 
+/// Linear reference for [`KeyboardSegmentIndex::active`], kept for tests.
+#[cfg(test)]
 fn find_active_keyboard_segment<'a>(
     time: f64,
     segments: &'a [cap_project::KeyboardTrackSegment],
