@@ -87,6 +87,9 @@ impl Loudness {
                 let (low, high) = (rank(0.1), rank(0.95));
                 let (floor, peak) = if window.is_sorted_by(|a, b| a.total_cmp(b).is_le()) {
                     (window[low], window[high])
+                } else if window.is_sorted_by(|a, b| a.total_cmp(b).is_ge()) {
+                    let end = window.len() - 1;
+                    (window[end - low], window[end - high])
                 } else {
                     scratch.clear();
                     scratch.extend_from_slice(window);
@@ -548,7 +551,8 @@ mod tests {
     #[test]
     fn silence_thresholds_match_sorted_windows_including_partial_blocks() {
         let samples = bursts(13.37, &[(0.4, 2.0), (7.5, 8.1), (12.7, 13.3)], 0.002);
-        for input in [&samples[..1], &samples[..81], &samples[..]] {
+        let fade: Vec<_> = (1..=32_000).rev().map(|i| i as f32 / 32_000.0).collect();
+        for input in [&samples[..1], &samples[..81], &samples[..], &fade[..]] {
             let loudness = Loudness::new(input, 16_000);
             for (block, actual) in loudness.silence_below.iter().enumerate() {
                 let first = block.saturating_sub(5) * 200;
