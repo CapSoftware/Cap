@@ -237,6 +237,20 @@ impl Managers {
     }
 }
 
+pub(super) fn capture_sessions() -> Vec<Session> {
+    let _com = ComGuard::init();
+    let Ok(enumerator) = (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
+    else {
+        return Vec::new();
+    };
+    let mut managers = Managers::default();
+    let mut sessions = Vec::new();
+    for (id, device) in active_endpoints(&enumerator, eCapture) {
+        managers.sessions(&id, &device, false, &mut sessions);
+    }
+    sessions
+}
+
 /// One look: the output a call plays to, or `None` for the default output,
 /// and what plays there. Cheap unless another program is playing to an
 /// output other than the default: only then are the microphone's users and
