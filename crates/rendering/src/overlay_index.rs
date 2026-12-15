@@ -39,16 +39,9 @@ impl OverlayKey {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct QueryScratch {
     heap: BinaryHeap<Reverse<(usize, usize, usize)>>,
-}
-
-impl Default for QueryScratch {
-    fn default() -> Self {
-        Self {
-            heap: BinaryHeap::new(),
-        }
-    }
 }
 
 pub(crate) struct IntervalIndex {
@@ -314,6 +307,7 @@ impl<E, S: PartialEq, P> IndexedCache<E, S, P> {
         self.has_prepared = false;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
         project: &Arc<ProjectConfiguration>,
