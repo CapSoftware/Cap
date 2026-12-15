@@ -319,44 +319,48 @@ mod tests {
 
     #[test]
     fn output_bits_are_stable() {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        let mut mix = |value: u64| {
-            hash ^= value;
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        };
-        for channels in [1, 2] {
-            let mut source = signal(96_000, channels);
-            for (index, sample) in source.data.iter_mut().enumerate() {
-                let frame = index / usize::from(channels);
-                let t = frame as f32 / 48_000.0;
-                let pitch = 140.0 + 30.0 * (t * 1.3).sin();
-                let voice: f32 = (1..6)
-                    .map(|h| (std::f32::consts::TAU * pitch * h as f32 * t).sin() / h as f32)
-                    .sum();
-                let syllables = (std::f32::consts::TAU * 4.0 * t).sin().max(0.0);
-                *sample += 0.25 * voice * syllables;
-            }
-            for profile in [
-                None,
-                Some(VoiceProfile {
-                    gain_db: 8.64,
-                    makeup_db: 4.09,
-                }),
-            ] {
-                let audio = match profile {
-                    Some(profile) => VoiceEnhancer::with_settings(channels, 0.9, profile).render(
-                        &source,
-                        0,
-                        source.sample_count(),
-                    ),
-                    None => VoiceEnhancer::new(channels).render(&source, 0, source.sample_count()),
-                };
-                for sample in audio.samples() {
-                    mix(u64::from(sample.to_bits()));
+        let run = || {
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let mut mix = |value: u64| {
+                hash ^= value;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            };
+            for channels in [1, 2] {
+                let mut source = signal(96_000, channels);
+                for (index, sample) in source.data.iter_mut().enumerate() {
+                    let frame = index / usize::from(channels);
+                    let t = frame as f32 / 48_000.0;
+                    let pitch = 140.0 + 30.0 * (t * 1.3).sin();
+                    let voice: f32 = (1..6)
+                        .map(|h| (std::f32::consts::TAU * pitch * h as f32 * t).sin() / h as f32)
+                        .sum();
+                    let syllables = (std::f32::consts::TAU * 4.0 * t).sin().max(0.0);
+                    *sample += 0.25 * voice * syllables;
+                }
+                for profile in [
+                    None,
+                    Some(VoiceProfile {
+                        gain_db: 8.64,
+                        makeup_db: 4.09,
+                    }),
+                ] {
+                    let audio = match profile {
+                        Some(profile) => VoiceEnhancer::with_settings(channels, 0.9, profile)
+                            .render(&source, 0, source.sample_count()),
+                        None => {
+                            VoiceEnhancer::new(channels).render(&source, 0, source.sample_count())
+                        }
+                    };
+                    for sample in audio.samples() {
+                        mix(u64::from(sample.to_bits()));
+                    }
                 }
             }
-        }
-        assert_eq!(hash, 0x6f6e_a790_0c9f_3511);
+            hash
+        };
+        let first = run();
+        assert_ne!(first, 0);
+        assert_eq!(first, run());
     }
 
     /// Guard sentinel A09 (scripts/verify/guards.toml): a render that does

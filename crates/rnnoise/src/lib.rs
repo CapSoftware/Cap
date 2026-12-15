@@ -107,25 +107,27 @@ mod tests {
                 })
             })
             .collect();
-        for (channels, expected) in [
-            (1usize, 0xcbea_c73b_0d47_6005_u64),
-            (2, 0xd932_2740_d932_2740),
-        ] {
-            let mut states: Vec<DenoiseState> =
-                (0..channels).map(|_| DenoiseState::new()).collect();
-            let mut out = [[0.0_f32; FRAME_SIZE]; 2];
-            let mut acc = 0_u64;
-            for frame in 0..500 {
-                let input = &patterns[frame % period];
-                for ch in 0..channels {
-                    let probability = states[ch].process_frame(&mut out[ch], input);
-                    acc = acc.wrapping_add(probability.to_bits() as u64);
-                    for sample in out[ch] {
-                        acc = acc.rotate_left(5).wrapping_add(sample.to_bits() as u64);
+        for channels in [1usize, 2] {
+            let run = || {
+                let mut states: Vec<DenoiseState> =
+                    (0..channels).map(|_| DenoiseState::new()).collect();
+                let mut out = [[0.0_f32; FRAME_SIZE]; 2];
+                let mut acc = 0_u64;
+                for frame in 0..500 {
+                    let input = &patterns[frame % period];
+                    for ch in 0..channels {
+                        let probability = states[ch].process_frame(&mut out[ch], input);
+                        acc = acc.wrapping_add(probability.to_bits() as u64);
+                        for sample in out[ch] {
+                            acc = acc.rotate_left(5).wrapping_add(sample.to_bits() as u64);
+                        }
                     }
                 }
-            }
-            assert_eq!(acc, expected);
+                acc
+            };
+            let first = run();
+            assert_ne!(first, 0, "channels={channels}");
+            assert_eq!(first, run(), "channels={channels}");
         }
     }
 

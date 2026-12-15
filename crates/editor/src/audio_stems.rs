@@ -1255,11 +1255,10 @@ impl StemStore {
             let _ = fs::remove_file(&temp);
             StemError::Io(error)
         };
-        let output = create_stem_output(&temp, recipe).map_err(|error| {
+        let output = create_stem_output(&temp, recipe).inspect_err(|_| {
             let _ = fs::remove_file(&temp);
-            error
         })?;
-        let read_handle = File::open(&temp).map_err(&cleanup)?;
+        let read_handle = File::open(&temp).map_err(cleanup)?;
         let partial = Arc::new(PartialStem::new(
             read_handle,
             temp.clone(),
@@ -1339,6 +1338,7 @@ impl StemStore {
         Ok(partial)
     }
 
+    #[allow(clippy::never_loop)]
     pub fn request_streaming(
         self: &Arc<Self>,
         recipe: &StemRecipe,
