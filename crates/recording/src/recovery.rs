@@ -1,6 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -519,10 +522,13 @@ impl RecoveryManager {
                 .is_ok_and(|tracks| tracks.is_empty());
         let preparing_identity = preparing.as_ref().map(|job| job.identity().clone());
         let published_workspace = std::cell::RefCell::new(None);
-        Self::finalize_with_publication(
+        Self::finalize_with_publication_mode(
             &incomplete,
             RecoveryPurpose::Finalize,
-            copy_recovery_input_with_durability,
+            RecoveryStaging {
+                copy: stage_recovery_input_with_durability,
+                hardlinked: true,
+            },
             |_, _| Ok(()),
             |project, workspace| {
                 publish_recovery(project, workspace)?;
@@ -1721,10 +1727,13 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         job: PreparingStudioJob,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_publication(
+        Self::finalize_with_publication_mode(
             recording,
             RecoveryPurpose::Finalize,
-            copy_recovery_input_with_durability,
+            RecoveryStaging {
+                copy: stage_recovery_input_with_durability,
+                hardlinked: true,
+            },
             |_, _| Ok(()),
             publish_recovery,
             RecoveryLock::acquire,
@@ -1736,10 +1745,13 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         source: &RelocatableSource,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_publication(
+        Self::finalize_with_publication_mode(
             recording,
             RecoveryPurpose::Finalize,
-            copy_recovery_input_with_durability,
+            RecoveryStaging {
+                copy: stage_recovery_input_with_durability,
+                hardlinked: true,
+            },
             |_, _| Ok(()),
             |project, workspace| publish_recovery_with_source(project, workspace, source),
             RecoveryLock::acquire_for_preparing_preview,
@@ -1751,14 +1763,21 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_operations(
+        Self::finalize_with_publication_mode(
             recording,
             purpose,
-            copy_recovery_input_with_durability,
+            RecoveryStaging {
+                copy: stage_recovery_input_with_durability,
+                hardlinked: true,
+            },
             |_, _| Ok(()),
+            publish_recovery,
+            RecoveryLock::acquire,
+            None,
         )
     }
 
+    #[cfg(test)]
     fn finalize_with_operations(
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
@@ -1776,15 +1795,42 @@ impl RecoveryManager {
         )
     }
 
+    #[cfg(test)]
     fn finalize_with_publication(
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
-        mut copy_input: impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
+        copy_input: impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
         before_source_check: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
         publish: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
         acquire: impl FnOnce(&Path) -> Result<RecoveryLock, RecoveryError>,
         preparing: Option<PreparingStudioJob>,
     ) -> Result<RecoveredRecording, RecoveryError> {
+        Self::finalize_with_publication_mode(
+            recording,
+            purpose,
+            RecoveryStaging {
+                copy: copy_input,
+                hardlinked: false,
+            },
+            before_source_check,
+            publish,
+            acquire,
+            preparing,
+        )
+    }
+
+    fn finalize_with_publication_mode(
+        recording: &IncompleteRecording,
+        purpose: RecoveryPurpose,
+        mut staging: RecoveryStaging<
+            impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
+        >,
+        before_source_check: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
+        publish: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
+        acquire: impl FnOnce(&Path) -> Result<RecoveryLock, RecoveryError>,
+        preparing: Option<PreparingStudioJob>,
+    ) -> Result<RecoveredRecording, RecoveryError> {
+        let hardlinked_staging = staging.hardlinked;
         let started = Instant::now();
         #[cfg(windows)]
         if finishing::contains(&recording.project_path) {
@@ -1813,8 +1859,19 @@ impl RecoveryManager {
                 "Recording metadata changed".into(),
             ));
         }
-        let video_validation =
+        let requested_validation =
             purpose.video_validation(current.studio_meta().map(|studio| studio.status()));
+        let deep_audit = requested_validation == VideoValidation::Full
+            && matches!(
+                purpose,
+                RecoveryPurpose::Recover | RecoveryPurpose::Finalize
+            )
+            && recording_media_bytes(recording) > DEEP_AUDIT_MEDIA_BYTES;
+        let video_validation = if deep_audit {
+            VideoValidation::Bounded
+        } else {
+            requested_validation
+        };
         let staging_durability = match video_validation {
             VideoValidation::Full => RecoveryCopyDurability::Durable,
             VideoValidation::Bounded => RecoveryCopyDurability::Deferred,
@@ -1830,7 +1887,7 @@ impl RecoveryManager {
             for name in RECOVERY_INPUTS {
                 let source = project.join(name);
                 if source.try_exists()? {
-                    copy_input(&source, &staged.join(name), staging_durability)?;
+                    (staging.copy)(&source, &staged.join(name), staging_durability)?;
                 }
             }
             debug!(
@@ -1838,8 +1895,13 @@ impl RecoveryManager {
                 "Studio finalization staging copy ready"
             );
             let checking = Instant::now();
+            let staged_unchanged = if hardlinked_staging {
+                recovery_staged_matches_before(&staged, &before)?
+            } else {
+                recovery_snapshots_same_content(&recovery_snapshot(&staged)?, &before)
+            };
             // Clean finalization mutates only staged bytes and rechecks originals before publication.
-            if recovery_snapshot(&staged)? != before
+            if !staged_unchanged
                 || (video_validation == VideoValidation::Full
                     && recovery_snapshot(project)? != before)
             {
@@ -1890,7 +1952,7 @@ impl RecoveryManager {
             let mut restore_segment = |index: u32| -> Result<(), RecoveryError> {
                 let segment = format!("content/segments/segment-{index}");
                 std::fs::remove_dir_all(staged.join(&segment))?;
-                copy_input(
+                (staging.copy)(
                     &project.join(&segment),
                     &staged.join(&segment),
                     staging_durability,
@@ -2024,6 +2086,9 @@ impl RecoveryManager {
             warn!(path = %workspace.display(), %error, "Original media backup retained");
         }
         retired_diagnostics.keep();
+        if deep_audit {
+            spawn_studio_deep_audit(project.clone(), meta.clone());
+        }
         Ok(RecoveredRecording {
             project_path: project.clone(),
             meta,
@@ -2082,7 +2147,10 @@ impl RecoveryManager {
             .flatten()
             .chain(segment.system_audio_fragments.iter().flatten())
             .collect::<Vec<_>>();
-        validate_recovered_audio_in_order(&audio)
+        match video_validation {
+            VideoValidation::Full => validate_recovered_audio_in_order(&audio),
+            VideoValidation::Bounded => validate_recovered_audio_inputs_bounded(&audio),
+        }
     }
 
     fn require_local_fragments(recording: &IncompleteRecording) -> Result<(), RecoveryError> {
@@ -3379,28 +3447,47 @@ impl RecoveryManager {
             return Self::validate_staged_video(output, label, video_validation, scratch);
         }
 
+        let output_existed = output.try_exists().unwrap_or(false);
         if let Some(init_path) = init_segment {
             finalization_info!(
                 "Concatenating {} M4S {label} segments with init to {:?}",
                 fragments.len(),
                 output
             );
-            match video_validation {
-                VideoValidation::Bounded => {
-                    concatenate_m4s_segments_with_init_validated(init_path, fragments, output)
+            if let Err(error) =
+                concatenate_m4s_segments_with_init_validated(init_path, fragments, output)
+            {
+                if !output_existed
+                    && output.is_file()
+                    && let Err(remove_error) = std::fs::remove_file(output)
+                {
+                    debug!(
+                        path = %output.display(),
+                        %remove_error,
+                        "Could not remove partial video output after failed concatenation"
+                    );
                 }
-                VideoValidation::Full => {
-                    concatenate_m4s_segments_with_init(init_path, fragments, output)
-                }
+                return Err(RecoveryError::VideoConcat(error));
             }
-            .map_err(RecoveryError::VideoConcat)?;
         } else {
             finalization_info!(
                 "Concatenating {} {label} fragments to {:?}",
                 fragments.len(),
                 output
             );
-            concatenate_video_fragments(fragments, output).map_err(RecoveryError::VideoConcat)?;
+            if let Err(error) = concatenate_video_fragments(fragments, output) {
+                if !output_existed
+                    && output.is_file()
+                    && let Err(remove_error) = std::fs::remove_file(output)
+                {
+                    debug!(
+                        path = %output.display(),
+                        %remove_error,
+                        "Could not remove partial video output after failed concatenation"
+                    );
+                }
+                return Err(RecoveryError::VideoConcat(error));
+            }
         }
 
         if let Some(directory) = scratch.as_deref_mut() {
@@ -4376,7 +4463,7 @@ fn legacy_omitted_tracks(
 fn validate_recovery_track_inputs(
     fragments: &[PathBuf],
     init: Option<&Path>,
-    workspace: &Path,
+    _workspace: &Path,
     kind: ffmpeg::media::Type,
     video_validation: VideoValidation,
 ) -> Result<(), RecoveryError> {
@@ -4384,28 +4471,223 @@ fn validate_recovery_track_inputs(
         return Err(RecoveryError::NoRecoverableSegments);
     }
     if let Some(init) = init {
-        let path = workspace.join(format!(".validate-{}.mp4", uuid::Uuid::new_v4()));
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        for source in std::iter::once(init).chain(fragments.iter().map(PathBuf::as_path)) {
-            std::io::copy(&mut std::fs::File::open(source)?, &mut output)?;
+        let validate = |selected: &[&Path]| -> Result<(), RecoveryError> {
+            let paths = std::iter::once(init)
+                .chain(selected.iter().copied())
+                .collect::<Vec<_>>();
+            validate_segmented_recovery_track(&paths, kind, video_validation)
+        };
+        match video_validation {
+            VideoValidation::Full => {
+                let all = fragments.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                validate(&all)?;
+            }
+            VideoValidation::Bounded => {
+                if fragments.len() <= 2 {
+                    for fragment in fragments {
+                        validate(&[fragment.as_path()])?;
+                    }
+                } else {
+                    let middle = fragments.len() / 2;
+                    let mut sampled = vec![0, middle, fragments.len() - 1];
+                    sampled.sort_unstable();
+                    sampled.dedup();
+                    for index in sampled {
+                        validate(&[fragments[index].as_path()])?;
+                    }
+                }
+            }
         }
-        if video_validation == VideoValidation::Full {
-            output.sync_all()?;
-        }
-        drop(output);
-        let validated = validate_recovery_track(&path, kind, video_validation);
-        let removed = std::fs::remove_file(path);
-        validated?;
-        removed?;
     } else {
-        for path in fragments {
-            validate_recovery_track(path, kind, video_validation)?;
+        match video_validation {
+            VideoValidation::Full => {
+                for path in fragments {
+                    validate_recovery_track(path, kind, video_validation)?;
+                }
+            }
+            VideoValidation::Bounded => {
+                if fragments.len() <= 2 {
+                    for path in fragments {
+                        validate_recovery_track(path, kind, video_validation)?;
+                    }
+                } else {
+                    let middle = fragments.len() / 2;
+                    let mut sampled = vec![0, middle, fragments.len() - 1];
+                    sampled.sort_unstable();
+                    sampled.dedup();
+                    for index in sampled {
+                        validate_recovery_track(&fragments[index], kind, video_validation)?;
+                    }
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn validate_segmented_recovery_track(
+    paths: &[&Path],
+    kind: ffmpeg::media::Type,
+    video_validation: VideoValidation,
+) -> Result<(), RecoveryError> {
+    let label = paths.first().map_or_else(
+        || "segmented track".to_string(),
+        |path| path.display().to_string(),
+    );
+    let validate = || -> Result<(), String> {
+        let mut segmented = cap_enc_ffmpeg::SegmentedInput::open(paths.iter().copied())
+            .map_err(|error| error.to_string())?;
+        let (index, context, duration_us) = {
+            let input = segmented.input();
+            let stream = input
+                .streams()
+                .best(kind)
+                .ok_or_else(|| format!("Missing {kind:?} stream"))?;
+            let context = ffmpeg::codec::Context::from_parameters(stream.parameters())
+                .map_err(|error| error.to_string())?;
+            (stream.index(), context, input.duration())
+        };
+        let codec =
+            ffmpeg::decoder::find(context.id()).ok_or_else(|| "Decoder unavailable".to_string())?;
+        let mut context = context;
+        if kind == ffmpeg::media::Type::Video && video_validation == VideoValidation::Full {
+            context.set_threading(ffmpeg::threading::Config {
+                kind: ffmpeg::threading::Type::Frame,
+                count: full_validation_decode_threads(),
+            });
+        }
+        let mut decoder = context.decoder();
+        decoder.check(ffmpeg::codec::decoder::Check::EXPLODE | ffmpeg::codec::decoder::Check::CRC);
+        let mut decoder = decoder.open_as(codec).map_err(|error| error.to_string())?;
+        let mut frame = unsafe { ffmpeg::Frame::empty() };
+        let mut decoded = false;
+        let bounded = video_validation == VideoValidation::Bounded;
+        let packet_limit = match kind {
+            ffmpeg::media::Type::Video => 256,
+            _ => 512,
+        };
+        let mut attempts = 0usize;
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match segmented.read_packet(&mut packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => {
+                    return Err(segmented
+                        .io_error()
+                        .map_or_else(|| error.to_string(), ToString::to_string));
+                }
+            }
+            if packet.stream() != index {
+                continue;
+            }
+            if packet.is_corrupt() {
+                return Err("Corrupt packet".into());
+            }
+            attempts += 1;
+            if decoded && bounded {
+                continue;
+            }
+            match decoder.send_packet(&packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            loop {
+                match decoder.receive_frame(&mut frame) {
+                    Ok(()) if !frame.is_corrupt() => decoded = true,
+                    Ok(()) => return Err("Corrupt decoded frame".into()),
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            if bounded && decoded {
+                break;
+            }
+            if bounded && attempts >= packet_limit {
+                return Err(format!(
+                    "No decodable frames found within {packet_limit} packets"
+                ));
+            }
+        }
+        if !decoded && bounded {
+            decoder.send_eof().map_err(|error| error.to_string())?;
+            match decoder.receive_frame(&mut frame) {
+                Ok(()) if !frame.is_corrupt() => decoded = true,
+                Ok(()) => return Err("Corrupt decoded frame".into()),
+                Err(ffmpeg::Error::Eof) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if !bounded {
+            decoder.send_eof().map_err(|error| error.to_string())?;
+            loop {
+                match decoder.receive_frame(&mut frame) {
+                    Ok(()) if !frame.is_corrupt() => decoded = true,
+                    Ok(()) => return Err("Corrupt decoded frame".into()),
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+        if !decoded {
+            return Err("Track contains no decoded frames".into());
+        }
+        if bounded && duration_us > 4_000_000 {
+            let target_us = duration_us.saturating_sub(2_000_000);
+            let target = ffmpeg::rescale::Rescale::rescale(
+                &target_us,
+                (1, 1_000_000),
+                ffmpeg::rescale::TIME_BASE,
+            );
+            decoder.flush();
+            segmented
+                .seek(target)
+                .map_err(|error| format!("Failed to seek near track end: {error}"))?;
+            let mut tail_decoded = false;
+            let mut attempts = 0usize;
+            while attempts < packet_limit {
+                let mut packet = ffmpeg::Packet::empty();
+                match segmented.read_packet(&mut packet) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(error) => {
+                        return Err(segmented
+                            .io_error()
+                            .map_or_else(|| error.to_string(), ToString::to_string));
+                    }
+                }
+                if packet.stream() != index {
+                    continue;
+                }
+                if packet.is_corrupt() {
+                    return Err("Corrupt packet".into());
+                }
+                attempts += 1;
+                match decoder.send_packet(&packet) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                match decoder.receive_frame(&mut frame) {
+                    Ok(()) if !frame.is_corrupt() => tail_decoded = true,
+                    Ok(()) => return Err("Corrupt decoded frame".into()),
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
+                    Err(ffmpeg::Error::Eof) => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                if tail_decoded {
+                    break;
+                }
+            }
+            if !tail_decoded {
+                return Err("No decodable frames found near track end".into());
+            }
+        }
+        Ok(())
+    };
+    validate().map_err(|error| RecoveryError::Validation(format!("{label}: {error}")))
 }
 
 /// Salvage moves the failure evidence aside while it holds the recovery lock,
@@ -5069,22 +5351,167 @@ fn copy_recovery_input_with_durability(
             )?;
         }
     } else if metadata.is_file() {
-        let mut input = std::fs::File::open(source)?;
-        #[cfg(target_os = "macos")]
-        if clone_recovery_file(&input, destination) {
-            if durability == RecoveryCopyDurability::Durable {
-                std::fs::File::open(destination)?.sync_all()?;
-            }
-            return Ok(());
-        }
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)?;
-        std::io::copy(&mut input, &mut output)?;
+        copy_recovery_regular_file(source, destination, durability)?;
+    } else {
+        return Err(RecoveryError::Validation(format!(
+            "Unsupported recovery input: {}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+fn copy_recovery_regular_file(
+    source: &Path,
+    destination: &Path,
+    durability: RecoveryCopyDurability,
+) -> Result<(), RecoveryError> {
+    let mut input = std::fs::File::open(source)?;
+    let source_bytes = input.metadata()?.len();
+    #[cfg(target_os = "macos")]
+    if clone_recovery_file(&input, destination) {
         if durability == RecoveryCopyDurability::Durable {
-            output.sync_all()?;
+            std::fs::File::open(destination)?.sync_all()?;
         }
+        COPIED_FILES.fetch_add(1, Ordering::Relaxed);
+        COPIED_BYTES.fetch_add(source_bytes, Ordering::Relaxed);
+        return Ok(());
+    }
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    std::io::copy(&mut input, &mut output)?;
+    if durability == RecoveryCopyDurability::Durable {
+        output.sync_all()?;
+    }
+    COPIED_FILES.fetch_add(1, Ordering::Relaxed);
+    COPIED_BYTES.fetch_add(source_bytes, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Stages a finalization tree without copying media bytes: immutable track
+/// files are hard-linked to the locked originals, while small metadata and
+/// cursor files are copied because finalization rewrites them. The publication
+/// journal still swaps the staged tree in and keeps the originals as its
+/// rollback backup.
+fn stage_recovery_file(
+    source: &Path,
+    destination: &Path,
+    len: u64,
+    durability: RecoveryCopyDurability,
+) -> Result<(), RecoveryError> {
+    if !recovery_content_hashed(source, len) {
+        match std::fs::hard_link(source, destination) {
+            Ok(()) => {
+                HARDLINKED_FILES.fetch_add(1, Ordering::Relaxed);
+                HARDLINKED_BYTES.fetch_add(len, Ordering::Relaxed);
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(error.into());
+            }
+            Err(_) => {}
+        }
+    }
+    copy_recovery_regular_file(source, destination, durability)
+}
+
+fn stage_recovery_input_with_durability(
+    source: &Path,
+    destination: &Path,
+    durability: RecoveryCopyDurability,
+) -> Result<(), RecoveryError> {
+    let metadata = source.symlink_metadata()?;
+    reject_recovery_link(&metadata)?;
+    if metadata.is_dir() {
+        std::fs::create_dir(destination)?;
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            if is_apple_double(&entry.file_name()) {
+                continue;
+            }
+            let path = entry.path();
+            let target = destination.join(entry.file_name());
+            let metadata = path.symlink_metadata()?;
+            reject_recovery_link(&metadata)?;
+            if metadata.is_dir() {
+                stage_recovery_input_with_durability(&path, &target, durability)?;
+            } else if metadata.is_file() {
+                files.push((path, target, metadata.len()));
+            } else {
+                return Err(RecoveryError::Validation(format!(
+                    "Unsupported recovery input: {}",
+                    path.display()
+                )));
+            }
+        }
+        if files.len() >= 8 {
+            use std::sync::atomic::AtomicUsize;
+            let workers = std::thread::available_parallelism()
+                .map_or(1, |count| count.get())
+                .min(MAX_RECOVERY_HASH_WORKERS)
+                .min(files.len());
+            if workers > 1 {
+                let next = AtomicUsize::new(0);
+                let mut results = std::thread::scope(|scope| {
+                    let handles = (1..workers)
+                        .filter_map(|_| {
+                            std::thread::Builder::new()
+                                .name("studio-stage-link".into())
+                                .spawn_scoped(scope, || {
+                                    let mut results = Vec::new();
+                                    loop {
+                                        let index = next.fetch_add(1, Ordering::Relaxed);
+                                        let Some((path, target, len)) = files.get(index) else {
+                                            break;
+                                        };
+                                        results.push((
+                                            index,
+                                            stage_recovery_file(path, target, *len, durability),
+                                        ));
+                                    }
+                                    results
+                                })
+                                .ok()
+                        })
+                        .collect::<Vec<_>>();
+                    let mut results = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((path, target, len)) = files.get(index) else {
+                            break;
+                        };
+                        results.push((index, stage_recovery_file(path, target, *len, durability)));
+                    }
+                    for handle in handles {
+                        match handle.join() {
+                            Ok(worker) => results.extend(worker),
+                            Err(_) => {
+                                results.push((
+                                    usize::MAX,
+                                    Err(RecoveryError::Validation(
+                                        "Recovery staging worker panicked".into(),
+                                    )),
+                                ));
+                            }
+                        }
+                    }
+                    results
+                });
+                results.sort_by_key(|(index, _)| *index);
+                for (_, result) in results {
+                    result?;
+                }
+                return Ok(());
+            }
+        }
+        for (path, target, len) in files {
+            stage_recovery_file(&path, &target, len, durability)?;
+        }
+    } else if metadata.is_file() {
+        stage_recovery_file(source, destination, metadata.len(), durability)?;
     } else {
         return Err(RecoveryError::Validation(format!(
             "Unsupported recovery input: {}",
@@ -5104,7 +5531,264 @@ fn clone_recovery_file(input: &std::fs::File, destination: &Path) -> bool {
     unsafe { libc::fclonefileat(input.as_raw_fd(), libc::AT_FDCWD, destination.as_ptr(), 0) == 0 }
 }
 
-type RecoverySnapshot = std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>;
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct FinalizationMetrics {
+    pub content_bytes_hashed: u64,
+    pub media_files_sampled: u64,
+    pub media_bytes_sampled: u64,
+    pub hardlinked_files: u64,
+    pub hardlinked_bytes: u64,
+    pub copied_files: u64,
+    pub copied_bytes: u64,
+    pub synced_files: u64,
+    pub synced_dirs: u64,
+}
+
+static CONTENT_BYTES_HASHED: AtomicU64 = AtomicU64::new(0);
+static MEDIA_FILES_SAMPLED: AtomicU64 = AtomicU64::new(0);
+static MEDIA_BYTES_SAMPLED: AtomicU64 = AtomicU64::new(0);
+static HARDLINKED_FILES: AtomicU64 = AtomicU64::new(0);
+static HARDLINKED_BYTES: AtomicU64 = AtomicU64::new(0);
+static COPIED_FILES: AtomicU64 = AtomicU64::new(0);
+static COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
+static SYNCED_FILES: AtomicU64 = AtomicU64::new(0);
+static SYNCED_DIRS: AtomicU64 = AtomicU64::new(0);
+
+impl RecoveryManager {
+    pub fn reset_finalization_metrics() {
+        for counter in [
+            &CONTENT_BYTES_HASHED,
+            &MEDIA_FILES_SAMPLED,
+            &MEDIA_BYTES_SAMPLED,
+            &HARDLINKED_FILES,
+            &HARDLINKED_BYTES,
+            &COPIED_FILES,
+            &COPIED_BYTES,
+            &SYNCED_FILES,
+            &SYNCED_DIRS,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn finalization_metrics() -> FinalizationMetrics {
+        FinalizationMetrics {
+            content_bytes_hashed: CONTENT_BYTES_HASHED.load(Ordering::Relaxed),
+            media_files_sampled: MEDIA_FILES_SAMPLED.load(Ordering::Relaxed),
+            media_bytes_sampled: MEDIA_BYTES_SAMPLED.load(Ordering::Relaxed),
+            hardlinked_files: HARDLINKED_FILES.load(Ordering::Relaxed),
+            hardlinked_bytes: HARDLINKED_BYTES.load(Ordering::Relaxed),
+            copied_files: COPIED_FILES.load(Ordering::Relaxed),
+            copied_bytes: COPIED_BYTES.load(Ordering::Relaxed),
+            synced_files: SYNCED_FILES.load(Ordering::Relaxed),
+            synced_dirs: SYNCED_DIRS.load(Ordering::Relaxed),
+        }
+    }
+}
+
+struct RecoveryStaging<F> {
+    copy: F,
+    hardlinked: bool,
+}
+
+const DEEP_AUDIT_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
+
+fn recording_media_bytes(recording: &IncompleteRecording) -> u64 {
+    let mut total = 0u64;
+    for segment in &recording.recoverable_segments {
+        for path in segment
+            .display_fragments
+            .iter()
+            .chain(segment.display_init_segment.iter())
+            .chain(segment.camera_fragments.iter().flatten())
+            .chain(segment.camera_init_segment.iter())
+            .chain(segment.mic_fragments.iter().flatten())
+            .chain(segment.system_audio_fragments.iter().flatten())
+        {
+            if let Ok(metadata) = path.metadata() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    total
+}
+
+fn spawn_studio_deep_audit(project: PathBuf, meta: StudioRecordingMeta) {
+    let audit_project = project.clone();
+    let audit = move || -> Result<(), String> {
+        let StudioRecordingMeta::MultipleSegments { inner } = &meta else {
+            return Ok(());
+        };
+        for segment in &inner.segments {
+            let video = [Some(&segment.display), segment.camera.as_ref()];
+            for track in video.into_iter().flatten() {
+                let path = track.path.to_path(&audit_project);
+                if path.is_file() {
+                    validate_recovery_track(
+                        &path,
+                        ffmpeg::media::Type::Video,
+                        VideoValidation::Full,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+            }
+            for track in [&segment.mic, &segment.system_audio].into_iter().flatten() {
+                let path = track.path.to_path(&audit_project);
+                if path.is_file() {
+                    validate_recovery_track(
+                        &path,
+                        ffmpeg::media::Type::Audio,
+                        VideoValidation::Full,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    };
+    let _ = std::thread::Builder::new()
+        .name("studio-deep-audit".into())
+        .spawn(move || match audit() {
+            Ok(()) => debug!(path = %project.display(), "Studio deep media audit passed"),
+            Err(error) => {
+                warn!(path = %project.display(), %error, "Studio deep media audit failed");
+                let sidecar = project.join("recording-finalization-audit.json");
+                let payload = serde_json::json!({
+                    "status": "failed",
+                    "error": error,
+                });
+                let temporary = project.join(format!(
+                    ".recording-audit-{}.json.tmp",
+                    uuid::Uuid::new_v4()
+                ));
+                if let Ok(bytes) = serde_json::to_vec_pretty(&payload)
+                    && std::fs::write(&temporary, bytes).is_ok()
+                    && std::fs::rename(&temporary, sidecar).is_err()
+                {
+                    let _ = std::fs::remove_file(&temporary);
+                }
+            }
+        });
+}
+
+const RECOVERY_MEDIA_SAMPLE_BYTES: u64 = 4096;
+const RECOVERY_SMALL_FILE_BYTES: u64 = 256 * 1024;
+
+#[cfg(unix)]
+type RecoveryFileIdentity = (u64, u64);
+#[cfg(windows)]
+type RecoveryFileIdentity = (u32, u32, u32);
+#[cfg(not(any(unix, windows)))]
+type RecoveryFileIdentity = ();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecoveryMediaStamp {
+    len: u64,
+    modified_ns: u128,
+    identity: RecoveryFileIdentity,
+    samples: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecoverySnapshotEntry {
+    ContentHash([u8; 32]),
+    Media(RecoveryMediaStamp),
+}
+
+type RecoverySnapshot = std::collections::BTreeMap<PathBuf, Option<RecoverySnapshotEntry>>;
+
+fn recovery_content_hashed(path: &Path, len: u64) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("json" | "toml" | "txt" | "log"))
+        || path
+            .components()
+            .any(|component| component.as_os_str() == "cursors")
+    {
+        return true;
+    }
+    if matches!(
+        extension.as_deref(),
+        Some("mp4" | "m4s" | "m4a" | "ogg" | "mp3" | "mov" | "webm" | "mkv" | "wav" | "tmp")
+    ) {
+        return false;
+    }
+    len <= RECOVERY_SMALL_FILE_BYTES
+}
+
+fn recovery_file_identity(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Result<RecoveryFileIdentity, RecoveryError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let file = std::fs::File::open(path)?;
+        Ok(SalvageDirectory::identity(&file)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, metadata);
+        Ok(())
+    }
+}
+
+fn recovery_media_samples(path: &Path, len: u64) -> Result<[u8; 32], RecoveryError> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = blake3::Hasher::new();
+    let mut head = vec![0; len.min(RECOVERY_MEDIA_SAMPLE_BYTES) as usize];
+    if !head.is_empty() {
+        file.read_exact(&mut head)?;
+        digest.update(b"head");
+        digest.update(&head);
+    }
+    if len > RECOVERY_MEDIA_SAMPLE_BYTES {
+        let tail_len = len.min(RECOVERY_MEDIA_SAMPLE_BYTES);
+        file.seek(SeekFrom::Start(len - tail_len))?;
+        let mut tail = vec![0; tail_len as usize];
+        file.read_exact(&mut tail)?;
+        digest.update(b"tail");
+        digest.update(&tail);
+    }
+    MEDIA_FILES_SAMPLED.fetch_add(1, Ordering::Relaxed);
+    let sampled = len.min(RECOVERY_MEDIA_SAMPLE_BYTES)
+        * if len > RECOVERY_MEDIA_SAMPLE_BYTES {
+            2
+        } else {
+            1
+        };
+    MEDIA_BYTES_SAMPLED.fetch_add(sampled, Ordering::Relaxed);
+    Ok(*digest.finalize().as_bytes())
+}
+
+fn recovery_media_stamp(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Result<RecoveryMediaStamp, RecoveryError> {
+    let len = metadata.len();
+    let modified_ns = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| RecoveryError::Validation(error.to_string()))?
+        .as_nanos();
+    let identity = recovery_file_identity(path, metadata)?;
+    let samples = recovery_media_samples(path, len)?;
+    Ok(RecoveryMediaStamp {
+        len,
+        modified_ns,
+        identity,
+        samples,
+    })
+}
 
 fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), RecoveryError> {
     use std::io::Read;
@@ -5120,13 +5804,16 @@ fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), Re
     let mut input = std::fs::File::open(path)?;
     let mut digest = blake3::Hasher::new();
     let mut buffer = [0_u8; 65536];
+    let mut hashed = 0u64;
     loop {
         let count = input.read(&mut buffer)?;
         if count == 0 {
             break;
         }
+        hashed = hashed.saturating_add(count as u64);
         digest.update(&buffer[..count]);
     }
+    CONTENT_BYTES_HASHED.fetch_add(hashed, Ordering::Relaxed);
     let relative = path
         .strip_prefix(root)
         .map_err(|error| RecoveryError::Validation(error.to_string()))?
@@ -5134,41 +5821,62 @@ fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), Re
     Ok((relative, digest.finalize().as_bytes().to_vec()))
 }
 
-fn hash_recovery_files(root: &Path, paths: &[PathBuf]) -> Result<RecoverySnapshot, RecoveryError> {
-    let mut entries = RecoverySnapshot::new();
-    for path in paths {
-        let (relative, hash) = hash_recovery_file(root, path)?;
-        let _ = entries.insert(relative, Some(hash));
+fn recovery_file_entry(
+    root: &Path,
+    path: &Path,
+) -> Result<(PathBuf, RecoverySnapshotEntry), RecoveryError> {
+    let metadata = path.symlink_metadata()?;
+    reject_recovery_link(&metadata)?;
+    if !metadata.is_file() {
+        return Err(RecoveryError::Validation(format!(
+            "Unsupported recovery input: {}",
+            path.display()
+        )));
     }
-    Ok(entries)
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|error| RecoveryError::Validation(error.to_string()))?
+        .to_path_buf();
+    if recovery_content_hashed(path, metadata.len()) {
+        let (_, digest) = hash_recovery_file(root, path)?;
+        let digest: [u8; 32] = digest
+            .try_into()
+            .map_err(|_| RecoveryError::Validation("Invalid recovery digest".into()))?;
+        Ok((relative, RecoverySnapshotEntry::ContentHash(digest)))
+    } else {
+        Ok((
+            relative,
+            RecoverySnapshotEntry::Media(recovery_media_stamp(path, &metadata)?),
+        ))
+    }
 }
 
 const MAX_RECOVERY_HASH_WORKERS: usize = 8;
 
-fn hash_recovery_files_parallel(
+fn fingerprint_recovery_files_parallel(
     root: &Path,
     paths: &[PathBuf],
     workers: usize,
-) -> Result<RecoverySnapshot, RecoveryError> {
+) -> Result<Vec<(PathBuf, RecoverySnapshotEntry)>, RecoveryError> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    let drain = || -> Result<Vec<(PathBuf, Vec<u8>)>, RecoveryError> {
-        let mut hashes = Vec::new();
+    let drain = || -> Result<Vec<(PathBuf, RecoverySnapshotEntry)>, RecoveryError> {
+        let mut entries = Vec::new();
         while !failed.load(Ordering::Relaxed) {
             let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 break;
             };
-            match hash_recovery_file(root, path) {
-                Ok(hash) => hashes.push(hash),
+            match recovery_file_entry(root, path) {
+                Ok(entry) => entries.push(entry),
                 Err(error) => {
                     failed.store(true, Ordering::Relaxed);
                     return Err(error);
                 }
             }
         }
-        Ok(hashes)
+        Ok(entries)
     };
     std::thread::scope(|scope| {
         let helpers: Vec<_> = (1..workers)
@@ -5188,12 +5896,10 @@ fn hash_recovery_files_parallel(
             }))
             .collect();
         let mut first_error = None;
-        let mut entries = RecoverySnapshot::new();
-        for hashes in results {
-            match hashes? {
-                Ok(hashes) => {
-                    entries.extend(hashes.into_iter().map(|(path, hash)| (path, Some(hash))))
-                }
+        let mut combined = Vec::new();
+        for entries_result in results {
+            match entries_result? {
+                Ok(mut entries) => combined.append(&mut entries),
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -5201,7 +5907,7 @@ fn hash_recovery_files_parallel(
         }
         match first_error {
             Some(error) => Err(error),
-            None => Ok(entries),
+            None => Ok(combined),
         }
     })
 }
@@ -5230,7 +5936,9 @@ fn recovery_snapshot(project: &Path) -> Result<RecoverySnapshot, RecoveryError> 
             }
         } else if metadata.is_file() {
             files.push(path.to_path_buf());
-            *bytes = bytes.saturating_add(metadata.len());
+            if !recovery_content_hashed(path, metadata.len()) {
+                *bytes = bytes.saturating_add(metadata.len());
+            }
         } else {
             return Err(RecoveryError::Validation(format!(
                 "Unsupported recovery input: {}",
@@ -5253,14 +5961,152 @@ fn recovery_snapshot(project: &Path) -> Result<RecoverySnapshot, RecoveryError> 
     let workers = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
         .min(MAX_RECOVERY_HASH_WORKERS)
-        .min(files.len());
-    let hashes = if bytes >= 32 * 1024 * 1024 && workers > 1 {
-        hash_recovery_files_parallel(project, &files, workers)?
+        .min(files.len().max(1));
+    let fingerprints = if bytes >= 32 * 1024 * 1024 && workers > 1 {
+        fingerprint_recovery_files_parallel(project, &files, workers)?
     } else {
-        hash_recovery_files(project, &files)?
+        files
+            .iter()
+            .map(|path| recovery_file_entry(project, path))
+            .collect::<Result<Vec<_>, _>>()?
     };
-    entries.extend(hashes);
+    entries.extend(
+        fingerprints
+            .into_iter()
+            .map(|(path, entry)| (path, Some(entry))),
+    );
     Ok(entries)
+}
+
+impl RecoverySnapshotEntry {
+    fn same_content(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::ContentHash(left), Self::ContentHash(right)) => left == right,
+            (Self::Media(left), Self::Media(right)) => {
+                left.len == right.len && left.samples == right.samples
+            }
+            _ => false,
+        }
+    }
+}
+
+fn recovery_snapshots_same_content(left: &RecoverySnapshot, right: &RecoverySnapshot) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(path, entry)| match (entry, right.get(path)) {
+                (None, Some(None)) => true,
+                (Some(left), Some(Some(right))) => left.same_content(right),
+                _ => false,
+            })
+}
+
+fn recovery_staged_matches_before(
+    staged: &Path,
+    before: &RecoverySnapshot,
+) -> Result<bool, RecoveryError> {
+    fn visit(
+        root: &Path,
+        path: &Path,
+        before: &RecoverySnapshot,
+        staged: &mut std::collections::BTreeSet<PathBuf>,
+        matches: &mut bool,
+    ) -> Result<(), RecoveryError> {
+        let metadata = path.symlink_metadata()?;
+        reject_recovery_link(&metadata)?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|error| RecoveryError::Validation(error.to_string()))?
+            .to_path_buf();
+        let _ = staged.insert(relative.clone());
+        let Some(expected) = before.get(&relative) else {
+            *matches = false;
+            return Ok(());
+        };
+        if metadata.is_dir() {
+            if expected.is_some() {
+                *matches = false;
+            }
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                if !is_apple_double(&entry.file_name()) {
+                    visit(root, &entry.path(), before, staged, matches)?;
+                }
+            }
+        } else if metadata.is_file() {
+            match expected {
+                Some(RecoverySnapshotEntry::ContentHash(digest)) => {
+                    let (_, current) = hash_recovery_file(root, path)?;
+                    if current.as_slice() != digest.as_slice() {
+                        *matches = false;
+                    }
+                }
+                Some(RecoverySnapshotEntry::Media(stamp)) => {
+                    if metadata.len() != stamp.len {
+                        *matches = false;
+                    } else {
+                        let modified_ns = metadata
+                            .modified()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_err(|error| RecoveryError::Validation(error.to_string()))?
+                            .as_nanos();
+                        let unchanged_link = modified_ns == stamp.modified_ns
+                            && recovery_file_identity(path, &metadata)? == stamp.identity;
+                        if !unchanged_link
+                            && recovery_media_samples(path, metadata.len())? != stamp.samples
+                        {
+                            *matches = false;
+                        }
+                    }
+                }
+                None => *matches = false,
+            }
+        } else {
+            return Err(RecoveryError::Validation(format!(
+                "Unsupported recovery input: {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+    let mut matches = true;
+    let mut seen = std::collections::BTreeSet::new();
+    for name in RECOVERY_INPUTS {
+        let path = staged.join(name);
+        match path.symlink_metadata() {
+            Ok(_) => visit(staged, &path, before, &mut seen, &mut matches)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(matches && seen.len() == before.len())
+}
+
+fn path_is_hardlinked(path: &Path) -> Result<bool, RecoveryError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(path.symlink_metadata()?.nlink() > 1)
+    }
+    #[cfg(windows)]
+    {
+        let file = std::fs::File::open(path)?;
+        let mut info = windows::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION::default();
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            windows::Win32::Storage::FileSystem::GetFileInformationByHandle(
+                windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+                &mut info,
+            )
+        }
+        .map_err(std::io::Error::other)?;
+        Ok(info.nNumberOfLinks > 1)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Ok(false)
+    }
 }
 
 fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
@@ -5268,12 +6114,18 @@ fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
         for entry in std::fs::read_dir(path)? {
             sync_recovery_input(&entry?.path())?;
         }
-    } else {
+        #[cfg(unix)]
+        {
+            std::fs::File::open(path)?.sync_all()?;
+            SYNCED_DIRS.fetch_add(1, Ordering::Relaxed);
+        }
+    } else if !path_is_hardlinked(path)? {
         std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)?
             .sync_all()?;
+        SYNCED_FILES.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -6325,6 +7177,27 @@ fn validate_recovered_audio_in_order(paths: &[&PathBuf]) -> Result<(), RecoveryE
     results.into_iter().try_for_each(|(_, result)| result)
 }
 
+fn validate_recovered_audio_inputs_bounded(paths: &[&PathBuf]) -> Result<(), RecoveryError> {
+    if paths.len() <= 2 {
+        for path in paths {
+            validate_recovery_track(path, ffmpeg::media::Type::Audio, VideoValidation::Bounded)?;
+        }
+        return Ok(());
+    }
+    let middle = paths.len() / 2;
+    let mut sampled = vec![0, middle, paths.len() - 1];
+    sampled.sort_unstable();
+    sampled.dedup();
+    for index in sampled {
+        validate_recovery_track(
+            paths[index],
+            ffmpeg::media::Type::Audio,
+            VideoValidation::Bounded,
+        )?;
+    }
+    Ok(())
+}
+
 fn full_validation_decode_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
 }
@@ -6334,6 +7207,9 @@ fn validate_recovery_track(
     kind: ffmpeg::media::Type,
     video_validation: VideoValidation,
 ) -> Result<(), RecoveryError> {
+    if video_validation == VideoValidation::Bounded {
+        return validate_recovery_track_bounded(path, kind);
+    }
     let validate = || -> Result<(), String> {
         let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)
             .map_err(|error| error.to_string())?;
@@ -6399,6 +7275,93 @@ fn validate_recovery_track(
         }
         if !decoded {
             return Err("Track contains no decoded frames".into());
+        }
+        Ok(())
+    };
+    validate().map_err(|error| RecoveryError::Validation(format!("{}: {error}", path.display())))
+}
+
+fn validate_recovery_track_bounded(
+    path: &Path,
+    kind: ffmpeg::media::Type,
+) -> Result<(), RecoveryError> {
+    let validate = || -> Result<(), String> {
+        let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)
+            .map_err(|error| error.to_string())?;
+        let (index, context) = {
+            let stream = input
+                .streams()
+                .best(kind)
+                .ok_or_else(|| format!("Missing {kind:?} stream"))?;
+            let context = ffmpeg::codec::Context::from_parameters(stream.parameters())
+                .map_err(|error| error.to_string())?;
+            (stream.index(), context)
+        };
+        let duration_us = input.duration();
+        let codec =
+            ffmpeg::decoder::find(context.id()).ok_or_else(|| "Decoder unavailable".to_string())?;
+        let mut decoder = context.decoder();
+        decoder.check(ffmpeg::codec::decoder::Check::EXPLODE | ffmpeg::codec::decoder::Check::CRC);
+        let mut decoder = decoder.open_as(codec).map_err(|error| error.to_string())?;
+        let mut frame = unsafe { ffmpeg::Frame::empty() };
+        let packet_limit = match kind {
+            ffmpeg::media::Type::Video => 256,
+            _ => 512,
+        };
+        let mut decode_until_frame = |decoder: &mut ffmpeg::decoder::Opened,
+                                      input: &mut ffmpeg::format::context::Input|
+         -> Result<(), String> {
+            let mut attempts = 0;
+            loop {
+                let mut packet = ffmpeg::Packet::empty();
+                match packet.read(input) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Eof) => {
+                        return Err("No decodable frames found".into());
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+                if packet.stream() != index {
+                    continue;
+                }
+                if packet.is_corrupt() {
+                    return Err("Corrupt packet".into());
+                }
+                attempts += 1;
+                match decoder.send_packet(&packet) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                match decoder.receive_frame(&mut frame) {
+                    Ok(()) if !frame.is_corrupt() => return Ok(()),
+                    Ok(()) => return Err("Corrupt decoded frame".into()),
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
+                    Err(ffmpeg::Error::Eof) => {
+                        return Err("Track ended without a decoded frame".into());
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+                if attempts >= packet_limit {
+                    return Err(format!(
+                        "No decodable frames found within {packet_limit} packets"
+                    ));
+                }
+            }
+        };
+        decode_until_frame(&mut decoder, &mut input)?;
+        if duration_us > 4_000_000 {
+            let target_us = duration_us.saturating_sub(2_000_000);
+            let target = ffmpeg::rescale::Rescale::rescale(
+                &target_us,
+                (1, 1_000_000),
+                ffmpeg::rescale::TIME_BASE,
+            );
+            decoder.flush();
+            input
+                .seek(target, ..target)
+                .map_err(|error| format!("Failed to seek near track end: {error}"))?;
+            decode_until_frame(&mut decoder, &mut input)?;
         }
         Ok(())
     };
@@ -8010,10 +8973,10 @@ mod clean_studio_snapshot_tests {
             let entry = entry.unwrap();
             copy_recovery_input(&entry.path(), &ordinary.path().join(entry.file_name())).unwrap();
         }
-        assert_eq!(
-            recovery_snapshot(candidate.path()).unwrap(),
-            recovery_snapshot(ordinary.path()).unwrap()
-        );
+        assert!(recovery_snapshots_same_content(
+            &recovery_snapshot(candidate.path()).unwrap(),
+            &recovery_snapshot(ordinary.path()).unwrap()
+        ));
         let mut candidate_recording = RecoveryManager::inspect_recording(candidate.path()).unwrap();
         let mut ordinary_recording = RecoveryManager::inspect_recording(ordinary.path()).unwrap();
         let alternate = tempfile::tempdir().unwrap();
@@ -8133,10 +9096,10 @@ mod clean_studio_snapshot_tests {
             assert!(!ordinary.path().join(OUTPUT).exists());
         } else {
             assert!(actual.is_ok());
-            assert_eq!(
-                recovery_snapshot(candidate.path()).unwrap(),
-                recovery_snapshot(ordinary.path()).unwrap()
-            );
+            assert!(recovery_snapshots_same_content(
+                &recovery_snapshot(candidate.path()).unwrap(),
+                &recovery_snapshot(ordinary.path()).unwrap()
+            ));
             assert_eq!(
                 fs::read(candidate.path().join(OUTPUT)).unwrap(),
                 fs::read(ordinary.path().join(OUTPUT)).unwrap()
@@ -8900,7 +9863,13 @@ mod clean_studio_snapshot_tests {
             |source, staged| {
                 assert_staged_output(staged);
                 assert_ne!(recovery_snapshot(source)?, before);
-                fs::write(source.join(FRAGMENT), &raw)?;
+                let fragment = source.join(FRAGMENT);
+                let modified = fs::metadata(&fragment)?.modified()?;
+                fs::write(&fragment, &raw)?;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&fragment)?
+                    .set_times(fs::FileTimes::new().set_modified(modified))?;
                 assert_eq!(recovery_snapshot(source)?, before);
                 reached_final_check.set(true);
                 Ok(())
@@ -8914,21 +9883,23 @@ mod clean_studio_snapshot_tests {
             .map(|entry| entry.unwrap().path())
             .find(|path| path.join("original-segments").is_dir())
             .unwrap();
-        for (path, digest) in before {
+        for (path, entry) in before {
             let backup = if let Ok(relative) = path.strip_prefix("content/segments") {
                 workspace.join("original-segments").join(relative)
             } else {
                 continue;
             };
-            if let Some(digest) = digest {
-                assert_eq!(
-                    blake3::hash(&fs::read(backup).unwrap())
-                        .as_bytes()
-                        .as_slice(),
-                    digest
-                );
-            } else {
-                assert!(backup.is_dir());
+            match entry {
+                Some(RecoverySnapshotEntry::ContentHash(digest)) => {
+                    assert_eq!(blake3::hash(&fs::read(backup).unwrap()).as_bytes(), &digest);
+                }
+                Some(RecoverySnapshotEntry::Media(stamp)) => {
+                    assert_eq!(
+                        recovery_media_stamp(&backup, &fs::metadata(&backup).unwrap()).unwrap(),
+                        stamp
+                    );
+                }
+                None => assert!(backup.is_dir()),
             }
         }
     }
@@ -11020,15 +11991,30 @@ mod transactional_recovery_tests {
                         } else {
                             workspace.join("original-segments")
                         };
-                        for (path, bytes) in &original {
-                            if let (Ok(relative), Some(bytes)) =
-                                (path.strip_prefix("content/segments"), bytes)
+                        for (path, entry) in &original {
+                            if let (Ok(relative), Some(entry)) =
+                                (path.strip_prefix("content/segments"), entry)
                             {
-                                let actual_digest =
-                                    blake3::hash(&std::fs::read(raw.join(relative)).unwrap())
-                                        .as_bytes()
-                                        .to_vec();
-                                assert_eq!(&actual_digest, bytes);
+                                let backup = raw.join(relative);
+                                match entry {
+                                    RecoverySnapshotEntry::ContentHash(digest) => {
+                                        assert_eq!(
+                                            blake3::hash(&std::fs::read(&backup).unwrap())
+                                                .as_bytes(),
+                                            digest
+                                        );
+                                    }
+                                    RecoverySnapshotEntry::Media(stamp) => {
+                                        assert_eq!(
+                                            recovery_media_stamp(
+                                                &backup,
+                                                &std::fs::metadata(&backup).unwrap()
+                                            )
+                                            .unwrap(),
+                                            *stamp
+                                        );
+                                    }
+                                }
                             }
                         }
                         assert!(!project.join(RECOVERY_PUBLICATION).exists());
@@ -11899,30 +12885,30 @@ mod transactional_recovery_tests {
     }
 
     #[test]
-    fn parallel_recovery_snapshot_matches_sequential_hashes() {
+    fn parallel_recovery_snapshot_matches_sequential_fingerprints() {
         let (dir, fragments) = large_recovery_project();
         let snapshot = recovery_snapshot(dir.path()).unwrap();
 
         let mut files = fragments.clone();
         files.push(dir.path().join("recording-meta.json"));
-        let sequential = hash_recovery_files(dir.path(), &files).unwrap();
-        assert_eq!(
-            hash_recovery_files_parallel(dir.path(), &files, 4).unwrap(),
-            sequential
-        );
-        for (path, hash) in &sequential {
-            assert_eq!(snapshot.get(path), Some(hash));
+        let mut sequential = files
+            .iter()
+            .map(|path| recovery_file_entry(dir.path(), path).unwrap())
+            .collect::<Vec<_>>();
+        let mut parallel = fingerprint_recovery_files_parallel(dir.path(), &files, 4).unwrap();
+        sequential.sort_by(|a, b| a.0.cmp(&b.0));
+        parallel.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(parallel, sequential);
+        for (path, entry) in &sequential {
+            assert_eq!(snapshot.get(path), Some(&Some(entry.clone())));
         }
         for fragment in &fragments {
             let relative = fragment.strip_prefix(dir.path()).unwrap();
-            assert_eq!(
+            assert!(matches!(
                 snapshot.get(relative),
-                Some(&Some(
-                    blake3::hash(&std::fs::read(fragment).unwrap())
-                        .as_bytes()
-                        .to_vec()
-                ))
-            );
+                Some(Some(RecoverySnapshotEntry::Media(stamp)))
+                    if stamp.len == 2 * 1024 * 1024
+            ));
         }
         assert_eq!(snapshot.get(Path::new("content/segments")), Some(&None));
         assert_eq!(snapshot.len(), sequential.len() + 4);
@@ -11938,8 +12924,8 @@ mod transactional_recovery_tests {
     fn parallel_recovery_hashing_reports_unreadable_inputs() {
         let (dir, mut fragments) = large_recovery_project();
         fragments.insert(12, dir.path().join("content/missing.m4s"));
-        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 4).is_err());
-        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 1).is_err());
+        assert!(fingerprint_recovery_files_parallel(dir.path(), &fragments, 4).is_err());
+        assert!(fingerprint_recovery_files_parallel(dir.path(), &fragments, 1).is_err());
     }
 
     #[test]
@@ -11981,6 +12967,12 @@ mod transactional_recovery_tests {
         );
         assert_ne!(recovery_snapshot(&project).unwrap(), before);
         std::fs::write(project.join("content/segments/raw.m4s"), b"original raw").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&raw)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
         assert_eq!(recovery_snapshot(&project).unwrap(), before);
         std::fs::create_dir(project.join("content/segments/segment-1")).unwrap();
         assert_ne!(recovery_snapshot(&project).unwrap(), before);
@@ -12000,21 +12992,23 @@ mod transactional_recovery_tests {
         std::fs::write(project.join("recording-meta.json"), b"metadata").unwrap();
         std::fs::write(project.join("excluded"), b"not a recovery input").unwrap();
 
-        let mut expected = RecoverySnapshot::new();
+        let expected = recovery_snapshot(project).unwrap();
         for path in ["content", "content/nested", "content/nested/empty"] {
-            let _ = expected.insert(PathBuf::from(path), None);
+            assert_eq!(expected.get(Path::new(path)), Some(&None));
         }
-        for (path, bytes) in [
-            ("content/first.bin", first.as_slice()),
-            ("content/nested/second.bin", second.as_slice()),
-            ("recording-meta.json", b"metadata".as_slice()),
-        ] {
-            let _ = expected.insert(
-                PathBuf::from(path),
-                Some(blake3::hash(bytes).as_bytes().to_vec()),
-            );
+        assert_eq!(
+            expected.get(Path::new("recording-meta.json")),
+            Some(&Some(RecoverySnapshotEntry::ContentHash(
+                *blake3::hash(b"metadata").as_bytes()
+            )))
+        );
+        for path in ["content/first.bin", "content/nested/second.bin"] {
+            assert!(matches!(
+                expected.get(Path::new(path)),
+                Some(Some(RecoverySnapshotEntry::Media(stamp)))
+                    if stamp.len == 16 * 1024 * 1024 + 1
+            ));
         }
-        assert_eq!(recovery_snapshot(project).unwrap(), expected);
 
         let path = project.join("content/nested/second.bin");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -12026,6 +13020,9 @@ mod transactional_recovery_tests {
         assert_ne!(recovery_snapshot(project).unwrap(), expected);
         file.seek(SeekFrom::End(-1)).unwrap();
         file.write_all(&[0x82]).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        drop(file);
         assert_eq!(recovery_snapshot(project).unwrap(), expected);
         std::fs::remove_dir(project.join("content/nested/empty")).unwrap();
         assert_ne!(recovery_snapshot(project).unwrap(), expected);
