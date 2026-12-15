@@ -32,6 +32,26 @@ const CURSOR_MULTIPLIER: f32 = 1.0;
 /// shutter constant).
 const CURSOR_MAX_STRENGTH: f32 = 4.0;
 
+pub(crate) fn cursor_press_time_variant(
+    cursor_events: &CursorEvents,
+    time_ms: f64,
+    press_animation: CursorPressAnimation,
+) -> bool {
+    if !time_ms.is_finite() {
+        return true;
+    }
+    match press_animation {
+        CursorPressAnimation::Quick => cursor_events
+            .clicks
+            .iter()
+            .any(|click| (click.time_ms - time_ms).abs() <= CURSOR_CLICK_DURATION_MS + 1.0),
+        CursorPressAnimation::Held => cursor_events.clicks.iter().any(|click| {
+            click.time_ms >= time_ms - (HELD_PRESS_MAX_HISTORY_MS + HELD_PRESS_SETTLE_MS + 100.0)
+                && click.time_ms <= time_ms + HELD_PRESS_LOOKAHEAD_MS + 100.0
+        }),
+    }
+}
+
 /// The size to render the svg to.
 static SVG_CURSOR_RASTERIZED_HEIGHT: u32 = 200;
 

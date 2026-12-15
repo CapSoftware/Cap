@@ -17,6 +17,7 @@ use frame_pipeline::{
     NV12BufferPool, RenderSession, finish_encoder_nv12_pooled, finish_encoder_timed,
     flush_pending_readback,
 };
+use frame_spans::{Fingerprint, FingerprintHasher, PixelHash};
 use futures::future::OptionFuture;
 use layer_build::{GlContextLock, join_layer, with_layer_scope};
 use layers::{
@@ -50,6 +51,7 @@ pub mod decoder;
 mod export_activity;
 pub mod frame_chrome;
 mod frame_pipeline;
+pub mod frame_spans;
 mod frame_windows;
 #[cfg(target_os = "macos")]
 pub mod iosurface_texture;
@@ -1521,6 +1523,7 @@ pub async fn render_video_to_channel(
     if owned_frames {
         frame_renderer.deliver_owned_frames();
     }
+    let mut span_tracker = frame_spans::FrameSpanTracker::new();
 
     let mut layers = RendererLayers::new_for_project_export(
         constants,
@@ -1712,6 +1715,50 @@ pub async fn render_video_to_channel(
                 None
             };
 
+            let spans_enabled = frame_spans::enabled();
+            let span_key = spans_enabled.then(|| frame_spans::FrameSpanKey {
+                fingerprint: uniforms.frame_span_fingerprint(
+                    &segment_frames,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                ),
+                render_display: render_segment.render_display,
+                screen_frame: segment_frames.screen_frame.clone(),
+                camera_frame: segment_frames.camera_frame.clone(),
+            });
+            if spans_enabled
+                && transition_mapping.is_none()
+                && (last_successful_frame.is_some() || in_flight.has_pending())
+                && span_key
+                    .as_ref()
+                    .is_some_and(|key| span_tracker.is_identical(key))
+            {
+                if let Some(prefetch) = prefetch_future {
+                    let decoded = prefetch.await;
+                    if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                        next_prefetch_meta
+                    {
+                        prefetched_decode =
+                            Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                    }
+                }
+                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
+                    && frame.width > 0
+                    && frame.height > 0
+                {
+                    last_successful_frame = Some(frame.clone());
+                    sender.send((frame, current_frame_number)).await?;
+                }
+                if let Some(ref last_frame) = last_successful_frame {
+                    let held = held_rgba_frame(last_frame, current_frame_number, fps);
+                    last_successful_frame = Some(held.clone());
+                    span_tracker.note_identical_skip();
+                    frame_spans::note_full_frame_skip();
+                    sender.send((held, current_frame_number)).await?;
+                }
+                continue;
+            }
+
             let render_result = if let Some((outgoing, kind, progress)) = transition_mapping {
                 let render_future = render_transition_rgba(
                     TransitionExportContext {
@@ -1785,6 +1832,12 @@ pub async fn render_video_to_channel(
 
             if layers.camera_blur_unavailable {
                 return Err(RenderingError::CameraBlurUnavailable);
+            }
+
+            if render_result.is_ok()
+                && let Some(key) = span_key
+            {
+                span_tracker.record_rendered(key);
             }
 
             match render_result {
@@ -2042,6 +2095,42 @@ pub async fn render_video_to_channel_nv12(
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
 ) -> Result<(), RenderingError> {
+    render_video_to_channel_nv12_impl(
+        constants,
+        project,
+        sender,
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        frame_windows,
+        stop_after_frames_sent,
+        startup_breakdown_ms,
+        frame_spans::enabled(),
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_video_to_channel_nv12_impl(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sender: mpsc::Sender<(Nv12RenderedFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    frame_windows: Option<FrameWindows>,
+    stop_after_frames_sent: Option<u32>,
+    startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
+    span_optimizations: bool,
+    force_cpu_readback: bool,
+) -> Result<(), RenderingError> {
     let project = &Arc::new(project.clone());
     let ffmpeg_init_start = Instant::now();
     ffmpeg::init().unwrap();
@@ -2129,10 +2218,12 @@ pub async fn render_video_to_channel_nv12(
     let renderer_setup_start = Instant::now();
     let mut frame_renderer = FrameRenderer::new(constants);
     frame_renderer.use_export_deadlines();
+    frame_renderer.set_base_reuse_enabled(span_optimizations);
     #[cfg(target_os = "macos")]
-    if !zero_copy_export_disabled() {
+    if !force_cpu_readback && !zero_copy_export_disabled() {
         frame_renderer.enable_nv12_surface_output();
     }
+    let mut span_tracker = frame_spans::FrameSpanTracker::new();
 
     let layers_reuse_key = LAYERS_REUSE_KEY.lock().ok().and_then(|key| key.clone());
     let mut layers = layers_reuse_key
@@ -2353,6 +2444,59 @@ pub async fn render_video_to_channel_nv12(
                 None
             };
 
+            let span_key = span_optimizations.then(|| frame_spans::FrameSpanKey {
+                fingerprint: uniforms.frame_span_fingerprint(
+                    &segment_frames,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                ),
+                render_display: render_segment.render_display,
+                screen_frame: segment_frames.screen_frame.clone(),
+                camera_frame: segment_frames.camera_frame.clone(),
+            });
+            if span_optimizations
+                && transition_mapping.is_none()
+                && (last_successful_frame.is_some() || in_flight.has_pending())
+                && span_key
+                    .as_ref()
+                    .is_some_and(|key| span_tracker.is_identical(key))
+            {
+                if let Some(prefetch) = prefetch_future {
+                    let decoded = prefetch.await;
+                    if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                        next_prefetch_meta
+                    {
+                        prefetched_decode =
+                            Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                    }
+                }
+                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                    && frame.width > 0
+                    && frame.height > 0
+                {
+                    last_successful_frame = Some(frame.clone_metadata_with_data());
+                    sender.send((frame, current_frame_number)).await?;
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                }
+                if let Some(ref last_frame) = last_successful_frame {
+                    let held = last_frame.held_as(current_frame_number, fps);
+                    last_successful_frame = Some(held.clone_metadata_with_data());
+                    span_tracker.note_identical_skip();
+                    frame_spans::note_full_frame_skip();
+                    sender.send((held, current_frame_number)).await?;
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+
             let (
                 render_result,
                 first_phase_render_ms,
@@ -2541,6 +2685,12 @@ pub async fn render_video_to_channel_nv12(
 
             if layers.camera_blur_unavailable {
                 return Err(RenderingError::CameraBlurUnavailable);
+            }
+
+            if render_result.is_ok()
+                && let Some(key) = span_key
+            {
+                span_tracker.record_rendered(key);
             }
 
             match render_result {
@@ -2772,6 +2922,13 @@ impl ExportFrame for Nv12RenderedFrame {
     }
 }
 
+fn held_rgba_frame(frame: &RenderedFrame, frame_number: u32, fps: u32) -> RenderedFrame {
+    let mut held = frame.clone();
+    held.frame_number = frame_number;
+    held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps.max(1) as u64;
+    held
+}
+
 /// The export renderer is pipelined one frame deep: rendering frame N submits
 /// it and returns frame N-1. This tracks the frame the GPU still holds, so a
 /// substitute frame is never sent ahead of it and a frame the renderer dropped
@@ -2781,6 +2938,10 @@ impl ExportFrame for Nv12RenderedFrame {
 struct InFlightFrame(Option<u32>);
 
 impl InFlightFrame {
+    fn has_pending(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn rendered(&mut self, submitted: u32, returned: Option<u32>) -> Result<(), RenderingError> {
         let expected = self.0.replace(submitted);
         Self::check(expected, returned)
@@ -3817,6 +3978,194 @@ pub struct ProjectUniforms {
     /// enhances.
     pub screen_enhance: ScreenEnhanceFrame,
     pub quality: RenderQuality,
+}
+
+#[derive(Clone, Copy)]
+enum UniformHashScope {
+    Full,
+    Base,
+}
+
+impl ProjectUniforms {
+    fn hash_uniform_fields(
+        &self,
+        hasher: &mut FingerprintHasher,
+        scope: UniformHashScope,
+        include_time: bool,
+    ) {
+        use frame_spans::PixelHash;
+
+        self.timeline_tail.pixel_hash(hasher);
+        self.black_background.pixel_hash(hasher);
+        self.output_size.pixel_hash(hasher);
+        self.frame_rate.pixel_hash(hasher);
+        if include_time {
+            self.frame_number.pixel_hash(hasher);
+            self.recording_time.pixel_hash(hasher);
+        }
+        self.display.pixel_hash(hasher);
+        self.camera.pixel_hash(hasher);
+        self.camera_only.pixel_hash(hasher);
+        self.camera_is_picture.pixel_hash(hasher);
+        self.frame_chrome.pixel_hash(hasher);
+        self.notch.pixel_hash(hasher);
+        self.screen_color_grade.pixel_hash(hasher);
+        self.display_outer_bounds.pixel_hash(hasher);
+        if matches!(scope, UniformHashScope::Base) {
+            frame_spans::hash_base_project(&self.project, hasher);
+        } else {
+            frame_spans::hash_project(&self.project, hasher);
+        }
+        self.zoom.pixel_hash(hasher);
+        self.scene.pixel_hash(hasher);
+        self.split.pixel_hash(hasher);
+        self.takeover.pixel_hash(hasher);
+        self.resolution_base.pixel_hash(hasher);
+        self.camera3d.pixel_hash(hasher);
+        self.camera3d_zoom.pixel_hash(hasher);
+        self.screen_enhance.pixel_hash(hasher);
+        self.quality.pixel_hash(hasher);
+        if matches!(scope, UniformHashScope::Full) {
+            self.cursor_size.pixel_hash(hasher);
+            self.cursor_x_axis_tilt_radians.pixel_hash(hasher);
+            self.interpolated_cursor.pixel_hash(hasher);
+            self.prev_cursor.pixel_hash(hasher);
+            self.cursor_clip_visibility.pixel_hash(hasher);
+            self.click_ripples.pixel_hash(hasher);
+            match &self.display_motion {
+                Some(motion)
+                    if motion.start_delta.x != 0.0
+                        || motion.start_delta.y != 0.0
+                        || motion.size_delta.x != 0.0
+                        || motion.size_delta.y != 0.0 =>
+                {
+                    hasher.write_u8(1);
+                    motion.pixel_hash(hasher);
+                }
+                _ => hasher.write_u8(0),
+            }
+            self.motion_blur_amount.pixel_hash(hasher);
+            self.masks.pixel_hash(hasher);
+            self.texts.pixel_hash(hasher);
+            self.shapes.pixel_hash(hasher);
+            self.audio_visualizer.pixel_hash(hasher);
+        }
+    }
+
+    pub(crate) fn full_frame_time_variant(
+        &self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor_events: &CursorEvents,
+    ) -> bool {
+        let project = &self.project;
+        let timeline = project.timeline.as_ref();
+        let captions_active = project
+            .captions
+            .as_ref()
+            .is_some_and(|captions| captions.settings.enabled)
+            && timeline.is_some_and(|timeline| !timeline.caption_segments.is_empty());
+        if captions_active {
+            return true;
+        }
+        let keyboard_active = project
+            .keyboard
+            .as_ref()
+            .is_some_and(|keyboard| keyboard.settings.enabled)
+            && timeline.is_some_and(|timeline| !timeline.keyboard_segments.is_empty());
+        if keyboard_active {
+            return true;
+        }
+        if timeline.is_some_and(|timeline| !timeline.image_segments.is_empty()) {
+            return true;
+        }
+        if matches!(
+            project.background.source,
+            cap_project::BackgroundSource::AnimatedGradient { .. }
+        ) {
+            return true;
+        }
+        if self.screen_enhance.is_active() {
+            return true;
+        }
+        let cursor_drawn = !project.cursor.hide
+            && self.cursor_clip_visibility > 0.0
+            && self.interpolated_cursor.is_some();
+        if cursor_drawn {
+            if project.cursor.hide_when_idle && !cursor_events.moves.is_empty() {
+                return true;
+            }
+            let time_ms = f64::from(segment_frames.recording_time) * 1000.0;
+            if layers::cursor_press_time_variant(
+                cursor_events,
+                time_ms,
+                project.cursor.press_animation,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn frame_span_fingerprint(
+        &self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor_events: &CursorEvents,
+        render_display: bool,
+    ) -> Fingerprint {
+        let mut hasher = FingerprintHasher::new();
+        render_display.pixel_hash(&mut hasher);
+        let time_variant = self.full_frame_time_variant(segment_frames, cursor_events);
+        self.hash_uniform_fields(&mut hasher, UniformHashScope::Full, time_variant);
+        hasher.finish()
+    }
+
+    pub(crate) fn base_frame_fingerprint(&self, render_display: bool) -> Fingerprint {
+        let mut hasher = FingerprintHasher::new();
+        render_display.pixel_hash(&mut hasher);
+        self.hash_uniform_fields(&mut hasher, UniformHashScope::Base, false);
+        hasher.finish()
+    }
+
+    pub(crate) fn base_reuse_eligible(
+        &self,
+        segment_frames: &DecodedSegmentFrames,
+        render_display: bool,
+    ) -> bool {
+        let _ = render_display;
+        if self.timeline_tail {
+            return false;
+        }
+        if self.camera3d.is_some() || self.camera3d_zoom.is_some() {
+            return false;
+        }
+        if self.camera_background_effect_mode().is_some() {
+            return false;
+        }
+        if !self.audio_visualizer.is_empty() {
+            return false;
+        }
+        if self.notch.is_some() {
+            return false;
+        }
+        if self.camera_is_picture
+            || self.camera.is_some()
+            || self.camera_only.is_some()
+            || segment_frames.segment_has_camera
+            || self.project.camera_picture.is_some()
+        {
+            return false;
+        }
+        if self.screen_enhance.is_active() {
+            return false;
+        }
+        if matches!(
+            self.project.background.source,
+            cap_project::BackgroundSource::AnimatedGradient { .. }
+        ) {
+            return false;
+        }
+        true
+    }
 }
 
 fn cursor_freeze_time(project: &ProjectConfiguration, duration: f64) -> Option<f32> {
@@ -9208,6 +9557,22 @@ mod nv12_flush_tests {
     }
 }
 
+struct BaseFrameCache {
+    key: Option<frame_spans::Fingerprint>,
+    width: u32,
+    height: u32,
+    screen_frame: Option<DecodedFrame>,
+    camera_frame: Option<DecodedFrame>,
+    texture: wgpu::Texture,
+}
+
+#[derive(Clone, Copy)]
+enum BaseFramePlan {
+    Disabled,
+    Full { key: frame_spans::Fingerprint },
+    Reuse,
+}
+
 pub struct FrameRenderer<'a> {
     constants: &'a RenderVideoConstants,
     readiness_first_render: bool,
@@ -9219,6 +9584,8 @@ pub struct FrameRenderer<'a> {
     bgra_surface_converter: Option<RgbaToBgraSurfaceConverter>,
     nv12_buffer_pool: NV12BufferPool,
     transition_compositor: Option<TransitionCompositor>,
+    base_cache: Option<BaseFrameCache>,
+    base_reuse_enabled: bool,
     export_deadlines: bool,
     owned_frames: bool,
 }
@@ -9238,9 +9605,96 @@ impl<'a> FrameRenderer<'a> {
             bgra_surface_converter: None,
             nv12_buffer_pool: NV12BufferPool::new(6),
             transition_compositor: None,
+            base_cache: None,
+            base_reuse_enabled: frame_spans::enabled(),
             export_deadlines: false,
             owned_frames: false,
         }
+    }
+
+    fn plan_base_frame(
+        &mut self,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        render_display: bool,
+    ) -> BaseFramePlan {
+        if !self.base_reuse_enabled || !uniforms.base_reuse_eligible(segment_frames, render_display)
+        {
+            self.base_cache = None;
+            return BaseFramePlan::Disabled;
+        }
+        let width = uniforms.output_size.0;
+        let height = uniforms.output_size.1;
+        if width == 0 || height == 0 {
+            self.base_cache = None;
+            return BaseFramePlan::Disabled;
+        }
+        let key = uniforms.base_frame_fingerprint(render_display);
+        if let Some(cache) = &self.base_cache
+            && cache.key == Some(key)
+            && cache.width == width
+            && cache.height == height
+            && frame_spans::decoded_frames_equal(&cache.screen_frame, &segment_frames.screen_frame)
+            && frame_spans::decoded_frames_equal(&cache.camera_frame, &segment_frames.camera_frame)
+        {
+            return BaseFramePlan::Reuse;
+        }
+        let needs_new_texture = self
+            .base_cache
+            .as_ref()
+            .is_none_or(|cache| cache.width != width || cache.height != height);
+        if needs_new_texture {
+            let texture = self
+                .constants
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Cached Base Frame Texture"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+            self.base_cache = Some(BaseFrameCache {
+                key: None,
+                width,
+                height,
+                screen_frame: None,
+                camera_frame: None,
+                texture,
+            });
+        } else if let Some(cache) = &mut self.base_cache {
+            cache.key = None;
+        }
+        BaseFramePlan::Full { key }
+    }
+
+    fn base_cache_texture(&self) -> Option<wgpu::Texture> {
+        self.base_cache.as_ref().map(|cache| cache.texture.clone())
+    }
+
+    fn commit_base_cache(&mut self, plan: BaseFramePlan, segment_frames: &DecodedSegmentFrames) {
+        if let BaseFramePlan::Full { key } = plan
+            && let Some(cache) = &mut self.base_cache
+        {
+            cache.key = Some(key);
+            cache.screen_frame = segment_frames.screen_frame.clone();
+            cache.camera_frame = segment_frames.camera_frame.clone();
+            frame_spans::note_base_texture_stored();
+        }
+    }
+
+    fn invalidate_base_cache(&mut self) {
+        self.base_cache = None;
     }
 
     /// Offline export: a slow GPU readback is waited for up to the export
@@ -9299,6 +9753,18 @@ impl<'a> FrameRenderer<'a> {
 
     pub fn reset_session(&mut self) {
         self.session = None;
+        self.invalidate_base_cache();
+    }
+
+    pub(crate) fn set_base_reuse_enabled(&mut self, enabled: bool) {
+        self.base_reuse_enabled = enabled;
+        if !enabled {
+            self.invalidate_base_cache();
+        }
+    }
+
+    pub fn disable_base_texture_reuse(&mut self) {
+        self.set_base_reuse_enabled(false);
     }
 
     pub fn prepare_output_size(&mut self, width: u32, height: u32) {
@@ -9347,6 +9813,8 @@ impl<'a> FrameRenderer<'a> {
                     .await;
             }
 
+            let base_plan = self.plan_base_frame(&uniforms, &segment_frames, render_display);
+            let base_texture = self.base_cache_texture();
             let session = self.session.get_or_insert_with(|| {
                 RenderSession::new(
                     &self.constants.device,
@@ -9363,7 +9831,7 @@ impl<'a> FrameRenderer<'a> {
                 uniforms.output_size.1,
             );
 
-            match produce_frame_with_timings(
+            let result = produce_frame_with_timings(
                 self.constants,
                 segment_frames.clone(),
                 uniforms.clone(),
@@ -9371,10 +9839,17 @@ impl<'a> FrameRenderer<'a> {
                 render_display,
                 layers,
                 session,
+                base_plan,
+                base_texture.as_ref(),
             )
-            .await
-            {
+            .await;
+            match result {
                 Ok(result) => {
+                    self.commit_base_cache(base_plan, &segment_frames);
+                    frame_spans::note_frame_rendered();
+                    if result.0.is_some() {
+                        frame_spans::note_frame_read_back();
+                    }
                     if let Some(phase) = phase {
                         phase.finish("submitted");
                     }
@@ -9386,6 +9861,7 @@ impl<'a> FrameRenderer<'a> {
                         attempt = attempt + 1,
                         "GPU buffer mapping failed, will retry"
                     );
+                    self.invalidate_base_cache();
                     last_error = Some(RenderingError::BufferMapWaitingFailed);
                 }
                 Err(RenderingError::BufferMapFailed(e)) => {
@@ -9395,9 +9871,13 @@ impl<'a> FrameRenderer<'a> {
                         error = %e,
                         "GPU buffer async error, will retry"
                     );
+                    self.invalidate_base_cache();
                     last_error = Some(RenderingError::BufferMapFailed(e));
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.invalidate_base_cache();
+                    return Err(e);
+                }
             }
         }
 
@@ -9412,6 +9892,7 @@ impl<'a> FrameRenderer<'a> {
         progress: f32,
         layers: &mut RendererLayers,
     ) -> Result<Option<RenderedFrame>, RenderingError> {
+        self.invalidate_base_cache();
         let mut last_error = None;
 
         for attempt in 0..Self::MAX_RENDER_RETRIES {
@@ -9547,7 +10028,11 @@ impl<'a> FrameRenderer<'a> {
 
     pub async fn flush_pipeline(&mut self) -> Option<Result<RenderedFrame, RenderingError>> {
         if let Some(session) = &mut self.session {
-            flush_pending_readback(session, &self.constants.device).await
+            let result = flush_pending_readback(session, &self.constants.device).await;
+            if matches!(result, Some(Ok(_))) {
+                frame_spans::note_frame_read_back();
+            }
+            result
         } else {
             None
         }
@@ -9581,6 +10066,7 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<SurfaceFrame, RenderingError> {
+        self.invalidate_base_cache();
         let phase = std::mem::take(&mut self.readiness_first_render)
             .then(|| readiness::Phase::start("frame.bgra_first_render"));
         let mut last_error = None;
@@ -9681,11 +10167,13 @@ impl<'a> FrameRenderer<'a> {
 
         let nv12_converter = self.nv12_converter.as_mut()?;
         let pending = nv12_converter.take_pending()?;
-        Some(
-            pending
-                .wait_with_pool(&self.constants.device, Some(&mut self.nv12_buffer_pool))
-                .await,
-        )
+        let result = pending
+            .wait_with_pool(&self.constants.device, Some(&mut self.nv12_buffer_pool))
+            .await;
+        if result.is_ok() {
+            frame_spans::note_frame_read_back();
+        }
+        Some(result)
     }
 
     pub async fn render_nv12(
@@ -9714,6 +10202,7 @@ impl<'a> FrameRenderer<'a> {
         progress: f32,
         layers: &mut RendererLayers,
     ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
+        self.invalidate_base_cache();
         if self.constants.is_software_adapter {
             let frame = self
                 .render_transition(outgoing, incoming, kind, progress, layers)
@@ -9809,6 +10298,7 @@ impl<'a> FrameRenderer<'a> {
         progress: f32,
         layers: &mut RendererLayers,
     ) -> Result<SurfaceFrame, RenderingError> {
+        self.invalidate_base_cache();
         let mut last_error = None;
         for attempt in 0..Self::MAX_RENDER_RETRIES {
             if attempt > 0 {
@@ -9924,6 +10414,7 @@ impl<'a> FrameRenderer<'a> {
         let frame_number = rgba_frame.frame_number;
         let target_time_ns = rgba_frame.target_time_ns;
 
+        frame_spans::note_nv12_converted();
         let nv12_size = (width as usize) * (height as usize) * 3 / 2;
         let mut nv12_buf = self.nv12_buffer_pool.acquire(nv12_size);
 
@@ -9980,6 +10471,9 @@ impl<'a> FrameRenderer<'a> {
             if self.nv12_converter.is_none() {
                 self.nv12_converter = Some(self.new_nv12_converter());
             }
+            let base_plan = self.plan_base_frame(&uniforms, &segment_frames, render_display);
+            let base_texture = self.base_cache_texture();
+            let reuse_base = matches!(base_plan, BaseFramePlan::Reuse) && base_texture.is_some();
             let session = self.session.get_or_insert_with(|| {
                 RenderSession::new(
                     &self.constants.device,
@@ -10007,29 +10501,83 @@ impl<'a> FrameRenderer<'a> {
                 }),
             );
 
-            if let Err(e) = layers
-                .prepare_with_encoder(
-                    self.constants,
-                    &uniforms,
-                    &segment_frames,
-                    cursor,
-                    &mut encoder,
-                    render_display,
-                )
-                .await
-            {
-                last_error = Some(e);
-                continue;
+            if reuse_base {
+                frame_spans::note_dynamic_prepared();
+                if let Err(e) = layers
+                    .prepare_dynamic_with_encoder_timed(
+                        self.constants,
+                        &uniforms,
+                        &segment_frames,
+                        cursor,
+                        &mut encoder,
+                        render_display,
+                    )
+                    .await
+                {
+                    self.invalidate_base_cache();
+                    last_error = Some(e);
+                    continue;
+                }
+            } else {
+                frame_spans::note_full_prepared();
+                if let Err(e) = layers
+                    .prepare_with_encoder(
+                        self.constants,
+                        &uniforms,
+                        &segment_frames,
+                        cursor,
+                        &mut encoder,
+                        render_display,
+                    )
+                    .await
+                {
+                    self.invalidate_base_cache();
+                    last_error = Some(e);
+                    continue;
+                }
             }
 
-            layers.render(
-                &self.constants.device,
-                &self.constants.queue,
-                &mut encoder,
-                session,
-                &uniforms,
-                render_display,
-            )?;
+            let render_result = if reuse_base {
+                frame_spans::note_dynamic_composited();
+                frame_spans::note_base_texture_reused();
+                layers.render_over_cached_base(
+                    &self.constants.device,
+                    &self.constants.queue,
+                    &mut encoder,
+                    session,
+                    base_texture.as_ref().expect("reuse_base checked texture"),
+                    &uniforms,
+                    render_display,
+                )
+            } else {
+                frame_spans::note_full_composited();
+                if let BaseFramePlan::Full { .. } = base_plan
+                    && let Some(texture) = &base_texture
+                {
+                    layers.render_full_with_cached_base(
+                        &self.constants.device,
+                        &self.constants.queue,
+                        &mut encoder,
+                        session,
+                        texture,
+                        &uniforms,
+                        render_display,
+                    )
+                } else {
+                    layers.render(
+                        &self.constants.device,
+                        &self.constants.queue,
+                        &mut encoder,
+                        session,
+                        &uniforms,
+                        render_display,
+                    )
+                }
+            };
+            if let Err(e) = render_result {
+                self.invalidate_base_cache();
+                return Err(e);
+            }
 
             match finish_encoder_nv12_pooled(
                 session,
@@ -10042,14 +10590,27 @@ impl<'a> FrameRenderer<'a> {
             )
             .await
             {
-                Ok(opt_frame) => return Ok(opt_frame),
+                Ok(opt_frame) => {
+                    self.commit_base_cache(base_plan, &segment_frames);
+                    frame_spans::note_frame_rendered();
+                    frame_spans::note_nv12_converted();
+                    if opt_frame.is_some() {
+                        frame_spans::note_frame_read_back();
+                    }
+                    return Ok(opt_frame);
+                }
                 Err(RenderingError::BufferMapWaitingFailed) => {
+                    self.invalidate_base_cache();
                     last_error = Some(RenderingError::BufferMapWaitingFailed);
                 }
                 Err(RenderingError::BufferMapFailed(e)) => {
+                    self.invalidate_base_cache();
                     last_error = Some(RenderingError::BufferMapFailed(e));
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.invalidate_base_cache();
+                    return Err(e);
+                }
             }
         }
 
@@ -10857,6 +11418,251 @@ impl RendererLayers {
         Ok(timings)
     }
 
+    pub(crate) async fn prepare_dynamic_with_encoder_timed(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        _encoder: &mut wgpu::CommandEncoder,
+        render_display: bool,
+    ) -> Result<FrameRenderStageTimings, RenderingError> {
+        let _ = render_display;
+        let gl = GlContextLock::for_device(&constants.device);
+        let sources = async {
+            self.ensure_overlay_layers(constants, uniforms)?;
+            self.camera_blur_unavailable = false;
+            let mut timings = FrameRenderStageTimings::default();
+            let start = Instant::now();
+            self.click_ripple.prepare(uniforms, constants);
+            self.prepare_cursor(segment_frames, cursor, uniforms, constants);
+            timings.cursor_prepare_duration = start.elapsed();
+            Ok::<FrameRenderStageTimings, RenderingError>(timings)
+        };
+        let mut timings = gl.guard_polls(sources).await?;
+        gl.guard_polls(self.prepare_dynamic_overlays(
+            constants,
+            uniforms,
+            segment_frames,
+            &mut timings,
+        ))
+        .await;
+        Ok(timings)
+    }
+
+    async fn prepare_dynamic_overlays(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        timings: &mut FrameRenderStageTimings,
+    ) {
+        if let Some(overlays) = &mut self.overlays {
+            let start = Instant::now();
+            overlays.images.prepare(constants, uniforms).await;
+            overlays.shapes.prepare(
+                &constants.device,
+                &constants.queue,
+                uniforms.output_size,
+                &uniforms.shapes,
+            );
+
+            if !uniforms.project.has_overlay_order() {
+                overlays.text.prepare(
+                    &constants.device,
+                    &constants.queue,
+                    uniforms.output_size,
+                    &uniforms.texts,
+                );
+            } else {
+                overlays.text.prepare_mixed(
+                    &constants.device,
+                    &constants.queue,
+                    uniforms.output_size,
+                    &uniforms.texts,
+                );
+            }
+            timings.text_prepare_duration = start.elapsed();
+
+            let start = Instant::now();
+            overlays.captions.prepare(
+                uniforms,
+                segment_frames,
+                XY::new(uniforms.output_size.0, uniforms.output_size.1),
+                constants,
+            );
+            timings.captions_prepare_duration = start.elapsed();
+
+            let start = Instant::now();
+            overlays.prepare_keyboard(uniforms, segment_frames, constants);
+            timings.keyboard_prepare_duration = start.elapsed();
+        }
+    }
+
+    pub(crate) fn render_full_with_cached_base(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        session: &mut RenderSession,
+        base_texture: &wgpu::Texture,
+        uniforms: &ProjectUniforms,
+        render_display: bool,
+    ) -> Result<(), RenderingError> {
+        self.validate_overlay_uniforms(uniforms)?;
+        let session_views = [session.current_texture_view(), session.other_texture_view()];
+        self.background_blur.retain_views(session_views);
+        self.background_color_grade.retain_views(session_views);
+        self.camera3d.retain_views(session_views);
+        if let Some(mask) = &mut self.mask {
+            mask.begin_frame(session_views);
+        }
+
+        if render_display {
+            self.display.copy_to_texture(encoder);
+            self.display.encode_enhancement(device, queue, encoder);
+        }
+        if !uniforms.black_background {
+            self.background.render_surface(encoder);
+        }
+
+        let mut passes = LayerPasses {
+            encoder,
+            open: None,
+            #[cfg(test)]
+            split: self.split_layer_passes,
+        };
+        if uniforms.black_background {
+            passes.pass(
+                session.current_texture_view(),
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            );
+        } else {
+            self.render_background(device, &mut passes, session, uniforms);
+        }
+
+        let should_render_screen = render_display
+            && uniforms.scene.should_render_screen()
+            && uniforms.display.opacity > 0.001
+            && self.display.has_valid_frame();
+        if should_render_screen && self.frame.has_content() {
+            self.frame
+                .render(passes.pass(session.current_texture_view(), wgpu::LoadOp::Load));
+        }
+        if should_render_screen {
+            self.display
+                .render(passes.pass(session.current_texture_view(), wgpu::LoadOp::Load));
+        }
+
+        let size = session.current_texture().size();
+        let base_size = base_texture.size();
+        if size.width != base_size.width || size.height != base_size.height {
+            return Err(RenderingError::ImageLoadError(
+                "Cached base texture size does not match output".to_string(),
+            ));
+        }
+        passes.encoder().copy_texture_to_texture(
+            session.current_texture().as_image_copy(),
+            base_texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let should_render_cursor = if render_display {
+            uniforms.scene.should_render_screen()
+        } else {
+            true
+        };
+        if should_render_cursor {
+            let pass = passes.pass(session.current_texture_view(), wgpu::LoadOp::Load);
+            self.click_ripple.render(pass);
+            if let Some(cursor) = &self.cursor {
+                cursor.render(pass);
+            }
+        }
+        self.render_overlays(
+            device,
+            queue,
+            &mut passes,
+            session,
+            uniforms,
+            render_display,
+            LayerParts::ALL,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn render_over_cached_base(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        session: &mut RenderSession,
+        base_texture: &wgpu::Texture,
+        uniforms: &ProjectUniforms,
+        render_display: bool,
+    ) -> Result<(), RenderingError> {
+        self.validate_overlay_uniforms(uniforms)?;
+        let size = session.current_texture().size();
+        let base_size = base_texture.size();
+        if size.width != base_size.width || size.height != base_size.height {
+            return Err(RenderingError::ImageLoadError(
+                "Cached base texture size does not match output".to_string(),
+            ));
+        }
+        encoder.copy_texture_to_texture(
+            base_texture.as_image_copy(),
+            session.current_texture().as_image_copy(),
+            wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let session_views = [session.current_texture_view(), session.other_texture_view()];
+        if let Some(mask) = &mut self.mask {
+            mask.begin_frame(session_views);
+        }
+
+        let mut passes = LayerPasses {
+            encoder,
+            open: None,
+            #[cfg(test)]
+            split: self.split_layer_passes,
+        };
+        let should_render_cursor = if render_display {
+            uniforms.scene.should_render_screen()
+        } else {
+            true
+        };
+        if should_render_cursor {
+            let pass = passes.pass(session.current_texture_view(), wgpu::LoadOp::Load);
+            self.click_ripple.render(pass);
+            if let Some(cursor) = &self.cursor {
+                cursor.render(pass);
+            }
+        }
+        self.render_overlays(
+            device,
+            queue,
+            &mut passes,
+            session,
+            uniforms,
+            render_display,
+            LayerParts {
+                background: false,
+                content: false,
+                masks: true,
+                overlays: true,
+            },
+        );
+        Ok(())
+    }
+
     async fn prepare_sources_with_encoder(
         &mut self,
         constants: &RenderVideoConstants,
@@ -11583,6 +12389,8 @@ async fn produce_frame_with_timings(
     render_display: bool,
     layers: &mut RendererLayers,
     session: &mut RenderSession,
+    base_plan: BaseFramePlan,
+    base_texture: Option<&wgpu::Texture>,
 ) -> Result<(Option<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
     let mut encoder = constants.device.create_command_encoder(
         &(wgpu::CommandEncoderDescriptor {
@@ -11591,29 +12399,74 @@ async fn produce_frame_with_timings(
     );
 
     let prepare_start = Instant::now();
-    let mut timings = layers
-        .prepare_with_encoder_timed(
-            constants,
-            &uniforms,
-            &segment_frames,
-            cursor,
-            &mut encoder,
-            render_display,
-        )
-        .await?;
+    let reuse_base = matches!(base_plan, BaseFramePlan::Reuse) && base_texture.is_some();
+    let mut timings = if reuse_base {
+        frame_spans::note_dynamic_prepared();
+        layers
+            .prepare_dynamic_with_encoder_timed(
+                constants,
+                &uniforms,
+                &segment_frames,
+                cursor,
+                &mut encoder,
+                render_display,
+            )
+            .await?
+    } else {
+        frame_spans::note_full_prepared();
+        layers
+            .prepare_with_encoder_timed(
+                constants,
+                &uniforms,
+                &segment_frames,
+                cursor,
+                &mut encoder,
+                render_display,
+            )
+            .await?
+    };
     timings.prepare_duration = prepare_start.elapsed();
 
     let layer_render_start = Instant::now();
     {
         let _guard = session.gl.lock();
-        layers.render(
-            &constants.device,
-            &constants.queue,
-            &mut encoder,
-            session,
-            &uniforms,
-            render_display,
-        )?;
+        if reuse_base {
+            frame_spans::note_dynamic_composited();
+            frame_spans::note_base_texture_reused();
+            layers.render_over_cached_base(
+                &constants.device,
+                &constants.queue,
+                &mut encoder,
+                session,
+                base_texture.expect("reuse_base checked base_texture"),
+                &uniforms,
+                render_display,
+            )?;
+        } else {
+            frame_spans::note_full_composited();
+            if let BaseFramePlan::Full { .. } = base_plan
+                && let Some(texture) = base_texture
+            {
+                layers.render_full_with_cached_base(
+                    &constants.device,
+                    &constants.queue,
+                    &mut encoder,
+                    session,
+                    texture,
+                    &uniforms,
+                    render_display,
+                )?;
+            } else {
+                layers.render(
+                    &constants.device,
+                    &constants.queue,
+                    &mut encoder,
+                    session,
+                    &uniforms,
+                    render_display,
+                )?;
+            }
+        }
     }
     timings.layer_render_duration = layer_render_start.elapsed();
 
@@ -14650,5 +15503,1575 @@ mod source_video_tests {
             ..display
         };
         assert!(SourceVideo::find(&camera, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod frame_span_tests {
+    use super::*;
+    use crate::{
+        cursor_interpolation::InterpolatedCursorPosition,
+        frame_spans::{FrameSpanKey, FrameSpanTracker},
+    };
+    use cap_project::{
+        BackgroundSource, CursorClickEvent, CursorMoveEvent, FrameConfiguration, FrameStyle,
+        ShapeArrowHead, ShapeKind, TextAlign, TextBackgroundStyle,
+    };
+
+    const FPS: u32 = 30;
+    const SIZE: u32 = 32;
+
+    fn base_project() -> ProjectConfiguration {
+        ProjectConfiguration::default()
+    }
+
+    fn captioned_project(text: &str, start: f64, end: f64, enabled: bool) -> ProjectConfiguration {
+        let captions = vec![serde_json::json!({
+            "id": "caption-0",
+            "start": start,
+            "end": end,
+            "text": text,
+            "words": [],
+        })];
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": 10.0,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "captionSegments": captions,
+            },
+            "captions": {
+                "segments": captions,
+                "settings": { "enabled": enabled },
+            },
+        }))
+        .expect("captioned project")
+    }
+
+    async fn constants(camera: bool) -> RenderVideoConstants {
+        let recording_meta: RecordingMeta = serde_json::from_value(if camera {
+            serde_json::json!({
+                "pretty_name": "frame-span-camera",
+                "display": { "path": "display.mp4", "fps": FPS },
+                "camera": { "path": "camera.mp4", "fps": FPS },
+                "audio": null,
+                "cursor": null
+            })
+        } else {
+            serde_json::json!({
+                "pretty_name": "frame-span",
+                "display": { "path": "display.mp4", "fps": FPS },
+                "camera": null,
+                "audio": null,
+                "cursor": null
+            })
+        })
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: XY::new(SIZE, SIZE),
+                camera_size: camera.then(|| XY::new(SIZE, SIZE)),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device")
+    }
+
+    fn screen_pixels(tag: u8) -> Vec<u8> {
+        let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
+        for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
+            pixel[0] = (index as u8).wrapping_add(tag);
+            pixel[1] = tag.wrapping_mul(3).wrapping_add((index / 7) as u8);
+            pixel[2] = tag.wrapping_mul(7).wrapping_add(40);
+            pixel[3] = 255;
+        }
+        data
+    }
+
+    fn screen_frame(tag: u8) -> DecodedFrame {
+        DecodedFrame::new(screen_pixels(tag), SIZE, SIZE)
+    }
+
+    fn decoders_frames(
+        screen: Option<DecodedFrame>,
+        camera: Option<DecodedFrame>,
+        recording_time: f32,
+        has_camera: bool,
+    ) -> DecodedSegmentFrames {
+        DecodedSegmentFrames {
+            screen_size: XY::new(SIZE, SIZE),
+            screen_frame: screen,
+            camera_frame: camera,
+            segment_time: recording_time,
+            recording_time,
+            segment_has_camera: has_camera,
+            display_placeholder: false,
+        }
+    }
+
+    fn build_uniforms(
+        constants: &RenderVideoConstants,
+        project: &Arc<ProjectConfiguration>,
+        cursor: &CursorEvents,
+        frames: &DecodedSegmentFrames,
+        frame_number: u32,
+        fps: u32,
+        resolution_base: XY<u32>,
+    ) -> ProjectUniforms {
+        let cursor_smoothing = (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
+            tension: project.cursor.tension,
+            mass: project.cursor.mass,
+            friction: project.cursor.friction,
+        });
+        let click_spring = project.cursor.click_spring_config();
+        let precomputed = PrecomputedCursorTimeline::new_with_anchors(
+            cursor,
+            cursor_smoothing,
+            Some(click_spring),
+            CursorAnchors::from_config(&project.cursor),
+            &[],
+        );
+        let mut zoom = ZoomTransformTimeline::from_project(
+            project,
+            cursor,
+            600.0,
+            constants.options.screen_size,
+        );
+        zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / fps as f32 + 1.0);
+        ProjectUniforms::new_with_precomputed_cursor(
+            constants,
+            project,
+            frame_number,
+            fps,
+            resolution_base,
+            cursor,
+            frames,
+            600.0,
+            &zoom,
+            &precomputed,
+        )
+        .with_quality(RenderQuality::Export)
+    }
+
+    fn cursor_moves() -> CursorEvents {
+        CursorEvents {
+            clicks: vec![],
+            moves: vec![
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".to_string(),
+                    time_ms: 0.0,
+                    x: 0.2,
+                    y: 0.5,
+                },
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".to_string(),
+                    time_ms: 100.0,
+                    x: 0.7,
+                    y: 0.4,
+                },
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".to_string(),
+                    time_ms: 1000.0,
+                    x: 0.8,
+                    y: 0.6,
+                },
+            ],
+        }
+    }
+
+    fn sample_text() -> PreparedText {
+        PreparedText {
+            track: 0,
+            content: "hello".to_string(),
+            bounds: [0.0; 4],
+            color: [1.0; 4],
+            background_color: None,
+            font_family: "Inter".to_string(),
+            font_size: 24.0,
+            font_weight: 400.0,
+            italic: false,
+            opacity: 1.0,
+            align: TextAlign::Center,
+            letter_spacing: 0.0,
+            line_height: 1.2,
+            shadow: 0.0,
+            offset: [0.0; 2],
+            scale: 1.0,
+            stroke: None,
+            glow: 0.0,
+            gradient_color: None,
+            background_style: TextBackgroundStyle::Box,
+            wipe: 1.0,
+            stagger_in: None,
+            stagger_out: None,
+        }
+    }
+
+    fn sample_shape() -> PreparedShape {
+        PreparedShape {
+            track: 0,
+            kind: ShapeKind::Rectangle,
+            from: [0.1, 0.1],
+            to: [0.4, 0.4],
+            stroke_width: 2.0,
+            stroke_color: [1.0, 0.0, 0.0],
+            fill: None,
+            corner_radius: 0.0,
+            arrow_head: ShapeArrowHead::Filled,
+            shadow: 0.0,
+            alpha: 1.0,
+            draw: 1.0,
+            unit: 1.0,
+            number: 0,
+        }
+    }
+
+    fn sample_mask() -> PreparedMask {
+        PreparedMask {
+            track: 0,
+            center: XY::new(0.5, 0.5),
+            size: XY::new(0.2, 0.2),
+            feather: 0.0,
+            opacity: 1.0,
+            effect_size: 12.0,
+            darkness: 0.0,
+            mode: MaskRenderMode::Pixelate,
+            output_size: XY::new(SIZE, SIZE),
+        }
+    }
+
+    #[tokio::test]
+    async fn fingerprint_invalidates_every_pixel_state_category() {
+        let constants = constants(false).await;
+        let project = Arc::new(base_project());
+        let cursor = CursorEvents::default();
+        let frames = decoders_frames(Some(screen_frame(1)), None, 0.0, false);
+        let resolution = XY::new(SIZE, SIZE);
+        let base = build_uniforms(&constants, &project, &cursor, &frames, 0, FPS, resolution);
+        let base_fingerprint = base.frame_span_fingerprint(&frames, &cursor, true);
+        assert_eq!(
+            base_fingerprint,
+            base.frame_span_fingerprint(&frames, &cursor, true)
+        );
+        let later = build_uniforms(&constants, &project, &cursor, &frames, 7, FPS, resolution);
+        assert_eq!(
+            base_fingerprint,
+            later.frame_span_fingerprint(&frames, &cursor, true)
+        );
+
+        let mut mutations: Vec<(&str, ProjectUniforms)> = Vec::new();
+        let mut push = |name: &'static str, mutate: &dyn Fn(&mut ProjectUniforms)| {
+            let mut value = base.clone();
+            mutate(&mut value);
+            mutations.push((name, value));
+        };
+        push("timeline_tail", &|u| u.timeline_tail = true);
+        push("black_background", &|u| u.black_background = true);
+        push("output_size", &|u| u.output_size = (64, 36));
+        push("cursor_size", &|u| u.cursor_size += 1.0);
+        push("cursor_tilt", &|u| u.cursor_x_axis_tilt_radians = 0.2);
+        push("frame_rate", &|u| u.frame_rate = 60);
+        push("resolution_base", &|u| {
+            u.resolution_base = XY::new(64, SIZE)
+        });
+        push("display_uniforms", &|u| u.display.crop_bounds[0] += 0.05);
+        push("display_alpha", &|u| u.display.preserve_source_alpha = 1.0);
+        push("quality", &|u| u.quality = RenderQuality::Playback);
+        push("camera", &|u| {
+            u.camera = Some(CompositeVideoFrameUniforms::default())
+        });
+        push("camera_only", &|u| {
+            u.camera_only = Some(CompositeVideoFrameUniforms::default())
+        });
+        push("camera_is_picture", &|u| u.camera_is_picture = true);
+        push("frame_chrome", &|u| {
+            u.frame_chrome = Some(frame_chrome::FrameChromeUniforms {
+                composite: CompositeVideoFrameUniforms::default(),
+                style: FrameStyle::MacOS,
+                theme: cap_project::FrameTheme::Dark,
+                url: "cap.so".to_string(),
+                title: "title".to_string(),
+                raster_size: XY::new(10.0, 10.0),
+                content_height: 10.0,
+            })
+        });
+        push("notch", &|u| {
+            u.notch = Some(layers::NotchUniforms {
+                composite: CompositeVideoFrameUniforms::default(),
+                raster_size: [10.0, 10.0],
+                source_crop: [0.0, 0.0, 1.0, 1.0],
+            })
+        });
+        push("screen_color_grade", &|u| {
+            u.screen_color_grade.grain_params = [0.5, 3.0, 1.0, 1.0];
+            u.screen_color_grade.color_adjust_a[0] = 0.2;
+        });
+        push("display_outer_bounds", &|u| {
+            u.display_outer_bounds = [0.0, 0.0, 2.0, 2.0]
+        });
+        push("interpolated_cursor", &|u| {
+            u.interpolated_cursor = Some(InterpolatedCursorPosition {
+                position: Coord::new(XY::new(0.5, 0.5)),
+                velocity: XY::new(0.0, 0.0),
+                cursor_id: "0".to_string(),
+            })
+        });
+        push("prev_cursor", &|u| {
+            u.prev_cursor = Some(InterpolatedCursorPosition {
+                position: Coord::new(XY::new(0.4, 0.4)),
+                velocity: XY::new(0.1, 0.0),
+                cursor_id: "0".to_string(),
+            })
+        });
+        push("cursor_clip_visibility", &|u| {
+            u.cursor_clip_visibility = 0.5
+        });
+        push("click_ripples", &|u| {
+            u.click_ripples.push(ClickRipple {
+                position: Coord::new(XY::new(0.2, 0.2)),
+                progress: 0.3,
+            })
+        });
+        push("zoom", &|u| {
+            u.zoom = zoom::InterpolatedZoom {
+                t: 0.5,
+                bounds: zoom::SegmentBounds::new(XY::new(0.1, 0.1), XY::new(0.9, 0.9)),
+            }
+        });
+        push("scene", &|u| u.scene.screen_opacity = 0.25);
+        push("scene_mode", &|u| {
+            u.scene.scene_mode = cap_project::SceneMode::SplitScreen
+        });
+        push("split", &|u| {
+            let pane = SplitPaneLayout {
+                target: [0.0, 0.0, 1.0, 1.0],
+                crop: [0.0, 0.0, 1.0, 1.0],
+                focal: [0.5, 0.5],
+                zoom: 1.0,
+                src_origin: [0.0; 2],
+                src_size: [1.0; 2],
+            };
+            u.split = Some(SplitLayoutComputed {
+                screen: pane,
+                camera: pane,
+                factor: 1.0,
+                floating: 0.0,
+            })
+        });
+        push("takeover", &|u| {
+            u.takeover = Some(TakeoverDisplayMorph {
+                t: 0.5,
+                from: [0.0; 4],
+                to: [1.0; 4],
+                overlay_fade: 0.5,
+            })
+        });
+        push("display_motion", &|u| {
+            u.display_motion = Some(DisplayMotionDelta {
+                bounds: [0.0; 4],
+                start_delta: XY::new(1.0, 0.0),
+                size_delta: XY::new(0.0, 0.0),
+            })
+        });
+        push("motion_blur_amount", &|u| u.motion_blur_amount = 0.5);
+        push("masks", &|u| u.masks.push(sample_mask()));
+        push("texts", &|u| u.texts.push(sample_text()));
+        push("shapes", &|u| u.shapes.push(sample_shape()));
+        push("audio_visualizer", &|u| {
+            u.audio_visualizer.push(sample_shape())
+        });
+        push("camera3d", &|u| {
+            u.camera3d = Some(camera3d::Camera3DFrame {
+                pose: None,
+                blur: None,
+                activity: 0.5,
+            })
+        });
+        push("camera3d_zoom", &|u| {
+            u.camera3d_zoom = Some(camera3d::Camera3DScreenZoom {
+                content_uv: XY::new(0.5, 0.5),
+                amount: 1.2,
+            })
+        });
+        push("screen_enhance", &|u| {
+            u.screen_enhance = ScreenEnhanceFrame {
+                deband_threshold: 0.1,
+                deband_iterations: 1,
+                upscale_strength: 0.5,
+                detail_downscale: false,
+            }
+        });
+
+        for (name, uniforms) in mutations {
+            let fingerprint = uniforms.frame_span_fingerprint(&frames, &cursor, true);
+            assert_ne!(
+                fingerprint, base_fingerprint,
+                "{name} did not invalidate the frame fingerprint"
+            );
+        }
+
+        let project_mutations: Vec<(&str, Box<dyn Fn(&mut ProjectConfiguration)>)> = vec![
+            (
+                "background_source",
+                Box::new(|project| {
+                    project.background.source = BackgroundSource::Color {
+                        value: [1, 2, 3],
+                        alpha: 255,
+                    }
+                }),
+            ),
+            (
+                "background_padding",
+                Box::new(|project| project.background.padding = 12.0),
+            ),
+            (
+                "background_frame",
+                Box::new(|project| {
+                    project.background.frame = Some(FrameConfiguration {
+                        style: FrameStyle::MacOS,
+                        ..Default::default()
+                    })
+                }),
+            ),
+            (
+                "color_correction",
+                Box::new(|project| project.color_correction.screen.exposure = 0.4),
+            ),
+            ("cursor_size", Box::new(|project| project.cursor.size = 70)),
+            (
+                "camera_hide",
+                Box::new(|project| project.camera.hide = true),
+            ),
+            (
+                "screen_enhancement",
+                Box::new(|project| project.screen_enhancement.enabled = true),
+            ),
+        ];
+        for (name, mutate) in project_mutations {
+            let mut changed = base_project();
+            mutate(&mut changed);
+            let uniforms = build_uniforms(
+                &constants,
+                &Arc::new(changed),
+                &cursor,
+                &frames,
+                0,
+                FPS,
+                resolution,
+            );
+            assert_ne!(
+                uniforms.frame_span_fingerprint(&frames, &cursor, true),
+                base_fingerprint,
+                "{name} did not invalidate the frame fingerprint"
+            );
+        }
+
+        let disabled_captions = captioned_project("hello", 0.0, 5.0, false);
+        let enabled_captions = captioned_project("hello", 0.0, 5.0, true);
+        let edited_captions = captioned_project("goodbye", 0.0, 5.0, true);
+        let fp_of = |project: &Arc<ProjectConfiguration>| {
+            build_uniforms(&constants, project, &cursor, &frames, 0, FPS, resolution)
+                .frame_span_fingerprint(&frames, &cursor, true)
+        };
+        let fp_disabled = fp_of(&Arc::new(disabled_captions));
+        let fp_enabled = fp_of(&Arc::new(enabled_captions));
+        let fp_edited = fp_of(&Arc::new(edited_captions));
+        assert_ne!(fp_disabled, fp_enabled);
+        assert_ne!(fp_enabled, fp_edited);
+        assert_ne!(base_fingerprint, fp_enabled);
+
+        let fps_changed = build_uniforms(&constants, &project, &cursor, &frames, 0, 60, resolution);
+        assert_ne!(
+            fps_changed.frame_span_fingerprint(&frames, &cursor, true),
+            base_fingerprint
+        );
+        let resolution_changed = build_uniforms(
+            &constants,
+            &project,
+            &cursor,
+            &frames,
+            0,
+            FPS,
+            XY::new(SIZE * 2, SIZE),
+        );
+        assert_ne!(
+            resolution_changed.frame_span_fingerprint(&frames, &cursor, true),
+            base_fingerprint
+        );
+        let render_display_changed = base.frame_span_fingerprint(&frames, &cursor, false);
+        assert_ne!(render_display_changed, base_fingerprint);
+    }
+
+    #[tokio::test]
+    async fn fingerprint_tracks_time_variant_sources_conservatively() {
+        let constants = constants(false).await;
+        let resolution = XY::new(SIZE, SIZE);
+        let cursor = cursor_moves();
+        let project = Arc::new(base_project());
+        let frames = decoders_frames(Some(screen_frame(1)), None, 0.5, false);
+        let fp_at = |project: &Arc<ProjectConfiguration>,
+                     cursor: &CursorEvents,
+                     frames: &DecodedSegmentFrames,
+                     frame_number: u32| {
+            build_uniforms(
+                &constants,
+                project,
+                cursor,
+                frames,
+                frame_number,
+                FPS,
+                resolution,
+            )
+            .frame_span_fingerprint(frames, cursor, true)
+        };
+        let frame3 = fp_at(&project, &cursor, &frames, 3);
+        let frame4 = fp_at(&project, &cursor, &frames, 4);
+        assert_eq!(frame3, frame4);
+        assert!(
+            !build_uniforms(&constants, &project, &cursor, &frames, 3, FPS, resolution)
+                .full_frame_time_variant(&frames, &cursor)
+        );
+
+        let mut clicking = cursor.clone();
+        clicking.clicks.push(CursorClickEvent {
+            active_modifiers: vec![],
+            cursor_num: 0,
+            cursor_id: "0".to_string(),
+            time_ms: 480.0,
+            down: true,
+        });
+        let click_frame3 = fp_at(&project, &clicking, &frames, 3);
+        let click_frame4 = fp_at(&project, &clicking, &frames, 4);
+        assert_ne!(click_frame3, click_frame4);
+        assert!(
+            build_uniforms(&constants, &project, &clicking, &frames, 3, FPS, resolution)
+                .full_frame_time_variant(&frames, &clicking)
+        );
+
+        let mut idle = base_project();
+        idle.cursor.hide_when_idle = true;
+        let idle = Arc::new(idle);
+        let idle_frame3 = fp_at(&idle, &cursor, &frames, 3);
+        let idle_frame4 = fp_at(&idle, &cursor, &frames, 4);
+        assert_ne!(idle_frame3, idle_frame4);
+
+        let animated = Arc::new(ProjectConfiguration {
+            background: cap_project::BackgroundConfiguration {
+                source: BackgroundSource::AnimatedGradient {
+                    config: Default::default(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let animated_frame3 = fp_at(&animated, &CursorEvents::default(), &frames, 3);
+        let animated_frame4 = fp_at(&animated, &CursorEvents::default(), &frames, 4);
+        assert_ne!(animated_frame3, animated_frame4);
+        assert!(
+            build_uniforms(
+                &constants,
+                &animated,
+                &CursorEvents::default(),
+                &frames,
+                3,
+                FPS,
+                resolution
+            )
+            .full_frame_time_variant(&frames, &CursorEvents::default())
+        );
+
+        let captions = Arc::new(captioned_project("hello", 0.0, 5.0, true));
+        let caption_frame3 = fp_at(&captions, &CursorEvents::default(), &frames, 3);
+        let caption_frame4 = fp_at(&captions, &CursorEvents::default(), &frames, 4);
+        assert_ne!(caption_frame3, caption_frame4);
+
+        let disabled_captions = Arc::new(captioned_project("hello", 0.0, 5.0, false));
+        let disabled_frame3 = fp_at(&disabled_captions, &CursorEvents::default(), &frames, 3);
+        let disabled_frame4 = fp_at(&disabled_captions, &CursorEvents::default(), &frames, 4);
+        assert_eq!(disabled_frame3, disabled_frame4);
+
+        let image_project: Arc<ProjectConfiguration> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "timeline": {
+                    "segments": [{
+                        "recordingClip": 0,
+                        "start": 0.0,
+                        "end": 5.0,
+                        "timescale": 1.0
+                    }],
+                    "zoomSegments": [],
+                    "imageSegments": [{
+                        "start": 0.0,
+                        "end": 5.0,
+                        "path": "missing.png"
+                    }]
+                }
+            }))
+            .unwrap(),
+        );
+        assert!(
+            build_uniforms(
+                &constants,
+                &image_project,
+                &CursorEvents::default(),
+                &frames,
+                3,
+                FPS,
+                resolution
+            )
+            .full_frame_time_variant(&frames, &CursorEvents::default())
+        );
+
+        let mut grain = base_project();
+        grain.color_correction.screen.grain = 1.0;
+        grain.color_correction.screen.intensity = 1.0;
+        let grain = Arc::new(grain);
+        let grain0 = fp_at(&grain, &CursorEvents::default(), &frames, 0);
+        let grain1 = fp_at(&grain, &CursorEvents::default(), &frames, 1);
+        let grain600 = fp_at(&grain, &CursorEvents::default(), &frames, 600);
+        assert_ne!(grain0, grain1);
+        assert_eq!(grain0, grain600);
+    }
+
+    #[tokio::test]
+    async fn frame_span_key_requires_exact_frame_content_and_display_flag() {
+        let constants = constants(false).await;
+        let project = Arc::new(base_project());
+        let cursor = CursorEvents::default();
+        let frames = decoders_frames(Some(screen_frame(1)), None, 0.0, false);
+        let uniforms = build_uniforms(
+            &constants,
+            &project,
+            &cursor,
+            &frames,
+            0,
+            FPS,
+            XY::new(SIZE, SIZE),
+        );
+        let fingerprint = uniforms.frame_span_fingerprint(&frames, &cursor, true);
+        let key = FrameSpanKey {
+            fingerprint,
+            render_display: true,
+            screen_frame: frames.screen_frame.clone(),
+            camera_frame: None,
+        };
+        let same = FrameSpanKey {
+            fingerprint,
+            render_display: true,
+            screen_frame: Some(screen_frame(1)),
+            camera_frame: None,
+        };
+        assert!(key.matches(&same));
+
+        let mut tracker = FrameSpanTracker::new();
+        assert!(!tracker.is_identical(&key));
+        tracker.record_rendered(key.clone());
+        assert!(tracker.is_identical(&same));
+        assert_eq!(tracker.full_frames(), 1);
+
+        let changed_screen = FrameSpanKey {
+            screen_frame: Some(screen_frame(2)),
+            ..same.clone()
+        };
+        assert!(!key.matches(&changed_screen));
+        assert!(!tracker.is_identical(&changed_screen));
+
+        let added_camera = FrameSpanKey {
+            camera_frame: Some(screen_frame(1)),
+            ..same.clone()
+        };
+        assert!(!key.matches(&added_camera));
+
+        let flipped_display = FrameSpanKey {
+            render_display: false,
+            ..same.clone()
+        };
+        assert!(!key.matches(&flipped_display));
+
+        let mut changed_fp = key.clone();
+        changed_fp.fingerprint = crate::frame_spans::Fingerprint(fingerprint.0 ^ 1);
+        assert!(!key.matches(&changed_fp));
+    }
+
+    #[tokio::test]
+    async fn base_fingerprint_ignores_dynamic_layers_and_tracks_base_layers() {
+        let constants = constants(false).await;
+        let project = Arc::new(base_project());
+        let cursor = cursor_moves();
+        let frames = decoders_frames(Some(screen_frame(1)), None, 0.2, false);
+        let resolution = XY::new(SIZE, SIZE);
+        let base = build_uniforms(&constants, &project, &cursor, &frames, 6, FPS, resolution);
+        assert!(base.base_reuse_eligible(&frames, true));
+        let base_fp = base.base_frame_fingerprint(true);
+
+        let mut dynamic = base.clone();
+        dynamic.interpolated_cursor = Some(InterpolatedCursorPosition {
+            position: Coord::new(XY::new(0.3, 0.4)),
+            velocity: XY::new(0.0, 0.0),
+            cursor_id: "0".to_string(),
+        });
+        dynamic.cursor_size = 80.0;
+        dynamic.cursor_clip_visibility = 0.4;
+        dynamic.click_ripples.push(ClickRipple {
+            position: Coord::new(XY::new(0.5, 0.5)),
+            progress: 0.5,
+        });
+        dynamic.texts.push(sample_text());
+        dynamic.shapes.push(sample_shape());
+        dynamic.masks.push(sample_mask());
+        dynamic.audio_visualizer.push(sample_shape());
+        dynamic.display_motion = Some(DisplayMotionDelta {
+            bounds: [0.0; 4],
+            start_delta: XY::new(2.0, 0.0),
+            size_delta: XY::new(0.0, 0.0),
+        });
+        dynamic.motion_blur_amount = 0.9;
+        assert_eq!(base_fp, dynamic.base_frame_fingerprint(true));
+
+        let mut changed_display = base.clone();
+        changed_display.display.crop_bounds[0] += 0.25;
+        assert_ne!(base_fp, changed_display.base_frame_fingerprint(true));
+
+        let mut changed_frame = base.clone();
+        changed_frame.frame_chrome = Some(frame_chrome::FrameChromeUniforms {
+            composite: CompositeVideoFrameUniforms::default(),
+            style: FrameStyle::MacOS,
+            theme: cap_project::FrameTheme::Dark,
+            url: "cap.so".to_string(),
+            title: String::new(),
+            raster_size: XY::new(10.0, 10.0),
+            content_height: 10.0,
+        });
+        assert_ne!(base_fp, changed_frame.base_frame_fingerprint(true));
+        assert_ne!(base_fp, base.base_frame_fingerprint(false));
+
+        let padded = Arc::new(ProjectConfiguration {
+            background: cap_project::BackgroundConfiguration {
+                padding: 12.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let padded_uniforms =
+            build_uniforms(&constants, &padded, &cursor, &frames, 6, FPS, resolution);
+        assert_ne!(base_fp, padded_uniforms.base_frame_fingerprint(true));
+        assert_eq!(
+            base_fp,
+            build_uniforms(
+                &constants,
+                &Arc::new(captioned_project("hello", 0.0, 5.0, true)),
+                &CursorEvents::default(),
+                &frames,
+                6,
+                FPS,
+                resolution,
+            )
+            .base_frame_fingerprint(true)
+        );
+
+        let mut ineligible = base.clone();
+        ineligible.camera = Some(CompositeVideoFrameUniforms::default());
+        assert!(!ineligible.base_reuse_eligible(&frames, true));
+        let mut ineligible = base.clone();
+        ineligible.camera3d = Some(camera3d::Camera3DFrame {
+            pose: None,
+            blur: None,
+            activity: 0.5,
+        });
+        assert!(!ineligible.base_reuse_eligible(&frames, true));
+        let mut ineligible = base.clone();
+        ineligible.notch = Some(layers::NotchUniforms {
+            composite: CompositeVideoFrameUniforms::default(),
+            raster_size: [10.0, 10.0],
+            source_crop: [0.0, 0.0, 1.0, 1.0],
+        });
+        assert!(!ineligible.base_reuse_eligible(&frames, true));
+        let mut ineligible = base.clone();
+        ineligible.audio_visualizer.push(sample_shape());
+        assert!(!ineligible.base_reuse_eligible(&frames, true));
+        let mut ineligible = base.clone();
+        ineligible.screen_enhance = ScreenEnhanceFrame {
+            deband_threshold: 0.1,
+            deband_iterations: 1,
+            upscale_strength: 0.5,
+            detail_downscale: false,
+        };
+        assert!(!ineligible.base_reuse_eligible(&frames, true));
+        let mut ineligible = base.clone();
+        ineligible.timeline_tail = true;
+        assert!(!ineligible.base_reuse_eligible(&frames, false));
+        let camera_frames =
+            decoders_frames(Some(screen_frame(1)), Some(screen_frame(2)), 0.2, true);
+        assert!(!base.base_reuse_eligible(&camera_frames, true));
+        let animated = Arc::new(ProjectConfiguration {
+            background: cap_project::BackgroundConfiguration {
+                source: BackgroundSource::AnimatedGradient {
+                    config: Default::default(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let animated_uniforms = build_uniforms(
+            &constants,
+            &animated,
+            &CursorEvents::default(),
+            &frames,
+            6,
+            FPS,
+            resolution,
+        );
+        assert!(!animated_uniforms.base_reuse_eligible(&frames, true));
+    }
+}
+
+#[cfg(test)]
+mod frame_span_gpu_tests {
+    use super::*;
+    use crate::frame_spans::stats_snapshot;
+    use cap_project::{CursorClickEvent, CursorMoveEvent};
+
+    const FPS: u32 = 30;
+
+    async fn gpu_constants(width: u32, height: u32, camera: bool) -> RenderVideoConstants {
+        let recording_meta: RecordingMeta = serde_json::from_value(if camera {
+            serde_json::json!({
+                "pretty_name": "frame-span-gpu-camera",
+                "display": { "path": "display.mp4", "fps": FPS },
+                "camera": { "path": "camera.mp4", "fps": FPS },
+                "audio": null,
+                "cursor": null
+            })
+        } else {
+            serde_json::json!({
+                "pretty_name": "frame-span-gpu",
+                "display": { "path": "display.mp4", "fps": FPS },
+                "camera": null,
+                "audio": null,
+                "cursor": null
+            })
+        })
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: XY::new(width, height),
+                camera_size: camera.then(|| XY::new(width, height)),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device")
+    }
+
+    fn pixels(width: u32, height: u32, tag: u8) -> Vec<u8> {
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
+            pixel[0] = ((index as u32 % 251) as u8).wrapping_add(tag);
+            pixel[1] = tag
+                .wrapping_mul(5)
+                .wrapping_add(((index / 13) as u32 % 251) as u8);
+            pixel[2] = tag.wrapping_mul(11).wrapping_add(70);
+            pixel[3] = 255;
+        }
+        data
+    }
+
+    fn moving_cursor(frame_count: u32) -> CursorEvents {
+        let mut moves: Vec<_> = (0..frame_count + 2)
+            .map(|frame| CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id: "0".to_string(),
+                time_ms: f64::from(frame) * 1000.0 / f64::from(FPS),
+                x: 0.15 + 0.55 * ((frame as f64) / frame_count.max(1) as f64),
+                y: 0.35 + 0.2 * (((frame as f64) * 0.7).sin().abs()),
+            })
+            .collect();
+        moves.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        CursorEvents {
+            clicks: vec![CursorClickEvent {
+                active_modifiers: vec![],
+                cursor_num: 0,
+                cursor_id: "0".to_string(),
+                time_ms: 120.0,
+                down: true,
+            }],
+            moves,
+        }
+    }
+
+    fn captioned_project(texts: &[(&str, f64, f64)]) -> ProjectConfiguration {
+        let captions: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, (text, start, end))| {
+                serde_json::json!({
+                    "id": format!("caption-{index}"),
+                    "start": start,
+                    "end": end,
+                    "text": text,
+                    "words": [],
+                })
+            })
+            .collect();
+        let end = texts.last().map_or(1.0, |(_, _, end)| *end);
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": end,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "captionSegments": captions,
+            },
+            "captions": {
+                "segments": captions,
+                "settings": { "enabled": true },
+            },
+        }))
+        .expect("captioned project")
+    }
+
+    fn typing_project(frame_count: u32, width: u32, height: u32) -> ProjectConfiguration {
+        let text_segments: Vec<_> = (0..frame_count)
+            .map(|frame| {
+                let start = f64::from(frame) / f64::from(FPS);
+                let end = start + 1.0 / f64::from(FPS);
+                let text = "a".repeat((frame as usize % 24) + 1);
+                serde_json::json!({
+                    "start": start,
+                    "end": end,
+                    "content": text,
+                    "enabled": true,
+                    "center": { "x": 0.5, "y": 0.82 },
+                    "size": { "x": 0.8, "y": 0.12 },
+                    "fontSize": 42.0,
+                    "fadeDuration": 0.0,
+                    "animationIn": "none",
+                    "animationOut": "none",
+                    "animationInDuration": 0.0,
+                    "animationOutDuration": 0.0,
+                })
+            })
+            .collect();
+        let _ = (width, height);
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": f64::from(frame_count) / f64::from(FPS),
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "textSegments": text_segments,
+            }
+        }))
+        .expect("typing project")
+    }
+
+    fn build_uniforms(
+        constants: &RenderVideoConstants,
+        project: &Arc<ProjectConfiguration>,
+        cursor: &CursorEvents,
+        frames: &DecodedSegmentFrames,
+        frame_number: u32,
+        resolution_base: XY<u32>,
+    ) -> ProjectUniforms {
+        let cursor_smoothing = (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
+            tension: project.cursor.tension,
+            mass: project.cursor.mass,
+            friction: project.cursor.friction,
+        });
+        let click_spring = project.cursor.click_spring_config();
+        let precomputed = PrecomputedCursorTimeline::new_with_anchors(
+            cursor,
+            cursor_smoothing,
+            Some(click_spring),
+            CursorAnchors::from_config(&project.cursor),
+            &[],
+        );
+        let mut zoom = ZoomTransformTimeline::from_project(
+            project,
+            cursor,
+            600.0,
+            constants.options.screen_size,
+        );
+        zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / FPS as f32 + 1.0);
+        ProjectUniforms::new_with_precomputed_cursor(
+            constants,
+            project,
+            frame_number,
+            FPS,
+            resolution_base,
+            cursor,
+            frames,
+            600.0,
+            &zoom,
+            &precomputed,
+        )
+        .with_quality(RenderQuality::Export)
+    }
+
+    async fn export_nv12_frames(
+        constants: &RenderVideoConstants,
+        project: &ProjectConfiguration,
+        decoders: RecordingSegmentDecoders,
+        cursor: Arc<CursorEvents>,
+        resolution: XY<u32>,
+        frame_count: u32,
+        span_optimizations: bool,
+        force_cpu_readback: bool,
+    ) -> Vec<(u32, u64, u32, u32, Vec<u8>)> {
+        let _ = frame_count;
+        let segments = vec![RenderSegment {
+            cursor,
+            hover_changes: Arc::default(),
+            keyboard: Arc::new(Default::default()),
+            decoders,
+            render_display: true,
+        }];
+        let recordings = ProjectRecordingsMeta { segments: vec![] };
+        let (sender, mut receiver) = mpsc::channel(8);
+        let render = render_video_to_channel_nv12_impl(
+            constants,
+            project,
+            sender,
+            &constants.recording_meta,
+            &constants.meta,
+            segments,
+            FPS,
+            resolution,
+            &recordings,
+            None,
+            None,
+            None,
+            span_optimizations,
+            force_cpu_readback,
+        );
+        let collect = async {
+            let mut frames = Vec::new();
+            while let Some((frame, _)) = receiver.recv().await {
+                frames.push((
+                    frame.frame_number,
+                    frame.target_time_ns,
+                    frame.width,
+                    frame.height,
+                    frame.data.as_ref().to_vec(),
+                ));
+            }
+            frames
+        };
+        let (result, frames) = tokio::join!(render, collect);
+        result.expect("export");
+        frames
+    }
+
+    #[tokio::test]
+    async fn base_reuse_matches_full_render_over_cursor_captions_and_resolution_change() {
+        let width = 64;
+        let height = 48;
+        let constants = gpu_constants(width, height, false).await;
+        let cursor = Arc::new(moving_cursor(6));
+        let project = Arc::new(captioned_project(&[
+            ("hello", 0.0, 0.08),
+            ("world", 0.08, 0.16),
+            ("caption", 0.16, 1.0),
+        ]));
+        let frames_count = 6;
+        let mut optimized = FrameRenderer::new(&constants);
+        let mut baseline = FrameRenderer::new(&constants);
+        baseline.set_base_reuse_enabled(false);
+        let mut layers_opt =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+        let mut layers_base =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+        let screen_bytes = pixels(width, height, 0);
+        for frame_number in 0..frames_count {
+            let time = frame_number as f32 / FPS as f32;
+            let frames = DecodedSegmentFrames {
+                screen_size: XY::new(width, height),
+                screen_frame: Some(DecodedFrame::new(screen_bytes.clone(), width, height)),
+                camera_frame: None,
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: false,
+                display_placeholder: false,
+            };
+            let resolution = if frame_number < 4 {
+                XY::new(width, height)
+            } else {
+                XY::new(width + width / 2, height)
+            };
+            let uniforms = build_uniforms(
+                &constants,
+                &project,
+                &cursor,
+                &frames,
+                frame_number,
+                resolution,
+            );
+            let optimized_frame = optimized
+                .render_immediate_nv12(
+                    frames.clone(),
+                    uniforms.clone(),
+                    &cursor,
+                    true,
+                    &mut layers_opt,
+                )
+                .await
+                .expect("optimized render");
+            let baseline_frame = baseline
+                .render_immediate_nv12(frames, uniforms, &cursor, true, &mut layers_base)
+                .await
+                .expect("baseline render");
+            assert_eq!(optimized_frame.width, baseline_frame.width);
+            assert_eq!(optimized_frame.height, baseline_frame.height);
+            assert_eq!(optimized_frame.frame_number, baseline_frame.frame_number);
+            assert_eq!(
+                optimized_frame.target_time_ns,
+                baseline_frame.target_time_ns
+            );
+            assert_eq!(
+                optimized_frame.data.as_ref(),
+                baseline_frame.data.as_ref(),
+                "frame {frame_number} pixels differ"
+            );
+            assert_eq!(optimized_frame.y_plane(), baseline_frame.y_plane());
+            assert_eq!(optimized_frame.uv_plane(), baseline_frame.uv_plane());
+        }
+    }
+
+    #[tokio::test]
+    async fn camera_frames_change_every_frame_and_match_baseline() {
+        let width = 48;
+        let height = 48;
+        let constants = gpu_constants(width, height, true).await;
+        let cursor = Arc::new(CursorEvents::default());
+        let project = Arc::new(ProjectConfiguration::default());
+        let mut optimized = FrameRenderer::new(&constants);
+        let mut baseline = FrameRenderer::new(&constants);
+        baseline.set_base_reuse_enabled(false);
+        let mut layers_opt =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+        let mut layers_base =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+        let screen_bytes = pixels(width, height, 0);
+        for frame_number in 0..4 {
+            let time = frame_number as f32 / FPS as f32;
+            let frames = DecodedSegmentFrames {
+                screen_size: XY::new(width, height),
+                screen_frame: Some(DecodedFrame::new(screen_bytes.clone(), width, height)),
+                camera_frame: Some(DecodedFrame::new(
+                    pixels(width, height, (frame_number + 1) as u8),
+                    width,
+                    height,
+                )),
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: true,
+                display_placeholder: false,
+            };
+            let uniforms = build_uniforms(
+                &constants,
+                &project,
+                &cursor,
+                &frames,
+                frame_number,
+                XY::new(width, height),
+            );
+            let optimized_frame = optimized
+                .render_immediate_nv12(
+                    frames.clone(),
+                    uniforms.clone(),
+                    &cursor,
+                    true,
+                    &mut layers_opt,
+                )
+                .await
+                .expect("optimized camera render");
+            let baseline_frame = baseline
+                .render_immediate_nv12(frames, uniforms, &cursor, true, &mut layers_base)
+                .await
+                .expect("baseline camera render");
+            assert_eq!(optimized_frame.width, baseline_frame.width);
+            assert_eq!(optimized_frame.height, baseline_frame.height);
+            assert_eq!(
+                optimized_frame.data.as_ref(),
+                baseline_frame.data.as_ref(),
+                "camera frame {frame_number} differs"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn export_static_cursor_only_and_caption_spans_match_baseline_and_timestamps() {
+        let width = 32;
+        let height = 32;
+        let constants = gpu_constants(width, height, false).await;
+        let frame_count = 6;
+        let screen_bytes = pixels(width, height, 7);
+        let make_decoder = || {
+            let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+            let bytes = screen_bytes.clone();
+            std::thread::spawn(move || {
+                while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) =
+                    receiver.recv()
+                {
+                    let _ = reply.send(
+                        DecodedFrame::new(bytes.clone(), width, height)
+                            .with_presentation_secs(f64::from(time)),
+                    );
+                }
+            });
+            AsyncVideoDecoderHandle::for_test(sender, width, height)
+        };
+        let make_decoders = || RecordingSegmentDecoders {
+            screen: make_decoder(),
+            display_placeholder: false,
+            camera: None,
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+        let timeline_project = |extra: serde_json::Value| -> ProjectConfiguration {
+            let mut timeline = serde_json::json!({
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": f64::from(frame_count) / f64::from(FPS),
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+            });
+            if let Some(map) = extra.as_object() {
+                for (key, value) in map {
+                    timeline[key] = value.clone();
+                }
+            }
+            serde_json::from_value(serde_json::json!({ "timeline": timeline })).expect("timeline")
+        };
+
+        let static_project = timeline_project(serde_json::json!({}));
+        let static_opt = export_nv12_frames(
+            &constants,
+            &static_project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            true,
+            true,
+        )
+        .await;
+        let static_base = export_nv12_frames(
+            &constants,
+            &static_project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(static_opt.len(), frame_count as usize);
+        assert_eq!(static_opt, static_base);
+        for (index, (frame_number, target_time_ns, ..)) in static_opt.iter().enumerate() {
+            let expected = index as u32;
+            assert_eq!(*frame_number, expected);
+            assert_eq!(
+                *target_time_ns,
+                (expected as u64 * 1_000_000_000) / FPS as u64
+            );
+        }
+
+        let cursor_project = timeline_project(serde_json::json!({}));
+        let cursor = Arc::new(moving_cursor(frame_count));
+        let reuse_before = stats_snapshot();
+        let cursor_opt = export_nv12_frames(
+            &constants,
+            &cursor_project,
+            make_decoders(),
+            cursor.clone(),
+            XY::new(width, height),
+            frame_count,
+            true,
+            true,
+        )
+        .await;
+        let reuse_after = stats_snapshot();
+        let cursor_base = export_nv12_frames(
+            &constants,
+            &cursor_project,
+            make_decoders(),
+            cursor,
+            XY::new(width, height),
+            frame_count,
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(cursor_opt.len(), frame_count as usize);
+        assert_eq!(cursor_opt, cursor_base);
+        if crate::frame_spans::enabled() {
+            assert!(
+                reuse_after
+                    .base_texture_reused
+                    .saturating_sub(reuse_before.base_texture_reused)
+                    >= u64::from(frame_count - 2),
+                "cursor-only span did not reuse the base texture"
+            );
+        }
+
+        let caption_project = captioned_project(&[
+            ("hello", 0.0, 0.08),
+            ("world", 0.08, 0.16),
+            ("caption", 0.16, 0.2),
+        ]);
+        let caption_opt = export_nv12_frames(
+            &constants,
+            &caption_project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            true,
+            true,
+        )
+        .await;
+        let caption_base = export_nv12_frames(
+            &constants,
+            &caption_project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(caption_opt.len(), frame_count as usize);
+        assert_eq!(caption_opt, caption_base);
+
+        let skip_before = stats_snapshot();
+        let _ = export_nv12_frames(
+            &constants,
+            &static_project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            true,
+            true,
+        )
+        .await;
+        let skip_after = stats_snapshot();
+        if crate::frame_spans::enabled() {
+            assert!(
+                skip_after
+                    .full_frame_spans_skipped
+                    .saturating_sub(skip_before.full_frame_spans_skipped)
+                    >= u64::from(frame_count - 1),
+                "static span did not skip identical frames"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn export_camera_change_matches_baseline() {
+        let width = 32;
+        let height = 32;
+        let constants = gpu_constants(width, height, true).await;
+        let frame_count = 5;
+        let screen_pixels = pixels(width, height, 3);
+        let make_decoders = || {
+            let (screen_sender, screen_receiver) =
+                std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+            let screen_bytes = screen_pixels.clone();
+            std::thread::spawn(move || {
+                while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) =
+                    screen_receiver.recv()
+                {
+                    let _ = reply.send(
+                        DecodedFrame::new(screen_bytes.clone(), width, height)
+                            .with_presentation_secs(f64::from(time)),
+                    );
+                }
+            });
+            let (camera_sender, camera_receiver) =
+                std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+            std::thread::spawn(move || {
+                while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) =
+                    camera_receiver.recv()
+                {
+                    let frame = (f64::from(time) * f64::from(FPS)).round() as u8;
+                    let _ = reply.send(
+                        DecodedFrame::new(pixels(width, height, frame + 20), width, height)
+                            .with_presentation_secs(f64::from(time)),
+                    );
+                }
+            });
+            RecordingSegmentDecoders {
+                screen: AsyncVideoDecoderHandle::for_test(screen_sender, width, height),
+                display_placeholder: false,
+                camera: Some(AsyncVideoDecoderHandle::for_test(
+                    camera_sender,
+                    width,
+                    height,
+                )),
+                source_video: None,
+                segment_offset: 0.0,
+                transition_readers: None,
+            }
+        };
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": f64::from(frame_count) / f64::from(FPS),
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+            }
+        }))
+        .expect("timeline");
+        let optimized = export_nv12_frames(
+            &constants,
+            &project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            true,
+            true,
+        )
+        .await;
+        let baseline = export_nv12_frames(
+            &constants,
+            &project,
+            make_decoders(),
+            Arc::new(CursorEvents::default()),
+            XY::new(width, height),
+            frame_count,
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(optimized.len(), frame_count as usize);
+        assert_eq!(optimized, baseline);
+        assert!(
+            optimized
+                .iter()
+                .all(|(_, _, w, h, _)| *w == width && *h == height)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "performance benchmark; run filtered with --test-threads=1 --nocapture"]
+    async fn benchmark_frame_spans() {
+        for (label, width, height, fixture) in [
+            ("1080p-static", 1920u32, 1080u32, "static"),
+            ("1080p-cursor", 1920, 1080, "cursor"),
+            ("1080p-typing", 1920, 1080, "typing"),
+            ("4k-static", 3840, 2160, "static"),
+            ("4k-cursor", 3840, 2160, "cursor"),
+        ] {
+            let constants = gpu_constants(width, height, false).await;
+            let frame_count = if width >= 3840 { 6 } else { 12 };
+            let screen_bytes = pixels(width, height, 9);
+            let make_decoder = || {
+                let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+                let bytes = screen_bytes.clone();
+                std::thread::spawn(move || {
+                    while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) =
+                        receiver.recv()
+                    {
+                        let _ = reply.send(
+                            DecodedFrame::new(bytes.clone(), width, height)
+                                .with_presentation_secs(f64::from(time)),
+                        );
+                    }
+                });
+                AsyncVideoDecoderHandle::for_test(sender, width, height)
+            };
+            let make_decoders = || RecordingSegmentDecoders {
+                screen: make_decoder(),
+                display_placeholder: false,
+                camera: None,
+                source_video: None,
+                segment_offset: 0.0,
+                transition_readers: None,
+            };
+            let project = match fixture {
+                "typing" => typing_project(frame_count, width, height),
+                _ => serde_json::from_value(serde_json::json!({
+                    "timeline": {
+                        "segments": [{
+                            "recordingClip": 0,
+                            "start": 0.0,
+                            "end": f64::from(frame_count) / f64::from(FPS),
+                            "timescale": 1.0
+                        }],
+                        "zoomSegments": [],
+                    }
+                }))
+                .expect("timeline"),
+            };
+            let cursor = if fixture == "cursor" {
+                Arc::new(moving_cursor(frame_count))
+            } else {
+                Arc::new(CursorEvents::default())
+            };
+            let enabled = crate::frame_spans::enabled();
+            let mode = if enabled { "after" } else { "before" };
+            let before = stats_snapshot();
+            let started = Instant::now();
+            let frames = export_nv12_frames(
+                &constants,
+                &project,
+                make_decoders(),
+                cursor.clone(),
+                XY::new(width, height),
+                frame_count,
+                enabled,
+                false,
+            )
+            .await;
+            let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let after = stats_snapshot();
+            let delta = serde_json::json!({
+                "fixture": label,
+                "mode": mode,
+                "frames": frames.len(),
+                "wall_ms": (wall_ms * 100.0).round() / 100.0,
+                "full_prepared": after.frames_full_prepared - before.frames_full_prepared,
+                "dynamic_prepared": after.frames_dynamic_prepared - before.frames_dynamic_prepared,
+                "full_composited": after.frames_full_composited - before.frames_full_composited,
+                "dynamic_composited": after.frames_dynamic_composited - before.frames_dynamic_composited,
+                "nv12_converted": after.frames_converted_nv12 - before.frames_converted_nv12,
+                "read_back": after.frames_read_back - before.frames_read_back,
+                "full_frame_skipped": after.full_frame_spans_skipped - before.full_frame_spans_skipped,
+                "base_reused": after.base_texture_reused - before.base_texture_reused,
+                "base_stored": after.base_texture_stored - before.base_texture_stored,
+            });
+            println!("{delta}");
+        }
     }
 }
