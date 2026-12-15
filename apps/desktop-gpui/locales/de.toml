@@ -5848,7 +5848,7 @@ text_help = "Über Text ziehen oder ein Fenster anklicken, um den Text zu kopier
 text_keys = "Pfeiltasten verschieben um 1 pt · Esc bricht ab"
 
 [capture_overlay.magnifier]
-hex_hint = "{hex} · C kopiert"
+hex_hint = "{hex} · C kopieren · D Text · V Mittelwert · X Format"
 hex_copied = "{hex} kopiert"
 
 [main.after_capture]

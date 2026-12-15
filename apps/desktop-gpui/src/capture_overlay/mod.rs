@@ -1396,6 +1396,9 @@ pub fn capture_previous_area(cx: &mut App) {
 /// What a key does in the Screenshot area picker, before Cap's own area keys.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickerKey {
+    CycleFormat,
+    CopyAverage,
+    CopyText,
     WindowMode,
     /// C: copy the colour under the magnifier.
     CopyColor,
@@ -1415,8 +1418,14 @@ pub fn picker_key(
     if key == "space" && !dragging && !modifiers.modified() {
         return PickerKey::WindowMode;
     }
-    if key == "c" && !modifiers.modified() {
-        return PickerKey::CopyColor;
+    if !modifiers.modified() {
+        match key {
+            "c" => return PickerKey::CopyColor,
+            "d" => return PickerKey::CopyText,
+            "v" if has_selection => return PickerKey::CopyAverage,
+            "x" => return PickerKey::CycleFormat,
+            _ => {}
+        }
     }
     let step = if modifiers.shift { 10. } else { 1. };
     let delta = match key {
@@ -2561,25 +2570,15 @@ pub fn loupe(
     )
 }
 
-/// The colour of the pixel under `pointer` in `image` (a BGRA frame of the
-/// display), as `#RRGGBB`.
-pub fn pixel_hex(image: &RenderImage, pointer: (f32, f32), display: (f32, f32)) -> Option<String> {
-    let size = image.size(0);
-    let frame = (size.width.0 as u32, size.height.0 as u32);
-    let (x, y) = pixel_under(pointer, display, frame);
-    if x < 0 || y < 0 || x >= frame.0 as i64 || y >= frame.1 as i64 {
-        return None;
-    }
-    let at = (y as usize * frame.0 as usize + x as usize) * 4;
-    let bgra = image.as_bytes(0)?.get(at..at + 4)?;
-    Some(format!("#{:02X}{:02X}{:02X}", bgra[2], bgra[1], bgra[0]))
-}
+pub mod color;
 
 /// The colour readout under the magnifier, or above it where the magnifier
 /// sits at the bottom of the display.
 pub fn loupe_hex(pointer: (f32, f32), display: (f32, f32), text: String) -> impl IntoElement {
     const GAP: f32 = 6.;
     let (x, y) = loupe_origin(pointer, display);
+    let width = readout_width(&text).max(LOUPE_SIZE).min(display.0);
+    let x = (x + (LOUPE_SIZE - width) / 2.).clamp(0., display.0 - width);
     let below = y + LOUPE_SIZE + GAP;
     let top = if below + READOUT_HEIGHT <= display.1 {
         below
@@ -2590,7 +2589,7 @@ pub fn loupe_hex(pointer: (f32, f32), display: (f32, f32), text: String) -> impl
         .absolute()
         .left(px(x))
         .top(px(top))
-        .w(px(LOUPE_SIZE))
+        .w(px(width))
         .flex()
         .justify_center()
         .child(pill(text))

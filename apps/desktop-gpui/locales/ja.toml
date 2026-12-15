@@ -5848,7 +5848,7 @@ text_help = "テキストの上をドラッグするか、ウインドウをク�
 text_keys = "矢印キーで1 ptずつ移動 · Escでキャンセル"
 
 [capture_overlay.magnifier]
-hex_hint = "{hex} · Cでコピー"
+hex_hint = "{hex} · C コピー · D 文字 · V 平均 · X 形式"
 hex_copied = "{hex}をコピーしました"
 
 [main.after_capture]
