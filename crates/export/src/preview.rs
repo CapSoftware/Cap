@@ -228,8 +228,8 @@ struct PreviewSource<'a> {
 
 struct PreviewSegment<'a> {
     decoders: &'a RecordingSegmentDecoders,
-    cursor: &'a CursorEvents,
-    hover_changes: &'a cap_rendering::HoverChanges,
+    cursor: &'a Arc<CursorEvents>,
+    hover_changes: &'a Arc<cap_rendering::HoverChanges>,
 }
 
 async fn render_preview_with_base(
@@ -419,9 +419,9 @@ async fn render_preview_frame(
     );
     zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
 
-    let cursor_timeline = PrecomputedCursorTimeline::from_project(
+    let cursor_timeline = PrecomputedCursorTimeline::shared_from_project(
         segment_media.cursor,
-        &segment_media.hover_changes.times_ms(),
+        segment_media.hover_changes,
         project_config,
     );
     let uniforms = ProjectUniforms::new_with_precomputed_cursor(
@@ -497,9 +497,9 @@ async fn render_preview_frame(
         let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
-            Some(PrecomputedCursorTimeline::from_project(
+            Some(PrecomputedCursorTimeline::shared_from_project(
                 outgoing_media.cursor,
-                &outgoing_media.hover_changes.times_ms(),
+                outgoing_media.hover_changes,
                 project_config,
             ))
         };

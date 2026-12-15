@@ -12,6 +12,8 @@ use crate::{
     spring_mass_damper::{SpringMassDamperSimulation, SpringMassDamperSimulationConfig},
 };
 
+mod lazy;
+mod source;
 mod trailing;
 
 /// Click anticipation windows: the spring target snaps to the press position
@@ -39,33 +41,6 @@ fn plausible_cursor_time(time_ms: f64) -> bool {
     time_ms.is_finite() && time_ms.abs() <= MAX_CURSOR_EVENT_MS
 }
 
-fn bounded_cursor_events(cursor: &CursorEvents) -> std::borrow::Cow<'_, CursorEvents> {
-    if cursor
-        .moves
-        .iter()
-        .all(|event| plausible_cursor_time(event.time_ms))
-        && cursor
-            .clicks
-            .iter()
-            .all(|event| plausible_cursor_time(event.time_ms))
-    {
-        return std::borrow::Cow::Borrowed(cursor);
-    }
-    std::borrow::Cow::Owned(CursorEvents {
-        moves: cursor
-            .moves
-            .iter()
-            .filter(|event| plausible_cursor_time(event.time_ms))
-            .cloned()
-            .collect(),
-        clicks: cursor
-            .clicks
-            .iter()
-            .filter(|event| plausible_cursor_time(event.time_ms))
-            .cloned()
-            .collect(),
-    })
-}
 /// Per-step one-pole coefficient for adapting the phase lead when the active
 /// spring profile changes; ~130ms time constant at the 60Hz simulation step,
 /// so profile switches ease in without popping the target.
@@ -401,7 +376,7 @@ fn interpolate_raw_cursor(
     })
 }
 
-const CURSOR_VARIANT_CACHE_CAPACITY: usize = 2;
+const CURSOR_VARIANT_CACHE_CAPACITY: usize = 16;
 
 struct CursorTimelineVariant {
     settings: [u32; 9],
@@ -463,13 +438,8 @@ impl CursorEventOrder {
 }
 
 pub struct PrecomputedCursorTimeline {
-    visible_spans: Vec<VisibleCursorSpan>,
-    timeline: Vec<SmoothedCursorEvent>,
-    cursor_ids: Vec<String>,
-    raw_cursor: CursorEvents,
-    event_order: CursorEventOrder,
+    lazy: lazy::LazyCursor,
     has_smoothing: bool,
-    hover_changes_ms: Arc<[f64]>,
     variants: Mutex<Vec<CursorTimelineVariant>>,
 }
 
@@ -533,6 +503,31 @@ impl CursorAnchors {
 }
 
 impl PrecomputedCursorTimeline {
+    fn from_lazy(lazy: lazy::LazyCursor) -> Self {
+        let has_smoothing = lazy.has_smoothing();
+        Self {
+            lazy,
+            has_smoothing,
+            variants: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn filtered_hover(hover_changes_ms: &[f64]) -> Arc<[f64]> {
+        if hover_changes_ms
+            .iter()
+            .all(|&time| plausible_cursor_time(time))
+        {
+            hover_changes_ms.into()
+        } else {
+            hover_changes_ms
+                .iter()
+                .copied()
+                .filter(|&time| plausible_cursor_time(time))
+                .collect::<Vec<_>>()
+                .into()
+        }
+    }
+
     pub fn new(
         cursor: &CursorEvents,
         smoothing: Option<SpringMassDamperSimulationConfig>,
@@ -554,89 +549,31 @@ impl PrecomputedCursorTimeline {
         anchors: CursorAnchors,
         hover_changes_ms: &[f64],
     ) -> Self {
-        let event_order = CursorEventOrder::new(cursor);
-        let bounded = bounded_cursor_events(cursor);
-        if bounded.moves.is_empty() || smoothing.is_none() {
-            return Self {
-                visible_spans: Vec::new(),
-                timeline: vec![],
-                cursor_ids: Vec::new(),
-                raw_cursor: cursor.clone(),
-                event_order,
-                has_smoothing: false,
-                hover_changes_ms: hover_changes_ms.into(),
-                variants: Mutex::new(Vec::new()),
-            };
-        }
+        let source = source::Source::from_ref(cursor);
+        Self::from_lazy(lazy::LazyCursor::new(
+            source,
+            smoothing,
+            click_spring,
+            anchors,
+            Self::filtered_hover(hover_changes_ms),
+        ))
+    }
 
-        let smoothing_config = smoothing.unwrap();
-        let cursor = bounded.as_ref();
-        let hover_changes: Vec<f64>;
-        let hover_changes_ms = if hover_changes_ms
-            .iter()
-            .all(|&time| plausible_cursor_time(time))
-        {
-            hover_changes_ms
-        } else {
-            hover_changes = hover_changes_ms
-                .iter()
-                .copied()
-                .filter(|&time| plausible_cursor_time(time))
-                .collect();
-            &hover_changes
-        };
-        let prepare = |cursor: &CursorEvents, hover_changes_ms: &[f64]| {
-            let filtered_moves = filter_cursor_shake(&cursor.moves);
-            let prepared_moves = decimate_cursor_moves(filtered_moves.as_ref());
-            if anchors.follow == cap_project::CursorFollow::Trailing {
-                // Every recorded sample: the trailing spring steps every 1 ms and
-                // holds across gaps itself, and a drag must meet each sample.
-                trailing::build_trailing_timeline(
-                    cursor,
-                    &cursor.moves,
-                    smoothing_config,
-                    anchors.interaction,
-                    if anchors.hover { hover_changes_ms } else { &[] },
-                )
-            } else if anchors.interaction {
-                let with_drag_samples = keep_drag_samples(&cursor.moves, &cursor.clicks);
-                build_anchored_timeline(
-                    cursor,
-                    with_drag_samples
-                        .as_deref()
-                        .unwrap_or(prepared_moves.as_ref()),
-                    smoothing_config,
-                    click_spring,
-                    if anchors.hover { hover_changes_ms } else { &[] },
-                )
-            } else {
-                build_smoothed_timeline(
-                    cursor,
-                    prepared_moves.as_ref(),
-                    smoothing_config,
-                    click_spring,
-                )
-            }
-        };
-        let (built, visible_spans) = if event_order.visibility_breaks {
-            (
-                SmoothedTimeline::default(),
-                build_visible_spans(cursor, hover_changes_ms, prepare),
-            )
-        } else {
-            (prepare(cursor, hover_changes_ms), Vec::new())
-        };
-
-        Self {
-            visible_spans,
-            timeline: built.events,
-            cursor_ids: built.cursor_ids,
-            raw_cursor: CursorEvents::default(),
-            event_order,
-            has_smoothing: true,
-            hover_changes_ms: hover_changes_ms.into(),
-            variants: Mutex::new(Vec::new()),
-        }
+    pub fn new_with_anchors_arc(
+        cursor: Arc<CursorEvents>,
+        smoothing: Option<SpringMassDamperSimulationConfig>,
+        click_spring: Option<ClickSpringConfig>,
+        anchors: CursorAnchors,
+        hover_changes_ms: &[f64],
+    ) -> Self {
+        let source = source::Source::from_arc(cursor);
+        Self::from_lazy(lazy::LazyCursor::new(
+            source,
+            smoothing,
+            click_spring,
+            anchors,
+            Self::filtered_hover(hover_changes_ms),
+        ))
     }
 
     /// Spring settings match playback and export: the base cursor, with style
@@ -652,6 +589,25 @@ impl PrecomputedCursorTimeline {
             friction: project.cursor.friction,
         });
         Self::new_with_anchors(
+            cursor,
+            smoothing,
+            Some(project.cursor.click_spring_config()),
+            CursorAnchors::from_config(&project.cursor),
+            hover_changes_ms,
+        )
+    }
+
+    pub fn from_project_arc(
+        cursor: Arc<CursorEvents>,
+        hover_changes_ms: &[f64],
+        project: &ProjectConfiguration,
+    ) -> Self {
+        let smoothing = (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
+            tension: project.cursor.tension,
+            mass: project.cursor.mass,
+            friction: project.cursor.friction,
+        });
+        Self::new_with_anchors_arc(
             cursor,
             smoothing,
             Some(project.cursor.click_spring_config()),
@@ -686,13 +642,14 @@ impl PrecomputedCursorTimeline {
             return timeline;
         }
 
-        let timeline = Arc::new(Self::new_with_anchors(
-            cursor,
+        let source = self.lazy.source_for(cursor);
+        let timeline = Arc::new(Self::from_lazy(lazy::LazyCursor::new(
+            source,
             Some(smoothing),
             Some(click_spring),
             anchors,
-            &self.hover_changes_ms,
-        ));
+            self.lazy.hover_changes_arc(),
+        )));
         if variants.len() == CURSOR_VARIANT_CACHE_CAPACITY {
             variants.remove(0);
         }
@@ -704,29 +661,26 @@ impl PrecomputedCursorTimeline {
     }
 
     pub(crate) fn event_order(&self) -> CursorEventOrder {
-        self.event_order
+        self.lazy.event_order()
+    }
+
+    #[cfg(test)]
+    fn materialize_all(&self) -> (Vec<SmoothedCursorEvent>, Vec<String>) {
+        self.lazy.materialize_all()
+    }
+
+    #[cfg(test)]
+    fn materialized_chunks(&self) -> usize {
+        self.lazy.materialized_chunks()
+    }
+
+    #[cfg(test)]
+    fn engine_init_count(&self) -> u64 {
+        self.lazy.engine_init_count()
     }
 
     pub fn interpolate(&self, time_secs: f32) -> Option<InterpolatedCursorPosition> {
-        let time_ms = (time_secs * 1000.0) as f64;
-        if !self.visible_spans.is_empty() {
-            let after = self
-                .visible_spans
-                .partition_point(|span| span.start_ms <= time_ms);
-            let span = self.visible_spans.get(after.checked_sub(1)?)?;
-            if time_ms >= span.end_ms {
-                return None;
-            }
-            interpolate_timeline(
-                &span.timeline.events,
-                &span.timeline.cursor_ids,
-                time_ms - span.start_ms,
-            )
-        } else if self.has_smoothing {
-            interpolate_timeline(&self.timeline, &self.cursor_ids, time_ms)
-        } else {
-            interpolate_raw_cursor(&self.raw_cursor, time_ms, self.event_order.moves)
-        }
+        self.lazy.interpolate(time_secs)
     }
 
     // Style overrides use the same source events as this timeline's constructor.
@@ -735,7 +689,123 @@ impl PrecomputedCursorTimeline {
         cursor: &CursorEvents,
         time_secs: f32,
     ) -> Option<InterpolatedCursorPosition> {
-        self.event_order.interpolate_raw(cursor, time_secs)
+        self.event_order().interpolate_raw(cursor, time_secs)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SharedTimelineSettings {
+    smoothing_present: bool,
+    smoothing: [u32; 3],
+    click_present: bool,
+    click: [u32; 3],
+    interaction: bool,
+    hover: bool,
+    trailing: bool,
+}
+
+struct SharedTimelineEntry {
+    cursor: std::sync::Weak<CursorEvents>,
+    hover: std::sync::Weak<HoverChanges>,
+    hover_generation: u64,
+    settings: SharedTimelineSettings,
+    timeline: std::sync::Weak<PrecomputedCursorTimeline>,
+}
+
+fn shared_timeline_cache() -> &'static Mutex<Vec<SharedTimelineEntry>> {
+    static CACHE: std::sync::OnceLock<Mutex<Vec<SharedTimelineEntry>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+impl PrecomputedCursorTimeline {
+    pub fn shared_from_project(
+        cursor: &Arc<CursorEvents>,
+        hover_changes: &Arc<HoverChanges>,
+        project: &ProjectConfiguration,
+    ) -> Arc<Self> {
+        let smoothing = (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
+            tension: project.cursor.tension,
+            mass: project.cursor.mass,
+            friction: project.cursor.friction,
+        });
+        Self::shared_with_arc(
+            cursor,
+            hover_changes,
+            smoothing,
+            Some(project.cursor.click_spring_config()),
+            CursorAnchors::from_config(&project.cursor),
+        )
+    }
+
+    /// Shares one immutable, lazily materialized timeline across every caller
+    /// rendering the same recording segment with the same cursor settings.
+    pub fn shared_with_arc(
+        cursor: &Arc<CursorEvents>,
+        hover_changes: &Arc<HoverChanges>,
+        smoothing: Option<SpringMassDamperSimulationConfig>,
+        click_spring: Option<ClickSpringConfig>,
+        anchors: CursorAnchors,
+    ) -> Arc<Self> {
+        let settings = SharedTimelineSettings {
+            smoothing_present: smoothing.is_some(),
+            smoothing: smoothing.map_or([0; 3], |config| {
+                [
+                    config.tension.to_bits(),
+                    config.mass.to_bits(),
+                    config.friction.to_bits(),
+                ]
+            }),
+            click_present: click_spring.is_some(),
+            click: click_spring.map_or([0; 3], |config| {
+                [
+                    config.tension.to_bits(),
+                    config.mass.to_bits(),
+                    config.friction.to_bits(),
+                ]
+            }),
+            interaction: anchors.interaction,
+            hover: anchors.hover,
+            trailing: anchors.follow == cap_project::CursorFollow::Trailing,
+        };
+        let (hover_generation, hover_times_ms) = hover_changes.snapshot();
+        let mut cache = shared_timeline_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|entry| entry.timeline.strong_count() > 0);
+        if let Some(entry) = cache.iter().find(|entry| {
+            entry.settings == settings
+                && entry.hover_generation == hover_generation
+                && entry
+                    .cursor
+                    .upgrade()
+                    .is_some_and(|existing| Arc::ptr_eq(&existing, cursor))
+                && entry
+                    .hover
+                    .upgrade()
+                    .is_some_and(|existing| Arc::ptr_eq(&existing, hover_changes))
+        }) && let Some(timeline) = entry.timeline.upgrade()
+        {
+            return timeline;
+        }
+        let timeline = Arc::new(Self::new_with_anchors_arc(
+            Arc::clone(cursor),
+            smoothing,
+            click_spring,
+            anchors,
+            &hover_times_ms,
+        ));
+        if cache.len() >= 64 {
+            let half = cache.len() / 2;
+            cache.drain(..half);
+        }
+        cache.push(SharedTimelineEntry {
+            cursor: Arc::downgrade(cursor),
+            hover: Arc::downgrade(hover_changes),
+            hover_generation,
+            settings,
+            timeline: Arc::downgrade(&timeline),
+        });
+        timeline
     }
 }
 
@@ -1257,7 +1327,7 @@ impl SpeedBump {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SpeedSchedule {
     bumps: Vec<SpeedBump>,
     longest_ramp_out_ms: f64,
@@ -2660,11 +2730,9 @@ mod tests {
         );
 
         assert!(timeline.has_smoothing);
-        assert!(timeline.raw_cursor.moves.is_empty());
-        assert!(timeline.raw_cursor.clicks.is_empty());
-        assert!(timeline.cursor_ids.len() <= 3);
-        assert!(timeline.timeline.len() > timeline.cursor_ids.len());
-        assert_timeline_bits(&expected, &timeline.timeline, &timeline.cursor_ids);
+        let (actual_events, actual_ids) = timeline.materialize_all();
+        assert!(actual_ids.len() <= actual_events.len());
+        assert_timeline_bits(&expected, &actual_events, &actual_ids);
         drop(moves);
         drop(filtered);
         drop(cursor);
@@ -2712,8 +2780,6 @@ mod tests {
             let reused = base.cached_variant(&cursor, smoothing, click, CursorAnchors::default());
             assert!(Arc::ptr_eq(&variant, &reused));
         }
-        assert!(base.raw_cursor.moves.is_empty());
-        assert!(base.raw_cursor.clicks.is_empty());
     }
 
     #[test]
@@ -2740,15 +2806,22 @@ mod tests {
             &base.cached_variant(&cursor, a, click, CursorAnchors::default())
         ));
         let third = base.cached_variant(&cursor, c, click, CursorAnchors::default());
+        assert!(old_second.upgrade().is_some());
+        for index in 0..CURSOR_VARIANT_CACHE_CAPACITY {
+            let smoothing = SpringMassDamperSimulationConfig {
+                tension: 1200.0 + index as f32,
+                ..a
+            };
+            let _ = base.cached_variant(&cursor, smoothing, click, CursorAnchors::default());
+        }
         assert!(old_second.upgrade().is_none());
         assert_eq!(
             base.variants.lock().unwrap().len(),
             CURSOR_VARIANT_CACHE_CAPACITY
         );
-        assert!(Arc::ptr_eq(
-            &third,
-            &base.cached_variant(&cursor, c, click, CursorAnchors::default())
-        ));
+        let rebuilt_third = base.cached_variant(&cursor, c, click, CursorAnchors::default());
+        assert!(!Arc::ptr_eq(&third, &rebuilt_third));
+        assert_position_bits(third.interpolate(0.8), rebuilt_third.interpolate(0.8));
         assert_position_bits(original, base.interpolate(0.8));
         let first_output = first.interpolate(0.8);
         let weak_first = Arc::downgrade(&first);
@@ -2827,8 +2900,6 @@ mod tests {
         let cursor = dense_cursor(2);
         let timeline = PrecomputedCursorTimeline::new(&cursor, None, None);
         assert!(!timeline.has_smoothing);
-        assert_eq!(timeline.raw_cursor.moves.len(), cursor.moves.len());
-        assert_eq!(timeline.raw_cursor.clicks.len(), cursor.clicks.len());
         for time_secs in [-1.0, 0.0, 0.017, 0.5, 1.0, 2.0, 3.0] {
             assert_position_bits(
                 interpolate_cursor(&cursor, time_secs, None),
@@ -2842,8 +2913,6 @@ mod tests {
         };
         let timeline = PrecomputedCursorTimeline::new(&empty, Some(DEFAULT_CLICK_SPRING), None);
         assert!(!timeline.has_smoothing);
-        assert!(timeline.raw_cursor.moves.is_empty());
-        assert_eq!(timeline.raw_cursor.clicks.len(), 1);
         assert!(timeline.interpolate(0.1).is_none());
     }
 
@@ -2903,8 +2972,6 @@ mod tests {
     fn raw_style_lookup_reuses_smoothed_source_order_without_retaining_events() {
         let cursor = dense_cursor(2);
         let timeline = PrecomputedCursorTimeline::new(&cursor, Some(DEFAULT_CLICK_SPRING), None);
-        assert!(timeline.raw_cursor.moves.is_empty());
-        assert!(timeline.raw_cursor.clicks.is_empty());
         for time in [1.7, 0.4, 2.0, 0.0, -1.0, 0.017, 1.7] {
             assert_position_bits(
                 interpolate_cursor(&cursor, time, None),
@@ -3885,8 +3952,10 @@ mod tests {
                     anchors,
                     &[1500.0],
                 );
-                assert_eq!(built.timeline.len(), plain.timeline.len());
-                for (a, b) in built.timeline.iter().zip(&plain.timeline) {
+                let (built_events, _) = built.materialize_all();
+                let (plain_events, _) = plain.materialize_all();
+                assert_eq!(built_events.len(), plain_events.len());
+                for (a, b) in built_events.iter().zip(&plain_events) {
                     assert_eq!(a.time.to_bits(), b.time.to_bits());
                     assert_eq!(a.position.x.to_bits(), b.position.x.to_bits());
                     assert_eq!(a.position.y.to_bits(), b.position.y.to_bits());
@@ -3896,5 +3965,500 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(interpolate_cursor(&absurd, 1.0, smoothing).is_some());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    fn lazy_reference_fixture() -> (CursorEvents, Vec<f64>) {
+        let mut moves = Vec::new();
+        for index in 0..=480 {
+            let t = index as f64 * 10.0 + if index % 5 == 0 { 0.37 } else { 0.0 };
+            let phase = index as f64 / 37.0;
+            let mut event = cursor_move(
+                t,
+                (0.1 + 0.75 * (phase.sin() * 0.5 + 0.5)).clamp(0.0, 1.0),
+                (0.15 + 0.65 * (phase.cos() * 0.5 + 0.5)).clamp(0.0, 1.0),
+            );
+            event.cursor_id = if (240..310).contains(&index) {
+                "hand".into()
+            } else {
+                "arrow".into()
+            };
+            moves.push(event);
+        }
+        let clicks = vec![
+            click_event(400.0, true),
+            click_event(520.0, false),
+            click_event(1300.0, true),
+            click_event(1360.0, false),
+            click_event(2400.0, true),
+            click_event(2720.0, false),
+            click_event(3400.0, true),
+            click_event(3470.0, false),
+        ];
+        let hover = vec![150.0, 700.0, 905.5, 1800.0, 2500.0, 3900.0, 4800.0];
+        (CursorEvents { moves, clicks }, hover)
+    }
+
+    #[test]
+    fn chunked_lazy_timelines_match_eager_reference_bits_and_any_seek_order() {
+        let (cursor, hover) = lazy_reference_fixture();
+        let smoothing = SpringMassDamperSimulationConfig {
+            tension: 470.0,
+            mass: 3.0,
+            friction: 70.0,
+        };
+        let click_spring = ClickSpringConfig::default();
+        let filtered = filter_cursor_shake(&cursor.moves);
+        let prepared = decimate_cursor_moves(filtered.as_ref());
+        let with_drag = keep_drag_samples(&cursor.moves, &cursor.clicks);
+
+        let mut cases: Vec<(CursorAnchors, SmoothedTimeline)> = Vec::new();
+        for interaction in [false, true] {
+            for hover_enabled in [false, true] {
+                for follow in [
+                    cap_project::CursorFollow::OnPointer,
+                    cap_project::CursorFollow::Trailing,
+                ] {
+                    let anchors = CursorAnchors {
+                        interaction,
+                        hover: hover_enabled,
+                        follow,
+                    };
+                    let hover_slice = if hover_enabled { hover.as_slice() } else { &[] };
+                    let expected = if follow == cap_project::CursorFollow::Trailing {
+                        super::trailing::build_trailing_timeline(
+                            &cursor,
+                            &cursor.moves,
+                            smoothing,
+                            interaction,
+                            hover_slice,
+                        )
+                    } else if interaction {
+                        build_anchored_timeline(
+                            &cursor,
+                            with_drag.as_deref().unwrap_or(prepared.as_ref()),
+                            smoothing,
+                            Some(click_spring),
+                            hover_slice,
+                        )
+                    } else {
+                        build_smoothed_timeline(
+                            &cursor,
+                            prepared.as_ref(),
+                            smoothing,
+                            Some(click_spring),
+                        )
+                    };
+                    cases.push((anchors, expected));
+                }
+            }
+        }
+
+        for (case_index, (anchors, expected)) in cases.iter().enumerate() {
+            let built = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                Some(smoothing),
+                Some(click_spring),
+                *anchors,
+                &hover,
+            );
+            let (actual, actual_ids) = built.materialize_all();
+            assert_eq!(
+                expected.events.len(),
+                actual.len(),
+                "case {case_index} interaction={} hover={} follow={:?}",
+                anchors.interaction,
+                anchors.hover,
+                anchors.follow
+            );
+            for (index, (expected_event, actual_event)) in
+                expected.events.iter().zip(&actual).enumerate()
+            {
+                assert_eq!(
+                    expected_event.time.to_bits(),
+                    actual_event.time.to_bits(),
+                    "case {case_index} {index}"
+                );
+                assert_eq!(
+                    expected_event.position.x.to_bits(),
+                    actual_event.position.x.to_bits(),
+                    "case {case_index} {index} pos.x"
+                );
+                assert_eq!(
+                    expected_event.position.y.to_bits(),
+                    actual_event.position.y.to_bits(),
+                    "case {case_index} {index} pos.y"
+                );
+                assert_eq!(
+                    expected_event.velocity.x.to_bits(),
+                    actual_event.velocity.x.to_bits(),
+                    "case {case_index} {index} vel.x"
+                );
+                assert_eq!(
+                    expected_event.velocity.y.to_bits(),
+                    actual_event.velocity.y.to_bits(),
+                    "case {case_index} {index} vel.y"
+                );
+                assert_eq!(
+                    expected.cursor_ids[expected_event.cursor_id as usize],
+                    actual_ids[actual_event.cursor_id as usize],
+                    "case {case_index} {index} id"
+                );
+            }
+            let queries: Vec<f32> = (0..1500)
+                .map(|index| {
+                    let mixed = (index as u64 * 2_654_435_761 + 12345) % 100_000;
+                    (mixed as f32 / 100_000.0) * 6.5 - 0.3
+                })
+                .collect();
+            let mut ascending = queries.clone();
+            ascending.sort_by(f32::total_cmp);
+            let reversed: Vec<f32> = queries.iter().rev().copied().collect();
+            let lazy_random = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                Some(smoothing),
+                Some(click_spring),
+                *anchors,
+                &hover,
+            );
+            let lazy_ordered = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                Some(smoothing),
+                Some(click_spring),
+                *anchors,
+                &hover,
+            );
+            for time in queries.iter().rev().copied() {
+                let oracle = interpolate_timeline(
+                    &expected.events,
+                    &expected.cursor_ids,
+                    (time * 1000.0) as f64,
+                );
+                assert_position_bits(oracle, lazy_random.interpolate(time));
+            }
+            for time in ascending.iter().copied() {
+                let oracle = interpolate_timeline(
+                    &expected.events,
+                    &expected.cursor_ids,
+                    (time * 1000.0) as f64,
+                );
+                let ordered = lazy_ordered.interpolate(time);
+                assert_position_bits(oracle, ordered);
+            }
+            for time in reversed {
+                let oracle = interpolate_timeline(
+                    &expected.events,
+                    &expected.cursor_ids,
+                    (time * 1000.0) as f64,
+                );
+                assert_position_bits(oracle, built.interpolate(time));
+            }
+            let _ = case_index;
+        }
+    }
+
+    fn bench_cursor_events(hours: u64, hover_count: usize) -> (CursorEvents, Vec<f64>) {
+        let duration_ms = (hours as f64) * 3_600_000.0;
+        let step_ms = 1000.0 / 60.0;
+        let move_count = (duration_ms / step_ms).floor() as usize + 1;
+        let mut moves = Vec::with_capacity(move_count);
+        for index in 0..move_count {
+            let t = index as f64 * step_ms;
+            let phase = (t / 4000.0).sin() * 0.5 + 0.5;
+            let phase_y = (t / 5300.0).cos() * 0.5 + 0.5;
+            moves.push(CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "primary".into(),
+                time_ms: t,
+                x: 0.08 + phase * 0.84,
+                y: 0.08 + phase_y * 0.84,
+            });
+        }
+        let mut clicks = Vec::new();
+        let mut t = 1500.0;
+        while t + 80.0 < duration_ms {
+            clicks.push(CursorClickEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "primary".into(),
+                cursor_num: 1,
+                time_ms: t,
+                down: true,
+            });
+            clicks.push(CursorClickEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "primary".into(),
+                cursor_num: 1,
+                time_ms: t + 80.0,
+                down: false,
+            });
+            t += 3000.0;
+        }
+        let hover = if hover_count == 0 {
+            Vec::new()
+        } else {
+            (0..hover_count)
+                .map(|index| 250.0 + (index as f64 + 0.5) * duration_ms / hover_count as f64)
+                .collect()
+        };
+        (CursorEvents { moves, clicks }, hover)
+    }
+
+    #[test]
+    fn shared_timelines_reuse_and_track_hover_generations() {
+        let (cursor_events, hover_times) = lazy_reference_fixture();
+        let cursor = Arc::new(cursor_events);
+        let hover = Arc::new(HoverChanges::new(hover_times));
+        let smoothing = SpringMassDamperSimulationConfig {
+            tension: 470.0,
+            mass: 3.0,
+            friction: 70.0,
+        };
+        let click = ClickSpringConfig::default();
+        let anchors = CursorAnchors {
+            interaction: true,
+            hover: true,
+            follow: cap_project::CursorFollow::Trailing,
+        };
+        let first = PrecomputedCursorTimeline::shared_with_arc(
+            &cursor,
+            &hover,
+            Some(smoothing),
+            Some(click),
+            anchors,
+        );
+        let chunks: Vec<_> = (0..4)
+            .map(|_| {
+                PrecomputedCursorTimeline::shared_with_arc(
+                    &cursor,
+                    &hover,
+                    Some(smoothing),
+                    Some(click),
+                    anchors,
+                )
+            })
+            .collect();
+        for chunk in &chunks {
+            assert!(Arc::ptr_eq(&first, chunk));
+        }
+        for chunk in &chunks {
+            let _ = chunk.interpolate(0.0);
+        }
+        assert_eq!(first.engine_init_count(), 1);
+        let fresh = PrecomputedCursorTimeline::new_with_anchors_arc(
+            Arc::clone(&cursor),
+            Some(smoothing),
+            Some(click),
+            anchors,
+            &hover.times_ms(),
+        );
+        for time in [0.0, 0.25, 0.9, 1.7, 3.2, 5.5] {
+            assert_position_bits(fresh.interpolate(time), first.interpolate(time));
+        }
+        hover.replace(vec![200.0, 900.0]);
+        let replaced = PrecomputedCursorTimeline::shared_with_arc(
+            &cursor,
+            &hover,
+            Some(smoothing),
+            Some(click),
+            anchors,
+        );
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        let reused = PrecomputedCursorTimeline::shared_with_arc(
+            &cursor,
+            &hover,
+            Some(smoothing),
+            Some(click),
+            anchors,
+        );
+        assert!(Arc::ptr_eq(&replaced, &reused));
+    }
+
+    fn bench_percentile_ms(values: &mut [f64], quantile: f64) -> f64 {
+        values.sort_by(f64::total_cmp);
+        let index = ((values.len().saturating_sub(1)) as f64 * quantile).round() as usize;
+        values[index]
+    }
+
+    fn current_rss_mb() -> f64 {
+        std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|text| text.trim().parse::<f64>().ok())
+            .map_or(0.0, |kib| kib / 1024.0)
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_cursor_fixture_build() {
+        let hours_list: Vec<u64> = std::env::var("CAP_CURSOR_BENCH_HOURS")
+            .unwrap_or_else(|_| "1,8".into())
+            .split(',')
+            .filter_map(|value| value.trim().parse().ok())
+            .collect();
+        let hover_override: Option<usize> = std::env::var("CAP_CURSOR_BENCH_HOVER")
+            .ok()
+            .and_then(|value| value.parse().ok());
+        let follow = std::env::var("CAP_CURSOR_BENCH_FOLLOW").unwrap_or_else(|_| "trailing".into());
+        let interaction = std::env::var("CAP_CURSOR_BENCH_INTERACTION")
+            .map(|value| value != "0")
+            .unwrap_or(true);
+        let iters: usize = std::env::var("CAP_CURSOR_BENCH_ITERS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(3)
+            .max(1);
+        let query_count: usize = std::env::var("CAP_CURSOR_BENCH_QUERIES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1000);
+        let smoothing = SpringMassDamperSimulationConfig {
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        };
+        let click = ClickSpringConfig::default();
+        for hours in hours_list {
+            let hover_count = hover_override.unwrap_or(((hours * 6250) as usize).min(50_000));
+            let (cursor_events, hover_times) = bench_cursor_events(hours, hover_count);
+            let move_count = cursor_events.moves.len();
+            let click_count = cursor_events.clicks.len();
+            let duration_secs = hours as f64 * 3600.0;
+            let cursor = Arc::new(cursor_events);
+            let hover = Arc::new(HoverChanges::new(hover_times.clone()));
+            let anchors = CursorAnchors {
+                interaction,
+                hover: hover_count > 0,
+                follow: if follow == "trailing" {
+                    cap_project::CursorFollow::Trailing
+                } else {
+                    cap_project::CursorFollow::OnPointer
+                },
+            };
+
+            let mut construct_ms = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let started = std::time::Instant::now();
+                let built = PrecomputedCursorTimeline::new_with_anchors_arc(
+                    Arc::clone(&cursor),
+                    Some(smoothing),
+                    Some(click),
+                    anchors,
+                    &hover_times,
+                );
+                construct_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                drop(built);
+            }
+            let ref_started = std::time::Instant::now();
+            let ref_built = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                Some(smoothing),
+                Some(click),
+                anchors,
+                &hover_times,
+            );
+            let ref_construct_ms = ref_started.elapsed().as_secs_f64() * 1000.0;
+            drop(ref_built);
+
+            let mut first_lookup_ms = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let started = std::time::Instant::now();
+                let fresh = PrecomputedCursorTimeline::new_with_anchors_arc(
+                    Arc::clone(&cursor),
+                    Some(smoothing),
+                    Some(click),
+                    anchors,
+                    &hover_times,
+                );
+                let _ = fresh.interpolate(0.0);
+                first_lookup_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+
+            let shared = PrecomputedCursorTimeline::shared_with_arc(
+                &cursor,
+                &hover,
+                Some(smoothing),
+                Some(click),
+                anchors,
+            );
+            let chunks: Vec<_> = (0..4)
+                .map(|_| {
+                    PrecomputedCursorTimeline::shared_with_arc(
+                        &cursor,
+                        &hover,
+                        Some(smoothing),
+                        Some(click),
+                        anchors,
+                    )
+                })
+                .collect();
+            let turbo_started = std::time::Instant::now();
+            for chunk in &chunks {
+                let _ = chunk.interpolate(0.0);
+            }
+            let turbo_share_us = turbo_started.elapsed().as_secs_f64() * 1e6;
+            let turbo_distinct = chunks
+                .iter()
+                .filter(|chunk| !Arc::ptr_eq(chunk, &chunks[0]))
+                .count()
+                + 1;
+            let turbo_inits = chunks[0].engine_init_count();
+            let _ = Arc::ptr_eq(&shared, &chunks[0]);
+
+            let cold_mid = PrecomputedCursorTimeline::new_with_anchors_arc(
+                Arc::clone(&cursor),
+                Some(smoothing),
+                Some(click),
+                anchors,
+                &hover_times,
+            );
+            let cold_mid_started = std::time::Instant::now();
+            let cold_mid_checksum = cold_mid
+                .interpolate((duration_secs * 0.5) as f32)
+                .map_or(0.0, |cursor| cursor.position.coord.x);
+            let cold_mid_ms = cold_mid_started.elapsed().as_secs_f64() * 1000.0;
+            let cold_mid_chunks = cold_mid.materialized_chunks();
+            drop(cold_mid);
+
+            let mut seek_us = Vec::with_capacity(query_count);
+            let query_started = std::time::Instant::now();
+            let mut checksum = cold_mid_checksum;
+            let mut max_time_secs = 0.0f64;
+            for step in 0..query_count {
+                let mixed = (step as u64 * 2_654_435_761 + 12_345) % 1_000_000;
+                let time = mixed as f64 / 1_000_000.0 * duration_secs;
+                max_time_secs = max_time_secs.max(time);
+                let started = std::time::Instant::now();
+                if let Some(interpolated) = shared.interpolate(time as f32) {
+                    checksum += interpolated.position.coord.x;
+                }
+                seek_us.push(started.elapsed().as_secs_f64() * 1e6);
+            }
+            let seek_total_ms = query_started.elapsed().as_secs_f64() * 1000.0;
+            let seek_p50_us = bench_percentile_ms(&mut seek_us, 0.5);
+            let seek_p99_us = bench_percentile_ms(&mut seek_us, 0.99);
+            let seek_max_us = seek_us.last().copied().unwrap_or(0.0);
+            let mut warm_seek_us = Vec::with_capacity(query_count);
+            for step in 0..query_count {
+                let mixed = ((step + 7) as u64 * 2_654_435_761 + 54_321) % 1_000_000;
+                let time = (mixed as f64 / 1_000_000.0) * max_time_secs;
+                let started = std::time::Instant::now();
+                if let Some(interpolated) = shared.interpolate(time as f32) {
+                    checksum += interpolated.position.coord.x;
+                }
+                warm_seek_us.push(started.elapsed().as_secs_f64() * 1e6);
+            }
+            let warm_seek_p50_us = bench_percentile_ms(&mut warm_seek_us, 0.5);
+            let warm_seek_p99_us = bench_percentile_ms(&mut warm_seek_us, 0.99);
+            let materialized_chunks = shared.materialized_chunks();
+            let rss_mb = current_rss_mb();
+            let construct_p50 = bench_percentile_ms(&mut construct_ms, 0.5);
+            let construct_p95 = bench_percentile_ms(&mut construct_ms, 0.95);
+            let first_lookup_p50 = bench_percentile_ms(&mut first_lookup_ms, 0.5);
+            let first_lookup_p95 = bench_percentile_ms(&mut first_lookup_ms, 0.95);
+            println!(
+                "cursor_bench hours={hours} moves={move_count} clicks={click_count} hover={hover_count} follow={follow} interaction={interaction} construct_p50_ms={construct_p50:.4} construct_p95_ms={construct_p95:.4} ref_construct_ms={ref_construct_ms:.3} first_lookup_p50_ms={first_lookup_p50:.3} first_lookup_p95_ms={first_lookup_p95:.3} cold_mid_seek_ms={cold_mid_ms:.3} cold_mid_chunks={cold_mid_chunks} seek_queries={query_count} seek_total_ms={seek_total_ms:.3} seek_p50_us={seek_p50_us:.3} seek_p99_us={seek_p99_us:.3} seek_max_us={seek_max_us:.3} warm_seek_p50_us={warm_seek_p50_us:.3} warm_seek_p99_us={warm_seek_p99_us:.3} materialized_chunks={materialized_chunks} turbo_chunks=4 turbo_distinct_timelines={turbo_distinct} turbo_engine_inits={turbo_inits} turbo_share_us={turbo_share_us:.3} rss_mb={rss_mb:.1} checksum={checksum:.6}"
+            );
+        }
     }
 }

@@ -1461,13 +1461,13 @@ pub async fn render_video_to_channel(
     let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = render_segments
         .iter()
         .map(|segment| {
-            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+            PrecomputedCursorTimeline::shared_with_arc(
                 &segment.cursor,
+                &segment.hover_changes,
                 cursor_smoothing,
                 Some(click_spring),
                 CursorAnchors::from_config(&project.cursor),
-                &segment.hover_changes.times_ms(),
-            ))
+            )
         })
         .collect();
 
@@ -2069,13 +2069,13 @@ pub async fn render_video_to_channel_nv12(
     let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = render_segments
         .iter()
         .map(|segment| {
-            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+            PrecomputedCursorTimeline::shared_with_arc(
                 &segment.cursor,
+                &segment.hover_changes,
                 cursor_smoothing,
                 Some(click_spring),
                 CursorAnchors::from_config(&project.cursor),
-                &segment.hover_changes.times_ms(),
-            ))
+            )
         })
         .collect();
 

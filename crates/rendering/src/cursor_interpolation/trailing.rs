@@ -13,6 +13,9 @@
 
 use cap_project::{CursorEvents, CursorMoveEvent, XY};
 
+use super::lazy::{Chunk, ChunkBuilder, TimedSample, VirtualSampler};
+use super::source::{IdTable, Source};
+
 use super::{
     ANCHOR_ACCEPTED_ERROR_RATIO, ANCHOR_GROUP_GAP_MS as GROUP_GAP_MS,
     ANCHOR_LEAD_DECAY_PER_MS as LEAD_DECAY_PER_MS, ANCHOR_SPEED_LEVELS, AnchorKind, CursorIdIndex,
@@ -67,42 +70,121 @@ struct Path {
 
 impl Path {
     fn new(samples: Vec<Sample>) -> Self {
+        let moving = Self::moving_of(&samples);
+        Self { samples, moving }
+    }
+
+    pub(super) fn from_source(source: super::source::Source, width: f64, height: f64) -> Self {
+        let mut samples: Vec<Sample> = match &source {
+            super::source::Source::Full(cursor) => cursor
+                .moves
+                .iter()
+                .filter(|event| event.time_ms.is_finite())
+                .map(|event| Sample {
+                    t: event.time_ms,
+                    x: event.x * width,
+                    y: event.y * height,
+                })
+                .collect(),
+            super::source::Source::Compact(cursor) => (0..cursor.times.len())
+                .filter(|&index| cursor.times[index].is_finite())
+                .map(|index| Sample {
+                    t: cursor.times[index],
+                    x: cursor.xs[index] * width,
+                    y: cursor.ys[index] * height,
+                })
+                .collect(),
+        };
+        if !samples.is_sorted_by(|a, b| a.t.total_cmp(&b.t) != std::cmp::Ordering::Greater) {
+            samples.sort_by(|a, b| a.t.total_cmp(&b.t));
+        }
+        Self::new(samples)
+    }
+
+    fn moving_of(samples: &[Sample]) -> Vec<(f64, f64)> {
         let mut moving: Vec<(f64, f64)> = Vec::new();
         for pair in samples.windows(2) {
-            let (previous, current) = (pair[0], pair[1]);
-            if previous.x == current.x && previous.y == current.y {
-                continue;
-            }
-            let start = if current.t - previous.t <= HOLD_GAP_MS {
-                previous.t
-            } else {
-                current.t
-            };
-            match moving.last_mut() {
-                Some(last) if last.1 >= start => last.1 = last.1.max(current.t),
-                _ => moving.push((start, current.t.max(start + 1e-6))),
-            }
+            append_moving_span(&mut moving, pair[0], pair[1]);
         }
-        Self { samples, moving }
+        moving
     }
 
     fn start_ms(&self) -> f64 {
         self.samples[0].t
     }
 
-    fn position_at(&self, t: f64) -> (f64, f64) {
-        let next = self.samples.partition_point(|sample| sample.t <= t);
-        let Some(index) = next.checked_sub(1) else {
-            return (self.samples[0].x, self.samples[0].y);
-        };
-        let a = self.samples[index];
-        match self.samples.get(next) {
-            Some(b) if b.t - a.t <= HOLD_GAP_MS && b.t != a.t => {
-                let u = (t - a.t) / (b.t - a.t);
-                (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u)
-            }
-            _ => (a.x, a.y),
+    fn last_ms(&self) -> f64 {
+        self.samples[self.samples.len() - 1].t
+    }
+
+    fn hint_for(&self, t: f64) -> usize {
+        if t.is_nan() {
+            return 0;
         }
+        let count = self.partition_count(t);
+        count.saturating_sub(1)
+    }
+
+    fn partition_count(&self, t: f64) -> usize {
+        let mut low = 0usize;
+        let mut high = self.samples.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.samples[mid].t <= t {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        low
+    }
+
+    fn position_at(&self, t: f64) -> (f64, f64) {
+        let next = self.partition_count(t);
+        if next == 0 {
+            let sample = self.samples[0];
+            return (sample.x, sample.y);
+        }
+        let a = self.samples[next - 1];
+        if next < self.samples.len() {
+            let b = self.samples[next];
+            if b.t - a.t <= HOLD_GAP_MS && b.t != a.t {
+                let u = (t - a.t) / (b.t - a.t);
+                return (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u);
+            }
+        }
+        (a.x, a.y)
+    }
+
+    #[inline]
+    fn position_at_hinted(&self, t: f64, hint: &mut usize) -> (f64, f64) {
+        let len = self.samples.len();
+        let next = if t.is_nan() {
+            0
+        } else {
+            let mut idx = (*hint).min(len.saturating_sub(1));
+            while idx > 0 && self.samples[idx].t > t {
+                idx -= 1;
+            }
+            while idx + 1 < len && self.samples[idx + 1].t <= t {
+                idx += 1;
+            }
+            *hint = idx;
+            if self.samples[0].t > t { 0 } else { idx + 1 }
+        };
+        if next == 0 {
+            let sample = self.samples[0];
+            return (sample.x, sample.y);
+        }
+        let a = self.samples[next - 1];
+        if next < len {
+            let b = self.samples[next];
+            if b.t - a.t <= HOLD_GAP_MS && b.t != a.t {
+                let u = (t - a.t) / (b.t - a.t);
+                return (a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u);
+            }
+        }
+        (a.x, a.y)
     }
 
     /// The moving span starting at `t`, or else the last one starting before.
@@ -128,6 +210,21 @@ impl Path {
             .checked_sub(1)
             .map_or(f64::NEG_INFINITY, |previous| self.moving[previous].1);
         Some((start, self.moving[index].0))
+    }
+}
+
+fn append_moving_span(moving: &mut Vec<(f64, f64)>, previous: Sample, current: Sample) {
+    if previous.x == current.x && previous.y == current.y {
+        return;
+    }
+    let start = if current.t - previous.t <= HOLD_GAP_MS {
+        previous.t
+    } else {
+        current.t
+    };
+    match moving.last_mut() {
+        Some(last) if last.1 >= start => last.1 = last.1.max(current.t),
+        _ => moving.push((start, current.t.max(start + 1e-6))),
     }
 }
 
@@ -258,6 +355,7 @@ impl<'a> Speed<'a> {
         }
     }
 
+    #[cfg(test)]
     fn at(&self, t: f64) -> f64 {
         let covering = self.committed[..self
             .committed
@@ -291,6 +389,89 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LeadCursor<'a> {
+    lead: Lead<'a>,
+    committed: usize,
+    extra: usize,
+}
+
+impl<'a> LeadCursor<'a> {
+    fn new(lead: Lead<'a>, t: f64) -> Self {
+        let committed = lead.committed.partition_point(|knot| knot.0 <= t);
+        let extra = lead.extra.partition_point(|knot| knot.0 <= t);
+        Self {
+            lead,
+            committed,
+            extra,
+        }
+    }
+
+    #[inline]
+    fn at(&mut self, t: f64) -> f64 {
+        let committed_len = self.lead.committed.len();
+        while self.committed < committed_len && self.lead.committed[self.committed].0 <= t {
+            self.committed += 1;
+        }
+        while self.committed > 0 && self.lead.committed[self.committed - 1].0 > t {
+            self.committed -= 1;
+        }
+        let extra_len = self.lead.extra.len();
+        while self.extra < extra_len && self.lead.extra[self.extra].0 <= t {
+            self.extra += 1;
+        }
+        while self.extra > 0 && self.lead.extra[self.extra - 1].0 > t {
+            self.extra -= 1;
+        }
+        let next = self.committed + self.extra;
+        let Some(a) = next.checked_sub(1).and_then(|index| self.lead.knot(index)) else {
+            return 0.0;
+        };
+        let planned = match self.lead.knot(next) {
+            Some(b) if b.0 != a.0 => a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0),
+            _ => a.1,
+        };
+        planned.max(0.0)
+    }
+}
+
+struct SpeedCursor<'a> {
+    speed: Speed<'a>,
+    committed: usize,
+}
+
+impl<'a> SpeedCursor<'a> {
+    fn new(speed: Speed<'a>, t: f64) -> Self {
+        let committed = speed
+            .committed
+            .partition_point(|bump| bump.ramp_in_start <= t);
+        Self { speed, committed }
+    }
+
+    #[inline]
+    fn at(&mut self, t: f64) -> f64 {
+        let len = self.speed.committed.len();
+        while self.committed < len && self.speed.committed[self.committed].ramp_in_start <= t {
+            self.committed += 1;
+        }
+        while self.committed > 0 && self.speed.committed[self.committed - 1].ramp_in_start > t {
+            self.committed -= 1;
+        }
+        let mut covering = self.speed.committed[..self.committed]
+            .iter()
+            .rev()
+            .take_while(|bump| bump.ramp_in_start >= t - self.speed.longest)
+            .chain(self.speed.candidate)
+            .filter(|bump| bump.covers(t))
+            .map(|bump| bump.log_speed_at(t));
+        let max_log = match covering.next() {
+            Some(first) => covering.fold(first, f64::max),
+            None => 0.0,
+        };
+        max_log.exp()
+    }
+}
+
 struct Spring<'a> {
     path: &'a Path,
     tension: f64,
@@ -312,7 +493,7 @@ impl Spring<'_> {
     /// its target faster than the undamped spring would carry it there, it
     /// is critically damped, so the cursor never overshoots the pointer.
     /// `on_ms` sees the state at every whole ms reached.
-    fn run(
+    fn run<const EMIT: bool>(
         &self,
         lead: Lead,
         speed: Speed,
@@ -324,17 +505,22 @@ impl Spring<'_> {
         let mut t = from;
         let mut bucket = f64::NAN;
         let (mut tension, mut friction, mut omega, mut critical) = (0.0, 0.0, 0.0, 0.0);
+        let mut path_hint = self.path.hint_for(from + lead.at(from));
+        let mut lead_at = LeadCursor::new(lead, from);
+        let mut speed_at = SpeedCursor::new(speed, from);
         while t < to {
             let next = to.min(t.floor() + 1.0);
             let dt = next - t;
-            let (tx, ty) = self.path.position_at(next + lead.at(next));
+            let (tx, ty) = self
+                .path
+                .position_at_hinted(next + lead_at.at(next), &mut path_hint);
             if self.mass <= 0.0 || self.tension <= 0.0 {
                 state = State::resting_at((tx, ty));
             } else if !(state.x == tx && state.y == ty && state.vx == 0.0 && state.vy == 0.0) {
-                let step_bucket = (next / SPEED_BUCKET_MS).floor() * SPEED_BUCKET_MS;
-                if step_bucket != bucket {
+                if bucket.is_nan() || next >= bucket + SPEED_BUCKET_MS {
+                    let step_bucket = (next / SPEED_BUCKET_MS).floor() * SPEED_BUCKET_MS;
                     bucket = step_bucket;
-                    let s = speed.at(step_bucket);
+                    let s = speed_at.at(step_bucket);
                     tension = self.tension * s * s;
                     friction = self.friction * s;
                     omega = (tension / self.mass).sqrt();
@@ -364,7 +550,7 @@ impl Spring<'_> {
                 }
             }
             t = next;
-            if t == t.floor() {
+            if EMIT && t == t.floor() {
                 on_ms(t, state);
             }
         }
@@ -627,7 +813,7 @@ impl<'a> GroupPlan<'a> {
         for &(time, tolerance) in &self.group.points {
             state = self
                 .spring
-                .run(lead, speed_schedule, from, time, state, |_, _| {});
+                .run::<false>(lead, speed_schedule, from, time, state, |_, _| {});
             from = time;
             let (px, py) = self.path().position_at(time);
             let error = (state.x - px).hypot(state.y - py);
@@ -651,7 +837,7 @@ impl<'a> GroupPlan<'a> {
             let decay = lead_decay(self.path(), self.anchor_ms, self.anchor_lead_ms);
             let lead = Lead::new(self.lead, &decay);
             let speed = Speed::new(self.speed, None);
-            let first = self.spring.run(
+            let first = self.spring.run::<false>(
                 lead,
                 speed,
                 self.anchor_ms,
@@ -662,11 +848,16 @@ impl<'a> GroupPlan<'a> {
             let count = (self.group.start.ceil() - self.window_start + 1.0).max(1.0) as usize;
             let mut states = Vec::with_capacity(count);
             states.push(first);
-            let mut state = first;
-            for index in 1..count {
-                let at = self.window_start + index as f64;
-                state = self.spring.run(lead, speed, at - 1.0, at, state, |_, _| {});
-                states.push(state);
+            if count > 1 {
+                let end = self.window_start + (count - 1) as f64;
+                let mut index = 1usize;
+                self.spring
+                    .run::<true>(lead, speed, self.window_start, end, first, |_, state| {
+                        if index < count {
+                            states.push(state);
+                        }
+                        index += 1;
+                    });
             }
             self.committed_states = Some(states);
         }
@@ -848,7 +1039,7 @@ pub(super) fn build_trailing_timeline(
     while t < settle_deadline {
         let to = (t + chunk_ms).min(settle_deadline);
         let mut settled_at = None;
-        state = spring.run(lead_view, speed_view, t, to, state, |time, current| {
+        state = spring.run::<true>(lead_view, speed_view, t, to, state, |time, current| {
             let step_time = |step: usize| step as f64 * SIMULATION_STEP_MS;
             while step_time(next_step) <= time {
                 let at = step_time(next_step);
@@ -1161,6 +1352,793 @@ fn plan(spring: &Spring, mut groups: Vec<Group>, origin: f64) -> (Vec<Knot>, Vec
     });
     lead.extend(lead_decay(path, end_ms, end_lead_ms));
     (lead, speed)
+}
+
+const TRAILING_CHUNK_MS: i64 = 250;
+const PLAN_LOOKAHEAD_MS: f64 = 2000.0;
+
+struct LazyCommitted {
+    group: Group,
+    choice: Choice,
+    lead_before: usize,
+    speed_inserted: Option<usize>,
+}
+
+struct LazyPlan {
+    groups: Vec<Group>,
+    index: usize,
+    lead: Vec<Knot>,
+    speed: Vec<SpeedBump>,
+    last: Option<LazyCommitted>,
+}
+
+struct TrailingPrepared {
+    source: Source,
+    path: Path,
+    end_time_ms: f64,
+    origin: f64,
+    origin_ms: i64,
+    settle_deadline: f64,
+    settle_after: f64,
+    tension: f64,
+    friction: f64,
+    mass: f64,
+    landings: Vec<Landing>,
+}
+
+#[derive(Clone, Copy)]
+struct TrailingCheckpoint {
+    t: f64,
+    state: State,
+    previous: (f64, State),
+    next_step: usize,
+    cid_hint: usize,
+}
+
+pub(super) struct TrailingEngine {
+    prepared: TrailingPrepared,
+    plan: LazyPlan,
+    ids: IdTable,
+    chunks: Vec<Option<std::sync::Arc<Chunk>>>,
+    checkpoints: Vec<Option<TrailingCheckpoint>>,
+    ended_chunk: Option<usize>,
+    ended_count: Option<usize>,
+    max_index_bound: usize,
+}
+
+fn is_primary(cursor_num: u8) -> bool {
+    cursor_num <= 1
+}
+
+fn interaction_anchors_source(
+    source: &Source,
+    start_ms: f64,
+    end_ms: f64,
+) -> Vec<super::InteractionAnchor> {
+    let mut anchors = Vec::new();
+    let mut push = |time_ms: f64, kind: super::AnchorKind| {
+        if time_ms.is_finite() && time_ms >= start_ms && time_ms <= end_ms {
+            anchors.push(super::InteractionAnchor {
+                time_ms,
+                tolerance: kind.tolerance(),
+                kind,
+            });
+        }
+    };
+    for click_index in 0..source.click_len() {
+        let click = source.click_at(click_index);
+        push(click.time_ms, super::AnchorKind::Click);
+    }
+    let mut drags = Vec::new();
+    let mut sorted_clicks: Vec<(f64, bool)> = (0..source.click_len())
+        .filter_map(|index| {
+            let click = source.click_at(index);
+            is_primary(click.cursor_num).then_some((click.time_ms, click.down))
+        })
+        .collect();
+    sorted_clicks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut drag_start = None;
+    for (time_ms, down) in sorted_clicks {
+        match (down, drag_start) {
+            (true, None) => drag_start = Some(time_ms),
+            (false, Some(start)) => {
+                drags.push((start, time_ms));
+                drag_start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = drag_start {
+        drags.push((start, f64::INFINITY));
+    }
+
+    let mut drag_index = 0usize;
+    let mut previous_id: Option<usize> = None;
+    let move_len = source.move_len();
+    for index in 0..move_len {
+        let event_time = source.move_time(index);
+        if let Some(previous) = previous_id
+            && source.move_cursor_id(previous) != source.move_cursor_id(index)
+        {
+            push(event_time, super::AnchorKind::CursorImage);
+        }
+        previous_id = Some(index);
+        while drags
+            .get(drag_index)
+            .is_some_and(|&(_, end)| end <= event_time)
+        {
+            drag_index += 1;
+        }
+        if drags
+            .get(drag_index)
+            .is_some_and(|&(start, _)| start < event_time)
+        {
+            push(event_time, super::AnchorKind::Drag);
+        }
+    }
+    anchors.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+    anchors
+}
+
+fn plan_tail_decay(path: &Path, plan: &LazyPlan) -> Vec<Knot> {
+    match &plan.last {
+        Some(last) => lead_decay(path, last.group.end, last.choice.end_lead_ms()),
+        None => Vec::new(),
+    }
+}
+
+fn ensure_plan_through(prepared: &TrailingPrepared, plan: &mut LazyPlan, time_ms: f64) {
+    while let Some(group_start) = plan.groups.get(plan.index).map(|group| group.start) {
+        let merge_candidate = plan
+            .last
+            .as_ref()
+            .is_some_and(|last| group_start <= last.group.end + MERGE_GAP_MS);
+        if group_start > time_ms + PLAN_LOOKAHEAD_MS && !merge_candidate {
+            break;
+        }
+        let group = plan.groups[plan.index].clone();
+        let spring = Spring {
+            path: &prepared.path,
+            tension: prepared.tension,
+            friction: prepared.friction,
+            mass: prepared.mass,
+        };
+        let anchor_ms = plan
+            .last
+            .as_ref()
+            .map_or(prepared.origin, |last| last.group.end);
+        let anchor_lead_ms = plan
+            .last
+            .as_ref()
+            .map_or(0.0, |last| last.choice.end_lead_ms());
+        let anchor_state = plan.last.as_ref().map_or_else(
+            || State::resting_at(prepared.path.position_at(prepared.origin)),
+            |last| last.choice.end_state,
+        );
+        let choice = GroupPlan::new(
+            &spring,
+            &group,
+            anchor_ms,
+            anchor_lead_ms,
+            anchor_state,
+            &plan.lead,
+            &plan.speed,
+        )
+        .choose();
+        if choice.error_ratio > 1.0
+            && let Some(previous) = plan.last.as_ref()
+            && group.start - previous.group.end <= MERGE_GAP_MS
+        {
+            let previous = plan.last.take().unwrap();
+            plan.lead.truncate(previous.lead_before);
+            if let Some(at) = previous.speed_inserted {
+                plan.speed.remove(at);
+            }
+            let mut points = previous.group.points;
+            points.extend(group.points);
+            plan.groups[plan.index] = Group {
+                start: previous.group.start,
+                end: group.end,
+                points,
+            };
+            continue;
+        }
+        let lead_before = plan.lead.len();
+        plan.lead.extend(choice.knots.iter().copied());
+        let speed_inserted = choice.bump.map(|bump| {
+            let at = plan
+                .speed
+                .partition_point(|existing| existing.ramp_in_start <= bump.ramp_in_start);
+            plan.speed.insert(at, bump);
+            at
+        });
+        plan.last = Some(LazyCommitted {
+            group,
+            choice,
+            lead_before,
+            speed_inserted,
+        });
+        plan.index += 1;
+    }
+}
+
+fn step_time(step: usize) -> f64 {
+    step as f64 * SIMULATION_STEP_MS
+}
+
+fn update_cursor_hint(source: &Source, time_ms: f64, hint: &mut usize) {
+    let len = source.move_len();
+    while *hint > 0 && source.move_time(*hint) > time_ms {
+        *hint -= 1;
+    }
+    while *hint + 1 < len && source.move_time(*hint + 1) <= time_ms {
+        *hint += 1;
+    }
+}
+
+fn run_trailing_chunk(
+    prepared: &TrailingPrepared,
+    plan: &LazyPlan,
+    tail: &[Knot],
+    cp: TrailingCheckpoint,
+    collect: bool,
+    ids: &mut IdTable,
+) -> (Option<std::sync::Arc<Chunk>>, TrailingCheckpoint, bool) {
+    let lead = Lead::new(&plan.lead, tail);
+    let speed = Speed::new(&plan.speed, None);
+    let spring = Spring {
+        path: &prepared.path,
+        tension: prepared.tension,
+        friction: prepared.friction,
+        mass: prepared.mass,
+    };
+    let path = &prepared.path;
+    let source = &prepared.source;
+    let end_time_ms = prepared.end_time_ms;
+    let to = (cp.t + TRAILING_CHUNK_MS as f64).min(prepared.settle_deadline);
+    let mut builder = collect.then(|| ChunkBuilder::new(cp.next_step, 0.0));
+    let mut next_step = cp.next_step;
+    let mut cid_hint = cp.cid_hint;
+    let mut previous = cp.previous;
+    let mut settled = false;
+    let (width, height) = (DISPLAY_POINTS.0, DISPLAY_POINTS.1);
+    let state = spring.run::<true>(lead, speed, cp.t, to, cp.state, |time, current| {
+        while step_time(next_step) <= time {
+            let at = step_time(next_step);
+            let (t0, s0) = previous;
+            let u = if time > t0 {
+                (at - t0) / (time - t0)
+            } else {
+                1.0
+            };
+            let u = u.clamp(0.0, 1.0);
+            let blended = State {
+                x: s0.x + (current.x - s0.x) * u,
+                y: s0.y + (current.y - s0.y) * u,
+                vx: s0.vx + (current.vx - s0.vx) * u,
+                vy: s0.vy + (current.vy - s0.vy) * u,
+            };
+            let clamped = at.min(end_time_ms);
+            update_cursor_hint(source, clamped, &mut cid_hint);
+            if let Some(builder) = builder.as_mut() {
+                let id = ids.intern(source.move_cursor_id(cid_hint));
+                builder.push(
+                    [
+                        (blended.x / width) as f32,
+                        (blended.y / height) as f32,
+                        (blended.vx / width) as f32,
+                        (blended.vy / height) as f32,
+                    ],
+                    id,
+                );
+            }
+            next_step += 1;
+        }
+        previous = (time, current);
+        if !settled && time >= prepared.settle_after && current.vx == 0.0 && current.vy == 0.0 {
+            let target = path.position_at(time + lead.at(time));
+            if current.x == target.0 && current.y == target.1 {
+                settled = true;
+            }
+        }
+    });
+    let ended = settled || to >= prepared.settle_deadline;
+    let next = TrailingCheckpoint {
+        t: to,
+        state,
+        previous,
+        next_step,
+        cid_hint,
+    };
+    (
+        builder.map(|builder| std::sync::Arc::new(builder.finish())),
+        next,
+        ended,
+    )
+}
+
+impl TrailingEngine {
+    pub(super) fn new(
+        source: Source,
+        smoothing_config: SpringMassDamperSimulationConfig,
+        interaction: bool,
+        hover_changes_ms: &[f64],
+    ) -> Self {
+        let path = Path::from_source(source.clone(), DISPLAY_POINTS.0, DISPLAY_POINTS.1);
+        let end_time_ms = (0..source.click_len())
+            .map(|index| source.click_time(index))
+            .filter(|time| time.is_finite())
+            .fold(path.last_ms(), f64::max);
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        let mut landings: Vec<Landing> = Vec::new();
+        if interaction {
+            let anchors = interaction_anchors_source(&source, path.start_ms(), end_time_ms);
+            points.extend(
+                anchors
+                    .iter()
+                    .map(|anchor| (anchor.time_ms, anchor.tolerance)),
+            );
+            landings = landings_of(&anchors);
+            points.extend(
+                hover_changes_ms
+                    .iter()
+                    .filter(|&&time| time >= path.start_ms() && time <= end_time_ms)
+                    .map(|&time| (time, AnchorKind::Hover.tolerance())),
+            );
+        }
+        let origin = path.start_ms().floor().min(0.0);
+        let origin_ms = origin as i64;
+        let settle_deadline = end_time_ms + SPRING_SETTLE_TIMEOUT_MS;
+        let settle_after = landings.last().map_or(end_time_ms, |last| {
+            end_time_ms.max(last.time + LANDING_EASE_MS)
+        });
+        let tension = f64::from(smoothing_config.tension);
+        let friction = f64::from(smoothing_config.friction);
+        let mass = f64::from(smoothing_config.mass);
+        let max_index_bound = ((settle_deadline / SIMULATION_STEP_MS).ceil().max(0.0) as usize) + 4;
+        let prepared = TrailingPrepared {
+            source,
+            path,
+            end_time_ms,
+            origin,
+            origin_ms,
+            settle_deadline,
+            settle_after,
+            tension,
+            friction,
+            mass,
+            landings,
+        };
+        let mut plan = LazyPlan {
+            groups: group_points(points),
+            index: 0,
+            lead: Vec::new(),
+            speed: Vec::new(),
+            last: None,
+        };
+        ensure_plan_through(&prepared, &mut plan, prepared.origin);
+        let tail = plan_tail_decay(&prepared.path, &plan);
+        let lead_view = Lead::new(&plan.lead, &tail);
+        let initial = State::resting_at(
+            prepared
+                .path
+                .position_at(prepared.origin + lead_view.at(prepared.origin)),
+        );
+        Self {
+            prepared,
+            plan,
+            ids: IdTable::new(),
+            chunks: Vec::new(),
+            checkpoints: vec![Some(TrailingCheckpoint {
+                t: origin,
+                state: initial,
+                previous: (origin, initial),
+                next_step: 0,
+                cid_hint: 0,
+            })],
+            ended_chunk: None,
+            ended_count: None,
+            max_index_bound,
+        }
+    }
+
+    fn chunk_id_for_capture(&self, capture_ms: i64) -> usize {
+        let k = (capture_ms - self.prepared.origin_ms - 1).div_euclid(TRAILING_CHUNK_MS);
+        k.max(0) as usize
+    }
+
+    fn chunk_id_for_index(&self, index: usize) -> usize {
+        let raw_time = index as f64 * SIMULATION_STEP_MS;
+        let capture = raw_time.ceil();
+        let capture = if capture.is_finite() {
+            capture.min(i64::MAX as f64) as i64
+        } else {
+            i64::MAX
+        };
+        let capture = capture.max(self.prepared.origin_ms + 1);
+        self.chunk_id_for_capture(capture)
+    }
+
+    fn materialize_chunk(&mut self, k: usize) -> Option<std::sync::Arc<Chunk>> {
+        if let Some(chunk) = self.chunks.get(k).and_then(Option::as_ref) {
+            return Some(std::sync::Arc::clone(chunk));
+        }
+        if let Some(ended_chunk) = self.ended_chunk
+            && k > ended_chunk
+        {
+            return None;
+        }
+        while k >= self.checkpoints.len() && self.ended_count.is_none() {
+            let p = self.checkpoints.len() - 1;
+            let cp = self.checkpoints[p].unwrap();
+            let to = (cp.t + TRAILING_CHUNK_MS as f64).min(self.prepared.settle_deadline);
+            ensure_plan_through(&self.prepared, &mut self.plan, to);
+            let tail = plan_tail_decay(&self.prepared.path, &self.plan);
+            let (_, next, ended) =
+                run_trailing_chunk(&self.prepared, &self.plan, &tail, cp, false, &mut self.ids);
+            if ended {
+                self.ended_chunk = Some(p);
+                self.ended_count = Some(next.next_step);
+                break;
+            }
+            self.checkpoints.push(Some(next));
+        }
+        if k >= self.checkpoints.len() {
+            return None;
+        }
+        let cp = self.checkpoints[k].unwrap();
+        ensure_plan_through(
+            &self.prepared,
+            &mut self.plan,
+            (cp.t + TRAILING_CHUNK_MS as f64).min(self.prepared.settle_deadline),
+        );
+        let tail = plan_tail_decay(&self.prepared.path, &self.plan);
+        let (chunk, next, ended) =
+            run_trailing_chunk(&self.prepared, &self.plan, &tail, cp, true, &mut self.ids);
+        if self.chunks.len() <= k {
+            self.chunks.resize(k + 1, None);
+        }
+        self.chunks[k] = chunk.clone();
+        if k == self.checkpoints.len() - 1 {
+            if ended {
+                self.ended_chunk = Some(k);
+                self.ended_count = Some(next.next_step);
+            } else {
+                self.checkpoints.push(Some(next));
+            }
+        }
+        chunk
+    }
+
+    fn raw_sample(&mut self, index: usize) -> Option<TimedSample> {
+        if let Some(ended_count) = self.ended_count
+            && index >= ended_count
+        {
+            return None;
+        }
+        if index > self.max_index_bound {
+            return None;
+        }
+        let k = self.chunk_id_for_index(index);
+        let chunk = self.materialize_chunk(k)?;
+        let local = index.checked_sub(chunk.start_index)?;
+        if local >= chunk.sample_count() {
+            return None;
+        }
+        let arr = chunk.sample(local);
+        let time = (index as f64 * SIMULATION_STEP_MS) as f32;
+        Some(TimedSample {
+            time,
+            position: [arr[0], arr[1]],
+            velocity: [arr[2], arr[3]],
+            id: chunk.id_at(local),
+        })
+    }
+
+    fn ensure_end(&mut self) {
+        if self.ended_count.is_some() {
+            return;
+        }
+        while self.ended_count.is_none() {
+            let p = self.checkpoints.len() - 1;
+            let cp = self.checkpoints[p].unwrap();
+            let to = (cp.t + TRAILING_CHUNK_MS as f64).min(self.prepared.settle_deadline);
+            ensure_plan_through(&self.prepared, &mut self.plan, to);
+            let tail = plan_tail_decay(&self.prepared.path, &self.plan);
+            let (_, next, ended) =
+                run_trailing_chunk(&self.prepared, &self.plan, &tail, cp, false, &mut self.ids);
+            if ended {
+                self.ended_chunk = Some(p);
+                self.ended_count = Some(next.next_step);
+            } else {
+                self.checkpoints.push(Some(next));
+            }
+        }
+    }
+
+    fn raw_drawn_at(&mut self, time_ms: f64) -> (f64, f64) {
+        let query = time_ms as f32;
+        let max = self.max_index_bound;
+        let mut low = 0usize;
+        let mut high = max;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let time = (mid as f64 * SIMULATION_STEP_MS) as f32;
+            if time <= query {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let next = low;
+        let a_index = next.saturating_sub(1);
+        let a = match self.raw_sample(a_index) {
+            Some(sample) => sample,
+            None => match self.last_raw_or_eased(a_index) {
+                Some(sample) => sample,
+                None => return (0.0, 0.0),
+            },
+        };
+        let b = if next == 0 {
+            a.clone()
+        } else {
+            self.raw_sample(next).unwrap_or_else(|| a.clone())
+        };
+        let span = b.time - a.time;
+        let u = if span > 0.0 {
+            ((query - a.time) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x = a.position[0] + (b.position[0] - a.position[0]) * u;
+        let y = a.position[1] + (b.position[1] - a.position[1]) * u;
+        (
+            f64::from(x) * DISPLAY_POINTS.0,
+            f64::from(y) * DISPLAY_POINTS.1,
+        )
+    }
+
+    fn last_raw_or_eased(&mut self, _index: usize) -> Option<TimedSample> {
+        self.ensure_end();
+        let end = self.ended_count?;
+        if end == 0 {
+            return None;
+        }
+        self.raw_sample(end - 1)
+    }
+
+    fn landing_knot_offset(&mut self, time: f64, full_pt: f64) -> (f64, f64) {
+        let (px, py) = self.prepared.path.position_at(time);
+        let (cx, cy) = self.raw_drawn_at(time);
+        let (dx, dy) = (px - cx, py - cy);
+        let share = (full_pt / dx.hypot(dy)).powi(2).min(1.0);
+        (dx * share, dy * share)
+    }
+
+    fn ease_correction(&mut self, time_ms: f64) -> Option<(f64, f64, f64, f64)> {
+        if self.prepared.landings.is_empty() {
+            return None;
+        }
+        let (lo, hi, prev_before_lo) = {
+            let landings = &self.prepared.landings;
+            let len = landings.len();
+            let p = landings.partition_point(|landing| landing.time <= time_ms);
+            let inside_global = time_ms > landings[0].time - LANDING_EASE_MS
+                && time_ms < landings[len - 1].time + LANDING_EASE_MS;
+            if !inside_global {
+                return None;
+            }
+            if p >= 1 && p < len {
+                let prev = landings[p - 1];
+                let next = landings[p];
+                if next.time - prev.time > 2.0 * LANDING_EASE_MS
+                    && time_ms >= prev.time + LANDING_EASE_MS
+                    && time_ms <= next.time - LANDING_EASE_MS
+                {
+                    return None;
+                }
+            }
+            let joined = |a: usize, b: usize| -> bool {
+                landings[b].time - landings[a].time <= 2.0 * LANDING_EASE_MS
+            };
+            let (lo, hi) = if p == 0 {
+                (0, if len > 1 && joined(0, 1) { 1 } else { 0 })
+            } else if p == len {
+                (
+                    if len > 1 && joined(len - 2, len - 1) {
+                        len - 2
+                    } else {
+                        len - 1
+                    },
+                    len - 1,
+                )
+            } else {
+                let prev_index = p - 1;
+                let next_index = p;
+                let prev = landings[prev_index];
+                let next = landings[next_index];
+                if next.time - prev.time <= 2.0 * LANDING_EASE_MS {
+                    (
+                        if prev_index > 0 && joined(prev_index - 1, prev_index) {
+                            prev_index - 1
+                        } else {
+                            prev_index
+                        },
+                        if next_index + 1 < len && joined(next_index, next_index + 1) {
+                            next_index + 1
+                        } else {
+                            next_index
+                        },
+                    )
+                } else if time_ms < prev.time + LANDING_EASE_MS {
+                    (
+                        if prev_index > 0 && joined(prev_index - 1, prev_index) {
+                            prev_index - 1
+                        } else {
+                            prev_index
+                        },
+                        prev_index,
+                    )
+                } else {
+                    (
+                        next_index,
+                        if next_index + 1 < len && joined(next_index, next_index + 1) {
+                            next_index + 1
+                        } else {
+                            next_index
+                        },
+                    )
+                }
+            };
+            let prev_before_lo = (lo > 0).then(|| landings[lo - 1].time);
+            (lo, hi, prev_before_lo)
+        };
+        let local: Vec<(f64, f64)> = self.prepared.landings[lo..=hi]
+            .iter()
+            .map(|landing| (landing.time, landing.full_pt))
+            .collect();
+        let rest = |time: f64| LandingKnot {
+            time,
+            offset: (0.0, 0.0),
+            slope: (0.0, 0.0),
+            rest: true,
+        };
+        let mut knots: Vec<LandingKnot> = Vec::with_capacity(hi - lo + 7);
+        for (local_index, &(time, full_pt)) in local.iter().enumerate() {
+            let index = lo + local_index;
+            if index == lo {
+                if lo == 0
+                    || prev_before_lo.is_none_or(|previous| time - previous > 2.0 * LANDING_EASE_MS)
+                {
+                    knots.push(rest(time - LANDING_EASE_MS));
+                }
+            } else {
+                let previous_time = local[local_index - 1].0;
+                if time - previous_time > 2.0 * LANDING_EASE_MS {
+                    knots.push(rest(previous_time + LANDING_EASE_MS));
+                    knots.push(rest(time - LANDING_EASE_MS));
+                }
+            }
+            let offset = self.landing_knot_offset(time, full_pt);
+            knots.push(LandingKnot {
+                time,
+                offset,
+                slope: (0.0, 0.0),
+                rest: false,
+            });
+        }
+        knots.push(rest(local.last().unwrap().0 + LANDING_EASE_MS));
+        for index in 1..knots.len() - 1 {
+            if knots[index].rest {
+                continue;
+            }
+            let (before, at, after) = (knots[index - 1], knots[index], knots[index + 1]);
+            let (h0, h1) = (at.time - before.time, after.time - at.time);
+            if h0 == 0.0 || h1 == 0.0 {
+                continue;
+            }
+            let slope = |p0: f64, p1: f64, p2: f64| {
+                let (d0, d1) = ((p1 - p0) / h0, (p2 - p1) / h1);
+                if d0 * d1 <= 0.0 {
+                    return 0.0;
+                }
+                let (w0, w1) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+                (w0 + w1) / (w0 / d0 + w1 / d1)
+            };
+            knots[index].slope = (
+                slope(before.offset.0, at.offset.0, after.offset.0),
+                slope(before.offset.1, at.offset.1, after.offset.1),
+            );
+        }
+        if time_ms <= knots[0].time || time_ms >= knots.last().unwrap().time {
+            return None;
+        }
+        let mut segment = 0usize;
+        while segment + 1 < knots.len() && knots[segment + 1].time <= time_ms {
+            segment += 1;
+        }
+        if segment + 1 >= knots.len() {
+            return None;
+        }
+        let (a, b) = (knots[segment], knots[segment + 1]);
+        let h = b.time - a.time;
+        if h == 0.0 {
+            return None;
+        }
+        let s = (time_ms - a.time) / h;
+        let (s2, s3) = (s * s, s * s * s);
+        let (h00, h10, h01, h11) = (
+            2.0 * s3 - 3.0 * s2 + 1.0,
+            s3 - 2.0 * s2 + s,
+            3.0 * s2 - 2.0 * s3,
+            s3 - s2,
+        );
+        let (d00, d10, d11) = (
+            6.0 * s2 - 6.0 * s,
+            3.0 * s2 - 4.0 * s + 1.0,
+            3.0 * s2 - 2.0 * s,
+        );
+        let hermite = |p0: f64, m0: f64, p1: f64, m1: f64| {
+            (
+                h00 * p0 + h10 * h * m0 + h01 * p1 + h11 * h * m1,
+                d00 * (p0 - p1) / h + d10 * m0 + d11 * m1,
+            )
+        };
+        let (ox, vx) = hermite(a.offset.0, a.slope.0, b.offset.0, b.slope.0);
+        let (oy, vy) = hermite(a.offset.1, a.slope.1, b.offset.1, b.slope.1);
+        Some((ox, oy, vx, vy))
+    }
+
+    fn eased_sample(&mut self, index: usize) -> Option<TimedSample> {
+        let mut sample = self.raw_sample(index)?;
+        if self.prepared.landings.is_empty() {
+            return Some(sample);
+        }
+        let time_ms = f64::from(sample.time);
+        if let Some((ox, oy, vx, vy)) = self.ease_correction(time_ms) {
+            let (width, height) = (DISPLAY_POINTS.0, DISPLAY_POINTS.1);
+            sample.position[0] += (ox / width) as f32;
+            sample.position[1] += (oy / height) as f32;
+            sample.velocity[0] += (vx * 1000.0 / width) as f32;
+            sample.velocity[1] += (vy * 1000.0 / height) as f32;
+        }
+        Some(sample)
+    }
+
+    #[cfg(test)]
+    pub(super) fn materialized_chunks(&self) -> usize {
+        self.chunks.iter().filter(|chunk| chunk.is_some()).count()
+    }
+
+    pub(super) fn interpolate(
+        &mut self,
+        time_ms: f64,
+    ) -> Option<super::InterpolatedCursorPosition> {
+        super::lazy::interpolate_virtual(self, time_ms)
+    }
+}
+
+impl VirtualSampler for TrailingEngine {
+    fn sample(&mut self, index: usize) -> Option<TimedSample> {
+        self.eased_sample(index)
+    }
+
+    fn last(&mut self) -> Option<TimedSample> {
+        self.ensure_end();
+        let end = self.ended_count?;
+        if end == 0 {
+            return None;
+        }
+        self.eased_sample(end - 1)
+    }
+
+    fn id_string(&self, id: u32) -> String {
+        self.ids.string(id).to_owned()
+    }
+
+    fn max_index_bound(&self) -> usize {
+        self.max_index_bound
+    }
 }
 
 #[cfg(test)]

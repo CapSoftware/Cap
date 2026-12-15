@@ -837,7 +837,14 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             settings.force_ffmpeg_decoder,
         ));
     }
-    let extra_segments = futures::future::try_join_all(extra_segments).await?;
+    let mut extra_segments = futures::future::try_join_all(extra_segments).await?;
+    for segments in &mut extra_segments {
+        for (segment, base_segment) in segments.iter_mut().zip(&base.segments) {
+            segment.hover_changes = base_segment.hover_changes.clone();
+            segment.keyboard = base_segment.keyboard.clone();
+            segment.cursor = base_segment.cursor.clone();
+        }
+    }
     if crate::reads_recordings_forward(&base.project_config) {
         for segment in extra_segments.iter().flatten() {
             segment.decoders.prefer_sequential_access();
