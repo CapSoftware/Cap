@@ -88,6 +88,41 @@ struct ClipSpan {
     offset: f64,
 }
 
+const INDEX_THRESHOLD: usize = 16;
+
+fn ordered_spans(spans: &[ClipSpan]) -> bool {
+    let mut previous_end = f64::NEG_INFINITY;
+    spans.iter().all(|span| {
+        let ordered = span.recording_clip == spans[0].recording_clip
+            && span.start >= previous_end
+            && span.end > span.start;
+        previous_end = span.end;
+        ordered
+    })
+}
+
+fn ordered_span<'a>(spans: &'a [ClipSpan], marker: &TimelineMarker) -> Option<&'a ClipSpan> {
+    let time = marker.time;
+    if !time.is_finite() || marker.recording_clip != spans[0].recording_clip {
+        return None;
+    }
+    let i = spans.partition_point(|span| span.end <= time);
+    if let Some(span) = spans.get(i)
+        && time >= span.start
+    {
+        return Some(span);
+    }
+    // Several short clips can end within tolerance. Search for the first
+    // only if the closest preceding end qualifies.
+    if i > 0 && time - spans[i - 1].end <= CLIP_END_TOLERANCE {
+        let first = spans[..i].partition_point(|span| time - span.end > CLIP_END_TOLERANCE);
+        return spans.get(first);
+    }
+    spans
+        .get(i)
+        .filter(|span| (time - span.end).abs() <= CLIP_END_TOLERANCE)
+}
+
 impl TimelineConfiguration {
     fn clip_spans(&self) -> Vec<ClipSpan> {
         let mut spans = Vec::with_capacity(self.segments.len());
@@ -145,15 +180,29 @@ impl TimelineConfiguration {
         }
         let spans = self.clip_spans();
         let holds = self.hold_windows();
-        let mut placed: Vec<PlacedMarker> = markers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, marker)| {
+        if let [marker] = markers {
+            return output_time_in(&spans, &holds, marker.recording_clip, marker.time)
+                .map_or_else(Vec::new, |time| vec![PlacedMarker { index: 0, time }]);
+        }
+        let ordered = spans.len() >= INDEX_THRESHOLD
+            && markers.len() >= INDEX_THRESHOLD
+            && ordered_spans(&spans);
+        let mut placed = Vec::new();
+        for (index, marker) in markers.iter().enumerate() {
+            let time = if ordered {
+                ordered_span(&spans, marker).map(|span| output_time(span, &holds, marker.time))
+            } else {
                 output_time_in(&spans, &holds, marker.recording_clip, marker.time)
-                    .map(|time| PlacedMarker { index, time })
-            })
-            .collect();
-        placed.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
+            };
+            if let Some(time) = time {
+                if placed.is_empty() {
+                    // Bound the first allocation for sparse edits.
+                    placed = Vec::with_capacity(markers.len().min(32));
+                }
+                placed.push(PlacedMarker { index, time });
+            }
+        }
+        placed.sort_unstable_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
         placed
     }
 }
@@ -176,11 +225,14 @@ fn output_time_in(
         .or_else(|| {
             spans
                 .iter()
-                .filter(playable)
-                .find(|span| (source_time - span.end).abs() <= CLIP_END_TOLERANCE)
+                .find(|span| (source_time - span.end).abs() <= CLIP_END_TOLERANCE && playable(span))
         })?;
+    Some(output_time(span, holds, source_time))
+}
+
+fn output_time(span: &ClipSpan, holds: &[(f64, f64)], source_time: f64) -> f64 {
     let gapless = span.offset + (source_time.min(span.end) - span.start) / span.timescale;
-    Some(effective_to_output(holds, gapless.max(0.0)))
+    effective_to_output(holds, gapless.max(0.0))
 }
 
 #[cfg(test)]
@@ -219,6 +271,116 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    fn check_placement(timeline: &TimelineConfiguration, markers: &[TimelineMarker]) {
+        let spans = timeline.clip_spans();
+        let holds = timeline.hold_windows();
+        let mut expected: Vec<_> = markers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, marker)| {
+                output_time_in(&spans, &holds, marker.recording_clip, marker.time)
+                    .map(|time| PlacedMarker { index, time })
+            })
+            .collect();
+        expected.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
+        let actual = timeline.place_markers(markers);
+        let bits = |m: &PlacedMarker| (m.index, m.time.to_bits());
+        assert_eq!(
+            actual.iter().map(bits).collect::<Vec<_>>(),
+            expected.iter().map(bits).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn indexed_placement_preserves_end_tolerance_and_clip_priority() {
+        let us = CLIP_END_TOLERANCE;
+        let mut segments = vec![clip(7, 0.0, us)];
+        segments.extend((1..INDEX_THRESHOLD).map(|i| clip(7, i as f64, i as f64 + 0.5)));
+        let mut config = timeline(segments);
+        let mut markers = vec![marker(7, 0.75); INDEX_THRESHOLD];
+        markers[0].time = (2.0 * us).next_down();
+        markers[1].time = 2.0 * us;
+        markers[2].time = (2.0 * us).next_up();
+        assert_eq!(
+            config.place_markers(&markers),
+            vec![
+                PlacedMarker { index: 0, time: us },
+                PlacedMarker { index: 1, time: us },
+            ]
+        );
+        config.segments[1] = clip(7, us, 1.5 * us);
+        markers[0].time = 1.25 * us;
+        markers[1].time = 1.5 * us;
+        check_placement(&config, &markers);
+    }
+
+    #[test]
+    fn seeded_marker_placement_matches_linear_scan() {
+        let mut seed = 0x5eed_u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        let mut config = timeline(Vec::new());
+        config.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 2.0, "end": 5.0, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        config.transitions = vec![ClipTransition {
+            segment_index: 1,
+            kind: ClipTransitionType::CrossFade,
+            duration: 0.125,
+        }];
+        let base = marker(0, 0.0);
+        for case in 0..4096 {
+            let count = match case {
+                0 => 0,
+                1 => 1,
+                2 => INDEX_THRESHOLD - 1,
+                3 => INDEX_THRESHOLD,
+                _ => INDEX_THRESHOLD + random(64),
+            };
+            let mut end = 0.0;
+            config.segments = (0..count)
+                .map(|_| {
+                    let start = end + [0.0, 0.25, 1e-7][random(3)];
+                    end = start + [1e-7, 0.5, 1.75, 4.0][random(4)];
+                    let mut segment = clip(0, start, end);
+                    segment.timescale = [0.5, 1.0, 1.5, 2.0][random(4)];
+                    segment
+                })
+                .collect();
+            if count > 1 {
+                let i = 1 + random(count - 1);
+                match case % 12 {
+                    4 => config.segments.swap(i - 1, i),
+                    5 => config.segments[i].start = config.segments[i - 1].start,
+                    6 => config.segments[i].recording_clip = 1,
+                    7 => config.segments[i].end = config.segments[i].start,
+                    8 => config.segments[i].start = f64::NAN,
+                    _ => {}
+                }
+            }
+            let mut markers = vec![base.clone(); count];
+            for marker in &mut markers {
+                let segment = &config.segments[random(count)];
+                marker.recording_clip = u32::from(random(8) == 0);
+                marker.time = match random(12) {
+                    0 => f64::NAN,
+                    1 => f64::INFINITY,
+                    2 => segment.start,
+                    3 => segment.end,
+                    4 => segment.end.next_up(),
+                    5 => segment.end.next_down(),
+                    6 => segment.end + CLIP_END_TOLERANCE,
+                    7 => segment.end + 0.05,
+                    _ => (segment.start + segment.end) / 2.0,
+                };
+            }
+            check_placement(&config, &markers);
+        }
     }
 
     #[test]
