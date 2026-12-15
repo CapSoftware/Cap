@@ -22,6 +22,7 @@ impl ProgressiveAudioTestProducer {
                 rx,
                 complete: complete_rx,
                 pending: pending.clone(),
+                path: None,
             },
             Self {
                 pending,
@@ -52,10 +53,16 @@ impl ProgressiveAudioTestProducer {
     pub fn finish(self) -> Result<(), String> {
         let audio = {
             let mut pending = self.pending.lock().map_err(|error| error.to_string())?;
+            let peaks = pending
+                .peaks
+                .take()
+                .map(crate::PeaksAccumulator::finish)
+                .unwrap_or_default();
             Arc::new(DecodedAudio {
                 channels: pending.channels.ok_or("No published audio channels")?,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                peaks: Arc::new(std::sync::OnceLock::from(Arc::new(peaks))),
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };

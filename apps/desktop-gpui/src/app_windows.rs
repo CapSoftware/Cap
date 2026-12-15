@@ -9423,12 +9423,10 @@ fn log_timeline_model(model: &editor_timeline::TimelineModel) {
 ///
 /// Deliberately fire-and-forget, exactly as the frontend's own
 /// `commands.getMicWaveforms().then(setMicWaveforms)` is
-/// (`ED/context.ts:1526-1539`): the decode runs in the background after the
-/// editor opens and may resolve well after the first frame, so nothing waits on
-/// it and a failed track simply renders as an empty waveform. `AudioLoader::get`
-/// awaits a tokio watch channel, so it runs on the tokio runtime; the peak
-/// extraction itself is a per-sample loop over a whole track, which goes to the
-/// background executor rather than the UI thread.
+/// (`ED/context.ts:1526-1539`): the table comes from the persisted peaks
+/// sidecar when present, otherwise from the incremental peaks the progressive
+/// decoder accumulates during its one PCM decode, so a failed track simply
+/// renders as an empty waveform.
 fn load_editor_waveforms(
     instance: Arc<cap_editor::EditorInstance>,
     handle: WindowHandle<EditorWindow>,
@@ -9437,14 +9435,31 @@ fn load_editor_waveforms(
     cx.spawn(async move |cx| {
         let task = cx.update(|cx| {
             gpui_tokio::Tokio::spawn(cx, async move {
-                let mut mic = Vec::with_capacity(instance.segment_medias.len());
-                let mut system = Vec::with_capacity(instance.segment_medias.len());
-                for segment in instance.segment_medias.iter() {
-                    for (loader, out) in [
-                        (&segment.audio, &mut mic),
-                        (&segment.system_audio, &mut system),
-                    ] {
-                        out.push(loader.get().await.ok().flatten());
+                let count = instance.segment_medias.len();
+                let mut slots = Vec::with_capacity(count * 2);
+                for (index, segment) in instance.segment_medias.iter().enumerate() {
+                    slots.push((index, true, segment.audio.clone()));
+                    slots.push((index, false, segment.system_audio.clone()));
+                }
+                let loaded = futures_util::future::join_all(slots.into_iter().map(
+                    |(index, mic, loader)| async move {
+                        let peaks = loader
+                            .peaks()
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| Arc::new(Vec::<f32>::new()));
+                        (index, mic, peaks)
+                    },
+                ))
+                .await;
+                let mut mic = vec![Arc::new(Vec::<f32>::new()); count];
+                let mut system = vec![Arc::new(Vec::<f32>::new()); count];
+                for (index, is_mic, peaks) in loaded {
+                    if is_mic {
+                        mic[index] = peaks;
+                    } else {
+                        system[index] = peaks;
                     }
                 }
                 (mic, system)
@@ -9453,33 +9468,13 @@ fn load_editor_waveforms(
         let Ok((mic, system)) = task.await else {
             return;
         };
-        let peaks = cx
-            .background_executor()
-            .spawn(async move {
-                let [mic, system] = [mic, system].map(|tracks| {
-                    tracks
-                        .into_iter()
-                        .map(|audio| {
-                            Arc::new(match audio {
-                                Some(audio) => editor_timeline::waveform_peaks(
-                                    &audio.sample_slices().collect::<Vec<_>>(),
-                                    audio.channels(),
-                                ),
-                                None => Vec::new(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                (mic, system)
-            })
-            .await;
         let _ = handle.update(cx, |view, window, cx| {
             tracing::info!(
-                mic = peaks.0.iter().filter(|peaks| !peaks.is_empty()).count(),
-                system = peaks.1.iter().filter(|peaks| !peaks.is_empty()).count(),
+                mic = mic.iter().filter(|peaks| !peaks.is_empty()).count(),
+                system = system.iter().filter(|peaks| !peaks.is_empty()).count(),
                 "editor waveforms ready"
             );
-            view.set_waveforms(peaks.0, peaks.1, window, cx)
+            view.set_waveforms(mic, system, window, cx)
         });
     })
     .detach();

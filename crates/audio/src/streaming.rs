@@ -1,4 +1,7 @@
-use crate::audio_data::ResamplerOutput;
+use crate::audio_data::{
+    ResamplerOutput, identity_audio_format, identity_frame_format, interleave_planar_frame,
+    packed_f32_frame_samples,
+};
 use ffmpeg::{ChannelLayout, Error, codec, format, frame::Audio, software::resampling};
 use std::{
     ffi::{CString, c_int, c_void},
@@ -66,10 +69,22 @@ pub enum ChunkRead {
     Eof { next_sample: u64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChunkReadInto {
+    Chunk {
+        source_start_sample: u64,
+        channels: u16,
+        frames: usize,
+    },
+    Eof {
+        next_sample: u64,
+    },
+}
+
 pub struct AudioStream {
     input: StreamInput,
     decoder: codec::decoder::Audio,
-    resampler: resampling::Context,
+    resampler: Option<resampling::Context>,
     decoded_frame: Audio,
     resampler_output: ResamplerOutput,
     stream_index: usize,
@@ -79,6 +94,7 @@ pub struct AudioStream {
     pending: Vec<f32>,
     pending_offset: usize,
     pending_frame: bool,
+    decoded_frame_pending: bool,
     position: u64,
     flush_iterations: usize,
     cancellation: Arc<StreamCancellation>,
@@ -206,6 +222,14 @@ impl AudioStream {
         cancellation: StreamCancellation,
         open: impl FnOnce(&Arc<StreamCancellation>) -> Result<StreamInput, String>,
     ) -> Result<Self, AudioStreamError> {
+        Self::open_from_with(cancellation, false, open)
+    }
+
+    fn open_from_with(
+        cancellation: StreamCancellation,
+        force_resample: bool,
+        open: impl FnOnce(&Arc<StreamCancellation>) -> Result<StreamInput, String>,
+    ) -> Result<Self, AudioStreamError> {
         let cancellation = Arc::new(cancellation);
         let at_open = |stage, detail: String| {
             if cancellation.is_cancelled() {
@@ -239,16 +263,34 @@ impl AudioStream {
         }
         decoder.set_packet_time_base(stream.time_base());
         let channels = if source_channels <= 1 { 1 } else { 2 };
-        let resampler = resampling::Context::get_with(
-            decoder.format(),
-            decoder.channel_layout(),
-            decoder.rate(),
-            crate::AudioData::SAMPLE_FORMAT,
-            ChannelLayout::default(channels as i32),
-            crate::AudioData::SAMPLE_RATE,
-            crate::high_quality_resampler_options(),
-        )
-        .map_err(|e| at_open("resampler-open", e.to_string()))?;
+        let target_layout = ChannelLayout::default(channels as i32);
+        let identity = if force_resample {
+            None
+        } else {
+            identity_audio_format(
+                decoder.format(),
+                decoder.rate(),
+                decoder.channel_layout(),
+                channels,
+                target_layout,
+            )
+        };
+        let resampler = if identity.is_some() {
+            None
+        } else {
+            Some(
+                resampling::Context::get_with(
+                    decoder.format(),
+                    decoder.channel_layout(),
+                    decoder.rate(),
+                    crate::AudioData::SAMPLE_FORMAT,
+                    target_layout,
+                    crate::AudioData::SAMPLE_RATE,
+                    crate::high_quality_resampler_options(),
+                )
+                .map_err(|e| at_open("resampler-open", e.to_string()))?,
+            )
+        };
         if cancellation.is_cancelled() {
             return Err(cancelled_error(0));
         }
@@ -265,6 +307,7 @@ impl AudioStream {
             pending: Vec::new(),
             pending_offset: 0,
             pending_frame: false,
+            decoded_frame_pending: false,
             position: 0,
             flush_iterations: 0,
             cancellation,
@@ -281,12 +324,34 @@ impl AudioStream {
     fn pending_samples(&self) -> Result<&[f32], String> {
         if self.pending_frame {
             self.resampler_output.samples()
+        } else if self.decoded_frame_pending {
+            packed_f32_frame_samples(&self.decoded_frame)
         } else {
             Ok(&self.pending)
         }
     }
 
     pub fn read_chunk(&mut self, max_frames: usize) -> Result<ChunkRead, AudioStreamError> {
+        let mut samples = Vec::new();
+        match self.read_chunk_into(max_frames, &mut samples)? {
+            ChunkReadInto::Chunk {
+                source_start_sample,
+                channels,
+                ..
+            } => Ok(ChunkRead::Chunk(AudioChunk {
+                source_start_sample,
+                channels,
+                samples,
+            })),
+            ChunkReadInto::Eof { next_sample } => Ok(ChunkRead::Eof { next_sample }),
+        }
+    }
+
+    pub fn read_chunk_into(
+        &mut self,
+        max_frames: usize,
+        output: &mut Vec<f32>,
+    ) -> Result<ChunkReadInto, AudioStreamError> {
         if !(1..=MAX_CHUNK_FRAMES).contains(&max_frames) {
             return Err(AudioStreamError {
                 stage: "request",
@@ -295,18 +360,21 @@ impl AudioStream {
             });
         }
         let max_samples = max_frames * usize::from(self.channels);
-        let mut output = Vec::with_capacity(max_samples);
+        output.clear();
+        if output.capacity() < max_samples {
+            output.reserve(max_samples - output.len());
+        }
         let source_start_sample = self.position;
         let samples =
             self.read_chunk_samples(max_samples, |samples| output.extend_from_slice(samples))?;
         if samples > 0 {
-            Ok(ChunkRead::Chunk(AudioChunk {
+            Ok(ChunkReadInto::Chunk {
                 source_start_sample,
                 channels: self.channels,
-                samples: output,
-            }))
+                frames: samples / usize::from(self.channels),
+            })
         } else {
-            Ok(ChunkRead::Eof {
+            Ok(ChunkReadInto::Eof {
                 next_sample: self.position,
             })
         }
@@ -347,6 +415,7 @@ impl AudioStream {
             self.pending.clear();
             self.pending_offset = 0;
             self.pending_frame = false;
+            self.decoded_frame_pending = false;
             if self.failure.is_some() || self.phase == Phase::Complete {
                 break;
             }
@@ -366,6 +435,22 @@ impl AudioStream {
             });
         }
         Ok(0)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_with_force_resample(
+        path: &Path,
+        cancellation: Arc<AtomicBool>,
+        force_resample: bool,
+    ) -> Result<Self, AudioStreamError> {
+        Self::open_from_with(
+            StreamCancellation {
+                user: cancellation,
+                abort: None,
+            },
+            force_resample,
+            |cancellation| open_input(path, cancellation).map(StreamInput::File),
+        )
     }
 
     pub fn validate_to_end(&mut self) -> Result<u64, AudioStreamError> {
@@ -423,17 +508,100 @@ impl AudioStream {
                 Phase::Receiving | Phase::Draining => {
                     match self.decoder.receive_frame(&mut self.decoded_frame) {
                         Ok(()) => {
+                            let target_layout = ChannelLayout::default(i32::from(self.channels));
+                            if let Some(resampler) = self.resampler.as_mut() {
+                                self.resampler_output
+                                    .run(resampler, &self.decoded_frame)
+                                    .map_err(|e| Failure {
+                                        stage: "resample",
+                                        detail: e,
+                                    })?;
+                                self.resampler_output.samples().map_err(|detail| Failure {
+                                    stage: "resample",
+                                    detail,
+                                })?;
+                                self.pending_frame = true;
+                                self.decoded_frame_pending = false;
+                                return Ok(());
+                            }
+                            if let Some(kind) = identity_frame_format(
+                                &self.decoded_frame,
+                                self.channels,
+                                target_layout,
+                            ) {
+                                match kind {
+                                    ffmpeg::format::sample::Type::Packed => {
+                                        packed_f32_frame_samples(&self.decoded_frame).map_err(
+                                            |detail| Failure {
+                                                stage: "decode",
+                                                detail,
+                                            },
+                                        )?;
+                                        self.pending_frame = false;
+                                        self.decoded_frame_pending = true;
+                                    }
+                                    ffmpeg::format::sample::Type::Planar => {
+                                        if self.channels == 1 {
+                                            // A mono planar plane is contiguous packed f32, so the
+                                            // decoded frame can be consumed without an intermediate copy.
+                                            packed_f32_frame_samples(&self.decoded_frame).map_err(
+                                                |detail| Failure {
+                                                    stage: "decode",
+                                                    detail,
+                                                },
+                                            )?;
+                                            self.pending_frame = false;
+                                            self.decoded_frame_pending = true;
+                                        } else {
+                                            interleave_planar_frame(
+                                                &self.decoded_frame,
+                                                &mut self.pending,
+                                                self.channels,
+                                            )
+                                            .map_err(
+                                                |detail| Failure {
+                                                    stage: "decode",
+                                                    detail,
+                                                },
+                                            )?;
+                                            self.pending_frame = false;
+                                            self.decoded_frame_pending = false;
+                                        }
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            let layout = if self.decoded_frame.channel_layout().is_empty() {
+                                target_layout
+                            } else {
+                                self.decoded_frame.channel_layout()
+                            };
+                            let mut resampler = resampling::Context::get_with(
+                                self.decoded_frame.format(),
+                                layout,
+                                self.decoded_frame.rate(),
+                                crate::AudioData::SAMPLE_FORMAT,
+                                target_layout,
+                                crate::AudioData::SAMPLE_RATE,
+                                crate::high_quality_resampler_options(),
+                            )
+                            .map_err(|e| Failure {
+                                stage: "resample",
+                                detail: e.to_string(),
+                            })?;
                             self.resampler_output
-                                .run(&mut self.resampler, &self.decoded_frame)
+                                .run(&mut resampler, &self.decoded_frame)
                                 .map_err(|e| Failure {
                                     stage: "resample",
                                     detail: e,
                                 })?;
+                            self.resampler = Some(resampler);
                             self.resampler_output.samples().map_err(|detail| Failure {
                                 stage: "resample",
                                 detail,
                             })?;
                             self.pending_frame = true;
+                            self.decoded_frame_pending = false;
                             return Ok(());
                         }
                         Err(_) => {
@@ -446,11 +614,15 @@ impl AudioStream {
                     }
                 }
                 Phase::Flushing => {
+                    let Some(resampler) = self.resampler.as_mut() else {
+                        self.phase = Phase::Complete;
+                        return Ok(());
+                    };
                     if self.flush_iterations == 64 {
                         self.phase = Phase::Complete;
                         return Ok(());
                     }
-                    let Some(delay) = self.resampler.delay() else {
+                    let Some(delay) = resampler.delay() else {
                         self.phase = Phase::Complete;
                         return Ok(());
                     };
@@ -459,8 +631,8 @@ impl AudioStream {
                         .max(1)
                         .saturating_add(16)
                         .min(i64::from(i32::MAX)) as usize;
-                    let frame = self.resampler_output.prepare(&self.resampler, capacity);
-                    let remaining = self.resampler.flush(frame).map_err(|error| Failure {
+                    let frame = self.resampler_output.prepare(resampler, capacity);
+                    let remaining = resampler.flush(frame).map_err(|error| Failure {
                         stage: "flush",
                         detail: format!("Flush Resampler / {error}"),
                     })?;
@@ -985,6 +1157,115 @@ mod tests {
         );
         assert_eq!(Arc::strong_count(&user), 1);
         assert_eq!(Arc::strong_count(&abort), 1);
+    }
+
+    fn f32_pcm_wav(rate: u32, channels: u16, frames: usize) -> tempfile::NamedTempFile {
+        let data_size = (frames * usize::from(channels) * 4) as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(channels) * 4).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 4).to_le_bytes());
+        bytes.extend_from_slice(&32u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+        for index in 0..frames * usize::from(channels) {
+            let sample = ((index * 7919 % 60_001) as f32 / 30_000.0) - 1.0;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+
+    #[test]
+    fn identity_stream_fast_path_matches_forced_resampler_bits_and_chunk_patterns() {
+        for channels in [1_u16, 2] {
+            let file = f32_pcm_wav(48_000, channels, 100_003);
+            let reference = crate::AudioData::from_file(file.path()).unwrap();
+            let forced = crate::AudioData::from_file_with_resampler(file.path()).unwrap();
+            assert_eq!(reference.samples().len(), forced.samples().len());
+            assert!(
+                reference
+                    .samples()
+                    .iter()
+                    .zip(forced.samples())
+                    .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+            );
+            for pattern in [
+                &[1_usize][..],
+                &[7][..],
+                &[997][..],
+                &[12_000][..],
+                &[48_000][..],
+                &[1, 509, 12_000, 3, 47, 48_000][..],
+            ] {
+                let mut stream = AudioStream::open_with_force_resample(
+                    file.path(),
+                    Arc::new(AtomicBool::new(false)),
+                    false,
+                )
+                .unwrap();
+                let mut samples = Vec::new();
+                let mut reused = Vec::new();
+                let mut read_index = 0;
+                let mut use_reused = false;
+                loop {
+                    let max_frames = pattern[read_index % pattern.len()];
+                    read_index += 1;
+                    use_reused = !use_reused;
+                    if use_reused {
+                        match stream.read_chunk_into(max_frames, &mut reused).unwrap() {
+                            ChunkReadInto::Chunk {
+                                channels: read_channels,
+                                ..
+                            } => {
+                                assert_eq!(read_channels, channels);
+                                samples.extend_from_slice(&reused);
+                            }
+                            ChunkReadInto::Eof { .. } => break,
+                        }
+                    } else {
+                        match stream.read_chunk(max_frames).unwrap() {
+                            ChunkRead::Chunk(chunk) => samples.extend(chunk.samples),
+                            ChunkRead::Eof { .. } => break,
+                        }
+                    }
+                }
+                assert_eq!(samples.len(), reference.samples().len());
+                assert!(
+                    samples
+                        .iter()
+                        .zip(reference.samples())
+                        .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+                );
+                let mut forced_stream = AudioStream::open_with_force_resample(
+                    file.path(),
+                    Arc::new(AtomicBool::new(false)),
+                    true,
+                )
+                .unwrap();
+                let mut forced_samples = Vec::new();
+                loop {
+                    match forced_stream.read_chunk(12_000).unwrap() {
+                        ChunkRead::Chunk(chunk) => forced_samples.extend(chunk.samples),
+                        ChunkRead::Eof { .. } => break,
+                    }
+                }
+                assert_eq!(forced_samples.len(), samples.len());
+                assert!(
+                    forced_samples
+                        .iter()
+                        .zip(&samples)
+                        .all(|(expected, actual)| expected.to_bits() == actual.to_bits())
+                );
+            }
+        }
     }
 
     #[test]

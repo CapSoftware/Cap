@@ -27,14 +27,28 @@ impl AudioLevels {
                 .map(|index| {
                     let mic = mic.get(index).map_or(empty, AsRef::as_ref);
                     let system = system.get(index).map_or(empty, AsRef::as_ref);
-                    (0..mic.len().max(system.len()))
-                        .map(|slot| {
-                            let amplitude = [mic.get(slot), system.get(slot)]
-                                .into_iter()
-                                .flatten()
-                                .map(|db| 10f32.powf(db / 20.0))
-                                .sum::<f32>();
-                            level_from_amplitude(amplitude)
+                    let len = mic.len().max(system.len());
+                    if len == 0 {
+                        return Vec::new();
+                    }
+                    if mic.is_empty() {
+                        return system.iter().copied().map(level_from_peak_db).collect();
+                    }
+                    if system.is_empty() {
+                        return mic.iter().copied().map(level_from_peak_db).collect();
+                    }
+                    if len >= 16_384 && mic.len() == len && system.len() == len {
+                        use rayon::prelude::*;
+                        return (0..len)
+                            .into_par_iter()
+                            .map(|slot| level_from_db_pair(mic[slot], system[slot]))
+                            .collect();
+                    }
+                    (0..len)
+                        .map(|slot| match (mic.get(slot), system.get(slot)) {
+                            (Some(&mic), Some(&system)) => level_from_db_pair(mic, system),
+                            (Some(&db), None) | (None, Some(&db)) => level_from_peak_db(db),
+                            (None, None) => 0.0,
                         })
                         .collect()
                 })
@@ -66,11 +80,27 @@ impl AudioLevels {
     }
 }
 
+fn level_from_peak_db(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+}
+
+fn db_to_amplitude(db: f32) -> f32 {
+    (db * (std::f32::consts::LOG2_10 / 20.0)).exp2()
+}
+
+fn level_from_db_pair(mic_db: f32, system_db: f32) -> f32 {
+    let amplitude = db_to_amplitude(mic_db) + db_to_amplitude(system_db);
+    level_from_amplitude(amplitude)
+}
+
 fn level_from_amplitude(amplitude: f32) -> f32 {
     if !(amplitude.is_finite() && amplitude > 0.0) {
         return 0.0;
     }
-    let db = 20.0 * amplitude.log10();
+    let db = 20.0 * amplitude.log2() * std::f32::consts::LOG10_2;
     ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 
@@ -210,6 +240,39 @@ mod tests {
         assert_eq!(levels.clips[0][1], 0.0);
         let only_system = AudioLevels::from_waveform_peaks(&Vec::<Vec<f32>>::new(), &[vec![-25.0]]);
         assert!((only_system.clips[0][0] - 0.5).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn combined_levels_match_sequential_across_the_parallel_threshold() {
+        let mic = (0..40_017)
+            .map(|index| -1.0 - (index % 59) as f32)
+            .collect::<Vec<_>>();
+        let system = (0..40_017)
+            .map(|index| -2.0 - (index % 47) as f32)
+            .collect::<Vec<_>>();
+        let levels = AudioLevels::from_waveform_peaks(&[mic.clone()], &[system.clone()]);
+        let expected = mic
+            .iter()
+            .zip(&system)
+            .map(|(&mic, &system)| level_from_db_pair(mic, system))
+            .collect::<Vec<_>>();
+        assert_eq!(levels.clips[0], expected);
+        let empty: Vec<Vec<f32>> = Vec::new();
+        assert_eq!(
+            AudioLevels::from_waveform_peaks(&[mic.clone()], &empty).clips[0],
+            mic.iter()
+                .copied()
+                .map(level_from_peak_db)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            AudioLevels::from_waveform_peaks(&empty, &[system.clone()]).clips[0],
+            system
+                .iter()
+                .copied()
+                .map(level_from_peak_db)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

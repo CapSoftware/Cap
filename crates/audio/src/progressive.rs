@@ -7,7 +7,8 @@ mod test_support;
 pub use test_support::ProgressiveAudioTestProducer;
 
 use crate::{
-    AudioData, AudioSampleSource, AudioStream, ChunkRead, VOICE_PROFILE_SAMPLES, VoiceProfile,
+    AudioData, AudioSampleSource, AudioStream, ChunkRead, PeaksAccumulator, VOICE_PROFILE_SAMPLES,
+    VoiceProfile, read_peaks_sidecar,
 };
 use std::{
     ops::Range,
@@ -125,6 +126,7 @@ pub struct DecodedAudio {
     channels: u16,
     frames: usize,
     voice_profile: Arc<OnceLock<VoiceProfile>>,
+    peaks: Arc<OnceLock<Arc<Vec<f32>>>>,
 }
 
 enum AudioStorage {
@@ -145,6 +147,12 @@ impl DecodedAudio {
 
     pub fn sample_count(&self) -> usize {
         self.frames
+    }
+
+    pub fn peaks(&self) -> Arc<Vec<f32>> {
+        self.peaks
+            .get_or_init(|| Arc::new(waveform_peaks(self.sample_slices(), self.channels)))
+            .clone()
     }
 
     pub fn contiguous_frames_from(&self, frame: usize) -> usize {
@@ -172,6 +180,7 @@ impl From<Arc<AudioData>> for DecodedAudio {
             channels: data.channels(),
             frames: data.sample_count(),
             voice_profile: Arc::default(),
+            peaks: Arc::new(OnceLock::new()),
             storage: AudioStorage::Contiguous(data),
         }
     }
@@ -235,6 +244,7 @@ struct PendingBlocks {
     frames: usize,
     channels: Option<u16>,
     voice_profile: Arc<OnceLock<VoiceProfile>>,
+    peaks: Option<PeaksAccumulator>,
 }
 
 impl PendingBlocks {
@@ -260,6 +270,9 @@ impl PendingBlocks {
             .frames
             .checked_add(chunk.samples.len() / channels)
             .ok_or_else(|| "Decoded audio is too long".to_string())?;
+        self.peaks
+            .get_or_insert_with(|| PeaksAccumulator::new(chunk.channels))
+            .push(&chunk.samples);
         self.blocks.push(Arc::new(chunk.samples));
         Ok(())
     }
@@ -271,6 +284,7 @@ pub struct ProgressiveAudio {
     // Full-track waiters must not wake for each published PCM block.
     complete: watch::Receiver<Option<LoadResult>>,
     pending: Arc<Mutex<PendingBlocks>>,
+    path: Option<PathBuf>,
 }
 
 impl ProgressiveAudio {
@@ -295,6 +309,7 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            path: None,
         }
     }
 
@@ -315,6 +330,7 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            path: None,
         }
     }
 
@@ -323,14 +339,18 @@ impl ProgressiveAudio {
         let (complete_tx, complete) = watch::channel(None);
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
         let producer = pending.clone();
+        let fingerprint = crate::peaks::SourceFingerprint::compute(&path).ok();
+        let decoded_path = path.clone();
         tokio::task::spawn_blocking(move || {
-            let result =
-                Self::decode(path, &producer, &tx).map_err(|error| format!("{label} / {error}"));
+            let result = Self::decode(decoded_path.clone(), &producer, &tx)
+                .map_err(|error| format!("{label} / {error}"));
             if result.is_err()
                 && let Ok(mut pending) = producer.lock()
             {
                 pending.blocks.clear();
+                pending.peaks = None;
             }
+            let audio_for_sidecar = result.as_ref().ok().cloned();
             let mut state = tx.borrow().clone();
             state.progress.complete = result.is_ok();
             state.progress.error = result.as_ref().err().cloned();
@@ -342,11 +362,24 @@ impl ProgressiveAudio {
             let result = state.result.clone();
             tx.send_replace(state);
             complete_tx.send_replace(result);
+            if let (Some(fingerprint), Some(audio)) = (fingerprint, audio_for_sidecar) {
+                let peaks = audio.peaks();
+                if let Err(error) = crate::peaks::write_peaks_sidecar_with_fingerprint(
+                    &decoded_path,
+                    fingerprint,
+                    audio.channels(),
+                    audio.sample_count(),
+                    &peaks,
+                ) {
+                    tracing::debug!(%error, path = %decoded_path.display(), "Could not persist peaks sidecar");
+                }
+            }
         });
         Self {
             rx,
             complete,
             pending,
+            path: Some(path),
         }
     }
 
@@ -394,15 +427,34 @@ impl ProgressiveAudio {
                     if next_sample != pending.frames as u64 {
                         return Err("Audio EOF does not match the decoded sample count".into());
                     }
+                    let peaks = pending
+                        .peaks
+                        .take()
+                        .map(PeaksAccumulator::finish)
+                        .unwrap_or_default();
+                    let peaks = Arc::new(OnceLock::from(Arc::new(peaks)));
                     return Ok(Arc::new(DecodedAudio {
                         channels: stream.channels(),
                         frames: pending.frames,
                         voice_profile: pending.voice_profile.clone(),
+                        peaks,
                         storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
                     }));
                 }
             }
         }
+    }
+
+    pub async fn peaks(&self) -> Result<Option<Arc<Vec<f32>>>, String> {
+        if let Some(path) = self.path.clone() {
+            if let Ok(Some(peaks)) =
+                tokio::task::spawn_blocking(move || read_peaks_sidecar(&path)).await
+            {
+                return Ok(Some(Arc::new(peaks.peaks)));
+            }
+        }
+        let audio = self.get().await?;
+        Ok(audio.map(|audio| audio.peaks()))
     }
 
     pub fn progress(&self) -> AudioLoadProgress {
@@ -648,6 +700,7 @@ mod tests {
                 rx,
                 complete,
                 pending: Arc::default(),
+                path: None,
             },
             TestProducer {
                 progress: tx,
@@ -689,6 +742,7 @@ mod tests {
             channels: 2,
             frames: BLOCK_FRAMES + 7,
             voice_profile: Arc::default(),
+            peaks: Arc::default(),
         };
         let flat = DecodedAudio::from(Arc::new(AudioData::from_samples(
             vec![0.0; audio.sample_count() * 2],
@@ -755,6 +809,7 @@ mod tests {
                 channels: 2,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                peaks: Arc::default(),
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };
@@ -988,6 +1043,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn progressive_peaks_accumulate_during_decode_and_persist_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("peaks.wav");
+        wave(&path, 44_100, 2);
+        let reference = AudioData::from_file(&path).unwrap();
+        let expected = waveform_peaks([reference.samples()], reference.channels());
+        let loader = ProgressiveAudio::spawn(path.clone(), "test".into());
+        let peaks = loader.peaks().await.unwrap().unwrap();
+        assert!(
+            peaks
+                .iter()
+                .zip(&expected)
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+        let audio = loader.get().await.unwrap().unwrap();
+        assert!(
+            audio
+                .peaks()
+                .iter()
+                .zip(&expected)
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+        let sidecar = crate::peaks_sidecar_path(&path);
+        for _ in 0..100 {
+            if sidecar.exists() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let stored = crate::read_peaks_sidecar(&path).unwrap();
+        assert_eq!(stored.peaks.len(), expected.len());
+        assert!(
+            stored
+                .peaks
+                .iter()
+                .zip(&expected)
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+        std::fs::remove_file(&sidecar).unwrap();
+        let second = ProgressiveAudio::spawn(path.clone(), "test".into());
+        let peaks = second.peaks().await.unwrap().unwrap();
+        assert!(
+            peaks
+                .iter()
+                .zip(&expected)
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+        second.get().await.unwrap().unwrap();
+        for _ in 0..100 {
+            if sidecar.exists() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(crate::read_peaks_sidecar(&path).is_some());
+    }
+
+    #[tokio::test]
     async fn blocks_match_full_decode_and_waveforms_for_mono_stereo_and_surround() {
         let directory = tempfile::tempdir().unwrap();
         for rate in [16_000, 44_100, 48_000, 96_000] {
@@ -1127,6 +1240,7 @@ mod tests {
                 channels: 2,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                peaks: Arc::default(),
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };

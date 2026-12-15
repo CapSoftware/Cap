@@ -52,6 +52,34 @@ impl AudioData {
     }
 
     fn decode(path: &Path, range: Option<Range<usize>>, allow_seek: bool) -> Result<Self, String> {
+        Self::decode_with_options(path, range, allow_seek, false)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_file_with_resampler(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::decode_with_options(path.as_ref(), None, true, true)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_file_range_with_resampler(
+        path: impl AsRef<Path>,
+        source_start_sample: usize,
+        source_end_sample: usize,
+    ) -> Result<Self, String> {
+        Self::decode_with_options(
+            path.as_ref(),
+            Some(source_start_sample..source_end_sample.max(source_start_sample)),
+            true,
+            true,
+        )
+    }
+
+    fn decode_with_options(
+        path: &Path,
+        range: Option<Range<usize>>,
+        allow_seek: bool,
+        force_resample: bool,
+    ) -> Result<Self, String> {
         let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
             .map_err(|e| format!("Input Open / {e}"))?;
         let input_stream = input_ctx
@@ -75,16 +103,33 @@ impl AudioData {
 
         let target_channels = target_channels_for_source(source_channels);
         let target_channel_layout = ChannelLayout::default(target_channels as i32);
-        let mut resampler = resampling::Context::get_with(
-            decoder.format(),
-            decoder.channel_layout(),
-            decoder.rate(),
-            AudioData::SAMPLE_FORMAT,
-            target_channel_layout,
-            AudioData::SAMPLE_RATE,
-            high_quality_resampler_options(),
-        )
-        .map_err(|e| format!("Resampler / {e}"))?;
+        let identity = if force_resample {
+            None
+        } else {
+            identity_audio_format(
+                decoder.format(),
+                decoder.rate(),
+                decoder.channel_layout(),
+                target_channels,
+                target_channel_layout,
+            )
+        };
+        let mut resampler = if identity.is_some() {
+            None
+        } else {
+            Some(
+                resampling::Context::get_with(
+                    decoder.format(),
+                    decoder.channel_layout(),
+                    decoder.rate(),
+                    AudioData::SAMPLE_FORMAT,
+                    target_channel_layout,
+                    AudioData::SAMPLE_RATE,
+                    high_quality_resampler_options(),
+                )
+                .map_err(|e| format!("Resampler / {e}"))?,
+            )
+        };
 
         let index = input_stream.index();
         let stream_start_time = input_stream.start_time();
@@ -110,6 +155,7 @@ impl AudioData {
 
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
         let mut resampler_output = ResamplerOutput::new();
+        let mut planar_scratch = Vec::new();
         let mut samples = Vec::new();
         let compressed_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let _ = samples.try_reserve(decoded_sample_capacity(
@@ -137,11 +183,19 @@ impl AudioData {
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
                 if range.is_none() {
-                    run_resampler(
-                        &mut resampler,
+                    process_audio_frame(
                         &decoded_frame,
+                        &mut resampler,
                         &mut resampler_output,
+                        &mut planar_scratch,
                         &mut samples,
+                        &mut resampled_samples,
+                        &mut next_source_sample,
+                        true,
+                        target_channels,
+                        target_channel_layout,
+                        source_start_sample,
+                        covered_source_end_sample,
                     )?;
                     continue;
                 }
@@ -149,7 +203,7 @@ impl AudioData {
                 if next_source_sample.is_none() {
                     let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
                     else {
-                        return Self::decode(path, range, false);
+                        return Self::decode_with_options(path, range, false, force_resample);
                     };
                     let position = ((timestamp.saturating_sub(stream_start_time)) as f64
                         * stream_time_base
@@ -157,26 +211,25 @@ impl AudioData {
                         .round()
                         .max(0.0) as usize;
                     if position > source_start_sample {
-                        return Self::decode(path, range, false);
+                        return Self::decode_with_options(path, range, false, force_resample);
                     }
                     next_source_sample = Some(position);
                 }
 
-                resampled_samples.clear();
-                run_resampler(
-                    &mut resampler,
+                complete = process_audio_frame(
                     &decoded_frame,
+                    &mut resampler,
                     &mut resampler_output,
-                    &mut resampled_samples,
-                )?;
-                complete = append_sample_window(
+                    &mut planar_scratch,
                     &mut samples,
-                    &resampled_samples,
+                    &mut resampled_samples,
                     &mut next_source_sample,
+                    false,
                     target_channels,
+                    target_channel_layout,
                     source_start_sample,
                     covered_source_end_sample,
-                );
+                )?;
                 if complete {
                     break 'packets;
                 }
@@ -188,30 +241,37 @@ impl AudioData {
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
                 if range.is_none() {
-                    run_resampler(
-                        &mut resampler,
+                    process_audio_frame(
                         &decoded_frame,
+                        &mut resampler,
                         &mut resampler_output,
+                        &mut planar_scratch,
                         &mut samples,
+                        &mut resampled_samples,
+                        &mut next_source_sample,
+                        true,
+                        target_channels,
+                        target_channel_layout,
+                        source_start_sample,
+                        covered_source_end_sample,
                     )?;
                     continue;
                 }
 
-                resampled_samples.clear();
-                run_resampler(
-                    &mut resampler,
+                complete = process_audio_frame(
                     &decoded_frame,
+                    &mut resampler,
                     &mut resampler_output,
-                    &mut resampled_samples,
-                )?;
-                complete = append_sample_window(
+                    &mut planar_scratch,
                     &mut samples,
-                    &resampled_samples,
+                    &mut resampled_samples,
                     &mut next_source_sample,
+                    false,
                     target_channels,
+                    target_channel_layout,
                     source_start_sample,
                     covered_source_end_sample,
-                );
+                )?;
                 if complete {
                     break;
                 }
@@ -220,11 +280,9 @@ impl AudioData {
             if !complete {
                 if range.is_some() {
                     resampled_samples.clear();
-                    flush_resampler(
-                        &mut resampler,
-                        &mut resampler_output,
-                        &mut resampled_samples,
-                    )?;
+                    if let Some(resampler) = resampler.as_mut() {
+                        flush_resampler(resampler, &mut resampler_output, &mut resampled_samples)?;
+                    }
                     append_sample_window(
                         &mut samples,
                         &resampled_samples,
@@ -233,12 +291,11 @@ impl AudioData {
                         source_start_sample,
                         covered_source_end_sample,
                     );
-                } else {
-                    flush_resampler(&mut resampler, &mut resampler_output, &mut samples)?;
+                } else if let Some(resampler) = resampler.as_mut() {
+                    flush_resampler(resampler, &mut resampler_output, &mut samples)?;
                 }
             }
         }
-
         Ok(AudioData {
             samples,
             channels: target_channels,
@@ -340,6 +397,229 @@ fn append_sample_window(
 
 fn target_channels_for_source(channels: u16) -> u16 {
     if channels <= 1 { 1 } else { 2 }
+}
+
+fn process_audio_frame(
+    decoded_frame: &FFAudio,
+    resampler: &mut Option<resampling::Context>,
+    resampler_output: &mut ResamplerOutput,
+    planar_scratch: &mut Vec<f32>,
+    samples: &mut Vec<f32>,
+    resampled_samples: &mut Vec<f32>,
+    next_source_sample: &mut Option<usize>,
+    full_source: bool,
+    target_channels: u16,
+    target_channel_layout: ChannelLayout,
+    source_start_sample: usize,
+    covered_source_end_sample: usize,
+) -> Result<bool, String> {
+    if resampler.is_none()
+        && identity_frame_format(decoded_frame, target_channels, target_channel_layout).is_none()
+    {
+        let layout = if decoded_frame.channel_layout().is_empty() {
+            target_channel_layout
+        } else {
+            decoded_frame.channel_layout()
+        };
+        *resampler = Some(
+            resampling::Context::get_with(
+                decoded_frame.format(),
+                layout,
+                decoded_frame.rate(),
+                AudioData::SAMPLE_FORMAT,
+                target_channel_layout,
+                AudioData::SAMPLE_RATE,
+                high_quality_resampler_options(),
+            )
+            .map_err(|error| format!("Resampler / {error}"))?,
+        );
+    }
+    if let Some(resampler) = resampler.as_mut() {
+        if full_source {
+            run_resampler(resampler, decoded_frame, resampler_output, samples)?;
+            return Ok(false);
+        }
+        resampled_samples.clear();
+        run_resampler(
+            resampler,
+            decoded_frame,
+            resampler_output,
+            resampled_samples,
+        )?;
+        return Ok(append_sample_window(
+            samples,
+            resampled_samples,
+            next_source_sample,
+            target_channels,
+            source_start_sample,
+            covered_source_end_sample,
+        ));
+    }
+    let kind = identity_frame_format(decoded_frame, target_channels, target_channel_layout)
+        .ok_or_else(|| "Decoded audio format changed mid-stream".to_string())?;
+    if full_source {
+        push_identity_frame(samples, decoded_frame, kind, target_channels)?;
+        return Ok(false);
+    }
+    match kind {
+        avformat::sample::Type::Packed => {
+            let converted = packed_f32_frame_samples(decoded_frame)?;
+            Ok(append_sample_window(
+                samples,
+                converted,
+                next_source_sample,
+                target_channels,
+                source_start_sample,
+                covered_source_end_sample,
+            ))
+        }
+        avformat::sample::Type::Planar => {
+            interleave_planar_frame(decoded_frame, planar_scratch, target_channels)?;
+            Ok(append_sample_window(
+                samples,
+                planar_scratch,
+                next_source_sample,
+                target_channels,
+                source_start_sample,
+                covered_source_end_sample,
+            ))
+        }
+    }
+}
+
+pub(crate) fn identity_audio_format(
+    format: avformat::Sample,
+    rate: u32,
+    layout: ChannelLayout,
+    target_channels: u16,
+    target_layout: ChannelLayout,
+) -> Option<avformat::sample::Type> {
+    if rate != AudioData::SAMPLE_RATE
+        || layout.channels() != i32::from(target_channels)
+        || layout != target_layout
+    {
+        return None;
+    }
+    match format {
+        avformat::Sample::F32(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+pub(crate) fn identity_frame_format(
+    frame: &FFAudio,
+    target_channels: u16,
+    target_layout: ChannelLayout,
+) -> Option<avformat::sample::Type> {
+    if frame.rate() != AudioData::SAMPLE_RATE
+        || frame.channels() != target_channels
+        || (!frame.channel_layout().is_empty() && frame.channel_layout() != target_layout)
+    {
+        return None;
+    }
+    match frame.format() {
+        avformat::Sample::F32(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+pub(crate) fn packed_f32_frame_samples(frame: &FFAudio) -> Result<&[f32], String> {
+    if frame.samples() == 0 || frame.channels() == 0 {
+        return Ok(&[]);
+    }
+    let byte_len = frame
+        .samples()
+        .saturating_mul(usize::from(frame.channels()))
+        .saturating_mul(std::mem::size_of::<f32>());
+    frame
+        .data(0)
+        .get(..byte_len)
+        .map(|bytes| unsafe { cast_bytes_to_f32_slice(bytes) })
+        .ok_or_else(|| "Decoded frame data shorter than expected".to_string())
+}
+
+fn append_planar_f32(output: &mut Vec<f32>, frame: &FFAudio, channels: u16) -> Result<(), String> {
+    let samples = frame.samples();
+    if samples == 0 {
+        return Ok(());
+    }
+    let plane_len = samples
+        .checked_mul(std::mem::size_of::<f32>())
+        .ok_or_else(|| "Decoded frame is too long".to_string())?;
+    let planef32 = |channel: usize| -> Result<&[f32], String> {
+        let plane = frame
+            .data(channel)
+            .get(..plane_len)
+            .ok_or_else(|| "Decoded frame data shorter than expected".to_string())?;
+        Ok(unsafe { cast_bytes_to_f32_slice(plane) })
+    };
+    match channels {
+        1 => output.extend_from_slice(planef32(0)?),
+        2 => {
+            let left = planef32(0)?;
+            let right = planef32(1)?;
+            let total = samples
+                .checked_mul(2)
+                .ok_or_else(|| "Decoded frame is too long".to_string())?;
+            let start = output.len();
+            output.resize(
+                start
+                    .checked_add(total)
+                    .ok_or_else(|| "Decoded audio is too long".to_string())?,
+                0.0,
+            );
+            let destination = &mut output[start..start + total];
+            for (index, (&left, &right)) in left.iter().zip(right).enumerate() {
+                destination[index * 2] = left;
+                destination[index * 2 + 1] = right;
+            }
+        }
+        channels => {
+            let channels = usize::from(channels);
+            let start = output.len();
+            output.resize(
+                start
+                    .checked_add(
+                        samples
+                            .checked_mul(channels)
+                            .ok_or_else(|| "Decoded frame is too long".to_string())?,
+                    )
+                    .ok_or_else(|| "Decoded audio is too long".to_string())?,
+                0.0,
+            );
+            for channel in 0..channels {
+                let plane = planef32(channel)?;
+                for (index, &sample) in plane.iter().enumerate() {
+                    output[start + index * channels + channel] = sample;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn interleave_planar_frame(
+    frame: &FFAudio,
+    output: &mut Vec<f32>,
+    channels: u16,
+) -> Result<(), String> {
+    output.clear();
+    append_planar_f32(output, frame, channels)
+}
+
+pub(crate) fn push_identity_frame(
+    output: &mut Vec<f32>,
+    frame: &FFAudio,
+    kind: avformat::sample::Type,
+    channels: u16,
+) -> Result<(), String> {
+    match kind {
+        avformat::sample::Type::Packed => {
+            output.extend_from_slice(packed_f32_frame_samples(frame)?);
+            Ok(())
+        }
+        avformat::sample::Type::Planar => append_planar_f32(output, frame, channels),
+    }
 }
 
 // Packed f32 bytes per compressed byte. ~6 kbps speech expands to 48 kHz stereo
@@ -531,19 +811,36 @@ fn decode_all(input_ctx: &mut ffmpeg::format::context::Input) -> Result<(Vec<f32
     }
     decoder.set_packet_time_base(input_stream.time_base());
     let channels = target_channels_for_source(source_channels);
-    let mut resampler = resampling::Context::get_with(
+    let target_layout = ChannelLayout::default(channels as i32);
+    let identity = identity_audio_format(
         decoder.format(),
-        decoder.channel_layout(),
         decoder.rate(),
-        AudioData::SAMPLE_FORMAT,
-        ChannelLayout::default(channels as i32),
-        AudioData::SAMPLE_RATE,
-        high_quality_resampler_options(),
-    )
-    .map_err(|e| format!("Resampler / {e}"))?;
+        decoder.channel_layout(),
+        channels,
+        target_layout,
+    );
+    let mut resampler = if identity.is_some() {
+        None
+    } else {
+        Some(
+            resampling::Context::get_with(
+                decoder.format(),
+                decoder.channel_layout(),
+                decoder.rate(),
+                AudioData::SAMPLE_FORMAT,
+                target_layout,
+                AudioData::SAMPLE_RATE,
+                high_quality_resampler_options(),
+            )
+            .map_err(|e| format!("Resampler / {e}"))?,
+        )
+    };
     let mut frame = FFAudio::empty();
     let mut output = ResamplerOutput::new();
     let mut samples = Vec::new();
+    let mut planar_scratch = Vec::new();
+    let mut resampled_samples = Vec::new();
+    let mut next_source_sample = Some(0usize);
     for (stream, packet) in input_ctx.packets() {
         if stream.index() != index {
             continue;
@@ -552,14 +849,42 @@ fn decode_all(input_ctx: &mut ffmpeg::format::context::Input) -> Result<(Vec<f32
             .send_packet(&packet)
             .map_err(|e| format!("Send Packet / {e}"))?;
         while decoder.receive_frame(&mut frame).is_ok() {
-            run_resampler(&mut resampler, &frame, &mut output, &mut samples)?;
+            process_audio_frame(
+                &frame,
+                &mut resampler,
+                &mut output,
+                &mut planar_scratch,
+                &mut samples,
+                &mut resampled_samples,
+                &mut next_source_sample,
+                true,
+                channels,
+                target_layout,
+                0,
+                usize::MAX,
+            )?;
         }
     }
     decoder.send_eof().map_err(|e| format!("Send EOF / {e}"))?;
     while decoder.receive_frame(&mut frame).is_ok() {
-        run_resampler(&mut resampler, &frame, &mut output, &mut samples)?;
+        process_audio_frame(
+            &frame,
+            &mut resampler,
+            &mut output,
+            &mut planar_scratch,
+            &mut samples,
+            &mut resampled_samples,
+            &mut next_source_sample,
+            true,
+            channels,
+            target_layout,
+            0,
+            usize::MAX,
+        )?;
     }
-    flush_resampler(&mut resampler, &mut output, &mut samples)?;
+    if let Some(resampler) = resampler.as_mut() {
+        flush_resampler(resampler, &mut output, &mut samples)?;
+    }
     Ok((samples, channels))
 }
 
@@ -1050,6 +1375,130 @@ mod tests {
     }
 
     #[test]
+    fn identity_frame_copy_matches_resampler_bits_for_packed_and_planar_f32() {
+        let _ = ffmpeg::init();
+        for channels in [1_u16, 2] {
+            let layout = ChannelLayout::default(i32::from(channels));
+            for source_kind in [
+                avformat::sample::Type::Packed,
+                avformat::sample::Type::Planar,
+            ] {
+                let source_format = avformat::Sample::F32(source_kind);
+                let mut reference_resampler = resampling::Context::get_with(
+                    source_format,
+                    layout,
+                    AudioData::SAMPLE_RATE,
+                    AudioData::SAMPLE_FORMAT,
+                    layout,
+                    AudioData::SAMPLE_RATE,
+                    high_quality_resampler_options(),
+                )
+                .unwrap();
+                let mut reference = Vec::new();
+                let mut candidate = Vec::new();
+                let mut output = ResamplerOutput::new();
+                let mut state = 0x9e37_79b9_u32;
+                let mut next_value = || {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    match state % 257 {
+                        0 => -0.0_f32,
+                        1 => f32::from_bits(0x0000_0001),
+                        2 => f32::INFINITY,
+                        3 => f32::from_bits(0x7fc0_0123),
+                        _ => state as f32 / u32::MAX as f32 * 2.0 - 1.0,
+                    }
+                };
+                for count in [1_usize, 511, 1024, 37, 960, 3] {
+                    let mut frame = FFAudio::new(source_format, count, layout);
+                    frame.set_rate(AudioData::SAMPLE_RATE);
+                    let values: Vec<f32> = (0..count * usize::from(channels))
+                        .map(|_| next_value())
+                        .collect();
+                    if source_kind == avformat::sample::Type::Packed {
+                        let bytes = &mut frame.data_mut(0)[..values.len() * 4];
+                        for (slot, value) in values.iter().enumerate() {
+                            bytes[slot * 4..(slot + 1) * 4].copy_from_slice(&value.to_le_bytes());
+                        }
+                    } else {
+                        for channel in 0..usize::from(channels) {
+                            let plane_values: Vec<f32> = (0..count)
+                                .map(|index| values[index * usize::from(channels) + channel])
+                                .collect();
+                            let bytes = &mut frame.data_mut(channel)[..count * 4];
+                            for (slot, value) in plane_values.iter().enumerate() {
+                                bytes[slot * 4..(slot + 1) * 4]
+                                    .copy_from_slice(&value.to_le_bytes());
+                            }
+                        }
+                    }
+                    output.run(&mut reference_resampler, &frame).unwrap();
+                    append_resampled_frame(&mut reference, &output.frame).unwrap();
+                    push_identity_frame(&mut candidate, &frame, source_kind, channels).unwrap();
+                }
+                for _ in 0..64 {
+                    let Some(delay) = reference_resampler.delay() else {
+                        break;
+                    };
+                    let capacity = delay.output.max(1).saturating_add(16) as usize;
+                    let mut frame = FFAudio::new(AudioData::SAMPLE_FORMAT, capacity, layout);
+                    let remaining = reference_resampler.flush(&mut frame).unwrap();
+                    append_resampled_frame(&mut reference, &frame).unwrap();
+                    if remaining.is_none() || frame.samples() == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    reference.len(),
+                    candidate.len(),
+                    "{channels} {source_kind:?}"
+                );
+                let mismatch = reference
+                    .iter()
+                    .zip(&candidate)
+                    .position(|(expected, actual)| expected.to_bits() != actual.to_bits());
+                assert_eq!(
+                    mismatch, None,
+                    "identity copy changed bits for {channels} {source_kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_opus_identity_fast_path_matches_resampler_bits() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.ogg");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+            ])
+            .args(["-ac", "2", "-ar", "48000", "-c:a", "libopus", "-b:a", "96k"])
+            .arg(&path)
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            eprintln!("ffmpeg CLI with libopus unavailable, skipping");
+            return;
+        }
+        let fast = AudioData::from_file(&path).unwrap();
+        let reference = AudioData::from_file_with_resampler(&path).unwrap();
+        assert_eq!(fast.channels(), 2);
+        assert_eq!(fast.sample_count(), reference.sample_count());
+        assert!(
+            fast.samples()
+                .iter()
+                .zip(reference.samples())
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+    }
+
+    #[test]
     fn decoded_sample_capacity_uses_range_or_duration() {
         assert_eq!(
             decoded_sample_capacity(48_000, 1.0 / 48_000.0, 2, Some(&(1_000..1_250)), u64::MAX),
@@ -1112,6 +1561,104 @@ mod tests {
         let unclamped_hours = (10 * 3_600 * AudioData::SAMPLE_RATE as usize + 64) * 2;
         assert!(unclamped_hours > 3_000_000_000usize);
         assert!(reserved < unclamped_hours / 1_000);
+    }
+
+    fn write_f32_wav_fixture(path: &Path, rate: u32, channels: u16, frames: usize) -> Vec<f32> {
+        let data_size = (frames * usize::from(channels) * 4) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_size as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(channels) * 4).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 4).to_le_bytes());
+        bytes.extend_from_slice(&32u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+        let mut state = 0x1234_5678_u32;
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
+        for _ in 0..frames * usize::from(channels) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let sample = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            samples.push(sample);
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+        samples
+    }
+
+    #[test]
+    fn from_file_range_identity_fast_path_matches_full_decode_slices() {
+        let _ = ffmpeg::init();
+        let directory = tempfile::tempdir().unwrap();
+        for channels in [1_u16, 2] {
+            let path = directory.path().join(format!("f32-range-{channels}.wav"));
+            let frames = 48_000usize * 6 + 137;
+            let written = write_f32_wav_fixture(&path, 48_000, channels, frames);
+            let full = AudioData::from_file(&path).unwrap();
+            assert_eq!(full.channels(), channels);
+            assert_eq!(full.sample_count(), frames);
+            assert_eq!(full.samples(), written.as_slice());
+            let ch = usize::from(channels);
+            for (start, end) in [
+                (0usize, 1usize),
+                (17, 48_000 + 33),
+                (48_000 * 5 + 137, 48_000 * 5 + 137 + 48_000 + 219),
+                (48_000 * 6, 48_000 * 8),
+                (1_000, 1_000),
+                (frames, frames),
+            ] {
+                let range = AudioData::from_file_range(&path, start, end).unwrap();
+                let clamped_end = end.min(frames);
+                let expected_samples = (clamped_end.saturating_sub(start)) * ch;
+                assert_eq!(range.channels(), channels);
+                assert_eq!(range.source_start_sample(), start);
+                assert_eq!(range.samples().len(), expected_samples, "{start}..{end}");
+                if start < frames && start < clamped_end {
+                    assert!(
+                        range
+                            .samples()
+                            .iter()
+                            .zip(&full.samples()[start * ch..clamped_end * ch])
+                            .all(|(actual, expected)| actual.to_bits() == expected.to_bits()),
+                        "range bits differ at {start}..{end} for {channels} channels"
+                    );
+                }
+                assert!(range.covers_source_range(start, end));
+            }
+            let open = AudioData::from_file_range(&path, 0, usize::MAX / 4).unwrap();
+            assert_eq!(open.sample_count(), frames);
+            assert!(
+                open.samples()
+                    .iter()
+                    .zip(full.samples())
+                    .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn from_memory_identity_fast_path_matches_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memory-f32.wav");
+        write_f32_wav_fixture(&path, 48_000, 2, 48_000 + 71);
+        let bytes = std::fs::read(&path).unwrap();
+        let from_memory = AudioData::from_memory(&bytes).unwrap();
+        let from_file = AudioData::from_file(&path).unwrap();
+        assert_eq!(from_memory.channels(), from_file.channels());
+        assert_eq!(from_memory.sample_count(), from_file.sample_count());
+        assert!(
+            from_memory
+                .samples()
+                .iter()
+                .zip(from_file.samples())
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
     }
 
     #[test]
