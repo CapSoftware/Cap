@@ -52,6 +52,12 @@ pub fn expand(
         if !keep(master.status) {
             continue;
         }
+        if !master.is_recurring() {
+            let start = master.start_utc();
+            if !overlaps(start, master.end_for(master.start_wall, start)) {
+                continue;
+            }
+        }
         let replaced: HashSet<i64> = overrides
             .get(master.uid.as_str())
             .map(|list| {
