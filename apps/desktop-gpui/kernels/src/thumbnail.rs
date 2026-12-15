@@ -97,25 +97,55 @@ fn place_centered(resized: &RgbaImage, target_width: u32, target_height: u32) ->
     let offset_x = (target_width - scaled_width) / 2;
     let offset_y = (target_height - scaled_height) / 2;
 
-    let mut canvas = RgbaImage::from_pixel(target_width, target_height, image::Rgba([0, 0, 0, 0]));
+    let mut canvas = RgbaImage::new(target_width, target_height);
 
     let target_stride = target_width as usize * 4;
     let row_bytes = scaled_width as usize * 4;
     let canvas_raw = canvas.as_mut();
     let resized_raw = resized.as_raw();
 
-    if crate::screenshot::is_opaque(resized_raw) {
-        for y in 0..scaled_height as usize {
-            let canvas_start = (y + offset_y as usize) * target_stride + offset_x as usize * 4;
-            let resized_start = y * row_bytes;
-            canvas_raw[canvas_start..canvas_start + row_bytes]
-                .copy_from_slice(&resized_raw[resized_start..resized_start + row_bytes]);
+    for y in 0..scaled_height as usize {
+        let canvas_start = (y + offset_y as usize) * target_stride + offset_x as usize * 4;
+        let resized_start = y * row_bytes;
+        let output = &mut canvas_raw[canvas_start..canvas_start + row_bytes];
+        let input = &resized_raw[resized_start..resized_start + row_bytes];
+        if crate::screenshot::is_opaque(input) {
+            output.copy_from_slice(input);
+        } else {
+            place_translucent_row(output, input);
         }
-    } else {
-        image::imageops::overlay(&mut canvas, resized, offset_x as i64, offset_y as i64);
     }
-
     canvas
+}
+
+fn place_translucent_row(output: &mut [u8], input: &[u8]) {
+    const BLOCK_BYTES: usize = 16 * 4;
+    for (dst, src) in output
+        .chunks_mut(BLOCK_BYTES)
+        .zip(input.chunks(BLOCK_BYTES))
+    {
+        let (pixels, _) = src.as_chunks::<4>();
+        if crate::screenshot::is_opaque(src) {
+            dst.copy_from_slice(src);
+            continue;
+        }
+        if pixels.iter().all(|pixel| pixel[3] == 0) {
+            continue;
+        }
+        // image::Pixel::blend on a clear canvas premultiplies then divides
+        // before truncating to u8. Cancelling those operations changes some
+        // channels by one. A minimum divisor keeps zero-alpha pixels clear.
+        let (targets, _) = dst.as_chunks_mut::<4>();
+        for (out, pixel) in targets.iter_mut().zip(pixels) {
+            let alpha = f32::from(pixel[3]) / 255.;
+            let divisor = alpha.max(1. / 255.);
+            for channel in 0..3 {
+                let premultiplied = f32::from(pixel[channel]) / 255. * alpha;
+                out[channel] = (255. * (premultiplied / divisor)) as u8;
+            }
+            out[3] = pixel[3];
+        }
+    }
 }
 
 /// Average `factor` x `factor` blocks of packed `CHANNELS`-byte pixels into
@@ -490,6 +520,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn placement_matches_overlay_for_every_channel_and_alpha() {
+        let image = RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([x as u8, (255 - x) as u8, (x ^ y) as u8, y as u8])
+        });
+        assert_matches_reference(&image, 259, 256);
+    }
+
+    #[test]
+    fn placement_handles_opaque_and_clear_blocks_in_the_same_row() {
+        let mut image = source(49, 3, Some(255));
+        for x in 16..32 {
+            image.get_pixel_mut(x, 1)[3] = 0;
+        }
+        image.get_pixel_mut(32, 1)[3] = 127;
+        image.get_pixel_mut(48, 1)[3] = 0;
+        assert_matches_reference(&image, 54, 3);
     }
 
     #[test]
