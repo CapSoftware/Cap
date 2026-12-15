@@ -117,21 +117,19 @@ pub fn stems(text: &str) -> Vec<String> {
     let stop = stopwords();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut folded = String::new();
     for word in text.unicode_words() {
-        let folded: String = word.chars().map(|c| fold_accent(fold(c))).collect();
-        let digits = folded.chars().any(|c| c.is_ascii_digit());
-        let stem = if digits {
-            let only: String = folded.chars().filter(char::is_ascii_digit).collect();
-            if only.is_empty() || (only.len() == 1 && folded.len() == 1) {
+        folded.clear();
+        folded.extend(word.chars().map(|c| fold_accent(fold(c))));
+        let stem = if folded.bytes().any(|b| b.is_ascii_digit()) {
+            if folded.len() == 1 {
                 continue;
             }
-            only
+            folded.retain(|c| c.is_ascii_digit());
+            folded.clone()
         } else {
-            let trimmed = folded
-                .trim_end_matches("'s")
-                .trim_end_matches('\u{2019}')
-                .to_string();
-            if trimmed.chars().count() < 3 || stop.contains(trimmed.as_str()) {
+            let trimmed = folded.trim_end_matches("'s").trim_end_matches('\u{2019}');
+            if trimmed.chars().count() < 3 || stop.contains(trimmed) {
                 continue;
             }
             trimmed.chars().take(STEM_CHARS).collect()
@@ -169,13 +167,19 @@ impl Index {
             }
             id as usize
         };
+        let mut speakers = HashMap::new();
         for (i, turn) in turns.iter().enumerate() {
             for stem in stems(turn.text) {
                 let id = id_of(stem, &mut said, &mut spoken_by);
                 said[id].push(i as u32);
             }
-            for stem in stems(turn.speaker) {
-                let id = id_of(stem, &mut said, &mut spoken_by);
+            let ids = speakers.entry(turn.speaker).or_insert_with(|| {
+                stems(turn.speaker)
+                    .into_iter()
+                    .map(|stem| id_of(stem, &mut said, &mut spoken_by))
+                    .collect::<Vec<_>>()
+            });
+            for &id in ids.iter() {
                 spoken_by[id].push(i as u32);
             }
         }
