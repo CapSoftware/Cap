@@ -137,24 +137,21 @@ fn box_downscale<const CHANNELS: usize>(
         .chunks_exact_mut(reduced_width * 4)
         .zip(pixels[..stride * height].chunks(stride * factor))
     {
-        columns.fill(0);
-        accumulate_rows(&mut columns, band);
         let band_rows = band.len() / stride;
-        let full = BlockDivisor::new((band_rows * factor) as u32);
-        let last = BlockDivisor::new((band_rows * (width - (reduced_width - 1) * factor)) as u32);
-        // Only the final column averages a short block, so it takes its own
-        // divisor; splitting it out keeps that branch out of the pixel loop.
+        // The last column can be short even when the band has full height.
         let (body, tail) = output.split_at_mut((reduced_width - 1) * 4);
-        for (index, pixel) in body.chunks_exact_mut(4).enumerate() {
-            let block = &columns[index * factor * CHANNELS..(index + 1) * factor * CHANNELS];
-            let sums = block_sums::<CHANNELS>(block);
-            for (channel, sum) in pixel.iter_mut().zip(sums) {
-                *channel = full.rounded(sum);
-            }
-            if CHANNELS == 3 {
-                pixel[3] = u8::MAX;
+        match (factor, band_rows) {
+            (2, 2) => average_square_blocks::<CHANNELS, 2>(body, &mut columns, band),
+            (3, 3) => average_square_blocks::<CHANNELS, 3>(body, &mut columns, band),
+            (4, 4) => average_square_blocks::<CHANNELS, 4>(body, &mut columns, band),
+            _ => {
+                columns.fill(0);
+                accumulate_rows(&mut columns, band);
+                let full = BlockDivisor::new((band_rows * factor) as u32);
+                average_blocks::<CHANNELS>(body, &columns, factor, |sum| full.rounded(sum));
             }
         }
+        let last = BlockDivisor::new((band_rows * (width - (reduced_width - 1) * factor)) as u32);
         let sums = block_sums::<CHANNELS>(&columns[(reduced_width - 1) * factor * CHANNELS..]);
         for (channel, sum) in tail.iter_mut().zip(sums) {
             *channel = last.rounded(sum);
@@ -164,6 +161,39 @@ fn box_downscale<const CHANNELS: usize>(
         }
     }
     reduced
+}
+
+fn average_square_blocks<const CHANNELS: usize, const SIDE: usize>(
+    output: &mut [u8],
+    columns: &mut [u16],
+    band: &[u8],
+) {
+    let stride = columns.len();
+    for (x, sum) in columns.iter_mut().enumerate() {
+        *sum = (0..SIDE).map(|y| u16::from(band[y * stride + x])).sum();
+    }
+    let count = (SIDE * SIDE) as u32;
+    average_blocks::<CHANNELS>(output, columns, SIDE, |sum| {
+        ((sum + count / 2) / count) as u8
+    });
+}
+
+fn average_blocks<const CHANNELS: usize>(
+    output: &mut [u8],
+    columns: &[u16],
+    factor: usize,
+    round: impl Fn(u32) -> u8,
+) {
+    let blocks = columns.chunks_exact(factor * CHANNELS);
+    for (pixel, block) in output.as_chunks_mut::<4>().0.iter_mut().zip(blocks) {
+        let sums = block_sums::<CHANNELS>(block);
+        for (channel, sum) in pixel.iter_mut().zip(sums) {
+            *channel = round(sum);
+        }
+        if CHANNELS == 3 {
+            pixel[3] = u8::MAX;
+        }
+    }
 }
 
 fn block_sums<const CHANNELS: usize>(block: &[u16]) -> [u32; CHANNELS] {
@@ -696,36 +726,35 @@ mod tests {
 
     #[test]
     fn box_downscale_averages_blocks_and_keeps_partial_edges() {
-        let pixels: Vec<u8> = (0..5 * 3 * 3).map(|value| value as u8 * 5).collect();
-        let reduced = box_downscale::<3>(&pixels, 5, 3, 2);
-        assert_eq!(reduced.dimensions(), (3, 2));
-        let expected = |x: u32, y: u32| -> [u8; 4] {
-            let mut rgba = [0u8, 0, 0, 255];
-            for (channel, value) in rgba.iter_mut().take(3).enumerate() {
-                let mut sum = 0u32;
-                let mut count = 0u32;
-                for sy in y * 2..(y * 2 + 2).min(3) {
-                    for sx in x * 2..(x * 2 + 2).min(5) {
-                        sum += u32::from(pixels[((sy * 5 + sx) * 3) as usize + channel]);
+        for factor in 2..=5 {
+            let (width, height) = (factor * 2 + 1, factor * 2 - 1);
+            let source = noise(width, height);
+            let rgb = rgb(&source);
+            let rgba = box_downscale::<4>(source.as_raw(), width, height, factor);
+            let opaque = box_downscale::<3>(rgb.as_bytes(), width, height, factor);
+            assert_eq!(rgba.dimensions(), (3, 2));
+            assert_eq!(opaque.dimensions(), (3, 2));
+
+            for (x, y, pixel) in rgba.enumerate_pixels() {
+                let mut sums = [0u32; 4];
+                let mut count = 0;
+                for sy in y * factor..((y + 1) * factor).min(height) {
+                    for sx in x * factor..((x + 1) * factor).min(width) {
+                        for (sum, value) in sums.iter_mut().zip(source.get_pixel(sx, sy).0) {
+                            *sum += u32::from(value);
+                        }
                         count += 1;
                     }
                 }
-                *value = ((sum + count / 2) / count) as u8;
+                let mut expected = sums.map(|sum| ((sum + count / 2) / count) as u8);
+                assert_eq!(pixel.0, expected, "RGBA factor {factor} at {x},{y}");
+                expected[3] = 255;
+                assert_eq!(
+                    opaque.get_pixel(x, y).0,
+                    expected,
+                    "RGB factor {factor} at {x},{y}"
+                );
             }
-            rgba
-        };
-        for (x, y, pixel) in reduced.enumerate_pixels() {
-            assert_eq!(pixel.0, expected(x, y), "{x},{y}");
-        }
-
-        let rgba = noise(7, 5);
-        let reduced = box_downscale::<4>(rgba.as_raw(), 7, 5, 3);
-        assert_eq!(reduced.dimensions(), (3, 2));
-        let corner = rgba.get_pixel(6, 3).0;
-        let below = rgba.get_pixel(6, 4).0;
-        for channel in 0..4 {
-            let sum = u32::from(corner[channel]) + u32::from(below[channel]);
-            assert_eq!(u32::from(reduced.get_pixel(2, 1)[channel]), (sum + 1) / 2);
         }
     }
 
