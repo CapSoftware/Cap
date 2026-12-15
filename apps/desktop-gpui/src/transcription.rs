@@ -3977,7 +3977,7 @@ mod tests {
     }
 
     /// `CAP_WHISPER_BENCH_MODEL=ggml-small.bin CAP_WHISPER_BENCH_WAV=clip.wav
-    /// CAP_WHISPER_BENCH_THREADS=4,8,4,8 cargo test --release --bin cap-gpui
+    /// CAP_WHISPER_BENCH_THREADS=4,8,4,8 cargo test --bin cap-gpui
     /// benchmark_whisper_threads -- --ignored --nocapture`
     #[test]
     #[ignore = "needs CAP_WHISPER_BENCH_MODEL and CAP_WHISPER_BENCH_WAV"]
