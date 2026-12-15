@@ -124,9 +124,56 @@ pub fn blit_over_offset(
     let height = (src_size.1 as usize - src_y).min(dst_size.1 as usize - dst_y);
     let dst_stride = dst_size.0 as usize * 4;
     let src_stride = src_size.0 as usize * 4;
-    for row in 0..height {
-        let src_start = (src_y + row) * src_stride + src_x * 4;
-        let dst_start = (dst_y + row) * dst_stride + dst_x * 4;
+    let work = width.saturating_mul(height);
+    let threads = crate::parallel_threads(work);
+    if threads > 1 && height >= threads * 2 {
+        let rows_per_thread = height.div_ceil(threads);
+        let dst_region = &mut dst[dst_y * dst_stride..(dst_y + height) * dst_stride];
+        let src_region = &src[src_y * src_stride..(src_y + height) * src_stride];
+        std::thread::scope(|scope| {
+            for (chunk_index, dst_chunk) in dst_region
+                .chunks_mut(dst_stride * rows_per_thread)
+                .enumerate()
+            {
+                let row_start = chunk_index * rows_per_thread;
+                let rows = dst_chunk.len() / dst_stride;
+                let src_chunk =
+                    &src_region[row_start * src_stride..(row_start + rows) * src_stride];
+                scope.spawn(move || {
+                    blit_rows(
+                        dst_chunk, dst_stride, dst_x, src_chunk, src_stride, src_x, width, rows,
+                    );
+                });
+            }
+        });
+    } else {
+        blit_rows(
+            &mut dst[dst_y * dst_stride..],
+            dst_stride,
+            dst_x,
+            &src[src_y * src_stride..],
+            src_stride,
+            src_x,
+            width,
+            height,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_rows(
+    dst: &mut [u8],
+    dst_stride: usize,
+    dst_x: usize,
+    src: &[u8],
+    src_stride: usize,
+    src_x: usize,
+    width: usize,
+    rows: usize,
+) {
+    for row in 0..rows {
+        let src_start = row * src_stride + src_x * 4;
+        let dst_start = row * dst_stride + dst_x * 4;
         let source = &src[src_start..src_start + width * 4];
         let target = &mut dst[dst_start..dst_start + width * 4];
         if is_opaque(source) {
@@ -327,8 +374,9 @@ fn blur_triangle(
     let factor = ((level / 4.).round() as u32).max(2);
     let small_w = (width / factor).max(1);
     let small_h = (height / factor).max(1);
-    let small = resize_triangle(rgba, stride, (x0, y0, width, height), (small_w, small_h));
-    let blurred = resize_triangle(
+    let small =
+        resize_triangle_region_impl::<4>(rgba, stride, (x0, y0, width, height), (small_w, small_h));
+    let blurred = resize_triangle_region_impl::<4>(
         &small,
         small_w as usize * 4,
         (0, 0, small_w, small_h),
@@ -419,6 +467,7 @@ fn pack_tap3(axis: &AxisSamples) -> Vec<Tap3> {
         .collect()
 }
 
+#[cfg(any(not(target_arch = "aarch64"), test))]
 #[inline(always)]
 fn quantize_channel(value: f32) -> u8 {
     let clamped = value.clamp(0.0, 255.0);
@@ -437,16 +486,362 @@ fn quantize_channel(value: f32) -> u8 {
     adjusted as u8
 }
 
-fn copy_region(
+pub fn resize_triangle(rgba: &[u8], src_size: (u32, u32), dst_size: (u32, u32)) -> Vec<u8> {
+    resize_triangle_region(rgba, src_size, 4, (0, 0, src_size.0, src_size.1), dst_size)
+}
+
+pub fn resize_triangle_region(
+    pixels: &[u8],
+    src_size: (u32, u32),
+    channels: usize,
+    region: (u32, u32, u32, u32),
+    dst_size: (u32, u32),
+) -> Vec<u8> {
+    let stride = src_size.0 as usize * channels;
+    match channels {
+        4 => resize_triangle_region_impl::<4>(pixels, stride, region, dst_size),
+        3 => resize_triangle_region_impl::<3>(pixels, stride, region, dst_size),
+        _ => panic!("unsupported channel count {channels}"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn f32x4s_from_u8x16(
+    bytes: std::arch::aarch64::uint8x16_t,
+) -> [std::arch::aarch64::float32x4_t; 4] {
+    use std::arch::aarch64::*;
+    // SAFETY: NEON is part of the aarch64 baseline.
+    unsafe {
+        let lo = vmovl_u8(vget_low_u8(bytes));
+        let hi = vmovl_u8(vget_high_u8(bytes));
+        [
+            vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo))),
+            vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo))),
+            vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi))),
+            vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi))),
+        ]
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn load_u8x16_as_f32x4s(ptr: *const u8) -> [std::arch::aarch64::float32x4_t; 4] {
+    use std::arch::aarch64::*;
+    // SAFETY: callers pass a pointer to 16 readable bytes.
+    let bytes = unsafe { vld1q_u8(ptr) };
+    f32x4s_from_u8x16(bytes)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn accumulate_vertical_row_rgba_neon(
+    vertical: &mut [f32],
+    src: &[u8],
+    stride: usize,
+    x0: usize,
+    src_y0: u32,
+    weights: &[f32],
+) {
+    use std::arch::aarch64::*;
+    let len = vertical.len();
+    let first_start = src_y0 as usize * stride + x0 * 4;
+    let mut offset = 0usize;
+    while offset + 16 <= len {
+        // SAFETY: offset + 16 <= width * 4, so the source slice and the vertical
+        // slice are in bounds; every loaded chunk holds 16 bytes and each store
+        // writes 4 f32 values inside the vertical buffer.
+        unsafe {
+            let out = vertical.as_mut_ptr().add(offset);
+            let values = load_u8x16_as_f32x4s(src.as_ptr().add(first_start + offset));
+            let weight = vdupq_n_f32(weights[0]);
+            let mut sums: [float32x4_t; 4] =
+                std::array::from_fn(|index| vmulq_f32(values[index], weight));
+            for (tap, &weight_scalar) in weights.iter().enumerate().skip(1) {
+                let start = (src_y0 + tap as u32) as usize * stride + x0 * 4 + offset;
+                let values = load_u8x16_as_f32x4s(src.as_ptr().add(start));
+                let weight = vdupq_n_f32(weight_scalar);
+                for (sum, value) in sums.iter_mut().zip(values) {
+                    *sum = vaddq_f32(*sum, vmulq_f32(value, weight));
+                }
+            }
+            for (index, sum) in sums.iter().enumerate() {
+                vst1q_f32(out.add(index * 4), *sum);
+            }
+        }
+        offset += 16;
+    }
+    if offset < len {
+        let tail = &mut vertical[offset..];
+        for (tap, &weight) in weights.iter().enumerate() {
+            let start = (src_y0 + tap as u32) as usize * stride + x0 * 4 + offset;
+            let values = &src[start..start + tail.len()];
+            if tap == 0 {
+                for (slot, &value) in tail.iter_mut().zip(values) {
+                    *slot = f32::from(value) * weight;
+                }
+            } else {
+                for (slot, &value) in tail.iter_mut().zip(values) {
+                    *slot += f32::from(value) * weight;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn accumulate_vertical_row_rgb_neon(
+    vertical: &mut [f32],
+    src: &[u8],
+    stride: usize,
+    x0: usize,
+    src_y0: u32,
+    width: usize,
+    weights: &[f32],
+) {
+    use std::arch::aarch64::*;
+    let mut pixel = 0usize;
+    while pixel + 16 <= width {
+        let base = src_y0 as usize * stride + x0 * 3 + pixel * 3;
+        // SAFETY: 16 pixels * 3 bytes are in the source row; the vertical
+        // slice holds 16 RGBA pixels (64 f32) at pixel * 4.
+        let (mut r, mut g, mut b, mut alpha) = unsafe {
+            let first = vld3q_u8(src.as_ptr().add(base));
+            let mut r = f32x4s_from_u8x16(first.0);
+            let mut g = f32x4s_from_u8x16(first.1);
+            let mut b = f32x4s_from_u8x16(first.2);
+            let weight = vdupq_n_f32(weights[0]);
+            for value in &mut r {
+                *value = vmulq_f32(*value, weight);
+            }
+            for value in &mut g {
+                *value = vmulq_f32(*value, weight);
+            }
+            for value in &mut b {
+                *value = vmulq_f32(*value, weight);
+            }
+            (r, g, b, 255.0f32 * weights[0])
+        };
+        for (tap, &weight_scalar) in weights.iter().enumerate().skip(1) {
+            let start = (src_y0 + tap as u32) as usize * stride + x0 * 3 + pixel * 3;
+            // SAFETY: same bounds as above, with the next tap's source row.
+            unsafe {
+                let values = vld3q_u8(src.as_ptr().add(start));
+                let rv = f32x4s_from_u8x16(values.0);
+                let gv = f32x4s_from_u8x16(values.1);
+                let bv = f32x4s_from_u8x16(values.2);
+                let weight = vdupq_n_f32(weight_scalar);
+                for (sum, value) in r.iter_mut().zip(rv) {
+                    *sum = vaddq_f32(*sum, vmulq_f32(value, weight));
+                }
+                for (sum, value) in g.iter_mut().zip(gv) {
+                    *sum = vaddq_f32(*sum, vmulq_f32(value, weight));
+                }
+                for (sum, value) in b.iter_mut().zip(bv) {
+                    *sum = vaddq_f32(*sum, vmulq_f32(value, weight));
+                }
+            }
+            alpha += 255.0 * weight_scalar;
+        }
+        // SAFETY: pixel + 16 <= width, so writing 64 f32 values stays inside
+        // the vertical slice; each store interleaves four RGBA pixels.
+        unsafe {
+            let out = vertical.as_mut_ptr().add(pixel * 4);
+            let alpha = vdupq_n_f32(alpha);
+            for index in 0..4 {
+                vst4q_f32(
+                    out.add(index * 16),
+                    float32x4x4_t(r[index], g[index], b[index], alpha),
+                );
+            }
+        }
+        pixel += 16;
+    }
+    if pixel < width {
+        let tail = &mut vertical[pixel * 4..];
+        for (index, out) in tail.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mut sum = [0f32; 4];
+            for (tap, &weight) in weights.iter().enumerate() {
+                let start = (src_y0 + tap as u32) as usize * stride + x0 * 3 + (pixel + index) * 3;
+                let source = &src[start..start + 3];
+                sum[0] += f32::from(source[0]) * weight;
+                sum[1] += f32::from(source[1]) * weight;
+                sum[2] += f32::from(source[2]) * weight;
+                sum[3] += 255.0 * weight;
+            }
+            out.copy_from_slice(&sum);
+        }
+    }
+}
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn convert_region_row_to_f32<const CHANNELS: usize>(src: &[u8], dst: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let pixels = dst.len() / 4;
+    if CHANNELS == 4 {
+        let mut offset = 0usize;
+        // SAFETY: NEON is baseline on aarch64; offset + 16 stays within both
+        // equal-length RGBA source and destination rows.
+        unsafe {
+            while offset + 16 <= src.len() {
+                let values = load_u8x16_as_f32x4s(src.as_ptr().add(offset));
+                for (index, value) in values.iter().enumerate() {
+                    vst1q_f32(dst.as_mut_ptr().add(offset + index * 4), *value);
+                }
+                offset += 16;
+            }
+        }
+        for (slot, &value) in dst[offset..].iter_mut().zip(&src[offset..]) {
+            *slot = f32::from(value);
+        }
+        return;
+    }
+    let simd_pixels = pixels & !15;
+    // SAFETY: NEON is baseline on aarch64; each 16-pixel block reads 48 source
+    // bytes and writes 64 destination f32 values, both inside their rows.
+    unsafe {
+        let mut pixel = 0usize;
+        while pixel < simd_pixels {
+            let values = vld3q_u8(src.as_ptr().add(pixel * 3));
+            let r = f32x4s_from_u8x16(values.0);
+            let g = f32x4s_from_u8x16(values.1);
+            let b = f32x4s_from_u8x16(values.2);
+            let alpha = vdupq_n_f32(255.0);
+            let out = dst.as_mut_ptr().add(pixel * 4);
+            for index in 0..4 {
+                vst4q_f32(
+                    out.add(index * 16),
+                    float32x4x4_t(r[index], g[index], b[index], alpha),
+                );
+            }
+            pixel += 16;
+        }
+    }
+    for (index, out) in dst[simd_pixels * 4..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let at = (simd_pixels + index) * 3;
+        out[0] = f32::from(src[at]);
+        out[1] = f32::from(src[at + 1]);
+        out[2] = f32::from(src[at + 2]);
+        out[3] = 255.0;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn accumulate_vertical_row_cached_neon(
+    vertical: &mut [f32],
+    cache: &[f32],
+    row_stride: usize,
+    slot_mask: usize,
+    start: u32,
+    weights: &[f32],
+) {
+    use std::arch::aarch64::*;
+    let len = vertical.len();
+    let mut offset = 0usize;
+    while offset + 16 <= len {
+        // SAFETY: NEON is baseline on aarch64; every slot was converted before
+        // use and offset + 16 stays inside each cached row and the output row.
+        let mut sums: [float32x4_t; 4] = unsafe {
+            let slot = (start as usize) & slot_mask;
+            let source = cache.as_ptr().add(slot * row_stride + offset);
+            let values = [
+                vld1q_f32(source),
+                vld1q_f32(source.add(4)),
+                vld1q_f32(source.add(8)),
+                vld1q_f32(source.add(12)),
+            ];
+            let weight = vdupq_n_f32(weights[0]);
+            std::array::from_fn(|index| vmulq_f32(values[index], weight))
+        };
+        for (tap, &weight_scalar) in weights.iter().enumerate().skip(1) {
+            let slot = ((start + tap as u32) as usize) & slot_mask;
+            // SAFETY: same bounds as above for the next cached tap row.
+            unsafe {
+                let source = cache.as_ptr().add(slot * row_stride + offset);
+                let values = [
+                    vld1q_f32(source),
+                    vld1q_f32(source.add(4)),
+                    vld1q_f32(source.add(8)),
+                    vld1q_f32(source.add(12)),
+                ];
+                let weight = vdupq_n_f32(weight_scalar);
+                for (sum, value) in sums.iter_mut().zip(values) {
+                    *sum = vaddq_f32(*sum, vmulq_f32(value, weight));
+                }
+            }
+        }
+        // SAFETY: offset + 16 is inside the output row and each store writes 4 f32.
+        unsafe {
+            for (index, sum) in sums.iter().enumerate() {
+                vst1q_f32(vertical.as_mut_ptr().add(offset + index * 4), *sum);
+            }
+        }
+        offset += 16;
+    }
+    if offset < len {
+        let tail = &mut vertical[offset..];
+        for (tap, &weight) in weights.iter().enumerate() {
+            let slot = ((start + tap as u32) as usize) & slot_mask;
+            let row = &cache[slot * row_stride + offset..slot * row_stride + offset + tail.len()];
+            if tap == 0 {
+                for (slot, &value) in tail.iter_mut().zip(row) {
+                    *slot = value * weight;
+                }
+            } else {
+                for (slot, &value) in tail.iter_mut().zip(row) {
+                    *slot += value * weight;
+                }
+            }
+        }
+    }
+}
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn pack_quantized_f32x4_neon(value: std::arch::aarch64::float32x4_t) -> u32 {
+    use std::arch::aarch64::*;
+    // SAFETY: NEON is part of the aarch64 baseline; the clamp keeps the rounded
+    // value in 0..=255 before narrowing.
+    let lane = unsafe {
+        let clamped = vminq_f32(vmaxq_f32(value, vdupq_n_f32(0.0)), vdupq_n_f32(255.0));
+        let rounded = vrndaq_f32(clamped);
+        let ints = vcvtq_u32_f32(rounded);
+        let narrow16 = vmovn_u32(ints);
+        let narrow8 = vqmovn_u16(vcombine_u16(narrow16, narrow16));
+        vget_lane_u32::<0>(vreinterpret_u32_u8(narrow8))
+    };
+    if cfg!(target_endian = "little") {
+        lane
+    } else {
+        lane.swap_bytes()
+    }
+}
+
+fn copy_region<const CHANNELS: usize>(
     src: &[u8],
     stride: usize,
     (x0, y0, width, height): (u32, u32, u32, u32),
 ) -> Vec<u8> {
-    let row_bytes = width as usize * 4;
-    let mut copied = Vec::with_capacity(row_bytes * height as usize);
+    let row_bytes = width as usize * CHANNELS;
+    if CHANNELS == 4 {
+        let mut copied = Vec::with_capacity(row_bytes * height as usize);
+        for row in 0..height {
+            let start = (y0 + row) as usize * stride + x0 as usize * CHANNELS;
+            copied.extend_from_slice(&src[start..start + row_bytes]);
+        }
+        return copied;
+    }
+    let mut copied = Vec::with_capacity(width as usize * 4 * height as usize);
     for row in 0..height {
-        let start = (y0 + row) as usize * stride + x0 as usize * 4;
-        copied.extend_from_slice(&src[start..start + row_bytes]);
+        let start = (y0 + row) as usize * stride + x0 as usize * CHANNELS;
+        for pixel in src[start..start + row_bytes].as_chunks::<CHANNELS>().0 {
+            copied.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+        }
     }
     copied
 }
@@ -454,7 +849,7 @@ fn copy_region(
 // image::imageops::resize with FilterType::Triangle samples vertically into
 // f32, then horizontally, and rounds only when the horizontal pass stores.
 // Doing those passes in the other order, or rounding the intermediate, changes bytes.
-fn resize_triangle(
+fn resize_triangle_region_impl<const CHANNELS: usize>(
     src: &[u8],
     stride: usize,
     (x0, y0, width, height): (u32, u32, u32, u32),
@@ -467,31 +862,77 @@ fn resize_triangle(
         return Vec::new();
     }
     if new_width == width && new_height == height {
-        return copy_region(src, stride, (x0, y0, width, height));
+        return copy_region::<CHANNELS>(src, stride, (x0, y0, width, height));
     }
 
     let vertical_weights = triangle_axis(height, new_height);
     let horizontal_weights = triangle_axis(width, new_width);
-    let row_bytes = width as usize * 4;
-    let mut vertical = vec![0f32; row_bytes];
     let packed = (horizontal_weights.max_taps <= 3).then(|| pack_tap3(&horizontal_weights));
     let out_row = new_width as usize * 4;
     let mut out = vec![0u8; out_row * new_height as usize];
+    #[cfg(target_arch = "aarch64")]
+    if vertical_weights.max_taps > 0 && vertical_weights.max_taps <= 64 {
+        let work = (width as usize * height as usize).saturating_add(out.len());
+        let threads = crate::parallel_threads(work);
+        if threads > 1 && new_height as usize >= threads * 2 {
+            let rows_per_thread = (new_height as usize).div_ceil(threads).max(1);
+            std::thread::scope(|scope| {
+                let mut row_start = 0usize;
+                for out_chunk in out.chunks_mut(rows_per_thread * out_row) {
+                    let count = out_chunk.len() / out_row;
+                    let vertical_weights = &vertical_weights;
+                    let horizontal_weights = &horizontal_weights;
+                    let packed = packed.as_deref();
+                    scope.spawn(move || {
+                        resize_triangle_rows_cached::<CHANNELS>(
+                            out_chunk,
+                            row_start,
+                            src,
+                            stride,
+                            x0,
+                            y0,
+                            width,
+                            vertical_weights,
+                            horizontal_weights,
+                            packed,
+                            out_row,
+                        );
+                    });
+                    row_start += count;
+                }
+            });
+        } else {
+            resize_triangle_rows_cached::<CHANNELS>(
+                &mut out,
+                0,
+                src,
+                stride,
+                x0,
+                y0,
+                width,
+                &vertical_weights,
+                &horizontal_weights,
+                packed.as_deref(),
+                out_row,
+            );
+        }
+        return out;
+    }
+    let mut vertical = vec![0f32; width as usize * 4];
     for out_y in 0..new_height as usize {
         let tap_count = vertical_weights.count[out_y] as usize;
         let weight_at = vertical_weights.offset[out_y];
-        let src_y0 = vertical_weights.start[out_y];
+        let src_y0 = y0 + vertical_weights.start[out_y];
         let weights = &vertical_weights.weights[weight_at..weight_at + tap_count];
-        for (tap, &weight) in weights.iter().enumerate() {
-            let src_y = src_y0 + tap as u32;
-            let start = (y0 + src_y) as usize * stride + x0 as usize * 4;
-            accumulate_row(
-                &mut vertical,
-                &src[start..start + row_bytes],
-                weight,
-                tap == 0,
-            );
-        }
+        accumulate_vertical_row::<CHANNELS>(
+            &mut vertical,
+            src,
+            stride,
+            x0 as usize,
+            src_y0,
+            width as usize,
+            weights,
+        );
         let dst = &mut out[out_y * out_row..(out_y + 1) * out_row];
         if let Some(packed) = &packed {
             sample_horizontal_tap3(&vertical, dst, packed, width);
@@ -502,26 +943,236 @@ fn resize_triangle(
     out
 }
 
-// Separate from resize setup so the SAXPY vectorizes on its own.
-#[inline(never)]
-fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
-    if replace {
-        for (slot, &pixel) in dst.iter_mut().zip(src) {
-            *slot = f32::from(pixel) * weight;
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+fn resize_triangle_rows_cached<const CHANNELS: usize>(
+    out: &mut [u8],
+    start_row: usize,
+    src: &[u8],
+    stride: usize,
+    x0: u32,
+    y0: u32,
+    width: u32,
+    vertical_weights: &AxisSamples,
+    horizontal_weights: &AxisSamples,
+    packed: Option<&[Tap3]>,
+    out_row: usize,
+) {
+    let row_stride = width as usize * 4;
+    let capacity = (vertical_weights.max_taps as usize).next_power_of_two();
+    let slot_mask = capacity - 1;
+    let mut cache = vec![0f32; capacity * row_stride];
+    let mut vertical = vec![0f32; width as usize * 4];
+    let rows = out.len() / out_row;
+    let mut converted_end = vertical_weights.start[start_row];
+    for local_y in 0..rows {
+        let out_y = start_row + local_y;
+        let tap_count = vertical_weights.count[out_y] as usize;
+        let weight_at = vertical_weights.offset[out_y];
+        let start = vertical_weights.start[out_y];
+        let end = start + tap_count as u32;
+        if converted_end < start {
+            converted_end = start;
         }
-    } else {
-        for (slot, &pixel) in dst.iter_mut().zip(src) {
-            *slot += f32::from(pixel) * weight;
+        while converted_end < end {
+            let slot = converted_end as usize & slot_mask;
+            let src_start = (y0 + converted_end) as usize * stride + x0 as usize * CHANNELS;
+            let src_row = &src[src_start..src_start + width as usize * CHANNELS];
+            let dst_row = &mut cache[slot * row_stride..(slot + 1) * row_stride];
+            convert_region_row_to_f32::<CHANNELS>(src_row, dst_row);
+            converted_end += 1;
+        }
+        let weights = &vertical_weights.weights[weight_at..weight_at + tap_count];
+        accumulate_vertical_row_cached_neon(
+            &mut vertical,
+            &cache,
+            row_stride,
+            slot_mask,
+            start,
+            weights,
+        );
+        let dst = &mut out[local_y * out_row..(local_y + 1) * out_row];
+        if let Some(packed) = packed {
+            sample_horizontal_tap3(&vertical, dst, packed, width);
+        } else {
+            sample_horizontal_general(&vertical, dst, horizontal_weights);
+        }
+    }
+}
+
+#[inline(never)]
+fn accumulate_vertical_row<const CHANNELS: usize>(
+    vertical: &mut [f32],
+    src: &[u8],
+    stride: usize,
+    x0: usize,
+    src_y0: u32,
+    width: usize,
+    weights: &[f32],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if CHANNELS == 4 {
+            accumulate_vertical_row_rgba_neon(vertical, src, stride, x0, src_y0, weights);
+        } else {
+            accumulate_vertical_row_rgb_neon(vertical, src, stride, x0, src_y0, width, weights);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    accumulate_vertical_row_portable::<CHANNELS>(vertical, src, stride, x0, src_y0, width, weights);
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(never)]
+fn accumulate_vertical_row_portable<const CHANNELS: usize>(
+    vertical: &mut [f32],
+    src: &[u8],
+    stride: usize,
+    x0: usize,
+    src_y0: u32,
+    width: usize,
+    weights: &[f32],
+) {
+    const BLOCK: usize = 1024;
+    const BLOCK_PIXELS: usize = BLOCK / 4;
+    let first_weight = weights[0];
+    if CHANNELS == 4 {
+        let first_start = src_y0 as usize * stride + x0 * 4;
+        let (blocks, remainder) = vertical.as_chunks_mut::<BLOCK>();
+        for (block_index, block) in blocks.iter_mut().enumerate() {
+            let offset = block_index * BLOCK;
+            for (slot, &value) in block
+                .iter_mut()
+                .zip(&src[first_start + offset..first_start + offset + BLOCK])
+            {
+                *slot = f32::from(value) * first_weight;
+            }
+            for (tap, &weight) in weights.iter().enumerate().skip(1) {
+                let start = (src_y0 + tap as u32) as usize * stride + x0 * 4 + offset;
+                for (slot, &value) in block.iter_mut().zip(&src[start..start + BLOCK]) {
+                    *slot += f32::from(value) * weight;
+                }
+            }
+        }
+        let remainder_len = remainder.len();
+        if remainder_len > 0 {
+            let offset = width * 4 - remainder_len;
+            for (slot, &value) in remainder
+                .iter_mut()
+                .zip(&src[first_start + offset..first_start + offset + remainder_len])
+            {
+                *slot = f32::from(value) * first_weight;
+            }
+            for (tap, &weight) in weights.iter().enumerate().skip(1) {
+                let start = (src_y0 + tap as u32) as usize * stride + x0 * 4 + offset;
+                for (slot, &value) in remainder.iter_mut().zip(&src[start..]) {
+                    *slot += f32::from(value) * weight;
+                }
+            }
+        }
+        return;
+    }
+
+    let (blocks, remainder) = vertical.as_chunks_mut::<BLOCK>();
+    for (block_index, block) in blocks.iter_mut().enumerate() {
+        let pixel_offset = block_index * BLOCK_PIXELS;
+        let first_start = src_y0 as usize * stride + x0 * 3 + pixel_offset * 3;
+        for (slot, pixel) in block.as_chunks_mut::<4>().0.iter_mut().zip(
+            src[first_start..first_start + BLOCK_PIXELS * 3]
+                .as_chunks::<3>()
+                .0,
+        ) {
+            slot[0] = f32::from(pixel[0]) * first_weight;
+            slot[1] = f32::from(pixel[1]) * first_weight;
+            slot[2] = f32::from(pixel[2]) * first_weight;
+            slot[3] = 255.0 * first_weight;
+        }
+        for (tap, &weight) in weights.iter().enumerate().skip(1) {
+            let start = (src_y0 + tap as u32) as usize * stride + x0 * 3 + pixel_offset * 3;
+            for (slot, pixel) in block
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src[start..start + BLOCK_PIXELS * 3].as_chunks::<3>().0)
+            {
+                slot[0] += f32::from(pixel[0]) * weight;
+                slot[1] += f32::from(pixel[1]) * weight;
+                slot[2] += f32::from(pixel[2]) * weight;
+                slot[3] += 255.0 * weight;
+            }
+        }
+    }
+    if !remainder.is_empty() {
+        let pixel_count = remainder.len() / 4;
+        let pixel_offset = width - pixel_count;
+        for (index, pixel) in remainder.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mut sum = [0f32; 4];
+            for (tap, &weight) in weights.iter().enumerate() {
+                let start =
+                    (src_y0 + tap as u32) as usize * stride + x0 * 3 + (pixel_offset + index) * 3;
+                let source = &src[start..start + 3];
+                sum[0] += f32::from(source[0]) * weight;
+                sum[1] += f32::from(source[1]) * weight;
+                sum[2] += f32::from(source[2]) * weight;
+                sum[3] += 255.0 * weight;
+            }
+            pixel.copy_from_slice(&sum);
         }
     }
 }
 
 #[inline(never)]
 fn sample_horizontal_tap3(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap3], src_width: u32) {
-    let width = src_width as usize;
-    debug_assert!(width > 0);
-    debug_assert_eq!(src_row.len(), width * 4);
+    debug_assert!(src_width > 0);
+    debug_assert_eq!(src_row.len(), src_width as usize * 4);
     debug_assert_eq!(dst_row.len(), taps.len() * 4);
+    #[cfg(target_arch = "aarch64")]
+    sample_horizontal_tap3_neon(src_row, dst_row, taps, src_width);
+    #[cfg(not(target_arch = "aarch64"))]
+    sample_horizontal_tap3_portable(src_row, dst_row, taps, src_width);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn sample_horizontal_tap3_neon(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap3], src_width: u32) {
+    use std::arch::aarch64::*;
+    let width = src_width as usize;
+    let src = src_row.as_ptr();
+    for (out_x, tap) in taps.iter().enumerate() {
+        let i0 = tap.start as usize;
+        let i1 = if i0 + 1 < width { i0 + 1 } else { width - 1 };
+        let i2 = if i0 + 2 < width { i0 + 2 } else { width - 1 };
+        // SAFETY: i0, i1, and i2 are < width; src_row holds width RGBA pixels.
+        // The out pointer stays within dst_row's taps.len() pixels.
+        let acc = unsafe {
+            let p0 = vld1q_f32(src.add(i0 * 4));
+            let p1 = vld1q_f32(src.add(i1 * 4));
+            let p2 = vld1q_f32(src.add(i2 * 4));
+            let w0 = vdupq_n_f32(tap.w0);
+            let w1 = vdupq_n_f32(tap.w1);
+            let w2 = vdupq_n_f32(tap.w2);
+            vaddq_f32(
+                vaddq_f32(vmulq_f32(p0, w0), vmulq_f32(p1, w1)),
+                vmulq_f32(p2, w2),
+            )
+        };
+        let packed = pack_quantized_f32x4_neon(acc);
+        // SAFETY: out_x < taps.len() and dst_row holds taps.len() RGBA pixels.
+        unsafe {
+            std::ptr::write_unaligned(dst_row.as_mut_ptr().add(out_x * 4).cast::<u32>(), packed);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(never)]
+fn sample_horizontal_tap3_portable(
+    src_row: &[f32],
+    dst_row: &mut [u8],
+    taps: &[Tap3],
+    src_width: u32,
+) {
+    let width = src_width as usize;
     let src = src_row.as_ptr();
     let dst = dst_row.as_mut_ptr();
     for (out_x, tap) in taps.iter().enumerate() {
@@ -550,6 +1201,45 @@ fn sample_horizontal_tap3(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap3], sr
 #[inline(never)]
 fn sample_horizontal_general(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSamples) {
     debug_assert_eq!(dst_row.len(), axis.start.len() * 4);
+    #[cfg(target_arch = "aarch64")]
+    sample_horizontal_general_neon(src_row, dst_row, axis);
+    #[cfg(not(target_arch = "aarch64"))]
+    sample_horizontal_general_portable(src_row, dst_row, axis);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn sample_horizontal_general_neon(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSamples) {
+    use std::arch::aarch64::*;
+    let src = src_row.as_ptr();
+    let dst = dst_row.as_mut_ptr();
+    let weights = axis.weights.as_ptr();
+    for out_x in 0..axis.start.len() {
+        let tap_count = axis.count[out_x] as usize;
+        let weight_at = axis.offset[out_x];
+        let src_x0 = axis.start[out_x] as usize;
+        // SAFETY: triangle_axis keeps src_x0 + tap inside the row, weight_at + tap
+        // inside the weights, and out_x inside dst_row.
+        let acc = unsafe {
+            let mut acc = vdupq_n_f32(0.0);
+            for tap in 0..tap_count {
+                let weight = vdupq_n_f32(*weights.add(weight_at + tap));
+                let pixel = vld1q_f32(src.add((src_x0 + tap) * 4));
+                acc = vaddq_f32(acc, vmulq_f32(pixel, weight));
+            }
+            acc
+        };
+        let packed = pack_quantized_f32x4_neon(acc);
+        // SAFETY: out_x < axis.start.len(), and dst_row holds that many pixels.
+        unsafe {
+            std::ptr::write_unaligned(dst.add(out_x * 4).cast::<u32>(), packed);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(never)]
+fn sample_horizontal_general_portable(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSamples) {
     let src = src_row.as_ptr();
     let dst = dst_row.as_mut_ptr();
     let weights = axis.weights.as_ptr();
@@ -1774,7 +2464,7 @@ mod tests {
         let (frame_width, frame_height) = (80u32, 60u32);
         let rgba = full_range_rgba(frame_width, frame_height);
         let region = (3u32, 5u32, 17u32, 13u32);
-        let cropped = copy_region(&rgba, frame_width as usize * 4, region);
+        let cropped = copy_region::<4>(&rgba, frame_width as usize * 4, region);
         assert!(cropped.contains(&0) && cropped.contains(&255));
         for level in levels {
             assert_blur_matches(&rgba, frame_width, frame_height, region, level);
@@ -2191,5 +2881,227 @@ mod tests {
                 "case {case}"
             );
         }
+    }
+    fn resize_source(width: u32, height: u32, alpha: Option<u8>) -> image::RgbaImage {
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([
+                (x * 17 + y * 31) as u8,
+                (x * 43 + y * 7) as u8,
+                (x * 5 + y * 11 + 97) as u8,
+                alpha.unwrap_or((x * 11 + y * 23 + 5) as u8),
+            ])
+        })
+    }
+
+    #[test]
+    fn triangle_resize_matches_image_resize_byte_for_byte() {
+        for (width, height) in [
+            (1, 1),
+            (1, 7),
+            (7, 1),
+            (2, 3),
+            (3, 2),
+            (13, 17),
+            (37, 23),
+            (100, 60),
+            (321, 181),
+        ] {
+            for alpha in [Some(255), None, Some(0)] {
+                let source = resize_source(width, height, alpha);
+                for (new_width, new_height) in [
+                    (1, 1),
+                    (4, 4),
+                    (8, 8),
+                    (16, 16),
+                    (19, 11),
+                    (29, 17),
+                    (320, 180),
+                ] {
+                    let expected = image::imageops::resize(
+                        &source,
+                        new_width,
+                        new_height,
+                        image::imageops::FilterType::Triangle,
+                    )
+                    .into_raw();
+                    let actual = resize_triangle(
+                        source.as_raw(),
+                        source.dimensions(),
+                        (new_width, new_height),
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "{width}x{height} into {new_width}x{new_height}, alpha {alpha:?}"
+                    );
+                }
+            }
+        }
+        for (width, height) in [(0, 0), (0, 5), (5, 0)] {
+            let source = image::RgbaImage::new(width, height);
+            for (new_width, new_height) in [(1, 1), (4, 3), (0, 5), (5, 0), (0, 0)] {
+                let expected = image::imageops::resize(
+                    &source,
+                    new_width,
+                    new_height,
+                    image::imageops::FilterType::Triangle,
+                )
+                .into_raw();
+                let actual = resize_triangle(
+                    source.as_raw(),
+                    source.dimensions(),
+                    (new_width, new_height),
+                );
+                assert_eq!(
+                    actual, expected,
+                    "{width}x{height} into {new_width}x{new_height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn triangle_region_resize_matches_image_view_resize() {
+        use image::GenericImageView as _;
+        let rgb = image::RgbImage::from_fn(211, 137, |x, y| {
+            image::Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let rgba = image::RgbaImage::from_fn(211, 137, |x, y| {
+            image::Rgba([
+                (x * 7 + y * 3) as u8,
+                (x * y) as u8,
+                (x ^ y) as u8,
+                (x * 9 + y * 17) as u8,
+            ])
+        });
+        let images = [
+            (image::DynamicImage::ImageRgb8(rgb), 3usize),
+            (image::DynamicImage::ImageRgba8(rgba), 4usize),
+        ];
+        for (image, channels) in &images {
+            for (x, y, width, height) in [
+                (0, 0, 211, 137),
+                (13, 7, 97, 53),
+                (197, 120, 14, 17),
+                (50, 20, 1, 1),
+                (0, 0, 3, 130),
+            ] {
+                let mut targets = vec![(1, 1), (19, 11), (37, 23), (80, 40)];
+                targets.push((width, height));
+                for (new_width, new_height) in targets {
+                    let expected = image::imageops::resize(
+                        &*image.view(x, y, width, height),
+                        new_width,
+                        new_height,
+                        image::imageops::FilterType::Triangle,
+                    )
+                    .into_raw();
+                    let actual = resize_triangle_region(
+                        image.as_bytes(),
+                        image.dimensions(),
+                        *channels,
+                        (x, y, width, height),
+                        (new_width, new_height),
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "{channels} channels region ({x},{y},{width},{height}) into {new_width}x{new_height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_triangle_resize_matches_image_resize() {
+        let source = resize_source(2048, 1024, None);
+        let expected =
+            image::imageops::resize(&source, 1024, 512, image::imageops::FilterType::Triangle)
+                .into_raw();
+        let actual = resize_triangle(source.as_raw(), source.dimensions(), (1024, 512));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn blit_over_offset_matches_image_overlay_within_rounding_and_clipping() {
+        for (dst_width, dst_height, src_width, src_height) in
+            [(17, 13, 9, 7), (32, 24, 32, 24), (19, 7, 33, 4)]
+        {
+            let top = resize_source(src_width, src_height, None);
+            for bottom_alpha in [Some(0), Some(200), Some(255)] {
+                let bottom = resize_source(dst_width, dst_height, bottom_alpha);
+                for offset in [(0, 0), (3, 2), (-4, -3), (14, 10), (-30, -20), (100, 100)] {
+                    let mut expected = bottom.clone();
+                    image::imageops::overlay(&mut expected, &top, offset.0, offset.1);
+                    let mut actual = bottom.clone();
+                    let dimensions = actual.dimensions();
+                    blit_over_offset(
+                        actual.as_mut(),
+                        dimensions,
+                        top.as_raw(),
+                        top.dimensions(),
+                        offset,
+                    );
+                    let max_delta = expected
+                        .as_raw()
+                        .iter()
+                        .zip(actual.as_raw())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap();
+                    assert!(
+                        max_delta <= 1,
+                        "{dst_width}x{dst_height} {src_width}x{src_height} alpha {bottom_alpha:?} at {offset:?}: {max_delta}"
+                    );
+                    for (x, y, pixel) in bottom.enumerate_pixels() {
+                        let sx = i64::from(x) - offset.0;
+                        let sy = i64::from(y) - offset.1;
+                        if sx < 0
+                            || sy < 0
+                            || sx >= i64::from(src_width)
+                            || sy >= i64::from(src_height)
+                        {
+                            assert_eq!(actual.get_pixel(x, y), pixel);
+                        }
+                    }
+                }
+            }
+        }
+
+        let bottom = resize_source(128, 96, Some(255));
+        let top = resize_source(64, 48, Some(255));
+        let mut expected = bottom.clone();
+        image::imageops::overlay(&mut expected, &top, 20, 17);
+        let mut actual = bottom;
+        let dimensions = actual.dimensions();
+        blit_over_offset(
+            actual.as_mut(),
+            dimensions,
+            top.as_raw(),
+            top.dimensions(),
+            (20, 17),
+        );
+        assert_eq!(actual, expected);
+
+        let large_bottom = resize_source(2048, 1024, Some(255));
+        let large_top = resize_source(2048, 1024, None);
+        let mut expected = large_bottom.clone();
+        image::imageops::overlay(&mut expected, &large_top, 0, 0);
+        let mut actual = large_bottom;
+        let dimensions = actual.dimensions();
+        blit_over_offset(
+            actual.as_mut(),
+            dimensions,
+            large_top.as_raw(),
+            large_top.dimensions(),
+            (0, 0),
+        );
+        let max_delta = expected
+            .as_raw()
+            .iter()
+            .zip(actual.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(max_delta <= 1, "large blit delta {max_delta}");
     }
 }
