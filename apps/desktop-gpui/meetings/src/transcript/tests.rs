@@ -2193,3 +2193,645 @@ fn removed_calls_recheck_previously_kept_mics() {
         fresh.suppress_echo_in(&config, &[])
     );
 }
+
+mod legacy {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    #[derive(Clone, Debug)]
+    struct Cache {
+        config: EchoConfig,
+        short_spans: Vec<(u64, u64)>,
+        calls: Vec<Call>,
+        far: Vec<TimedWord>,
+        mic_words: HashMap<String, Vec<TimedWord>>,
+        seen: HashSet<String>,
+        dirty: HashSet<String>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Call {
+        id: String,
+        start_ms: u64,
+        words: Vec<TimedWord>,
+    }
+
+    struct Side {
+        is_mic: bool,
+        is_call: bool,
+        call: Option<Call>,
+    }
+
+    pub(super) struct LegacyTranscript {
+        pub(super) transcript: Transcript,
+        cache: Option<Cache>,
+    }
+
+    impl LegacyTranscript {
+        pub(super) fn new() -> Self {
+            Self {
+                transcript: Transcript::new(),
+                cache: None,
+            }
+        }
+
+        pub(super) fn upsert(&mut self, utterance: Utterance) -> bool {
+            let id = utterance.id.clone();
+            let old = self
+                .transcript
+                .get(&id)
+                .and_then(|existing| self.echo_side(existing));
+            let new = self.echo_side_for(&utterance);
+            let changed = self.transcript.upsert(utterance);
+            if changed && let (Some(cache), Some(new)) = (self.cache.as_mut(), new) {
+                update_cache(cache, &self.transcript.utterances, &id, old, new);
+            }
+            changed
+        }
+
+        pub(super) fn remove<S: AsRef<str>>(&mut self, ids: &[S]) -> usize {
+            if ids.is_empty() {
+                return 0;
+            }
+            let removed_ids: Vec<String> = if ids.len() <= 8 {
+                let mut positions: Vec<usize> = ids
+                    .iter()
+                    .filter_map(|id| self.transcript.id_index.get(id.as_ref()).copied())
+                    .collect();
+                positions.sort_unstable();
+                positions.dedup();
+                positions
+                    .iter()
+                    .map(|&pos| self.transcript.utterances[pos].id.clone())
+                    .collect()
+            } else if self.cache.is_some() {
+                let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
+                self.transcript
+                    .utterances
+                    .iter()
+                    .filter(|u| set.contains(u.id.as_str()))
+                    .map(|u| u.id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let removed = self.transcript.remove(ids);
+            if removed > 0
+                && let Some(cache) = self.cache.as_mut()
+            {
+                let mut call_starts = Vec::new();
+                let mut word_starts = Vec::new();
+                let mut calls_removed = false;
+                for id in &removed_ids {
+                    cache.seen.remove(id.as_str());
+                    cache.dirty.remove(id.as_str());
+                    cache.mic_words.remove(id.as_str());
+                    if let Some(pos) = cache.calls.iter().position(|call| call.id == *id) {
+                        let call = cache.calls.remove(pos);
+                        call_starts.push(call.start_ms);
+                        word_starts.extend(call.words.iter().map(|word| word.start_ms));
+                        calls_removed = true;
+                    }
+                }
+                if calls_removed {
+                    rebuild_far(cache);
+                }
+                mark_dirty(
+                    cache,
+                    &self.transcript.utterances,
+                    &call_starts,
+                    &word_starts,
+                );
+            }
+            removed
+        }
+
+        pub(super) fn retract_partials(&mut self, source: Source) -> usize {
+            let removed = self.transcript.retract_partials(source);
+            if removed > 0 {
+                self.cache = None;
+            }
+            removed
+        }
+
+        pub(super) fn suppress_echo_in(
+            &mut self,
+            config: &EchoConfig,
+            short_spans: &[(u64, u64)],
+        ) -> EchoReport {
+            let cache_matches = self.cache.as_ref().is_some_and(|cache| {
+                cache.config == *config && cache.short_spans.as_slice() == short_spans
+            });
+            if !cache_matches {
+                let cache = build_cache(&self.transcript.utterances, config, short_spans);
+                self.cache = Some(cache);
+            }
+            if self
+                .cache
+                .as_ref()
+                .is_none_or(|cache| cache.calls.is_empty())
+            {
+                return EchoReport::default();
+            }
+            let mut cache = self.cache.take().unwrap();
+            let mut heard_at_ms = Vec::new();
+            let mut echoes = Vec::new();
+            let mut replies = Vec::new();
+            for mic in self
+                .transcript
+                .utterances
+                .iter()
+                .filter(|u| u.source == Source::Mic)
+            {
+                let id = mic.id.as_str();
+                if cache.seen.contains(id) && !cache.dirty.contains(id) {
+                    continue;
+                }
+                if !cache.mic_words.contains_key(id) {
+                    let words = timed_words(mic);
+                    cache.mic_words.insert(mic.id.clone(), words);
+                }
+                let mut short_hit = false;
+                {
+                    let words = cache.mic_words.get(id).unwrap();
+                    if words.len() < ECHO_MIN_WORDS {
+                        let judged = short_spans
+                            .iter()
+                            .any(|&(from, until)| (from..until).contains(&mic.start_ms));
+                        short_hit = judged && short_echo(words, &cache.far);
+                    } else if words.len() <= config.max_words {
+                        let from = mic.start_ms.saturating_sub(config.slack_ms);
+                        let to = mic.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+                        let first_call = cache.calls.partition_point(|call| call.start_ms < from);
+                        let mut trimmed = false;
+                        if mic.is_final {
+                            for call in cache.calls[first_call..]
+                                .iter()
+                                .take_while(|call| call.start_ms <= to)
+                            {
+                                let Some(utterance) = self.transcript.get(&call.id) else {
+                                    continue;
+                                };
+                                if let Some((reply, at)) = split_echo(mic, utterance) {
+                                    heard_at_ms.push(at);
+                                    replies.push((reply, call.id.clone()));
+                                    trimmed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !trimmed {
+                            let first = cache.far.partition_point(|w| w.start_ms < from);
+                            let within = cache.far[first..].partition_point(|w| w.start_ms <= to);
+                            let end = first + within.min(config.max_words.saturating_mul(2));
+                            let overlapping = &cache.far[first..end];
+                            if !overlapping.is_empty()
+                                && words.len() as f64
+                                    <= overlapping.len() as f64 * config.max_mic_ratio
+                                && let Some((common, (mic_first, far_first), far_last)) =
+                                    align(words, overlapping)
+                            {
+                                let start = words[mic_first].start_ms;
+                                let lags = start.saturating_add(ECHO_EARLY_SLACK_MS)
+                                    >= overlapping[far_first].start_ms;
+                                let during = start < overlapping[far_last].start_ms;
+                                if lags
+                                    && during
+                                    && common as f64 >= config.min_containment * words.len() as f64
+                                {
+                                    heard_at_ms.push(mic.start_ms);
+                                    echoes.push(mic.id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                if short_hit {
+                    echoes.push(mic.id.clone());
+                }
+                cache.seen.insert(mic.id.clone());
+                cache.dirty.remove(id);
+            }
+            self.cache = Some(cache);
+            self.remove(&echoes);
+            let mut trimmed = Vec::new();
+            for (reply, call) in replies {
+                trimmed.push(LogLine::TrimEcho {
+                    mic: reply.id.clone(),
+                    call,
+                });
+                self.upsert(reply);
+            }
+            EchoReport {
+                removed: echoes,
+                trimmed,
+                heard: !heard_at_ms.is_empty(),
+                heard_at_ms,
+            }
+        }
+
+        fn echo_side(&self, utterance: &Utterance) -> Option<Side> {
+            let cache = self.cache.as_ref()?;
+            let is_mic = utterance.source == Source::Mic;
+            let is_call = utterance.source == Source::System && utterance.is_final;
+            let call = is_call.then(|| {
+                cache
+                    .calls
+                    .iter()
+                    .find(|call| call.id == utterance.id)
+                    .cloned()
+                    .unwrap_or_else(|| Call {
+                        id: utterance.id.clone(),
+                        start_ms: utterance.start_ms,
+                        words: timed_words(utterance),
+                    })
+            });
+            Some(Side {
+                is_mic,
+                is_call,
+                call,
+            })
+        }
+
+        fn echo_side_for(&self, utterance: &Utterance) -> Option<Side> {
+            self.cache.as_ref()?;
+            let is_mic = utterance.source == Source::Mic;
+            let is_call = utterance.source == Source::System && utterance.is_final;
+            let call = is_call.then(|| Call {
+                id: utterance.id.clone(),
+                start_ms: utterance.start_ms,
+                words: timed_words(utterance),
+            });
+            Some(Side {
+                is_mic,
+                is_call,
+                call,
+            })
+        }
+    }
+
+    fn build_cache(
+        utterances: &[Utterance],
+        config: &EchoConfig,
+        short_spans: &[(u64, u64)],
+    ) -> Cache {
+        let mut calls = Vec::new();
+        let mut far = Vec::new();
+        for utterance in utterances {
+            if utterance.source == Source::System && utterance.is_final {
+                let words = timed_words(utterance);
+                far.extend(words.iter().cloned());
+                calls.push(Call {
+                    id: utterance.id.clone(),
+                    start_ms: utterance.start_ms,
+                    words,
+                });
+            }
+        }
+        far.sort_by_key(|word| word.start_ms);
+        Cache {
+            config: *config,
+            short_spans: short_spans.to_vec(),
+            calls,
+            far,
+            mic_words: HashMap::new(),
+            seen: HashSet::new(),
+            dirty: HashSet::new(),
+        }
+    }
+
+    fn rebuild_far(cache: &mut Cache) {
+        let mut far = Vec::new();
+        for call in &cache.calls {
+            far.extend(call.words.iter().cloned());
+        }
+        far.sort_by_key(|word| word.start_ms);
+        cache.far = far;
+    }
+
+    fn mark_dirty(
+        cache: &mut Cache,
+        utterances: &[Utterance],
+        call_starts: &[u64],
+        word_starts: &[u64],
+    ) {
+        if cache.seen.is_empty() || (call_starts.is_empty() && word_starts.is_empty()) {
+            return;
+        }
+        let slack = cache.config.slack_ms;
+        for utterance in utterances {
+            if utterance.source != Source::Mic || !cache.seen.contains(utterance.id.as_str()) {
+                continue;
+            }
+            let from = utterance.start_ms.saturating_sub(slack);
+            let to = utterance.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+            let mut affected = call_starts
+                .iter()
+                .any(|&start| start >= from && start <= to)
+                || word_starts
+                    .iter()
+                    .any(|&start| start >= from && start <= to);
+            if !affected
+                && !word_starts.is_empty()
+                && let Some(words) = cache.mic_words.get(utterance.id.as_str())
+            {
+                affected = words.iter().any(|word| {
+                    let word_from = word.start_ms.saturating_sub(SHORT_ECHO_LAG_MS);
+                    let word_to = word.start_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+                    word_starts
+                        .iter()
+                        .any(|&start| start >= word_from && start <= word_to)
+                });
+            }
+            if affected {
+                cache.dirty.insert(utterance.id.clone());
+            }
+        }
+    }
+
+    fn update_cache(
+        cache: &mut Cache,
+        utterances: &[Utterance],
+        id: &str,
+        old: Option<Side>,
+        new: Side,
+    ) {
+        let mut call_starts = Vec::new();
+        let mut word_starts = Vec::new();
+        let mut rebuild = false;
+        if let Some(old) = old {
+            if old.is_mic {
+                cache.mic_words.remove(id);
+                cache.seen.remove(id);
+                cache.dirty.remove(id);
+            }
+            if old.is_call {
+                if let Some(call) = old.call {
+                    call_starts.push(call.start_ms);
+                    word_starts.extend(call.words.iter().map(|word| word.start_ms));
+                }
+                if let Some(pos) = cache.calls.iter().position(|call| call.id == id) {
+                    cache.calls.remove(pos);
+                }
+                rebuild = true;
+            }
+        }
+        if new.is_call {
+            let call = new.call.unwrap();
+            call_starts.push(call.start_ms);
+            word_starts.extend(call.words.iter().map(|word| word.start_ms));
+            let pos = cache
+                .calls
+                .partition_point(|item| (item.start_ms, item.id.as_str()) < (call.start_ms, id));
+            let appended = pos == cache.calls.len();
+            let sorted = call
+                .words
+                .windows(2)
+                .all(|window| window[0].start_ms <= window[1].start_ms);
+            let after = cache.far.last().is_none_or(|last| {
+                call.words
+                    .first()
+                    .is_none_or(|first| first.start_ms >= last.start_ms)
+            });
+            let extent = call.words.clone();
+            cache.calls.insert(pos, call);
+            if rebuild || !appended || !sorted || !after {
+                rebuild = true;
+            } else {
+                cache.far.extend(extent);
+            }
+        } else if new.is_mic {
+            cache.dirty.insert(id.to_string());
+        } else {
+            cache.dirty.remove(id);
+        }
+        if rebuild {
+            rebuild_far(cache);
+        }
+        mark_dirty(cache, utterances, &call_starts, &word_starts);
+    }
+}
+
+#[test]
+fn indexed_echo_cache_matches_legacy_across_random_live_operations() {
+    let texts = [
+        "Can you hear us?",
+        "Yes, clearly.",
+        "Yes.",
+        "four one five two nine",
+        "alpha beta gamma delta epsilon",
+        "the squire was not pleased with the answer",
+        "Merci.",
+        "Soft heart,",
+        "one two three four",
+        "we should move the lunch to next Thursday because the vendors needs more time",
+    ];
+    let configs = [
+        EchoConfig::default(),
+        EchoConfig {
+            slack_ms: 250,
+            short_echoes: true,
+            ..EchoConfig::default()
+        },
+        EchoConfig {
+            slack_ms: 0,
+            max_words: 24,
+            min_containment: 0.5,
+            max_mic_ratio: 2.0,
+            short_echoes: true,
+        },
+    ];
+    for seed in [1u64, 7, 29, 101] {
+        let mut rng = crate::test_rng::Rng::new(seed);
+        let mut actual = Transcript::new();
+        let mut legacy = legacy::LegacyTranscript::new();
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+        for step in 0..900 {
+            match rng.below(10) {
+                0..=5 => {
+                    let id = format!("u{}", rng.below(64));
+                    let source = if rng.chance(50) {
+                        Source::System
+                    } else {
+                        Source::Mic
+                    };
+                    let start = rng.below(40) * 850 + rng.below(5) * 170;
+                    let text = texts[rng.below(texts.len() as u64) as usize];
+                    let mut line = match rng.below(6) {
+                        0 => utt(&id, source, start, start + 1_100, text, rng.chance(60)),
+                        1 => {
+                            let mut line = timed(&id, source, start, text, 90 + rng.below(5) * 55);
+                            line.is_final = rng.chance(75);
+                            if rng.below(5) == 0 {
+                                line.words.reverse();
+                            }
+                            line
+                        }
+                        2 => {
+                            let mut line = timed(&id, source, start, text, 120 + rng.below(4) * 70);
+                            line.words.clear();
+                            line
+                        }
+                        3 => {
+                            let mut line = timed(&id, source, start, text, 100 + rng.below(4) * 60);
+                            if rng.chance(40) {
+                                line.words[0].start_ms = start.saturating_sub(400);
+                            }
+                            line.is_final = rng.chance(70);
+                            line
+                        }
+                        _ => timed(&id, source, start, text, 110 + rng.below(4) * 65),
+                    };
+                    if rng.chance(10) {
+                        line.speaker = Some(format!("spk{}", rng.below(3)));
+                        line.speaker_id = Some(rng.below(4) as u32);
+                    }
+                    let a = actual.upsert(line.clone());
+                    let b = legacy.upsert(line);
+                    assert_eq!(a, b, "seed {seed} step {step} upsert accepted");
+                }
+                6 => {
+                    let id = format!("u{}", rng.below(64));
+                    let a = actual.remove(std::slice::from_ref(&id));
+                    let b = legacy.remove(std::slice::from_ref(&id));
+                    assert_eq!(a, b, "seed {seed} step {step} remove one");
+                }
+                7 if rng.below(3) == 0 => {
+                    let ids: Vec<String> = (0..10).map(|_| format!("u{}", rng.below(64))).collect();
+                    let a = actual.remove(&ids);
+                    let b = legacy.remove(&ids);
+                    assert_eq!(a, b, "seed {seed} step {step} remove many");
+                }
+                8 if rng.below(4) == 0 => {
+                    spans.push((rng.below(40) * 850, rng.below(40) * 850 + 2_550));
+                    if spans.len() > 4 {
+                        spans.remove(0);
+                    }
+                }
+                9 if rng.below(8) == 0 => {
+                    let source = if rng.chance(50) {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    let a = actual.retract_partials(source);
+                    let b = legacy.retract_partials(source);
+                    assert_eq!(a, b, "seed {seed} step {step} retract");
+                }
+                _ => {}
+            }
+            let config = &configs[(rng.below(configs.len() as u64)) as usize];
+            let active_spans: &[(u64, u64)] = if rng.chance(35) { &spans } else { &[] };
+            let expected = legacy.suppress_echo_in(config, active_spans);
+            let got = actual.suppress_echo_in(config, active_spans);
+            assert_eq!(got, expected, "seed {seed} step {step} report");
+            assert_eq!(
+                actual, legacy.transcript,
+                "seed {seed} step {step} transcript"
+            );
+            let again = actual.suppress_echo_in(config, active_spans);
+            assert_eq!(
+                again,
+                EchoReport::default(),
+                "seed {seed} step {step} repeat"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_echo_cache_squeeze_call_upserts() {
+    fn median(values: &mut [f64]) -> f64 {
+        values.sort_by(|a, b| a.total_cmp(b));
+        values[values.len() / 2]
+    }
+
+    fn run_scenario(label: &str, call_count: usize, words_per_call: usize, timed_runs: usize) {
+        let config = EchoConfig::default();
+        let mic_words = [
+            "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
+            "uniform",
+        ];
+        let call_words = [
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+        ];
+        let mic_count = 2_000usize;
+        let call_upserts = 500usize;
+        let make_call = |idx: usize, revision: usize| {
+            let words: Vec<&str> = (0..words_per_call)
+                .map(|j| call_words[(idx + j + revision) % call_words.len()])
+                .collect();
+            let text = words.join(" ");
+            let start = idx as u64 * 20_000 + (revision as u64 % 3) * 25;
+            timed(&format!("call{idx}"), Source::System, start, &text, 220)
+        };
+        let build = || {
+            let mut transcript = Transcript::new();
+            for i in 0..mic_count {
+                let text = format!(
+                    "{} {} {} {} {}",
+                    mic_words[i % mic_words.len()],
+                    mic_words[(i + 1) % mic_words.len()],
+                    mic_words[(i + 2) % mic_words.len()],
+                    mic_words[(i + 3) % mic_words.len()],
+                    mic_words[(i + 4) % mic_words.len()],
+                );
+                transcript.upsert(timed(
+                    &format!("mic{i}"),
+                    Source::Mic,
+                    i as u64 * 300,
+                    &text,
+                    130,
+                ));
+            }
+            for idx in 0..call_count {
+                transcript.upsert(make_call(idx, 0));
+            }
+            transcript
+        };
+        let mut setup_ms = Vec::new();
+        let mut updates_ms = Vec::new();
+        let mut last_counts = (0usize, 0usize, 0usize);
+        for run in 0..=timed_runs {
+            let setup_started = std::time::Instant::now();
+            let mut transcript = build();
+            let initial = transcript.suppress_echo_in(&config, &[]);
+            let setup_elapsed = setup_started.elapsed();
+            let updates_started = std::time::Instant::now();
+            let mut removed = initial.removed.len();
+            let mut trimmed = initial.trimmed.len();
+            let mut heard = usize::from(initial.heard);
+            for step in 0..call_upserts {
+                let idx = step % call_count;
+                transcript.upsert(make_call(idx, step + 1));
+                let report = transcript.suppress_echo_in(&config, &[]);
+                removed += report.removed.len();
+                trimmed += report.trimmed.len();
+                heard += usize::from(report.heard);
+            }
+            let updates_elapsed = updates_started.elapsed();
+            last_counts = (removed, trimmed, heard);
+            if run > 0 {
+                setup_ms.push(setup_elapsed.as_secs_f64() * 1_000.0);
+                updates_ms.push(updates_elapsed.as_secs_f64() * 1_000.0);
+            }
+        }
+        let setup_median = median(&mut setup_ms);
+        let updates_median = median(&mut updates_ms);
+        let (removed, trimmed, heard) = last_counts;
+        println!(
+            "bench_echo_cache_squeeze scenario={label} mics={mic_count} call_words={} call_upserts={call_upserts} suppressions={} timed_runs={timed_runs} setup_ms_median={setup_median:.3} setup_ms_min={:.3} setup_ms_max={:.3} updates_ms_median={updates_median:.3} updates_ms_min={:.3} updates_ms_max={:.3} total_ms_median={:.3} removed={removed} trimmed={trimmed} heard={heard}",
+            call_count * words_per_call,
+            call_upserts + 1,
+            setup_ms[0],
+            setup_ms[setup_ms.len() - 1],
+            updates_ms[0],
+            updates_ms[updates_ms.len() - 1],
+            setup_median + updates_median,
+        );
+    }
+
+    run_scenario("fragmented", 30, 10, 5);
+    run_scenario("long_call", 1, 300, 3);
+}
