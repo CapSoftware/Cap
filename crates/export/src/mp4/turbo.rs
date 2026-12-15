@@ -11,7 +11,7 @@
 use super::*;
 use crate::estimates::SampleTiming;
 use cap_editor::{InputSounds, SegmentMedia};
-use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
+use cap_enc_ffmpeg::{h264::SoftwareEncoderTuning, PacketSink};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{

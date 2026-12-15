@@ -330,33 +330,358 @@ impl ProjectHistory {
     }
 }
 
-/// Compares the JSON the two configs save as, stopping at the first differing
-/// byte. Building two `serde_json::Value` trees instead took ~14 ms on every
-/// drag release in a captioned 20 minute project.
 fn serializes_equal(before: &ProjectConfiguration, after: &ProjectConfiguration) -> bool {
-    struct Unmatched<'a>(&'a [u8]);
+    serde_hash_eq(before, after)
+}
 
-    impl std::io::Write for Unmatched<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let rest = self
-                .0
-                .strip_prefix(bytes)
-                .ok_or(std::io::ErrorKind::InvalidData)?;
-            self.0 = rest;
-            Ok(bytes.len())
-        }
+pub(crate) fn serde_hash_eq<T: serde::Serialize>(a: &T, b: &T) -> bool {
+    let Some(a_hash) = serde_hash128(a) else {
+        return false;
+    };
+    let Some(b_hash) = serde_hash128(b) else {
+        return false;
+    };
+    a_hash == b_hash
+}
 
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+pub(crate) fn serde_hash128<T: serde::Serialize>(value: &T) -> Option<u128> {
+    let mut ser = HashSerializer::new();
+    value.serialize(&mut ser).ok()?;
+    Some(ser.finish())
+}
+
+#[derive(Debug)]
+struct HashSerError;
+
+impl std::fmt::Display for HashSerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("serialization failed")
+    }
+}
+
+impl std::error::Error for HashSerError {}
+
+impl serde::ser::Error for HashSerError {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+struct HashSerializer {
+    h1: std::collections::hash_map::DefaultHasher,
+    h2: u64,
+}
+
+impl HashSerializer {
+    fn new() -> Self {
+        Self {
+            h1: std::collections::hash_map::DefaultHasher::new(),
+            h2: 0xcbf2_9ce4_8422_2325,
         }
     }
 
-    let Ok(before) = serde_json::to_vec(before) else {
-        return false;
-    };
-    let mut unmatched = Unmatched(&before);
-    serde_json::to_writer(&mut unmatched, after).is_ok() && unmatched.0.is_empty()
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        use std::hash::Hasher;
+        self.h1.write(bytes);
+        for &b in bytes {
+            self.h2 ^= u64::from(b);
+            self.h2 = self.h2.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    #[inline]
+    fn write_tag(&mut self, tag: u8) {
+        self.write_bytes(&[tag]);
+    }
+
+    fn finish(self) -> u128 {
+        use std::hash::Hasher;
+        (u128::from(self.h1.finish()) << 64) | u128::from(self.h2)
+    }
 }
+
+macro_rules! impl_hash_int {
+    ($($method:ident($ty:ty, $tag:expr)),* $(,)?) => {
+        $(
+            fn $method(self, v: $ty) -> Result<(), HashSerError> {
+                self.write_tag($tag);
+                self.write_bytes(&v.to_le_bytes());
+                Ok(())
+            }
+        )*
+    };
+}
+
+macro_rules! impl_hash_float {
+    ($($method:ident($ty:ty, $tag:expr)),* $(,)?) => {
+        $(
+            fn $method(self, v: $ty) -> Result<(), HashSerError> {
+                if !v.is_finite() {
+                    return Err(HashSerError);
+                }
+                self.write_tag($tag);
+                let bits = if v == 0.0 {
+                    (0.0 as $ty).to_bits()
+                } else {
+                    v.to_bits()
+                };
+                self.write_bytes(&bits.to_le_bytes());
+                Ok(())
+            }
+        )*
+    };
+}
+
+macro_rules! impl_hash_compound {
+    ($($trait:ident::$item:ident($tag:expr)),* $(,)?) => {
+        $(
+            impl serde::ser::$trait for &mut HashSerializer {
+                type Ok = ();
+                type Error = HashSerError;
+
+                fn $item<T: ?Sized + serde::Serialize>(
+                    &mut self,
+                    value: &T,
+                ) -> Result<(), HashSerError> {
+                    value.serialize(&mut **self)
+                }
+
+                fn end(self) -> Result<(), HashSerError> {
+                    self.write_tag($tag);
+                    Ok(())
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_hash_struct_compound {
+    ($($trait:ident($tag:expr)),* $(,)?) => {
+        $(
+            impl serde::ser::$trait for &mut HashSerializer {
+                type Ok = ();
+                type Error = HashSerError;
+
+                fn serialize_field<T: ?Sized + serde::Serialize>(
+                    &mut self,
+                    key: &'static str,
+                    value: &T,
+                ) -> Result<(), HashSerError> {
+                    self.write_bytes(key.as_bytes());
+                    value.serialize(&mut **self)
+                }
+
+                fn end(self) -> Result<(), HashSerError> {
+                    self.write_tag($tag);
+                    Ok(())
+                }
+            }
+        )*
+    };
+}
+
+impl serde::Serializer for &mut HashSerializer {
+    type Ok = ();
+    type Error = HashSerError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, v: bool) -> Result<(), HashSerError> {
+        self.write_tag(1);
+        self.write_tag(u8::from(v));
+        Ok(())
+    }
+
+    impl_hash_int!(
+        serialize_i8(i8, 2),
+        serialize_i16(i16, 3),
+        serialize_i32(i32, 4),
+        serialize_i64(i64, 5),
+        serialize_u8(u8, 6),
+        serialize_u16(u16, 7),
+        serialize_u32(u32, 8),
+        serialize_u64(u64, 9),
+    );
+
+    impl_hash_float!(serialize_f32(f32, 10), serialize_f64(f64, 11));
+
+    fn serialize_char(self, v: char) -> Result<(), HashSerError> {
+        self.write_tag(12);
+        self.write_bytes(&(v as u32).to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_str(self, v: &str) -> Result<(), HashSerError> {
+        self.write_tag(13);
+        self.write_bytes(&v.len().to_le_bytes());
+        self.write_bytes(v.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), HashSerError> {
+        self.write_tag(14);
+        self.write_bytes(&v.len().to_le_bytes());
+        self.write_bytes(v);
+        Ok(())
+    }
+
+    fn serialize_none(self) -> Result<(), HashSerError> {
+        self.write_tag(15);
+        Ok(())
+    }
+
+    fn serialize_some<T: ?Sized + serde::Serialize>(self, value: &T) -> Result<(), HashSerError> {
+        self.write_tag(16);
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Result<(), HashSerError> {
+        self.write_tag(17);
+        Ok(())
+    }
+
+    fn serialize_unit_struct(self, name: &'static str) -> Result<(), HashSerError> {
+        self.write_tag(18);
+        self.write_bytes(name.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        variant_index: u32,
+        _variant: &'static str,
+    ) -> Result<(), HashSerError> {
+        self.write_tag(19);
+        self.write_bytes(&variant_index.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<(), HashSerError> {
+        self.write_tag(20);
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+        self,
+        _name: &'static str,
+        variant_index: u32,
+        _variant: &'static str,
+        value: &T,
+    ) -> Result<(), HashSerError> {
+        self.write_tag(21);
+        self.write_bytes(&variant_index.to_le_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, HashSerError> {
+        self.write_tag(22);
+        if let Some(len) = len {
+            self.write_bytes(&len.to_le_bytes());
+        }
+        Ok(self)
+    }
+
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, HashSerError> {
+        self.write_tag(23);
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, HashSerError> {
+        self.write_tag(24);
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        variant_index: u32,
+        _variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, HashSerError> {
+        self.write_tag(25);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, HashSerError> {
+        self.write_tag(26);
+        if let Some(len) = len {
+            self.write_bytes(&len.to_le_bytes());
+        }
+        Ok(self)
+    }
+
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, HashSerError> {
+        self.write_tag(27);
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        variant_index: u32,
+        _variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, HashSerError> {
+        self.write_tag(28);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+}
+
+impl_hash_compound!(
+    SerializeSeq::serialize_element(0xff),
+    SerializeTuple::serialize_element(0xfe),
+    SerializeTupleStruct::serialize_field(0xfd),
+    SerializeTupleVariant::serialize_field(0xfc),
+);
+
+impl serde::ser::SerializeMap for &mut HashSerializer {
+    type Ok = ();
+    type Error = HashSerError;
+
+    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, key: &T) -> Result<(), HashSerError> {
+        key.serialize(&mut **self)
+    }
+
+    fn serialize_value<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), HashSerError> {
+        value.serialize(&mut **self)
+    }
+
+    fn end(self) -> Result<(), HashSerError> {
+        self.write_tag(0xfb);
+        Ok(())
+    }
+}
+
+impl_hash_struct_compound!(SerializeStruct(0xfa), SerializeStructVariant(0xf9));
 
 // ---------------------------------------------------------------------------
 // Hit testing

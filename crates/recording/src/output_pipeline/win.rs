@@ -1,24 +1,24 @@
 use crate::{
-    AudioFrame, AudioMuxer, Muxer, TaskPool, VideoFrame, VideoMuxer,
     output_pipeline::{
-        HealthSender, PipelineHealthEvent, emit_health,
+        emit_health,
         frame_pacing::{FramePacer, Paced},
         mjpeg::MjpegDecoder,
+        HealthSender, PipelineHealthEvent,
     },
-    screen_capture,
+    screen_capture, AudioFrame, AudioMuxer, Muxer, TaskPool, VideoFrame, VideoMuxer,
 };
-use anyhow::{Context, anyhow};
+use anyhow::{anyhow, Context};
 use cap_enc_ffmpeg::aac::AACEncoder;
-use cap_enc_ffmpeg::hardware_crash::{HardwareEncoderSession, hardware_encoder_disabled};
+use cap_enc_ffmpeg::hardware_crash::{hardware_encoder_disabled, HardwareEncoderSession};
 use cap_media_info::{AudioInfo, VideoInfo};
 use cap_timestamp::Timestamp;
 use futures::channel::oneshot;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
         atomic::AtomicBool,
-        mpsc::{SyncSender, TrySendError, sync_channel},
+        mpsc::{sync_channel, SyncSender, TrySendError},
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -60,6 +60,66 @@ pub(super) fn reference_video_frame(frame: &ffmpeg::frame::Video) -> Option<ffmp
             }
         })
         .ok()
+}
+
+#[derive(Default)]
+pub(super) struct LastVideoFrame(Option<ffmpeg::frame::Video>);
+
+impl LastVideoFrame {
+    pub(super) fn repeat(&self) -> Option<ffmpeg::frame::Video> {
+        self.0.as_ref().and_then(reference_video_frame)
+    }
+
+    pub(super) fn resolve<E>(
+        &mut self,
+        result: Result<ffmpeg::frame::Video, E>,
+        on_err: impl FnOnce(E),
+    ) -> Option<ffmpeg::frame::Video> {
+        match result {
+            Ok(frame) => {
+                self.0 = reference_video_frame(&frame);
+                Some(frame)
+            }
+            Err(err) => {
+                on_err(err);
+                self.repeat()
+            }
+        }
+    }
+}
+
+fn resolve_video_time_base(
+    output: &Arc<Mutex<ffmpeg::format::context::Output>>,
+    cache: &mut Option<ffmpeg::Rational>,
+) -> Option<ffmpeg::Rational> {
+    if let Some(tb) = *cache {
+        return Some(tb);
+    }
+    let output_guard = output.lock().ok()?;
+    let tb = output_guard
+        .streams()
+        .find(|s| s.parameters().medium() == ffmpeg::media::Type::Video)
+        .map(|s| s.time_base())?;
+    *cache = Some(tb);
+    Some(tb)
+}
+
+fn write_interleaved_packets(
+    output: &Arc<Mutex<ffmpeg::format::context::Output>>,
+    packets: Vec<ffmpeg::Packet>,
+) -> anyhow::Result<()> {
+    if packets.is_empty() {
+        return Ok(());
+    }
+    let Ok(mut output_guard) = output.lock() else {
+        return Ok(());
+    };
+    for packet in packets {
+        packet
+            .write_interleaved(&mut output_guard)
+            .context("write_interleaved")?;
+    }
+    Ok(())
 }
 
 struct FrameDropTracker {
@@ -463,28 +523,19 @@ impl Muxer for WindowsMuxer {
                     either::Right(mut encoder) => {
                         trace!("Running FFmpeg encoder with frame pacing");
                         let mut pacer = FramePacer::new(config.frame_rate);
-                        let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
+                        let mut last_ffmpeg_frame = LastVideoFrame::default();
                         let mut first_timestamp: Option<Duration> = None;
+                        let mut stream_time_base: Option<ffmpeg::Rational> = None;
 
                         loop {
                             let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
-                                Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
-                                    Ok(f) => {
-                                        last_ffmpeg_frame = reference_video_frame(&f);
-                                        (Some(f), timestamp)
-                                    }
-                                    Err(e) => {
+                                Paced::Frame(frame, timestamp) => (
+                                    last_ffmpeg_frame.resolve(frame.as_ffmpeg(), |e| {
                                         warn!("Failed to convert frame: {e:?}");
-                                        (
-                                            last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
-                                            timestamp,
-                                        )
-                                    }
-                                },
-                                Paced::Repeat(timestamp) => (
-                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
+                                    }),
                                     timestamp,
                                 ),
+                                Paced::Repeat(timestamp) => (last_ffmpeg_frame.repeat(), timestamp),
                                 Paced::End => break,
                             };
 
@@ -494,13 +545,18 @@ impl Muxer for WindowsMuxer {
 
                             let normalized_ts = normalize_timestamp(ts, &mut first_timestamp);
 
-                            let Ok(mut output) = output.lock() else {
+                            let Some(time_base) =
+                                resolve_video_time_base(&output, &mut stream_time_base)
+                            else {
                                 continue;
                             };
 
+                            let mut packet_queue = cap_enc_ffmpeg::PacketQueue::new(time_base);
                             encoder
-                                .queue_frame(ffmpeg_frame, normalized_ts, &mut output)
+                                .queue_frame_to(ffmpeg_frame, normalized_ts, &mut packet_queue)
                                 .context("queue_frame")?;
+
+                            write_interleaved_packets(&output, packet_queue.take())?;
                         }
 
                         Ok(())
@@ -1023,44 +1079,52 @@ impl Muxer for WindowsCameraMuxer {
                         );
 
                         let mut pacer = FramePacer::new(frame_rate);
-                        let mut last_frame: Option<NativeCameraFrame> = None;
+                        let mut last_ffmpeg_frame = LastVideoFrame::default();
                         let mut first_timestamp: Option<Duration> = None;
                         let mut frame_count = 0u64;
                         let mut mjpeg_decoder = MjpegDecoder::default();
+                        let mut convert_scratch = CameraConvertScratch::default();
+                        let mut stream_time_base: Option<ffmpeg::Rational> = None;
 
                         loop {
-                            let ts = match pacer.next(&video_rx, &pause_flag) {
-                                Paced::Frame(frame, timestamp) => {
-                                    last_frame = Some(frame);
-                                    timestamp
-                                }
-                                Paced::Repeat(timestamp) => timestamp,
+                            let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
+                                Paced::Frame(frame, timestamp) => (
+                                    last_ffmpeg_frame.resolve(
+                                        camera_frame_to_ffmpeg_with_scratch(
+                                            &frame,
+                                            &mut mjpeg_decoder,
+                                            &mut convert_scratch,
+                                        ),
+                                        |e| error!("Failed to convert camera frame: {e}"),
+                                    ),
+                                    timestamp,
+                                ),
+                                Paced::Repeat(timestamp) => (last_ffmpeg_frame.repeat(), timestamp),
                                 Paced::End => break,
                             };
-                            let Some(frame) = last_frame.clone() else {
+                            let Some(ffmpeg_frame) = ffmpeg_frame else {
                                 continue;
                             };
 
                             let normalized_ts = normalize_camera_timestamp(ts, &mut first_timestamp);
 
-                            let ffmpeg_frame = match camera_frame_to_ffmpeg(&frame, &mut mjpeg_decoder) {
-                                Ok(f) => f,
-                                Err(e) => {
-                                    error!("Failed to convert camera frame: {e}");
-                                    continue;
-                                }
-                            };
-
-                            let Ok(mut output_guard) = output.lock() else {
+                            let Some(time_base) =
+                                resolve_video_time_base(&output, &mut stream_time_base)
+                            else {
                                 continue;
                             };
 
+                            let mut packet_queue = cap_enc_ffmpeg::PacketQueue::new(time_base);
                             if let Err(e) = encoder
-                                .queue_frame(ffmpeg_frame, normalized_ts, &mut output_guard)
+                                .queue_frame_to(ffmpeg_frame, normalized_ts, &mut packet_queue)
                                 .context("queue camera frame")
                             {
                                 error!("Failed to queue camera frame: {e}");
                                 continue;
+                            }
+
+                            if let Err(e) = write_interleaved_packets(&output, packet_queue.take()) {
+                                error!("Failed to write camera packet: {e}");
                             }
 
                             frame_count += 1;
@@ -1399,22 +1463,49 @@ fn convert_uyvy_to_yuyv_scalar(src: &[u8], dst: &mut [u8], len: usize) {
     }
 }
 
-fn convert_uyvy_to_yuyv(
-    src: &[u8],
-    width: u32,
-    height: u32,
-    src_stride: usize,
-    flip: bool,
-) -> Vec<u8> {
-    let total_bytes = (width * height * 2) as usize;
-    let mut dst = vec![0u8; total_bytes];
-    convert_uyvy_to_yuyv_into(src, &mut dst, width, height, src_stride, flip);
-    dst
+#[derive(Default)]
+pub(crate) struct CameraConvertScratch {
+    uyvy_buffer: Vec<u8>,
+    frame_pool: std::collections::VecDeque<ffmpeg::frame::Video>,
+}
+
+impl CameraConvertScratch {
+    fn acquire_frame(
+        &mut self,
+        format: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        while let Some(mut frame) = self.frame_pool.pop_front() {
+            if frame.format() == format && frame.width() == width && frame.height() == height {
+                let status = unsafe { ffmpeg::ffi::av_frame_make_writable(frame.as_mut_ptr()) };
+                if status >= 0 {
+                    return Ok(frame);
+                }
+            }
+        }
+        cap_media_info::try_video_frame(format, width, height)
+    }
+
+    fn release_frame(&mut self, frame: ffmpeg::frame::Video) {
+        if self.frame_pool.len() < 4 {
+            self.frame_pool.push_back(frame);
+        }
+    }
 }
 
 pub(crate) fn camera_frame_to_ffmpeg(
     frame: &NativeCameraFrame,
     mjpeg_decoder: &mut MjpegDecoder,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    let mut scratch = CameraConvertScratch::default();
+    camera_frame_to_ffmpeg_with_scratch(frame, mjpeg_decoder, &mut scratch)
+}
+
+pub(crate) fn camera_frame_to_ffmpeg_with_scratch(
+    frame: &NativeCameraFrame,
+    mjpeg_decoder: &mut MjpegDecoder,
+    scratch: &mut CameraConvertScratch,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
     use cap_mediafoundation_utils::IMFMediaBufferExt;
 
@@ -1458,26 +1549,29 @@ pub(crate) fn camera_frame_to_ffmpeg(
             )
         })?;
 
-    let converted_data_storage;
     let (final_data, final_format): (&[u8], ffmpeg::format::Pixel) =
         if frame.pixel_format == cap_camera_windows::PixelFormat::UYVY422 {
-            converted_data_storage = convert_uyvy_to_yuyv(
+            let total_bytes = (frame.width * frame.height * 2) as usize;
+            if scratch.uyvy_buffer.len() < total_bytes {
+                scratch.uyvy_buffer.resize(total_bytes, 0);
+            }
+            convert_uyvy_to_yuyv_into(
                 data,
+                &mut scratch.uyvy_buffer[..total_bytes],
                 frame.width,
                 frame.height,
                 layout.primary_stride,
                 frame.is_bottom_up,
             );
             (
-                converted_data_storage.as_slice(),
+                &scratch.uyvy_buffer[..total_bytes],
                 ffmpeg::format::Pixel::YUYV422,
             )
         } else {
             (data, ffmpeg_format)
         };
 
-    let mut ffmpeg_frame =
-        cap_media_info::try_video_frame(final_format, frame.width, frame.height)?;
+    let mut ffmpeg_frame = scratch.acquire_frame(final_format, frame.width, frame.height)?;
     let flip = frame.is_bottom_up && frame.pixel_format != cap_camera_windows::PixelFormat::UYVY422;
 
     match frame.pixel_format {
@@ -1672,7 +1766,13 @@ pub(crate) fn camera_frame_to_ffmpeg(
         _ => {}
     }
 
-    Ok(ffmpeg_frame)
+    match reference_video_frame(&ffmpeg_frame) {
+        Some(out) => {
+            scratch.release_frame(ffmpeg_frame);
+            Ok(out)
+        }
+        None => Ok(ffmpeg_frame),
+    }
 }
 
 fn copy_plane(

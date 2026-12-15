@@ -68,31 +68,44 @@ export class S3Buckets extends Effect.Service<S3Buckets>()("S3Buckets", {
 			}
 		};
 
-		const createBucketClient = async (
-			bucket: S3Bucket.S3Bucket,
-			name: string,
-		) => {
-			const endpoint = await (() => {
-				const v = bucket.endpoint.pipe(Option.getOrUndefined);
-				if (!v) return;
-				return decrypt(v);
-			})();
+		const CUSTOM_BUCKET_CACHE_MAX_SIZE = 128;
+		const CUSTOM_BUCKET_CACHE_TTL_MS = 5 * 60 * 1000;
+		const customBucketCache = new Map<
+			string,
+			{
+				access: Effect.Effect.Success<typeof createS3BucketAccess>;
+				expiresAt: number;
+			}
+		>();
 
-			return new S3.S3Client({
+		const customBucketCacheKey = (bucket: S3Bucket.S3Bucket) =>
+			`${bucket.id}:${bucket.name}:${bucket.region}:${Option.getOrElse(bucket.endpoint, () => "")}:${bucket.accessKeyId}:${bucket.secretAccessKey}`;
+
+		const createBucketClientAndName = async (bucket: S3Bucket.S3Bucket) => {
+			const endpointEncrypted = bucket.endpoint.pipe(Option.getOrUndefined);
+			const [name, endpoint, region, accessKeyId, secretAccessKey] =
+				await Promise.all([
+					decrypt(bucket.name),
+					endpointEncrypted ? decrypt(endpointEncrypted) : undefined,
+					decrypt(bucket.region),
+					decrypt(bucket.accessKeyId),
+					decrypt(bucket.secretAccessKey),
+				]);
+
+			const isPathStyle = endpoint ? endpointIsPathStyle(endpoint, name) : true;
+			const client = new S3.S3Client({
 				endpoint,
-				region: await decrypt(bucket.region),
+				region,
 				credentials: {
-					accessKeyId: await decrypt(bucket.accessKeyId),
-					secretAccessKey: await decrypt(bucket.secretAccessKey),
+					accessKeyId,
+					secretAccessKey,
 				},
-				forcePathStyle:
-					Option.fromNullable(endpoint).pipe(
-						Option.map((e) => endpointIsPathStyle(e, name)),
-						Option.getOrNull,
-					) ?? true,
+				forcePathStyle: isPathStyle,
 				useArnRegion: false,
 				requestHandler,
 			});
+
+			return { client, bucket: name, isPathStyle };
 		};
 
 		const cloudfrontEnvs = yield* Config.all({
@@ -139,41 +152,64 @@ export class S3Buckets extends Effect.Service<S3Buckets>()("S3Buckets", {
 			),
 		);
 
+		const defaultProvider = Layer.succeed(S3BucketClientProvider, {
+			getInternal: Effect.succeed(defaultInternalClient),
+			getPublic: Effect.succeed(defaultPublicClient),
+			bucket: defaultConfigs.bucket,
+			isPathStyle: defaultConfigs.forcePathStyle,
+		});
+
+		const defaultBucketAccess = yield* Option.match(cloudfrontBucketAccess, {
+			onSome: (access) => access,
+			onNone: () => createS3BucketAccess,
+		}).pipe(Effect.provide(defaultProvider));
+
+		const getCachedCustomBucketAccess = (customBucket: S3Bucket.S3Bucket) =>
+			Effect.gen(function* () {
+				const key = customBucketCacheKey(customBucket);
+				const now = Date.now();
+				const cached = customBucketCache.get(key);
+				if (cached) {
+					if (cached.expiresAt > now) {
+						customBucketCache.delete(key);
+						customBucketCache.set(key, cached);
+						return cached.access;
+					}
+					customBucketCache.delete(key);
+				}
+
+				const { client, bucket, isPathStyle } = yield* Effect.promise(() =>
+					createBucketClientAndName(customBucket),
+				);
+				const provider = Layer.succeed(S3BucketClientProvider, {
+					getInternal: Effect.succeed(client),
+					getPublic: Effect.succeed(client),
+					bucket,
+					isPathStyle,
+				});
+
+				const access = yield* createS3BucketAccess.pipe(
+					Effect.provide(provider),
+				);
+				if (customBucketCache.size >= CUSTOM_BUCKET_CACHE_MAX_SIZE) {
+					const oldestKey = customBucketCache.keys().next().value;
+					if (oldestKey !== undefined) {
+						customBucketCache.delete(oldestKey);
+					}
+				}
+				customBucketCache.set(key, {
+					access,
+					expiresAt: now + CUSTOM_BUCKET_CACHE_TTL_MS,
+				});
+				return access;
+			});
+
 		const getBucketAccess = Effect.fn("S3Buckets.getProviderLayer")(function* (
 			customBucket: Option.Option<S3Bucket.S3Bucket>,
 		) {
 			const bucketAccess = yield* Option.match(customBucket, {
-				onNone: () => {
-					const provider = Layer.succeed(S3BucketClientProvider, {
-						getInternal: Effect.succeed(defaultInternalClient),
-						getPublic: Effect.succeed(defaultPublicClient),
-						bucket: defaultConfigs.bucket,
-						isPathStyle: defaultConfigs.forcePathStyle,
-					});
-
-					return Option.match(cloudfrontBucketAccess, {
-						onSome: (access) => access,
-						onNone: () => createS3BucketAccess,
-					}).pipe(Effect.provide(provider));
-				},
-				onSome: (customBucket) =>
-					Effect.gen(function* () {
-						const bucket = yield* Effect.promise(() =>
-							decrypt(customBucket.name),
-						);
-
-						const client = yield* Effect.promise(() =>
-							createBucketClient(customBucket, bucket),
-						);
-						const provider = Layer.succeed(S3BucketClientProvider, {
-							getInternal: Effect.succeed(client),
-							getPublic: Effect.succeed(client),
-							bucket,
-							isPathStyle: client.config.forcePathStyle ?? true,
-						});
-
-						return yield* createS3BucketAccess.pipe(Effect.provide(provider));
-					}),
+				onNone: () => Effect.succeed(defaultBucketAccess),
+				onSome: getCachedCustomBucketAccess,
 			});
 
 			return [bucketAccess, customBucket] as const;

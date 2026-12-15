@@ -85,7 +85,7 @@ impl GifEncoderWrapper {
         let output_path = path.as_ref().to_path_buf();
         let writer_thread = thread::spawn(move || {
             let file = File::create(output_path).map_err(GifEncodingError::Io)?;
-            write_gif(writer, BufWriter::new(file))
+            write_gif(writer, BufWriter::with_capacity(256 * 1024, file))
         });
 
         Ok(Self {
@@ -122,13 +122,19 @@ impl GifEncoderWrapper {
             };
             imgref::Img::new(pixels.to_vec(), w, h)
         } else {
-            let mut rgba_pixels = Vec::with_capacity(w * h);
+            let mut rgba_pixels: Vec<RGBA8> = Vec::with_capacity(w * h);
+            let dst_ptr = rgba_pixels.as_mut_ptr();
             for y in 0..h {
-                let row_start = y * bytes_per_row;
-                let row_bytes = &frame_data[row_start..row_start + expected_bytes_per_row];
-                let row_pixels: &[RGBA8] =
-                    unsafe { std::slice::from_raw_parts(row_bytes.as_ptr().cast::<RGBA8>(), w) };
-                rgba_pixels.extend_from_slice(row_pixels);
+                // SAFETY: validate_frame ensures every row 0..h has expected_bytes_per_row
+                // bytes in frame_data, and rgba_pixels has capacity for w * h elements.
+                unsafe {
+                    let src_ptr = frame_data.as_ptr().add(y * bytes_per_row).cast::<RGBA8>();
+                    std::ptr::copy_nonoverlapping(src_ptr, dst_ptr.add(y * w), w);
+                }
+            }
+            // SAFETY: all w * h elements were initialized by the row copies above.
+            unsafe {
+                rgba_pixels.set_len(w * h);
             }
             imgref::Img::new(rgba_pixels, w, h)
         };

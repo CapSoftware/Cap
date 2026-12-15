@@ -121,25 +121,30 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 
 						const viewer = yield* Effect.serviceOption(CurrentUser);
 						if (!Option.exists(viewer, (user) => user.id === video.ownerId)) {
-							const locked = yield* Effect.tryPromise(() =>
-								isVideoLockedByShareableLinkLimit(video.id),
-							).pipe(
-								Effect.tapError(Effect.logError),
-								Effect.orElseSucceed(() => false),
+							const [locked, overDurationLimit] = yield* Effect.all(
+								[
+									Effect.tryPromise(() =>
+										isVideoLockedByShareableLinkLimit(video.id),
+									).pipe(
+										Effect.tapError(Effect.logError),
+										Effect.orElseSucceed(() => false),
+									),
+									Effect.tryPromise(() =>
+										isVideoOverFreePlanDuration({
+											id: video.id,
+											ownerId: video.ownerId,
+											orgId: video.orgId,
+											metadata: Option.getOrNull(video.metadata),
+										}),
+									).pipe(
+										Effect.tapError(Effect.logError),
+										Effect.orElseSucceed(() => false),
+									),
+								],
+								{ concurrency: 2 },
 							);
 							if (locked)
 								return yield* Effect.fail(new HttpApiError.Forbidden());
-							const overDurationLimit = yield* Effect.tryPromise(() =>
-								isVideoOverFreePlanDuration({
-									id: video.id,
-									ownerId: video.ownerId,
-									orgId: video.orgId,
-									metadata: Option.getOrNull(video.metadata),
-								}),
-							).pipe(
-								Effect.tapError(Effect.logError),
-								Effect.orElseSucceed(() => false),
-							);
 							if (overDurationLimit) {
 								remeasureHeldVideoIfNeeded({
 									id: video.id,
@@ -738,17 +743,19 @@ const getPlaylistResponse = (
 				const lines = playlistText.split("\n");
 				const streamValidity = streamUrlValidity();
 
-				for (const [index, line] of lines.entries()) {
-					if (line.endsWith(".ts")) {
-						const url = yield* bucket.getSignedObjectUrl(
-							`${video.ownerId}/${video.id}/combined-source/${line}`,
-							streamValidity,
-						);
-						lines[index] = url;
-					}
-				}
+				const signedLines = yield* Effect.forEach(
+					lines,
+					(line) =>
+						line.endsWith(".ts")
+							? bucket.getSignedObjectUrl(
+									`${video.ownerId}/${video.id}/combined-source/${line}`,
+									streamValidity,
+								)
+							: Effect.succeed(line),
+					{ concurrency: 16 },
+				);
 
-				const playlist = lines.join("\n");
+				const playlist = signedLines.join("\n");
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
@@ -835,7 +842,7 @@ const getPlaylistResponse = (
 						};
 					}),
 				),
-				{ concurrency: "unbounded" },
+				{ concurrency: 16 },
 			);
 
 			const generatedPlaylist = generateM3U8Playlist(chunksUrls);

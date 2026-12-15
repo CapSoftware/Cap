@@ -53,6 +53,51 @@ function isNoMediaStreamError(err: unknown): boolean {
 	return err instanceof Error && err.message === "No media stream found";
 }
 
+function isNoAudioTrackError(err: unknown): boolean {
+	return err instanceof Error && err.message === "Video has no audio track";
+}
+
+function noAudioTrackResponse(c: Context) {
+	return c.json(
+		{ error: "Video has no audio track", code: "NO_AUDIO_TRACK" },
+		422,
+	);
+}
+
+function prependFirstChunk(
+	firstChunk: Uint8Array,
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	cleanup: () => void,
+): ReadableStream<Uint8Array> {
+	let sentFirst = false;
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			if (!sentFirst) {
+				sentFirst = true;
+				controller.enqueue(firstChunk);
+				return;
+			}
+			try {
+				const { done, value } = await reader.read();
+				if (done) {
+					reader.releaseLock();
+					controller.close();
+				} else {
+					controller.enqueue(value);
+				}
+			} catch (err) {
+				reader.releaseLock();
+				controller.error(err);
+			}
+		},
+		cancel() {
+			reader.cancel().catch(() => {});
+			reader.releaseLock();
+			cleanup();
+		},
+	});
+}
+
 function drainingResponse(c: Context) {
 	c.header("Retry-After", DRAIN_RETRY_AFTER_SECONDS.toString());
 	return c.json(
@@ -175,13 +220,6 @@ audio.post("/extract", async (c) => {
 
 	try {
 		await assertRemoteMediaAllowed(videoUrl);
-		const hasAudio = await checkHasAudioTrack(videoUrl);
-		if (!hasAudio) {
-			return c.json(
-				{ error: "Video has no audio track", code: "NO_AUDIO_TRACK" },
-				422,
-			);
-		}
 
 		if (useStreaming) {
 			const { stream, cleanup } = extractAudioStream(videoUrl, {
@@ -192,9 +230,26 @@ audio.post("/extract", async (c) => {
 				cleanup();
 			});
 
+			const reader = stream.getReader();
+			let firstRead: ReadableStreamReadResult<Uint8Array>;
+			try {
+				firstRead = await reader.read();
+			} catch (err) {
+				reader.releaseLock();
+				cleanup();
+				throw err;
+			}
+
+			if (firstRead.done) {
+				reader.releaseLock();
+				cleanup();
+				return noAudioTrackResponse(c);
+			}
+
 			streaming = true;
+			restoreIdleTimeout();
 			return new Response(
-				restoreIdleTimeoutOnFirstChunk(stream, restoreIdleTimeout),
+				prependFirstChunk(firstRead.value, reader, cleanup),
 				{
 					headers: {
 						"Content-Type": "audio/mpeg",
@@ -205,8 +260,15 @@ audio.post("/extract", async (c) => {
 		}
 
 		const audioData = await extractAudio(videoUrl);
+		const body = Buffer.isBuffer(audioData)
+			? audioData
+			: Buffer.from(
+					audioData.buffer,
+					audioData.byteOffset,
+					audioData.byteLength,
+				);
 
-		return new Response(Buffer.from(audioData), {
+		return new Response(body, {
 			headers: {
 				"Content-Type": "audio/mpeg",
 				"Content-Length": audioData.length.toString(),
@@ -235,6 +297,10 @@ audio.post("/extract", async (c) => {
 				},
 				504,
 			);
+		}
+
+		if (isNoAudioTrackError(err)) {
+			return noAudioTrackResponse(c);
 		}
 
 		if (isNoMediaStreamError(err)) {

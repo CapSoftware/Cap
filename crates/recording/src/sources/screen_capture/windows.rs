@@ -1,12 +1,13 @@
 use crate::{
-    AudioFrame, SetupCtx, output_pipeline,
+    output_pipeline,
     screen_capture::{
-        CropBounds, ScreenCaptureConfig, ScreenCaptureFormat, cadence::FrameCadenceGate,
+        cadence::FrameCadenceGate, CropBounds, ScreenCaptureConfig, ScreenCaptureFormat,
     },
+    AudioFrame, SetupCtx,
 };
 use ::windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D,
+    ID3D11Device, ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
 use ::windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use anyhow::anyhow;
@@ -14,15 +15,15 @@ use cap_media_info::{AudioInfo, VideoInfo};
 use cap_timestamp::{PerformanceCounterTimestamp, Timestamp};
 use cpal::traits::{DeviceTrait, HostTrait};
 use futures::{
-    FutureExt, StreamExt,
     channel::{mpsc, oneshot},
+    FutureExt, StreamExt,
 };
 use scap_ffmpeg::*;
-use scap_targets::{Display, DisplayId, Window, WindowId, bounds::PhysicalSize};
+use scap_targets::{bounds::PhysicalSize, Display, DisplayId, Window, WindowId};
 use std::{
     sync::{
-        Arc, Mutex,
         atomic::{self, AtomicBool, AtomicU32},
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -171,8 +172,38 @@ impl ScreenFrame {
     }
 }
 
+fn copy_strided_rgba(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    row_bytes: usize,
+    height: usize,
+) {
+    if src_stride == row_bytes && dst_stride == row_bytes {
+        let total_bytes = (row_bytes * height).min(src.len()).min(dst.len());
+        dst[..total_bytes].copy_from_slice(&src[..total_bytes]);
+        return;
+    }
+
+    for row in 0..height {
+        let s_start = row * src_stride;
+        let d_start = row * dst_stride;
+        let copy_len = row_bytes.min(
+            src.len()
+                .saturating_sub(s_start)
+                .min(dst.len().saturating_sub(d_start)),
+        );
+        if copy_len > 0 {
+            dst[d_start..d_start + copy_len].copy_from_slice(&src[s_start..s_start + copy_len]);
+        }
+    }
+}
+
 struct FrameScalerState {
     context: ffmpeg::software::scaling::Context,
+    src_frame: ffmpeg::frame::Video,
+    dst_frame: ffmpeg::frame::Video,
     source_width: u32,
     source_height: u32,
 }
@@ -217,12 +248,12 @@ impl WindowsFrameScaler {
             .as_ref()
             .is_none_or(|s| s.source_width != src_width || s.source_height != src_height);
 
-        if needs_reinit {
-            let src_pixel = match self.pixel_format {
-                scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
-                scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
-            };
+        let src_pixel = match self.pixel_format {
+            scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
+        };
 
+        if needs_reinit {
             let context = ffmpeg::software::scaling::Context::get(
                 src_pixel,
                 src_width,
@@ -234,8 +265,14 @@ impl WindowsFrameScaler {
             )
             .ok()?;
 
+            let src_frame = allocate_screen_frame(src_pixel, src_width, src_height).ok()?;
+            let dst_frame =
+                allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
+
             self.state = Some(FrameScalerState {
                 context,
+                src_frame,
+                dst_frame,
                 source_width: src_width,
                 source_height: src_height,
             });
@@ -246,58 +283,53 @@ impl WindowsFrameScaler {
         let src_stride = buffer.stride() as usize;
         let row_length = (src_width * 4) as usize;
 
-        let src_pixel = match self.pixel_format {
-            scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
-            scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
-        };
+        let state = self.state.as_mut()?;
+        let ff_stride = state.src_frame.stride(0);
+        let ff_data = state.src_frame.data_mut(0);
 
-        let mut src_frame = allocate_screen_frame(src_pixel, src_width, src_height).ok()?;
-        let ff_stride = src_frame.stride(0);
-        let ff_data = src_frame.data_mut(0);
-
-        for row in 0..src_height as usize {
-            let s_start = row * src_stride;
-            let d_start = row * ff_stride;
-            let copy_len = row_length.min(
-                src_data
-                    .len()
-                    .saturating_sub(s_start)
-                    .min(ff_data.len().saturating_sub(d_start)),
-            );
-            if copy_len > 0 {
-                ff_data[d_start..d_start + copy_len]
-                    .copy_from_slice(&src_data[s_start..s_start + copy_len]);
-            }
-        }
+        copy_strided_rgba(
+            src_data,
+            src_stride,
+            ff_data,
+            ff_stride,
+            row_length,
+            src_height as usize,
+        );
 
         drop(buffer);
 
-        let state = self.state.as_mut()?;
-        let mut dst_frame =
-            allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
-        state.context.run(&src_frame, &mut dst_frame).ok()?;
+        state
+            .context
+            .run(&state.src_frame, &mut state.dst_frame)
+            .ok()?;
 
-        let dst_stride = dst_frame.stride(0);
+        let dst_stride = state.dst_frame.stride(0);
         let dst_row_length = (self.target_width * 4) as usize;
         let total_bytes = dst_row_length * self.target_height as usize;
         let mut pixel_data = Vec::new();
         pixel_data.try_reserve_exact(total_bytes).ok()?;
-        pixel_data.resize(total_bytes, 0);
-        let dst_data = dst_frame.data(0);
+        let dst_data = state.dst_frame.data(0);
 
-        for row in 0..self.target_height as usize {
-            let s_start = row * dst_stride;
-            let d_start = row * dst_row_length;
-            let copy_len = dst_row_length.min(
-                dst_data
-                    .len()
-                    .saturating_sub(s_start)
-                    .min(pixel_data.len().saturating_sub(d_start)),
-            );
-            if copy_len > 0 {
-                pixel_data[d_start..d_start + copy_len]
-                    .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
+        if dst_stride == dst_row_length && dst_data.len() >= total_bytes {
+            // SAFETY: pixel_data has capacity >= total_bytes and dst_data has >= total_bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    dst_data.as_ptr(),
+                    pixel_data.as_mut_ptr(),
+                    total_bytes,
+                );
+                pixel_data.set_len(total_bytes);
             }
+        } else {
+            pixel_data.resize(total_bytes, 0);
+            copy_strided_rgba(
+                dst_data,
+                dst_stride,
+                &mut pixel_data,
+                dst_row_length,
+                dst_row_length,
+                self.target_height as usize,
+            );
         }
 
         let dxgi_format = match self.pixel_format {
@@ -2525,16 +2557,16 @@ mod capture_target_tests {
 mod frame_scaler_tests {
     use super::*;
     use ::windows::{
+        core::{IUnknown, Interface},
         Win32::{
             Foundation::HMODULE,
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_WARP,
                 Direct3D11::{
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                    D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
                 },
             },
         },
-        core::{IUnknown, Interface},
     };
 
     fn warp_device() -> ID3D11Device {

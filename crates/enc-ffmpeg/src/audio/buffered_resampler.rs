@@ -3,6 +3,28 @@ use std::collections::VecDeque;
 use cap_media_info::AudioInfo;
 use ffmpeg::software::resampling;
 
+fn plane_layout(format: ffmpeg::format::Sample, channels: usize) -> (usize, usize) {
+    if format.is_packed() {
+        (1, format.bytes() * channels)
+    } else {
+        (channels, format.bytes())
+    }
+}
+
+fn fill_silence(
+    frame: &mut ffmpeg::frame::Audio,
+    planes: usize,
+    start_sample: usize,
+    end_sample: usize,
+    bytes_per_sample: usize,
+) {
+    let start = start_sample * bytes_per_sample;
+    let end = end_sample * bytes_per_sample;
+    for plane in 0..planes {
+        frame.data_mut(plane)[start..end].fill(0);
+    }
+}
+
 /// Consumes audio frames, resmaples them, buffers the results,
 /// and allows retrieving new frames of any size.
 /// When retrieving new frames via `get_frame`, silence will be accounted
@@ -10,8 +32,9 @@ use ffmpeg::software::resampling;
 /// ensuring that the resulting frame's PTS is always accurate.
 pub struct BufferedResampler {
     resampler: ffmpeg::software::resampling::Context,
-    buffer: VecDeque<(ffmpeg::frame::Audio, i64)>,
-    sample_index: usize,
+    spans: VecDeque<(i64, usize)>,
+    planes: Vec<VecDeque<u8>>,
+    scratch_resampled: ffmpeg::frame::Audio,
     last_buffered_end: Option<i64>,
     // used to account for cases where pts is rounded down instead of up
     min_next_pts: Option<i64>,
@@ -24,32 +47,37 @@ impl BufferedResampler {
             (to.sample_format, to.channel_layout(), to.sample_rate),
         )?;
 
+        let (plane_count, bytes_per_sample) =
+            plane_layout(to.sample_format, to.channel_layout().channels() as usize);
+        let initial_plane_bytes = (to.sample_rate as usize / 4).max(1024) * bytes_per_sample;
+        let planes = (0..plane_count)
+            .map(|_| VecDeque::with_capacity(initial_plane_bytes))
+            .collect();
+
         Ok(Self {
             resampler,
-            buffer: VecDeque::new(),
-            sample_index: 0,
+            spans: VecDeque::with_capacity(8),
+            planes,
+            scratch_resampled: ffmpeg::frame::Audio::empty(),
             last_buffered_end: None,
             min_next_pts: None,
         })
     }
 
     fn remaining_samples(&self) -> usize {
-        let (mut pts, mut remaining_samples) = if let Some(front) = self.buffer.front() {
-            (
-                front.1 + front.0.samples() as i64,
-                front.0.samples() - self.sample_index,
-            )
-        } else {
+        let Some(&(first_pts, first_samples)) = self.spans.front() else {
             return 0;
         };
+        let mut pts = first_pts + first_samples as i64;
+        let mut remaining_samples = first_samples;
 
-        for buffer in self.buffer.iter().skip(1) {
+        for &(span_pts, span_samples) in self.spans.iter().skip(1) {
             // Fill in gaps between buffered frames. Non-integer rate ratios
             // (44.1k -> 48k) can round consecutive pts to overlap by a sample,
             // making the difference negative; that is an overlap, not a gap.
-            remaining_samples += (buffer.1 - pts).max(0) as usize;
-            remaining_samples += buffer.0.samples();
-            pts = pts.max(buffer.1) + buffer.0.samples() as i64;
+            remaining_samples += (span_pts - pts).max(0) as usize;
+            remaining_samples += span_samples;
+            pts = pts.max(span_pts) + span_samples as i64;
         }
 
         remaining_samples
@@ -103,7 +131,7 @@ impl BufferedResampler {
         }
     }
 
-    fn push_resampled_frame(&mut self, frame: ffmpeg::frame::Audio, pts: i64) {
+    fn push_resampled_frame(&mut self, frame: &ffmpeg::frame::Audio, pts: i64) {
         let skip = self
             .last_buffered_end
             .map_or(0, |end| end.saturating_sub(pts).max(0) as usize)
@@ -113,28 +141,27 @@ impl BufferedResampler {
         }
 
         let pts = pts + skip as i64;
-        let frame = if skip == 0 {
-            frame
-        } else {
-            let samples = frame.samples() - skip;
-            let mut trimmed =
-                ffmpeg::frame::Audio::new(frame.format(), samples, frame.channel_layout());
-            trimmed.set_rate(frame.rate());
-            let packed = frame.format().is_packed();
-            let planes = if packed { 1 } else { frame.channels() as usize };
-            let sample_bytes =
-                frame.format().bytes() * if packed { frame.channels() as usize } else { 1 };
-            for plane in 0..planes {
-                let start = skip * sample_bytes;
-                let end = start + samples * sample_bytes;
-                trimmed.data_mut(plane)[..samples * sample_bytes]
-                    .copy_from_slice(&frame.data(plane)[start..end]);
-            }
-            trimmed
-        };
+        let samples = frame.samples() - skip;
+        let (planes, sample_bytes) = plane_layout(frame.format(), frame.channels() as usize);
+        let start = skip * sample_bytes;
+        let end = start + samples * sample_bytes;
 
-        self.last_buffered_end = Some(pts + frame.samples() as i64);
-        self.buffer.push_back((frame, pts));
+        if self.planes.len() < planes {
+            self.planes.resize_with(planes, VecDeque::new);
+        }
+        for (plane_idx, ring) in self.planes.iter_mut().enumerate().take(planes) {
+            ring.extend(&frame.data(plane_idx)[start..end]);
+        }
+
+        if let Some((last_pts, last_samples)) = self.spans.back_mut()
+            && *last_pts + *last_samples as i64 == pts
+        {
+            *last_samples += samples;
+        } else {
+            self.spans.push_back((pts, samples));
+        }
+
+        self.last_buffered_end = Some(pts + samples as i64);
     }
 
     pub fn add_frame(&mut self, mut frame: ffmpeg::frame::Audio) {
@@ -150,9 +177,11 @@ impl BufferedResampler {
 
         let pts = frame.pts().unwrap();
 
-        let mut resampled_frame = ffmpeg::frame::Audio::empty();
+        let mut resampled_frame =
+            std::mem::replace(&mut self.scratch_resampled, ffmpeg::frame::Audio::empty());
 
         if let Err(error) = self.resampler.run(&frame, &mut resampled_frame) {
+            self.scratch_resampled = resampled_frame;
             tracing::warn!(?error, "Dropping an audio frame the resampler rejected");
             return;
         }
@@ -162,26 +191,35 @@ impl BufferedResampler {
 
         let mut next_pts = resampled_pts + resampled_frame.samples() as i64;
 
-        self.push_resampled_frame(resampled_frame, resampled_pts);
+        self.push_resampled_frame(&resampled_frame, resampled_pts);
 
         while self.resampler.delay().is_some() {
-            let mut resampled_frame = ffmpeg::frame::Audio::new(
-                self.resampler.output().format,
-                0,
-                self.resampler.output().channel_layout,
-            );
+            resampled_frame.set_samples(0);
             self.resampler.flush(&mut resampled_frame).unwrap();
             let samples = resampled_frame.samples();
             if samples == 0 {
                 break;
             }
 
-            self.push_resampled_frame(resampled_frame, next_pts);
+            self.push_resampled_frame(&resampled_frame, next_pts);
 
             next_pts += samples as i64;
         }
 
+        self.scratch_resampled = resampled_frame;
         self.min_next_pts = Some(pts + frame.samples() as i64);
+    }
+
+    fn read_plane_bytes(ring: &mut VecDeque<u8>, dst: &mut [u8]) {
+        let len = dst.len();
+        let (first, second) = ring.as_slices();
+        let first_len = first.len().min(len);
+        dst[..first_len].copy_from_slice(&first[..first_len]);
+        if first_len < len {
+            let rem = len - first_len;
+            dst[first_len..].copy_from_slice(&second[..rem]);
+        }
+        ring.drain(..len);
     }
 
     fn get_frame_inner(&mut self, samples: usize) -> Option<ffmpeg::frame::Audio> {
@@ -193,149 +231,68 @@ impl BufferedResampler {
         let mut samples_already_written = 0;
         let mut current_pts = 0;
 
-        if output.format.is_packed() {
-            let bytes_per_sample =
-                output.format.bytes() * output.channel_layout.channels() as usize;
+        let (planes, bytes_per_sample) =
+            plane_layout(output.format, output.channel_layout.channels() as usize);
 
-            while let Some((frame, pts)) = self.buffer.pop_front() {
-                if out_frame.pts().is_none() {
-                    current_pts = pts + self.sample_index as i64;
-                    out_frame.set_pts(Some(current_pts));
-                }
+        while let Some((span_pts, span_samples)) = self.spans.pop_front() {
+            if out_frame.pts().is_none() {
+                current_pts = span_pts;
+                out_frame.set_pts(Some(current_pts));
+            }
 
-                if pts >= current_pts + samples as i64 {
-                    self.buffer.push_front((frame, pts));
+            if span_pts >= current_pts + samples as i64 {
+                self.spans.push_front((span_pts, span_samples));
+                fill_silence(
+                    &mut out_frame,
+                    planes,
+                    samples_already_written,
+                    samples,
+                    bytes_per_sample,
+                );
+                break;
+            }
 
-                    let dest_range_start_samples = samples_already_written;
-                    let dest_range_end_samples =
-                        dest_range_start_samples + (samples - samples_already_written);
-                    out_frame.data_mut(0)[dest_range_start_samples * bytes_per_sample
-                        ..dest_range_end_samples * bytes_per_sample]
-                        .fill(0);
+            if current_pts < span_pts {
+                let silence_needed =
+                    ((span_pts - current_pts) as usize).min(samples - samples_already_written);
 
+                fill_silence(
+                    &mut out_frame,
+                    planes,
+                    samples_already_written,
+                    samples_already_written + silence_needed,
+                    bytes_per_sample,
+                );
+
+                samples_already_written += silence_needed;
+                current_pts += silence_needed as i64;
+
+                if samples_already_written >= samples {
+                    self.spans.push_front((span_pts, span_samples));
                     break;
-                }
-
-                if current_pts < pts {
-                    let silence_needed =
-                        ((pts - current_pts) as usize).min(samples - samples_already_written);
-
-                    out_frame.data_mut(0)[samples_already_written * bytes_per_sample
-                        ..(samples_already_written + silence_needed) * bytes_per_sample]
-                        .fill(0);
-
-                    samples_already_written += silence_needed;
-                    current_pts += silence_needed as i64;
-
-                    if samples_already_written >= samples {
-                        self.buffer.push_front((frame, pts));
-                        break;
-                    }
-                }
-
-                let sample_index = self.sample_index;
-
-                let src_samples_remaining = frame.samples() - sample_index;
-
-                let samples_to_write =
-                    usize::min(src_samples_remaining, samples - samples_already_written);
-
-                let dest_range_start = samples_already_written * bytes_per_sample;
-                let dest_range_end = dest_range_start + samples_to_write * bytes_per_sample;
-
-                let src_range_start = sample_index * bytes_per_sample;
-                let src_range_end = src_range_start + samples_to_write * bytes_per_sample;
-
-                out_frame.data_mut(0)[dest_range_start..dest_range_end]
-                    .copy_from_slice(&frame.data(0)[src_range_start..src_range_end]);
-
-                samples_already_written += samples_to_write;
-
-                self.sample_index += samples_to_write;
-
-                current_pts += samples_to_write as i64;
-
-                if samples_to_write < src_samples_remaining {
-                    self.buffer.push_front((frame, pts));
-                    break;
-                } else if samples_to_write >= src_samples_remaining {
-                    self.sample_index -= frame.samples();
                 }
             }
-        } else {
-            let channels = output.channel_layout.channels() as usize;
-            let bytes_per_sample = output.format.bytes();
 
-            while let Some((frame, pts)) = self.buffer.pop_front() {
-                if out_frame.pts().is_none() {
-                    current_pts = pts + self.sample_index as i64;
-                    out_frame.set_pts(Some(current_pts));
-                }
+            let samples_to_write = usize::min(span_samples, samples - samples_already_written);
+            let dest_start = samples_already_written * bytes_per_sample;
+            let dest_end = dest_start + samples_to_write * bytes_per_sample;
 
-                if pts >= current_pts + samples as i64 {
-                    self.buffer.push_front((frame, pts));
+            for plane in 0..planes {
+                Self::read_plane_bytes(
+                    &mut self.planes[plane],
+                    &mut out_frame.data_mut(plane)[dest_start..dest_end],
+                );
+            }
 
-                    for i in 0..channels {
-                        let dest_range_start_samples = samples_already_written;
-                        let dest_range_end_samples =
-                            dest_range_start_samples + (samples - samples_already_written);
-                        out_frame.data_mut(i)[dest_range_start_samples * bytes_per_sample
-                            ..dest_range_end_samples * bytes_per_sample]
-                            .fill(0);
-                    }
+            samples_already_written += samples_to_write;
+            current_pts += samples_to_write as i64;
 
-                    break;
-                }
-
-                if current_pts < pts {
-                    let silence_needed =
-                        ((pts - current_pts) as usize).min(samples - samples_already_written);
-
-                    for i in 0..channels {
-                        out_frame.data_mut(i)[samples_already_written * bytes_per_sample
-                            ..(samples_already_written + silence_needed) * bytes_per_sample]
-                            .fill(0);
-                    }
-
-                    samples_already_written += silence_needed;
-                    current_pts += silence_needed as i64;
-
-                    if samples_already_written >= samples {
-                        self.buffer.push_front((frame, pts));
-                        break;
-                    }
-                }
-
-                let sample_index = self.sample_index;
-
-                let src_samples_remaining = frame.samples() - sample_index;
-
-                let samples_to_write =
-                    usize::min(src_samples_remaining, samples - samples_already_written);
-
-                let dest_range_start = samples_already_written * bytes_per_sample;
-                let dest_range_end = dest_range_start + samples_to_write * bytes_per_sample;
-
-                let src_range_start = sample_index * bytes_per_sample;
-                let src_range_end = src_range_start + samples_to_write * bytes_per_sample;
-
-                for i in 0..channels {
-                    out_frame.data_mut(i)[dest_range_start..dest_range_end]
-                        .copy_from_slice(&frame.data(i)[src_range_start..src_range_end]);
-                }
-
-                samples_already_written += samples_to_write;
-
-                self.sample_index += samples_to_write;
-
-                current_pts += samples_to_write as i64;
-
-                if samples_to_write < src_samples_remaining {
-                    self.buffer.push_front((frame, pts));
-                    break;
-                } else if samples_to_write >= src_samples_remaining {
-                    self.sample_index -= frame.samples();
-                }
+            if samples_to_write < span_samples {
+                self.spans.push_front((
+                    span_pts + samples_to_write as i64,
+                    span_samples - samples_to_write,
+                ));
+                break;
             }
         }
 
@@ -363,7 +320,7 @@ impl BufferedResampler {
 #[cfg(test)]
 mod test {
     use super::*;
-    use ffmpeg::{ChannelLayout, format};
+    use ffmpeg::{format, ChannelLayout};
 
     const IN_RATE: u32 = 100;
 
@@ -403,14 +360,14 @@ mod test {
             bufferer.add_frame(make_input_frame(100, 0));
             bufferer.add_frame(make_input_frame(100, 100));
 
-            let sample_sum = bufferer.buffer.iter().map(|f| f.0.samples()).sum::<usize>();
+            let sample_sum = bufferer.spans.iter().map(|s| s.1).sum::<usize>();
             assert_eq!(sample_sum, 400);
 
-            let first = bufferer.buffer.front().unwrap();
-            assert_eq!(first.1, 0);
+            let first = bufferer.spans.front().unwrap();
+            assert_eq!(first.0, 0);
 
-            let last = bufferer.buffer.back().unwrap();
-            assert_eq!(last.1 + last.0.samples() as i64, 400);
+            let last = bufferer.spans.back().unwrap();
+            assert_eq!(last.0 + last.1 as i64, 400);
         }
 
         #[test]
@@ -420,11 +377,11 @@ mod test {
             bufferer.add_frame(make_input_frame(100, 100));
             bufferer.add_frame(make_input_frame(100, 200));
 
-            let first = bufferer.buffer.front().unwrap();
-            assert_eq!(first.1, 200);
+            let first = bufferer.spans.front().unwrap();
+            assert_eq!(first.0, 200);
 
-            let last = bufferer.buffer.back().unwrap();
-            assert_eq!(last.1 + last.0.samples() as i64, 600);
+            let last = bufferer.spans.back().unwrap();
+            assert_eq!(last.0 + last.1 as i64, 600);
         }
 
         #[test]
@@ -434,19 +391,19 @@ mod test {
             bufferer.add_frame(make_input_frame(100, 0));
             bufferer.add_frame(make_input_frame(100, 200));
 
-            let first = bufferer.buffer.front().unwrap();
-            assert_eq!(first.1, 0);
+            let first = bufferer.spans.front().unwrap();
+            assert_eq!(first.0, 0);
 
-            let last = bufferer.buffer.back().unwrap();
-            assert_eq!(last.1 + last.0.samples() as i64, 600);
+            let last = bufferer.spans.back().unwrap();
+            assert_eq!(last.0 + last.1 as i64, 600);
         }
 
         #[test]
         fn overlapping_resampled_pts_do_not_duplicate_samples() {
             let mut bufferer = create_resampler(IN_RATE);
 
-            bufferer.push_resampled_frame(make_input_frame(100, 0), 0);
-            bufferer.push_resampled_frame(make_input_frame(100, 0), 99);
+            bufferer.push_resampled_frame(&make_input_frame(100, 0), 0);
+            bufferer.push_resampled_frame(&make_input_frame(100, 0), 99);
 
             assert_eq!(bufferer.remaining_samples(), 199);
 
@@ -463,18 +420,18 @@ mod test {
             let mut first = ffmpeg::frame::Audio::new(sample_format, 4, ChannelLayout::STEREO);
             first.data_mut(0)[..4].copy_from_slice(&[1, 2, 3, 4]);
             first.data_mut(1)[..4].copy_from_slice(&[11, 12, 13, 14]);
-            bufferer.push_resampled_frame(first, 0);
+            bufferer.push_resampled_frame(&first, 0);
 
             let mut second = ffmpeg::frame::Audio::new(sample_format, 4, ChannelLayout::STEREO);
             second.data_mut(0)[..4].copy_from_slice(&[4, 5, 6, 7]);
             second.data_mut(1)[..4].copy_from_slice(&[14, 15, 16, 17]);
-            bufferer.push_resampled_frame(second, 3);
+            bufferer.push_resampled_frame(&second, 3);
 
-            let (frame, pts) = bufferer.buffer.back().unwrap();
-            assert_eq!(*pts, 4);
-            assert_eq!(frame.samples(), 3);
-            assert_eq!(&frame.data(0)[..3], &[5, 6, 7]);
-            assert_eq!(&frame.data(1)[..3], &[15, 16, 17]);
+            let out = bufferer.get_frame(7).unwrap();
+            assert_eq!(out.pts(), Some(0));
+            assert_eq!(out.samples(), 7);
+            assert_eq!(&out.data(0)[..7], &[1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(&out.data(1)[..7], &[11, 12, 13, 14, 15, 16, 17]);
         }
 
         #[test]
@@ -567,7 +524,7 @@ mod test {
             assert_eq!(output_after.format, output.format);
             assert_eq!(output_after.channel_layout, output.channel_layout);
             assert_eq!(output_after.rate, output.rate);
-            let samples = bufferer.buffer.iter().map(|f| f.0.samples()).sum::<usize>();
+            let samples = bufferer.spans.iter().map(|s| s.1).sum::<usize>();
             assert_eq!(samples, 400);
         }
 
@@ -584,13 +541,13 @@ mod test {
             }
             bufferer.add_frame(frame(packed_u8, 1, 8_000, 800, 80_000));
 
-            let (last, pts) = bufferer
-                .buffer
+            let (pts, samples) = bufferer
+                .spans
                 .iter()
                 .rev()
-                .find(|(frame, _)| frame.samples() > 0)
+                .find(|(_, samples)| *samples > 0)
                 .unwrap();
-            let end_secs = (*pts as f64 + last.samples() as f64) / 48_000.0;
+            let end_secs = (*pts as f64 + *samples as f64) / 48_000.0;
             assert!(
                 (10.0..10.3).contains(&end_secs),
                 "the 8 kHz frame ends at {end_secs} s, not right after the 10 s at 48 kHz"
@@ -611,7 +568,7 @@ mod test {
             ));
             bufferer.add_frame(make_input_frame(100, 200));
 
-            let samples = bufferer.buffer.iter().map(|f| f.0.samples()).sum::<usize>();
+            let samples = bufferer.spans.iter().map(|s| s.1).sum::<usize>();
             assert_eq!(samples, 200);
         }
     }
@@ -668,7 +625,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 50);
-            assert_eq!(bufferer.sample_index, 50);
+            assert_eq!(bufferer.remaining_samples(), 50);
             assert_eq!(out_frame.pts(), Some(0));
 
             let out_frame = bufferer.get_frame(50);
@@ -676,7 +633,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 50);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(50));
 
             let out_frame = bufferer.get_frame(50);
@@ -693,7 +650,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 75);
-            assert_eq!(bufferer.sample_index, 75);
+            assert_eq!(bufferer.remaining_samples(), 25);
             assert_eq!(out_frame.pts(), Some(0));
 
             let out_frame = bufferer.get_frame(75);
@@ -704,7 +661,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 25);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(75));
         }
 
@@ -719,7 +676,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 125);
-            assert_eq!(bufferer.sample_index, 25);
+            assert_eq!(bufferer.remaining_samples(), 75);
             assert_eq!(out_frame.pts(), Some(0));
 
             let out_frame = bufferer.get_frame(100);
@@ -730,7 +687,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 75);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(125));
         }
 
@@ -746,7 +703,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 50);
-            assert_eq!(bufferer.sample_index, 50);
+            assert_eq!(bufferer.remaining_samples(), 50);
             assert_eq!(out_frame.pts(), Some(100));
 
             let out_frame = bufferer.get_frame(50);
@@ -754,7 +711,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 50);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(150));
 
             let out_frame = bufferer.get_frame(50);
@@ -773,7 +730,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 100);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 200);
             assert_eq!(out_frame.pts(), Some(0));
 
             let out_frame = bufferer.get_frame(100);
@@ -781,7 +738,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 100);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(200));
 
             let out_frame = bufferer.get_frame(50);
@@ -800,7 +757,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 150);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 100);
             assert_eq!(out_frame.pts(), Some(0));
 
             let out_frame = bufferer.get_frame(100);
@@ -808,7 +765,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 100);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(200));
 
             let out_frame = bufferer.get_frame(50);
@@ -830,7 +787,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 175);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 100);
             assert_eq!(out_frame.pts(), Some(25));
 
             let out_frame = bufferer.get_frame(100);
@@ -838,7 +795,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 100);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(200));
 
             let out_frame = bufferer.get_frame(50);
@@ -860,7 +817,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 175);
-            assert_eq!(bufferer.sample_index, 50);
+            assert_eq!(bufferer.remaining_samples(), 50);
             assert_eq!(out_frame.pts(), Some(75));
 
             let out_frame = bufferer.get_frame(50);
@@ -868,7 +825,7 @@ mod test {
             let out_frame = out_frame.unwrap();
 
             assert_eq!(out_frame.samples(), 50);
-            assert_eq!(bufferer.sample_index, 0);
+            assert_eq!(bufferer.remaining_samples(), 0);
             assert_eq!(out_frame.pts(), Some(250));
 
             let out_frame = bufferer.get_frame(50);
@@ -889,8 +846,43 @@ mod test {
 
                 assert_eq!(out_frame.samples(), 25);
                 assert_eq!(out_frame.pts(), Some(i % 4 * 25 + 200 * (i / 4)));
-                assert_eq!(bufferer.sample_index, ((i as usize + 1) % 4) * 25 % 100);
             }
+            assert_eq!(bufferer.remaining_samples(), 0);
+        }
+
+        #[test]
+        fn benchmark_buffered_resampler_throughput() {
+            let in_info =
+                AudioInfo::new_raw(format::Sample::F32(cap_media_info::Type::Planar), 44_100, 2);
+            let out_info =
+                AudioInfo::new_raw(format::Sample::F32(cap_media_info::Type::Planar), 48_000, 2);
+            let mut bufferer = BufferedResampler::new(in_info, out_info).unwrap();
+            let frames = 1000i64;
+            let mut total_out = 0usize;
+
+            let start = std::time::Instant::now();
+            for k in 0..frames {
+                let mut frame = ffmpeg::frame::Audio::new(
+                    format::Sample::F32(cap_media_info::Type::Planar),
+                    1024,
+                    ChannelLayout::STEREO,
+                );
+                frame.set_rate(44_100);
+                frame.set_pts(Some(k * 1024));
+                bufferer.add_frame(frame);
+                while let Some(out) = bufferer.get_frame(960) {
+                    total_out += out.samples();
+                }
+            }
+            while let Some(out) = bufferer.flush(960) {
+                total_out += out.samples();
+            }
+            let elapsed = start.elapsed();
+            println!(
+                "BufferedResampler 44.1k->48k stereo x{frames} frames ({total_out} out samples): {:?}",
+                elapsed
+            );
+            assert!(total_out > 1_000_000);
         }
     }
 }

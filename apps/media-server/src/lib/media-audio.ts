@@ -49,20 +49,6 @@ export { canAcceptNewAudioOperation, getActiveAudioOperationCount };
 export const canAcceptNewProcess = canAcceptNewAudioOperation;
 export const getActiveProcessCount = getActiveAudioOperationCount;
 
-async function drainStream(
-	stream: ReadableStream<Uint8Array> | null,
-): Promise<void> {
-	if (!stream) return;
-	try {
-		const reader = stream.getReader();
-		while (true) {
-			const { done } = await reader.read();
-			if (done) break;
-		}
-		reader.releaseLock();
-	} catch {}
-}
-
 async function readStreamWithLimit(
 	stream: ReadableStream<Uint8Array>,
 	maxBytes: number,
@@ -112,6 +98,17 @@ function redactProcessOutput(output: string, url: string): string {
 		.split(url)
 		.join(redactUrl(url))
 		.replace(/https?:\/\/[^\s"'<>]+/g, redactUrl);
+}
+
+function ffmpegExitError(
+	exitCode: number,
+	stderrText: string,
+	url: string,
+): Error {
+	const safeStderrText = redactProcessOutput(stderrText, url);
+	return /does not contain any stream|matches no streams/i.test(safeStderrText)
+		? new Error("Video has no audio track")
+		: new Error(`FFmpeg exited with code ${exitCode}: ${safeStderrText}`);
 }
 
 function getAudioExtractArgs(
@@ -353,20 +350,12 @@ export async function extractAudio(
 						stderrPromise,
 						proc.exited,
 					]);
-					const safeStderrText = redactProcessOutput(stderrText, videoUrl);
-
 					if (exitCode !== 0) {
-						throw new Error(
-							`FFmpeg exited with code ${exitCode}: ${safeStderrText}`,
-						);
+						throw ffmpegExitError(exitCode, stderrText, videoUrl);
 					}
 
-					const output = new Uint8Array(totalBytes);
-					let offset = 0;
-					for (const chunk of chunks) {
-						output.set(chunk, offset);
-						offset += chunk.length;
-					}
+					const output = Buffer.concat(chunks, totalBytes);
+					chunks.length = 0;
 
 					return output;
 				})(),
@@ -425,12 +414,17 @@ export function extractAudioStream(
 		finish(new Error(`Operation timed out after ${opts.timeoutMs}ms`));
 	}, opts.timeoutMs);
 
-	void drainStream(proc.stderr as ReadableStream<Uint8Array>);
+	const stderrPromise = readStreamWithLimit(
+		proc.stderr as ReadableStream<Uint8Array>,
+		MAX_STDERR_BYTES,
+	);
 
-	proc.exited.then((exitCode) => {
+	proc.exited.then(async (exitCode) => {
 		if (cleaned) return;
 		if (exitCode !== 0) {
-			finish(new Error(`FFmpeg exited with code ${exitCode}`));
+			const stderrText = await stderrPromise.catch(() => "");
+			if (cleaned) return;
+			finish(ffmpegExitError(exitCode, stderrText, videoUrl));
 			return;
 		}
 		if (timeoutId) clearTimeout(timeoutId);
@@ -456,8 +450,15 @@ export function extractAudioStream(
 					const { done, value } = await reader.read();
 					if (cleaned) return;
 					if (done) {
-						await proc.exited;
+						const exitCode = await proc.exited;
 						if (cleaned) return;
+						if (exitCode !== 0) {
+							const stderrText = await stderrPromise.catch(() => "");
+							if (cleaned) return;
+							controller.error(ffmpegExitError(exitCode, stderrText, videoUrl));
+							finish();
+							return;
+						}
 						controller.close();
 						finish();
 					} else {

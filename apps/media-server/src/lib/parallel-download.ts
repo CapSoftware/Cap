@@ -38,7 +38,7 @@ export function parallelDownloadOptionsFromEnv(
 		concurrency:
 			Number.isFinite(concurrency) && concurrency > 0
 				? Math.min(concurrency, 32)
-				: 1,
+				: 4,
 		partBytes: Math.max(
 			MIN_PART_BYTES,
 			(Number.isFinite(partMb) && partMb > 0 ? partMb : 16) * 1024 * 1024,
@@ -154,6 +154,10 @@ export async function downloadUrlToPathParallel(
 		return response;
 	};
 	try {
+		if (options.concurrency <= 1) {
+			const bytes = await readInto(await fetchOk(), write, 0, null);
+			return { bytes, parts: 1, ranged: false };
+		}
 		const first = await fetchOk({ Range: `bytes=0-${partBytes - 1}` });
 		if (first.status !== 206) {
 			const bytes = await readInto(first, write, 0, null);

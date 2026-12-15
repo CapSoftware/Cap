@@ -717,9 +717,7 @@ async fn finalize_studio(
     let pending = PendingStudioThumbnail::new();
     tokio::task::spawn_blocking(move || {
         let _pending = pending;
-        let _writing = STUDIO_THUMBNAIL_WRITES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = lock_studio_thumbnail_writes();
         let thumbnail_started = std::time::Instant::now();
         if let Some(display_path) = studio_display_path(&project_path) {
             write_bundle_thumbnail(&project_path, &display_path);
@@ -2454,23 +2452,63 @@ fn studio_display_path(project_path: &std::path::Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-static STUDIO_THUMBNAIL_WRITES: Mutex<()> = Mutex::new(());
+static STUDIO_THUMBNAIL_WRITES: Mutex<bool> = Mutex::new(false);
+static STUDIO_THUMBNAIL_WRITES_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+pub(crate) struct StudioThumbnailWriteGuard;
+
+impl Drop for StudioThumbnailWriteGuard {
+    fn drop(&mut self) {
+        let mut locked = STUDIO_THUMBNAIL_WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *locked = false;
+        STUDIO_THUMBNAIL_WRITES_CV.notify_one();
+    }
+}
+
+fn acquire_studio_thumbnail_writes(
+    timeout: Option<std::time::Duration>,
+) -> Option<StudioThumbnailWriteGuard> {
+    let deadline = timeout.map(|d| std::time::Instant::now() + d);
+    let mut locked = STUDIO_THUMBNAIL_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while *locked {
+        match deadline {
+            None => {
+                locked = STUDIO_THUMBNAIL_WRITES_CV
+                    .wait(locked)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                let (next, result) = STUDIO_THUMBNAIL_WRITES_CV
+                    .wait_timeout(locked, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                locked = next;
+                if result.timed_out() && *locked {
+                    return None;
+                }
+            }
+        }
+    }
+    *locked = true;
+    Some(StudioThumbnailWriteGuard)
+}
+
+fn lock_studio_thumbnail_writes() -> StudioThumbnailWriteGuard {
+    acquire_studio_thumbnail_writes(None).expect("unbounded condvar wait")
+}
 
 /// Deleting a recording waits for a Studio stop thumbnail being written, which
 /// checks its bundle still exists under the same lock, so the two can neither
 /// race nor leave a deleted bundle half recreated.
-pub(crate) fn hold_studio_thumbnail_writes() -> Option<std::sync::MutexGuard<'static, ()>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        match STUDIO_THUMBNAIL_WRITES.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        }
-    }
+pub(crate) fn hold_studio_thumbnail_writes() -> Option<StudioThumbnailWriteGuard> {
+    acquire_studio_thumbnail_writes(Some(std::time::Duration::from_secs(10)))
 }
 
 static PENDING_STUDIO_THUMBNAILS: std::sync::atomic::AtomicUsize =

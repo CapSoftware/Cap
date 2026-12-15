@@ -469,6 +469,48 @@ struct ClipCardBounds {
 
 /// `MAX_THUMBNAIL_LOADS` (`:93`).
 const MAX_THUMBNAIL_LOADS: usize = 2;
+const MAX_CLIP_THUMBS: usize = 128;
+
+#[derive(Default)]
+struct ClipThumbCache {
+    entries: HashMap<ThumbKey, (std::cell::Cell<u64>, ClipThumb)>,
+    next_stamp: std::cell::Cell<u64>,
+}
+
+impl ClipThumbCache {
+    fn bump_stamp(&self) -> u64 {
+        let next = self.next_stamp.get().wrapping_add(1);
+        self.next_stamp.set(next);
+        next
+    }
+
+    fn contains_key(&self, key: &ThumbKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn get(&self, key: &ThumbKey) -> Option<&ClipThumb> {
+        let (stamp, thumb) = self.entries.get(key)?;
+        stamp.set(self.bump_stamp());
+        Some(thumb)
+    }
+
+    fn insert(&mut self, key: ThumbKey, value: ClipThumb) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CLIP_THUMBS {
+            let evict = self
+                .entries
+                .iter()
+                .filter(|(_, (_, thumb))| !matches!(thumb, ClipThumb::Loading))
+                .min_by_key(|(_, (stamp, _))| stamp.get())
+                .map(|(k, _)| *k);
+            if let Some(evict_key) = evict {
+                self.entries.remove(&evict_key);
+            }
+        }
+        let next = self.bump_stamp();
+        self.entries
+            .insert(key, (std::cell::Cell::new(next), value));
+    }
+}
 
 /// A live card drag: armed on mouse-down, activated past the 5px threshold.
 pub(crate) struct ClipDrag {
@@ -503,7 +545,7 @@ pub(crate) struct ClipsState {
     /// Visible card bounds retain timeline indices for scrolled drop targets.
     card_bounds: Rc<RefCell<Vec<ClipCardBounds>>>,
     scroll: UniformListScrollHandle,
-    thumbs: HashMap<ThumbKey, ClipThumb>,
+    thumbs: ClipThumbCache,
     thumbs_inflight: usize,
 }
 
@@ -522,7 +564,7 @@ impl Default for ClipsState {
             drop_index: None,
             card_bounds: Rc::new(RefCell::new(Vec::new())),
             scroll: UniformListScrollHandle::new(),
-            thumbs: HashMap::new(),
+            thumbs: ClipThumbCache::default(),
             thumbs_inflight: 0,
         }
     }
@@ -3171,8 +3213,11 @@ fn copy_cursor_events_path(
 
             let file = std::fs::File::create(&target_path)
                 .map_err(|e| format!("Failed to create cursor event file: {e}"))?;
-            serde_json::to_writer_pretty(file, &events)
+            let mut writer = std::io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &events)
                 .map_err(|e| format!("Failed to write cursor event file: {e}"))?;
+            std::io::Write::flush(&mut writer)
+                .map_err(|e| format!("Failed to flush cursor event file: {e}"))?;
         }
         Err(_) => {
             std::fs::copy(&source_path, &target_path)

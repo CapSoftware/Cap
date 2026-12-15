@@ -129,13 +129,7 @@ pub(crate) fn bt709_chroma(r: i32, g: i32, b: i32) -> [u8; 2] {
 /// keeps its luma and does not contribute a chroma sample. Rows may be padded;
 /// `src_stride` is the byte distance between RGBA rows and must be at least
 /// `width * 4` for the vector path.
-pub(crate) fn rgba_to_nv12(
-    src: &[u8],
-    src_stride: usize,
-    width: usize,
-    height: usize,
-    dst: &mut [u8],
-) {
+pub fn rgba_to_nv12(src: &[u8], src_stride: usize, width: usize, height: usize, dst: &mut [u8]) {
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     if is_x86_feature_detected!("avx2")
         && rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len())

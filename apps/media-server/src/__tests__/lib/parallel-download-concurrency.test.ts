@@ -15,7 +15,7 @@ afterAll(async () => {
 	await rm(directory, { recursive: true, force: true });
 });
 
-test.each([1, 2, 4])(
+test.each([2, 4])(
 	"keeps all body streams within %i configured slots",
 	async (concurrency) => {
 		let active = 0;

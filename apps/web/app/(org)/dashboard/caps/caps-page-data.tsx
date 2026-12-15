@@ -12,11 +12,7 @@ import {
 	videoUploads,
 } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import {
-	Database,
-	ImageUploads,
-	resolveEffectiveVideoRules,
-} from "@cap/web-backend";
+import { Database, resolveEffectiveVideoRules } from "@cap/web-backend";
 import { type ImageUpload, Video } from "@cap/web-domain";
 import {
 	and,
@@ -28,11 +24,12 @@ import {
 	or,
 	sql,
 } from "drizzle-orm";
-import { type Array, Effect } from "effect";
+import { Effect } from "effect";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
 import { parsePageParam } from "@/lib/page-param";
+import { resolveImageUrlMap } from "@/lib/resolve-image-urls";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
 import { runPromise } from "@/lib/server";
 import { Caps } from "./Caps";
@@ -329,65 +326,65 @@ export async function CapsPageView({
 	const sharedSpacesMap =
 		await getSharedSpacesForVideos(videoIds).pipe(runPromise);
 
-	const processedVideoData = await Effect.all(
-		videoData.map(
-			Effect.fn(function* (video) {
-				const imageUploads = yield* ImageUploads;
+	const uniqueIconUrls = new Set<ImageUpload.ImageUrlOrKey>();
+	for (const video of videoData) {
+		for (const org of video.sharedOrganizations ?? []) {
+			if (org.id !== null && org.iconUrl) {
+				uniqueIconUrls.add(org.iconUrl);
+			}
+		}
+		for (const space of sharedSpacesMap[video.id] ?? []) {
+			if (space.iconUrl) {
+				uniqueIconUrls.add(space.iconUrl);
+			}
+		}
+	}
 
-				const { effectiveDate: _effectiveDate, ...videoWithoutEffectiveDate } =
-					video;
-				const sharedSpaces = sharedSpacesMap[video.id] ?? [];
-				const rules = resolveEffectiveVideoRules({
-					videoSettings: video.settings,
-					organizationSettings,
-					spaces: sharedSpaces.filter((space) => !space.isOrg),
-				});
+	const resolvedIconMap =
+		uniqueIconUrls.size > 0
+			? await resolveImageUrlMap(uniqueIconUrls).pipe(runPromise)
+			: new Map<ImageUpload.ImageUrlOrKey, ImageUpload.ImageUrl | null>();
 
-				return {
-					...videoWithoutEffectiveDate,
-					id: Video.VideoId.make(video.id),
-					foldersData,
-					settings: video.settings,
-					hasInheritedPassword: rules.hasInheritedPassword,
-					inheritedPasswordSources: rules.inheritedPasswordSources,
-					inheritedSpaceSettings: rules.inheritedSettings,
-					sharedOrganizations: yield* Effect.all(
-						(video.sharedOrganizations ?? [])
-							.filter((organization) => organization.id !== null)
-							.map(
-								Effect.fn(function* (org) {
-									return {
-										...org,
-										iconUrl: org.iconUrl
-											? yield* imageUploads.resolveImageUrl(org.iconUrl)
-											: null,
-									};
-								}),
-							),
-					),
-					sharedSpaces: yield* Effect.all(
-						sharedSpaces.map(
-							Effect.fn(function* (space) {
-								return {
-									...space,
-									iconUrl: space.iconUrl
-										? yield* imageUploads.resolveImageUrl(space.iconUrl)
-										: null,
-								};
-							}),
-						),
-					),
-					ownerName: video.ownerName ?? "",
-					metadata: video.metadata as
-						| {
-								customCreatedAt?: string;
-								[key: string]: unknown;
-						  }
-						| undefined,
-				};
-			}),
-		),
-	).pipe(runPromise);
+	const processedVideoData = videoData.map((video) => {
+		const { effectiveDate: _effectiveDate, ...videoWithoutEffectiveDate } =
+			video;
+		const sharedSpaces = sharedSpacesMap[video.id] ?? [];
+		const rules = resolveEffectiveVideoRules({
+			videoSettings: video.settings,
+			organizationSettings,
+			spaces: sharedSpaces.filter((space) => !space.isOrg),
+		});
+
+		return {
+			...videoWithoutEffectiveDate,
+			id: Video.VideoId.make(video.id),
+			settings: video.settings,
+			hasInheritedPassword: rules.hasInheritedPassword,
+			inheritedPasswordSources: rules.inheritedPasswordSources,
+			inheritedSpaceSettings: rules.inheritedSettings,
+			sharedOrganizations: (video.sharedOrganizations ?? [])
+				.filter((organization) => organization.id !== null)
+				.map((org) => ({
+					...org,
+					iconUrl: org.iconUrl
+						? (resolvedIconMap.get(org.iconUrl) ?? null)
+						: null,
+				})),
+			sharedSpaces: sharedSpaces.map((space) => ({
+				...space,
+				iconUrl: space.iconUrl
+					? (resolvedIconMap.get(space.iconUrl) ?? null)
+					: null,
+			})),
+			ownerName: video.ownerName ?? "",
+			metadata: video.metadata as
+				| {
+						customCreatedAt?: string;
+						[key: string]: unknown;
+				  }
+				| undefined,
+		};
+	});
 
 	return (
 		<Caps

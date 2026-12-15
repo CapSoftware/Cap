@@ -1140,11 +1140,11 @@ pub struct OpenMenu {
 }
 
 /// The timeline as keyboard generation saw it, to tell whether it changed.
-fn project_timeline_fingerprint(project: &ProjectConfiguration) -> Option<Vec<u8>> {
+fn project_timeline_fingerprint(project: &ProjectConfiguration) -> Option<u128> {
     project
         .timeline
         .as_ref()
-        .and_then(|timeline| serde_json::to_vec(timeline).ok())
+        .and_then(crate::editor_edits::serde_hash128)
 }
 
 /// Whether the recorded keys on the track (keys added by hand aside) are
@@ -1153,15 +1153,18 @@ fn recorded_keys_match(
     track: &[cap_project::KeyboardTrackSegment],
     generated: &[cap_project::KeyboardTrackSegment],
 ) -> bool {
-    let recorded: Vec<_> = track
+    let mut recorded = track
         .iter()
-        .filter(|segment| !cap_project::is_manual_keyboard_segment(segment))
-        .collect();
-    recorded.len() == generated.len()
-        && recorded
-            .iter()
-            .zip(generated)
-            .all(|(a, b)| serde_json::to_value(a).ok() == serde_json::to_value(b).ok())
+        .filter(|segment| !cap_project::is_manual_keyboard_segment(segment));
+    for expected in generated {
+        let Some(actual) = recorded.next() else {
+            return false;
+        };
+        if !crate::editor_edits::serde_hash_eq(actual, expected) {
+            return false;
+        }
+    }
+    recorded.next().is_none()
 }
 
 /// What a press on the empty keyboard lane does.
@@ -2980,13 +2983,14 @@ impl EditorWindow {
             return;
         }
         let settings = keyboard_settings(&self.project);
-        let Ok(key) = serde_json::to_vec(&(
+        let Some(hash) = crate::editor_edits::serde_hash128(&(
             keyboard_generation_settings_fingerprint(&settings),
             settings.show_typing,
             &timeline.segments,
         )) else {
             return;
         };
+        let key = hash.to_le_bytes().to_vec();
         if self.key_lane_probe.as_deref() == Some(&key[..]) {
             return;
         }
@@ -3069,7 +3073,7 @@ impl EditorWindow {
     fn wait_out_gesture_then_generate(
         &mut self,
         unedited_from: Option<KeyboardSettings>,
-        requested_on: Vec<u8>,
+        requested_on: u128,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3091,8 +3095,7 @@ impl EditorWindow {
                 // The gesture may have edited the timeline after the wait
                 // began (trimming a key, say); that edit stands over the run
                 // that was asked for before it.
-                if project_timeline_fingerprint(&this.project).as_deref() != Some(&requested_on[..])
-                {
+                if project_timeline_fingerprint(&this.project) != Some(requested_on) {
                     // A setting changed during the wait runs again only with
                     // its check against edited keys, which keeps the trim.
                     if std::mem::take(&mut this.keyboard_refresh_pending)
@@ -3181,7 +3184,7 @@ impl EditorWindow {
             cx.notify();
             return;
         };
-        let Ok(timeline_fingerprint) = serde_json::to_vec(&timeline) else {
+        let Some(timeline_fingerprint) = crate::editor_edits::serde_hash128(&timeline) else {
             self.keyboard_generation_message =
                 Some(tr::editor::tabs::keyboard::timeline_unreadable().into());
             cx.notify();
@@ -3237,8 +3240,8 @@ impl EditorWindow {
                 // only if it left the timeline alone: a drag that edits it
                 // (trimming a key, say) makes this result stale, and the guard
                 // below drops it without touching that edit.
-                let timeline_untouched = project_timeline_fingerprint(&this.project).as_deref()
-                    == Some(&timeline_fingerprint[..]);
+                let timeline_untouched =
+                    project_timeline_fingerprint(&this.project) == Some(timeline_fingerprint);
                 if this.history.is_paused() && timeline_untouched {
                     this.wait_out_gesture_then_generate(
                         retry_from,
@@ -3266,12 +3269,8 @@ impl EditorWindow {
                             return;
                         }
                     };
-                    let timeline_unchanged = this
-                        .project
-                        .timeline
-                        .as_ref()
-                        .and_then(|timeline| serde_json::to_vec(timeline).ok())
-                        .is_some_and(|fingerprint| fingerprint == timeline_fingerprint);
+                    let timeline_unchanged =
+                        project_timeline_fingerprint(&this.project) == Some(timeline_fingerprint);
                     let settings_unchanged =
                         keyboard_generation_settings_fingerprint(&keyboard_settings(&this.project))
                             == settings_fingerprint;

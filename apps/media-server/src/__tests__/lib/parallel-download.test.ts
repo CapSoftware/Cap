@@ -101,9 +101,9 @@ afterAll(async () => {
 });
 
 describe("parallel download", () => {
-	test("env defaults keep the single-stream path", () => {
+	test("env defaults use bounded parallel downloads", () => {
 		expect(parallelDownloadOptionsFromEnv({})).toEqual({
-			concurrency: 1,
+			concurrency: 4,
 			partBytes: 16 * MB,
 		});
 		expect(
