@@ -19,7 +19,13 @@
 //! the flat frame (zoom at the exact fill distance, all angles zero) into the
 //! pose, so a segment always enters and leaves gracefully.
 
-use cap_project::{Camera3DBlurMode, Camera3DKeyframe, Camera3DProperties, Camera3DSegment};
+use std::sync::Arc;
+
+use cap_project::{
+    Camera3DBlurMode, Camera3DKeyframe, Camera3DProperties, Camera3DSegment, ProjectConfiguration,
+};
+
+use crate::overlay_index::{CacheCell, IntervalIndex};
 
 /// Default split handles: cubic ease-in-out.
 const DEFAULT_OUT_EASING: [f64; 2] = [0.65, 0.0];
@@ -68,7 +74,14 @@ pub fn interpolate_camera3d(
         .iter()
         .filter(|s| s.enabled)
         .find(|s| frame_time >= s.start && frame_time <= s.end)?;
+    Some(sample_camera3d_segment(segment, frame_time, aspect))
+}
 
+fn sample_camera3d_segment(
+    segment: &Camera3DSegment,
+    frame_time: f64,
+    aspect: f64,
+) -> Camera3DFrame {
     let rel = frame_time - segment.start;
     let tracks = &segment.tracks;
     let base = &segment.properties;
@@ -99,7 +112,74 @@ pub fn interpolate_camera3d(
     };
 
     let activity = boundary_activity(segment, frame_time);
-    Some(effective_frame(&pose, &blur, activity, aspect))
+    effective_frame(&pose, &blur, activity, aspect)
+}
+
+#[derive(Default)]
+struct Camera3DCacheState {
+    project: Option<Arc<ProjectConfiguration>>,
+    entries: Vec<usize>,
+    index: Option<IntervalIndex>,
+}
+
+#[derive(Default)]
+pub(crate) struct Camera3DPrepareCache {
+    state: CacheCell<Camera3DCacheState>,
+}
+
+impl Camera3DPrepareCache {
+    pub(crate) fn sample(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        frame_time: f64,
+        aspect: f64,
+    ) -> Option<Camera3DFrame> {
+        let mut state = self.state.lock();
+        let matches = state
+            .project
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(cached, project));
+        if !matches {
+            let segments = project
+                .timeline
+                .as_ref()
+                .map(|timeline| timeline.camera3d_segments.as_slice())
+                .unwrap_or(&[]);
+            #[cfg(test)]
+            crate::overlay_probe::add_scans(segments.len());
+            let entries: Vec<usize> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, segment)| {
+                    segment.enabled && !segment.start.is_nan() && !segment.end.is_nan()
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let index = IntervalIndex::inclusive(entries.iter().map(|&index| {
+                let segment = &segments[index];
+                (segment.start, segment.end)
+            }));
+            state.project = Some(Arc::clone(project));
+            state.entries = entries;
+            state.index = Some(index);
+        }
+        let segments = project
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.camera3d_segments.as_slice())
+            .unwrap_or(&[]);
+        let segment = if frame_time.is_finite() {
+            let position = state.index.as_ref()?.first_at(frame_time)?;
+            let segment_index = *state.entries.get(position)?;
+            segments.get(segment_index)?
+        } else {
+            segments
+                .iter()
+                .filter(|segment| segment.enabled)
+                .find(|segment| frame_time >= segment.start && frame_time <= segment.end)?
+        };
+        Some(sample_camera3d_segment(segment, frame_time, aspect))
+    }
 }
 
 fn effective_frame(
@@ -910,5 +990,46 @@ mod tests {
         ];
         let frame = interpolate_camera3d(5.0, std::slice::from_ref(&seg), ASPECT).unwrap();
         assert_close(frame.blur.unwrap().strength, 15.0, 1e-6, "keyed strength");
+    }
+
+    #[test]
+    fn cached_camera3d_matches_uncached_for_overlapping_and_nonfinite_intervals() {
+        use cap_project::TimelineConfiguration;
+
+        let segments: Vec<Camera3DSegment> = serde_json::from_value(serde_json::json!([
+            {"start": 0.0, "end": 2.0, "properties": {"tiltX": 10.0, "zoom": 1.4}, "transitionIn": 0.2, "transitionOut": 0.2},
+            {"start": 1.0, "end": 3.0, "properties": {"tiltY": -20.0}, "enabled": true},
+            {"start": 0.0, "end": 4.0, "properties": {"roll": 30.0}, "enabled": false},
+            {"start": 2.5, "end": 5.0, "properties": {"panX": 0.3}, "blur": {"mode": "radial", "strength": 8.0, "bokeh": true}}
+        ]))
+        .unwrap();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.camera3d_segments = segments;
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        let project = Arc::new(project);
+        let cache = Camera3DPrepareCache::default();
+        let timeline_segments = &project.timeline.as_ref().unwrap().camera3d_segments;
+        for step in -4..=60 {
+            let time = step as f64 / 10.0;
+            let expected = interpolate_camera3d(time, timeline_segments, 16.0 / 9.0);
+            let actual = cache.sample(&project, time, 16.0 / 9.0);
+            assert_eq!(
+                format!("{actual:?}"),
+                format!("{expected:?}"),
+                "time {time}"
+            );
+        }
+        for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let expected = interpolate_camera3d(time, timeline_segments, 16.0 / 9.0);
+            let actual = cache.sample(&project, time, 16.0 / 9.0);
+            assert_eq!(
+                format!("{actual:?}"),
+                format!("{expected:?}"),
+                "time {time}"
+            );
+        }
     }
 }

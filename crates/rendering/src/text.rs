@@ -1,4 +1,10 @@
-use cap_project::{TextAlign, TextAnimation, TextBackgroundStyle, TextSegment, XY};
+use std::sync::Arc;
+
+use cap_project::{
+    ProjectConfiguration, TextAlign, TextAnimation, TextBackgroundStyle, TextSegment, XY,
+};
+
+use crate::overlay_index::{CacheCell, IndexedCache, IntervalIndex};
 
 /// Text font sizes are authored against a 1080p-tall reference frame and
 /// scaled to the output height, so a project renders identically at every
@@ -12,11 +18,11 @@ pub const MAX_FONT_SIZE: f32 = 480.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedText {
     pub track: u32,
-    pub content: String,
+    pub content: Arc<str>,
     pub bounds: [f32; 4],
     pub color: [f32; 4],
     pub background_color: Option<[f32; 4]>,
-    pub font_family: String,
+    pub font_family: Arc<str>,
     pub font_size: f32,
     pub font_weight: f32,
     pub italic: bool,
@@ -319,6 +325,7 @@ fn edge_progress(elapsed: f64, duration: f64) -> f32 {
 
 /// Truncates to the first `ceil(reveal * chars)` characters on a char
 /// boundary, so the typewriter reveal never splits a code point.
+#[cfg(test)]
 fn reveal_content(content: &str, reveal: f32) -> String {
     if reveal >= 1.0 {
         return content.to_string();
@@ -328,6 +335,7 @@ fn reveal_content(content: &str, reveal: f32) -> String {
     content.chars().take(visible).collect()
 }
 
+#[cfg(test)]
 pub fn prepare_texts(
     output_size: XY<u32>,
     frame_time: f64,
@@ -412,14 +420,14 @@ pub fn prepare_texts(
 
         prepared.push(PreparedText {
             track: segment.track,
-            content,
+            content: content.into(),
             bounds: [left, top, right, bottom],
             color: parse_color(&segment.color),
             background_color: segment
                 .background_color
                 .as_deref()
                 .and_then(parse_rgb_color),
-            font_family: segment.font_family.clone(),
+            font_family: Arc::from(segment.font_family.as_str()),
             font_size,
             font_weight: segment.font_weight,
             italic: segment.italic,
@@ -444,6 +452,324 @@ pub fn prepare_texts(
     }
 
     prepared
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TextSample {
+    include: bool,
+    opacity: f32,
+    reveal: f32,
+    wipe: f32,
+    tracking: f32,
+    offset: [f32; 2],
+    scale: f32,
+    stagger_in: Option<StaggerEdge>,
+    stagger_out: Option<StaggerEdge>,
+}
+
+impl PartialEq for TextSample {
+    fn eq(&self, other: &Self) -> bool {
+        self.include == other.include
+            && self.opacity.to_bits() == other.opacity.to_bits()
+            && self.reveal.to_bits() == other.reveal.to_bits()
+            && self.wipe.to_bits() == other.wipe.to_bits()
+            && self.tracking.to_bits() == other.tracking.to_bits()
+            && self.offset[0].to_bits() == other.offset[0].to_bits()
+            && self.offset[1].to_bits() == other.offset[1].to_bits()
+            && self.scale.to_bits() == other.scale.to_bits()
+            && self.stagger_in == other.stagger_in
+            && self.stagger_out == other.stagger_out
+    }
+}
+
+struct TextEntry {
+    start: f64,
+    end: f64,
+    animation_in: TextAnimation,
+    animation_out: TextAnimation,
+    enter_duration: f64,
+    exit_duration: f64,
+    ratio: usize,
+    track: u32,
+    content: Arc<str>,
+    font_family: Arc<str>,
+    bounds: [f32; 4],
+    font_size: f32,
+    slide_px: f32,
+    font_weight: f32,
+    italic: bool,
+    align: TextAlign,
+    letter_spacing_base: f32,
+    line_height: f32,
+    shadow: f32,
+    glow: f32,
+    background_style: TextBackgroundStyle,
+    segment_opacity: f32,
+    color: [f32; 4],
+    background_color: Option<[f32; 4]>,
+    stroke: Option<(f32, [f32; 4])>,
+    gradient_color: Option<[f32; 4]>,
+    animated: bool,
+    static_prepared: Option<PreparedText>,
+}
+
+impl TextEntry {
+    fn sample(&self, frame_time: f64) -> TextSample {
+        let enter = sample_animation(
+            self.animation_in,
+            edge_progress(frame_time - self.start, self.enter_duration),
+            1.0,
+            self.slide_px,
+        );
+        let exit = sample_animation(
+            self.animation_out,
+            edge_progress(self.end - frame_time, self.exit_duration),
+            -1.0,
+            self.slide_px,
+        );
+        let opacity = self.opacity() * enter.alpha * exit.alpha;
+        let reveal = enter.reveal.min(exit.reveal);
+        let wipe = enter.wipe * exit.wipe;
+        let visible = if reveal >= 1.0 {
+            self.ratio
+        } else {
+            ((self.ratio as f32) * reveal.max(0.0)).ceil() as usize
+        };
+        let include = !(opacity <= 0.0) && visible > 0 && !(wipe <= 0.0);
+        TextSample {
+            include,
+            opacity,
+            reveal,
+            wipe,
+            tracking: enter.tracking + exit.tracking,
+            offset: [
+                enter.offset[0] + exit.offset[0],
+                enter.offset[1] + exit.offset[1],
+            ],
+            scale: (enter.scale * exit.scale).max(0.01),
+            stagger_in: enter.stagger,
+            stagger_out: exit.stagger,
+        }
+    }
+
+    fn opacity(&self) -> f32 {
+        self.segment_opacity
+    }
+
+    fn build(&self, sample: &TextSample) -> Option<PreparedText> {
+        if !sample.include {
+            return None;
+        }
+        let content: Arc<str> = if sample.reveal >= 1.0 {
+            Arc::clone(&self.content)
+        } else {
+            let total = self.ratio;
+            let visible = ((total as f32) * sample.reveal.max(0.0)).ceil() as usize;
+            self.content
+                .chars()
+                .take(visible)
+                .collect::<String>()
+                .into()
+        };
+        if content.is_empty() {
+            return None;
+        }
+        Some(PreparedText {
+            track: self.track,
+            content,
+            bounds: self.bounds,
+            color: self.color,
+            background_color: self.background_color,
+            font_family: Arc::clone(&self.font_family),
+            font_size: self.font_size,
+            font_weight: self.font_weight,
+            italic: self.italic,
+            opacity: sample.opacity,
+            align: self.align,
+            letter_spacing: self.letter_spacing_base + sample.tracking * self.font_size,
+            line_height: self.line_height,
+            shadow: self.shadow,
+            offset: sample.offset,
+            scale: sample.scale,
+            stroke: self.stroke,
+            glow: self.glow,
+            gradient_color: self.gradient_color,
+            background_style: self.background_style,
+            wipe: sample.wipe,
+            stagger_in: sample.stagger_in,
+            stagger_out: sample.stagger_out,
+        })
+    }
+}
+
+pub(crate) struct TextPrepareCache {
+    state: CacheCell<IndexedCache<TextEntry, TextSample, PreparedText>>,
+}
+
+impl Default for TextPrepareCache {
+    fn default() -> Self {
+        Self {
+            state: CacheCell::default(),
+        }
+    }
+}
+
+impl TextPrepareCache {
+    pub(crate) fn prepare(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        output_size: XY<u32>,
+        frame_time: f64,
+    ) -> Arc<[PreparedText]> {
+        let mut state = self.state.lock();
+        state.prepare(
+            project,
+            output_size,
+            frame_time,
+            |project, output_size| build_text_entries(project, output_size),
+            |entry| entry.animated,
+            |entry| entry.sample(frame_time),
+            |entries, active, samples| {
+                let mut prepared = Vec::with_capacity(active.len());
+                if samples.is_empty() {
+                    for &position in active {
+                        if let Some(text) = &entries[position].static_prepared {
+                            prepared.push(text.clone());
+                        }
+                    }
+                } else {
+                    for (&position, sample) in active.iter().zip(samples) {
+                        let entry = &entries[position];
+                        if entry.animated {
+                            if let Some(text) = entry.build(sample) {
+                                prepared.push(text);
+                            }
+                        } else if let Some(text) = &entry.static_prepared {
+                            prepared.push(text.clone());
+                        }
+                    }
+                }
+                prepared
+            },
+        )
+    }
+}
+
+fn build_text_entries(
+    project: &ProjectConfiguration,
+    output_size: XY<u32>,
+) -> (Vec<TextEntry>, IntervalIndex) {
+    let segments = project
+        .timeline
+        .as_ref()
+        .map(|timeline| timeline.text_segments.as_slice())
+        .unwrap_or(&[]);
+    #[cfg(test)]
+    crate::overlay_probe::add_scans(segments.len());
+    let height_scale = if output_size.y == 0 {
+        1.0
+    } else {
+        output_size.y as f32 / REFERENCE_HEIGHT
+    };
+    let mut hidden = vec![false; segments.len()];
+    for &index in &project.hidden_text_segments {
+        if let Some(slot) = hidden.get_mut(index) {
+            *slot = true;
+        }
+    }
+    let mut ordered: Vec<(usize, &TextSegment)> = segments
+        .iter()
+        .enumerate()
+        .filter(|(index, segment)| segment.enabled && !hidden[*index])
+        .collect();
+    ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+    let mut entries = Vec::with_capacity(ordered.len());
+    for (_, segment) in ordered {
+        let center = XY::new(
+            segment.center.x.clamp(0.0, 1.0),
+            segment.center.y.clamp(0.0, 1.0),
+        );
+        let size = XY::new(
+            segment.size.x.clamp(0.01, 2.0),
+            segment.size.y.clamp(0.01, 2.0),
+        );
+        let width = (size.x * output_size.x as f64).max(1.0) as f32;
+        let height = (size.y * output_size.y as f64).max(1.0) as f32;
+        let left = center.x as f32 * output_size.x as f32 - width / 2.0;
+        let top = center.y as f32 * output_size.y as f32 - height / 2.0;
+        let right = left + width;
+        let bottom = top + height;
+        let font_size = segment.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE) * height_scale;
+        let slide_px = font_size * 0.5;
+        let (enter_duration, exit_duration) = edge_durations(segment);
+        let cased: Arc<str> = if segment.uppercase {
+            segment.content.to_uppercase().into()
+        } else {
+            Arc::from(segment.content.as_str())
+        };
+        let ratio = cased.chars().count();
+        let stroke_px = segment.stroke_width.clamp(0.0, 40.0) * height_scale;
+        let entry = TextEntry {
+            start: segment.start,
+            end: segment.end,
+            animation_in: segment.animation_in,
+            animation_out: segment.animation_out,
+            enter_duration,
+            exit_duration,
+            ratio,
+            track: segment.track,
+            content: cased,
+            font_family: Arc::from(segment.font_family.as_str()),
+            bounds: [left, top, right, bottom],
+            font_size,
+            slide_px,
+            font_weight: segment.font_weight,
+            italic: segment.italic,
+            align: segment.align,
+            letter_spacing_base: segment.letter_spacing.clamp(-24.0, 240.0) * height_scale,
+            line_height: segment.line_height.clamp(0.5, 3.0),
+            shadow: segment.shadow.clamp(0.0, 1.0),
+            glow: segment.glow.clamp(0.0, 1.0),
+            background_style: segment.background_style,
+            segment_opacity: segment.opacity.clamp(0.0, 1.0),
+            color: parse_color(&segment.color),
+            background_color: segment
+                .background_color
+                .as_deref()
+                .and_then(parse_rgb_color),
+            stroke: (stroke_px > 0.0).then(|| (stroke_px, parse_color(&segment.stroke_color))),
+            gradient_color: segment.gradient_color.as_deref().and_then(parse_rgb_color),
+            animated: enter_duration > 0.0 || exit_duration > 0.0,
+            static_prepared: None,
+        };
+        entries.push(entry);
+    }
+    let mut entries = entries;
+    for entry in &mut entries {
+        if !entry.animated {
+            let opacity = entry.segment_opacity;
+            let visible = entry.ratio;
+            let include = !(opacity <= 0.0) && visible > 0;
+            let sample = TextSample {
+                include,
+                opacity,
+                reveal: 1.0,
+                wipe: 1.0,
+                tracking: 0.0,
+                offset: [0.0, 0.0],
+                scale: 1.0,
+                stagger_in: None,
+                stagger_out: None,
+            };
+            entry.static_prepared = if entry.content.is_empty() {
+                None
+            } else {
+                entry.build(&sample)
+            };
+        }
+    }
+    let index = IntervalIndex::inclusive(entries.iter().map(|entry| (entry.start, entry.end)));
+    (entries, index)
 }
 
 #[cfg(test)]
@@ -575,7 +901,7 @@ mod tests {
         assert_eq!(
             prepared
                 .iter()
-                .map(|text| text.content.as_str())
+                .map(|text| text.content.as_ref())
                 .collect::<Vec<_>>(),
             ["Back", "Middle", "Front"]
         );
@@ -587,7 +913,7 @@ mod tests {
         assert_eq!(
             hidden
                 .iter()
-                .map(|text| text.content.as_str())
+                .map(|text| text.content.as_ref())
                 .collect::<Vec<_>>(),
             ["Back", "Middle"]
         );
@@ -655,7 +981,7 @@ mod tests {
         assert_eq!(text.opacity, 1.0);
         assert_eq!(text.offset, [0.0, 0.0]);
         assert_eq!(text.scale, 1.0);
-        assert_eq!(text.content, "Hello");
+        assert_eq!(text.content.as_ref(), "Hello");
         assert_eq!(text.background_color, None);
     }
 
@@ -821,7 +1147,7 @@ mod tests {
             .into_iter()
             .next()
             .unwrap();
-        assert_eq!(text.content, "HELLO");
+        assert_eq!(text.content.as_ref(), "HELLO");
         assert_eq!(text.stroke, Some((8.0, [1.0, 0.0, 0.0, 1.0])));
         assert_eq!(text.gradient_color, Some([0.0, 0.0, 1.0, 1.0]));
         assert_eq!(text.glow, 0.5);
@@ -884,7 +1210,7 @@ mod tests {
         assert_eq!(mid.opacity, 1.0);
 
         let done = prepare_one(seg, 2.0).unwrap();
-        assert_eq!(done.content, "Hello");
+        assert_eq!(done.content.as_ref(), "Hello");
     }
 
     #[test]
@@ -894,7 +1220,7 @@ mod tests {
         seg.animation_in_duration = 1.5;
         seg.animation_out_duration = 0.5;
         let rest = prepare_one(seg.clone(), 0.75).unwrap();
-        assert_eq!(rest.content, "Hello");
+        assert_eq!(rest.content.as_ref(), "Hello");
         assert_eq!(rest.opacity, 1.0);
         let fading = prepare_one(seg, 0.875).unwrap();
         assert_eq!(fading.opacity, ease_out_cubic(0.5));
@@ -926,5 +1252,111 @@ mod tests {
         seg.opacity = 0.5;
         let text = prepare_one(seg, 5.0).unwrap();
         assert_eq!(text.opacity, 0.5);
+    }
+
+    #[test]
+    fn cached_preparation_matches_uncached_and_reuses_snapshots() {
+        use cap_project::TimelineConfiguration;
+
+        let mut segments: Vec<TextSegment> = (0..80)
+            .map(|index| {
+                let mut seg = segment(
+                    match index % 5 {
+                        0 => TextAnimation::None,
+                        1 => TextAnimation::Fade,
+                        2 => TextAnimation::SlideUp,
+                        3 => TextAnimation::Typewriter,
+                        _ => TextAnimation::Tracking,
+                    },
+                    if index % 3 == 0 {
+                        TextAnimation::None
+                    } else {
+                        TextAnimation::Pop
+                    },
+                );
+                seg.track = ((index * 13) % 5) as u32;
+                seg.content = format!("Overlay {index}: café 字\nline");
+                seg.start = (index % 11) as f64 - 2.0;
+                if index % 19 == 0 {
+                    seg.start = f64::NAN;
+                }
+                seg.end = if index % 23 == 0 {
+                    f64::NAN
+                } else {
+                    seg.start + 6.0 + (index % 4) as f64
+                };
+                seg.enabled = index % 17 != 0;
+                seg.uppercase = index % 7 == 0;
+                seg.background_color = (index % 6 == 0).then(|| "#102030".to_string());
+                seg.gradient_color = (index % 9 == 0).then(|| "#aa00ff".to_string());
+                seg.stroke_width = (index % 4) as f32;
+                seg.animation_in_duration = 0.5 + (index % 3) as f64 * 0.25;
+                seg
+            })
+            .collect();
+        segments[7].content.clear();
+        let hidden = vec![0, 1, 15, 60, 15, usize::MAX];
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.text_segments = segments.clone();
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        project.hidden_text_segments = hidden.clone();
+        let project = Arc::new(project);
+        let cache = TextPrepareCache::default();
+        let times = [
+            f64::NEG_INFINITY,
+            -2.0,
+            -1.5,
+            0.0,
+            0.25,
+            1.0,
+            2.5,
+            5.0,
+            6.2,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for size in [XY::new(1920, 1080), XY::new(640, 360), XY::new(0, 0)] {
+            for &time in &times {
+                let expected = prepare_texts(size, time, &segments, &hidden);
+                let actual = cache.prepare(&project, size, time);
+                assert_eq!(
+                    format!("{:?}", actual.as_ref()),
+                    format!("{expected:?}"),
+                    "size {size:?} time {time}"
+                );
+            }
+        }
+        let static_project = {
+            let mut static_segments = vec![segment(TextAnimation::None, TextAnimation::None); 4];
+            for (index, seg) in static_segments.iter_mut().enumerate() {
+                seg.track = index as u32;
+                seg.content = format!("Static {index}");
+            }
+            let mut timeline: TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                    .unwrap();
+            timeline.text_segments = static_segments;
+            let mut project = cap_project::ProjectConfiguration::default();
+            project.timeline = Some(timeline);
+            Arc::new(project)
+        };
+        let size = XY::new(1920, 1080);
+        let first = cache.prepare(&static_project, size, 5.0);
+        let second = cache.prepare(&static_project, size, 5.5);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.len(), 4);
+        let mut edited = static_project;
+        Arc::make_mut(&mut edited)
+            .timeline
+            .as_mut()
+            .unwrap()
+            .text_segments[0]
+            .content = "Edited".into();
+        let changed = cache.prepare(&edited, size, 5.0);
+        assert_eq!(changed[0].content.as_ref(), "Edited");
+        assert!(!Arc::ptr_eq(&first, &changed));
     }
 }

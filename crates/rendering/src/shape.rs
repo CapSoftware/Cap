@@ -1,7 +1,12 @@
+use std::sync::Arc;
+
 use cap_project::{
-    SHAPE_MAX_ANIMATION_DURATION, SHAPE_MAX_CORNER_RADIUS, SHAPE_MAX_STROKE_WIDTH,
-    SHAPE_REFERENCE_HEIGHT, ShapeAnimation, ShapeArrowHead, ShapeKind, ShapeSegment, XY,
+    ProjectConfiguration, SHAPE_MAX_ANIMATION_DURATION, SHAPE_MAX_CORNER_RADIUS,
+    SHAPE_MAX_STROKE_WIDTH, SHAPE_REFERENCE_HEIGHT, ShapeAnimation, ShapeArrowHead, ShapeKind,
+    ShapeSegment, XY,
 };
+
+use crate::overlay_index::{CacheCell, IndexedCache, IntervalIndex};
 
 /// One visible shape for one frame, in output pixels with its animations
 /// already applied. Geometry is final: a scale animation has already moved
@@ -168,6 +173,7 @@ fn edge_progress(elapsed: f64, duration: f64) -> f32 {
     }
 }
 
+#[cfg(test)]
 pub fn prepare_shapes(
     output_size: XY<u32>,
     frame_time: f64,
@@ -178,6 +184,7 @@ pub fn prepare_shapes(
     prepared
 }
 
+#[cfg(test)]
 pub fn prepare_shapes_into(
     output_size: XY<u32>,
     frame_time: f64,
@@ -278,6 +285,256 @@ pub fn prepare_shapes_into(
             number: segment.number,
         });
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ShapeSample {
+    include: bool,
+    alpha: f32,
+    scale: f32,
+    draw: f32,
+}
+
+impl PartialEq for ShapeSample {
+    fn eq(&self, other: &Self) -> bool {
+        self.include == other.include
+            && self.alpha.to_bits() == other.alpha.to_bits()
+            && self.scale.to_bits() == other.scale.to_bits()
+            && self.draw.to_bits() == other.draw.to_bits()
+    }
+}
+
+struct ShapeEntry {
+    start: f64,
+    end: f64,
+    animation_in: ShapeAnimation,
+    animation_out: ShapeAnimation,
+    enter_duration: f64,
+    exit_duration: f64,
+    animated: bool,
+    track: u32,
+    kind: ShapeKind,
+    base_from: [f32; 2],
+    base_to: [f32; 2],
+    stroke_unit: f32,
+    stroke_color: [f32; 3],
+    fill: Option<[f32; 4]>,
+    corner_unit: f32,
+    arrow_head: ShapeArrowHead,
+    shadow: f32,
+    opacity: f32,
+    unit_base: f32,
+    number: u32,
+    static_prepared: Option<PreparedShape>,
+}
+
+impl ShapeEntry {
+    fn sample(&self, frame_time: f64) -> ShapeSample {
+        let enter = sample_edge(
+            self.animation_in,
+            edge_progress(frame_time - self.start, self.enter_duration),
+        );
+        let exit = sample_edge(
+            self.animation_out,
+            edge_progress(self.end - frame_time, self.exit_duration),
+        );
+        let alpha = self.opacity * enter.alpha * exit.alpha;
+        ShapeSample {
+            include: !(alpha <= 0.0),
+            alpha,
+            scale: enter.scale * exit.scale,
+            draw: enter.draw.min(exit.draw),
+        }
+    }
+
+    fn build(&self, sample: &ShapeSample) -> Option<PreparedShape> {
+        if !sample.include {
+            return None;
+        }
+        let mut from = self.base_from;
+        let mut to = self.base_to;
+        let scale = sample.scale;
+        if scale != 1.0 {
+            let center = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5];
+            for point in [&mut from, &mut to] {
+                point[0] = center[0] + (point[0] - center[0]) * scale;
+                point[1] = center[1] + (point[1] - center[1]) * scale;
+            }
+        }
+        Some(PreparedShape {
+            track: self.track,
+            kind: self.kind,
+            from,
+            to,
+            stroke_width: self.stroke_unit * scale,
+            stroke_color: self.stroke_color,
+            fill: self.fill,
+            corner_radius: self.corner_unit * scale,
+            arrow_head: self.arrow_head,
+            shadow: self.shadow,
+            alpha: sample.alpha,
+            draw: sample.draw,
+            unit: self.unit_base * scale,
+            number: self.number,
+        })
+    }
+}
+
+pub(crate) struct ShapePrepareCache {
+    state: CacheCell<IndexedCache<ShapeEntry, ShapeSample, PreparedShape>>,
+}
+
+impl Default for ShapePrepareCache {
+    fn default() -> Self {
+        Self {
+            state: CacheCell::default(),
+        }
+    }
+}
+
+impl ShapePrepareCache {
+    pub(crate) fn prepare(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        output_size: XY<u32>,
+        frame_time: f64,
+    ) -> Arc<[PreparedShape]> {
+        let mut state = self.state.lock();
+        if output_size.x == 0 || output_size.y == 0 {
+            return state.empty_prepared();
+        }
+        state.prepare(
+            project,
+            output_size,
+            frame_time,
+            |project, output_size| build_shape_entries(project, output_size),
+            |entry| entry.animated,
+            |entry| entry.sample(frame_time),
+            |entries, active, samples| {
+                let mut prepared = Vec::with_capacity(active.len());
+                if samples.is_empty() {
+                    for &position in active {
+                        if let Some(shape) = &entries[position].static_prepared {
+                            prepared.push(shape.clone());
+                        }
+                    }
+                } else {
+                    for (&position, sample) in active.iter().zip(samples) {
+                        let entry = &entries[position];
+                        if entry.animated {
+                            if let Some(shape) = entry.build(sample) {
+                                prepared.push(shape);
+                            }
+                        } else if let Some(shape) = &entry.static_prepared {
+                            prepared.push(shape.clone());
+                        }
+                    }
+                }
+                prepared
+            },
+        )
+    }
+}
+
+fn build_shape_entries(
+    project: &ProjectConfiguration,
+    output_size: XY<u32>,
+) -> (Vec<ShapeEntry>, IntervalIndex) {
+    let segments = project
+        .timeline
+        .as_ref()
+        .map(|timeline| timeline.shape_segments.as_slice())
+        .unwrap_or(&[]);
+    #[cfg(test)]
+    crate::overlay_probe::add_scans(segments.len());
+    let width = output_size.x as f64;
+    let height = output_size.y as f64;
+    let unit = (height / SHAPE_REFERENCE_HEIGHT) as f32;
+    let mut ordered: Vec<(usize, &ShapeSegment)> = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| {
+            segment.enabled
+                && segment.start.is_finite()
+                && segment.end.is_finite()
+                && segment.end > segment.start
+                && segment.is_renderable()
+        })
+        .collect();
+    ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+    let mut entries = Vec::with_capacity(ordered.len());
+    for (_, segment) in ordered {
+        let mut base_from = [
+            (segment.from.x * width) as f32,
+            (segment.from.y * height) as f32,
+        ];
+        let mut base_to = [
+            (segment.to.x * width) as f32,
+            (segment.to.y * height) as f32,
+        ];
+        if segment.kind == ShapeKind::Badge {
+            let rect = segment.rect();
+            let center = [
+                ((rect.x + rect.w / 2.0) * width) as f32,
+                ((rect.y + rect.h / 2.0) * height) as f32,
+            ];
+            let radius = ((rect.w * width).min(rect.h * height) / 2.0) as f32;
+            base_from = [center[0] - radius, center[1] - radius];
+            base_to = [center[0] + radius, center[1] + radius];
+        }
+        let stroke_color = parse_shape_color(&segment.stroke_color)
+            .or_else(|| parse_shape_color(cap_project::SHAPE_DEFAULT_STROKE))
+            .unwrap_or([1.0, 0.0, 0.0]);
+        let fill = (segment.fill && segment.kind.supports_fill())
+            .then(|| {
+                parse_shape_color(&segment.fill_color)
+                    .map(|[r, g, b]| [r, g, b, segment.fill_opacity.clamp(0.0, 1.0)])
+            })
+            .flatten()
+            .filter(|fill| fill[3] > 0.0);
+        let corner_unit = if segment.kind.supports_corner_radius() {
+            segment.corner_radius.clamp(0.0, SHAPE_MAX_CORNER_RADIUS) * unit
+        } else {
+            0.0
+        };
+        let (enter_duration, exit_duration) = edge_durations(segment);
+        entries.push(ShapeEntry {
+            start: segment.start,
+            end: segment.end,
+            animation_in: segment.animation_in,
+            animation_out: segment.animation_out,
+            enter_duration,
+            exit_duration,
+            animated: enter_duration > 0.0 || exit_duration > 0.0,
+            track: segment.track,
+            kind: segment.kind,
+            base_from,
+            base_to,
+            stroke_unit: segment.stroke_width.clamp(0.0, SHAPE_MAX_STROKE_WIDTH) * unit,
+            stroke_color,
+            fill,
+            corner_unit,
+            arrow_head: segment.arrow_head,
+            shadow: segment.shadow.clamp(0.0, 1.0),
+            opacity: segment.opacity.clamp(0.0, 1.0),
+            unit_base: unit,
+            number: segment.number,
+            static_prepared: None,
+        });
+    }
+    for entry in &mut entries {
+        if !entry.animated {
+            let sample = ShapeSample {
+                include: !(entry.opacity <= 0.0),
+                alpha: entry.opacity,
+                scale: 1.0,
+                draw: 1.0,
+            };
+            entry.static_prepared = entry.build(&sample);
+        }
+    }
+    let index = IntervalIndex::half_open(entries.iter().map(|entry| (entry.start, entry.end)));
+    (entries, index)
 }
 
 #[cfg(test)]
@@ -537,5 +794,104 @@ mod tests {
         badge.stroke_color = "#00FF00".into();
         let ring = &prepare_shapes(HD, 2.0, &[badge])[0];
         assert_eq!(ring.badge_text_color(), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn cached_shape_preparation_matches_uncached_and_reuses_snapshots() {
+        use cap_project::TimelineConfiguration;
+
+        let mut shapes: Vec<ShapeSegment> = (0..64)
+            .map(|index| {
+                let mut shape = segment(ShapeKind::ALL[index % ShapeKind::ALL.len()]);
+                shape.track = ((index * 11) % 4) as u32;
+                shape.start = (index % 9) as f64 - 1.0;
+                shape.end = shape.start + 5.0;
+                shape.animation_in = match index % 4 {
+                    0 => ShapeAnimation::None,
+                    1 => ShapeAnimation::Fade,
+                    2 => ShapeAnimation::Scale,
+                    _ => ShapeAnimation::Draw,
+                };
+                shape.animation_out = if index % 3 == 0 {
+                    ShapeAnimation::None
+                } else {
+                    ShapeAnimation::Fade
+                };
+                shape.animation_in_duration = 0.3 + (index % 3) as f64 * 0.2;
+                shape.fill = index % 2 == 0;
+                shape.fill_color = if index % 5 == 0 { "#12zz34" } else { "#4488cc" }.into();
+                shape.stroke_color = if index % 7 == 0 { "#abc" } else { "#f05656" }.into();
+                shape.opacity = (index % 6) as f32 * 0.25;
+                if index % 23 == 0 {
+                    shape.enabled = false;
+                }
+                if index % 29 == 0 {
+                    shape.from.x = f64::NAN;
+                }
+                shape
+            })
+            .collect();
+        shapes[5].animation_out = ShapeAnimation::Scale;
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.shape_segments = shapes.clone();
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        let project = Arc::new(project);
+        let cache = ShapePrepareCache::default();
+        let sizes = [HD, XY::new(640, 360), XY::new(0, 1080)];
+        for size in sizes {
+            for step in -4..=120 {
+                let time = step as f64 / 10.0;
+                let expected = prepare_shapes(size, time, &shapes);
+                let actual = cache.prepare(&project, size, time);
+                assert_eq!(
+                    format!("{:?}", actual.as_ref()),
+                    format!("{expected:?}"),
+                    "size {size:?} time {time}"
+                );
+            }
+            for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let expected = prepare_shapes(size, time, &shapes);
+                let actual = cache.prepare(&project, size, time);
+                assert_eq!(
+                    format!("{:?}", actual.as_ref()),
+                    format!("{expected:?}"),
+                    "size {size:?} time {time}"
+                );
+            }
+        }
+        let static_shapes: Vec<ShapeSegment> = (0..3)
+            .map(|index| {
+                let mut shape = segment(ShapeKind::Rectangle);
+                shape.track = index as u32;
+                shape.animation_in = ShapeAnimation::None;
+                shape.animation_out = ShapeAnimation::None;
+                shape.start = 0.0;
+                shape.end = 10.0;
+                shape
+            })
+            .collect();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.shape_segments = static_shapes;
+        let mut static_project = cap_project::ProjectConfiguration::default();
+        static_project.timeline = Some(timeline);
+        let static_project = Arc::new(static_project);
+        let first = cache.prepare(&static_project, HD, 1.0);
+        let second = cache.prepare(&static_project, HD, 4.0);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.len(), 3);
+        let mut edited = static_project;
+        Arc::make_mut(&mut edited)
+            .timeline
+            .as_mut()
+            .unwrap()
+            .shape_segments[0]
+            .stroke_color = "#00ff00".into();
+        let changed = cache.prepare(&edited, HD, 1.0);
+        assert_ne!(changed[0].stroke_color, first[0].stroke_color);
     }
 }

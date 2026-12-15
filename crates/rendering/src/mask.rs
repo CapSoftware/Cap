@@ -1,10 +1,14 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use cap_project::{
-    MaskKind, MaskScalarKeyframe, MaskSegment, MaskVectorKeyframe, XY, mask_effect_contract,
+    MaskKeyframes, MaskKind, MaskScalarKeyframe, MaskSegment, MaskVectorKeyframe,
+    ProjectConfiguration, XY, mask_effect_contract,
 };
 
-use crate::{MaskRenderMode, PreparedMask};
+use crate::{
+    MaskRenderMode, PreparedMask,
+    overlay_index::{CacheCell, IndexedCache, IntervalIndex},
+};
 
 const MASK_EFFECT_BASE_HEIGHT: f32 = 1080.0;
 /// A sensitive mask's effect is sized from its box's shorter side as well as
@@ -79,6 +83,7 @@ fn interpolate_scalar(base: f64, keys: &[MaskScalarKeyframe], time: f64) -> f64 
     sorted.last().map(|k| k.value).unwrap_or(base)
 }
 
+#[cfg(test)]
 pub fn interpolate_masks(
     output_size: XY<u32>,
     frame_time: f64,
@@ -169,6 +174,214 @@ pub fn interpolate_masks(
     }
 
     prepared
+}
+
+struct MaskSample(PreparedMask);
+
+impl PartialEq for MaskSample {
+    fn eq(&self, other: &Self) -> bool {
+        let left = &self.0;
+        let right = &other.0;
+        left.track == right.track
+            && left.center.x.to_bits() == right.center.x.to_bits()
+            && left.center.y.to_bits() == right.center.y.to_bits()
+            && left.size.x.to_bits() == right.size.x.to_bits()
+            && left.size.y.to_bits() == right.size.y.to_bits()
+            && left.feather.to_bits() == right.feather.to_bits()
+            && left.opacity.to_bits() == right.opacity.to_bits()
+            && left.effect_size.to_bits() == right.effect_size.to_bits()
+            && left.darkness.to_bits() == right.darkness.to_bits()
+            && left.mode == right.mode
+            && left.output_size == right.output_size
+    }
+}
+
+struct MaskEntry {
+    start: f64,
+    end: f64,
+    track: u32,
+    mask_type: MaskKind,
+    center: XY<f64>,
+    size: XY<f64>,
+    feather: f64,
+    opacity: f64,
+    pixelation: f64,
+    darkness: f64,
+    fade_duration: f64,
+    keyframes: MaskKeyframes,
+    animated: bool,
+    static_prepared: PreparedMask,
+}
+
+impl MaskEntry {
+    fn prepare(&self, output_size: XY<u32>, frame_time: f64) -> PreparedMask {
+        let relative_time = (frame_time - self.start).max(0.0);
+        let position = interpolate_vector(self.center, &self.keyframes.position, relative_time);
+        let size = interpolate_vector(self.size, &self.keyframes.size, relative_time);
+        let sensitive = matches!(self.mask_type, MaskKind::Sensitive);
+        let (mode, opacity, effect_amount) = match self.mask_type {
+            MaskKind::Sensitive => {
+                let (mode, effect_amount) = sensitive_effect(self.pixelation);
+                (mode, 1.0, effect_amount)
+            }
+            MaskKind::Highlight => {
+                let mut intensity =
+                    interpolate_scalar(self.opacity, &self.keyframes.intensity, relative_time);
+                let fade_duration = self.fade_duration.max(0.0);
+                if fade_duration > 0.0 {
+                    let time_since_start = (frame_time - self.start).max(0.0);
+                    let time_until_end = (self.end - frame_time).max(0.0);
+                    let fade_in = (time_since_start / fade_duration).min(1.0);
+                    let fade_out = (time_until_end / fade_duration).min(1.0);
+                    intensity *= fade_in * fade_out;
+                }
+                (MaskRenderMode::Highlight, intensity.clamp(0.0, 1.0), 0.0)
+            }
+        };
+        let clamped_size = XY::new(size.x.clamp(0.01, 2.0), size.y.clamp(0.01, 2.0));
+        let min_axis = clamped_size.x.min(clamped_size.y).abs();
+        let segment_feather = if sensitive {
+            self.feather.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let feather = (min_axis * 0.5 * segment_feather.max(0.0)).max(0.0001) as f32;
+        let drawn_size = if sensitive {
+            XY::new(
+                clamped_size.x + 2.0 * f64::from(feather),
+                clamped_size.y + 2.0 * f64::from(feather),
+            )
+        } else {
+            clamped_size
+        };
+        let short_side = (clamped_size.x * f64::from(output_size.x))
+            .min(clamped_size.y * f64::from(output_size.y));
+        PreparedMask {
+            track: self.track,
+            center: XY::new(
+                position.x.clamp(0.0, 1.0) as f32,
+                position.y.clamp(0.0, 1.0) as f32,
+            ),
+            size: XY::new(
+                drawn_size.x.clamp(0.0, 4.0) as f32,
+                drawn_size.y.clamp(0.0, 4.0) as f32,
+            ),
+            feather,
+            opacity: opacity as f32,
+            effect_size: effect_size(mode, output_size, effect_amount, short_side as f32),
+            darkness: self.darkness.clamp(0.0, 1.0) as f32,
+            mode,
+            output_size,
+        }
+    }
+}
+
+pub(crate) struct MaskPrepareCache {
+    state: CacheCell<IndexedCache<MaskEntry, MaskSample, PreparedMask>>,
+}
+
+impl Default for MaskPrepareCache {
+    fn default() -> Self {
+        Self {
+            state: CacheCell::default(),
+        }
+    }
+}
+
+impl MaskPrepareCache {
+    pub(crate) fn prepare(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        output_size: XY<u32>,
+        frame_time: f64,
+    ) -> Arc<[PreparedMask]> {
+        let mut state = self.state.lock();
+        state.prepare(
+            project,
+            output_size,
+            frame_time,
+            |project, output_size| build_mask_entries(project, output_size),
+            |entry| entry.animated,
+            |entry| MaskSample(entry.prepare(output_size, frame_time)),
+            |entries, active, samples| {
+                let mut prepared = Vec::with_capacity(active.len());
+                if samples.is_empty() {
+                    for &position in active {
+                        prepared.push(entries[position].static_prepared.clone());
+                    }
+                } else {
+                    for (&position, sample) in active.iter().zip(samples) {
+                        let entry = &entries[position];
+                        if entry.animated {
+                            prepared.push(sample.0.clone());
+                        } else {
+                            prepared.push(entry.static_prepared.clone());
+                        }
+                    }
+                }
+                prepared
+            },
+        )
+    }
+}
+
+fn build_mask_entries(
+    project: &ProjectConfiguration,
+    output_size: XY<u32>,
+) -> (Vec<MaskEntry>, IntervalIndex) {
+    let segments = project
+        .timeline
+        .as_ref()
+        .map(|timeline| timeline.mask_segments.as_slice())
+        .unwrap_or(&[]);
+    #[cfg(test)]
+    crate::overlay_probe::add_scans(segments.len());
+    let mut ordered: Vec<(usize, &MaskSegment)> = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.enabled)
+        .collect();
+    ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+    let mut entries = Vec::with_capacity(ordered.len());
+    for (_, segment) in ordered {
+        let animated = !segment.keyframes.position.is_empty()
+            || !segment.keyframes.size.is_empty()
+            || (matches!(segment.mask_type, MaskKind::Highlight)
+                && (!segment.keyframes.intensity.is_empty()
+                    || segment.fade_duration.max(0.0) > 0.0));
+        let mut entry = MaskEntry {
+            start: segment.start,
+            end: segment.end,
+            track: segment.track,
+            mask_type: segment.mask_type,
+            center: segment.center,
+            size: segment.size,
+            feather: segment.feather,
+            opacity: segment.opacity,
+            pixelation: segment.pixelation,
+            darkness: segment.darkness,
+            fade_duration: segment.fade_duration,
+            keyframes: segment.keyframes.clone(),
+            animated,
+            static_prepared: PreparedMask {
+                track: 0,
+                center: XY::new(0.0, 0.0),
+                size: XY::new(0.0, 0.0),
+                feather: 0.0,
+                opacity: 0.0,
+                effect_size: 0.0,
+                darkness: 0.0,
+                mode: MaskRenderMode::Pixelate,
+                output_size,
+            },
+        };
+        if !animated {
+            entry.static_prepared = entry.prepare(output_size, 0.0);
+        }
+        entries.push(entry);
+    }
+    let index = IntervalIndex::inclusive(entries.iter().map(|entry| (entry.start, entry.end)));
+    (entries, index)
 }
 
 fn sensitive_effect(stored_effect: f64) -> (MaskRenderMode, f64) {
@@ -664,5 +877,99 @@ mod tests {
             masks[0].effect_size,
             16.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0
         );
+    }
+
+    #[test]
+    fn cached_mask_preparation_matches_uncached_and_reuses_snapshots() {
+        use cap_project::TimelineConfiguration;
+
+        let masks: Vec<MaskSegment> = (0..64)
+            .map(|index| {
+                let mut segment = sample_segment();
+                segment.track = ((index * 7) % 4) as u32;
+                segment.start = (index % 9) as f64 - 1.0;
+                segment.end = segment.start + 8.0;
+                segment.mask_type = if index % 3 == 0 {
+                    MaskKind::Highlight
+                } else {
+                    MaskKind::Sensitive
+                };
+                segment.center = XY::new(0.2 + (index % 5) as f64 * 0.1, 0.5);
+                segment.size = XY::new(0.15 + (index % 3) as f64 * 0.05, 0.2);
+                segment.feather = (index % 4) as f64 * 0.1;
+                segment.opacity = 0.4 + (index % 5) as f64 * 0.1;
+                segment.pixelation = [0.0, 18.0, 1001.0, 1024.0, 1080.0][index % 5];
+                segment.darkness = (index % 3) as f64 * 0.2;
+                segment.fade_duration = if index % 6 == 0 { 0.4 } else { 0.0 };
+                if index % 5 == 1 {
+                    segment.keyframes.position.push(vector_key(0.0, 0.1, 0.1));
+                    segment.keyframes.position.push(vector_key(2.0, 0.8, 0.9));
+                }
+                if index % 7 == 0 {
+                    segment.keyframes.size.push(vector_key(0.5, 0.4, 0.3));
+                }
+                if index % 8 == 0 {
+                    segment.keyframes.intensity.push(scalar_key(1.0, 0.2));
+                    segment.keyframes.intensity.push(scalar_key(3.0, 0.9));
+                }
+                segment.enabled = index % 13 != 0;
+                if index % 19 == 0 {
+                    segment.start = f64::NAN;
+                }
+                if index % 23 == 0 {
+                    segment.end = f64::NAN;
+                }
+                segment
+            })
+            .collect();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.mask_segments = masks.clone();
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        let project = Arc::new(project);
+        let cache = MaskPrepareCache::default();
+        for size in [XY::new(1920, 1080), XY::new(640, 360), XY::new(0, 0)] {
+            for step in -4..=100 {
+                let time = step as f64 / 10.0;
+                let expected = interpolate_masks(size, time, &masks);
+                let actual = cache.prepare(&project, size, time);
+                assert_eq!(
+                    format!("{:?}", actual.as_ref()),
+                    format!("{expected:?}"),
+                    "size {size:?} time {time}"
+                );
+            }
+            for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let expected = interpolate_masks(size, time, &masks);
+                let actual = cache.prepare(&project, size, time);
+                assert_eq!(
+                    format!("{:?}", actual.as_ref()),
+                    format!("{expected:?}"),
+                    "size {size:?} time {time}"
+                );
+            }
+        }
+        let static_masks: Vec<MaskSegment> = (0..3)
+            .map(|index| {
+                let mut segment = sample_segment();
+                segment.track = index as u32;
+                segment.fade_duration = 0.0;
+                segment.mask_type = MaskKind::Sensitive;
+                segment
+            })
+            .collect();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.mask_segments = static_masks;
+        let mut static_project = cap_project::ProjectConfiguration::default();
+        static_project.timeline = Some(timeline);
+        let static_project = Arc::new(static_project);
+        let first = cache.prepare(&static_project, XY::new(1920, 1080), 1.0);
+        let second = cache.prepare(&static_project, XY::new(1920, 1080), 4.0);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.len(), 3);
     }
 }
