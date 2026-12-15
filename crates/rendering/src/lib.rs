@@ -1984,6 +1984,10 @@ pub fn set_layers_reuse_key(key: Option<String>) {
     }
 }
 
+pub fn layers_reuse_key() -> Option<String> {
+    LAYERS_REUSE_KEY.lock().ok().and_then(|key| key.clone())
+}
+
 /// Key of never-used layers: they hold no project state, so any project
 /// may take them.
 const SPARE_LAYERS: &str = "\0spare";
@@ -10291,6 +10295,9 @@ impl RendererLayers {
         self.display.reset_frame_state();
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
+        if let Some(processor) = &mut self.camera_blur_processor {
+            processor.reset_mask_history();
+        }
         self.camera_picture_shown = None;
     }
 

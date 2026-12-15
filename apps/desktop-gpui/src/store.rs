@@ -191,7 +191,7 @@ pub struct ExportPrefs {
     pub advanced_open: bool,
     #[serde(default)]
     pub organization_id: Option<String>,
-    #[serde(default)]
+    #[serde(default = "turbo_default")]
     pub turbo: bool,
     #[serde(default)]
     pub gif_quality: Option<String>,
@@ -212,6 +212,10 @@ pub struct ExportPrefs {
     pub link_compression: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_custom_bpp: Option<f32>,
+}
+
+fn turbo_default() -> bool {
+    cap_export::mp4::turbo::recommended()
 }
 
 pub(crate) use cap_cli_install::app_data_override;

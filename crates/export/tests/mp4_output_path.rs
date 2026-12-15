@@ -291,6 +291,39 @@ async fn mp4_does_not_replace_a_file_created_while_encoding() {
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn reserved_turbo_export_writes_the_reserved_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    let output = directory.path().join("reserved-turbo.mp4");
+    fs::write(&output, b"").unwrap();
+    let base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(ProjectConfiguration::default())
+            .with_reserved_output(output.clone(), output.clone(), true)
+            .build_for_mp4(Default::default()),
+    )
+    .await
+    .unwrap();
+    let total = base.total_frames(settings().fps);
+    let path = Box::pin(settings().export_prepared_turbo(
+        base,
+        cap_export::mp4::turbo::TurboOptions {
+            chunks: Some(2),
+            strict: true,
+        },
+        |_| true,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(path, output);
+    assert!(fs::metadata(&path).unwrap().len() > 0);
+    assert_rendered(&path, total);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
 #[cfg(feature = "test-hooks")]
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]

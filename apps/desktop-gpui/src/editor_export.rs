@@ -521,7 +521,7 @@ impl ExportUi {
             force_ffmpeg_decoder: false,
             advanced_open: false,
             organization_id: None,
-            turbo: false,
+            turbo: turbo_available(),
             gif_quality: None,
             excluded_tracks: None,
             resolution_from_source: true,
@@ -4848,8 +4848,7 @@ fn force_ffmpeg_description() -> Option<&'static str> {
 /// Turbo trades the hardware encoder for libx264 on every core, which is
 /// only measured faster on macOS so far.
 fn turbo_available() -> bool {
-    cfg!(target_os = "macos")
-        && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8)
+    cap_export::mp4::turbo::recommended()
 }
 
 fn export_fps_options(format: ExportFormatKind, cursor_only: bool) -> &'static [u32] {
@@ -5548,15 +5547,18 @@ mod tests {
         assert_eq!(chosen(&ui), (ExportResolution::P1080, 60));
     }
 
-    /// Turbo stays off until someone turns it on: settings saved before the
-    /// toggle existed read as off, and a choice either way is kept.
+    /// Settings saved before the toggle existed take the measured default;
+    /// an explicit choice either way is kept.
     #[test]
-    fn turbo_stays_off_until_chosen() {
+    fn turbo_defaults_to_recommended_and_keeps_an_explicit_choice() {
         let saved_before_turbo: ExportPrefs = serde_json::from_str(
             r#"{"format":"Mp4","fps":30,"export_to":"file","resolution":"720p","compression":"Maximum","custom_bpp":null}"#,
         )
         .unwrap();
-        assert!(!saved_before_turbo.turbo);
+        assert_eq!(
+            saved_before_turbo.turbo,
+            cap_export::mp4::turbo::recommended()
+        );
         for chosen in [false, true] {
             let mut prefs = saved_before_turbo.clone();
             prefs.turbo = chosen;
