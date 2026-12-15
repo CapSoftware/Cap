@@ -720,6 +720,11 @@ struct TransitionSideDecoders {
     decoders: tokio::sync::OnceCell<Option<RecordingSegmentDecoders>>,
 }
 
+struct ActiveTransition {
+    segment_index: usize,
+    decoders: RecordingSegmentDecoders,
+}
+
 #[derive(Clone)]
 struct DecoderSource {
     path: PathBuf,
@@ -898,6 +903,41 @@ impl RecordingSegmentDecoders {
             })
             .await;
         decoders.as_ref().unwrap_or(self)
+    }
+
+    async fn export_transition_side<'a>(
+        &'a self,
+        segment_index: usize,
+        active: &'a mut Option<ActiveTransition>,
+    ) -> &'a Self {
+        let side = self.transition_side().await;
+        if !serves_two_positions(&side.screen)
+            && !side.camera.as_ref().is_some_and(serves_two_positions)
+        {
+            *active = None;
+            return side;
+        }
+        if active
+            .as_ref()
+            .is_some_and(|previous| previous.segment_index != segment_index)
+        {
+            *active = None;
+        }
+
+        // The native pool tracks both positions, but its FFmpeg verifier has only one.
+        // Keep the second verifier and its decoded frames only for this overlap.
+        let transition = active.get_or_insert_with(|| {
+            let mut decoders = side.clone();
+            decoders.screen.separate_verifier();
+            if let Some(camera) = &mut decoders.camera {
+                camera.separate_verifier();
+            }
+            ActiveTransition {
+                segment_index,
+                decoders,
+            }
+        });
+        &transition.decoders
     }
 
     pub async fn get_frames(
@@ -1542,6 +1582,7 @@ pub async fn render_video_to_channel(
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
+    let mut active_transition = None;
     let mut in_flight = InFlightFrame::default();
 
     loop {
@@ -1637,6 +1678,7 @@ pub async fn render_video_to_channel(
                     &render_segments,
                     outgoing,
                     segment_clip_index,
+                    &mut active_transition,
                     needs_camera,
                     current_frame_number,
                     selection.fetch(is_initial_frame, outgoing.segment.end),
@@ -1645,6 +1687,7 @@ pub async fn render_video_to_channel(
             );
             (incoming, outgoing?)
         } else {
+            active_transition = None;
             (incoming_decode.await, None)
         };
         let segment_frames = segment_frames?;
@@ -2166,6 +2209,7 @@ pub async fn render_video_to_channel_nv12(
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
+    let mut active_transition = None;
     let mut in_flight = InFlightFrame::default();
 
     let mut channel_frames_sent = 0u32;
@@ -2275,6 +2319,7 @@ pub async fn render_video_to_channel_nv12(
                     &render_segments,
                     outgoing,
                     segment_clip_index,
+                    &mut active_transition,
                     needs_camera,
                     current_frame_number,
                     OfflineFetch::Export {
@@ -2286,6 +2331,7 @@ pub async fn render_video_to_channel_nv12(
             );
             (incoming, outgoing?)
         } else {
+            active_transition = None;
             (incoming_decode.await, None)
         };
         let segment_frames = segment_frames?;
@@ -2836,6 +2882,7 @@ async fn decode_transition_outgoing_frames(
     render_segments: &[RenderSegment],
     source: TimelineSource<'_>,
     incoming_clip_index: usize,
+    active: &mut Option<ActiveTransition>,
     needs_camera: bool,
     current_frame_number: u32,
     fetch: OfflineFetch,
@@ -2844,8 +2891,12 @@ async fn decode_transition_outgoing_frames(
     let clip_index = source.segment.recording_clip as usize;
     let render_segment = &render_segments[clip_index];
     let decoders = if clip_index == incoming_clip_index {
-        render_segment.decoders.transition_side().await
+        render_segment
+            .decoders
+            .export_transition_side(source.segment_index, active)
+            .await
     } else {
+        *active = None;
         &render_segment.decoders
     };
     let clip_config = project

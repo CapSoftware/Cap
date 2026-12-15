@@ -1131,7 +1131,19 @@ pub(crate) enum ExportDecodeError {
 struct PreviewVerifier {
     name: &'static str,
     path: PathBuf,
+    mode: ffmpeg::DecodeMode,
     decoder: tokio::sync::OnceCell<Result<AsyncVideoDecoderHandle, String>>,
+}
+
+impl PreviewVerifier {
+    fn new(name: &'static str, path: PathBuf) -> Self {
+        Self {
+            name,
+            path,
+            mode: ffmpeg::DecodeMode::Software,
+            decoder: tokio::sync::OnceCell::new(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1215,6 +1227,15 @@ enum FrameReply {
 impl AsyncVideoDecoderHandle {
     const INITIAL_SEEK_TIMEOUT_MS: u64 = 10000;
     const INITIAL_MAX_FALLBACK_DISTANCE: u32 = 2;
+
+    pub(super) fn separate_verifier(&mut self) {
+        self.preview_verifier = self.preview_verifier.as_ref().map(|verifier| {
+            Arc::new(PreviewVerifier {
+                mode: ffmpeg::DecodeMode::Transition,
+                ..PreviewVerifier::new(verifier.name, verifier.path.clone())
+            })
+        });
+    }
 
     fn normal_timeout_ms(&self) -> u64 {
         let pixels = (self.status.video_width as u64) * (self.status.video_height as u64);
@@ -1305,7 +1326,7 @@ impl AsyncVideoDecoderHandle {
                         self.fps,
                         self.offset,
                         Duration::from_secs(30),
-                        false,
+                        verifier.mode,
                     )
                     .await
                 })
@@ -1474,7 +1495,7 @@ impl AsyncVideoDecoderHandle {
                         fallback.fps,
                         self.offset,
                         Duration::from_secs(30),
-                        false,
+                        ffmpeg::DecodeMode::Software,
                     )
                     .await?;
                     decoder.status.fallback_reason = Some(fallback_reason.to_string());
@@ -2150,13 +2171,13 @@ async fn spawn_ffmpeg_decoder(
     fps: u32,
     offset: f64,
     timeout_duration: Duration,
-    use_hw_acceleration: bool,
+    mode: ffmpeg::DecodeMode,
 ) -> Result<AsyncVideoDecoderHandle, String> {
     let path_display = path.display().to_string();
     let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
     let (tx, rx) = mpsc::channel();
 
-    ffmpeg::FfmpegDecoder::spawn_with_hw_config(name, path, fps, rx, ready_tx, use_hw_acceleration)
+    ffmpeg::FfmpegDecoder::spawn_with_mode(name, path, fps, rx, ready_tx, mode)
         .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
 
     match tokio::time::timeout(timeout_duration, ready_rx).await {
@@ -2213,7 +2234,15 @@ pub async fn spawn_decoder(
                 "Video '{}' using FFmpeg decoder",
                 name
             );
-            return spawn_ffmpeg_decoder(name, path, fps, offset, timeout_duration, true).await;
+            return spawn_ffmpeg_decoder(
+                name,
+                path,
+                fps,
+                offset,
+                timeout_duration,
+                ffmpeg::DecodeMode::Hardware,
+            )
+            .await;
         }
 
         let avasset_result = {
@@ -2243,11 +2272,7 @@ pub async fn spawn_decoder(
                         fallback_reason: None,
                     };
                     Ok(AsyncVideoDecoderHandle {
-                        preview_verifier: Some(Arc::new(PreviewVerifier {
-                            name,
-                            path: path.clone(),
-                            decoder: tokio::sync::OnceCell::new(),
-                        })),
+                        preview_verifier: Some(Arc::new(PreviewVerifier::new(name, path.clone()))),
                         sender: tx,
                         offset,
                         status,
@@ -2335,8 +2360,15 @@ pub async fn spawn_decoder(
             let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
             let (tx, rx) = mpsc::channel();
 
-            ffmpeg::FfmpegDecoder::spawn_with_hw_config(name, path, fps, rx, ready_tx, false)
-                .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
+            ffmpeg::FfmpegDecoder::spawn_with_mode(
+                name,
+                path,
+                fps,
+                rx,
+                ready_tx,
+                ffmpeg::DecodeMode::Software,
+            )
+            .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
 
             return match tokio::time::timeout(timeout_duration, ready_rx).await {
                 Ok(Ok(Ok(init_result))) => {
@@ -2391,11 +2423,10 @@ pub async fn spawn_decoder(
                             fallback_reason: None,
                         };
                         Ok(AsyncVideoDecoderHandle {
-                            preview_verifier: Some(Arc::new(PreviewVerifier {
+                            preview_verifier: Some(Arc::new(PreviewVerifier::new(
                                 name,
-                                path: path.clone(),
-                                decoder: tokio::sync::OnceCell::new(),
-                            })),
+                                path.clone(),
+                            ))),
                             sender: tx,
                             offset,
                             status,
@@ -4109,11 +4140,10 @@ mod managed_worker_tests {
         drop(receiver);
         let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
         decoder.offset = 0.5;
-        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
-            name: "camera",
-            path: registration.path().to_owned(),
-            decoder: tokio::sync::OnceCell::new(),
-        }));
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier::new(
+            "camera",
+            registration.path().to_owned(),
+        )));
         let preview = decoder
             .get_frame_for_exact_preview(0.0, true, 1.0)
             .await
@@ -4126,6 +4156,83 @@ mod managed_worker_tests {
             .unwrap()
             .unwrap();
         assert_eq!(scripted_sample(&export), Some(30));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn same_clip_transition_verifies_both_positions_without_seeking_each_frame() {
+        // Each native sample lands a quarter frame after the request, requiring verification.
+        let mut script = keyframe_every_61();
+        script.time_base = (1, 120);
+        for frame in &mut script.frames {
+            frame.pts = 4 * frame.pts + 1;
+        }
+        let display = cap_video_decode::scripted::register(script.clone());
+        let camera = cap_video_decode::scripted::register(script);
+        let meta: cap_project::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "transition",
+            "display": { "path": "display.mp4", "fps": 30 },
+            "camera": { "path": "camera.mp4", "fps": 30 }
+        }))
+        .unwrap();
+        let incoming = crate::RecordingSegmentDecoders::new(
+            &meta,
+            meta.studio_meta().unwrap(),
+            crate::SegmentVideoPaths {
+                display: display.path().to_owned(),
+                camera: Some(camera.path().to_owned()),
+            },
+            0,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let mut active = None;
+        let mut pictures = Vec::new();
+        for i in 0..15 {
+            let outgoing = incoming.export_transition_side(0, &mut active).await;
+            for (side, sample, end) in [(&incoming, 130 + i, 5.0), (outgoing, 15 + i, 1.0)] {
+                let frames = side
+                    .decode_for_export(
+                        sample as f64 / 30.0..end,
+                        true,
+                        true,
+                        Default::default(),
+                        i,
+                        i == 0,
+                        30,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                for frame in [frames.screen_frame.unwrap(), frames.camera_frame.unwrap()] {
+                    assert_eq!(scripted_sample(&frame), Some(sample));
+                    pictures.push(frame.storage_identity().ffmpeg_backing.unwrap());
+                }
+            }
+        }
+        let retained = pictures
+            .iter()
+            .filter(|frame| frame.strong_count() > 0)
+            .count();
+        assert!(
+            retained <= 2 * 2 * 2,
+            "{retained} pictures across four readers"
+        );
+        for track in [&display, &camera] {
+            let seeks = track.seeks();
+            assert!(
+                (1..=2).contains(&seeks),
+                "{seeks} seeks for 15 transition frames"
+            );
+        }
+        let outgoing = incoming.export_transition_side(0, &mut active).await;
+        let verifier = Arc::downgrade(outgoing.screen.preview_verifier.as_ref().unwrap());
+        let next = incoming.export_transition_side(1, &mut active).await;
+        assert!(verifier.upgrade().is_none());
+        let fresh = next.screen.preview_verifier.as_ref().unwrap();
+        assert!(!fresh.decoder.initialized());
     }
 
     #[tokio::test]
@@ -4193,6 +4300,7 @@ mod managed_worker_tests {
         let registration = cap_video_decode::scripted::register(script);
         let (decoder, join) = ordinary_worker(registration.path().to_owned(), 0.0, false).await;
         for preview in [true, false] {
+            let seeks = registration.seeks();
             for index in 0..18 {
                 let offset = index % 6;
                 let time = (0.492 + offset as f64 / 60.0) as f32;
@@ -4211,6 +4319,10 @@ mod managed_worker_tests {
                     "frame {index}, preview {preview}"
                 );
             }
+            assert!(
+                registration.seeks() <= seeks + 1,
+                "repeated cut kept seeking"
+            );
             for (time, end, expected) in [
                 (0.506, 0.506, 14),
                 (0.506, 0.592, 15),
@@ -4253,11 +4365,7 @@ mod managed_worker_tests {
             }
         });
         let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
-        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
-            name: "screen",
-            path: PathBuf::new(),
-            decoder: tokio::sync::OnceCell::new(),
-        }));
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier::new("screen", PathBuf::new())));
         for time in [0.492, 0.5, 0.505] {
             let frame = decoder
                 .get_frame_for_exact_preview(time, true, 0.592)
@@ -4293,11 +4401,10 @@ mod managed_worker_tests {
         });
         let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
         decoder.offset = 0.5;
-        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
-            name: "screen",
-            path: registration.path().to_owned(),
-            decoder: tokio::sync::OnceCell::new(),
-        }));
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier::new(
+            "screen",
+            registration.path().to_owned(),
+        )));
         let corrected = decoder
             .get_frame_for_exact_preview(0.0, true, f64::INFINITY)
             .await

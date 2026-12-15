@@ -565,8 +565,15 @@ fn insert_cached_frame(
     cache.insert(number, frame);
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DecodeMode {
+    Hardware,
+    Software,
+    Transition,
+}
+
 enum DecoderInput {
-    Ordinary(PathBuf),
+    Ordinary(PathBuf, Option<usize>),
     Managed(ManagedVideoInput),
 }
 
@@ -577,7 +584,13 @@ impl DecoderInput {
         managed: Option<&Arc<ManagedVideoControl>>,
     ) -> Result<cap_video_decode::FFmpegDecoder, String> {
         match self {
-            Self::Ordinary(path) => cap_video_decode::FFmpegDecoder::new(path.clone(), hardware),
+            Self::Ordinary(path, thread_limit) => {
+                cap_video_decode::FFmpegDecoder::new_with_thread_limit(
+                    path,
+                    hardware,
+                    *thread_limit,
+                )
+            }
             Self::Managed(input) => {
                 let control = managed
                     .cloned()
@@ -620,7 +633,7 @@ pub(super) static TEST_HW_INPUTS: std::sync::Mutex<Vec<(PathBuf, ffmpeg::sys::AV
 #[cfg(all(test, target_os = "linux"))]
 fn test_forced_device(input: &DecoderInput) -> Option<ffmpeg::sys::AVHWDeviceType> {
     match input {
-        DecoderInput::Ordinary(path) => TEST_HW_INPUTS
+        DecoderInput::Ordinary(path, _) => TEST_HW_INPUTS
             .lock()
             .unwrap()
             .iter()
@@ -694,24 +707,27 @@ impl FfmpegDecoder {
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
     ) -> Result<(), String> {
-        Self::spawn_with_hw_config(name, path, fps, rx, ready_tx, true)
+        Self::spawn_with_mode(name, path, fps, rx, ready_tx, DecodeMode::Hardware)
     }
 
-    pub fn spawn_with_hw_config(
+    pub(super) fn spawn_with_mode(
         name: &'static str,
         path: PathBuf,
         fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
-        use_hw_acceleration: bool,
+        mode: DecodeMode,
     ) -> Result<(), String> {
+        // Each extra FFmpeg frame thread holds another decoded picture. The outgoing
+        // verifier runs alongside the primary reader for just the overlap.
+        let thread_limit = matches!(mode, DecodeMode::Transition).then_some(2);
         Self::spawn_worker(
             name,
-            DecoderInput::Ordinary(path),
+            DecoderInput::Ordinary(path, thread_limit),
             fps,
             rx,
             ready_tx,
-            use_hw_acceleration,
+            matches!(mode, DecodeMode::Hardware),
             None,
         )
         .map(drop)
@@ -727,7 +743,7 @@ impl FfmpegDecoder {
     ) -> std::thread::JoinHandle<()> {
         Self::spawn_worker(
             "ordinary-test",
-            DecoderInput::Ordinary(path),
+            DecoderInput::Ordinary(path, None),
             fps,
             rx,
             ready_tx,

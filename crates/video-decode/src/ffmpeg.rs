@@ -267,7 +267,12 @@ fn use_vaapi_device(
     result
 }
 
-fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
+fn configure_software_threading(
+    decoder: &mut avcodec::decoder::Decoder,
+    width: u32,
+    height: u32,
+    thread_limit: Option<usize>,
+) {
     let pixel_count = (width as u64) * (height as u64);
     let cpu_count = num_cpus::get();
 
@@ -275,11 +280,10 @@ fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: 
     // thread adds seek latency. Measured on a 3024x1964 recording, export
     // throughput stops improving at 4 threads while editor seeks keep slowing;
     // only 3840x2160 and larger sources still gain random-access speed up to 8.
-    let thread_count = if pixel_count >= 3840 * 2160 {
-        cpu_count.clamp(2, 8) as i32
-    } else {
-        cpu_count.clamp(2, 4) as i32
-    };
+    let max_threads = if pixel_count >= 3840 * 2160 { 8 } else { 4 };
+    let thread_count = cpu_count
+        .clamp(2, max_threads)
+        .min(thread_limit.unwrap_or(max_threads).max(1)) as i32;
 
     let thread_type = ffmpeg::sys::FF_THREAD_FRAME | ffmpeg::sys::FF_THREAD_SLICE;
 
@@ -444,6 +448,14 @@ impl FFmpegDecoder {
         path: impl Into<PathBuf>,
         hw_device_type: Option<AVHWDeviceType>,
     ) -> Result<Self, String> {
+        Self::new_with_thread_limit(path, hw_device_type, None)
+    }
+
+    pub fn new_with_thread_limit(
+        path: impl Into<PathBuf>,
+        hw_device_type: Option<AVHWDeviceType>,
+        thread_limit: Option<usize>,
+    ) -> Result<Self, String> {
         let path = path.into();
 
         #[cfg(feature = "scripted")]
@@ -470,7 +482,12 @@ impl FFmpegDecoder {
             )
         };
 
-        Self::from_input(input, hw_device_type, get_hw_decoder_capabilities())
+        Self::from_input(
+            input,
+            hw_device_type,
+            get_hw_decoder_capabilities(),
+            thread_limit,
+        )
     }
 
     pub fn new_relocatable<'a>(
@@ -484,6 +501,7 @@ impl FFmpegDecoder {
             DecoderInput::Segmented(input),
             hw_device_type,
             get_hw_decoder_capabilities(),
+            None,
         )
     }
 
@@ -501,6 +519,7 @@ impl FFmpegDecoder {
             DecoderInput::Segmented(input),
             hw_device_type,
             get_hw_decoder_capabilities(),
+            None,
         )
     }
 
@@ -508,6 +527,7 @@ impl FFmpegDecoder {
         input: DecoderInput,
         hw_device_type: Option<AVHWDeviceType>,
         hw_caps: &HwDecoderCapabilities,
+        thread_limit: Option<usize>,
     ) -> Result<Self, String> {
         let input_stream = input
             .input()
@@ -542,7 +562,7 @@ impl FFmpegDecoder {
                 .decoder();
             cap_enc_ffmpeg::decode_limit::apply_decode_pixel_limit(&mut decoder);
             if software_threading {
-                configure_software_threading(&mut decoder, width, height);
+                configure_software_threading(&mut decoder, width, height, thread_limit);
             }
             let mut decoder = decoder
                 .video()
@@ -1088,14 +1108,21 @@ mod tests {
         // it exercises the failed hardware fallback.
         for hw_device_type in [None, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC)] {
             let input = DecoderInput::Segmented(open_fragmented_input(&source).unwrap());
-            let decoder =
-                FFmpegDecoder::from_input(input, hw_device_type, &HwDecoderCapabilities::default())
-                    .unwrap();
+            let decoder = FFmpegDecoder::from_input(
+                input,
+                hw_device_type,
+                &HwDecoderCapabilities::default(),
+                None,
+            )
+            .unwrap();
             assert!(decoder.hw_device.is_none());
             let context = unsafe { &*decoder.decoder.as_ptr() };
             assert!(context.thread_count >= 2);
             assert_ne!(context.active_thread_type & ffmpeg::sys::FF_THREAD_FRAME, 0);
         }
+        let mut secondary = FFmpegDecoder::new_with_thread_limit(&source, None, Some(2)).unwrap();
+        assert_eq!(unsafe { (*secondary.decoder.as_ptr()).thread_count }, 2);
+        assert_eq!(frames(&mut secondary).len(), 120);
     }
 
     #[test]
