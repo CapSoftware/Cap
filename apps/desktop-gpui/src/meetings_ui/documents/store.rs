@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cap_meetings::library::{DocKind, DocMeta, Folder, Library, group_by_local_day, is_valid_id};
+use cap_meetings::library::{DocKind, DocMeta, Folder, Library, group_by_local_day};
 use chrono::{DateTime, NaiveDate, Utc};
 use gpui::{App, Context, EventEmitter, Subscription, Task};
 
@@ -26,41 +26,15 @@ pub struct Snapshot {
 }
 
 pub fn load_snapshot(library: &Library) -> Snapshot {
-    let names: Vec<String> = std::fs::read_dir(library.root())
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|name| is_valid_id(name))
-                .collect()
+    let listing = library
+        .list_or_recover(&cap_meetings::library::ListFilter {
+            kind: None,
+            trash: cap_meetings::library::TrashFilter::Include,
+            folder_id: None,
         })
         .unwrap_or_default();
-    let threads = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .clamp(1, 8);
-    let chunk = names.len().div_ceil(threads).max(64);
-    let mut metas: Vec<DocMeta> = std::thread::scope(|scope| {
-        let handles: Vec<_> = names
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || {
-                    part.iter()
-                        // A doc whose details can't be read still shows,
-                        // from what its folder holds, instead of vanishing.
-                        .filter_map(|name| library.load_or_recover(name).ok())
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    metas.sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
     let (trashed, docs): (Vec<DocMeta>, Vec<DocMeta>) =
-        metas.into_iter().partition(DocMeta::is_trashed);
+        listing.docs.into_iter().partition(DocMeta::is_trashed);
     let mut folders = library.folders().unwrap_or_default();
     folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     Snapshot {

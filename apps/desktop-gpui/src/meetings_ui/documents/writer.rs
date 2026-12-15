@@ -76,6 +76,7 @@ pub async fn run<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) ->
 pub fn flush_blocking(timeout: std::time::Duration) -> bool {
     let (tx, rx) = flume::bounded(1);
     submit(move || {
+        cap_meetings::library::flush_all_libraries();
         let _ = tx.send(());
     });
     rx.recv_timeout(timeout).is_ok()

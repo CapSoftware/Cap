@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -15,6 +15,11 @@ use crate::session::StopReason;
 use crate::text::{find_ci, fold_query, snippet};
 use crate::transcript::Source;
 
+#[cfg(test)]
+mod bench;
+mod storage;
+#[cfg(test)]
+mod storage_tests;
 #[cfg(test)]
 mod tests;
 
@@ -393,6 +398,7 @@ pub struct TitleHint<'a> {
 #[derive(Debug, Clone)]
 pub struct Library {
     root: PathBuf,
+    store: Arc<storage::Store>,
 }
 
 static META_LOCK: Mutex<()> = Mutex::new(());
@@ -417,7 +423,24 @@ impl Library {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700));
         }
-        Ok(Self { root })
+        let store = storage::Store::open(&root)?;
+        Ok(Self { root, store })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_isolated(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        let store = storage::Store::open_isolated(&root)?;
+        Ok(Self { root, store })
+    }
+
+    pub fn flush(&self) -> Result<()> {
+        self.store.flush_all()
+    }
+
+    pub fn verify_disk(&self) -> Result<()> {
+        self.store.verify_disk()
     }
 
     pub fn root(&self) -> &Path {
@@ -459,6 +482,7 @@ impl Library {
                 Ok(()) => {
                     let meta = DocMeta::new(id, kind, now);
                     self.save(&meta)?;
+                    self.store.flush_log()?;
                     return Ok(meta);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -469,38 +493,11 @@ impl Library {
     }
 
     pub fn load(&self, id: &str) -> Result<DocMeta> {
-        let path = self.doc_dir(id)?.join(DOC_FILE);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(LibraryError::NotFound(id.to_string()));
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let mut meta: DocMeta = serde_json::from_slice(&bytes)?;
-        meta.id = id.to_string();
-        Ok(meta)
+        self.store.load_meta(id)
     }
 
     pub fn save(&self, meta: &DocMeta) -> Result<()> {
-        let dir = self.doc_dir(&meta.id)?;
-        fs::create_dir_all(&dir)?;
-        let path = dir.join(DOC_FILE);
-        let bytes = if meta.extra.contains_key(DAMAGED_KEY) {
-            // The first save of a recovered doc keeps the unreadable details
-            // next to it, once, so nothing that was on disk is lost.
-            let kept = dir.join(DAMAGED_DOC_FILE);
-            if path.exists() && !kept.exists() {
-                fs::copy(&path, &kept)?;
-            }
-            let mut clean = meta.clone();
-            clean.extra.remove(DAMAGED_KEY);
-            serde_json::to_vec_pretty(&clean)?
-        } else {
-            serde_json::to_vec_pretty(meta)?
-        };
-        atomic_write(&path, &bytes)?;
-        Ok(())
+        self.store.save_meta(meta)
     }
 
     /// The doc's saved details or, when its doc.json can't be read as one (cut
@@ -516,56 +513,16 @@ impl Library {
 
     fn recover(&self, id: &str) -> Result<DocMeta> {
         let dir = self.doc_dir(id)?;
-        let created_at = created_at_from_id(id)
-            .or_else(|| {
-                fs::metadata(dir.join(DOC_FILE))
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .map(DateTime::<Utc>::from)
-            })
-            .unwrap_or_default();
-        let audio = recovered_audio(&dir.join(AUDIO_DIR));
-        let transcript_chars = fs::metadata(dir.join(TRANSCRIPT_FILE)).map_or(0, |m| m.len());
-        // Only meetings have a summary, so one on disk makes this a meeting
-        // even when its audio wasn't kept and nobody spoke.
-        let has_enhanced = dir.join(ENHANCED_FILE).exists();
-        let kind = if transcript_chars > 0 || !audio.is_empty() || has_enhanced {
-            DocKind::Meeting
-        } else {
-            DocKind::Note
-        };
-        let mut meta = DocMeta::new(id.to_string(), kind, created_at);
-        if let Some(meeting) = meta.meeting.as_mut() {
-            meeting.started_at = Some(created_at);
-            meeting.transcript_chars = transcript_chars;
-            meeting.audio = audio;
-            // A summary on disk stays the meeting's summary, so it is shown
-            // and never written over as if the meeting had none.
-            meeting.has_enhanced = has_enhanced;
-        }
-        meta.extra.insert(DAMAGED_KEY.into(), Value::Bool(true));
-        Ok(meta)
+        self.store.flush_pending_payloads()?;
+        Ok(recover_meta_in(&dir, id))
     }
 
     pub fn list(&self, filter: &ListFilter) -> Result<Listing> {
-        let mut listing = Listing::default();
-        for name in self.doc_names()? {
-            match self.load(&name) {
-                Ok(meta) => {
-                    if filter.matches(&meta) {
-                        listing.docs.push(meta);
-                    }
-                }
-                Err(e) => listing.broken.push(BrokenEntry {
-                    name,
-                    error: e.to_string(),
-                }),
-            }
-        }
-        listing
-            .docs
-            .sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
-        Ok(listing)
+        self.store.list(filter)
+    }
+
+    pub fn list_or_recover(&self, filter: &ListFilter) -> Result<Listing> {
+        self.store.list_or_recover(filter)
     }
 
     pub fn trash(&self, id: &str, now: DateTime<Utc>) -> Result<DocMeta> {
@@ -574,6 +531,7 @@ impl Library {
         if meta.trashed_at.is_none() {
             meta.trashed_at = Some(now);
             self.save(&meta)?;
+            self.store.flush_log()?;
         }
         Ok(meta)
     }
@@ -583,17 +541,13 @@ impl Library {
         let mut meta = self.load(id)?;
         if meta.trashed_at.take().is_some() {
             self.save(&meta)?;
+            self.store.flush_log()?;
         }
         Ok(meta)
     }
 
     pub fn delete_permanently(&self, id: &str) -> Result<()> {
-        let dir = self.doc_dir(id)?;
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        self.store.delete_permanently(id)
     }
 
     /// Deletes items trashed at least [`TRASH_RETENTION_DAYS`] ago, except
@@ -613,26 +567,7 @@ impl Library {
         now: DateTime<Utc>,
         claim: impl Fn(&DocMeta) -> Option<G>,
     ) -> Result<Cleaned> {
-        let listing = self.list(&ListFilter {
-            trash: TrashFilter::Only,
-            ..ListFilter::default()
-        })?;
-        let mut purged = Cleaned::default();
-        for meta in listing.docs {
-            let Some(_claim) = claim(&meta) else {
-                continue;
-            };
-            let expired = meta
-                .trashed_at
-                .is_some_and(|t| (now - t).num_days() >= TRASH_RETENTION_DAYS);
-            if expired {
-                match self.delete_permanently(&meta.id) {
-                    Ok(()) => purged.done.push(meta.id),
-                    Err(error) => purged.failed.push((meta.id, error.to_string())),
-                }
-            }
-        }
-        Ok(purged)
+        self.store.purge_trash_claimed(now, claim)
     }
 
     pub fn read_notes(&self, id: &str) -> Result<Option<String>> {
@@ -731,53 +666,7 @@ impl Library {
         retention_days: u32,
         claim: impl Fn(&DocMeta) -> Option<G>,
     ) -> Result<Cleaned> {
-        let listing = self.list(&ListFilter {
-            kind: Some(DocKind::Meeting),
-            trash: TrashFilter::Include,
-            folder_id: None,
-        })?;
-        let mut swept = Cleaned::default();
-        for meta in listing.docs {
-            let Some(_claim) = claim(&meta) else {
-                continue;
-            };
-            let Some(meeting) = meta.meeting.as_ref() else {
-                continue;
-            };
-            let Some(ended_at) = meeting.ended_at else {
-                continue;
-            };
-            if (now - ended_at).num_days() < i64::from(retention_days) {
-                continue;
-            }
-            let audio_dir = match self.audio_dir(&meta.id) {
-                Ok(dir) => dir,
-                Err(error) => {
-                    swept.failed.push((meta.id, error.to_string()));
-                    continue;
-                }
-            };
-            let had_dir = audio_dir.exists();
-            if !had_dir && meeting.audio.is_empty() {
-                continue;
-            }
-            if had_dir && let Err(error) = fs::remove_dir_all(&audio_dir) {
-                swept.failed.push((meta.id, error.to_string()));
-                continue;
-            }
-            let _lock = lock_meta();
-            let saved = self.load(&meta.id).and_then(|mut meta| {
-                if let Some(meeting) = meta.meeting.as_mut() {
-                    meeting.audio.clear();
-                }
-                self.save(&meta)
-            });
-            match saved {
-                Ok(()) => swept.done.push(meta.id),
-                Err(error) => swept.failed.push((meta.id, error.to_string())),
-            }
-        }
-        Ok(swept)
+        self.store.sweep_audio_claimed(now, retention_days, claim)
     }
 
     pub fn folders(&self) -> Result<Vec<Folder>> {
@@ -861,23 +750,10 @@ impl Library {
                 folder.parent_id.clone_from(&removed.parent_id);
             }
         }
-        let mut moved = Vec::new();
-        let listing = self.list(&ListFilter {
-            trash: TrashFilter::Include,
-            folder_id: Some(id.to_string()),
-            ..ListFilter::default()
-        })?;
-        for listed in listing.docs {
+        let moved = {
             let _lock = lock_meta();
-            let mut meta = match self.load(&listed.id) {
-                Ok(meta) if meta.folder_id.as_deref() == Some(id) => meta,
-                Ok(_) | Err(LibraryError::NotFound(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            meta.folder_id.clone_from(&removed.parent_id);
-            self.save(&meta)?;
-            moved.push(meta.id);
-        }
+            self.store.clear_folder(id, removed.parent_id.as_deref())?
+        };
         self.write_folders(&file)?;
         Ok(moved)
     }
@@ -892,6 +768,7 @@ impl Library {
         let mut meta = self.load(id)?;
         meta.folder_id = folder_id.map(str::to_string);
         self.save(&meta)?;
+        self.store.flush_log()?;
         Ok(meta)
     }
 
@@ -992,6 +869,7 @@ impl Library {
         None
     }
 
+    #[allow(dead_code)]
     fn doc_names(&self) -> Result<Vec<String>> {
         let mut names: Vec<String> = fs::read_dir(&self.root)?
             .filter_map(|e| e.ok())
@@ -1004,21 +882,11 @@ impl Library {
     }
 
     fn read_payload(&self, id: &str, file: &str) -> Result<Option<String>> {
-        match fs::read_to_string(self.doc_dir(id)?.join(file)) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        self.store.read_payload(id, file)
     }
 
     fn write_payload(&self, id: &str, file: &str, json: &str) -> Result<()> {
-        serde_json::from_str::<serde::de::IgnoredAny>(json)?;
-        let dir = self.doc_dir(id)?;
-        if !dir.join(DOC_FILE).exists() {
-            return Err(LibraryError::NotFound(id.to_string()));
-        }
-        atomic_write(&dir.join(file), json.as_bytes())?;
-        Ok(())
+        self.store.write_payload(id, file, json)
     }
 
     fn read_folders(&self) -> Result<FoldersFile> {
@@ -1047,6 +915,34 @@ impl Library {
         self.write_folders(&file)?;
         Ok(folder)
     }
+}
+
+pub(crate) fn recover_meta_in(dir: &Path, id: &str) -> DocMeta {
+    let created_at = created_at_from_id(id)
+        .or_else(|| {
+            fs::metadata(dir.join(DOC_FILE))
+                .and_then(|m| m.modified())
+                .ok()
+                .map(DateTime::<Utc>::from)
+        })
+        .unwrap_or_default();
+    let audio = recovered_audio(&dir.join(AUDIO_DIR));
+    let transcript_chars = fs::metadata(dir.join(TRANSCRIPT_FILE)).map_or(0, |m| m.len());
+    let has_enhanced = dir.join(ENHANCED_FILE).exists();
+    let kind = if transcript_chars > 0 || !audio.is_empty() || has_enhanced {
+        DocKind::Meeting
+    } else {
+        DocKind::Note
+    };
+    let mut meta = DocMeta::new(id.to_string(), kind, created_at);
+    if let Some(meeting) = meta.meeting.as_mut() {
+        meeting.started_at = Some(created_at);
+        meeting.transcript_chars = transcript_chars;
+        meeting.audio = audio;
+        meeting.has_enhanced = has_enhanced;
+    }
+    meta.extra.insert(DAMAGED_KEY.into(), Value::Bool(true));
+    meta
 }
 
 const BEST_SCORE: u32 = 400;
@@ -1211,6 +1107,36 @@ pub fn auto_title_from(hint: &TitleHint<'_>) -> String {
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn flush_all_libraries() {
+    storage::flush_all_stores();
+}
+
+pub(crate) fn atomic_write_mirror(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
