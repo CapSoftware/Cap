@@ -196,16 +196,53 @@ struct SendNv12Job {
     out_h: u32,
     dst_y: *mut u8,
     dst_uv: *mut u8,
-    scratch_bytes: usize,
 }
 
 unsafe impl Sync for SendNv12Job {}
+
+impl SendNv12Job {
+    unsafe fn run_band(&self, scratch: &mut [u8], band: u32) {
+        let y0 = band * BAND_ROWS;
+        let y1 = (y0 + BAND_ROWS).min(self.out_h);
+        unsafe {
+            cap_fast_composite_band_nv12(
+                self.bg,
+                self.display_card,
+                self.camera_card,
+                self.cursor,
+                self.out_w,
+                self.out_h,
+                y0,
+                y1,
+                self.dst_y,
+                self.dst_uv,
+                scratch.as_mut_ptr(),
+            );
+        }
+    }
+}
 
 struct SendRgbaTarget {
     ptr: *mut u8,
 }
 
 unsafe impl Sync for SendRgbaTarget {}
+
+impl SendRgbaTarget {
+    fn as_mut_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+}
+
+struct SendConstPtr(*const u8);
+
+unsafe impl Sync for SendConstPtr {}
+
+impl SendConstPtr {
+    fn as_ptr(&self) -> *const u8 {
+        self.0
+    }
+}
 
 fn f32_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
@@ -421,7 +458,7 @@ impl CpuCompositor {
                 };
                 if self.cached_bg.as_ref().is_none_or(|c| c.key != key) {
                     let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-                    let target = SendRgbaTarget {
+                    let target = &SendRgbaTarget {
                         ptr: rgba.as_mut_ptr(),
                     };
                     let band_count = out_h.div_ceil(BAND_ROWS);
@@ -439,7 +476,7 @@ impl CpuCompositor {
                                 out_h,
                                 y0,
                                 y1,
-                                target.ptr,
+                                target.as_mut_ptr(),
                             );
                         }
                     });
@@ -494,17 +531,17 @@ impl CpuCompositor {
                     };
 
                     let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-                    let target = SendRgbaTarget {
+                    let target = &SendRgbaTarget {
                         ptr: rgba.as_mut_ptr(),
                     };
-                    let src_ptr = src_rgba.as_ptr() as usize;
+                    let src_ptr = &SendConstPtr(src_rgba.as_ptr());
                     let band_count = out_h.div_ceil(BAND_ROWS);
                     (0..band_count).into_par_iter().for_each(|band| {
                         let y0 = band * BAND_ROWS;
                         let y1 = (y0 + BAND_ROWS).min(out_h);
                         unsafe {
                             cap_fast_render_image_bg_band(
-                                src_ptr as *const u8,
+                                src_ptr.as_ptr(),
                                 src_w,
                                 src_h,
                                 x_inset,
@@ -513,7 +550,7 @@ impl CpuCompositor {
                                 out_h,
                                 y0,
                                 y1,
-                                target.ptr,
+                                target.as_mut_ptr(),
                             );
                         }
                     });
@@ -677,39 +714,23 @@ impl CpuCompositor {
             bg: &bg_c,
             display_card: display_card
                 .as_ref()
-                .map_or(std::ptr::null(), |c| c as *const CapFastCard),
+                .map_or(std::ptr::null(), std::ptr::from_ref),
             camera_card: camera_card
                 .as_ref()
-                .map_or(std::ptr::null(), |c| c as *const CapFastCard),
+                .map_or(std::ptr::null(), std::ptr::from_ref),
             cursor: &cursor_c,
             out_w,
             out_h,
             dst_y: nv12_buf.as_mut_ptr(),
             dst_uv: unsafe { nv12_buf.as_mut_ptr().add(y_plane_size) },
-            scratch_bytes,
         };
 
+        let job_ref = &job;
         let band_count = out_h.div_ceil(BAND_ROWS);
         (0..band_count).into_par_iter().for_each_init(
-            || vec![0u8; job.scratch_bytes],
-            |scratch, band| {
-                let y0 = band * BAND_ROWS;
-                let y1 = (y0 + BAND_ROWS).min(job.out_h);
-                unsafe {
-                    cap_fast_composite_band_nv12(
-                        job.bg,
-                        job.display_card,
-                        job.camera_card,
-                        job.cursor,
-                        job.out_w,
-                        job.out_h,
-                        y0,
-                        y1,
-                        job.dst_y,
-                        job.dst_uv,
-                        scratch.as_mut_ptr(),
-                    );
-                }
+            || vec![0u8; scratch_bytes],
+            |scratch, band| unsafe {
+                job_ref.run_band(scratch, band);
             },
         );
 
@@ -856,7 +877,7 @@ mod tests {
 
     #[tokio::test]
     async fn cpu_compositor_matches_wgpu_nv12_render() {
-        let Some(mut constants) = crate::tests::nv12_test_constants(true).await else {
+        let Some(mut constants) = crate::nv12_flush_tests::nv12_test_constants(true).await else {
             return;
         };
         let src_w = 320u32;
@@ -888,7 +909,8 @@ mod tests {
             angle: 135,
             noise_intensity: Some(0.0),
             noise_scale: None,
-            relative_to: None,
+            animated: None,
+            animation_speed: None,
         };
         project.background.padding = 8.0;
         project.background.rounding = 12.0;
@@ -1075,33 +1097,17 @@ mod tests {
             out_h,
             dst_y: dst_nv12.as_mut_ptr(),
             dst_uv: unsafe { dst_nv12.as_mut_ptr().add(y_len) },
-            scratch_bytes,
         };
 
+        let job_ref = &job;
         let band_count = out_h.div_ceil(BAND_ROWS);
         let iters = 200u32;
         let start = std::time::Instant::now();
         for _ in 0..iters {
             (0..band_count).into_par_iter().for_each_init(
-                || vec![0u8; job.scratch_bytes],
-                |scratch, band| {
-                    let y0 = band * BAND_ROWS;
-                    let y1 = (y0 + BAND_ROWS).min(job.out_h);
-                    unsafe {
-                        cap_fast_composite_band_nv12(
-                            job.bg,
-                            job.display_card,
-                            job.camera_card,
-                            job.cursor,
-                            job.out_w,
-                            job.out_h,
-                            y0,
-                            y1,
-                            job.dst_y,
-                            job.dst_uv,
-                            scratch.as_mut_ptr(),
-                        );
-                    }
+                || vec![0u8; scratch_bytes],
+                |scratch, band| unsafe {
+                    job_ref.run_band(scratch, band);
                 },
             );
         }

@@ -776,13 +776,14 @@ impl CursorLayer {
             return;
         };
 
+        let texture = cursor_texture.texture.clone();
+
         constants.queue.write_buffer(
             &self.statics.uniform_buffer,
             0,
             bytemuck::cast_slice(&[cursor_uniforms]),
         );
 
-        let texture = cursor_texture.texture.clone();
         if self
             .texture_bind_group
             .as_ref()

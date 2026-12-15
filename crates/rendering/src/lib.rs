@@ -8954,7 +8954,6 @@ mod export_order_tests {
 mod nv12_flush_tests {
     use super::*;
 
-    #[cfg(test)]
     pub(crate) async fn nv12_test_constants(
         is_software_adapter: bool,
     ) -> Option<RenderVideoConstants> {
