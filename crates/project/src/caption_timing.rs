@@ -3,7 +3,10 @@ use crate::{
     CaptionSegment, CaptionTrackSegment, CaptionWord, ProjectConfiguration, TimelineConfiguration,
 };
 use either::Either;
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{LazyLock, Mutex},
+};
 
 #[cfg(test)]
 mod unordered_projection_tests;
@@ -531,15 +534,323 @@ pub fn derive_caption_track_segments(
         .collect()
 }
 
-pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durations: &[f64]) {
-    let (Some(captions), Some(timeline)) = (&mut project.captions, &mut project.timeline) else {
+struct HoldPrefix {
+    starts: Vec<f64>,
+    ends: Vec<f64>,
+    prefix: Vec<f64>,
+}
+
+impl HoldPrefix {
+    fn new(holds: &[(f64, f64)]) -> Self {
+        let mut starts = Vec::with_capacity(holds.len());
+        let mut ends = Vec::with_capacity(holds.len());
+        let mut prefix = Vec::with_capacity(holds.len() + 1);
+        prefix.push(-0.0);
+        for &(start, end) in holds {
+            starts.push(start);
+            ends.push(end);
+            let held = prefix[prefix.len() - 1] + (end - start);
+            prefix.push(held);
+        }
+        Self {
+            starts,
+            ends,
+            prefix,
+        }
+    }
+
+    fn held_time(&self, output: f64) -> f64 {
+        if self.starts.is_empty() {
+            return self.prefix[0];
+        }
+        if output.is_nan() {
+            return self.prefix[self.prefix.len() - 1];
+        }
+        let count = self.starts.partition_point(|start| *start < output);
+        if count == 0 {
+            return 0.0;
+        }
+        let index = count - 1;
+        let partial = (output.min(self.ends[index]) - self.starts[index]).max(0.0);
+        self.prefix[index] + partial
+    }
+}
+
+const CAPTION_SYNC_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CaptionProjectionSignature {
+    input: u64,
+    track: u64,
+}
+
+static CAPTION_SYNC_CACHE: LazyLock<Mutex<VecDeque<CaptionProjectionSignature>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+struct ProjectionFingerprint(u64);
+
+impl ProjectionFingerprint {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    #[inline]
+    fn mix(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn mix_bool(&mut self, value: bool) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn mix_u32(&mut self, value: u32) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn mix_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    #[inline]
+    fn mix_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+
+    #[inline]
+    fn mix_f32(&mut self, value: f32) {
+        self.mix(u64::from(value.to_bits()));
+    }
+
+    #[inline]
+    fn mix_f64(&mut self, value: f64) {
+        self.mix(value.to_bits());
+    }
+
+    #[inline]
+    fn mix_f32_pair(&mut self, first: f32, second: f32) {
+        let packed = (u64::from(first.to_bits()) << 32) | u64::from(second.to_bits());
+        self.mix(packed);
+    }
+
+    #[inline]
+    fn read_u64(bytes: &[u8]) -> u64 {
+        let mut chunk = [0u8; 8];
+        chunk.copy_from_slice(&bytes[..8]);
+        u64::from_le_bytes(chunk)
+    }
+
+    fn mix_str(&mut self, value: &str) {
+        let bytes = value.as_bytes();
+        let len = bytes.len();
+        if len <= 7 {
+            let mut chunk = [0u8; 8];
+            chunk[..len].copy_from_slice(bytes);
+            chunk[7] = len as u8;
+            self.mix(u64::from_le_bytes(chunk));
+            return;
+        }
+        if len <= 15 {
+            let mut chunk = [0u8; 16];
+            chunk[..len].copy_from_slice(bytes);
+            chunk[15] = len as u8;
+            let low = Self::read_u64(&chunk[..8]);
+            let high = Self::read_u64(&chunk[8..]);
+            self.mix(low ^ high.rotate_left(32));
+            return;
+        }
+        self.mix_usize(len);
+        let mut index = 0;
+        while index + 32 <= len {
+            let first = Self::read_u64(&bytes[index..]);
+            let second = Self::read_u64(&bytes[index + 8..]);
+            let third = Self::read_u64(&bytes[index + 16..]);
+            let fourth = Self::read_u64(&bytes[index + 24..]);
+            self.mix(
+                first ^ second.rotate_left(17) ^ third.rotate_left(34) ^ fourth.rotate_left(51),
+            );
+            index += 32;
+        }
+        if index + 16 <= len {
+            let low = Self::read_u64(&bytes[index..]);
+            let high = Self::read_u64(&bytes[index + 8..]);
+            self.mix(low ^ high.rotate_left(32));
+            index += 16;
+        }
+        if index + 8 <= len {
+            self.mix(Self::read_u64(&bytes[index..]));
+            index += 8;
+        }
+        if index < len {
+            let mut chunk = [0u8; 8];
+            chunk[..len - index].copy_from_slice(&bytes[index..]);
+            self.mix(u64::from_le_bytes(chunk));
+        }
+    }
+
+    #[inline]
+    fn mix_word(&mut self, text: &str, start: f32, end: f32) {
+        let floats = (u64::from(start.to_bits()) << 32) | u64::from(end.to_bits());
+        let bytes = text.as_bytes();
+        if bytes.len() <= 7 {
+            let mut chunk = [0u8; 8];
+            chunk[..bytes.len()].copy_from_slice(bytes);
+            chunk[7] = bytes.len() as u8;
+            self.mix(u64::from_le_bytes(chunk).rotate_left(32) ^ floats);
+        } else {
+            self.mix_str(text);
+            self.mix(floats);
+        }
+    }
+
+    fn finish(self) -> u64 {
+        let value = self.0;
+        value ^ (value >> 33)
+    }
+}
+
+fn caption_projection_signature(
+    project: &ProjectConfiguration,
+    recording_durations: &[f64],
+) -> Option<CaptionProjectionSignature> {
+    let captions = project.captions.as_ref()?;
+    let timeline = project.timeline.as_ref()?;
+    if !captions.source_timed || recording_durations.is_empty() || timeline.segments.is_empty() {
+        return None;
+    }
+    let mut input = ProjectionFingerprint::new(0x9e37_79b9_7f4a_7c15);
+    input.mix_u32(1);
+    input.mix_usize(captions.segments.len());
+    for segment in &captions.segments {
+        input.mix_str(&segment.id);
+        let clip = match segment.recording_clip {
+            Some(clip) => u64::from(clip) + 1,
+            None => 0,
+        };
+        input.mix_u64((clip << 32) | u64::from(segment.words.len() as u32));
+        if segment.words.is_empty() {
+            input.mix_f32_pair(segment.start, segment.end);
+            input.mix_str(&segment.text);
+            continue;
+        }
+        for word in &segment.words {
+            input.mix_word(&word.text, word.start, word.end);
+        }
+    }
+    input.mix_usize(timeline.segments.len());
+    for segment in &timeline.segments {
+        input.mix_u32(segment.recording_clip);
+        input.mix_f64(segment.start);
+        input.mix_f64(segment.end);
+        input.mix_f64(segment.timescale);
+    }
+    input.mix_usize(timeline.transitions.len());
+    for transition in &timeline.transitions {
+        input.mix_u32(transition.segment_index);
+        input.mix_u32(transition.kind as u32);
+        input.mix_f64(transition.duration);
+    }
+    for segment in &timeline.text_segments {
+        let is_hold = segment.enabled
+            && segment.layout == crate::TextLayout::Fullscreen
+            && segment.start >= 0.0
+            && segment.end > segment.start
+            && segment.end * 1000.0 <= f64::from(u32::MAX);
+        input.mix_bool(is_hold);
+        if is_hold {
+            input.mix_f64(segment.start);
+            input.mix_f64(segment.end);
+        }
+    }
+    input.mix_usize(recording_durations.len());
+    for duration in recording_durations {
+        input.mix_f64(*duration);
+    }
+
+    let mut track = ProjectionFingerprint::new(0x243f_6a88_85a3_08d3);
+    track.mix_u32(2);
+    track.mix_usize(timeline.caption_segments.len());
+    for segment in &timeline.caption_segments {
+        track.mix_str(&segment.id);
+        track.mix_f64(segment.start);
+        track.mix_f64(segment.end);
+        track.mix_str(&segment.text);
+        for word in &segment.words {
+            track.mix_word(&word.text, word.start, word.end);
+        }
+        let overrides = u32::from(segment.fade_duration_override.is_some())
+            | (u32::from(segment.linger_duration_override.is_some()) << 1)
+            | (u32::from(segment.position_override.is_some()) << 2)
+            | (u32::from(segment.color_override.is_some()) << 3)
+            | (u32::from(segment.background_color_override.is_some()) << 4)
+            | (u32::from(segment.font_size_override.is_some()) << 5);
+        track.mix_u64(u64::from(overrides) | ((segment.words.len() as u64) << 32));
+        if let Some(value) = segment.fade_duration_override {
+            track.mix_f32(value);
+        }
+        if let Some(value) = segment.linger_duration_override {
+            track.mix_f32(value);
+        }
+        if let Some(value) = &segment.position_override {
+            track.mix_str(value);
+        }
+        if let Some(value) = &segment.color_override {
+            track.mix_str(value);
+        }
+        if let Some(value) = &segment.background_color_override {
+            track.mix_str(value);
+        }
+        if let Some(value) = segment.font_size_override {
+            track.mix_u32(value);
+        }
+    }
+    Some(CaptionProjectionSignature {
+        input: input.finish(),
+        track: track.finish(),
+    })
+}
+
+fn captions_already_synchronized(
+    project: &ProjectConfiguration,
+    recording_durations: &[f64],
+) -> bool {
+    let Some(signature) = caption_projection_signature(project, recording_durations) else {
+        return false;
+    };
+    CAPTION_SYNC_CACHE
+        .lock()
+        .ok()
+        .is_some_and(|cache| cache.contains(&signature))
+}
+
+fn remember_caption_projection(project: &ProjectConfiguration, recording_durations: &[f64]) {
+    let Some(signature) = caption_projection_signature(project, recording_durations) else {
         return;
     };
+    if let Ok(mut cache) = CAPTION_SYNC_CACHE.lock() {
+        cache.retain(|entry| *entry != signature);
+        cache.push_back(signature);
+        while cache.len() > CAPTION_SYNC_CACHE_CAPACITY {
+            let _ = cache.pop_front();
+        }
+    }
+}
+
+fn synchronize_captions_uncached(
+    project: &mut ProjectConfiguration,
+    recording_durations: &[f64],
+) -> bool {
+    let (Some(captions), Some(timeline)) = (&mut project.captions, &mut project.timeline) else {
+        return false;
+    };
     if recording_durations.is_empty() || timeline.segments.is_empty() {
-        return;
+        return false;
     }
     if !captions.source_timed {
         let holds = timeline.hold_windows();
+        let hold_prefix = HoldPrefix::new(&holds);
         let mappings = build_source_to_edited_mappings(timeline, recording_durations);
         let mappings_ordered = mappings.len() >= 128
             && mappings.iter().all(|mapping| {
@@ -557,11 +868,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 return mappings.last().map(|mapping| mapping.source_end as f32);
             }
             let output = f64::from(output);
-            let effective = output
-                - holds
-                    .iter()
-                    .map(|(start, end)| (output.min(*end) - start).max(0.0))
-                    .sum::<f64>();
+            let effective = output - hold_prefix.held_time(output);
             if mappings_ordered {
                 return source_time_at(&mappings, effective);
             }
@@ -608,6 +915,16 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
     }
     timeline.caption_segments =
         derive_caption_track_segments(&captions.segments, timeline, recording_durations);
+    true
+}
+
+pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durations: &[f64]) {
+    if captions_already_synchronized(project, recording_durations) {
+        return;
+    }
+    if synchronize_captions_uncached(project, recording_durations) {
+        remember_caption_projection(project, recording_durations);
+    }
 }
 
 #[cfg(test)]
@@ -953,6 +1270,179 @@ mod tests {
                 .map(|word| (word.text.as_str(), word.start, word.end))
                 .collect::<Vec<_>>(),
             vec![("second-clip", 6.0, 6.5)]
+        );
+    }
+
+    #[test]
+    fn prefix_hold_projection_matches_baseline_bits() {
+        let mut cases: Vec<Vec<(f64, f64)>> = vec![
+            Vec::new(),
+            vec![(1.0, 2.0)],
+            vec![(0.0, 0.1), (30.0, 30.3), (59.5, 60.0)],
+            vec![(1.0, 2.0), (4.0, 5.0), (5.0, 6.0)],
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..40 {
+            let mut holds = Vec::new();
+            let mut time = next() * 5.0;
+            for _ in 0..(1 + (next() * 30.0) as usize) {
+                let duration = 0.05 + next() * 2.0;
+                holds.push((time, time + duration));
+                time += duration + next() * 3.0;
+            }
+            cases.push(holds);
+        }
+        for holds in cases {
+            let prefix = HoldPrefix::new(&holds);
+            let mut times = vec![-1.0, 0.0, 1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+            for &(start, end) in &holds {
+                times.extend([
+                    start,
+                    end,
+                    start.next_down(),
+                    start.next_up(),
+                    end.next_down(),
+                    end.next_up(),
+                    (start + end) / 2.0,
+                ]);
+            }
+            for _ in 0..200 {
+                times.push(next() * 150.0 - 5.0);
+            }
+            for time in times {
+                let expected = holds
+                    .iter()
+                    .map(|(start, end)| (time.min(*end) - start).max(0.0))
+                    .sum::<f64>();
+                let actual = prefix.held_time(time);
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "holds={holds:?} time={time:?} actual={actual:?} expected={expected:?}"
+                );
+            }
+        }
+    }
+
+    fn fresh_caption_projection(project: &ProjectConfiguration, durations: &[f64]) -> String {
+        let mut copy = project.clone();
+        copy.timeline.as_mut().unwrap().caption_segments.clear();
+        synchronize_captions(&mut copy, durations);
+        serde_json::to_string(&copy).unwrap()
+    }
+
+    #[test]
+    fn caption_projection_fast_path_reuses_unchanged_projects_and_rebuilds_on_edits() {
+        let durations = [10.0, 10.0];
+        let mut project = project(true, 1.0, 2.0);
+        project.timeline.as_mut().unwrap().segments[1].recording_clip = 1;
+        project
+            .captions
+            .as_mut()
+            .unwrap()
+            .segments
+            .push(CaptionSegment {
+                id: "second".into(),
+                start: 11.0,
+                end: 12.0,
+                text: "second".into(),
+                words: vec![CaptionWord {
+                    text: "second".into(),
+                    start: 11.0,
+                    end: 12.0,
+                }],
+                recording_clip: None,
+            });
+        project.timeline.as_mut().unwrap().text_segments.push(
+            serde_json::from_value(
+                serde_json::json!({"start": 2.5, "end": 3.5, "layout": "fullscreen"}),
+            )
+            .unwrap(),
+        );
+        synchronize_captions(&mut project, &durations);
+        assert!(captions_already_synchronized(&project, &durations));
+        let saved = serde_json::to_string(&project).unwrap();
+        synchronize_captions(&mut project, &durations);
+        assert_eq!(serde_json::to_string(&project).unwrap(), saved);
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            fresh_caption_projection(&project, &durations)
+        );
+
+        project.captions.as_mut().unwrap().segments[0].words[0].text = "changed".into();
+        assert!(!captions_already_synchronized(&project, &durations));
+        synchronize_captions(&mut project, &durations);
+        assert!(captions_already_synchronized(&project, &durations));
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            fresh_caption_projection(&project, &durations)
+        );
+
+        project.timeline.as_mut().unwrap().text_segments[0].end += 0.5;
+        assert!(!captions_already_synchronized(&project, &durations));
+        synchronize_captions(&mut project, &durations);
+        assert!(captions_already_synchronized(&project, &durations));
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            fresh_caption_projection(&project, &durations)
+        );
+
+        project.timeline.as_mut().unwrap().caption_segments[0].text = "stale".into();
+        assert!(!captions_already_synchronized(&project, &durations));
+        synchronize_captions(&mut project, &durations);
+        assert!(captions_already_synchronized(&project, &durations));
+        assert_ne!(
+            project.timeline.as_ref().unwrap().caption_segments[0].text,
+            "stale"
+        );
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            fresh_caption_projection(&project, &durations)
+        );
+
+        project.timeline.as_mut().unwrap().caption_segments[0].color_override =
+            Some("#123456".into());
+        assert!(!captions_already_synchronized(&project, &durations));
+        synchronize_captions(&mut project, &durations);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0]
+                .color_override
+                .as_deref(),
+            Some("#123456")
+        );
+        assert!(captions_already_synchronized(&project, &durations));
+
+        let mut moved = project.clone();
+        let kept = serde_json::to_string(&moved).unwrap();
+        let changed_durations = [5.0, 10.0];
+        assert!(!captions_already_synchronized(&moved, &changed_durations));
+        synchronize_captions(&mut moved, &changed_durations);
+        assert!(captions_already_synchronized(&moved, &changed_durations));
+        assert_ne!(serde_json::to_string(&moved).unwrap(), kept);
+        assert!(!captions_already_synchronized(&moved, &durations));
+        synchronize_captions(&mut moved, &durations);
+        assert_eq!(serde_json::to_string(&moved).unwrap(), kept);
+    }
+
+    #[test]
+    fn legacy_caption_migration_populates_the_reuse_fast_path() {
+        let durations = [10.0];
+        let mut project = project(false, 8.0, 9.0);
+        synchronize_captions(&mut project, &durations);
+        assert!(project.captions.as_ref().unwrap().source_timed);
+        assert!(captions_already_synchronized(&project, &durations));
+        let saved = serde_json::to_string(&project).unwrap();
+        synchronize_captions(&mut project, &durations);
+        assert_eq!(serde_json::to_string(&project).unwrap(), saved);
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            fresh_caption_projection(&project, &durations)
         );
     }
 }
