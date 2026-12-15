@@ -1459,14 +1459,6 @@ impl LibraryWindow {
         }));
     }
 
-    fn flush_visuals(&mut self, cx: &mut Context<Self>) {
-        self.visuals_flush_task = None;
-        let found = std::mem::take(&mut self.pending_visuals);
-        let started = Instant::now();
-        self.merge_visuals_timed(found, cx);
-        self.bench_main_us += started.elapsed().as_secs_f64() * 1e6;
-    }
-
     fn merge_visuals_timed(
         &mut self,
         mut found: HashMap<ItemKey, visuals::Visual>,

@@ -582,7 +582,7 @@ fn recording_visual(bundle: &Path, want_frame: bool, frames_dir: &Path) -> Visua
 fn video_duration_ms(path: &Path) -> Option<u64> {
     let input = ffmpeg::format::input(path).ok()?;
     let d = input.duration();
-    (d > 0).then(|| (d as u64) / 1000)
+    (d > 0).then_some((d as u64) / 1000)
 }
 
 fn fnv(bytes: &[u8]) -> u64 {

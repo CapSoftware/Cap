@@ -126,11 +126,13 @@ const NOTE_EXCERPT_MAX_FILE: u64 = 256 * 1024;
 const NOTE_EXCERPT_CHARS: usize = 220;
 
 /// The first lines of a note, as one line of text: headings and blocks
-/// joined, cut on a word. Stops reading as soon as the card's 220 characters
-/// are fixed instead of deserializing and normalizing the whole document.
+/// joined, cut on a word. Only blocks up to the card's 220 characters are
+/// materialized; the rest of the JSON is validated and skipped without
+/// allocating or normalizing the document.
 pub fn note_excerpt(json: &str) -> Option<String> {
     let mut de = serde_json::Deserializer::from_str(json);
     let doc = <StreamedDocument as serde::Deserialize>::deserialize(&mut de).ok()?;
+    de.end().ok()?;
     doc.excerpt.finish()
 }
 
@@ -225,9 +227,6 @@ impl<'de> serde::Deserialize<'de> for StreamedDocument {
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "blocks" && !excerpt.done {
                         map.next_value_seed(BlocksSeed(&mut excerpt))?;
-                        if excerpt.done {
-                            break;
-                        }
                     } else {
                         map.next_value::<serde::de::IgnoredAny>()?;
                     }
@@ -251,12 +250,18 @@ impl<'de> serde::de::DeserializeSeed<'de> for BlocksSeed<'_> {
                 f.write_str("blocks")
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-                while !self.0.done {
-                    let Some(block) = seq.next_element::<StreamedBlock>()? else {
-                        break;
-                    };
-                    if !block.is_rule() {
-                        self.0.push_block(&block.text);
+                loop {
+                    if self.0.done {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                            break;
+                        }
+                    } else {
+                        let Some(block) = seq.next_element::<StreamedBlock>()? else {
+                            break;
+                        };
+                        if !block.is_rule() {
+                            self.0.push_block(&block.text);
+                        }
                     }
                 }
                 Ok(())
@@ -722,6 +727,14 @@ mod tests {
             .to_string(),
             "{}".to_string(),
             "not json".to_string(),
+            format!(
+                "{{\"schema\":1,\"kind\":\"doc\",\"blocks\":[{{\"id\":1,\"kind\":\"rule\",\"text\":\"{}'\"}}]}} trailing",
+                "word ".repeat(80)
+            ),
+            format!(
+                "{{\"schema\":1,\"kind\":\"doc\",\"blocks\":[{{\"id\":1,\"text\":\"{}\"}}",
+                "word ".repeat(80)
+            ),
         ];
         for json in docs {
             let expected = cap_notes::Document::from_json(&json)

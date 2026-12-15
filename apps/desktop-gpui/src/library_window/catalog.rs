@@ -20,7 +20,7 @@ use super::visuals;
 use crate::library::{RecordingItem, RecordingMode, ScreenshotItem};
 
 const CATALOG_FILE: &str = ".library-catalog.json";
-const CATALOG_VERSION: u32 = 1;
+const CATALOG_VERSION: u32 = 2;
 
 pub fn default_path() -> PathBuf {
     crate::store::app_data_dir().join(CATALOG_FILE)
@@ -77,6 +77,8 @@ impl Roots {
 struct RecordingEntry {
     dir: Option<Stamp>,
     meta: Option<Stamp>,
+    shots_dir: Option<Stamp>,
+    thumb: Option<Stamp>,
     item: RecordingItem,
     job: visuals::Job,
     thumb_version: Option<(PathBuf, u128)>,
@@ -206,7 +208,9 @@ fn build_recording(path: &Path) -> Option<RecordingEntry> {
     let meta = path.join("recording-meta.json");
     let dir_stamp = Stamp::of(path);
     let meta_stamp = Stamp::of(&meta);
+    let shots_dir = Stamp::of(&path.join("screenshots"));
     let item = crate::library::recording_at(path)?;
+    let thumb = item.thumbnail.as_deref().and_then(Stamp::of);
     let job = visuals::recording_job(
         ItemKey::Path(path.to_path_buf()),
         path.to_path_buf(),
@@ -216,71 +220,44 @@ fn build_recording(path: &Path) -> Option<RecordingEntry> {
     Some(RecordingEntry {
         dir: dir_stamp,
         meta: meta_stamp,
+        shots_dir,
+        thumb,
         item,
         job,
         thumb_version,
     })
 }
 
-fn refresh_studio_recording(path: &Path, entry: &mut RecordingEntry) {
-    let had_picture = entry.item.thumbnail.is_some();
-    let preview = path.join("screenshots/preview.jpg");
-    let thumbnail = if entry.item.audio_only {
-        None
-    } else if preview.is_file() {
-        Some(preview)
-    } else {
-        let display = crate::library::bundle_thumbnail_path(path);
-        display.is_file().then_some(display)
-    };
-    entry.item.thumbnail_version = thumbnail
-        .as_deref()
-        .and_then(crate::library::source_mtime_nanos);
-    let job_picture = thumbnail.is_some() || entry.item.audio_only;
-    let picture_changed = had_picture != (job_picture && !entry.item.audio_only);
-    entry.item.thumbnail = thumbnail;
-    if picture_changed {
-        entry.job = visuals::recording_job(
-            ItemKey::Path(path.to_path_buf()),
-            path.to_path_buf(),
-            job_picture,
-        );
-    }
-    entry.thumb_version = rec_thumb_version(&entry.item);
+fn recording_unchanged(path: &Path, entry: &RecordingEntry) -> bool {
+    entry.item.mode == RecordingMode::Studio
+        && entry.dir == Stamp::of(path)
+        && entry.meta == Stamp::of(&path.join("recording-meta.json"))
+        && entry.shots_dir == Stamp::of(&path.join("screenshots"))
+        && entry.thumb == entry.item.thumbnail.as_deref().and_then(Stamp::of)
 }
 
-fn scan_recordings(
-    catalog: &mut Catalog,
-    recordings_root: &[PathBuf],
-    dirty: &mut bool,
-) -> Vec<RecordingEntry> {
+fn scan_recordings(catalog: &mut Catalog, recordings_root: &[PathBuf], dirty: &mut bool) {
     let paths = recording_dirs(recordings_root);
-    let mut kept: BTreeMap<PathBuf, RecordingEntry> = BTreeMap::new();
-    let mut changed_paths: Vec<PathBuf> = Vec::new();
     let old_len = catalog.recordings.len();
     let mut old = std::mem::take(&mut catalog.recordings);
-    for path in &paths {
-        let meta = path.join("recording-meta.json");
-        let dir_stamp = Stamp::of(path);
-        let meta_stamp = Stamp::of(&meta);
-        let mut cached = old.remove(path);
-        let reusable = cached.as_ref().is_some_and(|entry| {
-            entry.dir == dir_stamp
-                && entry.meta == meta_stamp
-                && entry.item.mode == RecordingMode::Studio
-        });
-        if reusable {
-            if let Some(entry) = cached.as_mut() {
-                refresh_studio_recording(path, entry);
-                kept.insert(path.clone(), entry.clone());
+    let reusable = parallel_map(&paths, |path| {
+        old.get(path)
+            .is_some_and(|entry| recording_unchanged(path, entry))
+    });
+    let mut kept: BTreeMap<PathBuf, RecordingEntry> = BTreeMap::new();
+    let mut changed: Vec<PathBuf> = Vec::new();
+    for (path, reuse) in paths.into_iter().zip(reusable) {
+        if reuse {
+            if let Some(entry) = old.remove(&path) {
+                kept.insert(path, entry);
             }
         } else {
-            changed_paths.push(path.clone());
+            changed.push(path);
         }
     }
-    let built = parallel_map(&changed_paths, |path| build_recording(path));
-    let rebuilt = !changed_paths.is_empty();
-    for (path, entry) in changed_paths.into_iter().zip(built) {
+    let built = parallel_map(&changed, |path| build_recording(path));
+    let rebuilt = !changed.is_empty();
+    for (path, entry) in changed.into_iter().zip(built) {
         if let Some(entry) = entry {
             kept.insert(path, entry);
         }
@@ -289,7 +266,6 @@ fn scan_recordings(
         *dirty = true;
     }
     catalog.recordings = kept;
-    catalog.recordings.values().cloned().collect()
 }
 
 fn screenshot_bundles(dir: &Path) -> Vec<PathBuf> {
@@ -325,29 +301,36 @@ fn build_screenshot(bundle: &Path) -> Option<ScreenshotEntry> {
     })
 }
 
-fn scan_screenshots(catalog: &mut Catalog, dir: &Path, dirty: &mut bool) -> Vec<ScreenshotEntry> {
+fn screenshot_unchanged(bundle: &Path, entry: &ScreenshotEntry) -> bool {
+    if entry.dir != Stamp::of(bundle)
+        || entry.meta != Stamp::of(&bundle.join("recording-meta.json"))
+        || entry.png != Stamp::of(&entry.item.path)
+    {
+        return false;
+    }
+    if entry.item.thumbnail.as_deref() == Some(entry.item.path.as_path()) {
+        return true;
+    }
+    entry.thumb == entry.item.thumbnail.as_deref().and_then(Stamp::of)
+}
+
+fn scan_screenshots(catalog: &mut Catalog, dir: &Path, dirty: &mut bool) {
     let bundles = screenshot_bundles(dir);
     let old_len = catalog.screenshots.len();
     let mut old = std::mem::take(&mut catalog.screenshots);
+    let reusable = parallel_map(&bundles, |bundle| {
+        old.get(bundle)
+            .is_some_and(|entry| screenshot_unchanged(bundle, entry))
+    });
     let mut kept: BTreeMap<PathBuf, ScreenshotEntry> = BTreeMap::new();
     let mut changed: Vec<PathBuf> = Vec::new();
-    for bundle in &bundles {
-        let meta = bundle.join("recording-meta.json");
-        let dir_stamp = Stamp::of(bundle);
-        let meta_stamp = Stamp::of(&meta);
-        let cached = old.remove(bundle);
-        let reusable = cached.as_ref().is_some_and(|entry| {
-            entry.dir == dir_stamp
-                && entry.meta == meta_stamp
-                && entry.png == Stamp::of(&entry.item.path)
-                && entry.thumb == entry.item.thumbnail.as_deref().and_then(Stamp::of)
-        });
-        if reusable {
-            if let Some(entry) = cached {
-                kept.insert(bundle.clone(), entry);
+    for (bundle, reuse) in bundles.into_iter().zip(reusable) {
+        if reuse {
+            if let Some(entry) = old.remove(&bundle) {
+                kept.insert(bundle, entry);
             }
         } else {
-            changed.push(bundle.clone());
+            changed.push(bundle);
         }
     }
     let built = parallel_map(&changed, |bundle| build_screenshot(bundle));
@@ -361,7 +344,6 @@ fn scan_screenshots(catalog: &mut Catalog, dir: &Path, dirty: &mut bool) -> Vec<
         *dirty = true;
     }
     catalog.screenshots = kept;
-    catalog.screenshots.values().cloned().collect()
 }
 
 fn doc_names(library: &Library) -> Vec<String> {
@@ -406,32 +388,37 @@ fn build_doc(library: &Library, id: &str) -> Option<DocEntry> {
     })
 }
 
-fn scan_docs(catalog: &mut Catalog, library: &Library, dirty: &mut bool) -> Vec<DocEntry> {
+fn doc_unchanged(dir: &Path, entry: &DocEntry) -> bool {
+    if entry.damaged || entry.doc != Stamp::of(&dir.join(cap_meetings::library::DOC_FILE)) {
+        return false;
+    }
+    if entry.notes.is_some() {
+        entry.notes == Stamp::of(&dir.join(cap_meetings::library::NOTES_FILE))
+    } else {
+        entry.dir == Stamp::of(dir)
+    }
+}
+
+fn scan_docs(catalog: &mut Catalog, library: &Library, dirty: &mut bool) {
     let names = doc_names(library);
     let old_len = catalog.docs.len();
     let mut old = std::mem::take(&mut catalog.docs);
+    let dirs: Vec<(String, PathBuf)> = names
+        .into_iter()
+        .filter_map(|id| library.doc_dir(&id).ok().map(|dir| (id, dir)))
+        .collect();
+    let reusable = parallel_map(&dirs, |(id, dir)| {
+        old.get(id).is_some_and(|entry| doc_unchanged(dir, entry))
+    });
     let mut kept: BTreeMap<String, DocEntry> = BTreeMap::new();
     let mut changed: Vec<String> = Vec::new();
-    for id in &names {
-        let Ok(dir) = library.doc_dir(id) else {
-            continue;
-        };
-        let dir_stamp = Stamp::of(&dir);
-        let doc_stamp = Stamp::of(&dir.join(cap_meetings::library::DOC_FILE));
-        let notes_stamp = Stamp::of(&dir.join(cap_meetings::library::NOTES_FILE));
-        let cached = old.remove(id);
-        let reusable = cached.as_ref().is_some_and(|entry| {
-            !entry.damaged
-                && entry.dir == dir_stamp
-                && entry.doc == doc_stamp
-                && entry.notes == notes_stamp
-        });
-        if reusable {
-            if let Some(entry) = cached {
-                kept.insert(id.clone(), entry);
+    for ((id, _), reuse) in dirs.into_iter().zip(reusable) {
+        if reuse {
+            if let Some(entry) = old.remove(&id) {
+                kept.insert(id, entry);
             }
         } else {
-            changed.push(id.clone());
+            changed.push(id);
         }
     }
     let built = parallel_map(&changed, |id| build_doc(library, id));
@@ -445,7 +432,6 @@ fn scan_docs(catalog: &mut Catalog, library: &Library, dirty: &mut bool) -> Vec<
         *dirty = true;
     }
     catalog.docs = kept;
-    catalog.docs.values().cloned().collect()
 }
 
 fn upload_note(rec: &RecordingItem) -> Option<String> {
@@ -471,10 +457,10 @@ fn restore_item(item: &mut Item, meeting_app: &Option<String>) {
     item.meeting_app = meeting_app.as_deref().and_then(apps::app_by_id);
 }
 
-fn from_entries(
-    recordings: &[RecordingEntry],
-    screenshots: &[ScreenshotEntry],
-    docs: &[DocEntry],
+fn from_maps(
+    recordings: &BTreeMap<PathBuf, RecordingEntry>,
+    screenshots: &BTreeMap<PathBuf, ScreenshotEntry>,
+    docs: &BTreeMap<String, DocEntry>,
     folders: Vec<Folder>,
     folders_loaded: bool,
 ) -> Scan {
@@ -483,7 +469,7 @@ fn from_entries(
     let mut visual_jobs = Vec::new();
     let mut thumb_versions = Vec::new();
     let mut uploads = BTreeMap::new();
-    for entry in recordings {
+    for entry in recordings.values() {
         if let Some(note) = upload_note(&entry.item) {
             uploads.insert(entry.item.path.clone(), note);
         }
@@ -503,7 +489,7 @@ fn from_entries(
             },
         )));
     }
-    for entry in screenshots {
+    for entry in screenshots.values() {
         if let Some(version) = &entry.thumb_version {
             thumb_versions.push(version.clone());
         }
@@ -522,7 +508,7 @@ fn from_entries(
             },
         )));
     }
-    for entry in docs {
+    for entry in docs.values() {
         if let Some(job) = &entry.job {
             visual_jobs.push(job.clone());
         }
@@ -552,12 +538,17 @@ fn scan_in(library: Option<Library>, path: &Path, roots: Roots) -> Scan {
     let was_loaded = loaded.is_some();
     let mut catalog = loaded.unwrap_or_else(|| Catalog::empty(roots.clone()));
     let mut dirty = !was_loaded;
-    let recordings = scan_recordings(&mut catalog, &roots.recordings, &mut dirty);
-    let screenshots = scan_screenshots(&mut catalog, &roots.screenshots, &mut dirty);
-    let docs = match library.as_ref() {
+    scan_recordings(&mut catalog, &roots.recordings, &mut dirty);
+    scan_screenshots(&mut catalog, &roots.screenshots, &mut dirty);
+    match library.as_ref() {
         Some(library) => scan_docs(&mut catalog, library, &mut dirty),
-        None => Vec::new(),
-    };
+        None => {
+            if !catalog.docs.is_empty() {
+                catalog.docs.clear();
+                dirty = true;
+            }
+        }
+    }
     let (folders, folders_loaded) = match library.as_ref() {
         Some(library) => load::read_folders_once(|| library.folders()),
         None => (Vec::new(), false),
@@ -570,7 +561,13 @@ fn scan_in(library: Option<Library>, path: &Path, roots: Roots) -> Scan {
     if dirty {
         catalog.write(path);
     }
-    from_entries(&recordings, &screenshots, &docs, folders, folders_loaded)
+    from_maps(
+        &catalog.recordings,
+        &catalog.screenshots,
+        &catalog.docs,
+        folders,
+        folders_loaded,
+    )
 }
 
 /// The last saved scan, without touching the filesystem beyond reading the
@@ -582,15 +579,12 @@ pub fn warm(library: Option<Library>, path: &Path) -> Option<Scan> {
 
 fn warm_in(library: Option<Library>, path: &Path, roots: Roots) -> Option<Scan> {
     let catalog = Catalog::read(path, &roots)?;
-    let recordings: Vec<_> = catalog.recordings.values().cloned().collect();
-    let screenshots: Vec<_> = catalog.screenshots.values().cloned().collect();
-    let docs: Vec<_> = catalog.docs.values().cloned().collect();
     let _ = library;
-    Some(from_entries(
-        &recordings,
-        &screenshots,
-        &docs,
-        catalog.folders,
+    Some(from_maps(
+        &catalog.recordings,
+        &catalog.screenshots,
+        &catalog.docs,
+        catalog.folders.clone(),
         catalog.folders_loaded,
     ))
 }
@@ -605,7 +599,7 @@ mod tests {
         std::fs::write(
             bundle.join("recording-meta.json"),
             serde_json::json!({
-                "prettyName": pretty,
+                "pretty_name": pretty,
                 "segments": [],
                 "status": {"status": "Complete"},
             })
