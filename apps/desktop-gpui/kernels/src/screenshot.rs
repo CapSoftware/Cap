@@ -1015,6 +1015,348 @@ fn nearest_sample(output: u32, input: u32, output_size: u32) -> u32 {
     sample.clamp(0, i64::from(input) - 1) as u32
 }
 
+#[inline]
+fn fill_rgba_zeroed(dst: &mut [u8], fill: [u8; 4]) {
+    if fill == [0, 0, 0, 0] {
+        return;
+    }
+    for px in dst.as_chunks_mut::<4>().0 {
+        *px = fill;
+    }
+}
+
+pub fn copy_overlap(
+    dst: &mut [u8],
+    (dst_w, dst_h): (usize, usize),
+    src: &[u8],
+    (src_w, src_h): (usize, usize),
+    (dx, dy): (i128, i128),
+) -> Option<(usize, usize, usize, usize)> {
+    let dw = dst_w as i128;
+    let dh = dst_h as i128;
+    let sw = src_w as i128;
+    let sh = src_h as i128;
+
+    let ox_start = dx.clamp(0, dw) as usize;
+    let ox_end = (dx + sw).clamp(0, dw) as usize;
+    let oy_start = dy.clamp(0, dh) as usize;
+    let oy_end = (dy + sh).clamp(0, dh) as usize;
+
+    if ox_start >= ox_end || oy_start >= oy_end {
+        return None;
+    }
+
+    let sx_start = (ox_start as i128 - dx) as usize;
+    let sy_start = (oy_start as i128 - dy) as usize;
+    let copy_bytes = (ox_end - ox_start).checked_mul(4)?;
+    let dst_stride = dst_w.checked_mul(4)?;
+    let src_stride = src_w.checked_mul(4)?;
+    if dst.len() < dst_h.checked_mul(dst_stride)? || src.len() < src_h.checked_mul(src_stride)? {
+        return None;
+    }
+
+    let mut src_off = sy_start * src_stride + sx_start * 4;
+    let mut dst_off = oy_start * dst_stride + ox_start * 4;
+    for _ in oy_start..oy_end {
+        dst[dst_off..dst_off + copy_bytes].copy_from_slice(&src[src_off..src_off + copy_bytes]);
+        src_off += src_stride;
+        dst_off += dst_stride;
+    }
+
+    Some((ox_start, ox_end, oy_start, oy_end))
+}
+
+pub fn crop_or_expand(
+    src: &[u8],
+    (src_w, src_h): (u32, u32),
+    (x, y, width, height): (i64, i64, u32, u32),
+    fill: [u8; 4],
+) -> (u32, u32, Vec<u8>) {
+    let out_w = width.max(1);
+    let out_h = height.max(1);
+    let (ow, oh) = (out_w as usize, out_h as usize);
+    let mut buf = vec![0u8; ow * oh * 4];
+
+    let Some((ox_start, ox_end, oy_start, oy_end)) = copy_overlap(
+        &mut buf,
+        (ow, oh),
+        src,
+        (src_w as usize, src_h as usize),
+        (-i128::from(x), -i128::from(y)),
+    ) else {
+        fill_rgba_zeroed(&mut buf, fill);
+        return (out_w, out_h, buf);
+    };
+
+    if fill != [0, 0, 0, 0] {
+        let stride = ow * 4;
+        if oy_start > 0 {
+            fill_rgba_zeroed(&mut buf[..oy_start * stride], fill);
+        }
+        if oy_end < oh {
+            fill_rgba_zeroed(&mut buf[oy_end * stride..], fill);
+        }
+        if ox_start > 0 || ox_end < ow {
+            let left_bytes = ox_start * 4;
+            let right_start = ox_end * 4;
+            for row in buf[oy_start * stride..oy_end * stride].chunks_exact_mut(stride) {
+                if left_bytes > 0 {
+                    fill_rgba_zeroed(&mut row[..left_bytes], fill);
+                }
+                if right_start < stride {
+                    fill_rgba_zeroed(&mut row[right_start..], fill);
+                }
+            }
+        }
+    }
+
+    (out_w, out_h, buf)
+}
+
+#[inline]
+fn differs_bytes(px: &[u8; 4], bg: [u8; 4], threshold: u8) -> bool {
+    px[0].abs_diff(bg[0]) > threshold
+        || px[1].abs_diff(bg[1]) > threshold
+        || px[2].abs_diff(bg[2]) > threshold
+        || px[3].abs_diff(bg[3]) > threshold
+}
+
+#[inline]
+fn find_first_diff_scalar(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    row.as_chunks::<4>()
+        .0
+        .iter()
+        .position(|px| differs_bytes(px, bg, threshold))
+}
+
+#[inline]
+fn find_last_diff_scalar(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    row.as_chunks::<4>()
+        .0
+        .iter()
+        .rposition(|px| differs_bytes(px, bg, threshold))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn find_first_diff_avx2(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    use std::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+        _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_subs_epu8,
+    };
+
+    let bg_v = _mm256_set1_epi32(i32::from_ne_bytes(bg));
+    let thresh_v = _mm256_set1_epi8(threshold as i8);
+    let zero = _mm256_setzero_si256();
+
+    let mut offset = 0usize;
+    let len = row.len();
+    while offset + 32 <= len {
+        // SAFETY: `offset + 32 <= row.len()` guarantees 32 readable bytes at `row.as_ptr().add(offset)`.
+        let px = unsafe { _mm256_loadu_si256(row.as_ptr().add(offset).cast()) };
+        let diff = _mm256_or_si256(_mm256_subs_epu8(px, bg_v), _mm256_subs_epu8(bg_v, px));
+        let over = _mm256_subs_epu8(diff, thresh_v);
+        let eq_zero = _mm256_cmpeq_epi8(over, zero);
+        let mask = (!_mm256_movemask_epi8(eq_zero)) as u32;
+        if mask != 0 {
+            return Some((offset + mask.trailing_zeros() as usize) / 4);
+        }
+        offset += 32;
+    }
+
+    find_first_diff_scalar(&row[offset..], bg, threshold).map(|rel| offset / 4 + rel)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn find_last_diff_avx2(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    use std::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+        _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_subs_epu8,
+    };
+
+    let bg_v = _mm256_set1_epi32(i32::from_ne_bytes(bg));
+    let thresh_v = _mm256_set1_epi8(threshold as i8);
+    let zero = _mm256_setzero_si256();
+
+    let mut end = row.len();
+    while end >= 32 {
+        end -= 32;
+        // SAFETY: `end + 32 <= row.len()` guarantees 32 readable bytes at `row.as_ptr().add(end)`.
+        let px = unsafe { _mm256_loadu_si256(row.as_ptr().add(end).cast()) };
+        let diff = _mm256_or_si256(_mm256_subs_epu8(px, bg_v), _mm256_subs_epu8(bg_v, px));
+        let over = _mm256_subs_epu8(diff, thresh_v);
+        let eq_zero = _mm256_cmpeq_epi8(over, zero);
+        let mask = (!_mm256_movemask_epi8(eq_zero)) as u32;
+        if mask != 0 {
+            let byte_in_chunk = 31 - mask.leading_zeros() as usize;
+            return Some((end + byte_in_chunk) / 4);
+        }
+    }
+
+    find_last_diff_scalar(&row[..end], bg, threshold)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn find_first_diff_neon(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    use std::arch::aarch64::{
+        vabdq_u8, vcgtq_u8, vdupq_n_u8, vdupq_n_u32, vld1q_u8, vmaxvq_u8, vreinterpretq_u8_u32,
+    };
+
+    let bg_v = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes(bg)));
+    let thresh_v = vdupq_n_u8(threshold);
+
+    let mut offset = 0usize;
+    let len = row.len();
+    while offset + 16 <= len {
+        // SAFETY: `offset + 16 <= row.len()` guarantees 16 readable bytes at `row.as_ptr().add(offset)`.
+        let px = unsafe { vld1q_u8(row.as_ptr().add(offset)) };
+        let gt = vcgtq_u8(vabdq_u8(px, bg_v), thresh_v);
+        if vmaxvq_u8(gt) != 0 {
+            return find_first_diff_scalar(&row[offset..offset + 16], bg, threshold)
+                .map(|rel| offset / 4 + rel);
+        }
+        offset += 16;
+    }
+
+    find_first_diff_scalar(&row[offset..], bg, threshold).map(|rel| offset / 4 + rel)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn find_last_diff_neon(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    use std::arch::aarch64::{
+        vabdq_u8, vcgtq_u8, vdupq_n_u8, vdupq_n_u32, vld1q_u8, vmaxvq_u8, vreinterpretq_u8_u32,
+    };
+
+    let bg_v = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes(bg)));
+    let thresh_v = vdupq_n_u8(threshold);
+
+    let mut end = row.len();
+    while end >= 16 {
+        end -= 16;
+        // SAFETY: `end + 16 <= row.len()` guarantees 16 readable bytes at `row.as_ptr().add(end)`.
+        let px = unsafe { vld1q_u8(row.as_ptr().add(end)) };
+        let gt = vcgtq_u8(vabdq_u8(px, bg_v), thresh_v);
+        if vmaxvq_u8(gt) != 0 {
+            return find_last_diff_scalar(&row[end..end + 16], bg, threshold)
+                .map(|rel| end / 4 + rel);
+        }
+    }
+
+    find_last_diff_scalar(&row[..end], bg, threshold)
+}
+
+#[inline]
+fn find_first_diff(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was verified by `is_x86_feature_detected!`.
+            return unsafe { find_first_diff_avx2(row, bg, threshold) };
+        }
+        find_first_diff_scalar(row, bg, threshold)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64 targets.
+        unsafe { find_first_diff_neon(row, bg, threshold) }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        find_first_diff_scalar(row, bg, threshold)
+    }
+}
+
+#[inline]
+fn find_last_diff(row: &[u8], bg: [u8; 4], threshold: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was verified by `is_x86_feature_detected!`.
+            return unsafe { find_last_diff_avx2(row, bg, threshold) };
+        }
+        find_last_diff_scalar(row, bg, threshold)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64 targets.
+        unsafe { find_last_diff_neon(row, bg, threshold) }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        find_last_diff_scalar(row, bg, threshold)
+    }
+}
+
+pub fn content_bounds(
+    rgba: &[u8],
+    (w, h): (u32, u32),
+    background: [u8; 4],
+    threshold: u8,
+) -> Option<(u32, u32, u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (width, height) = (w as usize, h as usize);
+    let stride = width.checked_mul(4)?;
+    if rgba.len() < height.checked_mul(stride)? {
+        return None;
+    }
+
+    let mut top = height;
+    let mut left = width;
+    let mut right = 0usize;
+    for y in 0..height {
+        let row = &rgba[y * stride..(y + 1) * stride];
+        if let Some(first_x) = find_first_diff(row, background, threshold) {
+            top = y;
+            left = first_x;
+            right = find_last_diff(&row[first_x * 4..], background, threshold)
+                .map_or(first_x + 1, |rel| first_x + rel + 1);
+            break;
+        }
+    }
+    if top == height {
+        return None;
+    }
+
+    let mut bottom = top + 1;
+    for y in (top + 1..height).rev() {
+        let row = &rgba[y * stride..(y + 1) * stride];
+        if let Some(first_x) = find_first_diff(row, background, threshold) {
+            bottom = y + 1;
+            left = left.min(first_x);
+            if right < width
+                && let Some(rel) = find_last_diff(&row[right * 4..], background, threshold)
+            {
+                right += rel + 1;
+            }
+            break;
+        }
+    }
+
+    for y in (top + 1)..bottom.saturating_sub(1) {
+        if left == 0 && right == width {
+            break;
+        }
+        let row = &rgba[y * stride..(y + 1) * stride];
+        if left > 0
+            && let Some(x) = find_first_diff(&row[..left * 4], background, threshold)
+        {
+            left = x;
+        }
+        if right < width
+            && let Some(rel) = find_last_diff(&row[right * 4..], background, threshold)
+        {
+            right += rel + 1;
+        }
+    }
+
+    Some((left as u32, top as u32, (right - left) as u32, (bottom - top) as u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2190,6 +2532,87 @@ mod tests {
                 ref_ink_height(&rgba, w as usize * 4, region),
                 "case {case}"
             );
+        }
+    }
+
+    #[test]
+    fn content_bounds_matches_scalar_across_widths_and_edges() {
+        fn reference(
+            rgba: &[u8],
+            (w, h): (u32, u32),
+            bg: [u8; 4],
+            threshold: u8,
+        ) -> Option<(u32, u32, u32, u32)> {
+            let (mut left, mut top, mut right, mut bottom) = (w, h, 0u32, 0u32);
+            for y in 0..h {
+                for x in 0..w {
+                    let off = ((y * w + x) * 4) as usize;
+                    if (0..4).any(|c| rgba[off + c].abs_diff(bg[c]) > threshold) {
+                        left = left.min(x);
+                        top = top.min(y);
+                        right = right.max(x + 1);
+                        bottom = bottom.max(y + 1);
+                    }
+                }
+            }
+            (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+        }
+
+        let bg = [30u8, 40, 50, 255];
+        assert_eq!(content_bounds(&[], (0, 0), bg, 24), None);
+        for w in 1u32..=40 {
+            let mut rgba: Vec<u8> = (0..w * 3).flat_map(|_| bg).collect();
+            assert_eq!(content_bounds(&rgba, (w, 3), bg, 24), None);
+
+            let mid = ((w + w / 2) * 4) as usize;
+            rgba[mid..mid + 4].copy_from_slice(&[54, 16, 74, 231]);
+            assert_eq!(content_bounds(&rgba, (w, 3), bg, 24), None);
+
+            let end = ((2 * w + (w - 1)) * 4) as usize;
+            rgba[end..end + 4].copy_from_slice(&[30, 40, 50, 230]);
+            assert_eq!(
+                content_bounds(&rgba, (w, 3), bg, 24),
+                reference(&rgba, (w, 3), bg, 24)
+            );
+        }
+    }
+
+    #[test]
+    fn crop_or_expand_matches_pixel_copy_across_overlaps() {
+        let (sw, sh) = (23u32, 17u32);
+        let src = gradient(sw, sh);
+        for fill in [[0, 0, 0, 0], [12, 34, 56, 255]] {
+            for rect in [
+                (0, 0, 23, 17),
+                (4, 3, 12, 9),
+                (-5, -4, 33, 25),
+                (-3, 5, 15, 18),
+                (10, -2, 20, 12),
+                (50, 50, 10, 10),
+                (-50, -50, 8, 8),
+                (5, 5, 0, 0),
+            ] {
+                let (ow, oh, actual) = crop_or_expand(&src, (sw, sh), rect, fill);
+                let (ew, eh) = (rect.2.max(1), rect.3.max(1));
+                assert_eq!((ow, oh), (ew, eh));
+                let mut expected: Vec<u8> = (0..ew * eh).flat_map(|_| fill).collect();
+                for sy in 0..sh {
+                    let dy = i64::from(sy) - rect.1;
+                    if dy < 0 || dy >= i64::from(eh) {
+                        continue;
+                    }
+                    for sx in 0..sw {
+                        let dx = i64::from(sx) - rect.0;
+                        if dx < 0 || dx >= i64::from(ew) {
+                            continue;
+                        }
+                        let so = ((sy * sw + sx) * 4) as usize;
+                        let doff = ((dy as u32 * ew + dx as u32) * 4) as usize;
+                        expected[doff..doff + 4].copy_from_slice(&src[so..so + 4]);
+                    }
+                }
+                assert_eq!(actual, expected, "fill={fill:?} rect={rect:?}");
+            }
         }
     }
 }
