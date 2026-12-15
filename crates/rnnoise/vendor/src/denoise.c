@@ -230,6 +230,7 @@ struct RNNModel {
   void *blob;
   int blob_len;
   FILE *file;
+  WeightArray *weights;
 };
 
 RNNModel *rnnoise_model_from_buffer(const void *ptr, int len) {
@@ -239,6 +240,8 @@ RNNModel *rnnoise_model_from_buffer(const void *ptr, int len) {
   model->blob = NULL;
   model->const_blob = ptr;
   model->blob_len = len;
+  model->weights = NULL;
+  parse_weights(&model->weights, ptr, len);
   return model;
 }
 
@@ -254,6 +257,7 @@ RNNModel *rnnoise_model_from_file(FILE *f) {
   RNNModel *model;
   model = malloc(sizeof(*model));
   model->file = NULL;
+  model->weights = NULL;
 
   fseek(f, 0, SEEK_END);
   model->blob_len = ftell(f);
@@ -266,12 +270,14 @@ RNNModel *rnnoise_model_from_file(FILE *f) {
     rnnoise_model_free(model);
     return NULL;
   }
+  parse_weights(&model->weights, model->blob, model->blob_len);
   return model;
 }
 
 void rnnoise_model_free(RNNModel *model) {
   if (model->file != NULL) fclose(model->file);
   if (model->blob != NULL) free(model->blob);
+  if (model->weights != NULL) opus_free(model->weights);
   free(model);
 }
 
@@ -287,14 +293,18 @@ int rnnoise_init(DenoiseState *st, RNNModel *model) {
   memset(st, 0, sizeof(*st));
 #if !TRAINING
   if (model != NULL) {
-    WeightArray *list;
-    int ret = 1;
-    parse_weights(&list, model->blob ? model->blob : model->const_blob, model->blob_len);
-    if (list != NULL) {
-      ret = init_rnnoise(&st->model, list);
-      opus_free(list);
+    if (model->weights != NULL) {
+      if (init_rnnoise(&st->model, model->weights) != 0) return -1;
+    } else {
+      WeightArray *list;
+      int ret = 1;
+      parse_weights(&list, model->blob ? model->blob : model->const_blob, model->blob_len);
+      if (list != NULL) {
+        ret = init_rnnoise(&st->model, list);
+        opus_free(list);
+      }
+      if (ret != 0) return -1;
     }
-    if (ret != 0) return -1;
   }
 #ifndef USE_WEIGHTS_FILE
   else {
