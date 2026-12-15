@@ -386,18 +386,7 @@ impl PreviewCursorCache {
         project: &ProjectConfiguration,
         shared: Option<&CursorTimelineMemo>,
     ) -> Option<Arc<PrecomputedCursorTimeline>> {
-        if project.cursor.raw
-            && !project.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|style| {
-                    style.is_active_at(style.start)
-                        && style
-                            .overrides
-                            .cursor
-                            .as_ref()
-                            .is_some_and(|cursor| !cursor.raw)
-                })
-            })
-        {
+        if project.cursor.raw && !project.reveals_non_raw_cursor_at_start() {
             self.entries.clear();
             return None;
         }
@@ -452,7 +441,9 @@ fn refresh_project_snapshot(
         if !project.has_changed() {
             return None;
         }
-        Arc::new(project.clone())
+        let refreshed = Arc::new(project.clone());
+        cap_project::register_project_snapshot(&refreshed);
+        refreshed
     };
     Some(std::mem::replace(snapshot, refreshed))
 }
@@ -564,15 +555,7 @@ fn wants_hover_analysis(project: &ProjectConfiguration) -> bool {
     let wants = |cursor: &cap_project::CursorConfiguration| {
         cap_rendering::CursorAnchors::from_config(cursor).hover
     };
-    wants(&project.cursor)
-        || project.timeline.as_ref().is_some_and(|timeline| {
-            timeline
-                .style_segments
-                .iter()
-                .filter(|style| style.is_active_at(style.start))
-                .filter_map(|style| style.overrides.cursor.as_ref())
-                .any(wants)
-        })
+    wants(&project.cursor) || project.any_cursor_override_active_at_start(wants)
 }
 
 fn now_ms() -> u64 {
@@ -1569,6 +1552,7 @@ impl EditorInstance {
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
+            cap_project::register_project_snapshot(&project);
             let mut zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
             let mut outgoing_zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
             let has_source_video = self

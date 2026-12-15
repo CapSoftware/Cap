@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     io::Write,
     ops::{Add, Div, Mul, Sub, SubAssign},
@@ -1316,6 +1316,10 @@ impl CursorConfiguration {
 
     pub fn cursor_type(&self) -> &CursorType {
         &self.r#type
+    }
+    pub fn with_size(mut self, size: u32) -> Self {
+        self.size = size;
+        self
     }
 
     pub fn set_cursor_type(&mut self, cursor_type: CursorType) {
@@ -3989,64 +3993,513 @@ impl Default for ProjectConfiguration {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleSelection {
+    pub background: Option<usize>,
+    pub camera: Option<usize>,
+    pub cursor: Option<usize>,
+    pub camera_only_padding: Option<usize>,
+}
+
+impl StyleSelection {
+    fn indices(self) -> [Option<usize>; 3] {
+        [self.background, self.camera, self.cursor]
+    }
+
+    fn is_unstyled(self) -> bool {
+        self.background.is_none() && self.camera.is_none() && self.cursor.is_none()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct StyleIndex {
+    starts: Vec<f64>,
+    selections: Vec<StyleSelection>,
+    reveals_camera_at_start: bool,
+    has_enabled_visible_cursor: bool,
+    reveals_non_raw_cursor_at_start: bool,
+    cursor_overrides_at_start: Vec<usize>,
+}
+
+type StyleKey = (u32, u64, usize);
+
+fn normalized_start_bits(start: f64) -> u64 {
+    if start == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        start.to_bits()
+    }
+}
+
+fn style_key(track: u32, start: f64, index: usize) -> StyleKey {
+    (track, normalized_start_bits(start), index)
+}
+
+impl StyleIndex {
+    pub fn from_project(project: &ProjectConfiguration) -> Self {
+        let segments = project
+            .timeline
+            .as_ref()
+            .map_or(&[][..], |timeline| timeline.style_segments.as_slice());
+        Self::from_segments(segments)
+    }
+
+    pub fn from_segments(segments: &[StyleSegment]) -> Self {
+        let mut index = Self::default();
+        let mut coords: Vec<f64> = Vec::new();
+        let mut events: Vec<(f64, bool, usize)> = Vec::new();
+        for (segment_index, segment) in segments.iter().enumerate() {
+            if segment.enabled
+                && segment.start.is_finite()
+                && segment.end.is_finite()
+                && segment.start >= 0.0
+                && segment.end > segment.start
+            {
+                let start = if segment.start == 0.0 {
+                    0.0
+                } else {
+                    segment.start
+                };
+                let end = segment.end;
+                coords.push(start);
+                coords.push(end);
+                events.push((start, true, segment_index));
+                events.push((end, false, segment_index));
+            }
+            if segment.enabled
+                && segment
+                    .overrides
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| !cursor.hide)
+            {
+                index.has_enabled_visible_cursor = true;
+            }
+            if segment.is_active_at(segment.start) {
+                if segment
+                    .overrides
+                    .camera
+                    .as_ref()
+                    .is_some_and(|camera| !camera.hide)
+                {
+                    index.reveals_camera_at_start = true;
+                }
+                if let Some(cursor) = segment.overrides.cursor.as_ref() {
+                    index.cursor_overrides_at_start.push(segment_index);
+                    index.reveals_non_raw_cursor_at_start |= !cursor.raw;
+                }
+            }
+        }
+        if events.is_empty() {
+            return index;
+        }
+        coords.push(0.0);
+        coords.sort_by(f64::total_cmp);
+        coords.dedup();
+        events.sort_by(|left, right| left.0.total_cmp(&right.0));
+
+        let mut background = BTreeSet::<StyleKey>::new();
+        let mut camera = BTreeSet::<StyleKey>::new();
+        let mut cursor = BTreeSet::<StyleKey>::new();
+        let mut padding = BTreeSet::<StyleKey>::new();
+        let mut event_index = 0;
+        for &coord in &coords {
+            while event_index < events.len() && events[event_index].0.total_cmp(&coord).is_eq() {
+                let (_, is_start, segment_index) = events[event_index];
+                let segment = &segments[segment_index];
+                let key = style_key(segment.track, segment.start, segment_index);
+                let update = |set: &mut BTreeSet<StyleKey>, present: bool, key: StyleKey| match (
+                    present, is_start,
+                ) {
+                    (true, true) => {
+                        set.insert(key);
+                    }
+                    (true, false) => {
+                        set.remove(&key);
+                    }
+                    _ => {}
+                };
+                update(&mut background, segment.overrides.background.is_some(), key);
+                update(&mut camera, segment.overrides.camera.is_some(), key);
+                update(&mut cursor, segment.overrides.cursor.is_some(), key);
+                update(
+                    &mut padding,
+                    segment
+                        .overrides
+                        .camera_only_padding
+                        .is_some_and(f64::is_finite),
+                    key,
+                );
+                event_index += 1;
+            }
+            let winner = |set: &BTreeSet<StyleKey>| set.last().map(|&(_, _, segment)| segment);
+            index.selections.push(StyleSelection {
+                background: winner(&background),
+                camera: winner(&camera),
+                cursor: winner(&cursor),
+                camera_only_padding: winner(&padding),
+            });
+        }
+        index.starts = coords;
+        index
+    }
+
+    pub fn selection_at(&self, time: f64) -> StyleSelection {
+        if self.starts.is_empty() || !time.is_finite() || time < 0.0 {
+            return StyleSelection::default();
+        }
+        let next = self.starts.partition_point(|&start| start <= time);
+        next.checked_sub(1)
+            .and_then(|index| self.selections.get(index))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn reveals_camera_at_start(&self) -> bool {
+        self.reveals_camera_at_start
+    }
+
+    pub fn has_enabled_visible_cursor(&self) -> bool {
+        self.has_enabled_visible_cursor
+    }
+
+    pub fn reveals_non_raw_cursor_at_start(&self) -> bool {
+        self.reveals_non_raw_cursor_at_start
+    }
+
+    pub fn cursor_overrides_at_start(&self) -> &[usize] {
+        &self.cursor_overrides_at_start
+    }
+}
+
+struct StyleSnapshotEntry {
+    source: Weak<ProjectConfiguration>,
+    index: Arc<StyleIndex>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct StyleSnapshotRegistry {
+    next_generation: u64,
+    entries: HashMap<usize, StyleSnapshotEntry>,
+}
+
+static STYLE_SNAPSHOTS: LazyLock<Mutex<StyleSnapshotRegistry>> =
+    LazyLock::new(|| Mutex::new(StyleSnapshotRegistry::default()));
+
+const MAX_STYLE_SNAPSHOTS: usize = 128;
+
+pub fn register_project_snapshot(project: &Arc<ProjectConfiguration>) -> Arc<StyleIndex> {
+    let key = Arc::as_ptr(project) as usize;
+    {
+        let registry = STYLE_SNAPSHOTS.lock().unwrap();
+        if let Some(entry) = registry.entries.get(&key)
+            && entry
+                .source
+                .upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, project))
+        {
+            return Arc::clone(&entry.index);
+        }
+    }
+    let index = Arc::new(StyleIndex::from_project(project));
+    let mut registry = STYLE_SNAPSHOTS.lock().unwrap();
+    if let Some(entry) = registry.entries.get(&key)
+        && entry
+            .source
+            .upgrade()
+            .is_some_and(|existing| Arc::ptr_eq(&existing, project))
+    {
+        return Arc::clone(&entry.index);
+    }
+    registry.next_generation = registry.next_generation.wrapping_add(1);
+    let generation = registry.next_generation;
+    if registry.entries.len() >= MAX_STYLE_SNAPSHOTS {
+        registry
+            .entries
+            .retain(|_, entry| entry.source.strong_count() > 0);
+        while registry.entries.len() >= MAX_STYLE_SNAPSHOTS {
+            let Some(oldest) = registry
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.generation)
+                .map(|(&key, _)| key)
+            else {
+                break;
+            };
+            registry.entries.remove(&oldest);
+        }
+    }
+    registry.entries.insert(
+        key,
+        StyleSnapshotEntry {
+            source: Arc::downgrade(project),
+            index: Arc::clone(&index),
+            generation,
+        },
+    );
+    index
+}
+
+fn snapshot_arc(project: &ProjectConfiguration) -> Option<Arc<ProjectConfiguration>> {
+    let key = project as *const ProjectConfiguration as usize;
+    let registry = STYLE_SNAPSHOTS.lock().unwrap();
+    let entry = registry.entries.get(&key)?;
+    let source = entry.source.upgrade()?;
+    std::ptr::eq(Arc::as_ptr(&source), project).then_some(source)
+}
+
+pub fn project_snapshot(project: &ProjectConfiguration) -> Option<Arc<ProjectConfiguration>> {
+    snapshot_arc(project)
+}
+
+fn snapshot_index(project: &ProjectConfiguration) -> Option<Arc<StyleIndex>> {
+    let key = project as *const ProjectConfiguration as usize;
+    let registry = STYLE_SNAPSHOTS.lock().unwrap();
+    let entry = registry.entries.get(&key)?;
+    let source = entry.source.upgrade()?;
+    std::ptr::eq(Arc::as_ptr(&source), project).then(|| Arc::clone(&entry.index))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StyleView<'a> {
+    base: &'a ProjectConfiguration,
+    selection: StyleSelection,
+}
+
+impl<'a> StyleView<'a> {
+    pub fn new(base: &'a ProjectConfiguration, selection: StyleSelection) -> Self {
+        Self { base, selection }
+    }
+
+    pub fn base(self) -> &'a ProjectConfiguration {
+        self.base
+    }
+
+    pub fn selection(self) -> StyleSelection {
+        self.selection
+    }
+
+    pub fn is_unstyled(self) -> bool {
+        self.selection.is_unstyled()
+    }
+
+    fn segment_override<T>(
+        self,
+        segment_index: Option<usize>,
+        select: impl Fn(&'a StyleOverrides) -> Option<&'a T>,
+    ) -> Option<&'a T> {
+        let timeline = self.base.timeline.as_ref()?;
+        let segment = timeline.style_segments.get(segment_index?)?;
+        select(&segment.overrides)
+    }
+
+    pub fn background(self) -> &'a BackgroundConfiguration {
+        self.segment_override(self.selection.background, |overrides| {
+            overrides.background.as_ref()
+        })
+        .unwrap_or(&self.base.background)
+    }
+
+    pub fn camera(self) -> &'a Camera {
+        self.segment_override(self.selection.camera, |overrides| overrides.camera.as_ref())
+            .unwrap_or(&self.base.camera)
+    }
+
+    pub fn cursor(self) -> &'a CursorConfiguration {
+        self.segment_override(self.selection.cursor, |overrides| overrides.cursor.as_ref())
+            .unwrap_or(&self.base.cursor)
+    }
+
+    pub fn cursor_only_padding(self) -> f64 {
+        self.segment_override(self.selection.camera_only_padding, |overrides| {
+            overrides
+                .camera_only_padding
+                .as_ref()
+                .filter(|padding| padding.is_finite())
+        })
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 40.0)
+    }
+
+    pub fn to_owned_configuration(self) -> ProjectConfiguration {
+        let mut configuration = self.base.clone();
+        if !self.is_unstyled() {
+            configuration.background = self.background().clone();
+            configuration.camera = self.camera().clone();
+            configuration.cursor = self.cursor().clone();
+        }
+        configuration
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StyledProject {
+    base: Arc<ProjectConfiguration>,
+    selection: StyleSelection,
+}
+
+impl StyledProject {
+    pub fn new(base: Arc<ProjectConfiguration>, selection: StyleSelection) -> Self {
+        Self { base, selection }
+    }
+
+    pub fn base(&self) -> &ProjectConfiguration {
+        &self.base
+    }
+
+    pub fn base_arc(&self) -> &Arc<ProjectConfiguration> {
+        &self.base
+    }
+
+    pub fn selection(&self) -> StyleSelection {
+        self.selection
+    }
+
+    pub fn view(&self) -> StyleView<'_> {
+        StyleView::new(&self.base, self.selection)
+    }
+
+    pub fn background(&self) -> &BackgroundConfiguration {
+        self.view().background()
+    }
+
+    pub fn camera(&self) -> &Camera {
+        self.view().camera()
+    }
+
+    pub fn cursor(&self) -> &CursorConfiguration {
+        self.view().cursor()
+    }
+
+    pub fn config_mut(&mut self) -> &mut ProjectConfiguration {
+        self.selection = StyleSelection::default();
+        Arc::make_mut(&mut self.base)
+    }
+}
+
+impl std::ops::Deref for StyledProject {
+    type Target = ProjectConfiguration;
+
+    fn deref(&self) -> &ProjectConfiguration {
+        &self.base
+    }
+}
+
+impl std::ops::Deref for StyleView<'_> {
+    type Target = ProjectConfiguration;
+
+    fn deref(&self) -> &ProjectConfiguration {
+        self.base
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ProjectStyleCache {
-    cached: Mutex<Option<CachedStyle>>,
+    cached: Mutex<ProjectStyleCacheState>,
+}
+
+#[derive(Debug, Default)]
+struct ProjectStyleCacheState {
+    source: Option<Weak<ProjectConfiguration>>,
+    index: Option<Arc<StyleIndex>>,
+    snapshot: Vec<CachedStyle>,
 }
 
 #[derive(Debug)]
 struct CachedStyle {
-    source: Weak<ProjectConfiguration>,
     styles: [Option<usize>; 3],
     project: Arc<ProjectConfiguration>,
 }
 
-impl CachedStyle {
-    fn matches(&self, source: &Weak<ProjectConfiguration>, styles: [Option<usize>; 3]) -> bool {
-        self.source.ptr_eq(source) && self.styles == styles
-    }
-}
-
 impl ProjectStyleCache {
+    fn source_matches(
+        source: &Option<Weak<ProjectConfiguration>>,
+        project: &Arc<ProjectConfiguration>,
+    ) -> bool {
+        source.as_ref().is_some_and(|cached| {
+            cached
+                .upgrade()
+                .is_some_and(|source| Arc::ptr_eq(&source, project))
+        })
+    }
+
+    pub fn style_index(&self, project: &Arc<ProjectConfiguration>) -> Arc<StyleIndex> {
+        {
+            let cached = self.cached.lock().unwrap();
+            if Self::source_matches(&cached.source, project)
+                && let Some(index) = cached.index.as_ref()
+            {
+                return Arc::clone(index);
+            }
+        }
+        let index = register_project_snapshot(project);
+        let mut cached = self.cached.lock().unwrap();
+        if Self::source_matches(&cached.source, project) {
+            if let Some(existing) = cached.index.as_ref() {
+                return Arc::clone(existing);
+            }
+            cached.index = Some(Arc::clone(&index));
+        } else {
+            cached.source = Some(Arc::downgrade(project));
+            cached.index = Some(Arc::clone(&index));
+            cached.snapshot.clear();
+        }
+        index
+    }
+
+    pub fn resolve_view<'a>(
+        &self,
+        project: &'a Arc<ProjectConfiguration>,
+        time: f64,
+    ) -> StyleView<'a> {
+        let index = self.style_index(project);
+        StyleView::new(project, index.selection_at(time))
+    }
+
     pub fn resolve(
         &self,
         project: &Arc<ProjectConfiguration>,
         time: f64,
     ) -> Arc<ProjectConfiguration> {
-        let styles = project.style_indices_at(time);
+        let index = self.style_index(project);
+        let selection = index.selection_at(time);
+        let styles = selection.indices();
         if styles == [None; 3] {
             return Arc::clone(project);
         }
-
-        // A Weak keeps the allocation identity alive and makes Arc::make_mut
-        // detach before editing, even when the source has only one strong owner.
-        let source = Arc::downgrade(project);
         {
             let cached = self.cached.lock().unwrap();
-            if let Some(cached) = cached
-                .as_ref()
-                .filter(|cached| cached.matches(&source, styles))
+            if Self::source_matches(&cached.source, project)
+                && let Some(entry) = cached.snapshot.iter().find(|entry| entry.styles == styles)
             {
-                return Arc::clone(&cached.project);
+                return Arc::clone(&entry.project);
             }
         }
 
-        let resolved = Arc::new(project.style_at(time).into_owned());
-        let previous = {
-            let mut cached = self.cached.lock().unwrap();
-            if let Some(cached) = cached
-                .as_ref()
-                .filter(|cached| cached.matches(&source, styles))
-            {
-                return Arc::clone(&cached.project);
+        let resolved = Arc::new(StyleView::new(project, selection).to_owned_configuration());
+        let mut cached = self.cached.lock().unwrap();
+        if Self::source_matches(&cached.source, project) {
+            if let Some(entry) = cached.snapshot.iter().find(|entry| entry.styles == styles) {
+                return Arc::clone(&entry.project);
             }
-            cached.replace(CachedStyle {
-                source,
+            if cached.snapshot.len() >= 32 {
+                cached.snapshot.remove(0);
+            }
+            cached.snapshot.push(CachedStyle {
                 styles,
                 project: Arc::clone(&resolved),
-            })
-        };
-        drop(previous);
+            });
+        } else {
+            cached.source = Some(Arc::downgrade(project));
+            cached.index = Some(index);
+            cached.snapshot.clear();
+            cached.snapshot.push(CachedStyle {
+                styles,
+                project: Arc::clone(&resolved),
+            });
+        }
         resolved
     }
 }
@@ -4215,6 +4668,7 @@ impl ProjectConfiguration {
         self.resolved_overlay_order(&available)
     }
 
+    #[cfg(test)]
     fn style_override_at<T>(
         &self,
         time: f64,
@@ -4242,37 +4696,99 @@ impl ProjectConfiguration {
             .map(|(_, _, value)| value)
     }
 
+    pub fn style_index(&self) -> Arc<StyleIndex> {
+        snapshot_index(self).unwrap_or_else(|| Arc::new(StyleIndex::from_project(self)))
+    }
+
+    fn selection_wins(segments: &[StyleSegment], candidate: usize, current: usize) -> bool {
+        let candidate = &segments[candidate];
+        let current = &segments[current];
+        candidate.track > current.track
+            || (candidate.track == current.track && candidate.start >= current.start)
+    }
+
+    fn linear_selection_at(&self, time: f64) -> StyleSelection {
+        let mut selection = StyleSelection::default();
+        let Some(timeline) = &self.timeline else {
+            return selection;
+        };
+        let segments = timeline.style_segments.as_slice();
+        for (index, segment) in segments.iter().enumerate() {
+            if !segment.is_active_at(time) {
+                continue;
+            }
+            let wins = |current: Option<usize>| {
+                current.is_none_or(|previous| Self::selection_wins(segments, index, previous))
+            };
+            if segment.overrides.background.is_some() && wins(selection.background) {
+                selection.background = Some(index);
+            }
+            if segment.overrides.camera.is_some() && wins(selection.camera) {
+                selection.camera = Some(index);
+            }
+            if segment.overrides.cursor.is_some() && wins(selection.cursor) {
+                selection.cursor = Some(index);
+            }
+            if segment
+                .overrides
+                .camera_only_padding
+                .is_some_and(f64::is_finite)
+                && wins(selection.camera_only_padding)
+            {
+                selection.camera_only_padding = Some(index);
+            }
+        }
+        selection
+    }
+
+    fn style_selection_at(&self, time: f64) -> StyleSelection {
+        if let Some(index) = snapshot_index(self) {
+            index.selection_at(time)
+        } else {
+            self.linear_selection_at(time)
+        }
+    }
+
+    pub fn style_selection_at_with_index(&self, time: f64, index: &StyleIndex) -> StyleSelection {
+        index.selection_at(time)
+    }
+
+    pub fn style_view_at(&self, time: f64) -> StyleView<'_> {
+        StyleView::new(self, self.style_selection_at(time))
+    }
+
+    pub fn style_view_at_with_index(&self, time: f64, index: &StyleIndex) -> StyleView<'_> {
+        StyleView::new(self, index.selection_at(time))
+    }
+
+    fn selected_override<'a, T>(
+        &'a self,
+        segment: Option<usize>,
+        select: impl Fn(&'a StyleOverrides) -> Option<&'a T>,
+    ) -> Option<&'a T> {
+        let timeline = self.timeline.as_ref()?;
+        let segment = timeline.style_segments.get(segment?)?;
+        select(&segment.overrides)
+    }
+
     pub fn cursor_at(&self, time: f64) -> &CursorConfiguration {
-        self.style_override_at(time, |overrides| overrides.cursor.as_ref())
+        if let Some(index) = snapshot_index(self) {
+            return self.cursor_at_with_index(time, &index);
+        }
+        self.cursor_for_selection(self.linear_selection_at(time))
+    }
+
+    pub fn cursor_at_with_index(&self, time: f64, index: &StyleIndex) -> &CursorConfiguration {
+        self.cursor_for_selection(index.selection_at(time))
+    }
+
+    fn cursor_for_selection(&self, selection: StyleSelection) -> &CursorConfiguration {
+        self.selected_override(selection.cursor, |overrides| overrides.cursor.as_ref())
             .unwrap_or(&self.cursor)
     }
 
     fn style_indices_at(&self, time: f64) -> [Option<usize>; 3] {
-        let mut selected: [Option<usize>; 3] = [None; 3];
-        let Some(timeline) = &self.timeline else {
-            return selected;
-        };
-        for (index, segment) in timeline.style_segments.iter().enumerate() {
-            if !segment.is_active_at(time) {
-                continue;
-            }
-            for (current, present) in selected.iter_mut().zip([
-                segment.overrides.background.is_some(),
-                segment.overrides.camera.is_some(),
-                segment.overrides.cursor.is_some(),
-            ]) {
-                if present
-                    && current.is_none_or(|previous| {
-                        let previous = &timeline.style_segments[previous];
-                        segment.track > previous.track
-                            || (segment.track == previous.track && segment.start >= previous.start)
-                    })
-                {
-                    *current = Some(index);
-                }
-            }
-        }
-        selected
+        self.style_selection_at(time).indices()
     }
 
     pub fn style_at(&self, time: f64) -> Cow<'_, Self> {
@@ -4280,27 +4796,42 @@ impl ProjectConfiguration {
             return Cow::Borrowed(self);
         };
         let [background, camera, cursor] = self.style_indices_at(time);
-        let mut configuration = Cow::Borrowed(self);
+        if background.is_none() && camera.is_none() && cursor.is_none() {
+            return Cow::Borrowed(self);
+        }
+        let mut configuration = self.clone();
         if let Some(background) = background
             .and_then(|index| timeline.style_segments[index].overrides.background.as_ref())
         {
-            configuration.to_mut().background = background.clone();
+            configuration.background = background.clone();
         }
         if let Some(camera) =
             camera.and_then(|index| timeline.style_segments[index].overrides.camera.as_ref())
         {
-            configuration.to_mut().camera = camera.clone();
+            configuration.camera = camera.clone();
         }
         if let Some(cursor) =
             cursor.and_then(|index| timeline.style_segments[index].overrides.cursor.as_ref())
         {
-            configuration.to_mut().cursor = cursor.clone();
+            configuration.cursor = cursor.clone();
         }
-        configuration
+        Cow::Owned(configuration)
     }
 
     pub fn camera_only_padding_at(&self, time: f64) -> f64 {
-        self.style_override_at(time, |overrides| {
+        if let Some(index) = snapshot_index(self) {
+            return self.camera_only_padding_at_with_index(time, &index);
+        }
+        let selection = self.linear_selection_at(time);
+        self.padding_for_selection(selection)
+    }
+
+    pub fn camera_only_padding_at_with_index(&self, time: f64, index: &StyleIndex) -> f64 {
+        self.padding_for_selection(index.selection_at(time))
+    }
+
+    fn padding_for_selection(&self, selection: StyleSelection) -> f64 {
+        self.selected_override(selection.camera_only_padding, |overrides| {
             overrides
                 .camera_only_padding
                 .as_ref()
@@ -4312,17 +4843,89 @@ impl ProjectConfiguration {
     }
 
     pub fn requires_camera(&self) -> bool {
-        !self.camera.hide
-            || self.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|segment| {
-                    segment.is_active_at(segment.start)
-                        && segment
-                            .overrides
-                            .camera
-                            .as_ref()
-                            .is_some_and(|camera| !camera.hide)
-                })
+        if !self.camera.hide {
+            return true;
+        }
+        if let Some(index) = snapshot_index(self) {
+            return index.reveals_camera_at_start();
+        }
+        self.timeline.as_ref().is_some_and(|timeline| {
+            timeline.style_segments.iter().any(|segment| {
+                segment.is_active_at(segment.start)
+                    && segment
+                        .overrides
+                        .camera
+                        .as_ref()
+                        .is_some_and(|camera| !camera.hide)
             })
+        })
+    }
+
+    pub fn requires_camera_with_index(&self, index: &StyleIndex) -> bool {
+        !self.camera.hide || index.reveals_camera_at_start()
+    }
+
+    pub fn has_enabled_visible_cursor_override(&self) -> bool {
+        if let Some(index) = snapshot_index(self) {
+            return index.has_enabled_visible_cursor();
+        }
+        self.timeline.as_ref().is_some_and(|timeline| {
+            timeline.style_segments.iter().any(|segment| {
+                segment.enabled
+                    && segment
+                        .overrides
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cursor| !cursor.hide)
+            })
+        })
+    }
+
+    pub fn has_enabled_visible_cursor_override_with_index(&self, index: &StyleIndex) -> bool {
+        index.has_enabled_visible_cursor()
+    }
+
+    pub fn reveals_non_raw_cursor_at_start(&self) -> bool {
+        if let Some(index) = snapshot_index(self) {
+            return index.reveals_non_raw_cursor_at_start();
+        }
+        self.timeline.as_ref().is_some_and(|timeline| {
+            timeline.style_segments.iter().any(|segment| {
+                segment.is_active_at(segment.start)
+                    && segment
+                        .overrides
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cursor| !cursor.raw)
+            })
+        })
+    }
+
+    pub fn reveals_non_raw_cursor_at_start_with_index(&self, index: &StyleIndex) -> bool {
+        index.reveals_non_raw_cursor_at_start()
+    }
+    pub fn any_cursor_override_active_at_start(
+        &self,
+        mut predicate: impl FnMut(&CursorConfiguration) -> bool,
+    ) -> bool {
+        if let Some(index) = snapshot_index(self) {
+            return self.timeline.as_ref().is_some_and(|timeline| {
+                index
+                    .cursor_overrides_at_start()
+                    .iter()
+                    .filter_map(|&segment_index| timeline.style_segments.get(segment_index))
+                    .filter_map(|segment| segment.overrides.cursor.as_ref())
+                    .any(&mut predicate)
+            });
+        }
+        self.timeline.as_ref().is_some_and(|timeline| {
+            timeline
+                .style_segments
+                .iter()
+                .filter(|segment| segment.is_active_at(segment.start))
+                .filter_map(|segment| segment.overrides.cursor.as_ref())
+                .any(predicate)
+        })
     }
 
     fn default_screen_motion_blur() -> f32 {

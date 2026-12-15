@@ -1011,6 +1011,7 @@ async fn render_preview_frame(
     } = source;
     let frame_number = preview_frame_number(frame_time, total_duration, settings.fps)?;
     let frame_time = f64::from(frame_number) / f64::from(settings.fps);
+    cap_project::register_project_snapshot(&project_config);
     let transition_mapping = project_config.timeline.as_ref().and_then(|timeline| {
         if timeline.transitions.is_empty() {
             return None;

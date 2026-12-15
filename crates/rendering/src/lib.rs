@@ -1,9 +1,10 @@
 use anyhow::Result;
 use cap_project::{
-    AspectRatio, Camera, CameraShape, CameraXPosition, CameraYPosition, ClipOffsets,
-    ClipTransitionType, CornerStyle, Crop, CursorEvents, CursorType, FrameConfiguration,
-    FrameStyle, OverlayTrackKind, PaddingMode, ProjectConfiguration, ProjectStyleCache,
-    RecordingMeta, SceneMode, StudioRecordingMeta, TimelineFrameMapping, TimelineSource, XY,
+    AspectRatio, BackgroundConfiguration, Camera, CameraShape, CameraXPosition, CameraYPosition,
+    ClipOffsets, ClipTransitionType, CornerStyle, Crop, CursorEvents, CursorType,
+    FrameConfiguration, FrameStyle, OverlayTrackKind, PaddingMode, ProjectConfiguration,
+    ProjectStyleCache, RecordingMeta, SceneMode, StudioRecordingMeta, StyleView, StyledProject,
+    TimelineFrameMapping, TimelineSource, XY,
 };
 use composite_frame::{ColorGradeUniformParams, CompositeVideoFrameUniforms};
 use core::f64;
@@ -1435,7 +1436,9 @@ pub async fn render_video_to_channel(
     ffmpeg::init().unwrap();
     validate_timeline(project, render_segments.len())?;
 
-    let project = &Arc::new(project.clone());
+    let project = Arc::new(project.clone());
+    cap_project::register_project_snapshot(&project);
+    let project = &project;
     let start_time = Instant::now();
 
     let duration = get_duration(recordings, recording_meta, meta, project);
@@ -2037,7 +2040,9 @@ pub async fn render_video_to_channel_nv12(
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
 ) -> Result<(), RenderingError> {
-    let project = &Arc::new(project.clone());
+    let project = Arc::new(project.clone());
+    cap_project::register_project_snapshot(&project);
+    let project = &project;
     let ffmpeg_init_start = Instant::now();
     ffmpeg::init().unwrap();
     let ffmpeg_init_ms = ffmpeg_init_start.elapsed().as_millis() as u64;
@@ -3776,7 +3781,7 @@ pub struct ProjectUniforms {
     pub cursor_clip_visibility: f32,
     pub click_ripples: Vec<ClickRipple>,
     cursor_event_order: CursorEventOrder,
-    pub project: Arc<ProjectConfiguration>,
+    pub project: StyledProject,
     pub zoom: InterpolatedZoom,
     pub scene: InterpolatedScene,
     pub split: Option<SplitLayoutComputed>,
@@ -3808,9 +3813,10 @@ pub struct ProjectUniforms {
     pub quality: RenderQuality,
 }
 
-fn cursor_freeze_time(project: &ProjectConfiguration, duration: f64) -> Option<f32> {
-    let seconds = project.cursor.stop_movement_in_last_seconds?;
+fn cursor_freeze_time<P: StyleConfig + ?Sized>(project: &P, duration: f64) -> Option<f32> {
+    let seconds = project.cursor_config().stop_movement_in_last_seconds?;
     let video_end = project
+        .base_config()
         .timeline
         .as_ref()
         .filter(|timeline| !timeline.segments.is_empty())
@@ -3822,16 +3828,17 @@ fn cursor_time_for_interpolation(time: f32, stop_time: Option<f32>) -> f32 {
     stop_time.map_or(time, |stop_time| time.min(stop_time))
 }
 
-fn collect_click_ripples(
-    project: &ProjectConfiguration,
+fn collect_click_ripples<P: StyleConfig + ?Sized>(
+    project: &P,
     cursor_events: &CursorEvents,
     now_ms: f64,
     cursor_stop_time: Option<f32>,
     cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
     clicks_ordered: bool,
 ) -> Vec<ClickRipple> {
-    let ripple = &project.cursor.ripple;
-    if project.cursor.hide || !ripple.enabled {
+    let cursor = project.cursor_config();
+    let ripple = &cursor.ripple;
+    if cursor.hide || !ripple.enabled {
         return Vec::new();
     }
 
@@ -4189,7 +4196,7 @@ fn notch_bounds(
     zoom: &InterpolatedZoom,
 ) -> Option<NotchPlacement> {
     let screen = options.screen_size.map(|v| v as f64);
-    let crop = ProjectUniforms::get_crop(options, project);
+    let crop = ProjectUniforms::get_crop_styled(options, project);
     let crop_start = crop.position.map(|v| v as f64);
     let crop_end = crop_start + crop.size.map(|v| v as f64);
 
@@ -4364,6 +4371,82 @@ pub(crate) struct DisplayLayout {
     pub content_size: XY<f64>,
 }
 
+pub(crate) trait StyleConfig {
+    fn base_config(&self) -> &ProjectConfiguration;
+    fn background_config(&self) -> &BackgroundConfiguration;
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration;
+}
+
+impl<T: StyleConfig + ?Sized> StyleConfig for &T {
+    fn base_config(&self) -> &ProjectConfiguration {
+        (**self).base_config()
+    }
+
+    fn background_config(&self) -> &BackgroundConfiguration {
+        (**self).background_config()
+    }
+
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration {
+        (**self).cursor_config()
+    }
+}
+
+impl StyleConfig for Arc<ProjectConfiguration> {
+    fn base_config(&self) -> &ProjectConfiguration {
+        self
+    }
+
+    fn background_config(&self) -> &BackgroundConfiguration {
+        &self.background
+    }
+
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration {
+        &self.cursor
+    }
+}
+
+impl StyleConfig for ProjectConfiguration {
+    fn base_config(&self) -> &ProjectConfiguration {
+        self
+    }
+
+    fn background_config(&self) -> &BackgroundConfiguration {
+        &self.background
+    }
+
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration {
+        &self.cursor
+    }
+}
+
+impl StyleConfig for StyleView<'_> {
+    fn base_config(&self) -> &ProjectConfiguration {
+        self.base()
+    }
+
+    fn background_config(&self) -> &BackgroundConfiguration {
+        self.background()
+    }
+
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration {
+        self.cursor()
+    }
+}
+
+impl StyleConfig for StyledProject {
+    fn base_config(&self) -> &ProjectConfiguration {
+        self.base()
+    }
+
+    fn background_config(&self) -> &BackgroundConfiguration {
+        self.background()
+    }
+
+    fn cursor_config(&self) -> &cap_project::CursorConfiguration {
+        self.cursor()
+    }
+}
+
 impl ProjectUniforms {
     pub fn with_quality(mut self, quality: RenderQuality) -> Self {
         self.quality = quality;
@@ -4397,8 +4480,8 @@ impl ProjectUniforms {
         }
     }
 
-    fn auto_padding_factor(project: &ProjectConfiguration) -> f64 {
-        let padding = project.background.padding;
+    fn auto_padding_factor<P: StyleConfig + ?Sized>(project: &P) -> f64 {
+        let padding = project.background_config().padding;
         let padding = if padding.is_finite() {
             padding.clamp(0.0, 100.0)
         } else {
@@ -4411,11 +4494,11 @@ impl ProjectUniforms {
     /// the shorter crop side as margin in auto aspect. `None` in
     /// proportional mode and at zero padding, where both modes are the same
     /// layout and the proportional path keeps it bit-exact.
-    fn even_padding_ratio(project: &ProjectConfiguration) -> Option<f64> {
-        if project.background.padding_mode != PaddingMode::Even {
+    fn even_padding_ratio<P: StyleConfig + ?Sized>(project: &P) -> Option<f64> {
+        if project.background_config().padding_mode != PaddingMode::Even {
             return None;
         }
-        let padding = project.background.padding;
+        let padding = project.background_config().padding;
         let ratio = if padding.is_finite() {
             padding.clamp(0.0, 100.0) / 100.0
         } else {
@@ -4538,18 +4621,30 @@ impl ProjectUniforms {
     }
 
     pub fn get_crop(options: &RenderOptions, project: &ProjectConfiguration) -> Crop {
-        project.background.crop.as_ref().cloned().unwrap_or(Crop {
-            position: XY { x: 0, y: 0 },
-            size: XY {
-                x: options.screen_size.x,
-                y: options.screen_size.y,
-            },
-        })
+        Self::get_crop_styled(options, project)
+    }
+
+    pub(crate) fn get_crop_styled<P: StyleConfig + ?Sized>(
+        options: &RenderOptions,
+        project: &P,
+    ) -> Crop {
+        project
+            .background_config()
+            .crop
+            .as_ref()
+            .cloned()
+            .unwrap_or(Crop {
+                position: XY { x: 0, y: 0 },
+                size: XY {
+                    x: options.screen_size.x,
+                    y: options.screen_size.y,
+                },
+            })
     }
 
     #[allow(unused)]
-    fn get_padding(options: &RenderOptions, project: &ProjectConfiguration) -> f64 {
-        let crop = Self::get_crop(options, project);
+    fn get_padding<P: StyleConfig + ?Sized>(options: &RenderOptions, project: &P) -> f64 {
+        let crop = Self::get_crop_styled(options, project);
 
         let basis = u32::max(crop.size.x, crop.size.y);
         let padding_factor = Self::auto_padding_factor(project);
@@ -4558,14 +4653,25 @@ impl ProjectUniforms {
     }
 
     pub fn get_base_size(options: &RenderOptions, project: &ProjectConfiguration) -> (u32, u32) {
-        let crop = Self::get_crop(options, project);
+        Self::get_base_size_styled(options, project)
+    }
+
+    pub(crate) fn get_base_size_styled<P: StyleConfig + ?Sized>(
+        options: &RenderOptions,
+        project: &P,
+    ) -> (u32, u32) {
+        let crop = Self::get_crop_styled(options, project);
         if let Some(ratio) = Self::even_padding_ratio(project) {
-            let aspect = project.aspect_ratio.as_ref().map(Self::aspect_ratio_value);
+            let aspect = project
+                .base_config()
+                .aspect_ratio
+                .as_ref()
+                .map(Self::aspect_ratio_value);
             return Self::even_base_size(&crop, aspect, ratio);
         }
         let padding_factor = Self::auto_padding_factor(project);
 
-        match &project.aspect_ratio {
+        match &project.base_config().aspect_ratio {
             None => {
                 let scale = 1.0 + padding_factor * 2.0;
                 let width = ((crop.size.x as f64 * scale) as u32).saturating_add(1) & !1;
@@ -4602,7 +4708,15 @@ impl ProjectUniforms {
         project: &ProjectConfiguration,
         resolution_base: XY<u32>,
     ) -> (u32, u32) {
-        let (base_width, base_height) = Self::get_base_size(options, project);
+        Self::get_output_size_styled(options, project, resolution_base)
+    }
+
+    pub(crate) fn get_output_size_styled<P: StyleConfig + ?Sized>(
+        options: &RenderOptions,
+        project: &P,
+        resolution_base: XY<u32>,
+    ) -> (u32, u32) {
+        let (base_width, base_height) = Self::get_base_size_styled(options, project);
 
         let width_scale = resolution_base.x as f32 / base_width as f32;
         let height_scale = resolution_base.y as f32 / base_height as f32;
@@ -4646,18 +4760,27 @@ impl ProjectUniforms {
         resolution_base: XY<u32>,
         source_size: XY<u32>,
     ) -> DisplayLayout {
+        Self::display_layout_styled(options, project, resolution_base, source_size)
+    }
+
+    fn display_layout_styled<P: StyleConfig + ?Sized>(
+        options: &RenderOptions,
+        project: &P,
+        resolution_base: XY<u32>,
+        source_size: XY<u32>,
+    ) -> DisplayLayout {
         let aspect = Self::display_source_aspect(options, project, source_size);
         let base = Self::display_base_offset(options, project, resolution_base, aspect).coord;
-        let output_size = Self::get_output_size(options, project, resolution_base);
+        let output_size = Self::get_output_size_styled(options, project, resolution_base);
         Self::display_layout_in_box(project, output_size, base, aspect)
     }
 
-    fn display_source_aspect(
+    fn display_source_aspect<P: StyleConfig + ?Sized>(
         options: &RenderOptions,
-        project: &ProjectConfiguration,
+        project: &P,
         source_size: XY<u32>,
     ) -> f64 {
-        let crop_size = Self::get_crop(options, project).size.map(f64::from);
+        let crop_size = Self::get_crop_styled(options, project).size.map(f64::from);
         let source_scale = source_size.map(f64::from) / options.screen_size.map(f64::from);
         let crop_size = crop_size * source_scale;
         (crop_size.x / crop_size.y.max(f64::EPSILON)).max(f64::EPSILON)
@@ -4666,34 +4789,34 @@ impl ProjectUniforms {
     /// The display layout a style segment renders with: its own padding and
     /// crop fitted inside the base project's output, or the plain layout when
     /// the style leaves those alone.
-    fn styled_or_base_display_layout(
+    fn styled_or_base_display_layout<P: StyleConfig + ?Sized>(
         options: &RenderOptions,
         base: &ProjectConfiguration,
-        styled: &ProjectConfiguration,
+        styled: &P,
         output_size: (u32, u32),
         resolution_base: XY<u32>,
         source_size: XY<u32>,
     ) -> DisplayLayout {
         let has_layout_override = Self::get_crop(options, base).size
-            != Self::get_crop(options, styled).size
-            || base.background.padding != styled.background.padding
-            || base.background.padding_mode != styled.background.padding_mode;
+            != Self::get_crop_styled(options, styled).size
+            || base.background.padding != styled.background_config().padding
+            || base.background.padding_mode != styled.background_config().padding_mode;
         if has_layout_override {
             Self::styled_display_layout(options, styled, output_size, resolution_base, source_size)
         } else {
-            Self::display_layout(options, styled, resolution_base, source_size)
+            Self::display_layout_styled(options, styled, resolution_base, source_size)
         }
     }
 
-    fn styled_display_layout(
+    fn styled_display_layout<P: StyleConfig + ?Sized>(
         options: &RenderOptions,
-        project: &ProjectConfiguration,
+        project: &P,
         output_size: (u32, u32),
         resolution_base: XY<u32>,
         source_size: XY<u32>,
     ) -> DisplayLayout {
         let canvas = XY::new(output_size.0 as f64, output_size.1 as f64);
-        let styled_output = Self::get_output_size(options, project, resolution_base);
+        let styled_output = Self::get_output_size_styled(options, project, resolution_base);
         let styled_canvas = XY::new(styled_output.0 as f64, styled_output.1 as f64);
         let aspect = Self::display_source_aspect(options, project, source_size);
         let styled_offset =
@@ -4704,8 +4827,8 @@ impl ProjectUniforms {
         Self::display_layout_in_box(project, output_size, base, aspect)
     }
 
-    fn display_layout_in_box(
-        project: &ProjectConfiguration,
+    fn display_layout_in_box<P: StyleConfig + ?Sized>(
+        project: &P,
         output_size: (u32, u32),
         base: XY<f64>,
         aspect: f64,
@@ -4715,7 +4838,7 @@ impl ProjectUniforms {
         // the no-frame path stays bit-exact.
         let box_size = (output_size - base) - base;
 
-        let style = FrameConfiguration::active_style(project.background.frame.as_ref());
+        let style = FrameConfiguration::active_style(project.background_config().frame.as_ref());
         let (outer_offset, outer_size, content_offset, content_size) = if style == FrameStyle::None
         {
             (base, box_size, base, box_size)
@@ -4740,7 +4863,7 @@ impl ProjectUniforms {
         // the edges (revealing background) but can never be dragged fully
         // out of view.
         let delta = project
-            .background
+            .background_config()
             .display_position
             .map(|position| {
                 XY::new(
@@ -4758,23 +4881,27 @@ impl ProjectUniforms {
         }
     }
 
-    fn display_base_offset(
+    fn display_base_offset<P: StyleConfig + ?Sized>(
         options: &RenderOptions,
-        project: &ProjectConfiguration,
+        project: &P,
         resolution_base: XY<u32>,
         cropped_aspect: f64,
     ) -> Coord<FrameSpace> {
-        let output_size = Self::get_output_size(options, project, resolution_base);
+        let output_size = Self::get_output_size_styled(options, project, resolution_base);
         let output_size = XY::new(output_size.0 as f64, output_size.1 as f64);
-        let crop = Self::get_crop(options, project);
+        let crop = Self::get_crop_styled(options, project);
 
         if let Some(ratio) = Self::even_padding_ratio(project) {
-            let (base_w, base_h) = Self::get_base_size(options, project);
+            let (base_w, base_h) = Self::get_base_size_styled(options, project);
             let output_scale = f64::min(
                 output_size.x / f64::max(base_w as f64, 1.0),
                 output_size.y / f64::max(base_h as f64, 1.0),
             );
-            let aspect = project.aspect_ratio.as_ref().map(Self::aspect_ratio_value);
+            let aspect = project
+                .base_config()
+                .aspect_ratio
+                .as_ref()
+                .map(Self::aspect_ratio_value);
             return Coord::new(Self::even_display_offset(
                 output_size,
                 &crop,
@@ -4785,8 +4912,8 @@ impl ProjectUniforms {
             ));
         }
 
-        if project.aspect_ratio.is_none() {
-            let (base_w, base_h) = Self::get_base_size(options, project);
+        if project.base_config().aspect_ratio.is_none() {
+            let (base_w, base_h) = Self::get_base_size_styled(options, project);
             let output_scale = f64::min(
                 output_size.x / f64::max(base_w as f64, 1.0),
                 output_size.y / f64::max(base_h as f64, 1.0),
@@ -4811,11 +4938,11 @@ impl ProjectUniforms {
         let cropped_size = crop_end.coord - crop_start.coord;
 
         let padding = {
-            let padding_factor = project.background.padding / 100.0 * SCREEN_MAX_PADDING;
+            let padding_factor = project.background_config().padding / 100.0 * SCREEN_MAX_PADDING;
             let crop_basis = f64::max(cropped_size.x, cropped_size.y);
             let base_padding = crop_basis * padding_factor;
 
-            let (base_w, base_h) = Self::get_base_size(options, project);
+            let (base_w, base_h) = Self::get_base_size_styled(options, project);
             let output_scale = f64::min(
                 output_size.x / f64::max(base_w as f64, 1.0),
                 output_size.y / f64::max(base_h as f64, 1.0),
@@ -4877,7 +5004,7 @@ impl ProjectUniforms {
         if self.timeline_tail || self.camera_is_picture {
             return None;
         }
-        blur_mode_from_config(&self.project.camera.background_blur).filter(|mode| {
+        blur_mode_from_config(&self.project.camera().background_blur).filter(|mode| {
             *mode != cap_camera_effects::BlurMode::Remove
                 || (self.camera.is_some() && self.scene.regular_camera_transition_opacity() > 0.01)
         })
@@ -5080,7 +5207,9 @@ impl ProjectUniforms {
         zoom_timeline: &ZoomTransformTimeline,
         cursor_event_order: CursorEventOrder,
     ) -> Self {
-        let cursor = project.cursor_at(f64::from(frame_number) / f64::from(fps.max(1)));
+        let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
+        let style_index = constants.project_styles.style_index(project);
+        let cursor = project.cursor_at_with_index(frame_time, &style_index);
         let cursor_smoothing = (!cursor.raw).then_some(SpringMassDamperSimulationConfig {
             tension: cursor.tension,
             mass: cursor.mass,
@@ -5129,7 +5258,8 @@ impl ProjectUniforms {
         precomputed_cursor: &PrecomputedCursorTimeline,
     ) -> Self {
         let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
-        let cursor = project.cursor_at(frame_time);
+        let style_index = constants.project_styles.style_index(project);
+        let cursor = project.cursor_at_with_index(frame_time, &style_index);
         let current_click = cursor.click_spring_config();
         let base_click = project.cursor.click_spring_config();
         let variant = if !cursor.raw
@@ -5196,25 +5326,23 @@ impl ProjectUniforms {
         cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
         cursor_event_order: CursorEventOrder,
     ) -> Self {
-        let project = shared_project.as_ref();
+        let base = shared_project.as_ref();
         let options = &constants.options;
         let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
+        let styled_project = constants
+            .project_styles
+            .resolve_view(shared_project, timeline_time);
         let timeline_tail = segment_frames.display_placeholder
             && segment_frames.screen_frame.is_none()
-            && project
+            && base
                 .timeline
                 .as_ref()
                 .is_some_and(|timeline| timeline_time >= timeline.video_duration());
-        let black_background = timeline_tail
-            && !project.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|style| {
-                    style.overrides.background.is_some() && style.is_active_at(timeline_time)
-                })
-            });
+        let black_background = timeline_tail && styled_project.selection().background.is_none();
         let camera_picture = if timeline_tail {
             None
         } else {
-            constants.camera_picture(project)
+            constants.camera_picture(base)
         };
         let camera_size = match &camera_picture {
             Some(picture) => Some(XY::new(picture.width(), picture.height())),
@@ -5226,7 +5354,7 @@ impl ProjectUniforms {
                     .map_or(size, |frame| XY::new(frame.width(), frame.height()))
             }),
         };
-        let output_size = Self::get_output_size(options, project, resolution_base);
+        let output_size = Self::get_output_size(options, base, resolution_base);
         let source_size = segment_frames
             .screen_frame
             .as_ref()
@@ -5238,21 +5366,18 @@ impl ProjectUniforms {
         let cursor_clip_visibility = if timeline_tail {
             0.0
         } else {
-            project.cursor_visibility_at(timeline_time) as f32
+            base.cursor_visibility_at(timeline_time) as f32
         };
-        let camera_only_padding = project.camera_only_padding_at(timeline_time);
-        let styled_project = constants
-            .project_styles
-            .resolve(shared_project, timeline_time);
+        let camera_only_padding = styled_project.cursor_only_padding();
         let display_layout = Self::styled_or_base_display_layout(
             options,
-            project,
-            styled_project.as_ref(),
+            base,
+            &styled_project,
             output_size,
             resolution_base,
             source_size,
         );
-        let project = styled_project.as_ref();
+        let project = &styled_project;
         let prev_frame_time = if frame_number == 0 {
             0.0
         } else {
@@ -5279,13 +5404,13 @@ impl ProjectUniforms {
         let prev_cursor_time_for_interp =
             cursor_time_for_interpolation(prev_recording_time, cursor_stop_time);
 
-        let cursor_motion_blur = project.cursor.motion_blur.clamp(0.0, 1.0);
+        let cursor_motion_blur = project.cursor().motion_blur.clamp(0.0, 1.0);
         let screen_motion_blur = project.screen_motion_blur.clamp(0.0, 1.0);
         let has_previous = frame_number > 0;
         let normalized_screen_motion = normalized_motion_amount(screen_motion_blur, fps_f32);
         let motion_blur_kernel = motion_blur_kernel(project);
 
-        let crop = Self::get_crop(options, project);
+        let crop = Self::get_crop_styled(options, project);
 
         let interpolated_cursor = cursor_interp_fn(cursor_time_for_interp);
         let cursor_history = |time| {
@@ -5311,8 +5436,8 @@ impl ProjectUniforms {
             if let (Some(cur), Some(past)) = (&interpolated_cursor, past_cursor_for_tilt) {
                 let delta_x_norm = cur.position.coord.x - past.position.coord.x;
                 let delta_x_px = delta_x_norm * resolution_base.x as f64;
-                let deg =
-                    (delta_x_px * 0.03 * project.cursor.rotation_amount as f64).clamp(-20.0, 20.0);
+                let deg = (delta_x_px * 0.03 * project.cursor().rotation_amount as f64)
+                    .clamp(-20.0, 20.0);
                 deg.to_radians() as f32
             } else {
                 0.0
@@ -5388,7 +5513,7 @@ impl ProjectUniforms {
         // otherwise the layers render normally (graceful full-screen fallback).
         let split_layout: Option<SplitLayoutComputed> = if scene.is_split() {
             camera_size
-                .filter(|_| !project.camera.hide)
+                .filter(|_| !project.camera().hide)
                 .map(|camera_size| {
                     let out_w = output_size.0 as f32;
                     let out_h = output_size.1 as f32;
@@ -5534,7 +5659,7 @@ impl ProjectUniforms {
             let layout = display_layout;
             let display_offset = Coord::<FrameSpace>::new(layout.content_offset);
             let display_size = Coord::<FrameSpace>::new(layout.content_size);
-            let frame_config = project.background.frame.clone().filter(|f| f.is_active());
+            let frame_config = project.background().frame.clone().filter(|f| f.is_active());
 
             if camera3d_pose_active {
                 // Re-express the (neutralized) 2D zoom as a magnification of
@@ -5561,7 +5686,7 @@ impl ProjectUniforms {
             let (prev_start, prev_end) =
                 Self::display_bounds(&motion_prev_zoom, display_offset, display_size);
 
-            let scene_blur_strength = if camera_size.is_some() && !project.camera.hide {
+            let scene_blur_strength = if camera_size.is_some() && !project.camera().hide {
                 scene.camera_only_motion(&prev_scene)
             } else {
                 0.0
@@ -5681,7 +5806,7 @@ impl ProjectUniforms {
             let final_min_axis = final_target_size[0].min(final_target_size[1]) as f64;
 
             let display_rounding_px =
-                (project.background.rounding / 100.0 * 0.5 * final_min_axis) as f32 * split_fade
+                (project.background().rounding / 100.0 * 0.5 * final_min_axis) as f32 * split_fade
                     + floating_rounding_px * floating_t;
             // A split takeover styles the display as a floating card.
             let display_rounding_px =
@@ -5713,7 +5838,7 @@ impl ProjectUniforms {
             // The shader draws border and shadow outside the card shape,
             // unscaled by the opacity uniform — fade them explicitly or they
             // outlive a Fullscreen takeover's fade.
-            let border_color = if let Some(b) = project.background.border.as_ref() {
+            let border_color = if let Some(b) = project.background().border.as_ref() {
                 [
                     b.color[0] as f32 / 255.0,
                     b.color[1] as f32 / 255.0,
@@ -5766,7 +5891,7 @@ impl ProjectUniforms {
                         target_bounds: chrome_bounds,
                         target_size: chrome_size,
                         rounding_px: if decorated { display_rounding_px } else { 0.0 },
-                        rounding_type: rounding_type_value(project.background.rounding_type),
+                        rounding_type: rounding_type_value(project.background().rounding_type),
                         mirror_x: 0.0,
                         motion_blur_vector: descriptor.movement_vector_uv,
                         motion_blur_zoom_center: descriptor.zoom_center_uv,
@@ -5777,7 +5902,7 @@ impl ProjectUniforms {
                             descriptor.zoom_direction(),
                         ],
                         shadow: if decorated {
-                            project.background.shadow
+                            project.background().shadow
                                 * split_fade
                                 * camera3d_shadow_fade
                                 * takeover_accessory_fade
@@ -5804,7 +5929,11 @@ impl ProjectUniforms {
                             .map_or(50.0, |s| s.blur),
                         opacity: scene.screen_opacity as f32 * split_fade * takeover_accessory_fade,
                         border_enabled: if decorated && border_on { 1.0 } else { 0.0 },
-                        border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
+                        border_width: project
+                            .background()
+                            .border
+                            .as_ref()
+                            .map_or(5.0, |b| b.width),
                         preserve_source_alpha: 1.0,
                         motion_blur_kernel,
                         _padding1: [0.0; 2],
@@ -5902,7 +6031,7 @@ impl ProjectUniforms {
                     target_bounds: final_target_bounds,
                     target_size: final_target_size,
                     rounding_px: display_rounding_px,
-                    rounding_type: rounding_type_value(project.background.rounding_type),
+                    rounding_type: rounding_type_value(project.background().rounding_type),
                     mirror_x: 0.0,
                     motion_blur_vector: descriptor.movement_vector_uv,
                     motion_blur_zoom_center: descriptor.zoom_center_uv,
@@ -5912,7 +6041,7 @@ impl ProjectUniforms {
                         descriptor.zoom_amount,
                         descriptor.zoom_direction(),
                     ],
-                    shadow: project.background.shadow
+                    shadow: project.background().shadow
                         * display_decoration_fade
                         * camera3d_shadow_fade
                         * takeover_display_fade,
@@ -5936,7 +6065,11 @@ impl ProjectUniforms {
                         .map_or(50.0, |s| s.blur),
                     opacity: scene.screen_opacity as f32 * takeover_display_fade,
                     border_enabled: if border_on && !frame_active { 1.0 } else { 0.0 },
-                    border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
+                    border_width: project
+                        .background()
+                        .border
+                        .as_ref()
+                        .map_or(5.0, |b| b.width),
                     preserve_source_alpha: if options.preserve_screen_alpha {
                         1.0
                     } else {
@@ -5986,7 +6119,7 @@ impl ProjectUniforms {
         };
 
         let camera = camera_size
-            .filter(|_| !project.camera.hide && scene.should_render_camera())
+            .filter(|_| !project.camera().hide && scene.should_render_camera())
             .map(|camera_size| {
                 let output_size = [output_size.0 as f32, output_size.1 as f32];
                 let frame_size = [camera_size.x as f32, camera_size.y as f32];
@@ -5996,8 +6129,8 @@ impl ProjectUniforms {
                 let resolution_scale = output_size[1] / BASE_HEIGHT;
                 let camera_padding = CAMERA_PADDING * resolution_scale;
 
-                let base_size = project.camera.size / 100.0;
-                let scale_during_zoom = project.camera.scale_during_zoom;
+                let base_size = project.camera().size / 100.0;
+                let scale_during_zoom = project.camera().scale_during_zoom;
 
                 let zoomed_size =
                     Self::camera_zoom_factor(&zoom, &scene, base_size, scale_during_zoom);
@@ -6006,7 +6139,7 @@ impl ProjectUniforms {
 
                 let camera_size_for = |scale: f32| {
                     camera_bubble_size(
-                        project.camera.shape,
+                        project.camera().shape,
                         frame_size,
                         min_axis,
                         scale,
@@ -6019,7 +6152,7 @@ impl ProjectUniforms {
 
                 let position_for = |subject_size: [f32; 2]| {
                     compute_camera_position(
-                        &project.camera,
+                        project.camera(),
                         output_size,
                         subject_size,
                         camera_padding,
@@ -6079,7 +6212,7 @@ impl ProjectUniforms {
                     )
                 };
 
-                let crop_bounds = match project.camera.shape {
+                let crop_bounds = match project.camera().shape {
                     CameraShape::Source => [0.0, 0.0, frame_size[0], frame_size[1]],
                     CameraShape::Square => {
                         if frame_size[0] > frame_size[1] {
@@ -6131,13 +6264,13 @@ impl ProjectUniforms {
                     crop_bounds: final_crop_bounds,
                     target_bounds: final_target_bounds,
                     target_size: final_target_size,
-                    rounding_px: project.camera.rounding / 100.0
+                    rounding_px: project.camera().rounding / 100.0
                         * 0.5
                         * final_target_size[0].min(final_target_size[1])
                         * split_fade
                         + min_axis * FLOATING_ROUNDING_FRAC * floating_t,
-                    rounding_type: rounding_type_value(project.camera.rounding_type),
-                    mirror_x: if project.camera.mirror { 1.0 } else { 0.0 },
+                    rounding_type: rounding_type_value(project.camera().rounding_type),
+                    mirror_x: if project.camera().mirror { 1.0 } else { 0.0 },
                     motion_blur_vector: camera_descriptor.movement_vector_uv,
                     motion_blur_zoom_center: camera_descriptor.zoom_center_uv,
                     motion_blur_params: [
@@ -6146,7 +6279,7 @@ impl ProjectUniforms {
                         camera_descriptor.zoom_amount,
                         camera_descriptor.zoom_direction(),
                     ],
-                    shadow: project.camera.shadow
+                    shadow: project.camera().shadow
                         * chrome_fade
                         * camera3d_shadow_fade
                         * takeover_fade,
@@ -6187,7 +6320,7 @@ impl ProjectUniforms {
             });
 
         let camera_only = camera_size
-            .filter(|_| !project.camera.hide && scene.is_transitioning_camera_only())
+            .filter(|_| !project.camera().hide && scene.is_transitioning_camera_only())
             .map(|camera_size| {
                 let output_size = [output_size.0 as f32, output_size.1 as f32];
                 let frame_size = [camera_size.x as f32, camera_size.y as f32];
@@ -6261,12 +6394,12 @@ impl ProjectUniforms {
                         target_bounds[3] - target_bounds[1],
                     ],
                     rounding_px: if padding > 0.0 {
-                        project.background.rounding as f32 / 100.0 * 0.5 * size[0].min(size[1])
+                        project.background().rounding as f32 / 100.0 * 0.5 * size[0].min(size[1])
                     } else {
                         0.0
                     },
-                    rounding_type: rounding_type_value(project.camera.rounding_type),
-                    mirror_x: if project.camera.mirror { 1.0 } else { 0.0 },
+                    rounding_type: rounding_type_value(project.camera().rounding_type),
+                    mirror_x: if project.camera().mirror { 1.0 } else { 0.0 },
                     motion_blur_vector: camera_only_descriptor.movement_vector_uv,
                     motion_blur_zoom_center: camera_only_descriptor.zoom_center_uv,
                     motion_blur_params: [
@@ -6276,7 +6409,7 @@ impl ProjectUniforms {
                         camera_only_descriptor.zoom_direction(),
                     ],
                     shadow: if padding > 0.0 {
-                        project.background.shadow * visibility
+                        project.background().shadow * visibility
                     } else {
                         0.0
                     },
@@ -6316,7 +6449,7 @@ impl ProjectUniforms {
                 }
             });
         let cutout_uniforms = |mut uniforms: CompositeVideoFrameUniforms| {
-            if project.camera.background_blur.removes_background() {
+            if project.camera().background_blur.removes_background() {
                 uniforms.preserve_source_alpha = 1.0;
                 uniforms.rounding_px = 0.0;
                 uniforms.shadow = 0.0;
@@ -6385,7 +6518,7 @@ impl ProjectUniforms {
             timeline_tail,
             black_background,
             output_size,
-            cursor_size: project.cursor.size as f32,
+            cursor_size: project.cursor().size as f32,
             cursor_x_axis_tilt_radians,
             resolution_base,
             display,
@@ -6395,7 +6528,7 @@ impl ProjectUniforms {
             frame_chrome,
             notch,
             display_outer_bounds,
-            project: styled_project,
+            project: StyledProject::new(Arc::clone(shared_project), styled_project.selection()),
             zoom,
             scene,
             split: split_layout,
@@ -7959,7 +8092,7 @@ mod style_image_tests {
         let mut layers = RendererLayers::new(&constants.device, &constants.queue);
         let mut renderer = FrameRenderer::new(&constants);
         let shared_project = Arc::new(project.clone());
-        let mut previous_styled = None;
+        let mut previous_styled: Option<StyledProject> = None;
         for frame_number in [41, 42, 60, 83, 84] {
             let uniforms = ProjectUniforms::new(
                 &constants,
@@ -7976,9 +8109,13 @@ mod style_image_tests {
             let active = (42..84).contains(&frame_number);
             if active {
                 if let Some(previous) = &previous_styled {
-                    assert!(Arc::ptr_eq(previous, &uniforms.project));
+                    assert!(Arc::ptr_eq(
+                        previous.base_arc(),
+                        uniforms.project.base_arc()
+                    ));
+                    assert_eq!(previous.selection(), uniforms.project.selection());
                 }
-                previous_styled = Some(Arc::clone(&uniforms.project));
+                previous_styled = Some(uniforms.project.clone());
                 assert!(uniforms.display.target_size[0] < uniforms.display.target_size[1]);
                 let camera = uniforms.camera_only.expect("camera-only layout");
                 assert_eq!(camera.target_bounds, [9.0, 9.0, 151.0, 81.0]);
@@ -10690,7 +10827,7 @@ impl RendererLayers {
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
-                &uniforms.project.background.source,
+                &uniforms.project.background().source,
                 constants.options.preserve_screen_alpha,
             );
             self.background
@@ -10899,7 +11036,7 @@ impl RendererLayers {
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
-                &uniforms.project.background.source,
+                &uniforms.project.background().source,
                 constants.options.preserve_screen_alpha,
             );
             self.background
@@ -12605,7 +12742,7 @@ mod project_uniforms_tests {
                         2.0,
                         &zoom,
                     );
-                    Arc::make_mut(&mut hidden.project).cursor.hide = true;
+                    hidden.project.config_mut().cursor.hide = true;
                     let hidden = hidden_renderer
                         .render_immediate(frames, hidden, &events, true, &mut hidden_layers)
                         .await
@@ -13185,7 +13322,7 @@ mod project_uniforms_tests {
                 &zoom,
                 &cursor,
             );
-            Arc::make_mut(&mut uniforms.project).cursor.hide = hide;
+            uniforms.project.config_mut().cursor.hide = hide;
             renderer
                 .render_immediate(frames, uniforms, &events, true, &mut layers)
                 .await
@@ -13802,7 +13939,7 @@ mod project_uniforms_tests {
                 assert!((opacity - expected).abs() < 0.001);
             }
             let mut display_uniforms = uniforms.clone();
-            Arc::make_mut(&mut display_uniforms.project).cursor.hide = true;
+            display_uniforms.project.config_mut().cursor.hide = true;
             let display = renderer
                 .render_immediate(frames.clone(), display_uniforms, &events, true, &mut layers)
                 .await
@@ -13814,7 +13951,7 @@ mod project_uniforms_tests {
             for ripple_only in [false, true] {
                 let mut overlay_uniforms = uniforms.clone();
                 if ripple_only {
-                    Arc::make_mut(&mut overlay_uniforms.project).cursor.hide = true;
+                    overlay_uniforms.project.config_mut().cursor.hide = true;
                     overlay_uniforms.click_ripples = vec![ClickRipple {
                         position: Coord::new(position),
                         progress: 0.35,
@@ -13847,14 +13984,13 @@ mod project_uniforms_tests {
                     4.0,
                     &zoom_timeline,
                 );
-                Arc::make_mut(&mut cursor_only_uniforms.project)
-                    .background
-                    .source = BackgroundSource::Color {
-                    value: [0, 0, 0],
-                    alpha: 0,
-                };
+                cursor_only_uniforms.project.config_mut().background.source =
+                    BackgroundSource::Color {
+                        value: [0, 0, 0],
+                        alpha: 0,
+                    };
                 if ripple_only {
-                    Arc::make_mut(&mut cursor_only_uniforms.project).cursor.hide = true;
+                    cursor_only_uniforms.project.config_mut().cursor.hide = true;
                     cursor_only_uniforms.click_ripples = vec![ClickRipple {
                         position: Coord::new(position),
                         progress: 0.35,
@@ -13897,7 +14033,7 @@ mod project_uniforms_tests {
                     );
                     report_pixel_changes("overlay vs original", &overlay, &display, marker_center);
                     let mut hidden_uniforms = uniforms.clone();
-                    Arc::make_mut(&mut hidden_uniforms.project).cursor.hide = true;
+                    hidden_uniforms.project.config_mut().cursor.hide = true;
                     let hidden_repeat = renderer
                         .render_immediate(
                             frames.clone(),
@@ -14103,11 +14239,13 @@ mod project_uniforms_tests {
         let next_styled = uniforms_at(&constants, &project, 46);
         let after = uniforms_at(&constants, &project, 75);
 
-        assert!(Arc::ptr_eq(&before.project, &project));
-        assert!(Arc::ptr_eq(&after.project, &project));
-        assert!(!Arc::ptr_eq(&styled.project, &project));
-        assert!(Arc::ptr_eq(&styled.project, &next_styled.project));
-        assert_eq!(styled.project.background.padding, 30.0);
+        assert!(Arc::ptr_eq(before.project.base_arc(), &project));
+        assert!(Arc::ptr_eq(after.project.base_arc(), &project));
+        assert!(Arc::ptr_eq(styled.project.base_arc(), &project));
+        assert!(Arc::ptr_eq(next_styled.project.base_arc(), &project));
+        assert!(styled.project.selection().background.is_some());
+        assert_eq!(styled.project.selection(), next_styled.project.selection());
+        assert_eq!(styled.project.background().padding, 30.0);
         assert_eq!(
             styled.project.captions.as_ref().unwrap().segments.len(),
             project.captions.as_ref().unwrap().segments.len()
@@ -14123,9 +14261,12 @@ mod project_uniforms_tests {
             .unwrap()
             .padding = 15.0;
         let edited = uniforms_at(&constants, &project, 45);
-        assert_eq!(edited.project.background.padding, 15.0);
-        assert_eq!(styled.project.background.padding, 30.0);
-        assert!(!Arc::ptr_eq(&edited.project, &styled.project));
+        assert_eq!(edited.project.background().padding, 15.0);
+        assert_eq!(styled.project.background().padding, 30.0);
+        assert!(!Arc::ptr_eq(
+            edited.project.base_arc(),
+            styled.project.base_arc()
+        ));
     }
 
     #[tokio::test]
