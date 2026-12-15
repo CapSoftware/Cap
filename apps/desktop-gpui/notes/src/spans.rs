@@ -244,19 +244,35 @@ impl Block {
         if len == 0 {
             return Vec::new();
         }
-        let mut cuts = vec![0, len];
+        let mut cuts = Vec::with_capacity(2 + 2 * self.spans.len());
+        cuts.extend([0, len]);
         for span in &self.spans {
             cuts.push(span.range.start.min(len));
             cuts.push(span.range.end.min(len));
         }
         cuts.sort_unstable();
         cuts.dedup();
-        cuts.windows(2)
+        let mut runs: Vec<_> = cuts
+            .windows(2)
             .map(|pair| Run {
                 range: pair[0]..pair[1],
-                marks: marks_covering(&self.spans, pair[0]..pair[1]),
+                marks: MarkSet::new(),
             })
-            .collect()
+            .collect();
+        for span in &self.spans {
+            let first = runs.partition_point(|run| run.range.start < span.range.start);
+            for run in &mut runs[first..] {
+                if run.range.end > span.range.end {
+                    break;
+                }
+                run.marks.0.push(span.mark.clone());
+            }
+        }
+        for run in &mut runs {
+            run.marks.0.sort();
+            run.marks.0.dedup();
+        }
+        runs
     }
 
     pub fn marks_at(&self, offset: usize) -> MarkSet {

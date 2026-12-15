@@ -173,3 +173,26 @@ fn indent_never_exceeds_max_depth() {
     }
     assert_eq!(editor.document().blocks[last].indent, MAX_INDENT);
 }
+
+#[test]
+fn runs_match_point_lookups_for_unsorted_and_overlapping_spans() {
+    let mut block = marked(
+        "abcdef",
+        &[
+            (0..6, Mark::Bold),
+            (2..5, Mark::Italic),
+            (1..4, Mark::Underline),
+        ],
+    );
+    block.spans.reverse();
+    block.spans.push(block.spans[0].clone());
+    let mut covered = 0;
+    for run in block.runs() {
+        assert_eq!(run.range.start, covered);
+        covered = run.range.end;
+        for offset in run.range {
+            assert_eq!(run.marks, block.marks_at(offset));
+        }
+    }
+    assert_eq!(covered, block.len());
+}
