@@ -54,6 +54,9 @@ flume.workspace = true
 tokio-util = { version = "0.7.15", features = ["rt"] }
 ringbuf = "0.4.8"
 lru = "0.12"
+crc32fast = "1.4"
+memmap2 = "0.9"
+blake3 = "1.8.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

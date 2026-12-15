@@ -9,10 +9,7 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{
-    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
-    audio_segment_from_decoded,
-};
+use cap_editor::{AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds};
 use cap_enc_ffmpeg::mp3::Mp3Encoder;
 use cap_project::ProjectConfiguration;
 
@@ -198,10 +195,11 @@ pub async fn export_audio(
                 .get()
                 .await
                 .map_err(|error| format!("Could not read the system audio: {error}"))?;
-            audio_segments.push(audio_segment_from_decoded(
+            audio_segments.push(cap_editor::audio_segment_from_decoded_with_paths(
                 mic,
                 system,
                 segment.audio_timing_repair,
+                segment.audio_source_paths.clone(),
             ));
         }
         let music = cap_editor::load_music_tracks_uncached(&project, &recording_meta.project_path);
@@ -212,7 +210,8 @@ pub async fn export_audio(
         }
         let mut renderer = AudioRenderer::new(audio_segments)
             .with_music(music)
-            .with_input_sounds(InputSounds::for_segments(&project, &segments));
+            .with_input_sounds(InputSounds::for_segments(&project, &segments))
+            .with_stem_store(cap_editor::StemStore::shared());
         renderer.set_playhead(0.0, &project);
         AudioSource::Renderer(Box::new(renderer))
     };

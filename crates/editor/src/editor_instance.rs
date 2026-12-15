@@ -2063,6 +2063,7 @@ pub struct EditorState {
 pub struct SegmentMedia {
     pub audio: AudioLoader,
     pub system_audio: AudioLoader,
+    pub audio_source_paths: [Option<PathBuf>; 2],
     pub audio_timing_repair: SegmentAudioTimingRepair,
     pub cursor: Arc<CursorEvents>,
     pub hover_changes: Arc<HoverChanges>,
@@ -2377,6 +2378,13 @@ async fn create_segments_with_audio(
             Ok(vec![SegmentMedia {
                 audio,
                 system_audio: AudioLoader::none(),
+                audio_source_paths: [
+                    s.audio
+                        .as_ref()
+                        .filter(|_| load_audio)
+                        .map(|audio| recording_meta.path(&audio.path)),
+                    None,
+                ],
                 audio_timing_repair: segment_audio_timing_repair(meta, 0, legacy_log),
                 cursor,
                 hover_changes,
@@ -2419,6 +2427,15 @@ async fn create_segments_with_audio(
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
+                let audio_source_paths = [
+                    s.mic
+                        .as_ref()
+                        .filter(|_| load_audio)
+                        .map(|audio| recording_meta.path(&audio.path)),
+                    s.usable_system_audio()
+                        .filter(|_| load_audio)
+                        .map(|audio| recording_meta.path(&audio.path)),
+                ];
 
                 let cursor = Arc::new(s.cursor_events(recording_meta));
 
@@ -2444,6 +2461,7 @@ async fn create_segments_with_audio(
                 Ok::<SegmentMedia, String>(SegmentMedia {
                     audio,
                     system_audio,
+                    audio_source_paths,
                     audio_timing_repair: segment_audio_timing_repair(meta, i, legacy_log),
                     cursor,
                     hover_changes,

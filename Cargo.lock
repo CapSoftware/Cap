@@ -1347,6 +1347,7 @@ name = "cap-editor"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "blake3",
  "cap-audio",
  "cap-enc-ffmpeg",
  "cap-media",
@@ -1355,12 +1356,14 @@ dependencies = [
  "cap-rendering",
  "cap-utils",
  "cpal",
+ "crc32fast",
  "ffmpeg-next",
  "flume",
  "futures",
  "image 0.25.8",
  "libc",
  "lru",
+ "memmap2",
  "ringbuf",
  "sentry",
  "serde",

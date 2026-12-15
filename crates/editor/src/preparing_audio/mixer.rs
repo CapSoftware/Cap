@@ -1,7 +1,8 @@
 use crate::SegmentAudioTimingRepair;
+use crate::audio_stems::{STEM_BLOCK_FRAMES, anchored_block_source_range, render_anchored_block};
 use cap_audio::{
     AudioData, AudioRendererTrack, AudioSampleSource, AudioSampleWindow, AudioWindowRead,
-    ProgressiveAudio, VOICE_PROFILE_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceEnhancer,
+    ProgressiveAudio, VOICE_PROFILE_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio,
     VoiceProfile, VoiceSource,
 };
 use cap_project::ProjectConfiguration;
@@ -210,7 +211,7 @@ pub(crate) struct PreparingAudioMixer {
     clips: Vec<ClipLayout>,
     position: usize,
     voice_profiles: Vec<Option<VoiceProfile>>,
-    voice_enhancer: Option<(usize, VoiceEnhancer)>,
+    voice_blocks: Vec<(usize, usize, std::sync::Arc<Vec<f32>>)>,
 }
 
 struct PreparedSpan {
@@ -233,7 +234,7 @@ impl PreparingAudioMixer {
         let position = (start_seconds * RATE).round() as usize;
         Ok(Self {
             voice_profiles: vec![None; clips.len()],
-            voice_enhancer: None,
+            voice_blocks: Vec::new(),
             sources,
             clips,
             position,
@@ -288,7 +289,14 @@ impl PreparingAudioMixer {
                 let first = local as i128 + clip.offsets[track] as i128;
                 let mut range = first.max(0) as usize..(first + frames as i128).max(0) as usize;
                 if improve && track == 0 && !range.is_empty() {
-                    range = VoiceEnhancer::initial_source_range(range.start, range.len());
+                    let block_start = range.start / STEM_BLOCK_FRAMES * STEM_BLOCK_FRAMES;
+                    let block_end = range.end.div_ceil(STEM_BLOCK_FRAMES) * STEM_BLOCK_FRAMES;
+                    range = anchored_block_source_range(
+                        block_start,
+                        block_end - block_start,
+                        None,
+                        true,
+                    );
                 }
                 let Some(loader) = &self.sources.tracks[index][track] else {
                     pending.get_or_insert(PreparingAudioRead::Pending {
@@ -341,38 +349,63 @@ impl PreparingAudioMixer {
         let frames = end - self.position;
         let mut samples = vec![0.0; frames * 2];
         for span in spans {
-            let enhanced =
-                if improve {
-                    span.windows[0].as_ref().and_then(|window| {
-                        let first = span.local as i128 + self.clips[span.clip].offsets[0] as i128;
-                        let start = first.max(0) as usize;
-                        let end = (first + span.frames as i128).max(0) as usize;
-                        if start == end || start >= window.sample_count() {
-                            return None;
-                        }
-                        if self
-                            .voice_enhancer
-                            .as_ref()
-                            .is_none_or(|(clip, _)| *clip != span.clip)
+            let enhanced = if improve {
+                span.windows[0].as_ref().and_then(|window| {
+                    let first = span.local as i128 + self.clips[span.clip].offsets[0] as i128;
+                    let start = first.max(0) as usize;
+                    let end = (first + span.frames as i128).max(0) as usize;
+                    if start == end || start >= window.sample_count() {
+                        return None;
+                    }
+                    let end = end.min(window.sample_count());
+                    let channels = usize::from(window.channels());
+                    let profile = self.voice_profiles[span.clip].unwrap_or_default();
+                    let isolation = self.sources.project.audio.isolation;
+                    let total = window.sample_count();
+                    let mut samples = Vec::with_capacity((end - start) * channels);
+                    let mut position = start / STEM_BLOCK_FRAMES * STEM_BLOCK_FRAMES;
+                    while position < end {
+                        let block_end = (position + STEM_BLOCK_FRAMES).min(total);
+                        let data = if let Some((_, _, data)) = self
+                            .voice_blocks
+                            .iter()
+                            .find(|(clip, block, _)| *clip == span.clip && *block == position)
                         {
-                            self.voice_enhancer = Some((
-                                span.clip,
-                                VoiceEnhancer::with_settings(
-                                    window.channels(),
-                                    self.sources.project.audio.isolation.strength(),
-                                    self.voice_profiles[span.clip].unwrap_or_default(),
-                                ),
+                            data.clone()
+                        } else {
+                            let data = std::sync::Arc::new(render_anchored_block(
+                                window,
+                                position,
+                                block_end,
+                                None,
+                                Some(isolation),
+                                profile,
                             ));
+                            if self.voice_blocks.len() == 6 {
+                                self.voice_blocks.remove(0);
+                            }
+                            self.voice_blocks.push((span.clip, position, data.clone()));
+                            data
+                        };
+                        let from = start.max(position);
+                        let until = end.min(block_end);
+                        if from < until {
+                            samples.extend_from_slice(
+                                &data[(from - position) * channels..(until - position) * channels],
+                            );
                         }
-                        Some(self.voice_enhancer.as_mut().unwrap().1.render(
-                            window,
-                            start,
-                            end - start,
-                        ))
-                    })
-                } else {
-                    None
-                };
+                        position += STEM_BLOCK_FRAMES;
+                    }
+                    Some(VoiceAudio::from_parts(
+                        samples,
+                        window.channels(),
+                        start,
+                        total,
+                    ))
+                })
+            } else {
+                None
+            };
             let sources = span
                 .windows
                 .iter()

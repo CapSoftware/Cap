@@ -1,9 +1,12 @@
+use crate::audio_stems::{
+    SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStore, build_stem_from_path,
+};
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
     AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
     StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
-    VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
+    VoiceProfile, VoiceTone, VoiceToneSettings,
 };
 use cap_project::{ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use std::{
@@ -492,6 +495,7 @@ impl ExportAudioSources {
             })
         });
         for track in tracks.iter_mut() {
+            track.active_stem = None;
             let start = cursor as i128 + track.offset(&offsets) as i128;
             let end = start + samples as i128;
             let processable = track.mic
@@ -500,6 +504,14 @@ impl ExportAudioSources {
                 && (1..=2).contains(&track.source.channels());
             let improve = processable && project.audio.improve;
             let voice_tone = voice_tone.filter(|_| processable);
+            if processable && (improve || voice_tone.is_some()) {
+                let isolation = improve.then_some(project.audio.isolation);
+                if track.resolve_stem(isolation, voice_tone, &self.cancellation, &self.abort)? {
+                    track.enhanced = None;
+                    track.enhancer = None;
+                    continue;
+                }
+            }
             let history = if clip_has_tone && track.mic {
                 VOICE_TONE_LOOKBEHIND_SAMPLES
             } else {
@@ -520,10 +532,13 @@ impl ExportAudioSources {
             .iter()
             .zip(&views)
             .map(|(track, view)| {
-                track
-                    .enhanced
-                    .as_ref()
-                    .map_or(VoiceSource::Original(view), VoiceSource::Enhanced)
+                if let Some(stem) = &track.active_stem {
+                    RenderTrackSource::Stem(StemAudio::new(stem.clone()))
+                } else if let Some(enhanced) = &track.enhanced {
+                    RenderTrackSource::Enhanced(enhanced)
+                } else {
+                    RenderTrackSource::Window(view)
+                }
             })
             .collect::<Vec<_>>();
         let max_samples = tracks
@@ -573,6 +588,46 @@ impl ExportAudioSources {
     }
 }
 
+enum RenderTrackSource<'a> {
+    Window(&'a ExportAudioView<'a>),
+    Enhanced(&'a VoiceAudio),
+    Stem(StemAudio),
+}
+
+impl AudioSampleSource for RenderTrackSource<'_> {
+    fn channels(&self) -> u16 {
+        match self {
+            Self::Window(view) => view.channels(),
+            Self::Enhanced(audio) => audio.channels(),
+            Self::Stem(stem) => stem.channels(),
+        }
+    }
+
+    fn sample_count(&self) -> usize {
+        match self {
+            Self::Window(view) => view.sample_count(),
+            Self::Enhanced(audio) => audio.sample_count(),
+            Self::Stem(stem) => stem.sample_count(),
+        }
+    }
+
+    fn sample(&self, index: usize) -> Option<&f32> {
+        match self {
+            Self::Window(view) => view.sample(index),
+            Self::Enhanced(audio) => audio.sample(index),
+            Self::Stem(stem) => stem.sample(index),
+        }
+    }
+
+    fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+        match self {
+            Self::Window(view) => view.sample_slice(range),
+            Self::Enhanced(audio) => audio.sample_slice(range),
+            Self::Stem(stem) => stem.sample_slice(range),
+        }
+    }
+}
+
 struct ExportAudioTrack {
     source: AudioStream,
     source_index: usize,
@@ -588,6 +643,13 @@ struct ExportAudioTrack {
     voice_profile: Option<VoiceProfile>,
     isolation: cap_project::VoiceIsolation,
     tone: Option<VoiceTone>,
+    fingerprint: Option<SourceFingerprint>,
+    stem_settings: Option<(
+        Option<cap_project::VoiceIsolation>,
+        Option<VoiceToneSettings>,
+    )>,
+    cached_stem: Option<Arc<StemFile>>,
+    active_stem: Option<Arc<StemFile>>,
 }
 
 impl ExportAudioTrack {
@@ -620,7 +682,65 @@ impl ExportAudioTrack {
             voice_profile: None,
             isolation: cap_project::VoiceIsolation::default(),
             tone: None,
+            fingerprint: None,
+            stem_settings: None,
+            cached_stem: None,
+            active_stem: None,
         })
+    }
+
+    fn resolve_stem(
+        &mut self,
+        isolation: Option<cap_project::VoiceIsolation>,
+        voice_tone: Option<VoiceToneSettings>,
+        cancellation: &Arc<AtomicBool>,
+        abort: &Arc<AtomicBool>,
+    ) -> Result<bool, ExportAudioError> {
+        let settings = (isolation, voice_tone);
+        if self.stem_settings == Some(settings)
+            && let Some(stem) = &self.cached_stem
+        {
+            self.available_end = stem.frames();
+            self.active_stem = Some(stem.clone());
+            return Ok(true);
+        }
+        let fingerprint = match &self.fingerprint {
+            Some(fingerprint) => fingerprint.clone(),
+            None => match SourceFingerprint::from_path(&self.path) {
+                Ok(fingerprint) => {
+                    self.fingerprint = Some(fingerprint.clone());
+                    fingerprint
+                }
+                Err(error) => {
+                    tracing::warn!(?error, path = %self.path.display(), "Could not fingerprint audio source for stems");
+                    return Ok(false);
+                }
+            },
+        };
+        let recipe = StemRecipe::from_fingerprint(
+            fingerprint,
+            self.source.channels(),
+            isolation,
+            voice_tone.unwrap_or_default(),
+        );
+        let store = StemStore::shared();
+        let result = store.get_or_build(&recipe, |temp, threads| {
+            build_stem_from_path(&recipe, temp, threads, cancellation, abort)
+        });
+        match result {
+            Ok(file) => {
+                self.stem_settings = Some(settings);
+                self.available_end = file.frames();
+                self.cached_stem = Some(file.clone());
+                self.active_stem = Some(file);
+                Ok(true)
+            }
+            Err(StemError::Cancelled) => Err(ExportAudioError::Cancelled),
+            Err(error) => {
+                tracing::warn!(?error, path = %self.path.display(), "Falling back to live voice processing");
+                Ok(false)
+            }
+        }
     }
 
     /// Voice EQ and Studio Sound run in the order and with the windows the
@@ -2737,5 +2857,351 @@ mod tests {
             candidate.validate_to_end().unwrap_err().to_string(),
             "sink stopped"
         );
+    }
+}
+
+#[cfg(test)]
+mod stem_benchmark {
+    use super::*;
+    use cap_project::{ClipConfiguration, TimelineConfiguration, TimelineSegment};
+
+    fn write_bench_wav(path: &Path, seconds: f64, channels: u16) {
+        use std::io::{BufWriter, Write};
+        let frames = (seconds * 48_000.0) as usize;
+        let data_size = (frames * usize::from(channels) * 2) as u32;
+        let mut out = BufWriter::new(std::fs::File::create(path).unwrap());
+        out.write_all(b"RIFF").unwrap();
+        out.write_all(&(36 + data_size).to_le_bytes()).unwrap();
+        out.write_all(b"WAVEfmt ").unwrap();
+        out.write_all(&16u32.to_le_bytes()).unwrap();
+        out.write_all(&1u16.to_le_bytes()).unwrap();
+        out.write_all(&channels.to_le_bytes()).unwrap();
+        out.write_all(&48_000u32.to_le_bytes()).unwrap();
+        out.write_all(&(48_000u32 * u32::from(channels) * 2).to_le_bytes())
+            .unwrap();
+        out.write_all(&(channels * 2).to_le_bytes()).unwrap();
+        out.write_all(&16u16.to_le_bytes()).unwrap();
+        out.write_all(b"data").unwrap();
+        out.write_all(&data_size.to_le_bytes()).unwrap();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut block = Vec::with_capacity(48_000 * usize::from(channels) * 2);
+        for second in 0..frames.div_ceil(48_000) {
+            let count = (frames - second * 48_000).min(48_000);
+            block.clear();
+            for frame in 0..count {
+                let position = second * 48_000 + frame;
+                let t = position as f64 / 48_000.0;
+                let envelope = ((t * 2.7).sin() * 0.5 + 0.5).powi(3)
+                    * if (t * 0.9).fract() < 0.2 { 0.02 } else { 1.0 };
+                let pitch = 140.0 + 40.0 * (t * 3.1).sin();
+                let voice = (t * 2.0 * std::f64::consts::PI * pitch).sin() * 0.6;
+                for channel in 0..channels {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let noise = (state >> 40) as f64 / (1u64 << 24) as f64 - 0.5;
+                    let tone = if channel == 0 {
+                        voice
+                    } else {
+                        voice * 0.8 + 0.05 * (t * 220.0).sin()
+                    };
+                    let value = ((tone + noise * 0.4) * envelope * 30_000.0) as i16;
+                    block.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            out.write_all(&block).unwrap();
+        }
+        out.flush().unwrap();
+    }
+
+    fn render_stem_export(recording: &RecordingMeta, project: &ProjectConfiguration) -> Vec<f32> {
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        let preparation = ExportAudioPreparation::open(
+            recording,
+            recording.studio_meta().unwrap(),
+            cancellation,
+            abort,
+        )
+        .unwrap();
+        let mut renderer = preparation
+            .finish_with_timing_repair(
+                std::iter::repeat(crate::SegmentAudioTimingRepair::default()).take(1),
+            )
+            .unwrap();
+        let mut output = Vec::new();
+        while renderer
+            .render_chunks(4096, project, |offset, samples| {
+                if offset * 2 > output.len() {
+                    output.resize(offset * 2, 0.0);
+                }
+                output.extend_from_slice(samples);
+                Ok(())
+            })
+            .unwrap()
+            .is_some()
+        {}
+        output
+    }
+
+    #[test]
+    fn export_stems_ignore_linear_edits_and_rebuild_after_corruption_or_source_change() {
+        let _ = ffmpeg::init();
+        let directory = tempfile::tempdir().unwrap();
+        let wav = directory.path().join("mic.wav");
+        write_bench_wav(&wav, 2.0, 1);
+        std::fs::write(
+            directory.path().join("recording-meta.json"),
+            r#"{"pretty_name":"stem edge test","segments":[{"display":{"path":"unused.mp4"},"mic":{"path":"mic.wav"}}]}"#,
+        )
+        .unwrap();
+        let recording = RecordingMeta::load_for_project(directory.path()).unwrap();
+        let mut project = ProjectConfiguration {
+            timeline: Some(TimelineConfiguration {
+                segments: vec![TimelineSegment {
+                    recording_clip: 0,
+                    start: 0.0,
+                    end: 2.0,
+                    timescale: 1.0,
+                    ..Default::default()
+                }],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            clips: vec![ClipConfiguration {
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project.audio.improve = true;
+        let store = StemStore::shared();
+        let recipe =
+            StemRecipe::voice(&wav, 1, Some(cap_project::VoiceIsolation::Balanced), None).unwrap();
+        assert!(store.open(&recipe).is_none());
+        let balanced = render_stem_export(&recording, &project);
+        assert!(balanced.iter().any(|sample| *sample != 0.0));
+        assert!(store.open(&recipe).is_some());
+
+        project.clips[0].offsets.mic = 0.01;
+        project.audio.mic_volume_db = -6.0;
+        project.timeline.as_mut().unwrap().segments[0].volume = Some(0.25);
+        project.timeline.as_mut().unwrap().segments[0].start = 0.1;
+        project.timeline.as_mut().unwrap().segments[0].end = 1.4;
+        let edited = render_stem_export(&recording, &project);
+        assert!(edited.iter().any(|sample| *sample != 0.0));
+        assert_ne!(edited.len(), balanced.len());
+        assert!(store.open(&recipe).is_some());
+
+        project.audio.isolation = cap_project::VoiceIsolation::Strong;
+        let strong_recipe =
+            StemRecipe::voice(&wav, 1, Some(cap_project::VoiceIsolation::Strong), None).unwrap();
+        assert_ne!(strong_recipe.key, recipe.key);
+        assert!(store.open(&strong_recipe).is_none());
+        let strong = render_stem_export(&recording, &project);
+        assert!(store.open(&strong_recipe).is_some());
+
+        let stem_path = store.entry_path(&strong_recipe.key);
+        let mut bytes = std::fs::read(&stem_path).unwrap();
+        bytes[300] ^= 0xff;
+        std::fs::write(&stem_path, &bytes).unwrap();
+        let rebuilt = render_stem_export(&recording, &project);
+        assert_eq!(
+            rebuilt.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            strong.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert!(store.open(&strong_recipe).is_some());
+
+        write_bench_wav(&wav, 2.0, 1);
+        let mut state = std::fs::read(&wav).unwrap();
+        for byte in state.iter_mut().skip(44).take(400) {
+            *byte ^= 0x55;
+        }
+        std::fs::write(&wav, &state).unwrap();
+        let changed =
+            StemRecipe::voice(&wav, 1, Some(cap_project::VoiceIsolation::Strong), None).unwrap();
+        assert_ne!(changed.key, strong_recipe.key);
+        assert!(store.open(&changed).is_none());
+        let _ = render_stem_export(&recording, &project);
+        assert!(store.open(&changed).is_some());
+    }
+
+    #[test]
+    #[ignore = "audio stem benchmark fixture"]
+    fn bench_stem_export() {
+        let _ = ffmpeg::init();
+        let seconds: f64 = std::env::var("CAP_STEM_BENCH_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(3600.0);
+        let channels: u16 = std::env::var("CAP_STEM_BENCH_CHANNELS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let eq = std::env::var("CAP_STEM_BENCH_EQ")
+            .ok()
+            .is_some_and(|value| value == "1");
+        let directory = tempfile::tempdir().unwrap();
+        let wav = directory.path().join("mic.wav");
+        let write_started = std::time::Instant::now();
+        write_bench_wav(&wav, seconds, channels);
+        eprintln!(
+            "fixture seconds={seconds} channels={channels} eq={eq} bytes={} wrote_s={:.3}",
+            std::fs::metadata(&wav).unwrap().len(),
+            write_started.elapsed().as_secs_f64()
+        );
+        std::fs::write(
+            directory.path().join("recording-meta.json"),
+            r#"{"pretty_name":"stem bench","segments":[{"display":{"path":"unused.mp4"},"mic":{"path":"mic.wav"}}]}"#,
+        )
+        .unwrap();
+        let recording = RecordingMeta::load_for_project(directory.path()).unwrap();
+        let mut project = ProjectConfiguration {
+            timeline: Some(TimelineConfiguration {
+                segments: vec![TimelineSegment {
+                    recording_clip: 0,
+                    start: 0.0,
+                    end: seconds,
+                    timescale: 1.0,
+                    ..Default::default()
+                }],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            clips: vec![ClipConfiguration {
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project.audio.improve = true;
+        if eq {
+            for segment in &mut project.timeline.as_mut().unwrap().segments {
+                segment.voice_eq = Some(cap_project::VoiceEq {
+                    declick: cap_project::VoiceDeclick::Strong,
+                    ..cap_project::VoiceEq::from_preset(cap_project::VoiceEqPreset::Broadcast)
+                });
+            }
+        }
+        let repeats: usize = std::env::var("CAP_STEM_BENCH_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2);
+        for run in 0..repeats {
+            let started = std::time::Instant::now();
+            let cancellation = Arc::new(AtomicBool::new(false));
+            let abort = Arc::new(AtomicBool::new(false));
+            let preparation = ExportAudioPreparation::open(
+                &recording,
+                recording.studio_meta().unwrap(),
+                cancellation.clone(),
+                abort.clone(),
+            )
+            .unwrap();
+            let mut renderer = preparation
+                .finish_with_timing_repair(
+                    std::iter::repeat(crate::SegmentAudioTimingRepair::default()).take(1),
+                )
+                .unwrap();
+            let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let mut frames = 0usize;
+            let mut first_ms = 0.0;
+            let render_started = std::time::Instant::now();
+            while let Some(written) = renderer
+                .render_chunks(4096, &project, |_, samples| {
+                    frames += samples.len() / 2;
+                    Ok(())
+                })
+                .unwrap()
+            {
+                if first_ms == 0.0 {
+                    first_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+                }
+                if written == 0 {
+                    break;
+                }
+            }
+            let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+            let stats = crate::audio_stems::stem_stats();
+            eprintln!(
+                "EXPORT_STEM_BENCH run={run} open_ms={open_ms:.2} first_audio_ms={first_ms:.2} render_ms={render_ms:.2} total_ms={:.2} frames={frames} audio_secs={:.2} stats={stats:?}",
+                open_ms + render_ms,
+                frames as f64 / 48_000.0
+            );
+        }
+        if std::env::var("CAP_STEM_BENCH_PREVIEW")
+            .ok()
+            .is_some_and(|value| value != "0")
+        {
+            use crate::audio::{AudioRenderer, MusicTracks};
+            use cap_audio::{AudioData, DecodedAudio};
+            let decode_started = std::time::Instant::now();
+            let data = Arc::new(AudioData::from_file(&wav).unwrap());
+            let decode_ms = decode_started.elapsed().as_secs_f64() * 1000.0;
+            let segments = vec![crate::audio_segment_from_decoded_with_paths(
+                Some(Arc::new(DecodedAudio::from(data))),
+                None,
+                crate::SegmentAudioTimingRepair::default(),
+                [Some(wav.clone()), None],
+            )];
+            let mut renderer = AudioRenderer::new(segments)
+                .with_music(MusicTracks::new())
+                .with_stem_store(crate::StemStore::shared());
+            let started = std::time::Instant::now();
+            renderer.set_playhead(0.0, &project);
+            let mut frames = 0usize;
+            let mut first_ms = 0.0;
+            while let Some((written, _)) = renderer.render_frame_raw(4096, &project) {
+                if first_ms == 0.0 {
+                    first_ms = started.elapsed().as_secs_f64() * 1000.0;
+                }
+                frames += written;
+                if written == 0 {
+                    break;
+                }
+            }
+            let playback_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let seek_request = 4096usize;
+            let mut seek_ms = Vec::new();
+            let mut seek_warm_ms = Vec::new();
+            for index in 0..10 {
+                let position = (seconds * (0.05 + 0.09 * index as f64)).min(seconds - 1.0);
+                let started = std::time::Instant::now();
+                renderer.set_playhead(position, &project);
+                let rendered = renderer.render_frame_raw(seek_request, &project);
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                assert!(rendered.is_some());
+                let started = std::time::Instant::now();
+                renderer.set_playhead(position, &project);
+                let _ = renderer.render_frame_raw(seek_request, &project);
+                let warm = started.elapsed().as_secs_f64() * 1000.0;
+                seek_ms.push(elapsed);
+                seek_warm_ms.push(warm);
+            }
+            let stats = crate::audio_stems::stem_stats();
+            eprintln!(
+                "PREVIEW_STEM_BENCH decode_ms={decode_ms:.2} first_audio_ms={first_ms:.2} playback_ms={playback_ms:.2} frames={frames} seek_first_ms={seek_ms:?} seek_warm_ms={seek_warm_ms:?} stats={stats:?}"
+            );
+        }
     }
 }

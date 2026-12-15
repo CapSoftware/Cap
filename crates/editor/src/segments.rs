@@ -156,10 +156,11 @@ pub async fn get_audio_segments(segments: &[SegmentMedia]) -> Vec<AudioSegment> 
         let audio = loaded_track(&s.audio, "mic audio").await;
         let system_audio = loaded_track(&s.system_audio, "system audio").await;
 
-        out.push(audio_segment_from_decoded(
+        out.push(audio_segment_from_decoded_with_paths(
             audio,
             system_audio,
             s.audio_timing_repair,
+            s.audio_source_paths.clone(),
         ));
     }
 
@@ -170,6 +171,15 @@ pub fn audio_segment_from_decoded(
     audio: Option<Arc<cap_audio::DecodedAudio>>,
     system_audio: Option<Arc<cap_audio::DecodedAudio>>,
     repair: crate::editor_instance::SegmentAudioTimingRepair,
+) -> AudioSegment {
+    audio_segment_from_decoded_with_paths(audio, system_audio, repair, [None, None])
+}
+
+pub fn audio_segment_from_decoded_with_paths(
+    audio: Option<Arc<cap_audio::DecodedAudio>>,
+    system_audio: Option<Arc<cap_audio::DecodedAudio>>,
+    repair: crate::editor_instance::SegmentAudioTimingRepair,
+    source_paths: [Option<std::path::PathBuf>; 2],
 ) -> AudioSegment {
     AudioSegment {
         tracks: [
@@ -186,6 +196,7 @@ pub fn audio_segment_from_decoded(
                 )
                 .with_microphone_enhancement()
                 .with_timing_offset_secs(repair.mic_offset_secs)
+                .with_optional_source_path(source_paths[0].clone())
             }),
             system_audio.map(|a| -> AudioSegmentTrack {
                 AudioSegmentTrack::from_decoded(
@@ -195,6 +206,7 @@ pub fn audio_segment_from_decoded(
                     |o| o.system_audio,
                 )
                 .with_timing_offset_secs(repair.system_audio_offset_secs)
+                .with_optional_source_path(source_paths[1].clone())
             }),
         ]
         .into_iter()

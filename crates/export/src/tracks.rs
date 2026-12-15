@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{AudioRenderer, SegmentMedia, audio_segment_from_decoded};
+use cap_editor::{AudioRenderer, SegmentMedia, audio_segment_from_decoded_with_paths};
 use cap_enc_ffmpeg::{h264::H264Encoder, mp4::MP4File};
 use cap_media_info::VideoInfo;
 use cap_project::{ProjectConfiguration, RecordingMeta};
@@ -1087,15 +1087,21 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
             TrackKind::Microphone => (audio, None),
             _ => (None, audio),
         };
-        audio_segments.push(audio_segment_from_decoded(
+        let paths = match kind {
+            TrackKind::Microphone => [segment.audio_source_paths[0].clone(), None],
+            _ => [None, segment.audio_source_paths[1].clone()],
+        };
+        audio_segments.push(audio_segment_from_decoded_with_paths(
             mic,
             system,
             segment.audio_timing_repair,
+            paths,
         ));
     }
 
     let project = track_audio_project(&prepared.project);
-    let mut renderer = AudioRenderer::new(audio_segments);
+    let mut renderer =
+        AudioRenderer::new(audio_segments).with_stem_store(cap_editor::StemStore::shared());
     renderer.set_playhead(0.0, &project);
 
     run_blocking(|| {

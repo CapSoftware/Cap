@@ -200,6 +200,20 @@ pub struct VoiceAudio {
 }
 
 impl VoiceAudio {
+    pub fn from_parts(
+        samples: Vec<f32>,
+        channels: u16,
+        start: usize,
+        total_samples: usize,
+    ) -> Self {
+        Self {
+            samples,
+            channels,
+            start,
+            total_samples,
+        }
+    }
+
     pub fn samples(&self) -> &[f32] {
         &self.samples
     }

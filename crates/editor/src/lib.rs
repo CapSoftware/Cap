@@ -1,6 +1,7 @@
 mod audio;
 mod audio_levels;
 mod audio_output;
+pub mod audio_stems;
 mod completed_audio;
 mod editor;
 mod editor_instance;
@@ -33,6 +34,10 @@ pub use audio_output::set_linux_output;
 pub use audio_output::{
     AudioOutput, HEADLESS_BLOCK_FRAMES, HEADLESS_CHANNELS, HEADLESS_SAMPLE_RATE, HeadlessAudioTap,
     PlaySpec,
+};
+pub use audio_stems::{
+    SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStatsSnapshot, StemStore,
+    build_stem_from_path, stem_stats,
 };
 pub use cap_audio::{
     TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio,
@@ -70,8 +75,8 @@ pub use preparing_preview::{
 };
 pub use preview_speed::{PreviewSpeed, PreviewSpeedHandle};
 pub use segments::{
-    audio_segment_from_decoded, get_audio_segments, load_music_tracks, load_music_tracks_uncached,
-    music_track_ranges,
+    audio_segment_from_decoded, audio_segment_from_decoded_with_paths, get_audio_segments,
+    load_music_tracks, load_music_tracks_uncached, music_track_ranges,
 };
 pub use telemetry::{
     PlaybackFrameSource, PlaybackRenderOutputFormat, PlaybackSkipReason, PlaybackTelemetry,

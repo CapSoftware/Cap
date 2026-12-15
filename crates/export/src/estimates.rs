@@ -301,6 +301,7 @@ async fn estimate(
             .map(|(segment, sample)| SegmentMedia {
                 audio: segment.audio.clone(),
                 system_audio: segment.system_audio.clone(),
+                audio_source_paths: segment.audio_source_paths.clone(),
                 audio_timing_repair: segment.audio_timing_repair,
                 cursor: segment.cursor.clone(),
                 hover_changes: segment.hover_changes.clone(),

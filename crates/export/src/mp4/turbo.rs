@@ -893,7 +893,8 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             None => ExportAudioSource::Renderer(
                 AudioRenderer::new(audio_segments)
                     .with_music(music)
-                    .with_input_sounds(input_sounds),
+                    .with_input_sounds(input_sounds)
+                    .with_stem_store(cap_editor::StemStore::shared()),
             ),
         };
         (source, base.project_config.clone())

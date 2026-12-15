@@ -1,8 +1,11 @@
+use crate::audio_stems::{
+    STEM_BLOCK_FRAMES, SourceFingerprint, StemFile, StemRecipe, StemStore, render_anchored_block,
+};
 use crate::export_audio::{EXPORT_AUDIO_BLOCK_SAMPLES, ExportAudioError, ExportAudioSources};
 use crate::input_sounds::InputSounds;
 use cap_audio::{
-    AudioData, AudioRendererTrack, DeclickStrength, DecodedAudio, FromSampleBytes, StereoMode,
-    ToneFilter, VoiceAudio, VoiceEnhancer, VoiceSource, VoiceTone, VoiceToneSettings,
+    AudioData, AudioRendererTrack, AudioSampleSource, DeclickStrength, DecodedAudio,
+    FromSampleBytes, StereoMode, ToneFilter, VoiceAudio, VoiceProfile, VoiceToneSettings,
     cast_bytes_to_f32_slice, cast_f32_slice_to_bytes, high_quality_resampler_options,
 };
 use cap_media::MediaError;
@@ -47,6 +50,8 @@ pub struct AudioRenderer {
     speed_audio_processors: [Option<SpeedAudioProcessorSlot>; 2],
     speed_audio_use_counter: u64,
     voice_enhancement: VoiceEnhancementCache,
+    stem_playback: StemPlaybackCache,
+    stem_store: Option<Arc<StemStore>>,
     input_sounds: Option<Arc<InputSounds>>,
 }
 
@@ -72,6 +77,7 @@ pub struct AudioSegmentTrack {
     get_offset: fn(&ClipOffsets) -> f32,
     timing_offset_secs: f32,
     is_microphone: bool,
+    source_path: Option<std::path::PathBuf>,
 }
 
 impl AudioSegmentTrack {
@@ -102,12 +108,27 @@ impl AudioSegmentTrack {
             get_offset,
             timing_offset_secs: 0.0,
             is_microphone: false,
+            source_path: None,
         }
     }
 
     pub fn with_microphone_enhancement(mut self) -> Self {
         self.is_microphone = true;
         self
+    }
+
+    pub fn with_source_path(mut self, path: std::path::PathBuf) -> Self {
+        self.source_path = Some(path);
+        self
+    }
+
+    pub fn with_optional_source_path(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.source_path = path;
+        self
+    }
+
+    pub fn source_path(&self) -> Option<&std::path::Path> {
+        self.source_path.as_deref()
     }
 
     pub fn with_timing_offset_secs(mut self, timing_offset_secs: f32) -> Self {
@@ -138,6 +159,7 @@ impl AudioSegmentTrack {
             && std::ptr::fn_addr_eq(self.get_offset, other.get_offset)
             && self.timing_offset_secs.to_bits() == other.timing_offset_secs.to_bits()
             && self.is_microphone == other.is_microphone
+            && self.source_path == other.source_path
     }
 }
 
@@ -221,8 +243,15 @@ impl AudioRenderer {
             speed_audio_processors: [None, None],
             speed_audio_use_counter: 0,
             voice_enhancement: VoiceEnhancementCache::default(),
+            stem_playback: StemPlaybackCache::default(),
+            stem_store: None,
             input_sounds: None,
         }
+    }
+
+    pub fn with_stem_store(mut self, store: Arc<StemStore>) -> Self {
+        self.stem_store = Some(store);
+        self
     }
 
     pub fn with_music(mut self, music: MusicTracks) -> Self {
@@ -901,6 +930,11 @@ impl AudioRenderer {
         out_offset: usize,
         out: &mut [f32],
     ) -> usize {
+        let mut context = RenderAudioContext {
+            enhancement: &mut self.voice_enhancement,
+            stems: Some(&mut self.stem_playback),
+            stem_store: self.stem_store.as_ref(),
+        };
         render_audio_data_chunk(
             ClipAudio {
                 data: &self.data,
@@ -911,7 +945,7 @@ impl AudioRenderer {
             samples,
             out_offset,
             out,
-            &mut self.voice_enhancement,
+            &mut context,
         )
     }
 }
@@ -983,6 +1017,99 @@ pub(crate) fn segment_voice_tone(segment: &TimelineSegment) -> Option<VoiceToneS
     settings.is_active().then_some(settings)
 }
 
+enum MixSource<'a> {
+    Original(&'a DecodedAudio),
+    Enhanced(&'a VoiceAudio),
+    Stem(&'a StemFile),
+}
+
+impl AudioSampleSource for MixSource<'_> {
+    fn channels(&self) -> u16 {
+        match self {
+            Self::Original(source) => source.channels(),
+            Self::Enhanced(source) => source.channels(),
+            Self::Stem(source) => source.channels(),
+        }
+    }
+
+    fn sample_count(&self) -> usize {
+        match self {
+            Self::Original(source) => source.sample_count(),
+            Self::Enhanced(source) => source.sample_count(),
+            Self::Stem(source) => source.sample_count(),
+        }
+    }
+
+    fn sample(&self, index: usize) -> Option<&f32> {
+        match self {
+            Self::Original(source) => source.sample(index),
+            Self::Enhanced(source) => source.sample(index),
+            Self::Stem(source) => source.sample(index),
+        }
+    }
+
+    fn sample_slice(&self, range: std::ops::Range<usize>) -> Option<&[f32]> {
+        match self {
+            Self::Original(source) => source.sample_slice(range),
+            Self::Enhanced(source) => source.sample_slice(range),
+            Self::Stem(source) => source.sample_slice(range),
+        }
+    }
+}
+
+#[derive(Default)]
+struct StemPlaybackCache {
+    entries: HashMap<(usize, usize, [u8; 32]), Arc<StemFile>>,
+    fingerprints: HashMap<std::path::PathBuf, Option<SourceFingerprint>>,
+    scheduled: std::collections::HashSet<[u8; 32]>,
+}
+
+impl StemPlaybackCache {
+    fn stem_for(
+        &mut self,
+        key: (usize, usize),
+        source_path: Option<&std::path::Path>,
+        channels: u16,
+        isolation: Option<VoiceIsolation>,
+        voice_tone: Option<VoiceToneSettings>,
+        store: &Arc<StemStore>,
+    ) -> Option<Arc<StemFile>> {
+        if isolation.is_none() && voice_tone.is_none() {
+            return None;
+        }
+        let path = source_path?;
+        let fingerprint = self
+            .fingerprints
+            .entry(path.to_path_buf())
+            .or_insert_with(|| SourceFingerprint::from_path(path).ok())
+            .clone()?;
+        let recipe = StemRecipe::from_fingerprint(
+            fingerprint,
+            channels,
+            isolation,
+            voice_tone.unwrap_or_default(),
+        );
+        let cache_key = (key.0, key.1, recipe.key);
+        if let Some(file) = self.entries.get(&cache_key) {
+            return Some(file.clone());
+        }
+        if let Some(file) = store.open(&recipe) {
+            self.entries.insert(cache_key, file.clone());
+            return Some(file);
+        }
+        if self.scheduled.insert(recipe.key) {
+            store.spawn_build(recipe);
+        }
+        None
+    }
+}
+
+struct RenderAudioContext<'a> {
+    enhancement: &'a mut VoiceEnhancementCache,
+    stems: Option<&'a mut StemPlaybackCache>,
+    stem_store: Option<&'a Arc<StemStore>>,
+}
+
 fn render_audio_data_chunk(
     clip: ClipAudio<'_>,
     project: &ProjectConfiguration,
@@ -990,7 +1117,7 @@ fn render_audio_data_chunk(
     samples: usize,
     out_offset: usize,
     out: &mut [f32],
-    enhancement: &mut VoiceEnhancementCache,
+    context: &mut RenderAudioContext<'_>,
 ) -> usize {
     let ClipAudio { data, voice_tone } = clip;
     let Some(segment) = data.get(cursor.clip_index as usize) else {
@@ -1050,6 +1177,32 @@ fn render_audio_data_chunk(
         return cap_audio::render_audio(&track_datas, cursor.samples, samples, out_offset, out);
     }
     let clip_key = cursor.clip_index as usize;
+    let stem_files: Vec<Option<Arc<StemFile>>> =
+        match (context.stems.as_deref_mut(), context.stem_store) {
+            (Some(stems), Some(store)) => tracks
+                .iter()
+                .zip(&track_datas)
+                .enumerate()
+                .map(|(index, (track, data))| {
+                    if !track.is_microphone
+                        || !data.gain.is_finite()
+                        || data.gain <= -30.0
+                        || !(1..=2).contains(&data.data.channels())
+                    {
+                        return None;
+                    }
+                    stems.stem_for(
+                        (clip_key, index),
+                        track.source_path(),
+                        data.data.channels(),
+                        isolation,
+                        voice_tone,
+                        store,
+                    )
+                })
+                .collect(),
+            _ => vec![None; tracks.len()],
+        };
     for offset in (0..samples).step_by(EXPORT_AUDIO_BLOCK_SAMPLES) {
         let count = (samples - offset).min(EXPORT_AUDIO_BLOCK_SAMPLES);
         let cursor = cursor.samples + offset;
@@ -1058,7 +1211,8 @@ fn render_audio_data_chunk(
             .zip(&track_datas)
             .enumerate()
             .map(|(index, (track, data))| {
-                if !track.is_microphone
+                if stem_files[index].is_some()
+                    || !track.is_microphone
                     || !data.gain.is_finite()
                     || data.gain <= -30.0
                     || !(1..=2).contains(&data.data.channels())
@@ -1071,7 +1225,7 @@ fn render_audio_data_chunk(
                 if start >= end || start >= data.data.sample_count() {
                     return None;
                 }
-                enhancement.render(
+                context.enhancement.render(
                     (clip_key, index),
                     data.data,
                     start,
@@ -1084,10 +1238,15 @@ fn render_audio_data_chunk(
         let sources = track_datas
             .iter()
             .zip(&enhanced)
-            .map(|(track, enhanced)| {
-                enhanced
-                    .as_ref()
-                    .map_or(VoiceSource::Original(track.data), VoiceSource::Enhanced)
+            .enumerate()
+            .map(|(index, (track, enhanced))| {
+                if let Some(stem) = &stem_files[index] {
+                    MixSource::Stem(stem.as_ref())
+                } else if let Some(enhanced) = enhanced {
+                    MixSource::Enhanced(enhanced)
+                } else {
+                    MixSource::Original(track.data)
+                }
             })
             .collect::<Vec<_>>();
         let mixed = track_datas
@@ -1096,7 +1255,7 @@ fn render_audio_data_chunk(
             .map(|(track, source)| AudioRendererTrack {
                 data: source,
                 gain: track.gain,
-                stereo_mode: match track.stereo_mode {
+                stereo_mode: match &track.stereo_mode {
                     StereoMode::Stereo => StereoMode::Stereo,
                     StereoMode::MonoL => StereoMode::MonoL,
                     StereoMode::MonoR => StereoMode::MonoR,
@@ -1109,15 +1268,29 @@ fn render_audio_data_chunk(
     samples
 }
 
-type VoiceEnhancementKey = (usize, usize, VoiceIsolation, Option<VoiceToneSettings>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VoiceEnhancementKey {
+    clip: usize,
+    track: usize,
+    isolation: Option<VoiceIsolation>,
+    voice_tone: Option<VoiceToneSettings>,
+}
+
+struct VoiceEnhancementBlock {
+    key: VoiceEnhancementKey,
+    block_start: usize,
+    data: Arc<Vec<f32>>,
+}
 
 #[derive(Default)]
 struct VoiceEnhancementCache {
-    slots: Vec<(VoiceEnhancementKey, VoiceEnhancer)>,
-    tones: Vec<((usize, usize), VoiceTone)>,
+    blocks: Vec<VoiceEnhancementBlock>,
+    last_used: u64,
 }
 
 impl VoiceEnhancementCache {
+    const CACHED_BLOCKS: usize = 8;
+
     fn render(
         &mut self,
         key: (usize, usize),
@@ -1127,67 +1300,85 @@ impl VoiceEnhancementCache {
         isolation: Option<VoiceIsolation>,
         voice_tone: Option<VoiceToneSettings>,
     ) -> Option<VoiceAudio> {
-        let Some(isolation) = isolation else {
-            return voice_tone.map(|voice_tone| {
-                self.tone(key, source.channels(), voice_tone)
-                    .render(source, start, count)
-            });
-        };
-        let key = (key.0, key.1, isolation, voice_tone);
-        let index = self
-            .slots
-            .iter()
-            .position(|(candidate, state)| *candidate == key && state.is_contiguous(start));
-        let mut slot = if let Some(index) = index {
-            self.slots.remove(index)
-        } else {
-            (
-                key,
-                VoiceEnhancer::with_settings(
-                    source.channels(),
-                    isolation.strength(),
-                    source.voice_profile(),
-                ),
-            )
-        };
-        if self.slots.len() == 4 {
-            self.slots.remove(0);
+        if isolation.is_none() && voice_tone.is_none() {
+            return None;
         }
-        let audio = match voice_tone {
-            Some(voice_tone) => {
-                let range = slot.1.source_range(start, count);
-                let toned = self
-                    .tone((key.0, key.1), source.channels(), voice_tone)
-                    .render(source, range.start, range.len());
-                slot.1.render(&toned, start, count)
-            }
-            None => slot.1.render(source, start, count),
+        let total = source.sample_count();
+        let count = count.min(total.saturating_sub(start));
+        let channels = usize::from(source.channels());
+        let key = VoiceEnhancementKey {
+            clip: key.0,
+            track: key.1,
+            isolation,
+            voice_tone,
         };
-        self.slots.push(slot);
-        Some(audio)
+        if count == 0 {
+            return Some(VoiceAudio::from_parts(
+                Vec::new(),
+                source.channels(),
+                start,
+                total,
+            ));
+        }
+        let profile = if isolation.is_some() {
+            source.voice_profile()
+        } else {
+            VoiceProfile::default()
+        };
+        let mut samples = Vec::with_capacity(count * channels);
+        let end = start + count;
+        let mut position = start;
+        while position < end {
+            let block_start = position / STEM_BLOCK_FRAMES * STEM_BLOCK_FRAMES;
+            let block_end = (block_start + STEM_BLOCK_FRAMES).min(total);
+            let data = self.block(key, source, block_start, block_end, profile);
+            let until = end.min(block_end);
+            samples.extend_from_slice(
+                &data[(position - block_start) * channels..(until - block_start) * channels],
+            );
+            position = until;
+        }
+        Some(VoiceAudio::from_parts(
+            samples,
+            source.channels(),
+            start,
+            total,
+        ))
     }
 
-    fn tone(
+    fn block(
         &mut self,
-        key: (usize, usize),
-        channels: u16,
-        settings: VoiceToneSettings,
-    ) -> &mut VoiceTone {
-        let index = match self
-            .tones
+        key: VoiceEnhancementKey,
+        source: &DecodedAudio,
+        block_start: usize,
+        block_end: usize,
+        profile: VoiceProfile,
+    ) -> Arc<Vec<f32>> {
+        self.last_used = self.last_used.wrapping_add(1);
+        if let Some(block) = self
+            .blocks
             .iter()
-            .position(|(candidate, tone)| *candidate == key && tone.settings() == settings)
+            .find(|block| block.key == key && block.block_start == block_start)
         {
-            Some(index) => index,
-            None => {
-                if self.tones.len() == 4 {
-                    self.tones.remove(0);
-                }
-                self.tones.push((key, VoiceTone::new(channels, settings)));
-                self.tones.len() - 1
-            }
-        };
-        &mut self.tones[index].1
+            return block.data.clone();
+        }
+        let data = Arc::new(render_anchored_block(
+            source,
+            block_start,
+            block_end,
+            key.voice_tone,
+            key.isolation,
+            profile,
+        ));
+        if self.blocks.len() == Self::CACHED_BLOCKS {
+            self.blocks.remove(0);
+        }
+        self.blocks.push(VoiceEnhancementBlock {
+            key,
+            block_start,
+            data: data.clone(),
+        });
+        data
     }
 }
 
@@ -1326,6 +1517,11 @@ impl SpeedAudioProcessor {
             .min(self.segment_end_samples.saturating_sub(self.input_samples));
         self.input_data.resize(samples * 2, 0.0);
         self.input_data.fill(0.0);
+        let mut context = RenderAudioContext {
+            enhancement: &mut self.voice_enhancement,
+            stems: None,
+            stem_store: None,
+        };
         render_audio_data_chunk(
             clip,
             project,
@@ -1337,7 +1533,7 @@ impl SpeedAudioProcessor {
             samples,
             0,
             &mut self.input_data,
-            &mut self.voice_enhancement,
+            &mut context,
         );
 
         let mut frame = FFAudio::new(AudioRenderer::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
@@ -3553,7 +3749,8 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
         let mut buffer = Self {
             renderer: AudioRenderer::new(segments)
                 .with_music(music)
-                .with_input_sounds(input_sounds),
+                .with_input_sounds(input_sounds)
+                .with_stem_store(StemStore::shared()),
             resampler: AudioResampler::new(output_info)?,
             resampled_buffer: HeapRb::new(capacity),
             project,
@@ -3702,7 +3899,8 @@ fn spawn_progressive_render(
             };
             let mut renderer = AudioRenderer::new(segments)
                 .with_music(music)
-                .with_input_sounds(input_sounds);
+                .with_input_sounds(input_sounds)
+                .with_stem_store(StemStore::shared());
 
             let chunk_size = PROGRESSIVE_CHUNK_FRAMES;
 

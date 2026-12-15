@@ -618,7 +618,8 @@ impl Mp4ExportSettings {
                         None => ExportAudioSource::Renderer(
                             AudioRenderer::new(audio_segments)
                                 .with_music(music)
-                                .with_input_sounds(input_sounds),
+                                .with_input_sounds(input_sounds)
+                                .with_stem_store(cap_editor::StemStore::shared()),
                         ),
                     };
                     let worker_cancellation = encoder_cancellation.clone();
