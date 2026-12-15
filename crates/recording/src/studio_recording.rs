@@ -4777,8 +4777,9 @@ async fn create_segment_pipeline(
                 #[cfg(target_os = "linux")]
                 if let Some(samples) = wayland_cursor {
                     return Ok(CursorPipeline {
-                        output_path: Some(cursor_output_path),
-                        keyboard_output_path: keyboard_capture.then_some(keyboard_output_path),
+                        output_path: Some(cursor_output_path.clone()),
+                        keyboard_output_path: keyboard_capture
+                            .then(|| keyboard_output_path.clone()),
                         actor: crate::cursor::wayland::spawn_wayland_cursor_recorder(
                             samples,
                             cursors_dir.to_path_buf(),
@@ -4789,6 +4790,13 @@ async fn create_segment_pipeline(
                             IncrementalCaptureOutputs {
                                 cursor: incremental_output,
                                 keyboard: keyboard_incremental_output,
+                                // Final persist paths (this pipeline's
+                                // output_path/keyboard_output_path below):
+                                // equal to the incremental paths on
+                                // fragmented recordings, so nothing drains.
+                                final_cursor: Some(cursor_output_path.clone()),
+                                final_keyboard: keyboard_capture
+                                    .then(|| keyboard_output_path.clone()),
                             },
                         ),
                     });
@@ -4816,6 +4824,12 @@ async fn create_segment_pipeline(
                     IncrementalCaptureOutputs {
                         cursor: incremental_output,
                         keyboard: keyboard_incremental_output,
+                        // Final persist paths (this pipeline's
+                        // output_path/keyboard_output_path below): equal to
+                        // the incremental paths on fragmented recordings,
+                        // so nothing drains there.
+                        final_cursor: custom_cursor_capture.then(|| cursor_output_path.clone()),
+                        final_keyboard: keyboard_capture.then(|| keyboard_output_path.clone()),
                     },
                     keyboard_capture,
                 );

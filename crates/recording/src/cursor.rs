@@ -53,6 +53,27 @@ pub struct CursorActor {
 pub struct IncrementalCaptureOutputs {
     pub cursor: Option<PathBuf>,
     pub keyboard: Option<PathBuf>,
+    /// Where the final response is persisted at stop (`CursorPipeline`'s
+    /// `output_path`/`keyboard_output_path`). When a final path equals its
+    /// incremental path, the stop-time rewrite replaces the incremental file
+    /// with the response contents, so streamed events must stay in the
+    /// response until then — draining them would silently drop everything
+    /// before the last flush.
+    pub final_cursor: Option<PathBuf>,
+    pub final_keyboard: Option<PathBuf>,
+}
+
+impl IncrementalCaptureOutputs {
+    /// Whether flushed cursor events may be dropped from the response: only
+    /// when no stop-time persist will rewrite `cursor.json` from it.
+    fn cursor_drainable(&self) -> bool {
+        self.cursor.is_some() && self.final_cursor != self.cursor
+    }
+
+    /// Keyboard counterpart of `cursor_drainable`.
+    fn keyboard_drainable(&self) -> bool {
+        self.keyboard.is_some() && self.final_keyboard != self.keyboard
+    }
 }
 
 pub struct CursorCaptureTarget {
@@ -405,22 +426,26 @@ impl FlushedEvents {
     /// event (#109). Caller must flush the delta first; this only runs on
     /// the recorder thread, right after the periodic flush.
     ///
-    /// Only event kinds with an incremental output are drained: a kind with
-    /// no output file is still returned whole in the final response, so
-    /// draining it here would lose it. `FlushedEvents` counts are rebased
-    /// for the drained prefix.
+    /// A kind is drained only when `IncrementalCaptureOutputs` says it is
+    /// safe: it needs an incremental output, and no stop-time persist may
+    /// rewrite that same file from the response. On fragmented recordings
+    /// (the default) the incremental file *is* `cursor.json`, so draining
+    /// would make the stop-time rewrite in `persist_segment_input_events`
+    /// drop every event before the last flush. Kinds failing either check
+    /// stay in the response and are returned whole at stop.
+    /// `FlushedEvents` counts are rebased for the drained prefix.
     fn drain_flushed(
         &mut self,
         outputs: &IncrementalCaptureOutputs,
         response: &mut CursorActorResponse,
     ) {
-        if outputs.cursor.is_some() {
+        if outputs.cursor_drainable() {
             response.moves.drain(..self.moves);
             response.clicks.drain(..self.clicks);
             self.moves = 0;
             self.clicks = 0;
         }
-        if outputs.keyboard.is_some() {
+        if outputs.keyboard_drainable() {
             response.keyboard_presses.drain(..self.keyboard_presses);
             self.keyboard_presses = 0;
         }
@@ -2313,6 +2338,8 @@ mod incremental_writer_tests {
         IncrementalCaptureOutputs {
             cursor: Some(dir.join(format!("{name}-cursor.json"))),
             keyboard: Some(dir.join(format!("{name}-keyboard.bin"))),
+            final_cursor: None,
+            final_keyboard: None,
         }
     }
 
@@ -2386,6 +2413,8 @@ mod incremental_writer_tests {
             &IncrementalCaptureOutputs {
                 cursor: outputs.cursor.clone(),
                 keyboard: None,
+                final_cursor: None,
+                final_keyboard: None,
             },
             &response,
         );
@@ -2445,6 +2474,8 @@ mod incremental_writer_tests {
         let cursor_only = IncrementalCaptureOutputs {
             cursor: outputs.cursor.clone(),
             keyboard: None,
+            final_cursor: None,
+            final_keyboard: None,
         };
         let mut cursor_only_flushed = FlushedEvents::default();
         cursor_only_flushed.take(&cursor_only, &response);
@@ -2452,6 +2483,54 @@ mod incremental_writer_tests {
         assert!(response.moves.is_empty());
         // delta(95..110) keyboard presses: events 95 and 105 (i % 10 == 5).
         assert_eq!(response.keyboard_presses.len(), 2);
+    }
+
+    #[test]
+    fn drain_flushed_never_drops_events_the_stop_persist_rewrites() {
+        // Fragmented (default) shape: the incremental file IS the final
+        // cursor.json/keyboard.bin, rewritten at stop from the response —
+        // draining here would lose every event before the last flush.
+        let dir = tempfile::tempdir().unwrap();
+        let cursor_path = dir.path().join("cursor.json");
+        let keyboard_path = dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME);
+        let fragmented = IncrementalCaptureOutputs {
+            cursor: Some(cursor_path.clone()),
+            keyboard: Some(keyboard_path.clone()),
+            final_cursor: Some(cursor_path),
+            final_keyboard: Some(keyboard_path),
+        };
+        let mut response = CursorActorResponse {
+            cursors: Cursors::default(),
+            next_cursor_id: 0,
+            moves: vec![],
+            clicks: vec![],
+            keyboard_presses: vec![],
+        };
+        let batch = delta(0..30);
+        response.moves.extend(batch.moves);
+        response.clicks.extend(batch.clicks);
+        response.keyboard_presses.extend(batch.keyboard_presses);
+
+        let mut flushed = FlushedEvents::default();
+        let taken = flushed.take(&fragmented, &response);
+        assert_eq!(taken.moves.len(), 30);
+        flushed.drain_flushed(&fragmented, &mut response);
+        // Nothing dropped: the stop-time persist still sees every event.
+        assert_eq!(response.moves.len(), 30);
+        assert_eq!(response.clicks.len(), 3);
+        assert_eq!(response.keyboard_presses.len(), 3);
+
+        // Same incremental paths with different (or no) final paths drain
+        // normally — the incremental file is then the only writer.
+        let mut streamed = fragmented.clone();
+        streamed.final_cursor = None;
+        streamed.final_keyboard = Some(dir.path().join("other-keyboard.bin"));
+        let mut flushed = FlushedEvents::default();
+        flushed.take(&streamed, &response);
+        flushed.drain_flushed(&streamed, &mut response);
+        assert!(response.moves.is_empty());
+        assert!(response.clicks.is_empty());
+        assert!(response.keyboard_presses.is_empty());
     }
 
     #[test]
@@ -2537,6 +2616,8 @@ mod incremental_writer_tests {
         let outputs = IncrementalCaptureOutputs {
             cursor: Some(dir.path().join("cursor.json")),
             keyboard: Some(dir.path().join("keyboard.bin")),
+            final_cursor: None,
+            final_keyboard: None,
         };
         // Opening a FIFO for writing blocks until a reader arrives, which
         // stands in for a stalled output volume.
@@ -2664,6 +2745,8 @@ mod incremental_writer_tests {
         let writer = CursorFileWriter::spawn(IncrementalCaptureOutputs {
             cursor: None,
             keyboard: None,
+            final_cursor: None,
+            final_keyboard: None,
         })
         .unwrap();
         let missing = dir.path().join("missing").join("cursor_0.png");
@@ -2686,6 +2769,8 @@ mod incremental_writer_tests {
         let writer = CursorFileWriter::spawn(IncrementalCaptureOutputs {
             cursor: None,
             keyboard: None,
+            final_cursor: None,
+            final_keyboard: None,
         })
         .unwrap();
         let cursors_dir = dir.path().join("cursors");
@@ -3276,6 +3361,8 @@ mod stop_cut_input_tests {
             IncrementalCaptureOutputs {
                 cursor: Some(dir.join("cursor.json")),
                 keyboard: Some(dir.join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+                final_cursor: None,
+                final_keyboard: None,
             },
             true,
         )

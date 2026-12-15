@@ -64,6 +64,8 @@ fn main() -> anyhow::Result<()> {
         IncrementalCaptureOutputs {
             cursor: None,
             keyboard: None,
+            final_cursor: None,
+            final_keyboard: None,
         },
         keyboard,
     );

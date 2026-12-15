@@ -615,6 +615,10 @@ mod tests {
             IncrementalCaptureOutputs {
                 cursor: Some(cursor_file.clone()),
                 keyboard: None,
+                // Same path as the incremental file (fragmented default):
+                // the stop-time persist rewrites it, so nothing may drain.
+                final_cursor: Some(cursor_file.clone()),
+                final_keyboard: None,
             },
         );
         tx.send(sample(Some((0.2, 0.3)), Some(arrow(0)))).unwrap();
