@@ -300,6 +300,49 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_matches_occurrence_counts_for_short_lists() {
+        let base = requests(1).remove(0);
+        let variants: Vec<MaskRequest> = (0..4)
+            .map(|v| MaskRequest {
+                id: (v % 2).to_string(),
+                region: (v / 2 * 8, 4, 32, 24),
+                ..base.clone()
+            })
+            .collect();
+        let mut lists = vec![Vec::new()];
+        for len in 1..=3u32 {
+            for code in 0..4usize.pow(len) {
+                lists.push(
+                    (0..len)
+                        .map(|i| variants[code / 4usize.pow(i) % 4].clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        let count = |list: &[MaskRequest], f: &dyn Fn(&MaskRequest) -> bool| {
+            list.iter().filter(|r| f(r)).count()
+        };
+        for previous in &lists {
+            for next in &lists {
+                // Cancel unless every request survives exactly, or its id is
+                // unique in both lists and so may have changed in place.
+                let expected = previous.is_empty()
+                    || previous.iter().any(|request| {
+                        let same_id = |r: &MaskRequest| r.id == request.id;
+                        let same = |r: &MaskRequest| r == request;
+                        let unique = count(previous, &same_id) == 1 && count(next, &same_id) == 1;
+                        !unique && count(previous, &same) > count(next, &same)
+                    });
+                assert_eq!(
+                    should_cancel_mask_build(previous, next),
+                    expected,
+                    "{previous:?} -> {next:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reordered_duplicates_cannot_reuse_a_consumed_slot() {
         let mut previous = requests(3);
         previous[1] = previous[0].clone();
