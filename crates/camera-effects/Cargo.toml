@@ -33,3 +33,14 @@ ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "n
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml", "api-23"] }
+
+# Keep the runtime API used by these builds independent of workspace-hack.
+# Intel Macs ship ONNX Runtime 1.23.2 and must stay on API 23.
+[target.x86_64-unknown-linux-gnu.dependencies]
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["api-24", "tracing"] }
+
+[target.x86_64-pc-windows-msvc.dependencies]
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["api-24", "tracing"] }
+
+[target.aarch64-apple-darwin.dependencies]
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["api-24", "tracing"] }

@@ -1281,14 +1281,10 @@ could have**:
   workspace. `cargo tree -d` shows no duplicate `wgpu` or `naga` for the host
   target. (Both majors will be in the *lockfile*; that is resolution, not
   compilation.) Nothing about gpui's pin had to move.
-- **`image`.** gpui asks for `0.25.1` and the cap crates for `0.25.2`; both are
-  `^0.25`, so cargo unifies them to a single 0.25.x — 0.25.10 today, which is
-  what gpui's own `Frame` has been built against here since the camera preview
-  landed. The pin in `Cargo.toml` is a floor, not an exact version.
-- **`workspace-hack`.** Every cap crate depends on it and it declares
-  `tauri-utils`, so `tauri-utils` is in this lockfile. It was already, via
-  `cap-recording`; the editor crates add no new path to it, and the `tauri`
-  crate itself is still absent. It is a feature-unifier with no code.
+- **`image`.** GPUI and the editor share `image` 0.25 for `Frame`. The Windows
+  picker in `scap-targets` uses 0.24 for PNGs and passes encoded bytes.
+- **`workspace-hack`.** Shared Cap crates bring the root workspace's generated
+  feature selections into this build. Neither workspace requires `tauri-utils`.
 - **`cap-editor` is genuinely tauri-free.** The editor passes frames to a
   callback without a web socket or a Tauri command.
   [`preparing_editor.rs`](../../crates/editor/src/preparing_editor.rs) uses
