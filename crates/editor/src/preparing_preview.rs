@@ -552,7 +552,6 @@ async fn run_preview(
             render_options,
             metadata,
             recording_meta,
-            Arc::new(cap_rendering::BackgroundTextureCache::default()),
         ),
         None => RenderVideoConstants::new_with_options(render_options, recording_meta, metadata)
             .await

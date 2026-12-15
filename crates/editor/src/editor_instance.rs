@@ -733,6 +733,14 @@ impl EditorInstance {
         let completed_track_identity = completed_audio
             .as_deref()
             .map(crate::preparing_handoff::completed_track_identity);
+        if let Some(shared) = &shared_device {
+            shared.background_textures.prewarm(
+                shared.device.clone(),
+                shared.queue.clone(),
+                &project.background.source,
+            );
+        }
+
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
@@ -830,6 +838,11 @@ impl EditorInstance {
             )
             .await
             .map_err(|e| format!("Failed to create render constants: {e}"))?;
+            rc.background_textures.prewarm(
+                rc.device.clone(),
+                rc.queue.clone(),
+                &project.background.source,
+            );
             Arc::new(rc)
         };
 

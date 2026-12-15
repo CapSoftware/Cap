@@ -903,6 +903,7 @@ mod tests {
             device: replacement.device.clone(),
             queue: replacement.queue.clone(),
             is_software_adapter: replacement.is_software_adapter,
+            background_textures: replacement.background_textures.clone(),
         };
         cap_rendering::prewarm_first_frame(shared, &mut layers)
             .await

@@ -41,6 +41,7 @@ fn clone_shared_device(
         device: shared.device.clone(),
         queue: shared.queue.clone(),
         is_software_adapter: shared.is_software_adapter,
+        background_textures: shared.background_textures.clone(),
     }
 }
 

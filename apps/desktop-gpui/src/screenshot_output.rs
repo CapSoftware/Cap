@@ -23,7 +23,6 @@ pub mod shutter;
 pub mod template_edit;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cap_gpui_kernels::image_meta::{self, ImageMeta};
@@ -450,7 +449,6 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
             options,
             source.studio_meta,
             source.meta,
-            Arc::new(cap_rendering::BackgroundTextureCache::default()),
         )),
         None => RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await,
     }

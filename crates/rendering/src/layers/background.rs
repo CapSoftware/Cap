@@ -1,6 +1,5 @@
 use bytemuck::{Pod, Zeroable};
 use cap_project::{AnimatedGradientConfig, BackgroundSource};
-use image::GenericImageView;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -36,35 +35,148 @@ fn decode_background_rgba(
     max_dimension: u32,
 ) -> Result<(Vec<u8>, u32, u32), image::ImageError> {
     let img = image::open(path)?;
-    let (source_width, source_height) = img.dimensions();
+    let (source_width, source_height) = (img.width(), img.height());
 
-    let img = if source_width > max_dimension || source_height > max_dimension {
-        tracing::info!(
-            "Downscaling background image '{}' from {}x{} to fit within {}px",
-            path,
-            source_width,
-            source_height,
-            max_dimension
-        );
-        img.resize(
-            max_dimension,
-            max_dimension,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        img
+    if source_width <= max_dimension && source_height <= max_dimension {
+        return Ok((img.into_rgba8().into_raw(), source_width, source_height));
+    }
+
+    let (width, height) =
+        aspect_fit_dimensions(source_width, source_height, max_dimension, max_dimension);
+    tracing::info!(
+        "Downscaling background image '{}' from {}x{} to {}x{}",
+        path,
+        source_width,
+        source_height,
+        width,
+        height
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let rgba = img.into_rgba8();
+        if let Some(scaled) = accelerate_scale_rgba(&rgba, width, height) {
+            return Ok((scaled, width, height));
+        }
+        let scaled =
+            image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle);
+        Ok((scaled.into_raw(), width, height))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scaled = img
+            .resize(
+                max_dimension,
+                max_dimension,
+                image::imageops::FilterType::Triangle,
+            )
+            .into_rgba8();
+        let (width, height) = scaled.dimensions();
+        Ok((scaled.into_raw(), width, height))
+    }
+}
+
+/// Same rounding as `image::DynamicImage::resize`, so both scalers produce
+/// identical output dimensions.
+fn aspect_fit_dimensions(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let ratio = f64::min(
+        f64::from(max_width) / f64::from(width),
+        f64::from(max_height) / f64::from(height),
+    );
+    let fit = |value: u32| ((f64::from(value) * ratio).round() as u32).max(1);
+    (fit(width), fit(height))
+}
+
+#[cfg(target_os = "macos")]
+fn accelerate_scale_rgba(source: &image::RgbaImage, width: u32, height: u32) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct VImageBuffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
+    }
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageScale_ARGB8888(
+            src: *const VImageBuffer,
+            dest: *const VImageBuffer,
+            temp_buffer: *mut c_void,
+            flags: u32,
+        ) -> isize;
+    }
+
+    const K_VIMAGE_HIGH_QUALITY_RESAMPLING: u32 = 8;
+
+    let (source_width, source_height) = source.dimensions();
+    if source_width == 0 || source_height == 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let src_row_bytes = (source_width as usize).checked_mul(4)?;
+    let dst_row_bytes = (width as usize).checked_mul(4)?;
+    let byte_len = dst_row_bytes.checked_mul(height as usize)?;
+    let mut output = vec![0u8; byte_len];
+    let src = VImageBuffer {
+        data: source.as_ptr() as *mut c_void,
+        height: source_height as usize,
+        width: source_width as usize,
+        row_bytes: src_row_bytes,
+    };
+    let dest = VImageBuffer {
+        data: output.as_mut_ptr().cast(),
+        height: height as usize,
+        width: width as usize,
+        row_bytes: dst_row_bytes,
     };
 
-    let (width, height) = img.dimensions();
-    Ok((img.to_rgba8().into_raw(), width, height))
+    // vImage resamples the four interleaved 8-bit channels independently, so
+    // RGBA order is preserved even though the entry point is named ARGB.
+    let error = unsafe {
+        vImageScale_ARGB8888(
+            &src,
+            &dest,
+            std::ptr::null_mut(),
+            K_VIMAGE_HIGH_QUALITY_RESAMPLING,
+        )
+    };
+    if error != 0 {
+        tracing::warn!(
+            error,
+            "vImageScale_ARGB8888 failed; falling back to image resize"
+        );
+        return None;
+    }
+    Some(output)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn read(path: &str) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
 }
 
 struct CachedBackgroundTexture {
     texture: wgpu::Texture,
+    stamp: FileStamp,
     last_used: u64,
 }
 
-/// Process-wide cache of decoded background image textures keyed by resolved path.
+/// Process-wide cache of decoded background image textures keyed by resolved
+/// path and validated against the file's size and modification time.
 ///
 /// Decoding and downscaling large wallpapers is CPU-heavy (tens of milliseconds),
 /// so this cache lets the screenshot editor reuse textures across re-selections,
@@ -81,6 +193,14 @@ pub struct BackgroundTextureCache {
 struct BackgroundTextureCacheInner {
     entries: HashMap<String, CachedBackgroundTexture>,
     counter: u64,
+}
+
+impl std::fmt::Debug for BackgroundTextureCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundTextureCache")
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for BackgroundTextureCache {
@@ -101,16 +221,20 @@ impl BackgroundTextureCache {
         }
     }
 
-    async fn get(&self, path: &str) -> Option<wgpu::Texture> {
+    async fn get(&self, path: &str, stamp: Option<FileStamp>) -> Option<wgpu::Texture> {
         let mut inner = self.inner.write().await;
         inner.counter += 1;
         let counter = inner.counter;
         let entry = inner.entries.get_mut(path)?;
+        if Some(entry.stamp) != stamp {
+            inner.entries.remove(path);
+            return None;
+        }
         entry.last_used = counter;
         Some(entry.texture.clone())
     }
 
-    async fn insert(&self, path: String, texture: wgpu::Texture) {
+    async fn insert(&self, path: String, stamp: FileStamp, texture: wgpu::Texture) {
         let mut inner = self.inner.write().await;
         inner.counter += 1;
         let counter = inner.counter;
@@ -118,6 +242,7 @@ impl BackgroundTextureCache {
             path,
             CachedBackgroundTexture {
                 texture,
+                stamp,
                 last_used: counter,
             },
         );
@@ -148,7 +273,7 @@ impl BackgroundTextureCache {
         queue: &wgpu::Queue,
         path: &str,
     ) -> Option<wgpu::Texture> {
-        if let Some(texture) = self.get(path).await {
+        if let Some(texture) = self.get(path, FileStamp::read(path)).await {
             return Some(texture);
         }
 
@@ -161,7 +286,7 @@ impl BackgroundTextureCache {
         };
         let _guard = path_lock.lock().await;
 
-        if let Some(texture) = self.get(path).await {
+        if let Some(texture) = self.get(path, FileStamp::read(path)).await {
             self.clear_in_flight(path).await;
             return Some(texture);
         }
@@ -169,6 +294,31 @@ impl BackgroundTextureCache {
         let texture = self.decode_and_upload(device, queue, path).await;
         self.clear_in_flight(path).await;
         texture
+    }
+
+    /// Starts decoding and uploading an image or wallpaper background in the
+    /// background so the first render finds it cached. Other sources are a no-op.
+    pub fn prewarm(
+        self: &Arc<Self>,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        source: &BackgroundSource,
+    ) {
+        let (BackgroundSource::Image { path: Some(path) }
+        | BackgroundSource::Wallpaper { path: Some(path) }) = source
+        else {
+            return;
+        };
+        let Some(path) = clean_background_path(path) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let cache = Arc::clone(self);
+        runtime.spawn(async move {
+            cache.ensure(&device, &queue, &path).await;
+        });
     }
 
     async fn clear_in_flight(&self, path: &str) {
@@ -182,6 +332,7 @@ impl BackgroundTextureCache {
         path: &str,
     ) -> Option<wgpu::Texture> {
         let max_dimension = MAX_BACKGROUND_DIMENSION.min(device.limits().max_texture_dimension_2d);
+        let stamp = FileStamp::read(path)?;
         let path_owned = path.to_string();
 
         let decoded =
@@ -239,7 +390,7 @@ impl BackgroundTextureCache {
             },
         );
 
-        self.insert(path.to_string(), texture.clone()).await;
+        self.insert(path.to_string(), stamp, texture.clone()).await;
 
         Some(texture)
     }
@@ -853,6 +1004,93 @@ impl GradientOrColorPipeline {
 mod tests {
     use super::*;
     use cap_project::BackgroundSource;
+
+    fn write_solid_png(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
+        image::RgbaImage::from_pixel(width, height, image::Rgba(rgba))
+            .save(path)
+            .expect("write png");
+    }
+
+    #[tokio::test]
+    async fn cached_texture_is_reused_until_the_file_changes() {
+        let shared = crate::create_shared_device()
+            .await
+            .expect("shared wgpu device");
+        let (device, queue) = (shared.device, shared.queue);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("wallpaper.png");
+        let path_str = path.to_str().expect("utf8 path");
+        write_solid_png(&path, 4, 4, [255, 0, 0, 255]);
+
+        let cache = Arc::new(BackgroundTextureCache::default());
+        let first = cache
+            .ensure(&device, &queue, path_str)
+            .await
+            .expect("texture");
+        let again = cache
+            .ensure(&device, &queue, path_str)
+            .await
+            .expect("texture");
+        assert_eq!(first, again);
+        assert_eq!((first.width(), first.height()), (4, 4));
+
+        write_solid_png(&path, 8, 6, [0, 255, 0, 255]);
+        let changed = cache
+            .ensure(&device, &queue, path_str)
+            .await
+            .expect("texture");
+        assert_ne!(first, changed);
+        assert_eq!((changed.width(), changed.height()), (8, 6));
+
+        std::fs::remove_file(&path).expect("remove");
+        assert!(cache.ensure(&device, &queue, path_str).await.is_none());
+    }
+
+    #[test]
+    fn aspect_fit_dimensions_match_image_resize() {
+        for (width, height, max) in [(3840, 2400, 2560), (2400, 3840, 2560), (5000, 7, 2560)] {
+            let expected = image::DynamicImage::new_rgba8(width, height)
+                .resize(max, max, image::imageops::FilterType::Nearest)
+                .into_rgba8()
+                .dimensions();
+            assert_eq!(aspect_fit_dimensions(width, height, max, max), expected);
+        }
+    }
+
+    #[test]
+    fn downscale_keeps_aspect_and_channel_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("wide.png");
+        write_solid_png(&path, 64, 40, [200, 100, 50, 255]);
+
+        let (rgba, width, height) =
+            decode_background_rgba(path.to_str().expect("utf8 path"), 32).expect("decode");
+        assert_eq!((width, height), (32, 20));
+        assert_eq!(rgba.len(), 32 * 20 * 4);
+        for pixel in rgba.chunks_exact(4) {
+            for (actual, expected) in pixel.iter().zip([200u8, 100, 50, 255]) {
+                assert!(actual.abs_diff(expected) <= 1, "{pixel:?}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn accelerate_scale_matches_triangle_resize() {
+        let source = image::RgbaImage::from_fn(96, 60, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 4) as u8, ((x + y) * 3 % 256) as u8, 255])
+        });
+        let scaled = accelerate_scale_rgba(&source, 48, 30).expect("vImage scale");
+        let reference =
+            image::imageops::resize(&source, 48, 30, image::imageops::FilterType::Triangle);
+        let total: u64 = scaled
+            .iter()
+            .zip(reference.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = total as f64 / scaled.len() as f64;
+        assert!(mean < 3.0, "mean channel difference {mean}");
+    }
 
     #[test]
     fn test_transparent_color_conversion() {

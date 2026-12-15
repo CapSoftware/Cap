@@ -24,14 +24,7 @@ use std::{
 /// The wgpu device outlives requests: the engine is one long-lived process per
 /// slot, and creating an instance/adapter/device costs ~150-450 ms per chunk
 /// (more when a GPU's slots all start at once). `RF_REUSE_DEVICE=0` disables.
-type CachedDevice = (
-    wgpu::Instance,
-    wgpu::Adapter,
-    wgpu::Device,
-    wgpu::Queue,
-    bool,
-);
-static DEVICE: Mutex<Option<CachedDevice>> = Mutex::new(None);
+static DEVICE: Mutex<Option<SharedWgpuDevice>> = Mutex::new(None);
 
 /// A slot renders several chunks of the same job back to back; the project
 /// (config prep + probing every source file) is identical for all of them.
@@ -53,28 +46,14 @@ fn load_project(path: &std::path::Path) -> Result<Arc<LoadedProject>> {
 
 /// The process-wide device, created on first use.
 async fn shared_device() -> Result<SharedWgpuDevice> {
-    if let Some((instance, adapter, device, queue, is_software_adapter)) =
-        DEVICE.lock().ok().and_then(|device| device.clone())
-    {
-        return Ok(SharedWgpuDevice {
-            instance,
-            adapter,
-            device,
-            queue,
-            is_software_adapter,
-        });
+    if let Some(shared) = DEVICE.lock().ok().and_then(|device| device.clone()) {
+        return Ok(shared);
     }
     let shared = cap_rendering::create_shared_device()
         .await
         .map_err(|error| anyhow!("device: {error}"))?;
     if let Ok(mut device) = DEVICE.lock() {
-        *device = Some((
-            shared.instance.clone(),
-            shared.adapter.clone(),
-            shared.device.clone(),
-            shared.queue.clone(),
-            shared.is_software_adapter,
-        ));
+        *device = Some(shared.clone());
     }
     Ok(shared)
 }
@@ -85,8 +64,13 @@ fn prebuild_spare_layers_in_background() {
     if !reuse_device() {
         return;
     }
-    let Some((_, adapter, device, queue, is_software_adapter)) =
-        DEVICE.lock().ok().and_then(|device| device.clone())
+    let Some(SharedWgpuDevice {
+        adapter,
+        device,
+        queue,
+        is_software_adapter,
+        ..
+    }) = DEVICE.lock().ok().and_then(|device| device.clone())
     else {
         return;
     };

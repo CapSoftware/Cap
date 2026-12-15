@@ -329,7 +329,6 @@ pub async fn run_still_renderer(
             options,
             source.studio_meta,
             source.meta,
-            Arc::new(cap_rendering::BackgroundTextureCache::default()),
         )),
         None => {
             RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await

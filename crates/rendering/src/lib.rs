@@ -160,7 +160,6 @@ pub async fn prewarm_first_frame(
         },
         studio_meta,
         recording_meta,
-        Arc::new(BackgroundTextureCache::default()),
     );
     let config = Arc::new(ProjectConfiguration::default());
     let cursor_events = CursorEvents::default();
@@ -3249,6 +3248,7 @@ pub async fn create_shared_device() -> Result<SharedWgpuDevice, RenderingError> 
         device,
         queue,
         is_software_adapter,
+        background_textures: Arc::new(BackgroundTextureCache::default()),
     })
 }
 
@@ -3355,6 +3355,7 @@ pub struct SharedWgpuDevice {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub is_software_adapter: bool,
+    pub background_textures: Arc<BackgroundTextureCache>,
 }
 
 impl RenderVideoConstants {
@@ -3414,8 +3415,6 @@ impl RenderVideoConstants {
             preserve_screen_alpha: false,
         };
 
-        let background_textures = Arc::new(BackgroundTextureCache::default());
-
         let adapter_name = shared.adapter.get_info().name;
 
         if shared.is_software_adapter {
@@ -3428,7 +3427,7 @@ impl RenderVideoConstants {
             device: shared.device,
             queue: shared.queue,
             options,
-            background_textures,
+            background_textures: shared.background_textures,
             meta,
             recording_meta,
             frozen_recorded_cursors: None,
@@ -3449,7 +3448,6 @@ impl RenderVideoConstants {
         options: RenderOptions,
         meta: StudioRecordingMeta,
         recording_meta: RecordingMeta,
-        background_textures: Arc<BackgroundTextureCache>,
     ) -> Self {
         let adapter_name = shared.adapter.get_info().name;
         if shared.is_software_adapter {
@@ -3461,7 +3459,7 @@ impl RenderVideoConstants {
             device: shared.device,
             queue: shared.queue,
             options,
-            background_textures,
+            background_textures: shared.background_textures,
             meta,
             recording_meta,
             frozen_recorded_cursors: None,
@@ -3510,9 +3508,8 @@ impl RenderVideoConstants {
             device,
             queue,
             is_software_adapter,
+            background_textures,
         } = shared;
-
-        let background_textures = Arc::new(BackgroundTextureCache::default());
 
         if is_software_adapter {
             frame_pipeline::note_software_adapter_in_use();
