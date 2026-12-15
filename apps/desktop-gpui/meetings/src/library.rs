@@ -1,7 +1,7 @@
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -900,6 +900,7 @@ impl Library {
         if needle.is_empty() || options.limit == 0 {
             return Ok(Vec::new());
         }
+        let ascii_needle = ascii_prefilter_needle(&needle);
         let listing = self.list(&ListFilter {
             kind: options.kind.clone(),
             trash: if options.include_trashed {
@@ -910,6 +911,7 @@ impl Library {
             folder_id: None,
         })?;
         let mut kept: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
+        let mut line_buf = Vec::new();
         for meta in listing.docs {
             let floor = (kept.len() >= options.limit)
                 .then(|| kept.peek().map(|worst| worst.0.0.score))
@@ -917,7 +919,13 @@ impl Library {
             if floor.is_some_and(|floor| floor >= BEST_SCORE) {
                 break;
             }
-            if let Some(hit) = self.search_doc(&meta, &needle, floor) {
+            if let Some(hit) = self.search_doc(
+                &meta,
+                &needle,
+                ascii_needle.as_deref(),
+                floor,
+                &mut line_buf,
+            ) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
@@ -929,7 +937,14 @@ impl Library {
         Ok(hits)
     }
 
-    fn search_doc(&self, meta: &DocMeta, needle: &[char], floor: Option<u32>) -> Option<SearchHit> {
+    fn search_doc(
+        &self,
+        meta: &DocMeta,
+        needle: &[char],
+        ascii_needle: Option<&[u8]>,
+        floor: Option<u32>,
+        line_buf: &mut Vec<u8>,
+    ) -> Option<SearchHit> {
         // Documents arrive newest first, so a hit that only ties the worst kept score loses on
         // recency and fields that cannot beat the floor are never read.
         let wanted = |score: u32| floor.is_none_or(|floor| score > floor);
@@ -971,21 +986,63 @@ impl Library {
         }
         if wanted(TRANSCRIPT_SCORE) && meta.kind == DocKind::Meeting {
             let path = self.transcript_path(&meta.id).ok()?;
-            let file = File::open(path).ok()?;
-            for chunk in BufReader::new(file).split(b'\n') {
-                let Ok(chunk) = chunk else {
-                    break;
+            let mut file = File::open(path).ok()?;
+            line_buf.clear();
+            let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+            if len <= 64 * 1024 * 1024 {
+                if file.read_to_end(line_buf).is_err() {
+                    return None;
+                }
+                let start_offset = match ascii_needle {
+                    Some(ascii) => {
+                        let pos = find_ascii_trigger(line_buf, ascii)?;
+                        line_buf[..pos]
+                            .iter()
+                            .rposition(|&b| b == b'\n')
+                            .map_or(0, |nl| nl + 1)
+                    }
+                    None => 0,
                 };
-                let Ok(value) = serde_json::from_slice::<Value>(&chunk) else {
-                    continue;
-                };
-                let text = value
-                    .pointer("/utterance/text")
-                    .or_else(|| value.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Some(range) = find_ci(text, needle) {
-                    return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                for chunk in line_buf[start_offset..].split(|&b| b == b'\n') {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if let Some(ascii) = ascii_needle
+                        && find_ascii_trigger(chunk, ascii).is_none()
+                    {
+                        continue;
+                    }
+                    let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(chunk) else {
+                        continue;
+                    };
+                    let text = extracted.text();
+                    if let Some(range) = find_ci(text, needle) {
+                        return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                    }
+                }
+            } else {
+                let mut reader = BufReader::with_capacity(64 * 1024, file);
+                loop {
+                    line_buf.clear();
+                    let Ok(read) = reader.read_until(b'\n', line_buf) else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    let chunk = line_buf.strip_suffix(b"\n").unwrap_or(line_buf.as_slice());
+                    if let Some(ascii) = ascii_needle
+                        && find_ascii_trigger(chunk, ascii).is_none()
+                    {
+                        continue;
+                    }
+                    let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(chunk) else {
+                        continue;
+                    };
+                    let text = extracted.text();
+                    if let Some(range) = find_ci(text, needle) {
+                        return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                    }
                 }
             }
         }
@@ -1370,5 +1427,326 @@ fn collect_text<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
             }
         }
         _ => {}
+    }
+}
+
+fn ascii_prefilter_needle(needle: &[char]) -> Option<Vec<u8>> {
+    if needle
+        .iter()
+        .all(|&c| c.is_ascii() && c >= ' ' && c != '"' && c != '\\' && c != '/')
+    {
+        Some(needle.iter().map(|&c| c as u8).collect())
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn swar_has_zero(x: u64) -> bool {
+    (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0
+}
+
+fn find_ascii_trigger(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let nlen = needle.len();
+    if haystack.len() < nlen {
+        return None;
+    }
+    let first = needle[0];
+    let first_upper = first.to_ascii_uppercase();
+    let max_start = haystack.len() - nlen;
+
+    let splat_lo = u64::from_ne_bytes([first; 8]);
+    let splat_hi = u64::from_ne_bytes([first_upper; 8]);
+    let splat_bs = u64::from_ne_bytes([b'\\'; 8]);
+
+    let mut i = 0;
+    while i + 8 <= haystack.len() {
+        let word = u64::from_ne_bytes(haystack[i..i + 8].try_into().unwrap());
+        let has_non_ascii = (word & 0x8080_8080_8080_8080) != 0;
+        if has_non_ascii {
+            return Some(i);
+        }
+        let has_trigger = swar_has_zero(word ^ splat_lo)
+            || (first != first_upper && swar_has_zero(word ^ splat_hi))
+            || swar_has_zero(word ^ splat_bs);
+        if has_trigger {
+            for j in i..i + 8 {
+                let b = haystack[j];
+                if b == b'\\' && haystack.get(j + 1) == Some(&b'u') {
+                    return Some(j);
+                }
+                if j <= max_start
+                    && (b == first || b == first_upper)
+                    && haystack[j + 1..j + nlen]
+                        .iter()
+                        .zip(&needle[1..])
+                        .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
+                {
+                    return Some(j);
+                }
+            }
+        }
+        i += 8;
+    }
+    while i < haystack.len() {
+        let b = haystack[i];
+        if b >= 0x80 || (b == b'\\' && haystack.get(i + 1) == Some(&b'u')) {
+            return Some(i);
+        }
+        if i <= max_start
+            && (b == first || b == first_upper)
+            && haystack[i + 1..i + nlen]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[derive(Default)]
+struct TranscriptLineText {
+    utterance_text: Option<Option<String>>,
+    top_text: Option<String>,
+}
+
+impl TranscriptLineText {
+    fn text(&self) -> &str {
+        match &self.utterance_text {
+            Some(Some(text)) => text.as_str(),
+            Some(None) => "",
+            None => self.top_text.as_deref().unwrap_or(""),
+        }
+    }
+}
+
+struct OptionalString(Option<String>);
+
+impl<'de> Deserialize<'de> for OptionalString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = OptionalString;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(Some(v.to_string())))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(Some(v)))
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(OptionalString(None))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptionalString(None))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(OptionalString(None))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+struct UtteranceTextField(Option<Option<String>>);
+
+impl<'de> Deserialize<'de> for UtteranceTextField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = UtteranceTextField;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut text = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "text" {
+                        text = Some(map.next_value::<OptionalString>()?.0);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(UtteranceTextField(text))
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(UtteranceTextField(None))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(UtteranceTextField(None))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for TranscriptLineText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TranscriptLineText;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = TranscriptLineText::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "utterance" {
+                        out.utterance_text = map.next_value::<UtteranceTextField>()?.0;
+                    } else if key == "text" {
+                        out.top_text = map.next_value::<OptionalString>()?.0;
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(out)
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(TranscriptLineText::default())
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(TranscriptLineText::default())
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
     }
 }

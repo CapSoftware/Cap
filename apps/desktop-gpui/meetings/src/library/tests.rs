@@ -1074,3 +1074,106 @@ fn a_missing_or_unrecoverable_doc_is_still_not_found() {
     assert_eq!(recovered.kind, DocKind::Note);
     assert!(recovered.meeting.is_none());
 }
+
+#[test]
+fn search_transcript_handles_escapes_unicode_and_non_string_fields() {
+    let (_dir, library) = lib();
+    let doc = library.create(DocKind::Meeting, t(1, 0), 1).unwrap();
+    let path = library.transcript_path(&doc.id).unwrap();
+    let lines = [
+        r#"{"utterance":123,"text":"top fallback keyword"}"#,
+        r#"{"utterance":{"text":"escaped \u007a\u0065\u0062\u0072\u0061 word","words":[{"text":"escaped"}]}}"#,
+        r#"{"utterance":{"text":"caf\u00e9 and \u0130stanbul","words":[]}}"#,
+        r#"{"utterance":{"text":"naïve résumé"},"text":"unused"}"#,
+        r#"{"utterance":{"text":42},"text":"ignored when utterance has non-string text"}"#,
+    ];
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    for query in ["fallback keyword", "zebra", "cafe", "istanbul", "resume"] {
+        let hits = library.search(query, &SearchOptions::default()).unwrap();
+        assert_eq!(hits.len(), 1, "expected hit for query {query:?}");
+        assert_eq!(hits[0].field, SearchField::Transcript);
+    }
+    assert!(
+        library
+            .search("non-string text", &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_library_search_transcripts() {
+    let (_dir, library) = lib();
+    let docs = 100u64;
+    let lines = 1_000u64;
+    let tokens = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+        "lambda", "mu", "nu", "xi", "omicron",
+    ];
+    let mut bytes_written = 0u64;
+    for d in 0..docs {
+        let mut doc = DocMeta::new(
+            new_id(t(1, 0) + Duration::minutes(d as i64), d),
+            DocKind::Meeting,
+            t(1, 0) + Duration::minutes(d as i64),
+        );
+        doc.title = format!("Meeting {d}");
+        let dir = library.doc_dir(&doc.id).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DOC_FILE), serde_json::to_vec(&doc).unwrap()).unwrap();
+        let file = std::fs::File::create(dir.join(TRANSCRIPT_FILE)).unwrap();
+        let mut writer = std::io::BufWriter::new(file);
+        for l in 0..lines {
+            let last = if l + 1 == lines {
+                "zebracorn"
+            } else {
+                tokens[14]
+            };
+            let mut text = tokens[..14].join(" ");
+            text.push(' ');
+            text.push_str(last);
+            let words: Vec<crate::transcript::Word> = text
+                .split(' ')
+                .enumerate()
+                .map(|(i, word)| crate::transcript::Word {
+                    text: word.to_string(),
+                    start_ms: l * 2_000 + i as u64 * 100,
+                    end_ms: l * 2_000 + (i as u64 + 1) * 100,
+                })
+                .collect();
+            let line = LogLine::Upsert {
+                utterance: Utterance {
+                    id: format!("u{l}"),
+                    text,
+                    start_ms: l * 2_000,
+                    end_ms: l * 2_000 + 1_500,
+                    is_final: true,
+                    words,
+                    ..Default::default()
+                },
+            };
+            let line_bytes = serde_json::to_vec(&line).unwrap();
+            writer.write_all(&line_bytes).unwrap();
+            writer.write_all(b"\n").unwrap();
+            bytes_written += line_bytes.len() as u64 + 1;
+        }
+        writer.flush().unwrap();
+    }
+    let options = SearchOptions {
+        limit: 1_000,
+        ..SearchOptions::default()
+    };
+    let at = std::time::Instant::now();
+    let missing = library.search("zzqzqzqz", &options).unwrap();
+    let missing_ms = at.elapsed().as_secs_f64() * 1_000.0;
+    let at = std::time::Instant::now();
+    let matching = library.search("zebracorn", &options).unwrap();
+    let matching_ms = at.elapsed().as_secs_f64() * 1_000.0;
+    println!(
+        "bench_library_search_transcripts bytes={bytes_written} missing_hits={} missing_ms={missing_ms:.3} matching_hits={} matching_ms={matching_ms:.3}",
+        missing.len(),
+        matching.len()
+    );
+}
