@@ -71,8 +71,7 @@ pub struct CursorData {
 impl CursorData {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("Failed to open cursor file: {e}"))?;
-        serde_json::from_reader(BufReader::new(file))
-            .map_err(|e| format!("Failed to parse cursor data: {e}"))
+        deserialize_cursor_file(file).map_err(|e| format!("Failed to parse cursor data: {e}"))
     }
 }
 
