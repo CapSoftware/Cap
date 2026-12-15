@@ -101,7 +101,7 @@ pub(super) fn cursor_timeline_settings(cursor: &cap_project::CursorConfiguration
 
 /// Timelines a [`CursorTimelineMemo`] keeps: the current settings and the
 /// ones before the last change.
-const CURSOR_TIMELINE_MEMO_CAPACITY: usize = 2;
+const CURSOR_TIMELINE_MEMO_CAPACITY: usize = 8;
 
 /// One recording segment's smoothed cursor timeline, shared by the paused
 /// preview and playback. Building a timeline walks the whole recording, so it
@@ -153,6 +153,38 @@ impl CursorTimelineMemo {
         timeline
     }
 
+    pub fn get_shared(
+        &self,
+        cursor: &Arc<CursorEvents>,
+        hover_changes: &HoverChanges,
+        config: &cap_project::CursorConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        let settings = cursor_timeline_settings(config);
+        let (hover_generation, hover_times_ms) = hover_changes.snapshot();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = entries.iter().position(|entry| {
+            entry.settings == settings && entry.hover_generation == hover_generation
+        }) {
+            let entry = entries.remove(index);
+            let timeline = Arc::clone(&entry.timeline);
+            entries.push(entry);
+            return timeline;
+        }
+        if entries.len() == CURSOR_TIMELINE_MEMO_CAPACITY {
+            entries.remove(0);
+        }
+        let timeline = Self::build_arc(cursor, &hover_times_ms, config);
+        entries.push(CursorTimelineMemoEntry {
+            settings,
+            hover_generation,
+            timeline: Arc::clone(&timeline),
+        });
+        timeline
+    }
+
     /// Holds the memo as a build in progress does.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> impl Drop + '_ {
@@ -168,6 +200,25 @@ impl CursorTimelineMemo {
         config: &cap_project::CursorConfiguration,
     ) -> Arc<PrecomputedCursorTimeline> {
         Self::build(cursor, &hover_changes.times_ms(), config)
+    }
+
+    fn build_arc(
+        cursor: &Arc<CursorEvents>,
+        hover_times_ms: &[f64],
+        config: &cap_project::CursorConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        let smoothing = SpringMassDamperSimulationConfig {
+            tension: config.tension,
+            mass: config.mass,
+            friction: config.friction,
+        };
+        Arc::new(PrecomputedCursorTimeline::new_with_anchors_arc(
+            Arc::clone(cursor),
+            (!config.raw).then_some(smoothing),
+            Some(config.click_spring_config()),
+            cap_rendering::CursorAnchors::from_config(config),
+            hover_times_ms,
+        ))
     }
 
     fn build(
@@ -298,7 +349,7 @@ impl PreviewCursorCache {
         }
 
         let timeline = match shared {
-            Some(shared) => shared.get(cursor, hover_changes, &project.cursor),
+            Some(shared) => shared.get_shared(cursor, hover_changes, &project.cursor),
             None => CursorTimelineMemo::build(cursor, &hover_times_ms, &project.cursor),
         };
         self.entries.push(PreviewCursorCacheEntry {

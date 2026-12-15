@@ -249,6 +249,7 @@ fn valid_playback_duration(duration: f64) -> Option<f64> {
 
 /// A segment's cursor timeline for playback: the one its memo already holds
 /// for these settings, so starting playback does not walk the recording again.
+#[cfg(test)]
 fn playback_cursor_timeline(
     memo: &CursorTimelineMemo,
     cursor: &cap_project::CursorEvents,
@@ -275,7 +276,7 @@ fn start_cursor_timeline_build(
     let build = move || {
         let timelines = sources
             .iter()
-            .map(|(memo, cursor, hover_changes)| memo.get(cursor, hover_changes, &config))
+            .map(|(memo, cursor, hover_changes)| memo.get_shared(cursor, hover_changes, &config))
             .collect();
         let _ = done.send(timelines);
     };
@@ -1411,11 +1412,10 @@ impl Playback {
                     self.segment_medias
                         .iter()
                         .map(|seg| {
-                            playback_cursor_timeline(
-                                &seg.cursor_timelines,
+                            seg.cursor_timelines.get_shared(
                                 &seg.cursor,
                                 &seg.hover_changes,
-                                project,
+                                &project.cursor,
                             )
                         })
                         .collect()
