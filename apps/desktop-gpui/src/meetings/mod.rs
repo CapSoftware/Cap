@@ -1752,6 +1752,10 @@ impl Meetings {
         self.notes.get(doc_id)
     }
 
+    pub fn notes_markdown_since(&self, doc_id: &str, offset: usize) -> Option<&str> {
+        self.notes.get(doc_id).and_then(|state| state.markdown.get(offset..))
+    }
+
     pub fn templates(&self) -> Vec<Template> {
         let user =
             templates::load_user_templates(&persist::meetings_dir().join(persist::TEMPLATES_FILE))

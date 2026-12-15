@@ -3,8 +3,8 @@ use std::time::Duration;
 use cap_notes::{BlockKind, Document, Mark, Pos, Selection};
 use gpui::{
     ClipboardItem, Context, Entity, EntityInputHandler, IntoElement, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, TestAppContext, VisualTestContext, Window, div,
-    prelude::*, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, TestAppContext, VisualTestContext,
+    Window, div, prelude::*, px, size,
 };
 
 use crate::editor::{NotesEditor, NotesEvent, SourceMark};
@@ -1209,9 +1209,7 @@ fn record_events(
 }
 
 #[gpui::test]
-fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
-    cx: &mut TestAppContext,
-) {
+fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(cx: &mut TestAppContext) {
     let point = "Move the events budget to the launch video";
     let (editor, cx) = setup(cx, &format!("{point}\n\nTyped by me"));
     editor.update(cx, |e, cx| {
@@ -1244,7 +1242,11 @@ fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
         modifiers: Modifiers::default(),
     });
     cx.run_until_parked();
-    assert!(events.borrow().contains(&NotesEvent::SourceHovered(Some(7))));
+    assert!(
+        events
+            .borrow()
+            .contains(&NotesEvent::SourceHovered(Some(7)))
+    );
     click(cx, label.center(), 1, Modifiers::default());
     cx.run_until_parked();
     assert!(events.borrow().contains(&NotesEvent::SourceClicked(7)));
@@ -1346,7 +1348,10 @@ fn a_fit_page_is_as_tall_as_its_text_and_asks_its_host_to_scroll(cx: &mut TestAp
             store.content_height(),
         )
     });
-    assert!(height > 600., "the page is taller than the window: {height}");
+    assert!(
+        height > 600.,
+        "the page is taller than the window: {height}"
+    );
     assert!((height - content).abs() < 1., "{height} vs {content}");
     let last = Pos::new(59, 4);
     caret(&editor, cx, last);
@@ -1355,7 +1360,10 @@ fn a_fit_page_is_as_tall_as_its_text_and_asks_its_host_to_scroll(cx: &mut TestAp
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(asked.get() > 0., "the host is asked to scroll down to the caret");
+    assert!(
+        asked.get() > 0.,
+        "the host is asked to scroll down to the caret"
+    );
     let scroll = editor.read_with(cx, |e, _| e.store.borrow().scroll_y());
     assert_eq!(scroll, 0., "a fit page never scrolls itself");
 }
@@ -1582,4 +1590,171 @@ fn floor_char_boundary_never_splits_a_character() {
     assert_eq!(floor_char_boundary(text, 4), 2);
     assert_eq!(floor_char_boundary(text, 5), 5);
     assert_eq!(floor_char_boundary(text, 99), text.len());
+}
+
+type BlockShape = (BlockKind, String, Vec<cap_notes::Span>, u8, Option<u32>);
+
+fn doc_shape(doc: &Document) -> Vec<BlockShape> {
+    doc.blocks
+        .iter()
+        .map(|block| {
+            (
+                block.kind.clone(),
+                block.text.clone(),
+                block.spans.clone(),
+                block.indent,
+                block.start,
+            )
+        })
+        .collect()
+}
+
+fn stream_split_corpus(cx: &mut TestAppContext, text: &str, seed: &mut u64) {
+    let (editor, cx) = setup(cx, "");
+    let mut offset = 0;
+    while offset < text.len() {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut end = (offset + 1 + (*seed >> 33) as usize % 17).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == offset {
+            end = text[offset..]
+                .chars()
+                .next()
+                .map_or(text.len(), |c| offset + c.len_utf8());
+        }
+        let chunk = &text[offset..end];
+        editor.update(cx, |e, cx| {
+            e.append_markdown_streaming(chunk, cap_notes::Origin::Generated, cx)
+        });
+        cx.run_until_parked();
+        offset = end;
+    }
+    let actual = editor.read_with(cx, |e, _| doc_shape(e.document()));
+    let expected = doc_shape(&Document::from_markdown(text));
+    assert_eq!(actual, expected, "markdown {text:?}");
+}
+
+#[gpui::test]
+fn randomized_markdown_chunk_splits_match_from_markdown(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let corpus = [
+        "# Title\n\nPara with **bold**, *italic*, ~~strike~~, ==mark== and `code`.\n\nSecond paragraph with a [link](https://cap.so) and <https://x.y> &amp; entity.\n\nTail https://bare.example/path, then more words.\n",
+        "### Heading ###\n\nText before rule\n---\n\nAfter rule\n\n> Quote line\n> second line\n\nParagraph after quote.\n",
+        "```rust\nfn main() {\n    // **not bold**\n    let x = 1;\n}\n```\n\n~~~\ntilde fence\n~~~\n\n  ```js\n  indented\n  ```\n\nAfter fences.\n",
+        "- [ ] task one\n- [x] task two\n- plain bullet\n  - nested bullet\n1. ordered one\n2. ordered two\n3. ordered three\n\nEnd list paragraph.\n",
+        "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| spaced | table |\n\nEscapes: \\*not italic\\* and \\`not code\\` and 日本語 café.\n",
+        "A paragraph that only grows with plain words and punctuation like this one, then ends.\n",
+        "```python\nlong open fence line one\nline two\n",
+        "# One\n- item **bold** with tail\n\n> quote with *em*\n\nDone.",
+    ];
+    let mut seed = 31u64;
+    for text in corpus {
+        for _ in 0..4 {
+            stream_split_corpus(cx, text, &mut seed);
+        }
+    }
+}
+
+#[gpui::test]
+fn incremental_find_matches_full_scan_while_streaming_and_typing(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let markdown = "Alpha one\n\nBeta two\n\nGamma three";
+    let (editor, cx) = setup(cx, markdown);
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.show_find(window, cx);
+            e.set_find_query("a".into(), cx);
+        });
+    });
+    cx.run_until_parked();
+    for chunk in [
+        "\n\nDelta a",
+        " word more",
+        "\n\n- [ ] task a",
+        "\n\n# Heading a",
+        "\n\nTail with alpha",
+    ] {
+        editor.update(cx, |e, cx| {
+            e.append_markdown_streaming(chunk, cap_notes::Origin::Generated, cx)
+        });
+        cx.run_until_parked();
+        let (incremental, full) = editor.read_with(cx, |e, _| {
+            let find = e.find.as_ref().unwrap();
+            (find.matches.clone(), e.editor().find(&find.query, false))
+        });
+        assert_eq!(incremental, full, "after streamed chunk {chunk:?}");
+    }
+    let last = editor.read_with(cx, |e, _| e.document().blocks.len() - 1);
+    caret(&editor, cx, Pos::new(last, 0));
+    cx.simulate_input("a new alpha word");
+    cx.run_until_parked();
+    let (incremental, full) = editor.read_with(cx, |e, _| {
+        let find = e.find.as_ref().unwrap();
+        (find.matches.clone(), e.editor().find(&find.query, false))
+    });
+    assert_eq!(incremental, full, "after typing in the tail");
+}
+
+fn take_and_replay_save_delta(
+    editor: &Entity<NotesEditor>,
+    cx: &mut VisualTestContext,
+    saved: &mut Document,
+) {
+    let delta = editor.update(cx, |e, _| e.take_save_delta());
+    let Some(delta) = delta else {
+        let current = editor.read_with(cx, |e, _| e.document().clone());
+        assert_eq!(saved, &current, "a missing delta means nothing changed");
+        return;
+    };
+    let blocks: Vec<cap_notes::Block> =
+        serde_json::from_str(&delta.blocks_json).expect("blocks json");
+    saved
+        .blocks
+        .splice(delta.at..delta.at + delta.remove, blocks);
+    let current = editor.read_with(cx, |e, _| e.document().clone());
+    assert_eq!(saved, &current, "replayed delta equals the editor document");
+}
+
+#[gpui::test]
+fn save_deltas_replay_onto_the_last_saved_document(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (editor, cx) = setup(cx, "Base one\n\nBase two\n\nBase three\n");
+    let mut saved = editor.read_with(cx, |e, _| e.document().clone());
+    for chunk in [
+        " more",
+        " words",
+        "\n\nNew paragraph and **bold",
+        "**\n\n- [ ] task",
+        "\n- next",
+    ] {
+        editor.update(cx, |e, cx| {
+            e.append_markdown_streaming(chunk, cap_notes::Origin::Generated, cx)
+        });
+        cx.run_until_parked();
+        take_and_replay_save_delta(&editor, cx, &mut saved);
+    }
+    editor.update(cx, |e, cx| {
+        e.apply(|ed| ed.undo(), cx);
+        e.apply(|ed| ed.redo(), cx);
+    });
+    take_and_replay_save_delta(&editor, cx, &mut saved);
+    let target = editor.read_with(cx, |e, _| e.document().blocks.len() - 2);
+    caret(&editor, cx, Pos::new(target, 0));
+    cx.simulate_input("typed ");
+    cx.run_until_parked();
+    take_and_replay_save_delta(&editor, cx, &mut saved);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("new line");
+    cx.run_until_parked();
+    take_and_replay_save_delta(&editor, cx, &mut saved);
+    editor.update(cx, |e, _| e.mark_saved());
+    saved = editor.read_with(cx, |e, _| e.document().clone());
+    assert!(editor.update(cx, |e, _| e.take_save_delta()).is_none());
+    cx.simulate_input(" after mark");
+    cx.run_until_parked();
+    take_and_replay_save_delta(&editor, cx, &mut saved);
 }

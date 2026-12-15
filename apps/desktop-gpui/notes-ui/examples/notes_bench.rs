@@ -150,10 +150,33 @@ async fn next_paint(editor: &Entity<NotesEditor>, after: u64, cx: &mut AsyncApp)
     }
 }
 
+fn stream_chunk(seed: &mut u64, words: usize, scenario: &str) -> String {
+    if scenario == "fence" {
+        let mut out = String::new();
+        let mut left = words;
+        while left > 0 {
+            let take = left.min(16);
+            out.push_str(&sentence(seed, take));
+            out.push('\n');
+            left -= take;
+        }
+        out
+    } else {
+        let mut out = sentence(seed, words);
+        out.push(' ');
+        out
+    }
+}
+
 fn main() {
     let mut blocks = 10_000;
     let mut keystrokes = 2_000;
     let mut step = 450.;
+    let mut stream = false;
+    let mut scenario = "prose".to_string();
+    let mut chunks = 16;
+    let mut stream_words = 2_000;
+    let mut find_open = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -165,6 +188,16 @@ fn main() {
                     .unwrap_or(keystrokes)
             }
             "--scroll-step" => step = args.next().and_then(|v| v.parse().ok()).unwrap_or(step),
+            "--stream" => stream = true,
+            "--scenario" => scenario = args.next().unwrap_or(scenario),
+            "--chunks" => chunks = args.next().and_then(|v| v.parse().ok()).unwrap_or(chunks),
+            "--words" => {
+                stream_words = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(stream_words)
+            }
+            "--find" => find_open = true,
             other => eprintln!("unknown flag {other}"),
         }
     }
@@ -205,6 +238,84 @@ fn main() {
                 .map(|end| end.saturating_duration_since(opened))
                 .unwrap_or_default();
             let rss_start = rss_kb();
+
+            if stream {
+                editor.update(cx, |e, cx| {
+                    e.set_writing(true, cx);
+                    e.set_writing(false, cx);
+                });
+                if find_open {
+                    let hit = cx.read_entity(&editor, |e, _| {
+                        e.document().blocks.iter().enumerate().find_map(|(i, b)| {
+                            b.text.find("notes").map(|at| (i, at))
+                        })
+                    });
+                    if let Some((block, at)) = hit {
+                        editor.update(cx, |e, cx| {
+                            e.apply(
+                                |ed| {
+                                    ed.set_selection(Selection::new(
+                                        Pos::new(block, at),
+                                        Pos::new(block, at + "notes".len()),
+                                    ));
+                                    Change::default()
+                                },
+                                cx,
+                            );
+                        });
+                        window
+                            .update(cx, |root, window, cx| {
+                                root.editor.update(cx, |e, cx| e.show_find(window, cx));
+                            })
+                            .ok();
+                    }
+                }
+                if scenario == "fence" {
+                    editor.update(cx, |e, cx| {
+                        e.append_markdown_streaming(
+                            "```rust\n",
+                            cap_notes::Origin::Generated,
+                            cx,
+                        )
+                    });
+                }
+                let mut seed = 99u64;
+                let mut times = Vec::with_capacity(chunks);
+                let mut total = Duration::ZERO;
+                for _ in 0..chunks {
+                    let chunk = stream_chunk(&mut seed, stream_words, &scenario);
+                    let started = Instant::now();
+                    editor.update(cx, |e, cx| {
+                        e.append_markdown_streaming(&chunk, cap_notes::Origin::Generated, cx)
+                    });
+                    let elapsed = started.elapsed();
+                    total += elapsed;
+                    times.push(elapsed.as_secs_f64() * 1000.);
+                }
+                if scenario == "fence" {
+                    editor.update(cx, |e, cx| {
+                        e.append_markdown_streaming(
+                            "```\n",
+                            cap_notes::Origin::Generated,
+                            cx,
+                        )
+                    });
+                }
+                let mut sorted = times.clone();
+                sorted.sort_by(f64::total_cmp);
+                let final_blocks =
+                    cx.read_entity(&editor, |e, _| e.document().blocks.len());
+                println!(
+                    "stream_bench blocks={blocks} scenario={scenario} find={find_open} chunk_words={stream_words} chunks={chunks} final_blocks={final_blocks} mean_us={:.1} p50_us={:.1} p99_us={:.1} max_us={:.1} total_ms={:.2}",
+                    mean(&times) * 1000.,
+                    percentile(&sorted, 0.5) * 1000.,
+                    percentile(&sorted, 0.99) * 1000.,
+                    sorted.last().copied().unwrap_or(0.) * 1000.,
+                    total.as_secs_f64() * 1000.
+                );
+                cx.update(|cx| cx.quit());
+                return;
+            }
 
             let middle = blocks / 2;
             let target = (middle..blocks)

@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use cap_notes::Document;
+use cap_notes::{BlockChange, Document};
 
 /// How long one word takes to clear.
 pub(crate) const FADE: Duration = Duration::from_millis(180);
@@ -33,6 +33,9 @@ pub(crate) struct Reveal {
     pub ended: Option<Instant>,
     /// Each block's text the last time words were counted.
     seen: Vec<String>,
+    /// False after an edit the reveal did not see, so the next streamed
+    /// change compares whole blocks again.
+    synced: bool,
     pub words: Vec<Word>,
     last_born: Option<Instant>,
     /// When the first words landed: the waiting motion fades out from here.
@@ -45,6 +48,7 @@ impl Reveal {
             writing: true,
             ended: None,
             seen: doc.blocks.iter().map(|b| b.text.clone()).collect(),
+            synced: true,
             words: Vec::new(),
             last_born: None,
             first_text: doc
@@ -58,10 +62,7 @@ impl Reveal {
     /// Queue every word that is new since the last call to fade in, in
     /// reading order.
     pub fn grew(&mut self, doc: &Document, now: Instant) {
-        let mut at = match self.last_born {
-            Some(last) if last + STAGGER > now => (last + STAGGER).min(now + MAX_LAG),
-            _ => now,
-        };
+        let mut at = self.next_born(now);
         for (index, block) in doc.blocks.iter().enumerate() {
             let text = block.text.as_str();
             // Text that only grew keeps its shown part; a block the stream
@@ -70,19 +71,93 @@ impl Reveal {
                 Some(seen) if text.starts_with(seen.as_str()) => seen.len(),
                 _ => 0,
             };
-            let old = floor_boundary(text, old);
-            for (start, end) in words(text, old) {
-                self.words.push(Word {
-                    block: index,
-                    start,
-                    end,
-                    born: at,
-                });
-                self.last_born = Some(at);
-                at = (at + STAGGER).min(now + MAX_LAG);
-            }
+            self.queue_words(index, text, old, now, &mut at);
         }
         self.seen = doc.blocks.iter().map(|b| b.text.clone()).collect();
+        self.synced = true;
+        self.finish(now);
+    }
+
+    pub fn invalidate(&mut self) {
+        self.synced = false;
+    }
+
+    pub fn grew_appended(
+        &mut self,
+        index: usize,
+        old_len: usize,
+        text: &str,
+        now: Instant,
+    ) -> bool {
+        if !self.synced {
+            return false;
+        }
+        let Some(seen) = self.seen.get_mut(index) else {
+            return false;
+        };
+        if seen.len() != old_len || !text.is_char_boundary(old_len) {
+            return false;
+        }
+        seen.push_str(&text[old_len..]);
+        let mut at = self.next_born(now);
+        self.queue_words(index, text, old_len, now, &mut at);
+        self.finish(now);
+        true
+    }
+
+    pub fn grew_splice(&mut self, change: BlockChange, doc: &Document, now: Instant) {
+        if !self.synced
+            || change.start + change.removed != self.seen.len()
+            || change.start > doc.blocks.len()
+        {
+            self.grew(doc, now);
+            return;
+        }
+        let mut at = self.next_born(now);
+        for (offset, block) in doc.blocks[change.start..].iter().enumerate() {
+            let index = change.start + offset;
+            let text = block.text.as_str();
+            let old = match self.seen.get(index) {
+                Some(seen) if text.starts_with(seen.as_str()) => seen.len(),
+                _ => 0,
+            };
+            self.queue_words(index, text, old, now, &mut at);
+        }
+        self.seen.truncate(change.start);
+        self.seen
+            .extend(doc.blocks[change.start..].iter().map(|b| b.text.clone()));
+        self.finish(now);
+    }
+
+    fn next_born(&self, now: Instant) -> Instant {
+        match self.last_born {
+            Some(last) if last + STAGGER > now => (last + STAGGER).min(now + MAX_LAG),
+            _ => now,
+        }
+    }
+
+    fn queue_words(
+        &mut self,
+        index: usize,
+        text: &str,
+        old: usize,
+        now: Instant,
+        at: &mut Instant,
+    ) {
+        let old = floor_boundary(text, old);
+        for (start, end) in words(text, old) {
+            self.words.push(Word {
+                block: index,
+                start,
+                end,
+                born: *at,
+            });
+            self.last_born = Some(*at);
+            *at = (*at + STAGGER).min(now + MAX_LAG);
+        }
+    }
+
+    fn finish(&mut self, now: Instant) {
         if self.first_text.is_none() && !self.words.is_empty() {
             self.first_text = Some(now);
         }
@@ -252,6 +327,64 @@ mod tests {
         assert!(!reveal.prune(later));
         assert_eq!(reveal.waiting(later, now), 0.);
         assert!(reveal.finished(later, now));
+    }
+
+    fn same_reveal(a: &Reveal, b: &Reveal) {
+        assert_eq!(a.words, b.words);
+        assert_eq!(a.seen, b.seen);
+        assert_eq!(a.first_text, b.first_text);
+        assert_eq!(a.last_born, b.last_born);
+    }
+
+    #[test]
+    fn incremental_append_and_splice_reveals_match_full_grew() {
+        let start = Instant::now();
+        let initial = Document::new();
+        let mut fast = Reveal::new(&initial);
+        let mut full = Reveal::new(&initial);
+        let mut doc = initial.clone();
+        let mut now = start;
+        for suffix in ["Intro", " more", " words", " here"] {
+            let old_len = doc.blocks[0].text.len();
+            doc.blocks[0].text.push_str(suffix);
+            now += Duration::from_millis(10);
+            assert!(fast.grew_appended(0, old_len, &doc.blocks[0].text, now));
+            full.grew(&doc, now);
+            same_reveal(&fast, &full);
+        }
+        let steps = [
+            "Intro more words here\n\n- item",
+            "Intro more words here\n\n- item more",
+            "Intro more words here\n\n- item more\n\n# Heading",
+        ];
+        for markdown in steps {
+            let next = Document::from_markdown(markdown);
+            let removed = doc.blocks.len();
+            let change = cap_notes::BlockChange {
+                start: 0,
+                removed,
+                inserted: next.blocks.len(),
+            };
+            doc = next;
+            now += Duration::from_millis(12);
+            fast.grew_splice(change, &doc, now);
+            full.grew(&doc, now);
+            same_reveal(&fast, &full);
+        }
+        fast.invalidate();
+        let edited = Document::from_markdown("Edited by hand");
+        now += Duration::from_millis(12);
+        fast.grew_splice(
+            cap_notes::BlockChange {
+                start: 0,
+                removed: doc.blocks.len(),
+                inserted: edited.blocks.len(),
+            },
+            &edited,
+            now,
+        );
+        full.grew(&edited, now);
+        same_reveal(&fast, &full);
     }
 
     #[test]

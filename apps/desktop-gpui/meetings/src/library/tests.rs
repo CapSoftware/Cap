@@ -1074,3 +1074,204 @@ fn a_missing_or_unrecoverable_doc_is_still_not_found() {
     assert_eq!(recovered.kind, DocKind::Note);
     assert!(recovered.meeting.is_none());
 }
+
+fn patch_block(id: u64, text: &str) -> Value {
+    serde_json::json!({
+        "id": id,
+        "kind": {"type": "paragraph"},
+        "text": text,
+    })
+}
+
+#[test]
+fn delta_patches_replay_and_checkpoint_to_the_same_document() {
+    let (_dir, library) = lib();
+    let note = library.create(DocKind::Note, t(2, 9), 11).unwrap();
+    let base = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "first"), patch_block(2, "second")],
+    });
+    library
+        .write_notes(&note.id, &serde_json::to_string(&base).unwrap())
+        .unwrap();
+    let dir = library.doc_dir(&note.id).unwrap();
+    let mut expected = base.clone();
+    for (i, text) in [
+        "second grows",
+        "second grows more",
+        "second grows even more",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let blocks = expected["blocks"].as_array_mut().unwrap();
+        blocks[1] = patch_block(2 + i as u64, text);
+        let blocks_json = serde_json::to_string(&blocks[1..2]).unwrap();
+        library
+            .append_notes_patch(&note.id, 1, 1, &blocks_json)
+            .unwrap();
+        let read: Value =
+            serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+        assert_eq!(read, expected);
+        assert!(
+            dir.join(NOTES_LOG_FILE).exists(),
+            "the delta log holds the uncheckpointed save"
+        );
+    }
+    let canonical_before: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(NOTES_FILE)).unwrap()).unwrap();
+    assert_eq!(
+        canonical_before, base,
+        "canonical file is untouched until checkpoint"
+    );
+    library.checkpoint_notes(&note.id).unwrap();
+    assert!(!dir.join(NOTES_LOG_FILE).exists());
+    let canonical_after: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(NOTES_FILE)).unwrap()).unwrap();
+    assert_eq!(canonical_after, expected);
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn delta_log_recovers_the_last_complete_record_and_repairs_a_cut_tail() {
+    let (_dir, library) = lib();
+    let note = library.create(DocKind::Note, t(2, 9), 12).unwrap();
+    let base = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "alpha")],
+    });
+    library
+        .write_notes(&note.id, &serde_json::to_string(&base).unwrap())
+        .unwrap();
+    let blocks = vec![patch_block(1, "alpha one")];
+    let blocks_json = serde_json::to_string(&blocks).unwrap();
+    library
+        .append_notes_patch(&note.id, 0, 1, &blocks_json)
+        .unwrap();
+    let log_path = library.doc_dir(&note.id).unwrap().join(NOTES_LOG_FILE);
+    let mut bytes = std::fs::read(&log_path).unwrap();
+    bytes.extend_from_slice(b"{\"at\":0,\"remove\":1,\"blocks\":[{\"id\":1,");
+    std::fs::write(&log_path, &bytes).unwrap();
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    let expected = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "alpha one")],
+    });
+    assert_eq!(read, expected, "a cut trailing record is ignored");
+    let next_blocks = vec![patch_block(1, "alpha two")];
+    let next_json = serde_json::to_string(&next_blocks).unwrap();
+    library
+        .append_notes_patch(&note.id, 0, 1, &next_json)
+        .unwrap();
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    let expected = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "alpha two")],
+    });
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn stale_log_after_a_rewritten_base_is_ignored() {
+    let (_dir, library) = lib();
+    let note = library.create(DocKind::Note, t(2, 9), 13).unwrap();
+    let base = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "base")],
+    });
+    library
+        .write_notes(&note.id, &serde_json::to_string(&base).unwrap())
+        .unwrap();
+    let blocks_json = serde_json::to_string(&vec![patch_block(1, "delta")]).unwrap();
+    library
+        .append_notes_patch(&note.id, 0, 1, &blocks_json)
+        .unwrap();
+    let dir = library.doc_dir(&note.id).unwrap();
+    let newer = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "checkpointed content that is longer")],
+    });
+    atomic_write(
+        &dir.join(NOTES_FILE),
+        serde_json::to_string(&newer).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    assert_eq!(read, newer);
+}
+
+#[test]
+fn full_write_and_auto_checkpoint_replace_the_log() {
+    let (_dir, library) = lib();
+    let note = library.create(DocKind::Note, t(2, 9), 14).unwrap();
+    let base = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "start")],
+    });
+    library
+        .write_notes(&note.id, &serde_json::to_string(&base).unwrap())
+        .unwrap();
+    let big = "x".repeat(80 * 1024);
+    let blocks_json = serde_json::to_string(&vec![patch_block(1, &big)]).unwrap();
+    library
+        .append_notes_patch(&note.id, 0, 1, &blocks_json)
+        .unwrap();
+    let dir = library.doc_dir(&note.id).unwrap();
+    assert!(
+        !dir.join(NOTES_LOG_FILE).exists(),
+        "auto checkpoint removes the log"
+    );
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    assert_eq!(read["blocks"][0]["text"], big);
+    let full = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(9, "full write")],
+    });
+    library
+        .write_notes_trusted(&note.id, &serde_json::to_string(&full).unwrap())
+        .unwrap();
+    assert!(!dir.join(NOTES_LOG_FILE).exists());
+    let read: Value =
+        serde_json::from_str(&library.read_notes(&note.id).unwrap().unwrap()).unwrap();
+    assert_eq!(read, full);
+}
+
+#[test]
+fn enhanced_deltas_only_apply_to_meetings_and_replay_through_read_enhanced() {
+    let (_dir, library) = lib();
+    let meeting = library.create(DocKind::Meeting, t(2, 9), 15).unwrap();
+    let note = library.create(DocKind::Note, t(2, 9), 16).unwrap();
+    let base = serde_json::json!({
+        "schema": 1,
+        "kind": "note",
+        "blocks": [patch_block(1, "summary")],
+    });
+    library
+        .write_enhanced(&meeting.id, &serde_json::to_string(&base).unwrap())
+        .unwrap();
+    let blocks_json = serde_json::to_string(&vec![patch_block(1, "summary edited")]).unwrap();
+    assert!(matches!(
+        library.append_enhanced_patch(&note.id, 0, 1, &blocks_json),
+        Err(LibraryError::NotAllowed(_))
+    ));
+    library
+        .append_enhanced_patch(&meeting.id, 0, 1, &blocks_json)
+        .unwrap();
+    let read: Value =
+        serde_json::from_str(&library.read_enhanced(&meeting.id).unwrap().unwrap()).unwrap();
+    assert_eq!(read["blocks"][0]["text"], "summary edited");
+}

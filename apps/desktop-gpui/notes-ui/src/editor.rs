@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cap_notes::{
-    BlockId, BlockKind, Change, Document, Editor, LinkAt, Mark, Match, Origin, Pos, Selection,
+    Block, BlockChange, BlockId, BlockKind, Change, Document, Editor, LinkAt, Mark, Match, Origin,
+    Pos, Selection,
 };
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels,
@@ -163,6 +164,21 @@ pub(crate) struct StreamTail {
     pub markdown: String,
     pub origin: Origin,
     pub len_after: usize,
+    pub scanner: stream::SettledScanner,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SaveSpan {
+    lo: usize,
+    base_end: usize,
+    cur_end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveDelta {
+    pub at: usize,
+    pub remove: usize,
+    pub blocks_json: String,
 }
 
 impl StreamTail {
@@ -192,6 +208,8 @@ impl StreamTail {
             let mut markdown = writer_markers(edited.to_markdown().trim_end_matches('\n'));
             markdown.push_str(&self.markdown[self.markdown.len() - ending..]);
             self.markdown = markdown;
+            self.scanner = stream::SettledScanner::new();
+            self.scanner.advance(&self.markdown);
         } else if change.start < tail_end {
             return None;
         }
@@ -222,6 +240,25 @@ pub(crate) fn writer_markers(markdown: &str) -> String {
         out.push(c);
     }
     out
+}
+
+fn fresh_stream_blocks(editor: &mut Editor, markdown: &str, origin: Origin) -> Vec<Block> {
+    let parsed = Document::from_markdown(markdown);
+    let empty = parsed.blocks.len() == 1
+        && parsed.blocks[0].kind.is_paragraph_like()
+        && parsed.blocks[0].text.is_empty();
+    if empty {
+        return Vec::new();
+    }
+    parsed
+        .blocks
+        .into_iter()
+        .map(|mut block| {
+            block.id = editor.next_block_id();
+            block.origin = origin;
+            block
+        })
+        .collect()
 }
 
 /// Text someone else writes arrives in bursts; the page shows it at a steady
@@ -349,6 +386,7 @@ pub struct NotesEditor {
     pub(crate) checks: Vec<CheckAnim>,
     pub(crate) extra_slash: Vec<SlashItem>,
     pub(crate) stream: Option<StreamTail>,
+    save_patch: Option<SaveSpan>,
     pub(crate) pacer: Pacer,
     /// Names shown as soft pills in text someone else wrote, each in its own
     /// colour; clicking one asks the host to rename that person.
@@ -435,6 +473,7 @@ impl NotesEditor {
             checks: Vec::new(),
             extra_slash: Vec::new(),
             stream: None,
+            save_patch: None,
             pacer: Pacer::default(),
             people: Vec::new(),
             fit: false,
@@ -455,6 +494,63 @@ impl NotesEditor {
         &self.editor
     }
 
+    pub fn mark_saved(&mut self) {
+        self.save_patch = None;
+    }
+
+    pub fn take_save_delta(&mut self) -> Option<SaveDelta> {
+        let patch = self.save_patch.take()?;
+        let doc = self.editor.document();
+        let cur_end = patch.cur_end.min(doc.blocks.len());
+        let lo = patch.lo.min(cur_end);
+        let base_end = patch.base_end.max(lo);
+        let blocks_json = serde_json::to_string(&doc.blocks[lo..cur_end]).ok()?;
+        Some(SaveDelta {
+            at: lo,
+            remove: base_end - lo,
+            blocks_json,
+        })
+    }
+
+    fn record_save_change(&mut self, change: BlockChange) {
+        if change.removed == 0 && change.inserted == 0 {
+            return;
+        }
+        let s = change.start;
+        let e = s + change.removed;
+        let n = change.inserted;
+        self.save_patch = match self.save_patch.take() {
+            None => Some(SaveSpan {
+                lo: s,
+                base_end: e,
+                cur_end: s + n,
+            }),
+            Some(patch) => {
+                let delta = n as isize - change.removed as isize;
+                let lo = patch.lo.min(s);
+                let cur_end = if patch.cur_end > e {
+                    (patch.cur_end as isize + delta).max(0) as usize
+                } else {
+                    s + n
+                };
+                let base_end = if e > patch.cur_end {
+                    patch.base_end + (e - patch.cur_end)
+                } else {
+                    patch.base_end
+                };
+                if lo == cur_end && lo == base_end {
+                    None
+                } else {
+                    Some(SaveSpan {
+                        lo,
+                        base_end,
+                        cur_end,
+                    })
+                }
+            }
+        };
+    }
+
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.editor.set_document(document);
         self.composition = None;
@@ -463,6 +559,7 @@ impl NotesEditor {
         self.menu = None;
         self.link_edit = None;
         self.stream = None;
+        self.save_patch = None;
         self.pacer = Pacer::default();
         self.drag = None;
         self.hover = Hover::default();
@@ -813,102 +910,144 @@ impl NotesEditor {
         true
     }
 
+    fn apply_fast_stream(
+        &mut self,
+        mut tail: StreamTail,
+        index: usize,
+        suffix: &str,
+        chunk: &str,
+        len: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let old_len = self.editor.document().blocks[index].text.len();
+        let change = self.editor.append_block_text_streaming(index, suffix);
+        tail.markdown.push_str(chunk);
+        let settled = tail.scanner.advance(&tail.markdown);
+        debug_assert_eq!(settled, 0);
+        let now = Instant::now();
+        {
+            let mut store = self.store.borrow_mut();
+            if store.slots.len() == len {
+                store.splice(index, 1, 1, self.editor.document(), &self.theme);
+            } else {
+                store.reset(self.editor.document(), &self.theme);
+            }
+            if let Some(reveal) = store.reveal.as_mut() {
+                let doc = self.editor.document();
+                let text = &doc.blocks[index].text;
+                if !reveal.grew_appended(index, old_len, text, now) {
+                    reveal.grew(doc, now);
+                }
+            }
+        }
+        let blocks = change.blocks.unwrap_or(BlockChange {
+            start: index,
+            removed: 1,
+            inserted: 1,
+        });
+        self.record_save_change(blocks);
+        self.refresh_find_after(blocks);
+        let start = tail.start.min(len);
+        if self.composition.as_ref().is_some_and(|c| c.block >= start) {
+            self.composition = None;
+        }
+        tail.len_after = len;
+        self.stream = Some(tail);
+        cx.emit(NotesEvent::Changed);
+        cx.notify();
+    }
+
     fn apply_stream_chunk(&mut self, chunk: &str, origin: Origin, cx: &mut Context<Self>) {
         if chunk.is_empty() {
             return;
         }
-        let selection = self.editor.selection();
-        let doc = self.editor.document();
-        let len = doc.blocks.len();
+        let len = self.editor.document().blocks.len();
         let reusable = self
             .stream
             .as_ref()
             .is_some_and(|tail| tail.len_after == len && tail.origin == origin);
         if !reusable {
-            let blank =
-                len == 1 && doc.blocks[0].kind.is_paragraph_like() && doc.blocks[0].text.is_empty();
+            let blank = len == 1
+                && self.editor.document().blocks[0].kind.is_paragraph_like()
+                && self.editor.document().blocks[0].text.is_empty();
             self.stream = Some(StreamTail {
                 start: if blank { 0 } else { len },
                 count: if blank { 1 } else { 0 },
                 markdown: String::new(),
                 origin,
                 len_after: len,
+                scanner: stream::SettledScanner::new(),
             });
         }
         let Some(mut tail) = self.stream.take() else {
             return;
         };
-        tail.markdown.push_str(chunk);
-        let settled = stream::settled_prefix(&tail.markdown);
-        let mut next_id = doc.max_id() + 1;
-        let mut fresh = |markdown: &str| -> Vec<cap_notes::Block> {
-            let parsed = Document::from_markdown(markdown);
-            let empty = parsed.blocks.len() == 1
-                && parsed.blocks[0].kind.is_paragraph_like()
-                && parsed.blocks[0].text.is_empty();
-            if empty {
-                return Vec::new();
+        let start = tail.start.min(len);
+        let end = (tail.start + tail.count).min(len);
+        if tail.count == 1 && start < len {
+            let kind = self.editor.document().blocks[start].kind.clone();
+            if let Some(suffix) = stream::plain_append_delta(&tail.markdown, chunk, &kind) {
+                self.apply_fast_stream(tail, start, &suffix, chunk, len, cx);
+                return;
             }
-            parsed
-                .blocks
-                .into_iter()
-                .map(|mut block| {
-                    block.id = BlockId(next_id);
-                    next_id += 1;
-                    block.origin = origin;
-                    block
-                })
-                .collect()
-        };
+            if let Some(delta) =
+                stream::fence_append_delta(&tail.markdown, chunk, &kind, tail.scanner.fence())
+            {
+                self.apply_fast_stream(tail, start, &delta, chunk, len, cx);
+                return;
+            }
+        }
+        tail.markdown.push_str(chunk);
+        let settled = tail.scanner.advance(&tail.markdown);
         let mut blocks = Vec::new();
         let mut settled_count = 0;
         if settled > 0 {
-            let done = fresh(&tail.markdown[..settled]);
+            let done = fresh_stream_blocks(&mut self.editor, &tail.markdown[..settled], origin);
             settled_count = done.len();
             blocks.extend(done);
             tail.markdown.drain(..settled);
+            tail.scanner.drained(settled);
         }
-        blocks.extend(fresh(&tail.markdown));
-        let start = tail.start.min(len);
-        let end = (tail.start + tail.count).min(len);
-        let mut next_doc = doc.clone();
-        let inserted = blocks.len();
-        next_doc.blocks.splice(start..end, blocks);
-        if next_doc.blocks.is_empty() {
-            next_doc = Document::new();
-        }
-        let new_len = next_doc.blocks.len();
-        self.editor.set_document(next_doc);
-        self.editor
-            .set_selection(self.editor.clamp_selection(selection));
-        // Marked text is not in the document, so its offset into a re-parsed
-        // block no longer means anything.
+        blocks.extend(fresh_stream_blocks(
+            &mut self.editor,
+            &tail.markdown,
+            origin,
+        ));
+        let parsed_inserted = blocks.len();
+        let change = self.editor.splice_streaming(start..end, blocks);
+        let blocks_change = change.blocks.unwrap_or(BlockChange {
+            start,
+            removed: end - start,
+            inserted: parsed_inserted,
+        });
+        let new_len = self.editor.document().blocks.len();
         if self.composition.as_ref().is_some_and(|c| c.block >= start) {
             self.composition = None;
         }
+        let now = Instant::now();
         {
             let mut store = self.store.borrow_mut();
             if store.slots.len() == len {
-                let real_inserted = new_len + (end - start) - len;
                 store.splice(
                     start,
                     end - start,
-                    real_inserted,
+                    blocks_change.inserted,
                     self.editor.document(),
                     &self.theme,
                 );
             } else {
                 store.reset(self.editor.document(), &self.theme);
             }
-        }
-        if let Some(reveal) = self.store.borrow_mut().reveal.as_mut() {
-            reveal.grew(self.editor.document(), Instant::now());
+            if let Some(reveal) = store.reveal.as_mut() {
+                reveal.grew_splice(blocks_change, self.editor.document(), now);
+            }
         }
         tail.start = start + settled_count;
-        tail.count = inserted.saturating_sub(settled_count);
+        tail.count = parsed_inserted.saturating_sub(settled_count);
         tail.len_after = new_len;
+        self.record_save_change(blocks_change);
+        self.refresh_find_after(blocks_change);
         self.stream = Some(tail);
-        self.refresh_find();
         cx.emit(NotesEvent::Changed);
         cx.notify();
     }
@@ -1011,12 +1150,16 @@ impl NotesEditor {
             } else {
                 store.reset(self.editor.document(), &self.theme);
             }
+            if let Some(reveal) = store.reveal.as_mut() {
+                reveal.invalidate();
+            }
             drop(store);
             self.stream = self
                 .stream
                 .take()
                 .and_then(|tail| tail.after_edit(blocks, self.editor.document()));
-            self.refresh_find();
+            self.record_save_change(blocks);
+            self.refresh_find_after(blocks);
             cx.emit(NotesEvent::Changed);
         }
         self.goal_x = None;
@@ -1141,6 +1284,43 @@ impl NotesEditor {
             return;
         };
         find.matches = self.editor.find(&find.query, false);
+        find.current = match find.current {
+            _ if find.matches.is_empty() => None,
+            Some(current) => Some(current.min(find.matches.len() - 1)),
+            None => None,
+        };
+    }
+
+    fn refresh_find_after(&mut self, change: BlockChange) {
+        let Self { editor, find, .. } = self;
+        let Some(find) = find.as_mut() else {
+            return;
+        };
+        if find.query.is_empty() {
+            find.matches.clear();
+            find.current = None;
+            return;
+        }
+        let query = find.query.clone();
+        let start = change.start;
+        let end = start + change.removed;
+        let delta = change.inserted as isize - change.removed as isize;
+        find.matches.retain_mut(|found| {
+            if found.block >= start && found.block < end {
+                return false;
+            }
+            if found.block >= end {
+                found.block = (found.block as isize + delta).max(0) as usize;
+            }
+            true
+        });
+        let old = std::mem::take(&mut find.matches);
+        let (before, after): (Vec<_>, Vec<_>) = old.into_iter().partition(|m| m.block < start);
+        find.matches = before;
+        for index in start..start + change.inserted {
+            find.matches.extend(editor.find_block(index, &query, false));
+        }
+        find.matches.extend(after);
         find.current = match find.current {
             _ if find.matches.is_empty() => None,
             Some(current) => Some(current.min(find.matches.len() - 1)),

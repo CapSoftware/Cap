@@ -1,10 +1,11 @@
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -21,6 +22,8 @@ mod tests;
 pub const DOC_FILE: &str = "doc.json";
 pub const NOTES_FILE: &str = "notes.json";
 pub const ENHANCED_FILE: &str = "enhanced.json";
+pub const NOTES_LOG_FILE: &str = ".notes-log";
+pub const ENHANCED_LOG_FILE: &str = ".enhanced-log";
 pub const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 pub const AUDIO_DIR: &str = "audio";
 pub const ATTACHMENTS_DIR: &str = "attachments";
@@ -643,18 +646,62 @@ impl Library {
         self.write_payload(id, NOTES_FILE, json)
     }
 
+    pub fn write_notes_trusted(&self, id: &str, json: &str) -> Result<()> {
+        self.write_payload_trusted(id, NOTES_FILE, json)
+    }
+
+    pub fn append_notes_patch(
+        &self,
+        id: &str,
+        at: usize,
+        remove: usize,
+        blocks_json: &str,
+    ) -> Result<()> {
+        self.append_payload_patch(id, NOTES_FILE, at, remove, blocks_json)
+    }
+
+    pub fn checkpoint_notes(&self, id: &str) -> Result<()> {
+        self.checkpoint_payload(id, NOTES_FILE)
+    }
+
     pub fn read_enhanced(&self, id: &str) -> Result<Option<String>> {
         self.read_payload(id, ENHANCED_FILE)
     }
 
     pub fn write_enhanced(&self, id: &str, json: &str) -> Result<()> {
+        self.require_meeting(id)?;
+        self.write_payload(id, ENHANCED_FILE, json)
+    }
+
+    pub fn write_enhanced_trusted(&self, id: &str, json: &str) -> Result<()> {
+        self.require_meeting(id)?;
+        self.write_payload_trusted(id, ENHANCED_FILE, json)
+    }
+
+    pub fn append_enhanced_patch(
+        &self,
+        id: &str,
+        at: usize,
+        remove: usize,
+        blocks_json: &str,
+    ) -> Result<()> {
+        self.require_meeting(id)?;
+        self.append_payload_patch(id, ENHANCED_FILE, at, remove, blocks_json)
+    }
+
+    pub fn checkpoint_enhanced(&self, id: &str) -> Result<()> {
+        self.require_meeting(id)?;
+        self.checkpoint_payload(id, ENHANCED_FILE)
+    }
+
+    fn require_meeting(&self, id: &str) -> Result<()> {
         let meta = self.load(id)?;
         if meta.kind != DocKind::Meeting {
             return Err(LibraryError::NotAllowed(
                 "enhanced notes only exist for meetings".into(),
             ));
         }
-        self.write_payload(id, ENHANCED_FILE, json)
+        Ok(())
     }
 
     pub fn add_attachment(&self, id: &str, file_name: &str, bytes: &[u8]) -> Result<String> {
@@ -1004,21 +1051,121 @@ impl Library {
     }
 
     fn read_payload(&self, id: &str, file: &str) -> Result<Option<String>> {
-        match fs::read_to_string(self.doc_dir(id)?.join(file)) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let _lock = payload_lock();
+        let dir = self.doc_dir(id)?;
+        let base_path = dir.join(file);
+        let base = match fs::read_to_string(&base_path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(text) = &base
+            && let Ok(log) = fs::read(dir.join(log_file(file)))
+            && let Some(merged) = replay_payload(text, &log, base_stamp(&base_path)?)
+        {
+            return Ok(Some(merged));
         }
+        Ok(base)
     }
 
     fn write_payload(&self, id: &str, file: &str, json: &str) -> Result<()> {
         serde_json::from_str::<serde::de::IgnoredAny>(json)?;
+        self.write_payload_trusted(id, file, json)
+    }
+
+    fn write_payload_trusted(&self, id: &str, file: &str, json: &str) -> Result<()> {
+        let _lock = payload_lock();
         let dir = self.doc_dir(id)?;
         if !dir.join(DOC_FILE).exists() {
             return Err(LibraryError::NotFound(id.to_string()));
         }
         atomic_write(&dir.join(file), json.as_bytes())?;
+        reset_log(&dir.join(log_file(file)))?;
         Ok(())
+    }
+
+    fn append_payload_patch(
+        &self,
+        id: &str,
+        file: &str,
+        at: usize,
+        remove: usize,
+        blocks_json: &str,
+    ) -> Result<()> {
+        let _lock = payload_lock();
+        let dir = self.doc_dir(id)?;
+        if !dir.join(DOC_FILE).exists() {
+            return Err(LibraryError::NotFound(id.to_string()));
+        }
+        let base_path = dir.join(file);
+        let stamp = base_stamp(&base_path)?;
+        let Some(stamp) = stamp else {
+            return Err(LibraryError::NotFound(id.to_string()));
+        };
+        let log_path = dir.join(log_file(file));
+        let mut file_handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&log_path)?;
+        let len = file_handle.metadata()?.len();
+        if len == 0 {
+            file_handle.write_all(log_header(stamp)?.as_bytes())?;
+        } else {
+            let mut header = Vec::new();
+            file_handle.seek(SeekFrom::Start(0))?;
+            let mut byte = [0u8; 1];
+            while file_handle.read(&mut byte)? == 1 {
+                header.push(byte[0]);
+                if byte[0] == b'\n' || header.len() > 512 {
+                    break;
+                }
+            }
+            if !header_matches(&header, stamp) {
+                file_handle.set_len(0)?;
+                file_handle.seek(SeekFrom::Start(0))?;
+                file_handle.write_all(log_header(stamp)?.as_bytes())?;
+            } else {
+                file_handle.seek(SeekFrom::End(-1))?;
+                let mut last = [0u8; 1];
+                file_handle.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    let good = last_newline_len(&mut file_handle)?;
+                    file_handle.set_len(good)?;
+                }
+            }
+        }
+        let record = format!("{{\"at\":{at},\"remove\":{remove},\"blocks\":{blocks_json}}}\n");
+        file_handle.seek(SeekFrom::End(0))?;
+        file_handle.write_all(record.as_bytes())?;
+        let written_len = file_handle.metadata()?.len();
+        let _ = file_handle.sync_data();
+        drop(file_handle);
+        if written_len >= CHECKPOINT_BYTES {
+            let _ = self.checkpoint_payload_locked(&base_path, &log_path);
+        }
+        Ok(())
+    }
+
+    fn checkpoint_payload(&self, id: &str, file: &str) -> Result<()> {
+        let _lock = payload_lock();
+        let dir = self.doc_dir(id)?;
+        self.checkpoint_payload_locked(&dir.join(file), &dir.join(log_file(file)))
+    }
+
+    fn checkpoint_payload_locked(&self, base_path: &Path, log_path: &Path) -> Result<()> {
+        let Ok(base) = fs::read_to_string(base_path) else {
+            return Ok(());
+        };
+        let Ok(log) = fs::read(log_path) else {
+            return Ok(());
+        };
+        let Some(merged) = replay_payload(&base, &log, base_stamp(base_path)?) else {
+            return Ok(());
+        };
+        atomic_write(base_path, merged.as_bytes())?;
+        reset_log(log_path)
     }
 
     fn read_folders(&self) -> Result<FoldersFile> {
@@ -1047,6 +1194,133 @@ impl Library {
         self.write_folders(&file)?;
         Ok(folder)
     }
+}
+
+const CHECKPOINT_BYTES: u64 = 64 * 1024;
+const LOG_HEADER_VERSION: u32 = 1;
+static PAYLOAD_LOCK: Mutex<()> = Mutex::new(());
+
+fn payload_lock() -> MutexGuard<'static, ()> {
+    PAYLOAD_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn log_file(file: &str) -> &'static str {
+    if file == ENHANCED_FILE {
+        ENHANCED_LOG_FILE
+    } else {
+        NOTES_LOG_FILE
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogHeader {
+    v: u32,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+#[derive(Deserialize)]
+struct PatchRecord {
+    at: usize,
+    remove: usize,
+    blocks: Vec<Value>,
+}
+
+fn base_stamp(path: &Path) -> Result<Option<(u64, u64, u32)>> {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+            let secs = modified.as_ref().map_or(0, |d| d.as_secs());
+            let nanos = modified.as_ref().map_or(0, |d| d.subsec_nanos());
+            Ok(Some((meta.len(), secs, nanos)))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn log_header(stamp: (u64, u64, u32)) -> Result<String> {
+    let header = LogHeader {
+        v: LOG_HEADER_VERSION,
+        len: stamp.0,
+        mtime_secs: stamp.1,
+        mtime_nanos: stamp.2,
+    };
+    let mut line = serde_json::to_string(&header)?;
+    line.push('\n');
+    Ok(line)
+}
+
+fn header_matches(header: &[u8], stamp: (u64, u64, u32)) -> bool {
+    let Ok(text) = std::str::from_utf8(header) else {
+        return false;
+    };
+    let Some(line) = text.strip_suffix('\n') else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<LogHeader>(line) else {
+        return false;
+    };
+    parsed.v == LOG_HEADER_VERSION && (parsed.len, parsed.mtime_secs, parsed.mtime_nanos) == stamp
+}
+
+fn last_newline_len(file: &mut File) -> io::Result<u64> {
+    let len = file.metadata()?.len();
+    let mut pos = len;
+    let mut buf = [0u8; 4096];
+    while pos > 0 {
+        let chunk = pos.min(buf.len() as u64) as usize;
+        pos -= chunk as u64;
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut buf[..chunk])?;
+        if let Some(index) = buf[..chunk].iter().rposition(|b| *b == b'\n') {
+            return Ok(pos + index as u64 + 1);
+        }
+    }
+    Ok(0)
+}
+
+fn reset_log(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn replay_payload(base: &str, log: &[u8], stamp: Option<(u64, u64, u32)>) -> Option<String> {
+    let stamp = stamp?;
+    let text = std::str::from_utf8(log).ok()?;
+    let mut lines = text.split_inclusive('\n');
+    let header = lines.next()?;
+    if !header.ends_with('\n') || !header_matches(header.as_bytes(), stamp) {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(base).ok()?;
+    let blocks = value.get_mut("blocks")?.as_array_mut()?;
+    let mut applied = 0usize;
+    for line in lines {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let Ok(record) = serde_json::from_str::<PatchRecord>(line.trim_end()) else {
+            break;
+        };
+        let Some(end) = record.at.checked_add(record.remove) else {
+            break;
+        };
+        if record.at > blocks.len() || end > blocks.len() {
+            break;
+        }
+        blocks.splice(record.at..end, record.blocks);
+        applied += 1;
+    }
+    (applied > 0).then(|| value.to_string())
 }
 
 const BEST_SCORE: u32 = 400;

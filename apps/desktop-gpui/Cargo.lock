@@ -1996,6 +1996,7 @@ dependencies = [
  "cap-notes",
  "gpui",
  "gpui_platform",
+ "serde_json",
  "unicode-segmentation",
 ]
 

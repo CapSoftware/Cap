@@ -3,6 +3,10 @@ use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -118,6 +122,10 @@ struct SaveState {
     /// then the editor is read-only and nothing is written, so a page that
     /// has not loaded can never be saved over the file.
     loaded: bool,
+    /// A full payload matching the editor's baseline has been written, so
+    /// later saves can append block deltas to the log instead.
+    synced: bool,
+    write_failed: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -969,6 +977,8 @@ impl Pane {
         // Both editors wait, read-only, for the saved text (a few ms).
         self.notes_save.loaded = false;
         self.enhanced_save.loaded = false;
+        self.notes_save.synced = false;
+        self.enhanced_save.synced = false;
         self.notes_save.suppress += 1;
         self.notes.update(cx, |e, cx| {
             e.set_document(Document::new(), cx);
@@ -985,15 +995,19 @@ impl Pane {
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
         let has_enhanced = meta.meeting.as_ref().is_some_and(|m| m.has_enhanced);
-        let notes_state =
-            Meetings::try_global(cx).and_then(|m| m.read(cx).notes_state(&id).cloned());
+        let meetings_entity = Meetings::try_global(cx);
+        let notes_status = meetings_entity.as_ref().and_then(|m| {
+            let m = m.read(cx);
+            m.notes_state(&id)
+                .map(|state| (state.running, state.error.clone()))
+        });
         self.too_short = false;
         self.refresh_access(cx);
         let has_transcript = meta
             .meeting
             .as_ref()
             .is_some_and(|m| m.transcript_chars > 0);
-        let running = notes_state.as_ref().is_some_and(|s| s.running);
+        let running = notes_status.as_ref().is_some_and(|status| status.0);
         let captured = ai_note::shows_transcript(NoteState {
             meeting,
             trashed: meta.is_trashed(),
@@ -1024,13 +1038,15 @@ impl Pane {
             b.set_doc(Some(id.clone()), meeting, cx)
         });
         self.ask.update(cx, |a, cx| a.set_doc(Some(id.clone()), cx));
-        if let Some(state) = notes_state {
-            if state.running {
+        if let Some((running, error)) = notes_status {
+            if running {
                 self.streaming = true;
                 self.enhanced_loaded = true;
-                self.append_stream(&state.markdown, cx);
+                if let Some(meetings) = meetings_entity {
+                    self.append_stream_from(&meetings, &id, cx);
+                }
             } else {
-                self.gen_error = state.error;
+                self.gen_error = error;
             }
         }
         let Some(library) = self.library(cx) else {
@@ -1243,9 +1259,12 @@ impl Pane {
                 if this.enhanced_save.edits != edits {
                     // Edited since: what is on screen is the page now.
                     this.enhanced_loaded = true;
+                    this.enhanced_save.synced = false;
                 } else if same_page(this.enhanced.read(cx).document(), &document) {
                     this.enhanced_loaded = true;
                     this.enhanced_edited = false;
+                    this.enhanced.update(cx, |editor, _| editor.mark_saved());
+                    this.enhanced_save.synced = true;
                 } else {
                     this.set_enhanced(document, cx);
                 }
@@ -2518,13 +2537,36 @@ impl Pane {
         let Some(library) = self.store.read(cx).library().cloned() else {
             return;
         };
-        let json = editor.read(cx).document().to_json();
+        if state.write_failed.swap(false, Ordering::AcqRel) {
+            state.synced = false;
+        }
+        let was_synced = state.synced;
+        let (delta, full) = if was_synced {
+            (editor.update(cx, |editor, _| editor.take_save_delta()), None)
+        } else {
+            editor.update(cx, |editor, _| editor.mark_saved());
+            (None, Some(editor.read(cx).document().to_json()))
+        };
+        if delta.is_none() && full.is_none() {
+            self.check_share(false, share::CHECK_AFTER, cx);
+            return;
+        }
+        state.synced = true;
+        let write_failed = state.write_failed.clone();
         writer::submit(move || {
-            let result = match which {
-                Which::Notes => library.write_notes(&id, &json),
-                Which::Enhanced => library.write_enhanced(&id, &json),
+            let result = match (which, delta, full) {
+                (Which::Notes, Some(delta), _) => {
+                    library.append_notes_patch(&id, delta.at, delta.remove, &delta.blocks_json)
+                }
+                (Which::Enhanced, Some(delta), _) => {
+                    library.append_enhanced_patch(&id, delta.at, delta.remove, &delta.blocks_json)
+                }
+                (Which::Notes, None, Some(json)) => library.write_notes_trusted(&id, &json),
+                (Which::Enhanced, None, Some(json)) => library.write_enhanced_trusted(&id, &json),
+                (_, None, None) => Ok(()),
             };
             if let Err(error) = result {
+                write_failed.store(true, Ordering::Release);
                 tracing::warn!(%error, "could not save the notes");
             }
         });
@@ -2570,15 +2612,24 @@ impl Pane {
         false
     }
 
-    fn append_stream(&mut self, markdown: &str, cx: &mut Context<Self>) {
-        let chunk = markdown.get(self.stream_offset..).unwrap_or("");
+    fn append_stream_from(&mut self, meetings: &Entity<Meetings>, id: &str, cx: &mut Context<Self>) {
+        let offset = self.stream_offset;
+        let chunk = meetings
+            .read(cx)
+            .notes_markdown_since(id, offset)
+            .map(str::to_owned);
+        if let Some(chunk) = chunk {
+            self.append_stream_chunk(&chunk, cx);
+        }
+    }
+
+    fn append_stream_chunk(&mut self, chunk: &str, cx: &mut Context<Self>) {
         if chunk.is_empty() {
             return;
         }
-        let chunk = chunk.to_string();
-        self.stream_offset = markdown.len();
+        self.stream_offset += chunk.len();
         self.enhanced.update(cx, |e, cx| {
-            e.append_markdown_streaming(&chunk, Origin::Generated, cx)
+            e.append_markdown_streaming(chunk, Origin::Generated, cx)
         });
     }
 
@@ -2637,19 +2688,15 @@ impl Pane {
                         self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
                         self.enhanced_save.task = None;
                         self.enhanced_save.dirty_since = None;
+                        self.enhanced_save.synced = false;
                         self.enhanced_loaded = true;
                         self.enhanced_save.suppress += 1;
                         self.enhanced
                             .update(cx, |e, cx| e.set_document(Document::new(), cx));
                     }
                     NotesStage::Delta => {
-                        let markdown = meetings
-                            .read(cx)
-                            .notes_state(&id)
-                            .map(|s| s.markdown.clone())
-                            .unwrap_or_default();
                         self.streaming = true;
-                        self.append_stream(&markdown, cx);
+                        self.append_stream_from(meetings, &id, cx);
                     }
                     NotesStage::Title(title) => self.land_title(title, window, cx),
                     NotesStage::Waiting(_) => {}

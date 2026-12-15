@@ -10,6 +10,7 @@ cap-notes = { path = "../notes" }
 # Same fork and rev as the app; the workspace `[patch]` resolves it to the
 # local zed-cap checkout, so the app and this crate share one gpui build.
 gpui = { git = "https://github.com/wingleeio/zed", rev = "5d1f83d9f27a19bec1fb241dc33b42238af9cf8d" }
+serde_json = "1"
 unicode-segmentation = "1"
 
 [dev-dependencies]

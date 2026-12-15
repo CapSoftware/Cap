@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::history::{History, Op, Step};
-use crate::model::{Block, BlockId, Document, Pos, Selection, clamp_indent};
+use crate::model::{Block, BlockId, BlockKind, Document, Pos, Selection, clamp_indent};
 use crate::spans::MarkSet;
 use crate::unicode::{
     clamp_to_grapheme, next_grapheme, next_word, prev_grapheme, prev_word, word_range_at,
@@ -157,6 +157,98 @@ impl Editor {
         let id = BlockId(self.next_id);
         self.next_id += 1;
         id
+    }
+
+    pub fn next_block_id(&mut self) -> BlockId {
+        self.fresh_id()
+    }
+
+    pub fn append_block_text_streaming(&mut self, index: usize, suffix: &str) -> Change {
+        if index >= self.doc.blocks.len() {
+            return Change::default();
+        }
+        if !suffix.is_empty() {
+            self.doc.blocks[index].text.push_str(suffix);
+        }
+        self.selection = self.clamp_selection(self.selection);
+        self.pending = None;
+        self.history.clear();
+        self.tx = None;
+        Change {
+            blocks: Some(BlockChange {
+                start: index,
+                removed: 1,
+                inserted: 1,
+            }),
+        }
+    }
+
+    pub fn splice_streaming(&mut self, range: Range<usize>, blocks: Vec<Block>) -> Change {
+        let len = self.doc.blocks.len();
+        let start = range.start.min(len);
+        let end = range.end.clamp(start, len);
+        let removed = end - start;
+        let selection = self.selection;
+        let mut counters = list_counters_before(&self.doc.blocks, start);
+        let mut blocks = blocks;
+        for block in &mut blocks {
+            block.normalize();
+        }
+        let max_new_id = blocks.iter().map(|block| block.id.0).max().unwrap_or(0);
+        let parsed_inserted = blocks.len();
+        self.doc.blocks.splice(start..end, blocks);
+        if self.doc.blocks.is_empty() {
+            let block = Block::paragraph(self.fresh_id(), "");
+            self.doc.blocks.push(block);
+        }
+        self.next_id = self.next_id.max(max_new_id + 1);
+        let inserted = self.doc.blocks.len() + removed - len;
+        let normalized_end = start + inserted.max(parsed_inserted);
+        let mut i = start;
+        while i < self.doc.blocks.len() {
+            let (head, tail) = self.doc.blocks.split_at_mut(i);
+            let changed = clamp_indent(head.last(), &mut tail[0]);
+            if !changed && i >= normalized_end {
+                break;
+            }
+            i += 1;
+        }
+        let region_end = start + inserted;
+        let mut i = start;
+        while i < self.doc.blocks.len() {
+            let block = &mut self.doc.blocks[i];
+            if !block.kind.is_list() {
+                counters.clear();
+                if i >= region_end {
+                    break;
+                }
+            } else {
+                let depth = block.indent as usize;
+                counters.truncate(depth + 1);
+                counters.resize(depth + 1, None);
+                if block.kind != BlockKind::Ordered {
+                    counters[depth] = None;
+                } else {
+                    let implied = counters[depth].map_or(1, |prev| prev.saturating_add(1));
+                    if block.start == Some(implied) {
+                        block.start = None;
+                    }
+                    counters[depth] = Some(block.start.unwrap_or(implied));
+                }
+            }
+            i += 1;
+        }
+        self.selection = self.clamp_selection(selection);
+        self.pending = None;
+        self.history.clear();
+        self.tx = None;
+        Change {
+            blocks: Some(BlockChange {
+                start,
+                removed,
+                inserted,
+            }),
+        }
     }
 
     pub(crate) fn block(&self, index: usize) -> &Block {
@@ -455,4 +547,28 @@ impl Editor {
         let (start, end) = self.ordered();
         start.block..end.block + 1
     }
+}
+
+fn list_counters_before(blocks: &[Block], start: usize) -> Vec<Option<u32>> {
+    let mut first = start.min(blocks.len());
+    while first > 0 && blocks[first - 1].kind.is_list() {
+        first -= 1;
+    }
+    let mut counters: Vec<Option<u32>> = Vec::new();
+    for block in &blocks[first..start.min(blocks.len())] {
+        if !block.kind.is_list() {
+            counters.clear();
+            continue;
+        }
+        let depth = block.indent as usize;
+        counters.truncate(depth + 1);
+        counters.resize(depth + 1, None);
+        if block.kind != BlockKind::Ordered {
+            counters[depth] = None;
+            continue;
+        }
+        let implied = counters[depth].map_or(1, |prev| prev.saturating_add(1));
+        counters[depth] = Some(block.start.unwrap_or(implied));
+    }
+    counters
 }

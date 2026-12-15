@@ -24,7 +24,7 @@ mod writing;
 mod tests;
 
 pub use actions::{FIELD_CONTEXT, KEY_CONTEXT};
-pub use editor::{DebugStats, NotesEditor, NotesEvent, RevealHost, SourceMark};
+pub use editor::{DebugStats, NotesEditor, NotesEvent, RevealHost, SaveDelta, SourceMark};
 pub use menu::SlashItem;
 pub use store::FrameStats;
 pub use theme::{NotesLabels, NotesTheme};

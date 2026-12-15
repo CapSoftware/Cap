@@ -42,6 +42,50 @@ fn fold(text: &str) -> (String, Vec<usize>) {
     (folded, map)
 }
 
+fn find_in_text(
+    text: &str,
+    index: usize,
+    folded_query: &str,
+    case_sensitive: bool,
+    matches: &mut Vec<Match>,
+) {
+    let (haystack, map) = if case_sensitive {
+        (text.to_string(), Vec::new())
+    } else {
+        fold(text)
+    };
+    let to_original = |folded: usize| -> Option<usize> {
+        if case_sensitive {
+            return Some(folded);
+        }
+        let original = *map.get(folded)?;
+        let starts_char = folded == 0 || map.get(folded - 1) != Some(&original);
+        starts_char.then_some(original)
+    };
+    let mut from = 0;
+    while let Some(found) = haystack
+        .get(from..)
+        .and_then(|rest| rest.find(folded_query))
+    {
+        let start = from + found;
+        let end = start + folded_query.len();
+        from = end;
+        let (Some(original_start), Some(original_end)) = (to_original(start), to_original(end))
+        else {
+            continue;
+        };
+        if original_end > original_start
+            && is_grapheme_boundary(text, original_start)
+            && is_grapheme_boundary(text, original_end)
+        {
+            matches.push(Match {
+                block: index,
+                range: original_start..original_end,
+            });
+        }
+    }
+}
+
 impl Editor {
     pub fn selected_fragment(&self) -> Document {
         let (start, end) = self.ordered();
@@ -172,43 +216,37 @@ impl Editor {
         };
         let mut matches = Vec::new();
         for (index, block) in self.doc.blocks.iter().enumerate() {
-            let (haystack, map) = if case_sensitive {
-                (block.text.clone(), Vec::new())
-            } else {
-                fold(&block.text)
-            };
-            let to_original = |folded: usize| -> Option<usize> {
-                if case_sensitive {
-                    return Some(folded);
-                }
-                let original = *map.get(folded)?;
-                let starts_char = folded == 0 || map.get(folded - 1) != Some(&original);
-                starts_char.then_some(original)
-            };
-            let mut from = 0;
-            while let Some(found) = haystack
-                .get(from..)
-                .and_then(|rest| rest.find(&folded_query))
-            {
-                let start = from + found;
-                let end = start + folded_query.len();
-                from = end;
-                let (Some(original_start), Some(original_end)) =
-                    (to_original(start), to_original(end))
-                else {
-                    continue;
-                };
-                if original_end > original_start
-                    && is_grapheme_boundary(&block.text, original_start)
-                    && is_grapheme_boundary(&block.text, original_end)
-                {
-                    matches.push(Match {
-                        block: index,
-                        range: original_start..original_end,
-                    });
-                }
-            }
+            find_in_text(
+                &block.text,
+                index,
+                &folded_query,
+                case_sensitive,
+                &mut matches,
+            );
         }
+        matches
+    }
+
+    pub fn find_block(&self, index: usize, query: &str, case_sensitive: bool) -> Vec<Match> {
+        let Some(block) = self.doc.blocks.get(index) else {
+            return Vec::new();
+        };
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let folded_query = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
+        let mut matches = Vec::new();
+        find_in_text(
+            &block.text,
+            index,
+            &folded_query,
+            case_sensitive,
+            &mut matches,
+        );
         matches
     }
 
