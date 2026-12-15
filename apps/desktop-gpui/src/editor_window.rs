@@ -819,7 +819,7 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
     // for the second or two before the instance exists -- the timeline the
     // instance hands over then replaces it wholesale.
     if config.timeline.is_none() {
-        config.timeline = Some(cap_project::TimelineConfiguration {
+        config.timeline = Some(cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: recordings
                 .segments
                 .iter()
@@ -850,7 +850,7 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
-        });
+        }));
     }
 
     let timeline = TimelineModel::build_for(
@@ -17533,7 +17533,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn set_caption_timeline(editor: &mut EditorWindow, captions: &[(&str, f64, f64)]) {
-        editor.project.timeline = Some(TimelineConfiguration {
+        editor.project.timeline = Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
@@ -17558,7 +17558,7 @@ mod tests {
             keyboard_segments: Vec::new(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
-        });
+        }));
     }
 
     #[cfg(target_os = "linux")]
@@ -17637,7 +17637,7 @@ mod tests {
             .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         editor.update_in(cx, |editor, _window, _cx| {
             let mut config = editor.project.clone();
-            config.timeline = Some(cap_project::TimelineConfiguration {
+            config.timeline = Some(cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 segments: Vec::new(),
                 transitions: Vec::new(),
                 zoom_segments: Vec::new(),
@@ -17660,7 +17660,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
-            });
+            }));
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
             let base_padding = editor.project.background.padding;
@@ -17693,7 +17693,7 @@ mod tests {
             .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         editor.update_in(cx, |editor, _window, _cx| {
             let mut config = editor.project.clone();
-            config.timeline = Some(cap_project::TimelineConfiguration {
+            config.timeline = Some(cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 segments: vec![cap_project::TimelineSegment::default(); 2_000],
                 transitions: Vec::new(),
                 zoom_segments: Vec::new(),
@@ -17716,7 +17716,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
-            });
+            }));
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
             editor.sidebar.tab = crate::editor_sidebar::SidebarTab::Background;
@@ -18026,7 +18026,7 @@ mod tests {
             font_size_override: None,
         };
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 segments: vec![cap_project::TimelineSegment {
                     recording_clip: 0,
                     start: 0.0,
@@ -18050,7 +18050,7 @@ mod tests {
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
-            }),
+            })),
             captions: Some(cap_project::CaptionsData {
                 segments: vec![cap_project::CaptionSegment {
                     id: "spoken".into(),
@@ -18377,7 +18377,7 @@ mod tests {
     #[test]
     fn caption_split_delete_survives_a_repeated_trimmed_edl() {
         let mut project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 segments: vec![
                     cap_project::TimelineSegment {
                         recording_clip: 0,
@@ -18414,7 +18414,7 @@ mod tests {
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
-            }),
+            })),
             captions: Some(cap_project::CaptionsData {
                 segments: vec![cap_project::CaptionSegment {
                     id: "spoken".into(),
@@ -18660,7 +18660,7 @@ mod tests {
         use crate::editor_tabs::SidebarMenu;
 
         let mut project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
@@ -18677,7 +18677,7 @@ mod tests {
                     edits::default_camera3d_segment(0.0, 2.0),
                     edits::default_camera3d_segment(2.0, 4.0),
                 ],
-            }),
+            })),
             ..Default::default()
         };
         let mut history = ProjectHistory::new(project.clone());
@@ -20321,7 +20321,7 @@ mod tests {
         ];
         editor.update_in(cx, |editor, window, cx| {
             editor.set_error("fields".into(), window, cx);
-            editor.project.timeline = Some(TimelineConfiguration {
+            editor.project.timeline = Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
@@ -20351,7 +20351,7 @@ mod tests {
                 ],
                 audio_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
-            });
+            }));
             for key in keys {
                 editor.ensure_field(key, window, cx);
             }

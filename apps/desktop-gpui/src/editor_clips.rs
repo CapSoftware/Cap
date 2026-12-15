@@ -2616,7 +2616,7 @@ fn ensure_project_timeline<'a>(
     segments: &[MultipleSegment],
 ) -> Result<&'a mut TimelineConfiguration, String> {
     if config.timeline.is_none() {
-        config.timeline = Some(TimelineConfiguration {
+        config.timeline = Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: full_timeline_for_segments(project_path, segments)?,
             transitions: Vec::new(),
             zoom_segments: Vec::new(),
@@ -2630,7 +2630,7 @@ fn ensure_project_timeline<'a>(
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
-        });
+        }));
     }
 
     config

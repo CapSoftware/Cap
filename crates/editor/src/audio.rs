@@ -718,28 +718,13 @@ impl AudioRenderer {
         &self,
         timeline: &'a TimelineConfiguration,
     ) -> Option<TimelineCursor<'a>> {
-        let mut segment_start_samples = 0usize;
-        let mut accumulated_duration = 0.0;
-
-        for (segment_index, segment) in timeline.segments.iter().enumerate() {
-            accumulated_duration += segment.duration();
-            let segment_end_samples = self.playhead_to_samples(accumulated_duration);
-
-            if self.elapsed_samples < segment_end_samples {
-                let local_samples = self.elapsed_samples - segment_start_samples;
-                let local_time = local_samples as f64 / Self::SAMPLE_RATE as f64;
-                return Some(TimelineCursor {
-                    segment_end_samples,
-                    segment_time: segment.start + local_time * segment.timescale,
-                    segment_index,
-                    segment,
-                });
-            }
-
-            segment_start_samples = segment_end_samples;
-        }
-
-        None
+        let cursor = timeline.audio_cursor_at(self.elapsed_samples, Self::SAMPLE_RATE)?;
+        Some(TimelineCursor {
+            segment_end_samples: cursor.segment_end_samples,
+            segment_time: cursor.segment_time,
+            segment_index: cursor.segment_index,
+            segment: cursor.segment,
+        })
     }
 
     fn render_current_chunk(
@@ -2213,7 +2198,7 @@ fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
         camera_picture: _,
     } = project;
     let timeline = timeline.as_ref().map(|timeline| {
-        let TimelineConfiguration {
+        let cap_project::TimelineConfigurationFields {
             segments,
             transitions,
             zoom_segments: _,
@@ -2227,7 +2212,7 @@ fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
             image_segments: _,
             shape_segments: _,
             camera3d_segments: _,
-        } = timeline;
+        } = &**timeline;
         let segments = segments
             .iter()
             .map(|segment| cap_project::TimelineSegment {
@@ -4077,88 +4062,90 @@ mod tests {
         ];
 
         let project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![
-                    TimelineSegment {
-                        recording_clip: 0,
-                        timescale: 1.0,
-                        start: 0.0,
-                        end: 1.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    TimelineSegment {
-                        recording_clip: 0,
-                        timescale: 4.0,
-                        start: 1.0,
-                        end: 2.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    TimelineSegment {
-                        recording_clip: 0,
-                        timescale: 1.0,
-                        start: 2.0,
-                        end: 3.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    TimelineSegment {
-                        recording_clip: 1,
-                        timescale: 1.0,
-                        start: 0.0,
-                        end: 1.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    TimelineSegment {
-                        recording_clip: 1,
-                        timescale: 2.0,
-                        start: 1.0,
-                        end: 2.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                    TimelineSegment {
-                        recording_clip: 1,
-                        timescale: 1.0,
-                        start: 2.0,
-                        end: 3.0,
-                        name: None,
-                        speed_audio_mode: None,
-                        hide_cursor: None,
-                        voice_eq: None,
-                        volume: None,
-                    },
-                ],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![
+                        TimelineSegment {
+                            recording_clip: 0,
+                            timescale: 1.0,
+                            start: 0.0,
+                            end: 1.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                        TimelineSegment {
+                            recording_clip: 0,
+                            timescale: 4.0,
+                            start: 1.0,
+                            end: 2.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                        TimelineSegment {
+                            recording_clip: 0,
+                            timescale: 1.0,
+                            start: 2.0,
+                            end: 3.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                        TimelineSegment {
+                            recording_clip: 1,
+                            timescale: 1.0,
+                            start: 0.0,
+                            end: 1.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                        TimelineSegment {
+                            recording_clip: 1,
+                            timescale: 2.0,
+                            start: 1.0,
+                            end: 2.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                        TimelineSegment {
+                            recording_clip: 1,
+                            timescale: 1.0,
+                            start: 2.0,
+                            end: 3.0,
+                            name: None,
+                            speed_audio_mode: None,
+                            hide_cursor: None,
+                            voice_eq: None,
+                            volume: None,
+                        },
+                    ],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![
                 ClipConfiguration {
                     index: 0,
@@ -4355,21 +4342,23 @@ mod tests {
             let mut speed_segment = segment(0, 0.0, segment_end, timescale);
             speed_segment.speed_audio_mode = Some(mode);
             let project = ProjectConfiguration {
-                timeline: Some(TimelineConfiguration {
-                    segments: vec![speed_segment],
-                    transitions: Vec::new(),
-                    zoom_segments: Vec::new(),
-                    scene_segments: Vec::new(),
-                    style_segments: Vec::new(),
-                    image_segments: Vec::new(),
-                    shape_segments: Vec::new(),
-                    mask_segments: Vec::new(),
-                    text_segments: Vec::new(),
-                    caption_segments: Vec::new(),
-                    keyboard_segments: Vec::new(),
-                    audio_segments: Vec::new(),
-                    camera3d_segments: Vec::new(),
-                }),
+                timeline: Some(TimelineConfiguration::new(
+                    cap_project::TimelineConfigurationFields {
+                        segments: vec![speed_segment],
+                        transitions: Vec::new(),
+                        zoom_segments: Vec::new(),
+                        scene_segments: Vec::new(),
+                        style_segments: Vec::new(),
+                        image_segments: Vec::new(),
+                        shape_segments: Vec::new(),
+                        mask_segments: Vec::new(),
+                        text_segments: Vec::new(),
+                        caption_segments: Vec::new(),
+                        keyboard_segments: Vec::new(),
+                        audio_segments: Vec::new(),
+                        camera3d_segments: Vec::new(),
+                    },
+                )),
                 clips: vec![ClipConfiguration {
                     index: 0,
                     ..Default::default()
@@ -4646,21 +4635,23 @@ mod tests {
         }];
 
         let project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments,
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments,
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![ClipConfiguration {
                 index: 0,
                 ..Default::default()
@@ -4760,25 +4751,27 @@ mod tests {
             },
         ];
         let project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![segment(0, 0.0, 1.0, 1.0), segment(1, 0.0, 1.0, 1.0)],
-                transitions: vec![ClipTransition {
-                    segment_index: 1,
-                    kind,
-                    duration: 0.5,
-                }],
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![segment(0, 0.0, 1.0, 1.0), segment(1, 0.0, 1.0, 1.0)],
+                    transitions: vec![ClipTransition {
+                        segment_index: 1,
+                        kind,
+                        duration: 0.5,
+                    }],
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![
                 ClipConfiguration {
                     index: 0,
@@ -5003,21 +4996,23 @@ mod tests {
             ],
         }]);
         let project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![segment(0, 0.0, 3.0, 1.0)],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![segment(0, 0.0, 3.0, 1.0)],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![ClipConfiguration {
                 index: 0,
                 ..Default::default()
@@ -5046,21 +5041,23 @@ mod tests {
             ],
         }];
         let project = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![segment(0, 0.0, 3.0, 1.0)],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![segment(0, 0.0, 3.0, 1.0)],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![ClipConfiguration {
                 index: 0,
                 ..Default::default()
@@ -5191,21 +5188,23 @@ mod tests {
 
     fn music_project(audio_segments: Vec<cap_project::AudioTrackSegment>) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![segment(0, 0.0, 3.0, 1.0)],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments,
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![segment(0, 0.0, 3.0, 1.0)],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments,
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![ClipConfiguration {
                 index: 0,
                 ..Default::default()
@@ -5675,21 +5674,23 @@ mod tests {
             quiet.volume = Some(0.5);
             let music_path = music_path.to_string_lossy().into_owned();
             let project = ProjectConfiguration {
-                timeline: Some(TimelineConfiguration {
-                    segments: vec![segment(0, 0.0, 3.0, 1.0), segment(0, 3.5, 6.0, 1.0), quiet],
-                    transitions: Vec::new(),
-                    zoom_segments: Vec::new(),
-                    scene_segments: Vec::new(),
-                    style_segments: Vec::new(),
-                    image_segments: Vec::new(),
-                    shape_segments: Vec::new(),
-                    mask_segments: Vec::new(),
-                    text_segments: Vec::new(),
-                    caption_segments: Vec::new(),
-                    keyboard_segments: Vec::new(),
-                    audio_segments: vec![music_track_segment(&music_path, 0.5, 4.0, 0.3, 0.4)],
-                    camera3d_segments: Vec::new(),
-                }),
+                timeline: Some(TimelineConfiguration::new(
+                    cap_project::TimelineConfigurationFields {
+                        segments: vec![segment(0, 0.0, 3.0, 1.0), segment(0, 3.5, 6.0, 1.0), quiet],
+                        transitions: Vec::new(),
+                        zoom_segments: Vec::new(),
+                        scene_segments: Vec::new(),
+                        style_segments: Vec::new(),
+                        image_segments: Vec::new(),
+                        shape_segments: Vec::new(),
+                        mask_segments: Vec::new(),
+                        text_segments: Vec::new(),
+                        caption_segments: Vec::new(),
+                        keyboard_segments: Vec::new(),
+                        audio_segments: vec![music_track_segment(&music_path, 0.5, 4.0, 0.3, 0.4)],
+                        camera3d_segments: Vec::new(),
+                    },
+                )),
                 clips: vec![ClipConfiguration {
                     index: 0,
                     ..Default::default()

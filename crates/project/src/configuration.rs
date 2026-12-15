@@ -3,9 +3,9 @@ use std::{
     collections::BTreeMap,
     fmt,
     io::Write,
-    ops::{Add, Div, Mul, Sub, SubAssign},
+    ops::{Add, Deref, DerefMut, Div, Mul, Sub, SubAssign},
     path::Path,
-    sync::{Arc, LazyLock, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
 
 use cap_cursor_info::CursorFamily;
@@ -19,6 +19,11 @@ mod clip_transition_tests;
 mod markers;
 #[cfg(test)]
 mod style_resolution_tests;
+mod timeline_plan;
+#[cfg(test)]
+mod timeline_plan_tests;
+
+pub use timeline_plan::{HoldWindows, TimelinePlan};
 
 pub use markers::{PlacedMarker, TimelineMarker};
 
@@ -1461,6 +1466,7 @@ impl TimelineSegment {
             .clamp(0.0, 2.0)
     }
 
+    #[cfg(test)]
     fn interpolate_time(&self, tick: f64) -> Option<f64> {
         if tick > self.duration() {
             None
@@ -2541,9 +2547,9 @@ where
     Ok(segments)
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct TimelineConfiguration {
+pub struct TimelineConfigurationFields {
     pub segments: Vec<TimelineSegment>,
     #[serde(
         default,
@@ -2574,6 +2580,51 @@ pub struct TimelineConfiguration {
     // easy to second-guess, and the editor TypeScript hardcodes this name.
     #[serde(default, rename = "camera3dSegments")]
     pub camera3d_segments: Vec<Camera3DSegment>,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineConfiguration {
+    #[serde(flatten)]
+    #[specta(flatten)]
+    fields: TimelineConfigurationFields,
+    #[serde(skip)]
+    #[specta(skip)]
+    plan_cache: OnceLock<Arc<TimelinePlan>>,
+}
+
+impl TimelineConfiguration {
+    pub fn new(fields: TimelineConfigurationFields) -> Self {
+        Self {
+            fields,
+            plan_cache: OnceLock::new(),
+        }
+    }
+
+    pub fn plan(&self) -> &TimelinePlan {
+        self.plan_cache
+            .get_or_init(|| Arc::new(self.build_timeline_plan()))
+            .as_ref()
+    }
+
+    pub fn into_fields(self) -> TimelineConfigurationFields {
+        self.fields
+    }
+}
+
+impl Deref for TimelineConfiguration {
+    type Target = TimelineConfigurationFields;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+impl DerefMut for TimelineConfiguration {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.plan_cache = OnceLock::new();
+        &mut self.fields
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2713,219 +2764,20 @@ impl TimelineConfiguration {
     /// fullscreen text — the mapping below then short-circuits to the exact
     /// pre-hold arithmetic. A title after the clips runs over the empty
     /// canvas without holding a frame. A title exactly at the end still holds.
-    pub fn hold_windows(&self) -> Vec<(f64, f64)> {
+    pub fn hold_windows(&self) -> HoldWindows {
         if self.text_segments.is_empty() {
-            return Vec::new();
+            return HoldWindows::default();
         }
-        self.hold_windows_until(|| self.clips_duration())
-    }
-
-    fn hold_windows_until(&self, clips_end: impl FnOnce() -> f64) -> Vec<(f64, f64)> {
-        let is_hold = |s: &TextSegment| {
-            s.enabled && s.layout == TextLayout::Fullscreen && valid_track_interval(s.start, s.end)
-        };
-        if let [title] = self.text_segments.as_slice() {
-            if !is_hold(title) || title.start > clips_end() + CLOSING_HOLD_TOLERANCE {
-                return Vec::new();
-            }
-            return vec![(title.start, title.end)];
-        }
-        let mut windows: Vec<(f64, f64)> = self
-            .text_segments
-            .iter()
-            .filter(|s| is_hold(s))
-            .map(|s| (s.start, s.end))
-            .collect();
-        if windows.is_empty() {
-            return windows;
-        }
-        windows.sort_by(|a, b| a.0.total_cmp(&b.0));
-        windows.dedup_by(|next, previous| {
-            if next.0 <= previous.1 {
-                previous.1 = previous.1.max(next.1);
-                true
-            } else {
-                false
-            }
-        });
-        let clips_end = clips_end();
-        let mut held = 0.0;
-        for (index, &(start, end)) in windows.iter().enumerate() {
-            if start - held > clips_end + CLOSING_HOLD_TOLERANCE {
-                windows.truncate(index);
-                break;
-            }
-            held += end - start;
-        }
-        windows
+        self.plan().holds()
     }
 
     /// Total output seconds inserted by fullscreen text holds.
     pub fn held_duration(&self) -> f64 {
-        self.held_duration_until(|| self.clips_duration())
-    }
-
-    fn held_duration_until(&self, clips_end: impl FnOnce() -> f64) -> f64 {
-        self.hold_windows_until(clips_end)
-            .iter()
-            .map(|(start, end)| end - start)
-            .sum()
+        self.plan().held_duration()
     }
 
     pub fn get_frame_mapping(&self, frame_time: f64) -> Option<TimelineFrameMapping<'_>> {
-        if self.text_segments.is_empty() {
-            return self.get_frame_mapping_unheld(frame_time);
-        }
-        let holds = self.hold_windows();
-        if holds.is_empty() {
-            return self.get_frame_mapping_unheld(frame_time);
-        }
-
-        if let Some((hold_start, hold_end)) = active_hold_window(&holds, frame_time) {
-            let effective = hold_start - held_time_before(&holds, hold_start);
-            let source = match self.get_frame_mapping_unheld(effective) {
-                Some(
-                    TimelineFrameMapping::Single { source, .. }
-                    | TimelineFrameMapping::Hold { source, .. },
-                ) => source,
-                Some(TimelineFrameMapping::Transition { incoming, .. }) => incoming,
-                // A closing title starts at the clips' exclusive end, so it holds their last instant.
-                None if (effective - self.clips_duration()).abs() <= CLOSING_HOLD_TOLERANCE => {
-                    self.last_source()?
-                }
-                None => return None,
-            };
-            return Some(TimelineFrameMapping::Hold {
-                source,
-                output_end: hold_end,
-            });
-        }
-
-        let effective = frame_time - held_time_before(&holds, frame_time);
-        let next_hold_start = holds
-            .iter()
-            .map(|(start, _)| *start)
-            .find(|start| *start > frame_time);
-        // The base mapping's output_end is in the un-held (gapless) domain;
-        // put it back into output time and stop at the next hold so consumers
-        // (audio chunking) never render contiguous recording samples across a
-        // pause.
-        let clamp_end = |output_end: f64| {
-            let output_end = effective_to_output(&holds, output_end);
-            next_hold_start.map_or(output_end, |hold| output_end.min(hold))
-        };
-        Some(match self.get_frame_mapping_unheld(effective)? {
-            TimelineFrameMapping::Single { source, output_end } => TimelineFrameMapping::Single {
-                source,
-                output_end: clamp_end(output_end),
-            },
-            TimelineFrameMapping::Transition {
-                outgoing,
-                incoming,
-                kind,
-                progress,
-                duration,
-                output_end,
-            } => TimelineFrameMapping::Transition {
-                outgoing,
-                incoming,
-                kind,
-                progress,
-                duration,
-                output_end: clamp_end(output_end),
-            },
-            hold @ TimelineFrameMapping::Hold { .. } => hold,
-        })
-    }
-
-    fn last_source(&self) -> Option<TimelineSource<'_>> {
-        let (segment_index, segment) = self
-            .segments
-            .iter()
-            .enumerate()
-            .rfind(|(_, segment)| segment.duration() > 0.0)?;
-        Some(TimelineSource {
-            source_time: segment.end.next_down(),
-            segment_index,
-            segment,
-        })
-    }
-
-    fn get_frame_mapping_unheld(&self, frame_time: f64) -> Option<TimelineFrameMapping<'_>> {
-        if self.transitions.is_empty() {
-            return self.get_segment_time_without_transitions(frame_time).map(
-                |(source_time, segment, segment_index, output_end)| TimelineFrameMapping::Single {
-                    source: TimelineSource {
-                        source_time,
-                        segment_index,
-                        segment,
-                    },
-                    output_end,
-                },
-            );
-        }
-
-        let mut segment_start = 0.0;
-        let mut incoming: Option<ClipTransition> = None;
-
-        for (segment_index, (segment, next_transition)) in self
-            .segments
-            .iter()
-            .zip(self.outgoing_transitions())
-            .enumerate()
-        {
-            let incoming_duration = incoming.as_ref().map_or(0.0, |value| value.duration);
-
-            if let Some(transition) = incoming {
-                let output_end = segment_start + transition.duration;
-                if frame_time >= segment_start && frame_time < output_end {
-                    let elapsed = frame_time - segment_start;
-                    let outgoing_segment = &self.segments[segment_index - 1];
-                    let outgoing_time = outgoing_segment.interpolate_time(
-                        outgoing_segment.duration() - transition.duration + elapsed,
-                    )?;
-                    let incoming_time = segment.interpolate_time(elapsed)?;
-
-                    return Some(TimelineFrameMapping::Transition {
-                        outgoing: TimelineSource {
-                            source_time: outgoing_time,
-                            segment_index: segment_index - 1,
-                            segment: outgoing_segment,
-                        },
-                        incoming: TimelineSource {
-                            source_time: incoming_time,
-                            segment_index,
-                            segment,
-                        },
-                        kind: transition.kind,
-                        progress: (elapsed / transition.duration).clamp(0.0, 1.0),
-                        duration: transition.duration,
-                        output_end,
-                    });
-                }
-            }
-
-            let next_duration = next_transition.as_ref().map_or(0.0, |value| value.duration);
-            let single_start = segment_start + incoming_duration;
-            let output_end = segment_start + (segment.duration() - next_duration);
-
-            if frame_time >= single_start && frame_time < output_end {
-                let source_time = segment.interpolate_time(frame_time - segment_start)?;
-                return Some(TimelineFrameMapping::Single {
-                    source: TimelineSource {
-                        source_time,
-                        segment_index,
-                        segment,
-                    },
-                    output_end,
-                });
-            }
-
-            segment_start = output_end;
-            incoming = next_transition;
-        }
-
-        None
+        self.plan().get_frame_mapping(self, frame_time)
     }
 
     pub fn get_segment_time(&self, frame_time: f64) -> Option<(f64, &TimelineSegment)> {
@@ -2940,103 +2792,17 @@ impl TimelineConfiguration {
         }
     }
 
-    fn get_segment_time_without_transitions(
-        &self,
-        frame_time: f64,
-    ) -> Option<(f64, &TimelineSegment, usize, f64)> {
-        let mut accum_duration = 0.0;
-
-        for (segment_index, segment) in self.segments.iter().enumerate() {
-            if frame_time < accum_duration + segment.duration() {
-                return segment
-                    .interpolate_time(frame_time - accum_duration)
-                    .map(|time| {
-                        (
-                            time,
-                            segment,
-                            segment_index,
-                            accum_duration + segment.duration(),
-                        )
-                    });
-            }
-
-            accum_duration += segment.duration();
-        }
-
-        None
-    }
-
     pub fn duration(&self) -> f64 {
-        let mut end = self.video_duration();
-        let mut include = |start: f64, stop: f64| {
-            if valid_track_interval(start, stop) {
-                end = end.max(stop);
-            }
-        };
-        for segment in &self.audio_segments {
-            include(segment.start, segment.end);
-        }
-        for segment in &self.image_segments {
-            include(segment.start, segment.end);
-        }
-        for segment in &self.text_segments {
-            include(segment.start, segment.end);
-        }
-        for segment in &self.style_segments {
-            include(segment.start, segment.end);
-        }
-        for segment in &self.shape_segments {
-            include(segment.start, segment.end);
-        }
-        for segment in &self.mask_segments {
-            include(segment.start, segment.end);
-        }
-        end
+        self.plan().duration()
     }
 
     pub fn video_duration(&self) -> f64 {
-        let clips_end = self.clips_duration();
-        if self.text_segments.is_empty() {
-            return clips_end;
-        }
-        clips_end + self.held_duration_until(|| clips_end)
+        self.plan().video_duration()
     }
 
     /// Output seconds covered by the clips, without fullscreen text holds.
-    fn clips_duration(&self) -> f64 {
-        let segment_duration: f64 = self.segments.iter().map(TimelineSegment::duration).sum();
-        if self.transitions.is_empty() {
-            segment_duration
-        } else {
-            segment_duration
-                - self
-                    .outgoing_transitions()
-                    .flatten()
-                    .map(|transition| transition.duration)
-                    .sum::<f64>()
-        }
-    }
-
-    /// Gapless-time windows covered by clips that hide the cursor, with
-    /// touching windows merged so a run of hidden clips fades once at each
-    /// end rather than at every boundary. A window opens where its clip's
-    /// incoming transition starts and closes where the next transition
-    /// starts, matching the frame mapping above.
-    fn hidden_cursor_windows(&self) -> (Vec<(f64, f64)>, f64) {
-        let mut windows: Vec<(f64, f64)> = Vec::new();
-        let mut segment_start = 0.0;
-        for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
-            let next_duration = transition.map_or(0.0, |transition| transition.duration);
-            let end = segment_start + segment.duration() - next_duration;
-            if segment.hides_cursor() {
-                match windows.last_mut() {
-                    Some(last) if (last.1 - segment_start).abs() < 1e-9 => last.1 = end,
-                    _ => windows.push((segment_start, end)),
-                }
-            }
-            segment_start = end;
-        }
-        (windows, segment_start)
+    pub(crate) fn clips_duration(&self) -> f64 {
+        self.plan().clips_duration()
     }
 
     /// 0..1 multiplier for the cursor (and its click ripples) at an output
@@ -3045,81 +2811,36 @@ impl TimelineConfiguration {
     /// hidden run. The ramp is skipped at the timeline's own start and end so
     /// the cursor never blinks in for a hidden first or last clip.
     pub fn cursor_visibility_at(&self, output_time: f64) -> f64 {
-        self.cursor_visibility().map_or(1.0, |visibility| {
-            visibility.at(output_time, &self.hold_windows())
+        self.plan().cursor_visibility_at(output_time)
+    }
+
+    pub fn audio_cursor_at(
+        &self,
+        elapsed_samples: usize,
+        sample_rate: u32,
+    ) -> Option<TimelineAudioCursor<'_>> {
+        let (segment_end_samples, segment_index, segment_time) =
+            self.plan()
+                .audio_cursor_time(self, elapsed_samples, sample_rate)?;
+        Some(TimelineAudioCursor {
+            segment_end_samples,
+            segment_time,
+            segment_index,
+            segment: self.segments.get(segment_index)?,
         })
     }
 
-    pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
-        self.segments
-            .iter()
-            .any(TimelineSegment::hides_cursor)
-            .then(|| {
-                let (windows, total) = self.hidden_cursor_windows();
-                CursorVisibility { windows, total }
-            })
+    pub fn hard_cut_joins(&self, sample_rate: u32) -> Arc<[usize]> {
+        self.plan().hard_cut_joins(sample_rate)
     }
 }
 
-pub(crate) struct CursorVisibility {
-    windows: Vec<(f64, f64)>,
-    total: f64,
-}
-
-impl CursorVisibility {
-    pub(crate) fn at(&self, output_time: f64, holds: &[(f64, f64)]) -> f64 {
-        let time = output_time - held_time_before(holds, output_time);
-        for &(start, end) in &self.windows {
-            if time < start || time >= end {
-                continue;
-            }
-            let from_start = if start <= 1e-9 {
-                f64::INFINITY
-            } else {
-                time - start
-            };
-            let from_end = if end >= self.total - 1e-9 {
-                f64::INFINITY
-            } else {
-                end - time
-            };
-            let edge = from_start.min(from_end);
-            if edge >= CLIP_CURSOR_FADE_SECS {
-                return 0.0;
-            }
-            let t = (edge / CLIP_CURSOR_FADE_SECS).clamp(0.0, 1.0);
-            return 1.0 - t * t * (3.0 - 2.0 * t);
-        }
-        1.0
-    }
-}
-
-pub(crate) fn active_hold_window(windows: &[(f64, f64)], time: f64) -> Option<(f64, f64)> {
-    windows
-        .iter()
-        .find(|(start, end)| time >= *start && time < *end)
-        .copied()
-}
-
-pub(crate) fn held_time_before(windows: &[(f64, f64)], time: f64) -> f64 {
-    windows
-        .iter()
-        .map(|(start, end)| (time.min(*end) - start).max(0.0))
-        .sum()
-}
-
-/// Inverse of the held-output -> gapless transform: places a gapless
-/// timestamp back into output time, landing after every hold it passed.
-fn effective_to_output(windows: &[(f64, f64)], effective: f64) -> f64 {
-    let mut output = effective;
-    for (start, end) in windows {
-        if output >= *start {
-            output += end - start;
-        } else {
-            break;
-        }
-    }
-    output
+#[derive(Clone, Copy, Debug)]
+pub struct TimelineAudioCursor<'a> {
+    pub segment_end_samples: usize,
+    pub segment_time: f64,
+    pub segment_index: usize,
+    pub segment: &'a TimelineSegment,
 }
 
 pub const WALLPAPERS_PATH: &str = "assets/backgrounds/macOS";
@@ -4313,16 +4034,10 @@ impl ProjectConfiguration {
 
     pub fn requires_camera(&self) -> bool {
         !self.camera.hide
-            || self.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|segment| {
-                    segment.is_active_at(segment.start)
-                        && segment
-                            .overrides
-                            .camera
-                            .as_ref()
-                            .is_some_and(|camera| !camera.hide)
-                })
-            })
+            || self
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| timeline.plan().reveals_camera())
     }
 
     fn default_screen_motion_blur() -> f32 {
@@ -5150,7 +4865,7 @@ mod tests {
     }
 
     fn timeline_with_transitions(transitions: Vec<ClipTransition>) -> TimelineConfiguration {
-        TimelineConfiguration {
+        TimelineConfiguration::new(TimelineConfigurationFields {
             segments: vec![
                 TimelineSegment {
                     recording_clip: 0,
@@ -5187,15 +4902,15 @@ mod tests {
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
             camera3d_segments: Vec::new(),
-        }
+        })
     }
 
     fn project_with_styles(style_segments: Vec<StyleSegment>) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(TimelineConfigurationFields {
                 style_segments,
-                ..timeline_with_transitions(Vec::new())
-            }),
+                ..timeline_with_transitions(Vec::new()).into_fields()
+            })),
             ..Default::default()
         }
     }
@@ -6063,7 +5778,8 @@ mod tests {
     #[test]
     fn outgoing_transitions_match_random_access_at_every_boundary() {
         let mut timeline = timeline_with_transitions(Vec::new());
-        timeline.segments.resize(9, timeline.segments[0].clone());
+        let first_segment = timeline.segments[0].clone();
+        timeline.segments.resize(9, first_segment);
         for (segment_index, duration) in [
             (0, 0.5),
             (1, 0.75),
@@ -6448,10 +6164,10 @@ mod tests {
     }
 
     fn cursor_timeline(segments: Vec<TimelineSegment>) -> TimelineConfiguration {
-        TimelineConfiguration {
+        TimelineConfiguration::new(TimelineConfigurationFields {
             segments,
-            ..timeline_with_transitions(Vec::new())
-        }
+            ..timeline_with_transitions(Vec::new()).into_fields()
+        })
     }
 
     #[test]
@@ -6981,7 +6697,7 @@ mod tests {
         text_size_version: Option<u32>,
     ) {
         let config = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(TimelineConfigurationFields {
                 segments: Vec::new(),
                 transitions: Vec::new(),
                 zoom_segments: Vec::new(),
@@ -7027,7 +6743,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
-            }),
+            })),
             ..Default::default()
         };
 
@@ -7091,7 +6807,7 @@ mod tests {
 
     fn write_config_with_text_fade(project_path: &std::path::Path, fade_duration: f64) {
         let mut config = ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
+            timeline: Some(TimelineConfiguration::new(TimelineConfigurationFields {
                 segments: Vec::new(),
                 transitions: Vec::new(),
                 zoom_segments: Vec::new(),
@@ -7137,7 +6853,7 @@ mod tests {
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
                 camera3d_segments: Vec::new(),
-            }),
+            })),
             ..Default::default()
         };
         config.text_anim_version = 0;

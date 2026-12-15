@@ -2573,7 +2573,7 @@ pub fn ensure_timeline(project: &mut ProjectConfiguration, clip_display_duration
     if clip_display_durations.is_empty() {
         return false;
     }
-    project.timeline = Some(TimelineConfiguration {
+    project.timeline = Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
         segments: clip_display_durations
             .iter()
             .enumerate()
@@ -2601,7 +2601,7 @@ pub fn ensure_timeline(project: &mut ProjectConfiguration, clip_display_duration
         style_segments: Vec::new(),
         image_segments: Vec::new(),
         shape_segments: Vec::new(),
-    });
+    }));
     true
 }
 

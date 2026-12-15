@@ -666,21 +666,23 @@ impl EditorInstance {
             };
 
             if !timeline_segments.is_empty() {
-                project.timeline = Some(TimelineConfiguration {
-                    segments: timeline_segments,
-                    transitions: Vec::new(),
-                    zoom_segments: Vec::new(),
-                    scene_segments: Vec::new(),
-                    style_segments: Vec::new(),
-                    image_segments: Vec::new(),
-                    shape_segments: Vec::new(),
-                    mask_segments: Vec::new(),
-                    text_segments: Vec::new(),
-                    caption_segments: Vec::new(),
-                    keyboard_segments: Vec::new(),
-                    audio_segments: Vec::new(),
-                    camera3d_segments: Vec::new(),
-                });
+                project.timeline = Some(TimelineConfiguration::new(
+                    cap_project::TimelineConfigurationFields {
+                        segments: timeline_segments,
+                        transitions: Vec::new(),
+                        zoom_segments: Vec::new(),
+                        scene_segments: Vec::new(),
+                        style_segments: Vec::new(),
+                        image_segments: Vec::new(),
+                        shape_segments: Vec::new(),
+                        mask_segments: Vec::new(),
+                        text_segments: Vec::new(),
+                        caption_segments: Vec::new(),
+                        keyboard_segments: Vec::new(),
+                        audio_segments: Vec::new(),
+                        camera3d_segments: Vec::new(),
+                    },
+                ));
 
                 if let Err(e) = project.write(&recording_meta.project_path) {
                     warn!("Failed to save auto-generated timeline: {}", e);

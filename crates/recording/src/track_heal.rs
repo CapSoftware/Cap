@@ -1215,7 +1215,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let timeline = TimelineConfiguration {
+        let timeline = TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: vec![TimelineSegment {
                 recording_clip: 0,
                 timescale: 1.0,
@@ -1253,7 +1253,7 @@ mod tests {
             keyboard_segments: vec![],
             audio_segments: vec![],
             camera3d_segments: Vec::new(),
-        };
+        });
         let config = ProjectConfiguration {
             timeline: Some(timeline),
             ..Default::default()
@@ -1280,7 +1280,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let timeline = TimelineConfiguration {
+        let timeline = TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: vec![TimelineSegment {
                 recording_clip: 0,
                 timescale: 1.0,
@@ -1329,7 +1329,7 @@ mod tests {
                 transition_in: 0.5,
                 transition_out: 0.8,
             }],
-        };
+        });
         let config = ProjectConfiguration {
             timeline: Some(timeline),
             ..Default::default()
@@ -1359,7 +1359,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let timeline = TimelineConfiguration {
+        let timeline = TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: vec![
                 TimelineSegment {
                     recording_clip: 0,
@@ -1410,7 +1410,7 @@ mod tests {
             keyboard_segments: vec![],
             audio_segments: vec![],
             camera3d_segments: Vec::new(),
-        };
+        });
         let config = ProjectConfiguration {
             timeline: Some(timeline),
             ..Default::default()

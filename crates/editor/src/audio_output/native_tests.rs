@@ -410,27 +410,29 @@ fn preparing_test_sources(
     duration: f64,
 ) -> PreparingAudioSources {
     let project = Arc::new(ProjectConfiguration {
-        timeline: Some(cap_project::TimelineConfiguration {
-            segments: vec![cap_project::TimelineSegment {
-                recording_clip: 0,
-                start: 0.0,
-                end: duration,
-                timescale: 1.0,
-                ..Default::default()
-            }],
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: Vec::new(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-            transitions: Vec::new(),
-        }),
+        timeline: Some(cap_project::TimelineConfiguration::new(
+            cap_project::TimelineConfigurationFields {
+                segments: vec![cap_project::TimelineSegment {
+                    recording_clip: 0,
+                    start: 0.0,
+                    end: duration,
+                    timescale: 1.0,
+                    ..Default::default()
+                }],
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+                transitions: Vec::new(),
+            },
+        )),
         clips: vec![cap_project::ClipConfiguration::default()],
         audio: cap_project::AudioConfiguration {
             mic_stereo_mode: cap_project::StereoMode::Stereo,

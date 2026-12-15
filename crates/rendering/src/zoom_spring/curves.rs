@@ -2249,7 +2249,7 @@ fn a_split_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
 }
 
 fn clips_with(pieces: &[(f64, f64)], transitions: Vec<ClipTransition>) -> TimelineConfiguration {
-    TimelineConfiguration {
+    TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
         segments: pieces
             .iter()
             .map(|(start, end)| TimelineSegment {
@@ -2271,7 +2271,7 @@ fn clips_with(pieces: &[(f64, f64)], transitions: Vec<ClipTransition>) -> Timeli
         keyboard_segments: Vec::new(),
         audio_segments: Vec::new(),
         camera3d_segments: Vec::new(),
-    }
+    })
 }
 
 /// Inside a transition between two clips the picture blends two stretches

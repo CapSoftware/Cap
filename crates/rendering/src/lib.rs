@@ -1310,7 +1310,7 @@ pub(crate) fn export_may_need_layer_filters(
     let camera_shown = has_camera && !project.camera.hide;
     let animated = project.timeline.as_ref().is_some_and(|timeline| {
         // Every track, so a new one doesn't compile until it has a decision.
-        let cap_project::TimelineConfiguration {
+        let cap_project::TimelineConfigurationFields {
             // Zoom blur, or they move or resize the screen and camera
             // (titles through their takeover layouts).
             zoom_segments,
@@ -1327,7 +1327,7 @@ pub(crate) fn export_may_need_layer_filters(
             audio_segments: _,
             image_segments: _,
             shape_segments: _,
-        } = timeline;
+        } = &**timeline;
         !zoom_segments.is_empty()
             || !scene_segments.is_empty()
             || !transitions.is_empty()

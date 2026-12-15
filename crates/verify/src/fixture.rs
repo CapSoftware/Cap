@@ -341,21 +341,23 @@ pub fn write_project_files(
     meta.save_for_project()
         .map_err(|e| anyhow::anyhow!("save recording meta: {e:?}"))?;
     let mut config = verification_project_config();
-    config.timeline = Some(TimelineConfiguration {
-        segments: timeline,
-        transitions: Vec::new(),
-        zoom_segments: Vec::new(),
-        scene_segments: Vec::new(),
-        style_segments: Vec::new(),
-        image_segments: Vec::new(),
-        shape_segments: Vec::new(),
-        mask_segments: Vec::new(),
-        text_segments: Vec::new(),
-        caption_segments: Vec::new(),
-        keyboard_segments: Vec::new(),
-        audio_segments: Vec::new(),
-        camera3d_segments: Vec::new(),
-    });
+    config.timeline = Some(TimelineConfiguration::new(
+        cap_project::TimelineConfigurationFields {
+            segments: timeline,
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            style_segments: Vec::new(),
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new(),
+            keyboard_segments: Vec::new(),
+            audio_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+        },
+    ));
     config.clips = clips;
     config.write(dir)?;
     Ok(meta)

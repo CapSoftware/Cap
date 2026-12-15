@@ -2887,7 +2887,7 @@ mod tests {
         // Already manual with nothing overridden: nothing to do.
         assert!(!switch_captions_to_manual(&mut project, 1., drawn));
 
-        let mut timeline = cap_project::TimelineConfiguration {
+        let mut timeline = cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: Vec::new(),
             transitions: Vec::new(),
             zoom_segments: Vec::new(),
@@ -2901,7 +2901,7 @@ mod tests {
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
-        };
+        });
         timeline
             .caption_segments
             .push(cap_project::CaptionTrackSegment {

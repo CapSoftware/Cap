@@ -9,7 +9,15 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("clips,stride,sample,ns_per_mapping,fingerprint");
-    for (clips, stride) in [(20, 0), (20, 1), (20, 4), (100, 1), (100, 4), (1_000, 1)] {
+    for (clips, stride) in [
+        (20, 0),
+        (20, 1),
+        (20, 4),
+        (100, 1),
+        (100, 4),
+        (1_000, 1),
+        (10_000, 1),
+    ] {
         let segments: Vec<_> = (0..clips)
             .map(|index| {
                 let start = (index % 3) as f64 * 0.125;

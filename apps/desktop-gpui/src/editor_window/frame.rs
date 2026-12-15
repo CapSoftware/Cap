@@ -786,7 +786,7 @@ mod tests {
 
     fn style_frame_project(timeline_segments: usize, with_override: bool) -> ProjectConfiguration {
         let mut project = ProjectConfiguration::default();
-        project.timeline = Some(cap_project::TimelineConfiguration {
+        project.timeline = Some(cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: (0..timeline_segments)
                 .map(|index| cap_project::TimelineSegment {
                     timescale: 1.,
@@ -820,7 +820,7 @@ mod tests {
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
             camera3d_segments: Vec::new(),
-        });
+        }));
         project
     }
 

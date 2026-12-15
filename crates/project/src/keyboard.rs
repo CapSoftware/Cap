@@ -2710,6 +2710,7 @@ mod timing_tests {
         prefix_cut.timeline.as_mut().unwrap().segments = timeline(serde_json::json!([
             {"start":1.0,"end":10.0,"timescale":1.0}
         ]))
+        .into_fields()
         .segments;
         synchronize_legacy_keyboard(&meta, &mut prefix_cut);
         assert!(

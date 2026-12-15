@@ -510,7 +510,6 @@ pub fn input_sound_events(
         heard
     });
     let mut ordered_clicks: Vec<Option<Vec<&CursorClickEvent>>> = vec![None; takes.len()];
-    let visibility = std::cell::LazyCell::new(|| timeline.cursor_visibility());
     let mut held: Vec<&str> = Vec::new();
     // Where the last clip's keys left off, so a key held across a split is
     // still released on the far side of it.
@@ -609,10 +608,7 @@ pub fn input_sound_events(
                 let time = to_output(click.time_ms / 1000.0);
                 // So does a style segment that hides it, and one that shows
                 // it over a hidden global cursor brings them back.
-                let visible = visibility
-                    .as_ref()
-                    .map_or(1.0, |cursor| cursor.at(time, &holds))
-                    as f32;
+                let visible = timeline.cursor_visibility_at(time) as f32;
                 if visible <= 0.0 || project.cursor_at(time).hide {
                     continue;
                 }
@@ -674,7 +670,7 @@ pub fn input_sound_events(
                 if !down.is_finite() || shown_at(&spans, down) != Some(index) {
                     continue;
                 }
-                let edited = down - crate::configuration::held_time_before(&holds, down);
+                let edited = down - timeline.plan().held_time_before(down);
                 // A closing title starts at the clips' exclusive end and holds
                 // their last instant, as `get_frame_mapping` has it.
                 let Some(window) = windows
@@ -682,7 +678,7 @@ pub fn input_sound_events(
                     .find(|window| window.edited_start <= edited && edited < window.edited_end)
                     .or_else(|| {
                         windows.last().filter(|last| {
-                            crate::configuration::active_hold_window(&holds, down).is_some()
+                            timeline.plan().active_hold_window(down).is_some()
                                 && (edited - last.edited_end).abs()
                                     <= crate::configuration::CLOSING_HOLD_TOLERANCE
                         })

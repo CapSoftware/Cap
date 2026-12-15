@@ -3493,7 +3493,7 @@ pub fn apply_caption_result(
     };
 
     if project.timeline.is_none() {
-        project.timeline = Some(TimelineConfiguration {
+        project.timeline = Some(TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: vec![TimelineSegment {
                 recording_clip: 0,
                 timescale: 1.0,
@@ -3517,7 +3517,7 @@ pub fn apply_caption_result(
             style_segments: Vec::new(),
             image_segments: Vec::new(),
             shape_segments: Vec::new(),
-        });
+        }));
     }
     let timeline = project
         .timeline

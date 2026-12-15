@@ -1265,7 +1265,10 @@ mod metadata_save_tests {
                     assert!(loaded.timeline.is_none());
                 } else {
                     assert_eq!(
-                        serde_json::to_value(loaded.timeline.unwrap().caption_segments).unwrap(),
+                        serde_json::to_value(
+                            loaded.timeline.unwrap().into_fields().caption_segments
+                        )
+                        .unwrap(),
                         if timeline == 1 {
                             generated.clone()
                         } else {

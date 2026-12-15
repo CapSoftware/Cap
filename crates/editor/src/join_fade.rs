@@ -1,4 +1,5 @@
 use cap_project::TimelineConfiguration;
+use std::sync::Arc;
 
 /// Length of the fade on each side of a hard cut, in 48 kHz samples (5 ms).
 /// Long enough that the jump between two unrelated waveforms cannot click,
@@ -9,38 +10,8 @@ pub(crate) const JOIN_FADE_SAMPLES: usize = 240;
 /// does not continue it in the source: a cut. Transitions already crossfade,
 /// and contiguous halves of a split (even at a speed change) play through, so
 /// neither is listed.
-pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32) -> Vec<usize> {
-    if timeline.segments.len() < 2 {
-        return Vec::new();
-    }
-    let holds = timeline.hold_windows();
-    let mut joins = Vec::new();
-    let mut effective = 0.0;
-    for (index, segment) in timeline.segments.iter().enumerate() {
-        let transition = timeline
-            .effective_transition(index)
-            .map(|transition| transition.duration);
-        effective -= transition.unwrap_or(0.0);
-        if index > 0 && transition.is_none() {
-            let previous = &timeline.segments[index - 1];
-            let continues = previous.recording_clip == segment.recording_clip
-                && (previous.end - segment.start).abs() < 1e-6;
-            if !continues {
-                let mut output = effective;
-                for (start, end) in &holds {
-                    if output >= *start {
-                        output += end - start;
-                    } else {
-                        break;
-                    }
-                }
-                joins.push((output * f64::from(sample_rate)).round() as usize);
-            }
-        }
-        effective += segment.duration();
-    }
-    joins.sort_unstable();
-    joins
+pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32) -> Arc<[usize]> {
+    timeline.hard_cut_joins(sample_rate)
 }
 
 fn fade_gain(distance: usize) -> f32 {
@@ -111,7 +82,10 @@ mod tests {
             segment(0, 2.5, 3.0),
             segment(1, 0.0, 1.0),
         ]);
-        assert_eq!(hard_cut_joins(&timeline, 48_000), [96_000, 120_000]);
+        assert_eq!(
+            hard_cut_joins(&timeline, 48_000).as_ref(),
+            [96_000, 120_000]
+        );
     }
 
     #[test]

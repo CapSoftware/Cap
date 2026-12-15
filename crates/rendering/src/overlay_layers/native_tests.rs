@@ -307,7 +307,7 @@ async fn reused_export_layers_follow_keyboard_settings_and_segments() {
     let captions = with_overlay("captions", "");
     project.captions = captions.captions;
     project.timeline.as_mut().unwrap().caption_segments =
-        captions.timeline.unwrap().caption_segments;
+        captions.timeline.unwrap().into_fields().caption_segments;
     let new_export = |project: &ProjectConfiguration| {
         RendererLayers::new_for_project_export(&constants, project, XY::new(320, 240), &[])
     };
@@ -643,7 +643,7 @@ fn every_overlay() -> ProjectConfiguration {
     let mut project = with_overlay("image", "overlay.png");
     for kind in ["text", "captions", "keyboard"] {
         let overlay = with_overlay(kind, "");
-        let segments = overlay.timeline.unwrap();
+        let segments = overlay.timeline.unwrap().into_fields();
         let timeline = project.timeline.as_mut().unwrap();
         timeline.text_segments.extend(segments.text_segments);
         timeline.caption_segments.extend(segments.caption_segments);

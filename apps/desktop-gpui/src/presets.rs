@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn applying_keeps_the_current_timeline_clips_and_layer_order() {
         let current = ProjectConfiguration {
-            timeline: Some(cap_project::TimelineConfiguration {
+            timeline: Some(cap_project::TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
                 segments: Vec::new(),
                 transitions: Vec::new(),
                 zoom_segments: Vec::new(),
@@ -282,7 +282,7 @@ mod tests {
                 style_segments: Vec::new(),
                 image_segments: Vec::new(),
                 shape_segments: Vec::new(),
-            }),
+            })),
             overlay_order: vec![cap_project::OverlayTrack {
                 kind: cap_project::OverlayTrackKind::Image,
                 track: 2,

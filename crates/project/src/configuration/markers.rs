@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use specta::Type;
 
-use super::{TimelineConfiguration, effective_to_output, held_time_before};
+use super::TimelineConfiguration;
 
 /// Within this distance of a clip's end, a source instant still counts as
 /// inside the clip. A marker pressed while paused sits exactly on its
@@ -113,8 +113,7 @@ impl TimelineConfiguration {
     /// when the instant was cut out.
     pub fn output_time_for_source(&self, recording_clip: u32, source_time: f64) -> Option<f64> {
         let spans = self.clip_spans();
-        let holds = self.hold_windows();
-        output_time_in(&spans, &holds, recording_clip, source_time)
+        output_time_in(&spans, self, recording_clip, source_time)
     }
 
     /// The source instant playing at an output time, as `(recording clip,
@@ -128,8 +127,7 @@ impl TimelineConfiguration {
         if let Some((source_time, segment)) = self.get_segment_time(output_time.max(0.0)) {
             return Some((segment.recording_clip, source_time));
         }
-        let holds = self.hold_windows();
-        let effective = output_time - held_time_before(&holds, output_time);
+        let effective = output_time - self.plan().held_time_before(output_time);
         if (effective - self.clips_duration()).abs() > CLIP_END_TOLERANCE {
             return None;
         }
@@ -144,12 +142,11 @@ impl TimelineConfiguration {
             return Vec::new();
         }
         let spans = self.clip_spans();
-        let holds = self.hold_windows();
         let mut placed: Vec<PlacedMarker> = markers
             .iter()
             .enumerate()
             .filter_map(|(index, marker)| {
-                output_time_in(&spans, &holds, marker.recording_clip, marker.time)
+                output_time_in(&spans, self, marker.recording_clip, marker.time)
                     .map(|time| PlacedMarker { index, time })
             })
             .collect();
@@ -160,7 +157,7 @@ impl TimelineConfiguration {
 
 fn output_time_in(
     spans: &[ClipSpan],
-    holds: &[(f64, f64)],
+    timeline: &TimelineConfiguration,
     recording_clip: u32,
     source_time: f64,
 ) -> Option<f64> {
@@ -180,7 +177,7 @@ fn output_time_in(
                 .find(|span| (source_time - span.end).abs() <= CLIP_END_TOLERANCE)
         })?;
     let gapless = span.offset + (source_time.min(span.end) - span.start) / span.timescale;
-    Some(effective_to_output(holds, gapless.max(0.0)))
+    Some(timeline.plan().effective_to_output(gapless.max(0.0)))
 }
 
 #[cfg(test)]

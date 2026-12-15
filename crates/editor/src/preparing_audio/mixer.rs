@@ -476,31 +476,33 @@ mod tests {
         let count = durations.len();
         PreparingAudioSources {
             project: Arc::new(ProjectConfiguration {
-                timeline: Some(TimelineConfiguration {
-                    segments: durations
-                        .iter()
-                        .enumerate()
-                        .map(|(index, &end)| TimelineSegment {
-                            recording_clip: index as u32,
-                            start: 0.0,
-                            end,
-                            timescale: 1.0,
-                            ..Default::default()
-                        })
-                        .collect(),
-                    transitions: Vec::new(),
-                    zoom_segments: Vec::new(),
-                    scene_segments: Vec::new(),
-                    mask_segments: Vec::new(),
-                    text_segments: Vec::new(),
-                    caption_segments: Vec::new(),
-                    keyboard_segments: Vec::new(),
-                    audio_segments: Vec::new(),
-                    style_segments: Vec::new(),
-                    image_segments: Vec::new(),
-                    shape_segments: Vec::new(),
-                    camera3d_segments: Vec::new(),
-                }),
+                timeline: Some(TimelineConfiguration::new(
+                    cap_project::TimelineConfigurationFields {
+                        segments: durations
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &end)| TimelineSegment {
+                                recording_clip: index as u32,
+                                start: 0.0,
+                                end,
+                                timescale: 1.0,
+                                ..Default::default()
+                            })
+                            .collect(),
+                        transitions: Vec::new(),
+                        zoom_segments: Vec::new(),
+                        scene_segments: Vec::new(),
+                        mask_segments: Vec::new(),
+                        text_segments: Vec::new(),
+                        caption_segments: Vec::new(),
+                        keyboard_segments: Vec::new(),
+                        audio_segments: Vec::new(),
+                        style_segments: Vec::new(),
+                        image_segments: Vec::new(),
+                        shape_segments: Vec::new(),
+                        camera3d_segments: Vec::new(),
+                    },
+                )),
                 clips: (0..count)
                     .map(|index| ClipConfiguration {
                         index: index as u32,

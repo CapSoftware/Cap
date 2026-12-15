@@ -1165,21 +1165,23 @@ mod tests {
 
     fn project() -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: vec![segment(0, 0.001_01, 0.33), segment(1, 0.002_01, 0.29)],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: vec![segment(0, 0.001_01, 0.33), segment(1, 0.002_01, 0.29)],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             clips: vec![
                 ClipConfiguration {
                     index: 0,

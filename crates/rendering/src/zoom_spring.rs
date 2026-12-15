@@ -2704,21 +2704,23 @@ mod tests {
         style_segments: Vec<StyleSegment>,
     ) -> ProjectConfiguration {
         ProjectConfiguration {
-            timeline: Some(TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments,
-                scene_segments: Vec::new(),
-                style_segments,
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            }),
+            timeline: Some(TimelineConfiguration::new(
+                cap_project::TimelineConfigurationFields {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments,
+                    scene_segments: Vec::new(),
+                    style_segments,
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                },
+            )),
             ..Default::default()
         }
     }
@@ -4816,31 +4818,32 @@ mod tests {
         // Timeline: single segment showing recording range [10s, 20s] at 1x,
         // so timeline t=1s corresponds to recording t=11s. A click at
         // recording 11s must aim the zoom; a click at recording 1s must not.
-        let timeline_config = TimelineConfiguration {
-            segments: vec![TimelineSegment {
-                recording_clip: 0,
-                timescale: 1.0,
-                start: 10.0,
-                end: 20.0,
-                name: None,
-                speed_audio_mode: None,
-                hide_cursor: None,
-                voice_eq: None,
-                volume: None,
-            }],
-            transitions: vec![],
-            zoom_segments: vec![],
-            scene_segments: vec![],
-            style_segments: vec![],
-            image_segments: vec![],
-            shape_segments: Vec::new(),
-            mask_segments: vec![],
-            text_segments: vec![],
-            caption_segments: vec![],
-            keyboard_segments: vec![],
-            audio_segments: vec![],
-            camera3d_segments: Vec::new(),
-        };
+        let timeline_config =
+            TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
+                segments: vec![TimelineSegment {
+                    recording_clip: 0,
+                    timescale: 1.0,
+                    start: 10.0,
+                    end: 20.0,
+                    name: None,
+                    speed_audio_mode: None,
+                    hide_cursor: None,
+                    voice_eq: None,
+                    volume: None,
+                }],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: Vec::new(),
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: vec![],
+                keyboard_segments: vec![],
+                audio_segments: vec![],
+                camera3d_segments: Vec::new(),
+            });
         let cursor = CursorEvents {
             moves: vec![
                 move_event(1_000.0, 0.05, 0.05), // recording 1s: outside edit
@@ -4878,7 +4881,7 @@ mod tests {
 
     #[test]
     fn timeline_mapping_uses_incoming_source_during_transition() {
-        let timeline = TimelineConfiguration {
+        let timeline = TimelineConfiguration::new(cap_project::TimelineConfigurationFields {
             segments: vec![
                 TimelineSegment {
                     recording_clip: 0,
@@ -4919,7 +4922,7 @@ mod tests {
             keyboard_segments: Vec::new(),
             audio_segments: Vec::new(),
             camera3d_segments: Vec::new(),
-        };
+        });
         let map = build_time_map(Some(&timeline));
 
         assert_eq!(
