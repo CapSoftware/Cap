@@ -730,6 +730,23 @@ struct DecoderSource {
     offset: f64,
 }
 
+impl DecoderSource {
+    fn for_track(path: PathBuf, fps: u32, offset: f64, purpose: DecodePurpose) -> Self {
+        // A screen capture with long holds can average under 30 fps despite
+        // 60 fps bursts. The legacy indexing fallback isn't a recorded rate.
+        Self {
+            path,
+            purpose: if (1..=30).contains(&fps) {
+                purpose
+            } else {
+                DecodePurpose::Standard
+            },
+            fps: if fps == 0 { 30 } else { fps },
+            offset,
+        }
+    }
+}
+
 async fn spawn_screen_decoder(
     source: DecoderSource,
     force_ffmpeg: bool,
@@ -823,22 +840,15 @@ impl RecordingSegmentDecoders {
             camera_offset,
         } = segment_timing::segment_video_timing(meta, segment_i);
 
-        // A meta fps of 0 means "not recorded" (recovery fills it in); frame
-        // indexing divides by it, so until then decode at the legacy rate.
-        let decoder_fps = |fps: u32| if fps == 0 { 30 } else { fps };
-        let screen_source = DecoderSource {
-            path: display_path,
-            purpose,
-            fps: decoder_fps(screen_fps),
-            offset: screen_offset,
-        };
+        let screen_source =
+            DecoderSource::for_track(display_path, screen_fps, screen_offset, purpose);
         let camera_source = match camera_path {
-            Some(path) => Some(DecoderSource {
+            Some(path) => Some(DecoderSource::for_track(
                 path,
+                camera_fps.ok_or_else(|| "Camera metadata missing".to_string())?,
+                camera_offset,
                 purpose,
-                fps: decoder_fps(camera_fps.ok_or_else(|| "Camera metadata missing".to_string())?),
-                offset: camera_offset,
-            }),
+            )),
             None => None,
         };
 
@@ -14667,6 +14677,30 @@ mod source_video_tests {
             .await
             .unwrap();
         assert_eq!(level(exported), 10);
+    }
+
+    #[test]
+    fn preview_threading_respects_capture_fps_before_the_indexing_fallback() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-no-reordering.mp4");
+        for (capture_fps, index_fps, single_thread) in
+            [(0, 30, false), (60, 60, false), (30, 30, true)]
+        {
+            let source = DecoderSource::for_track(
+                path.clone(),
+                capture_fps,
+                0.0,
+                DecodePurpose::EditorPreview,
+            );
+            assert_eq!(source.fps, index_fps);
+            let decoder = cap_video_decode::FFmpegDecoder::new_with_purpose(
+                source.path,
+                None,
+                source.purpose,
+            )
+            .unwrap();
+            assert_eq!(decoder.decoder().threading().count == 1, single_thread);
+        }
     }
 
     #[test]
