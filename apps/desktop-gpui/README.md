@@ -149,9 +149,10 @@ It caches verified files under
 `<cache>/so.cap.desktop/updates/cap/<version>/`. Before an automatic install,
 Cap checks the signature again and checks that it is still idle.
 
-- On macOS, Cap unpacks the update beside the running app and swaps the
-  bundles in one step. If this needs administrator approval, use the manual
-  restart button in Settings.
+- On macOS, Cap unpacks the update beside the running app. It verifies the
+  new bundle against the installed app's signing requirement before swapping
+  the bundles in one step. If installation needs administrator approval, use
+  the manual restart button in Settings.
 - On Windows, Cap starts the NSIS installer silently and asks it to reopen
   Cap in the background.
 - On Linux, the switch is available for AppImages. Debian packages need

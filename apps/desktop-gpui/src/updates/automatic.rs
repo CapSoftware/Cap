@@ -166,6 +166,34 @@ fn prepare(staged: StagedUpdate) -> Result<PreparedUpdate, String> {
     PreparedUpdate::prepare(staged.package)
 }
 
+#[cfg(target_os = "macos")]
+fn verify_app_identity(
+    current: &std::path::Path,
+    replacement: &std::path::Path,
+) -> Result<(), String> {
+    let identity = std::process::Command::new("/usr/bin/codesign")
+        .args(["--display", "-r-"])
+        .arg(current)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let requirements = String::from_utf8(identity.stdout).map_err(|error| error.to_string())?;
+    let requirement = requirements
+        .lines()
+        .find_map(|line| line.strip_prefix("designated => "))
+        .filter(|value| identity.status.success() && !value.is_empty())
+        .ok_or("Could not read Cap's designated requirement")?;
+    let verification = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(format!("-R={requirement}"))
+        .arg(replacement)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !verification.status.success() {
+        return Err("The update does not match the installed app's signing identity".into());
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 struct PreparedUpdate {
     _staging: tempfile::TempDir,
@@ -195,6 +223,7 @@ impl PreparedUpdate {
         let original = same_file::Handle::from_path(bundle).map_err(|error| error.to_string())?;
         let staging = Self::staging(bundle)?;
         let replacement = installer::extract_app_archive(&package, staging.path())?;
+        verify_app_identity(bundle, &replacement)?;
         let relative = executable
             .strip_prefix(bundle)
             .map_err(|error| error.to_string())?;
@@ -348,6 +377,32 @@ mod tests {
             .unwrap();
         assert!(cx.update(app_windows::only_hidden_main));
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn automatic_mac_updates_must_satisfy_the_installed_designated_requirement() {
+        let directory = tempfile::tempdir().unwrap();
+        let signed = |name: &str, identifier: &str| {
+            let target = directory.path().join(name);
+            std::fs::copy("/usr/bin/true", &target).unwrap();
+            let result = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--identifier", identifier, "-r"])
+                .arg(format!("=designated => identifier \"{identifier}\""))
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            target
+        };
+        let original = signed("Installed app", "so.cap.fixture");
+        let same = signed("Updated app", "so.cap.fixture");
+        let different = signed("Other app", "so.cap.other");
+        verify_app_identity(&original, &same).unwrap();
+        assert!(verify_app_identity(&original, &different).is_err());
+        std::fs::write(&same, "invalid").unwrap();
+        assert!(verify_app_identity(&original, &same).is_err());
+        assert!(verify_app_identity(&same, &original).is_err());
     }
 
     #[cfg(target_os = "macos")]
