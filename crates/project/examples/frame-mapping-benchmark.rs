@@ -3,18 +3,19 @@ use serde_json::json;
 use std::{error::Error, hint::black_box, time::Instant};
 
 const FPS: f64 = 60.0;
-const FRAMES: usize = 36_000;
+const CLIP_SECONDS: f64 = 60.0;
+const CLIPS: usize = 10;
+const FRAMES: usize = (CLIPS as f64 * CLIP_SECONDS * FPS) as usize;
 
 fn project(
-    clips: usize,
     titles: usize,
     hidden_clip: Option<usize>,
 ) -> Result<ProjectConfiguration, Box<dyn Error>> {
-    let segments: Vec<_> = (0..clips)
+    let segments: Vec<_> = (0..CLIPS)
         .map(|index| {
             json!({
-                "start": index as f64 * 60.0,
-                "end": (index + 1) as f64 * 60.0,
+                "start": index as f64 * CLIP_SECONDS,
+                "end": (index + 1) as f64 * CLIP_SECONDS,
                 "timescale": 1.0,
                 "recordingSegment": 0,
                 "hideCursor": hidden_clip == Some(index),
@@ -23,7 +24,7 @@ fn project(
         .collect();
     let text_segments: Vec<_> = (0..titles)
         .map(|index| {
-            let start = index as f64 * 90.0;
+            let start = index as f64 * 150.0;
             json!({ "start": start, "end": start + 2.5, "layout": "fullscreen" })
         })
         .collect();
@@ -62,22 +63,25 @@ fn frame_loop(project: &ProjectConfiguration) -> f64 {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("case,clips,titles,hidden_clip,sample,total_ms,checksum");
-    for (case, clips, titles, hidden_clip) in [
-        ("no-title", 60, 0, None),
-        ("one-title", 60, 1, None),
-        ("one-title-hidden-clip", 60, 1, Some(7)),
-        ("four-titles-hidden-clip", 60, 4, Some(7)),
+    println!("case,clips,seconds,titles,hidden_clip,sample,total_ms,checksum");
+    for (case, titles, hidden_clip) in [
+        ("no-title", 0, None),
+        ("one-title", 1, None),
+        ("one-title-hidden-clip-middle", 1, Some(4)),
+        ("one-title-hidden-clip-last", 1, Some(CLIPS - 1)),
+        ("four-titles-hidden-clip-middle", 4, Some(4)),
     ] {
-        let project = project(clips, titles, hidden_clip)?;
+        let project = project(titles, hidden_clip)?;
         let timeline = project.timeline.as_ref().unwrap();
         assert!(timeline.get_frame_mapping(1.0).is_some());
+        assert_eq!(timeline.segments.len(), CLIPS);
         for sample in 0..5 {
             let started = Instant::now();
             let checksum = black_box(frame_loop(black_box(&project)));
             let elapsed = started.elapsed().as_secs_f64() * 1000.0;
             println!(
-                "{case},{clips},{titles},{},{sample},{elapsed:.3},{checksum:.6}",
+                "{case},{CLIPS},{},{titles},{},{sample},{elapsed:.3},{checksum:.6}",
+                CLIPS as f64 * CLIP_SECONDS,
                 hidden_clip.is_some(),
             );
         }
