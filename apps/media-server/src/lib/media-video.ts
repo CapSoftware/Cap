@@ -3052,9 +3052,8 @@ async function uploadWithRetry(
 		return receipt;
 	}
 	let unconditionalRetry = false;
-	let lastError: Error | undefined;
 
-	for (let attempt = 0; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
+	for (let attempt = 0; ; attempt++) {
 		abortSignal?.throwIfAborted();
 		let response: Response;
 
@@ -3079,7 +3078,6 @@ async function uploadWithRetry(
 				throw uploadError;
 			}
 
-			lastError = uploadError;
 			await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 				signal: abortSignal,
 			});
@@ -3098,7 +3096,6 @@ async function uploadWithRetry(
 
 		const body = await readStorageResponseBody(response);
 		if (
-			attempt === 0 &&
 			ifNoneMatch &&
 			recordingAttempt &&
 			isUnsupportedIfNoneMatchResponse(response.status, body) &&
@@ -3126,13 +3123,10 @@ async function uploadWithRetry(
 			throw responseError;
 		}
 
-		lastError = responseError;
 		await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 			signal: abortSignal,
 		});
 	}
-
-	throw lastError ?? new Error("Storage upload failed after retries");
 }
 
 export async function uploadToS3(

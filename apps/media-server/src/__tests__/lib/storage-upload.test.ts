@@ -43,6 +43,11 @@ describe("uploadFileToStorage", () => {
 
 	test.each([
 		{ name: "retries a B2 conditional PUT once", status: 200 },
+		{
+			name: "recovers from a 503 before the B2 rejection",
+			transient: true,
+			status: 200,
+		},
 		{ name: "stops after a second 501", status: 501 },
 		{
 			name: "never repeats an unconditional write on a transient failure",
@@ -76,32 +81,41 @@ describe("uploadFileToStorage", () => {
 			header = "<Header>if-none-match</Header>",
 			status,
 			first = 501,
+			transient = false,
 			path = attempt.outputKey,
 			legacy = false,
 		}) => {
 			const uploadFile = await createTempUploadFile(2);
 			const requests: Array<{ condition: string | null; bytes: number[] }> = [];
 			const errorBody = `<Error><Code>NotImplemented</Code>${header}</Error>`;
-			globalThis.fetch = (async (_url, init) => {
-				requests.push({
-					condition: new Headers(init?.headers).get("If-None-Match"),
-					bytes: Array.from(
-						new Uint8Array(await new Response(init?.body).arrayBuffer()),
-					),
-				});
-				if (requests.length === 2 && status === 200) {
-					return new Response(null, { headers: { ETag: '"written-version"' } });
-				}
-				return new Response(errorBody, {
-					status: requests.length === 1 ? first : status || 501,
-				});
-			}) as typeof fetch;
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(request) {
+					requests.push({
+						condition: request.headers.get("If-None-Match"),
+						bytes: Array.from(new Uint8Array(await request.arrayBuffer())),
+					});
+					if (transient && requests.length === 1) {
+						return new Response("Unavailable", { status: 503 });
+					}
+					if (requests.length === (transient ? 2 : 1)) {
+						return new Response(errorBody, { status: first });
+					}
+					if (status === 200) {
+						return new Response(null, {
+							headers: { ETag: '"written-version"' },
+						});
+					}
+					return new Response(errorBody, { status: status || 501 });
+				},
+			});
 			try {
 				const upload = uploadFileToStorage(
 					uploadFile.path,
 					{
 						type: "put",
-						url: `https://storage.example/bucket/${path}?signed=1`,
+						url: `${server.url}bucket/${path}?signed=1`,
 						ifNoneMatch: "*",
 						recordingAttempt: legacy ? undefined : attempt,
 					},
@@ -116,9 +130,11 @@ describe("uploadFileToStorage", () => {
 				}
 				expect(requests).toEqual([
 					{ condition: "*", bytes: [1, 2] },
+					...(transient ? [{ condition: "*", bytes: [1, 2] }] : []),
 					...(status ? [{ condition: null, bytes: [1, 2] }] : []),
 				]);
 			} finally {
+				await server.stop(true);
 				await uploadFile.cleanup();
 			}
 		},

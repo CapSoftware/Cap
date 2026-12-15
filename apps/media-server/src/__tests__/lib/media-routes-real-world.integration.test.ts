@@ -1159,7 +1159,7 @@ describe("media routes real-world integration tests", () => {
 		} finally {
 			deleteJob(jobId);
 		}
-	}, 30_000);
+	});
 
 	test("does not overwrite an existing immutable candidate", async () => {
 		const original = new Uint8Array([1, 2, 3]);
