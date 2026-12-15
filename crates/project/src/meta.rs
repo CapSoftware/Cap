@@ -243,7 +243,7 @@ impl RecordingMeta {
             .ok()
             .filter(|bytes| bytes.windows(7).any(|window| window == b"\"shape\""))
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .filter(|on_disk| has_unknown_cursor_shape(on_disk))
+            .filter(has_unknown_cursor_shape)
             .and_then(|on_disk| {
                 let mut saved = serde_json::to_value(self).ok()?;
                 keep_unknown_cursor_shapes(&mut saved, &on_disk).then_some(saved)
