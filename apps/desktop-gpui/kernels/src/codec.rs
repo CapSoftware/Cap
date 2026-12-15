@@ -17,40 +17,176 @@ pub fn read_cursor_events(
 }
 
 pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
-    let len = rgba.len() / 4 * 3;
-    let mut rgb = vec![0u8; len];
-    for (src, dst) in rgba.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
-    }
+    let pixels = rgba.len() / 4;
+    let len = pixels * 3;
+    let mut rgb = Vec::with_capacity(len);
+    let written = rgba_to_rgb_into(rgba, rgb.spare_capacity_mut(), pixels);
+    unsafe { rgb.set_len(written) };
     rgb
 }
 
+fn rgba_to_rgb_into(rgba: &[u8], dst: &mut [std::mem::MaybeUninit<u8>], pixels: usize) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    let done = if is_x86_feature_detected!("avx2") {
+        unsafe { rgba_to_rgb_avx2(rgba.as_ptr(), dst.as_mut_ptr().cast::<u8>(), pixels) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0usize;
+    let mut out_idx = done * 3;
+    for px in rgba[done * 4..pixels * 4].chunks_exact(4) {
+        dst[out_idx].write(px[0]);
+        dst[out_idx + 1].write(px[1]);
+        dst[out_idx + 2].write(px[2]);
+        out_idx += 3;
+    }
+    pixels * 3
+}
+
 pub fn flatten_rgba_to_rgb_over_white(rgba: &[u8]) -> Vec<u8> {
-    let mut dst = vec![0u8; rgba.len() / 4 * 3];
-    let mut i = 0;
-    for px in rgba.chunks_exact(4) {
+    let pixels = rgba.len() / 4;
+    let len = pixels * 3;
+    let mut dst = Vec::with_capacity(len);
+    let written = flatten_rgba_to_rgb_into(rgba, dst.spare_capacity_mut(), pixels);
+    unsafe { dst.set_len(written) };
+    dst
+}
+
+#[inline(always)]
+fn blend_over_white_u8(channel: u8, alpha: u32, inv_white_plus_half: u32) -> u8 {
+    let x = u32::from(channel) * alpha + inv_white_plus_half;
+    ((x + 1 + (x >> 8)) >> 8) as u8
+}
+
+fn flatten_rgba_to_rgb_into(
+    rgba: &[u8],
+    dst: &mut [std::mem::MaybeUninit<u8>],
+    pixels: usize,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    let done = if is_x86_feature_detected!("avx2") {
+        unsafe { flatten_rgba_to_rgb_avx2(rgba.as_ptr(), dst.as_mut_ptr().cast::<u8>(), pixels) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0usize;
+    let mut out_idx = done * 3;
+    for px in rgba[done * 4..pixels * 4].chunks_exact(4) {
         let alpha = px[3];
-        let out = &mut dst[i..i + 3];
         if alpha == 255 {
-            out[0] = px[0];
-            out[1] = px[1];
-            out[2] = px[2];
+            dst[out_idx].write(px[0]);
+            dst[out_idx + 1].write(px[1]);
+            dst[out_idx + 2].write(px[2]);
         } else if alpha == 0 {
-            out[0] = 255;
-            out[1] = 255;
-            out[2] = 255;
+            dst[out_idx].write(255);
+            dst[out_idx + 1].write(255);
+            dst[out_idx + 2].write(255);
         } else {
             let a = u32::from(alpha);
-            let inv = 255 - a;
-            out[0] = ((u32::from(px[0]) * a + 255 * inv + 127) / 255) as u8;
-            out[1] = ((u32::from(px[1]) * a + 255 * inv + 127) / 255) as u8;
-            out[2] = ((u32::from(px[2]) * a + 255 * inv + 127) / 255) as u8;
+            let base = 255 * (255 - a) + 127;
+            dst[out_idx].write(blend_over_white_u8(px[0], a, base));
+            dst[out_idx + 1].write(blend_over_white_u8(px[1], a, base));
+            dst[out_idx + 2].write(blend_over_white_u8(px[2], a, base));
         }
-        i += 3;
+        out_idx += 3;
     }
-    dst
+    pixels * 3
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn store_rgb8(
+    v: std::arch::x86_64::__m256i,
+    shuf: std::arch::x86_64::__m256i,
+    dst: *mut u8,
+) {
+    use std::arch::x86_64::*;
+    let packed = _mm256_shuffle_epi8(v, shuf);
+    let lo = _mm256_castsi256_si128(packed);
+    let hi = _mm256_extracti128_si256::<1>(packed);
+    let out0 = _mm_or_si128(lo, _mm_slli_si128::<12>(hi));
+    let out1 = _mm_srli_si128::<4>(hi);
+    unsafe {
+        _mm_storeu_si128(dst.cast(), out0);
+        _mm_storel_epi64(dst.add(16).cast(), out1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgba_to_rgb_avx2(src: *const u8, dst: *mut u8, pixels: usize) -> usize {
+    use std::arch::x86_64::*;
+    let shuf = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13,
+        14, -1, -1, -1, -1,
+    );
+    let chunks = pixels / 8;
+    for chunk in 0..chunks {
+        unsafe {
+            let v = _mm256_loadu_si256(src.add(chunk * 32).cast());
+            store_rgb8(v, shuf, dst.add(chunk * 24));
+        }
+    }
+    chunks * 8
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn blend_half_over_white(
+    px8: std::arch::x86_64::__m128i,
+    c255: std::arch::x86_64::__m256i,
+    c127: std::arch::x86_64::__m256i,
+    c1: std::arch::x86_64::__m256i,
+) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::*;
+    let px16 = _mm256_cvtepu8_epi16(px8);
+    let alpha = _mm256_shufflehi_epi16::<0xFF>(_mm256_shufflelo_epi16::<0xFF>(px16));
+    let inv = _mm256_sub_epi16(c255, alpha);
+    let white = _mm256_sub_epi16(_mm256_slli_epi16::<8>(inv), inv);
+    let x = _mm256_add_epi16(
+        _mm256_add_epi16(_mm256_mullo_epi16(px16, alpha), white),
+        c127,
+    );
+    let rounded = _mm256_add_epi16(_mm256_add_epi16(x, c1), _mm256_srli_epi16::<8>(x));
+    _mm256_srli_epi16::<8>(rounded)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn flatten_rgba_to_rgb_avx2(src: *const u8, dst: *mut u8, pixels: usize) -> usize {
+    use std::arch::x86_64::*;
+    let shuf = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13,
+        14, -1, -1, -1, -1,
+    );
+    let alpha_mask = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    let white128 = _mm_set1_epi8(-1);
+    let c255 = _mm256_set1_epi16(255);
+    let c127 = _mm256_set1_epi16(127);
+    let c1 = _mm256_set1_epi16(1);
+    let chunks = pixels / 8;
+    for chunk in 0..chunks {
+        unsafe {
+            let v = _mm256_loadu_si256(src.add(chunk * 32).cast());
+            let out = dst.add(chunk * 24);
+            if _mm256_testc_si256(v, alpha_mask) != 0 {
+                store_rgb8(v, shuf, out);
+            } else if _mm256_testz_si256(v, alpha_mask) != 0 {
+                _mm_storeu_si128(out.cast(), white128);
+                _mm_storel_epi64(out.add(16).cast(), white128);
+            } else {
+                let lo = blend_half_over_white(_mm256_castsi256_si128(v), c255, c127, c1);
+                let hi = blend_half_over_white(_mm256_extracti128_si256::<1>(v), c255, c127, c1);
+                let packed = _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi16(lo, hi));
+                store_rgb8(packed, shuf, out);
+            }
+        }
+    }
+    chunks * 8
 }
 
 pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> image::ImageResult<Vec<u8>> {
@@ -115,11 +251,8 @@ pub fn encode_jpeg_rgba_as_rgb(
     rgba: &image::RgbaImage,
     quality: u8,
 ) -> image::ImageResult<Vec<u8>> {
-    use image::buffer::ConvertBuffer as _;
-    let rgb: image::RgbImage = rgba.convert();
-    let mut encoded = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality).encode_image(&rgb)?;
-    Ok(encoded)
+    let rgb = rgba_to_rgb(rgba.as_raw());
+    encode_jpeg_rgb(&rgb, rgba.width(), rgba.height(), quality)
 }
 
 pub fn save_rgb_image(
@@ -313,7 +446,13 @@ mod tests {
             1 => 255,
             _ => (i * 17) as u8,
         });
-        for rgba in [&opaque[..], &transparent[..], &mixed[..]] {
+        let every_pair: Vec<u8> = (0..65_536 + 5)
+            .flat_map(|i: usize| {
+                let c = (i & 0xff) as u8;
+                [c, c.wrapping_add(85), c.wrapping_add(170), (i >> 8) as u8]
+            })
+            .collect();
+        for rgba in [&opaque[..], &transparent[..], &mixed[..], &every_pair[..]] {
             assert_eq!(
                 flatten_rgba_to_rgb_over_white(rgba),
                 extend_flatten_rgba_to_rgb_over_white(rgba)
