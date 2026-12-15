@@ -1,165 +1,151 @@
-commit 0a34b39ffea5f0b1def05c4d8172e820131a0c2a
-Author: Richie McIlroy <33632126+richiemcilroy@users.noreply.github.com>
-Date:   Tue Dec 15 10:30:58 2026 +0000
-
-    test(media-server): build the resize fixture once and keep default test timeouts
-
-diff --git a/apps/media-server/src/__tests__/lib/nvenc-encoder.test.ts b/apps/media-server/src/__tests__/lib/nvenc-encoder.test.ts
-index 4c3efb740d..c0fe78fc9e 100644
---- a/apps/media-server/src/__tests__/lib/nvenc-encoder.test.ts
-+++ b/apps/media-server/src/__tests__/lib/nvenc-encoder.test.ts
-@@ -1054,6 +1054,7 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 	];
- 	let directory: string;
- 	let resizing: string;
-+	let wobble: string;
- 
- 	beforeAll(() => {
- 		directory = mkdtempSync(join(tmpdir(), "nvenc-resize-"));
-@@ -1096,6 +1097,53 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 			"-y",
- 			resizing,
- 		]);
-+		wobble = join(directory, "wobble.webm");
-+		const wobbleParts = [
-+			"1736x982",
-+			"1734x980",
-+			"1736x982",
-+			"1920x1062",
-+			"878x512",
-+			"1734x980",
-+		].map((size, index) => {
-+			const part = join(directory, `wobble-${index}.webm`);
-+			execFileSync("ffmpeg", [
-+				"-v",
-+				"error",
-+				"-f",
-+				"lavfi",
-+				"-i",
-+				`testsrc2=s=${size}:r=30:d=0.5`,
-+				"-c:v",
-+				"libvpx-vp9",
-+				"-deadline",
-+				"realtime",
-+				"-cpu-used",
-+				"8",
-+				"-y",
-+				part,
-+			]);
-+			return part;
-+		});
-+		const wobbleList = join(directory, "wobble.txt");
-+		writeFileSync(
-+			wobbleList,
-+			wobbleParts.map((part) => `file '${part}'`).join("\n"),
-+		);
-+		execFileSync("ffmpeg", [
-+			"-v",
-+			"error",
-+			"-f",
-+			"concat",
-+			"-safe",
-+			"0",
-+			"-i",
-+			wobbleList,
-+			"-c",
-+			"copy",
-+			"-y",
-+			wobble,
-+		]);
- 	});
- 
- 	afterAll(() => rmSync(directory, { recursive: true, force: true }));
-@@ -1129,50 +1177,6 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 	test.skipIf(!hasNvenc)(
- 		"keeps NVENC when a capture shrinks by two pixels and grows back",
- 		async () => {
--			const wobble = join(directory, "wobble.webm");
--			const parts = [
--				"1736x982",
--				"1734x980",
--				"1736x982",
--				"1920x1062",
--				"878x512",
--				"1734x980",
--			].map((size, index) => {
--				const part = join(directory, `wobble-${index}.webm`);
--				execFileSync("ffmpeg", [
--					"-v",
--					"error",
--					"-f",
--					"lavfi",
--					"-i",
--					`testsrc2=s=${size}:r=30:d=1`,
--					"-c:v",
--					"libvpx-vp9",
--					"-deadline",
--					"realtime",
--					"-cpu-used",
--					"8",
--					"-y",
--					part,
--				]);
--				return part;
--			});
--			const list = join(directory, "wobble.txt");
--			writeFileSync(list, parts.map((part) => `file '${part}'`).join("\n"));
--			execFileSync("ffmpeg", [
--				"-v",
--				"error",
--				"-f",
--				"concat",
--				"-safe",
--				"0",
--				"-i",
--				list,
--				"-c",
--				"copy",
--				"-y",
--				wobble,
--			]);
- 			const metadata = await probeVideo(`file://${wobble}`);
- 			const before = getVideoEncoderStatus(enabled).nvenc;
- 			const previous = process.env.CAP_MEDIA_VIDEO_ENCODER;
-@@ -1199,7 +1203,7 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 					.toString()
- 					.trim()
- 					.split("\n");
--				expect(frames).toHaveLength(180);
-+				expect(frames).toHaveLength(90);
- 				expect(new Set(frames)).toEqual(new Set(["1736,982"]));
- 			} finally {
- 				await output?.cleanup();
-@@ -1207,7 +1211,6 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 				else process.env.CAP_MEDIA_VIDEO_ENCODER = previous;
- 			}
- 		},
--		120_000,
- 	);
- 
- 	test.skipIf(!hasNvenc)(
-@@ -1250,6 +1253,5 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
- 				else process.env.CAP_MEDIA_VIDEO_ENCODER = previous;
- 			}
- 		},
--		60_000,
- 	);
- });
-diff --git a/apps/media-server/src/lib/media-video.ts b/apps/media-server/src/lib/media-video.ts
-index 407db4972f..27188eda74 100644
---- a/apps/media-server/src/lib/media-video.ts
-+++ b/apps/media-server/src/lib/media-video.ts
-@@ -2252,7 +2252,12 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
- 		source.width > 0 &&
- 		source.height > 0 &&
- 		(input.videoCodec === "vp8" || input.videoCodec === "vp9")
--			? fitWithinEven(source.width, source.height, opts.maxWidth, opts.maxHeight)
-+			? fitWithinEven(
-+					source.width,
-+					source.height,
-+					opts.maxWidth,
-+					opts.maxHeight,
-+				)
- 			: null;
- 	const nvencScaleFilter = nvencFixedSize
- 		? `${cpuScaleFilter},scale=${nvencFixedSize.width}:${nvencFixedSize.height},setsar=1`
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"categories": {
+		"correctness": "off"
+	},
+	"plugins": [],
+	"jsPlugins": [
+		{
+			"name": "landmines-testing",
+			"specifier": "@interfere/landmines/testing"
+		}
+	],
+	"rules": {
+		"landmines-testing/no-fixed-sleep": [
+			"error",
+			{
+				"allow": {
+					"apps/media-server/src/__tests__/lib/encode-stall.test.ts": 5,
+					"apps/media-server/src/__tests__/lib/isolated-worker-pool.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/job-manager.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/lifecycle.test.ts": 7,
+					"apps/media-server/src/__tests__/lib/live-transcribe.test.ts": 3,
+					"apps/media-server/src/__tests__/lib/media-audio.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/media-probe.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/media-routes-real-world.integration.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/media-video.integration.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/memory-leak.test.ts": 6,
+					"apps/media-server/src/__tests__/lib/recording-verification.integration.test.ts": 3,
+					"apps/media-server/src/__tests__/lib/storage-upload.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/video-input-validation.integration.test.ts": 2,
+					"apps/media-server/src/__tests__/loom-importer/app.test.ts": 1,
+					"apps/media-server/src/__tests__/loom-importer/rejections.test.ts": 2,
+					"apps/media-server/src/__tests__/routes/live-transcribe.test.ts": 1,
+					"apps/render-farm/src/coordinator.test.ts": 3,
+					"apps/web/__tests__/integration/developer-transcripts-database.test.ts": 1,
+					"apps/web/__tests__/integration/infra-auto-top-up-database.test.ts": 3,
+					"apps/web/__tests__/integration/infra-first-month-auto-top-up-database.test.ts": 1,
+					"apps/web/__tests__/integration/infra-upload-round-trips-database.test.ts": 1,
+					"apps/web/__tests__/integration/loom-concierge-database.test.ts": 1,
+					"apps/web/__tests__/unit/cap-player-messages.test.ts": 1,
+					"apps/web/__tests__/unit/cap-player-source.test.ts": 1,
+					"apps/web/__tests__/unit/developer-transcribe-download.test.ts": 2,
+					"apps/web/__tests__/unit/developer-webhook-docs.test.ts": 1,
+					"apps/web/__tests__/unit/embed-page-round-trips.test.ts": 1,
+					"apps/web/__tests__/unit/infra-video-import.test.ts": 2,
+					"apps/web/__tests__/unit/share-page-round-trips.test.ts": 1,
+					"apps/web/__tests__/unit/trimming-tool-effect.test.ts": 1,
+					"packages/infra-mcp/__tests__/limits.test.ts": 2,
+					"packages/infra-mcp/__tests__/recovery.test.ts": 1,
+					"packages/infra-mcp/__tests__/stdio.test.ts": 1,
+					"packages/infra-mcp/__tests__/upload.test.ts": 1
+				}
+			}
+		],
+		"landmines-testing/no-flake-masking": [
+			"error",
+			{
+				"allow": {
+					"apps/chrome-extension/src/popup/account-cache.test.ts": 1,
+					"apps/chrome-extension/src/popup/settings-sync.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/audio-levels.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/audio-only-source.integration.test.ts": 3,
+					"apps/media-server/src/__tests__/lib/audio-quality-formats.integration.test.ts": 3,
+					"apps/media-server/src/__tests__/lib/audio-quality.integration.test.ts": 6,
+					"apps/media-server/src/__tests__/lib/colour-probe-fallback.test.ts": 3,
+					"apps/media-server/src/__tests__/lib/drive-resumable-upload.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/encode-length-limit.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/encode-stall.test.ts": 4,
+					"apps/media-server/src/__tests__/lib/hdr-to-sdr.integration.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/hls-ladder-encode.integration.test.ts": 14,
+					"apps/media-server/src/__tests__/lib/hls-ladder-route.integration.test.ts": 6,
+					"apps/media-server/src/__tests__/lib/infra-poster.integration.test.ts": 4,
+					"apps/media-server/src/__tests__/lib/isolated-worker-pool.test.ts": 6,
+					"apps/media-server/src/__tests__/lib/legacy-codecs.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/matroska-length.test.ts": 7,
+					"apps/media-server/src/__tests__/lib/media-edit.test.ts": 2,
+					"apps/media-server/src/__tests__/lib/media-probe-hardening.test.ts": 10,
+					"apps/media-server/src/__tests__/lib/media-probe.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/media-routes-real-world.integration.test.ts": 32,
+					"apps/media-server/src/__tests__/lib/media-transfer.integration.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/media-video.integration.test.ts": 15,
+					"apps/media-server/src/__tests__/lib/recording-verification.integration.test.ts": 7,
+					"apps/media-server/src/__tests__/lib/shutdown-process.test.ts": 1,
+					"apps/media-server/src/__tests__/lib/video-input-validation.integration.test.ts": 2,
+					"apps/media-server/src/__tests__/loom-importer/import.integration.test.ts": 14,
+					"apps/media-server/src/__tests__/routes/peer-jobs.test.ts": 1,
+					"apps/media-server/src/__tests__/routes/thumbnail-remote.test.ts": 6,
+					"apps/web/__tests__/e2e/agent-local-e2e.test.ts": 2,
+					"apps/web/__tests__/e2e/ai-provider-live-e2e.test.ts": 5,
+					"apps/web/__tests__/e2e/content-transfer-local-e2e.test.ts": 2,
+					"apps/web/__tests__/e2e/live-transcribe-local-e2e.test.ts": 1,
+					"apps/web/__tests__/integration/dashboard-library-database.test.ts": 1,
+					"apps/web/__tests__/integration/desktop-recording-production-replay.test.ts": 1,
+					"apps/web/__tests__/integration/developer-transcripts-database.test.ts": 1,
+					"apps/web/__tests__/integration/infra-first-month-database.test.ts": 1,
+					"apps/web/__tests__/unit/dashboard-analytics-load.test.ts": 1,
+					"apps/web/__tests__/unit/developer-api-cold-path.test.ts": 1,
+					"apps/web/__tests__/unit/infra-delivery-metering.test.ts": 1,
+					"apps/web/__tests__/unit/live-transcribe-core.test.ts": 3,
+					"apps/web/__tests__/unit/segment-playback.test.ts": 1,
+					"apps/web/__tests__/unit/share-comments-rendering.test.ts": 1,
+					"apps/web/__tests__/unit/share-transcript-rendering.test.ts": 1,
+					"packages/infra-mcp/__tests__/recovery.test.ts": 1,
+					"scripts/setup.test.mjs": 1
+				}
+			}
+		],
+		"landmines-testing/no-unsignaled-poll": [
+			"error",
+			{
+				"allow": {
+					"apps/web/__tests__/unit/analytics-track-route.test.ts": 1,
+					"apps/web/__tests__/unit/cap-player-messages.test.ts": 1,
+					"apps/web/__tests__/unit/cap-player-source.test.ts": 3,
+					"apps/web/__tests__/unit/desktop-recording-source.test.ts": 2,
+					"apps/web/__tests__/unit/desktop-video-create.test.ts": 1,
+					"apps/web/__tests__/unit/developer-video-cancel.test.ts": 1,
+					"apps/web/__tests__/unit/developer-video-dispatch-parts.test.ts": 2,
+					"apps/web/__tests__/unit/developer-video-processing.test.ts": 2,
+					"apps/web/__tests__/unit/developer-video-sliced-processing.test.ts": 2,
+					"apps/web/__tests__/unit/developer-video-start.test.ts": 2,
+					"apps/web/__tests__/unit/infra-storage-latest-day.test.ts": 1,
+					"apps/web/__tests__/unit/mobile-cap-view-notification.test.ts": 1,
+					"apps/web/__tests__/unit/mobile-push.test.ts": 1,
+					"apps/web/__tests__/unit/recording-complete.test.ts": 1,
+					"apps/web/__tests__/unit/recording-storage-lifecycle.test.ts": 2,
+					"apps/web/__tests__/unit/share-player-expired-url.test.ts": 1,
+					"apps/web/__tests__/unit/share-player-server-source-real.test.ts": 1,
+					"apps/web/__tests__/unit/share-player-server-source.test.ts": 1,
+					"apps/web/__tests__/unit/video-download-permissions.test.ts": 1
+				}
+			}
+		],
+		"landmines-testing/strict-msw": "error"
+	},
+	"overrides": [
+		{
+			"files": [
+				"**/apps/media-server/**",
+				"**/apps/render-farm/**",
+				"**/apps/discord-bot/**",
+				"**/apps/status/**",
+				"**/packages/**",
+				"**/scripts/**"
+			],
+			"rules": {
+				"landmines-testing/no-test-doubles": "error"
+			}
+		}
+	]
+}
