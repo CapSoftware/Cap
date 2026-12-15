@@ -79,7 +79,8 @@ impl EditorInstance {
             .as_ref()
             .map(|timeline| timeline.duration())
             .unwrap_or(0.0);
-        let mut zoom = ZoomTransformTimeline::from_project_for_clip(
+        let zoom_until = 1.0 / THUMBNAIL_FPS as f32;
+        let mut zoom = ZoomTransformTimeline::from_project_for_clip_in_window(
             &project,
             &media.cursor,
             duration,
@@ -89,8 +90,12 @@ impl EditorInstance {
                 .camera_size
                 .filter(|_| media.decoders.has_camera()),
             segment.recording_clip,
+            cap_rendering::ZoomTimelineWindow {
+                from_secs: 0.0,
+                to_secs: zoom_until,
+            },
         );
-        zoom.ensure_precomputed_until(1.0 / THUMBNAIL_FPS as f32);
+        zoom.ensure_precomputed_until(zoom_until);
         let cursor_timeline = PrecomputedCursorTimeline::from_project(
             &media.cursor,
             &media.hover_changes.times_ms(),

@@ -253,7 +253,7 @@ use takeover::InterpolatedTakeover;
 pub use takeover::TakeoverDisplayMorph;
 use text::{PreparedText, prepare_texts};
 use zoom::*;
-pub use zoom_spring::{CursorCropMap, ZoomTransformTimeline};
+pub use zoom_spring::{CursorCropMap, ZoomProjectPlan, ZoomTimelineWindow, ZoomTransformTimeline};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Nv12RenderStartupBreakdownMs {
@@ -1418,6 +1418,125 @@ impl FrameSelection {
     }
 }
 
+fn extend_zoom_window(slot: &mut Option<(f64, f64)>, from: f64, to: f64) {
+    match slot {
+        Some((existing_from, existing_to)) => {
+            *existing_from = existing_from.min(from);
+            *existing_to = existing_to.max(to);
+        }
+        None => *slot = Some((from, to)),
+    }
+}
+
+fn zoom_timeline_windows(
+    project: &ProjectConfiguration,
+    fps: u32,
+    frame_windows: &FrameWindows,
+    clip_count: usize,
+) -> (
+    Vec<Option<ZoomTimelineWindow>>,
+    Vec<Option<ZoomTimelineWindow>>,
+) {
+    let mut incoming: Vec<Option<(f64, f64)>> = vec![None; clip_count];
+    let mut outgoing: Vec<Option<(f64, f64)>> = vec![None; clip_count];
+    if fps == 0 || clip_count == 0 {
+        return (vec![None; clip_count], vec![None; clip_count]);
+    }
+    let timeline = project.timeline.as_ref();
+    let has_transitions = timeline.is_some_and(|timeline| !timeline.transitions.is_empty());
+    let frame_secs = f64::from(fps);
+    for window in frame_windows.windows() {
+        for frame in window.clone() {
+            let frame_time = f64::from(frame) / frame_secs;
+            let ensure_to = (f64::from(frame) + 1.0) / frame_secs;
+            let sample_from = (frame_time - 2.0 / frame_secs).max(0.0);
+            if let Some((_, clip)) = timeline_frame_range(project, frame_time)
+                && clip < clip_count
+            {
+                extend_zoom_window(&mut incoming[clip], sample_from, ensure_to);
+            }
+            if has_transitions
+                && let Some(TimelineFrameMapping::Transition {
+                    outgoing: source, ..
+                }) = project
+                    .timeline
+                    .as_ref()
+                    .and_then(|timeline| timeline.get_frame_mapping(frame_time))
+            {
+                let clip = source.segment.recording_clip as usize;
+                if clip < clip_count {
+                    extend_zoom_window(&mut outgoing[clip], sample_from, ensure_to);
+                }
+            }
+        }
+    }
+    let into_windows = |windows: Vec<Option<(f64, f64)>>| {
+        windows
+            .into_iter()
+            .map(|window| {
+                window.map(|(from, to)| ZoomTimelineWindow {
+                    from_secs: from as f32,
+                    to_secs: to as f32,
+                })
+            })
+            .collect()
+    };
+    (into_windows(incoming), into_windows(outgoing))
+}
+
+#[derive(Default)]
+struct ZoomPlanPair {
+    without_camera: Option<ZoomProjectPlan>,
+    with_camera: Option<ZoomProjectPlan>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_zoom_timelines(
+    project: &ProjectConfiguration,
+    render_segments: &[RenderSegment],
+    duration: f64,
+    screen_size: XY<u32>,
+    camera_size: Option<XY<u32>>,
+    windows: &[Option<ZoomTimelineWindow>],
+    plans: &mut ZoomPlanPair,
+    outgoing: bool,
+) -> Vec<Option<ZoomTransformTimeline>> {
+    render_segments
+        .iter()
+        .enumerate()
+        .map(|(recording_clip, segment)| {
+            let window = windows.get(recording_clip).copied().flatten()?;
+            let segment_camera = camera_size.filter(|_| segment.decoders.has_camera());
+            let plan = match segment_camera {
+                Some(camera) => plans.with_camera.get_or_insert_with(|| {
+                    ZoomProjectPlan::for_project(project, screen_size, Some(camera))
+                }),
+                None => plans.without_camera.get_or_insert_with(|| {
+                    ZoomProjectPlan::for_project(project, screen_size, None)
+                }),
+            };
+            let timeline = if outgoing {
+                ZoomTransformTimeline::from_project_for_outgoing_clip_with_plan_in_window(
+                    plan,
+                    &segment.cursor,
+                    duration,
+                    recording_clip as u32,
+                    window,
+                )
+            } else {
+                ZoomTransformTimeline::from_project_for_clip_with_plan_in_window(
+                    plan,
+                    &segment.cursor,
+                    duration,
+                    recording_clip as u32,
+                    window,
+                )
+            };
+            Some(timeline)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1466,45 +1585,34 @@ pub async fn render_video_to_channel(
         })
         .collect();
 
-    let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
-        .iter()
-        .enumerate()
-        .map(|(recording_clip, segment)| {
-            ZoomTransformTimeline::from_project_for_clip(
-                project,
-                &segment.cursor,
-                duration,
-                constants.options.screen_size,
-                constants
-                    .options
-                    .camera_size
-                    .filter(|_| segment.decoders.has_camera()),
-                recording_clip as u32,
-            )
-        })
-        .collect();
+    let (clip_windows, outgoing_windows) =
+        zoom_timeline_windows(project, fps, &frame_windows, render_segments.len());
+    let mut zoom_plans = ZoomPlanPair::default();
+    let mut zoom_timelines = build_zoom_timelines(
+        project,
+        &render_segments,
+        duration,
+        constants.options.screen_size,
+        constants.options.camera_size,
+        &clip_windows,
+        &mut zoom_plans,
+        false,
+    );
     let mut outgoing_zoom_timelines = project
         .timeline
         .as_ref()
         .is_some_and(|timeline| !timeline.transitions.is_empty())
         .then(|| {
-            render_segments
-                .iter()
-                .enumerate()
-                .map(|(recording_clip, segment)| {
-                    ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        project,
-                        &segment.cursor,
-                        duration,
-                        constants.options.screen_size,
-                        constants
-                            .options
-                            .camera_size
-                            .filter(|_| segment.decoders.has_camera()),
-                        recording_clip as u32,
-                    )
-                })
-                .collect::<Vec<_>>()
+            build_zoom_timelines(
+                project,
+                &render_segments,
+                duration,
+                constants.options.screen_size,
+                constants.options.camera_size,
+                &outgoing_windows,
+                &mut zoom_plans,
+                true,
+            )
         });
 
     let mut next_frame = frame_windows.first();
@@ -1588,9 +1696,23 @@ pub async fn render_video_to_channel(
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
         let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
+        if let Some(timeline) = zoom_timelines
+            .get_mut(segment_clip_index)
+            .and_then(Option::as_mut)
+        {
+            timeline.ensure_precomputed_until(zoom_until);
+        } else {
+            return Err(RenderingError::MissingRecordingSegment {
+                segment: segment_clip_index as u32,
+                available: render_segments.len(),
+            });
+        }
+        if let Some(timelines) = &mut outgoing_zoom_timelines
+            && let Some(timeline) = timelines
+                .get_mut(segment_clip_index)
+                .and_then(Option::as_mut)
+        {
+            timeline.ensure_precomputed_until(zoom_until);
         }
 
         let incoming_decode = async {
@@ -1657,7 +1779,12 @@ pub async fn render_video_to_channel(
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
 
-            let zoom_timeline = &zoom_timelines[segment_clip_index];
+            let zoom_timeline = zoom_timelines[segment_clip_index].as_ref().ok_or(
+                RenderingError::MissingRecordingSegment {
+                    segment: segment_clip_index as u32,
+                    available: render_segments.len(),
+                },
+            )?;
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
 
             let uniforms = ProjectUniforms::new_with_precomputed_cursor(
@@ -2075,45 +2202,34 @@ pub async fn render_video_to_channel_nv12(
         .collect();
 
     let zoom_build_start = Instant::now();
-    let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
-        .iter()
-        .enumerate()
-        .map(|(recording_clip, segment)| {
-            ZoomTransformTimeline::from_project_for_clip(
-                project,
-                &segment.cursor,
-                duration,
-                constants.options.screen_size,
-                constants
-                    .options
-                    .camera_size
-                    .filter(|_| segment.decoders.has_camera()),
-                recording_clip as u32,
-            )
-        })
-        .collect();
+    let (clip_windows, outgoing_windows) =
+        zoom_timeline_windows(project, fps, &frame_windows, render_segments.len());
+    let mut zoom_plans = ZoomPlanPair::default();
+    let mut zoom_timelines = build_zoom_timelines(
+        project,
+        &render_segments,
+        duration,
+        constants.options.screen_size,
+        constants.options.camera_size,
+        &clip_windows,
+        &mut zoom_plans,
+        false,
+    );
     let mut outgoing_zoom_timelines = project
         .timeline
         .as_ref()
         .is_some_and(|timeline| !timeline.transitions.is_empty())
         .then(|| {
-            render_segments
-                .iter()
-                .enumerate()
-                .map(|(recording_clip, segment)| {
-                    ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        project,
-                        &segment.cursor,
-                        duration,
-                        constants.options.screen_size,
-                        constants
-                            .options
-                            .camera_size
-                            .filter(|_| segment.decoders.has_camera()),
-                        recording_clip as u32,
-                    )
-                })
-                .collect::<Vec<_>>()
+            build_zoom_timelines(
+                project,
+                &render_segments,
+                duration,
+                constants.options.screen_size,
+                constants.options.camera_size,
+                &outgoing_windows,
+                &mut zoom_plans,
+                true,
+            )
         });
     let zoom_focus_interpolators_construct_ms = zoom_build_start.elapsed().as_millis() as u64;
 
@@ -2218,9 +2334,23 @@ pub async fn render_video_to_channel_nv12(
 
         let zoom_pre_start = Instant::now();
         let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
+        if let Some(timeline) = zoom_timelines
+            .get_mut(segment_clip_index)
+            .and_then(Option::as_mut)
+        {
+            timeline.ensure_precomputed_until(zoom_until);
+        } else {
+            return Err(RenderingError::MissingRecordingSegment {
+                segment: segment_clip_index as u32,
+                available: render_segments.len(),
+            });
+        }
+        if let Some(timelines) = &mut outgoing_zoom_timelines
+            && let Some(timeline) = timelines
+                .get_mut(segment_clip_index)
+                .and_then(Option::as_mut)
+        {
+            timeline.ensure_precomputed_until(zoom_until);
         }
         let this_zoom_pre_ms = zoom_pre_start.elapsed().as_millis() as u64;
 
@@ -2295,7 +2425,12 @@ pub async fn render_video_to_channel_nv12(
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
 
-            let zoom_timeline = &zoom_timelines[segment_clip_index];
+            let zoom_timeline = zoom_timelines[segment_clip_index].as_ref().ok_or(
+                RenderingError::MissingRecordingSegment {
+                    segment: segment_clip_index as u32,
+                    available: render_segments.len(),
+                },
+            )?;
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
 
             let uniforms = ProjectUniforms::new_with_precomputed_cursor(
@@ -2822,7 +2957,7 @@ struct TransitionExportContext<'a> {
     constants: &'a RenderVideoConstants,
     project: &'a Arc<ProjectConfiguration>,
     render_segments: &'a [RenderSegment],
-    outgoing_zoom_timelines: &'a mut [ZoomTransformTimeline],
+    outgoing_zoom_timelines: &'a mut [Option<ZoomTransformTimeline>],
     precomputed_cursor_timelines: &'a [Arc<PrecomputedCursorTimeline>],
     current_frame_number: u32,
     fps: u32,
@@ -2877,7 +3012,15 @@ async fn render_transition_rgba(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
-    context.outgoing_zoom_timelines[outgoing_clip_index]
+    let outgoing_zoom = context
+        .outgoing_zoom_timelines
+        .get_mut(outgoing_clip_index)
+        .and_then(Option::as_mut)
+        .ok_or(RenderingError::MissingRecordingSegment {
+            segment: outgoing_clip_index as u32,
+            available: context.render_segments.len(),
+        })?;
+    outgoing_zoom
         .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
 
     let Some(outgoing_frames) = outgoing_frames else {
@@ -2904,7 +3047,7 @@ async fn render_transition_rgba(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        &context.outgoing_zoom_timelines[outgoing_clip_index],
+        outgoing_zoom,
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);
@@ -2937,7 +3080,15 @@ async fn render_transition_nv12_export(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
-    context.outgoing_zoom_timelines[outgoing_clip_index]
+    let outgoing_zoom = context
+        .outgoing_zoom_timelines
+        .get_mut(outgoing_clip_index)
+        .and_then(Option::as_mut)
+        .ok_or(RenderingError::MissingRecordingSegment {
+            segment: outgoing_clip_index as u32,
+            available: context.render_segments.len(),
+        })?;
+    outgoing_zoom
         .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
 
     let Some(outgoing_frames) = outgoing_frames else {
@@ -2964,7 +3115,7 @@ async fn render_transition_nv12_export(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        &context.outgoing_zoom_timelines[outgoing_clip_index],
+        outgoing_zoom,
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);

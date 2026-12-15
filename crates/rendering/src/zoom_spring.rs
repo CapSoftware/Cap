@@ -25,6 +25,8 @@
 //! so sequential playback and seeking produce bit-identical transforms, and
 //! export matches playback by construction.
 
+use std::sync::Arc;
+
 use cap_project::{
     Crop, CursorEvents, ProjectConfiguration, ScreenMovementSpring, TextLayout,
     TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomSide,
@@ -1402,6 +1404,147 @@ impl ZoomSegmentIndex {
     }
 }
 
+const WINDOW_SEED_TOLERANCE: f64 = 1e-7;
+
+fn samples_for_time(timeline_secs: f32) -> usize {
+    let need_ms = (f64::from(timeline_secs).max(0.0)) * 1000.0;
+    ((need_ms / STEP_MS).ceil() as usize).saturating_add(2)
+}
+
+fn spring_decay_rate(spring: ScreenMovementSpring) -> f64 {
+    let mass = f64::from(spring.mass.max(0.001));
+    let stiffness = f64::from(spring.stiffness);
+    if !stiffness.is_finite() || stiffness <= 0.0 {
+        return 0.0;
+    }
+    let omega0 = (stiffness / mass).sqrt();
+    let zeta = f64::from(spring.damping) / (2.0 * (stiffness * mass).sqrt());
+    if !zeta.is_finite() || zeta <= 0.0 {
+        return 0.0;
+    }
+    let rate = if zeta < 1.0 {
+        zeta * omega0
+    } else if zeta > 1.0 {
+        omega0 * (zeta - (zeta * zeta - 1.0).sqrt())
+    } else {
+        omega0
+    };
+    if rate.is_finite() && rate > 0.0 {
+        rate
+    } else {
+        0.0
+    }
+}
+
+/// How much prefix before a requested window a fresh seed needs for its
+/// transient difference from the baseline to fall below
+/// [`WINDOW_SEED_TOLERANCE`]. Springs that do not decay return infinity, which
+/// makes the window simulate from t=0 instead.
+fn window_warmup_secs(spring: ScreenMovementSpring, max_amount: f64) -> f64 {
+    let rate = spring_decay_rate(spring);
+    if rate <= 0.0 || !max_amount.is_finite() || max_amount > 1e6 {
+        return f64::INFINITY;
+    }
+    let bound = 1e4 * (1.0 + max_amount);
+    (bound / WINDOW_SEED_TOLERANCE).ln() / rate + 0.5
+}
+
+/// Timeline range a caller will sample. A windowed timeline only caches
+/// samples through `to_secs`; `from_secs` bounds the prefix warmup so sampling
+/// earlier than `from_secs` is outside its contract.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomTimelineWindow {
+    pub from_secs: f32,
+    pub to_secs: f32,
+}
+
+/// Project-level immutable inputs shared by every per-clip zoom timeline a
+/// render session builds.
+pub struct ZoomProjectPlan {
+    zoom_segments: Arc<[ZoomSegment]>,
+    segment_index: Arc<ZoomSegmentIndex>,
+    transitions: Arc<Vec<SegmentTransition>>,
+    longest_lead_secs: f64,
+    time_map: Arc<[TimeMapSegment]>,
+    time_map_ordered: bool,
+    lead_in_secs: f64,
+    crops: CursorCropMaps,
+    follow: FollowRule,
+    camera_clearance: Option<Arc<CameraClearance>>,
+    spring: ScreenMovementSpring,
+    paced: bool,
+}
+
+impl ZoomProjectPlan {
+    /// Builds the shared immutable plan for one camera layout. Timelines that
+    /// reference the same plan do not copy the segment index, transitions,
+    /// edit map, crop maps, or camera clearance.
+    pub fn for_project(
+        project: &ProjectConfiguration,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+    ) -> Self {
+        Self::from_parts(
+            project
+                .timeline
+                .as_ref()
+                .map(|timeline| timeline.zoom_segments.as_slice())
+                .unwrap_or(&[]),
+            project.timeline.as_ref(),
+            project.screen_movement_spring,
+            CursorCropMaps::from_project(project, screen_size),
+            FollowRule::for_version(project.screen_motion_version),
+            CameraClearance::from_project(project, screen_size, camera_size).map(Arc::new),
+        )
+    }
+
+    fn from_parts(
+        zoom_segments: &[ZoomSegment],
+        timeline: Option<&TimelineConfiguration>,
+        spring: ScreenMovementSpring,
+        crops: CursorCropMaps,
+        follow: FollowRule,
+        camera_clearance: Option<Arc<CameraClearance>>,
+    ) -> Self {
+        let mut zoom_segments = zoom_segments.to_vec();
+        // A clip overlap can collapse a zoom to a point. Even without an active
+        // frame it could attract an early start or slow the previous zoom out.
+        zoom_segments.retain(|segment| can_play(segment) || !requests_pacing(segment));
+        zoom_segments.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
+        let segment_index = ZoomSegmentIndex::new(&zoom_segments);
+        let time_map = if zoom_segments.is_empty() {
+            Vec::new()
+        } else {
+            build_time_map(timeline)
+        };
+        let time_map_ordered = ordered_time_map(&time_map);
+        let base_lead_in = if spring.start_zooms_early {
+            ScreenMovementSpring::EARLY_START_SECS
+        } else {
+            0.0
+        };
+        let (transitions, paced) = segment_transitions(&zoom_segments, spring, base_lead_in);
+        let longest_lead_secs = transitions.iter().fold(0.0f64, |longest, transition| {
+            longest.max(transition.lead_secs)
+        });
+        let lead_in_secs = base_lead_in.max(longest_lead_secs);
+        Self {
+            zoom_segments: zoom_segments.into(),
+            segment_index: Arc::new(segment_index),
+            transitions: Arc::new(transitions),
+            longest_lead_secs,
+            time_map: time_map.into(),
+            time_map_ordered,
+            lead_in_secs,
+            crops,
+            follow,
+            camera_clearance,
+            spring,
+            paced,
+        }
+    }
+}
+
 /// Deterministic, lazily precomputed zoom transform timeline.
 ///
 /// Construction is cheap (clusters only); integration happens on demand via
@@ -1411,25 +1554,27 @@ impl ZoomSegmentIndex {
 pub struct ZoomTransformTimeline {
     samples: Vec<TimelineSample>,
     state: Option<PrecomputeState>,
-    zoom_segments: Vec<ZoomSegment>,
-    segment_index: ZoomSegmentIndex,
+    zoom_segments: Arc<[ZoomSegment]>,
+    segment_index: Arc<ZoomSegmentIndex>,
     /// Parallel to `zoom_segments` (see [`segment_transitions`]).
-    transitions: Vec<SegmentTransition>,
+    transitions: Arc<Vec<SegmentTransition>>,
     /// The longest `lead_secs` of any segment, 0 when none is moved to ahead
     /// of its start.
     longest_lead_secs: f64,
     /// Parallel to `zoom_segments`: prebuilt clusters (RECORDING-time ms) for
     /// Auto segments, `None` for Manual ones.
     clusters: Vec<Option<ZoomClusters>>,
-    time_map: Vec<TimeMapSegment>,
+    time_map: Arc<[TimeMapSegment]>,
     time_map_ordered: bool,
     recording_clip: Option<u32>,
     prefer_outgoing: bool,
     lead_in_secs: f64,
     follow: FollowRule,
-    camera_clearance: Option<CameraClearance>,
+    camera_clearance: Option<Arc<CameraClearance>>,
     /// Total number of samples covering [0, duration] plus one lerp partner.
     total_samples: usize,
+    sample_offset: usize,
+    computed_limit: usize,
 }
 
 struct RecordingClipSelection {
@@ -1477,65 +1622,37 @@ impl ZoomTransformTimeline {
         follow: FollowRule,
         camera_clearance: Option<CameraClearance>,
     ) -> Self {
+        let plan = ZoomProjectPlan::from_parts(
+            zoom_segments,
+            timeline,
+            spring,
+            crops,
+            follow,
+            camera_clearance.map(Arc::new),
+        );
+        Self::new_for_recording_clip_with_plan(&plan, cursor_events, duration_secs, selection, None)
+    }
+
+    fn new_for_recording_clip_with_plan(
+        plan: &ZoomProjectPlan,
+        cursor_events: &CursorEvents,
+        duration_secs: f64,
+        selection: RecordingClipSelection,
+        window: Option<ZoomTimelineWindow>,
+    ) -> Self {
         let RecordingClipSelection {
             recording_clip,
             prefer_outgoing,
         } = selection;
-        let mut zoom_segments = zoom_segments.to_vec();
-        // A clip overlap can collapse a zoom to a point. Even without an active
-        // frame it could attract an early start or slow the previous zoom out.
-        zoom_segments.retain(|segment| can_play(segment) || !requests_pacing(segment));
-        zoom_segments.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
-        let segment_index = ZoomSegmentIndex::new(&zoom_segments);
-        let moves_time_ordered = zoom_segments
-            .iter()
-            .any(|segment| matches!(segment.mode, ZoomMode::Auto))
-            && cursor_events
-                .moves
-                .is_sorted_by(|a, b| a.time_ms <= b.time_ms);
-
-        let time_map = if zoom_segments.is_empty() {
-            Vec::new()
-        } else {
-            build_time_map(timeline)
-        };
-        let time_map_ordered = ordered_time_map(&time_map);
-        let clusters = zoom_segments
-            .iter()
-            .map(|segment| match segment.mode {
-                ZoomMode::Auto => {
-                    let recording_start = map_timeline_to_recording_secs(
-                        &time_map,
-                        segment.start,
-                        recording_clip,
-                        prefer_outgoing,
-                    );
-                    let recording_end = map_timeline_to_recording_secs(
-                        &time_map,
-                        segment.end,
-                        recording_clip,
-                        prefer_outgoing,
-                    )
-                    .max(recording_start);
-                    let cut =
-                        cursor_events_across_cut(&time_map, segment, recording_clip, cursor_events);
-                    let (events, recording_start, recording_end) = match &cut {
-                        Some((events, start, end)) => (events, *start, *end),
-                        None => (cursor_events, recording_start, recording_end),
-                    };
-                    Some(ZoomClusters::new(
-                        events,
-                        moves_time_ordered || cut.is_some(),
-                        recording_start,
-                        recording_end,
-                        segment,
-                        &crops,
-                        follow,
-                    ))
-                }
-                ZoomMode::Manual { .. } => None,
-            })
-            .collect();
+        let zoom_segments = Arc::clone(&plan.zoom_segments);
+        let segment_index = Arc::clone(&plan.segment_index);
+        let transitions = Arc::clone(&plan.transitions);
+        let longest_lead_secs = plan.longest_lead_secs;
+        let time_map = Arc::clone(&plan.time_map);
+        let time_map_ordered = plan.time_map_ordered;
+        let lead_in_secs = plan.lead_in_secs;
+        let follow = plan.follow;
+        let camera_clearance = plan.camera_clearance.clone();
 
         let duration_secs = if duration_secs.is_finite() {
             duration_secs.max(0.0)
@@ -1545,20 +1662,6 @@ impl ZoomTransformTimeline {
         // One sample per step across the duration, plus one trailing sample so
         // a lookup right at the end always has a lerp partner.
         let total_samples = ((duration_secs * 1000.0 / STEP_MS).ceil() as usize).saturating_add(2);
-        let lead_in_secs = if spring.start_zooms_early {
-            ScreenMovementSpring::EARLY_START_SECS
-        } else {
-            0.0
-        };
-        let (transitions, paced) = segment_transitions(&zoom_segments, spring, lead_in_secs);
-        let longest_lead_secs = transitions.iter().fold(0.0f64, |longest, transition| {
-            longest.max(transition.lead_secs)
-        });
-        // The lookup for a segment to lead into is switched on by this being
-        // positive. A hand-over leads into the next zoom whether or not zooms
-        // start early, so it counts here too; without one this is the early
-        // start's own lead.
-        let lead_in_secs = lead_in_secs.max(longest_lead_secs);
         if zoom_segments.is_empty() {
             return Self {
                 samples: Vec::new(),
@@ -1567,7 +1670,7 @@ impl ZoomTransformTimeline {
                 segment_index,
                 transitions,
                 longest_lead_secs,
-                clusters,
+                clusters: Vec::new(),
                 time_map,
                 time_map_ordered,
                 recording_clip,
@@ -1576,14 +1679,53 @@ impl ZoomTransformTimeline {
                 follow,
                 camera_clearance,
                 total_samples: 1,
+                sample_offset: 0,
+                computed_limit: 1,
             };
         }
 
-        let spring_config = SpringMassDamperSimulationConfig {
-            tension: spring.stiffness,
-            mass: spring.mass,
-            friction: spring.damping,
+        let window = window.map(|window| {
+            let from_secs = if window.from_secs.is_finite() {
+                window.from_secs.max(0.0)
+            } else {
+                0.0
+            };
+            let to_secs = if window.to_secs.is_finite() {
+                window.to_secs.max(0.0)
+            } else {
+                duration_secs as f32
+            };
+            ZoomTimelineWindow {
+                from_secs,
+                to_secs: to_secs.max(from_secs),
+            }
+        });
+        let window_limit = window.map_or(total_samples, |window| {
+            samples_for_time(window.to_secs).min(total_samples)
+        });
+        let windowed_prefix = window.is_some() && !plan.paced;
+        // Paced segments change the integration rate based on state, so their
+        // prefix is never rewound: only state-blind decay makes the warmup
+        // seed equivalent within tolerance.
+        let start_step = if windowed_prefix && let Some(window) = window {
+            let first = f64::from(window.from_secs);
+            let max_amount = zoom_segments
+                .iter()
+                .filter(|segment| segment.amount.is_finite())
+                .fold(1.0f64, |max, segment| max.max(segment.amount.max(1.0)));
+            let warmup = window_warmup_secs(plan.spring, max_amount);
+            if warmup.is_finite() && first > warmup {
+                let step = ((first - warmup) * 1000.0 / STEP_MS).floor() as usize;
+                step.min(window_limit.saturating_sub(2)).max(1)
+            } else {
+                0
+            }
+        } else {
+            0
         };
+        let computed_limit = window_limit
+            .max((start_step + 2).min(total_samples))
+            .min(total_samples);
 
         let mut timeline = Self {
             samples: Vec::new(),
@@ -1592,7 +1734,7 @@ impl ZoomTransformTimeline {
             segment_index,
             transitions,
             longest_lead_secs,
-            clusters,
+            clusters: Vec::new(),
             time_map,
             time_map_ordered,
             recording_clip,
@@ -1601,15 +1743,33 @@ impl ZoomTransformTimeline {
             follow,
             camera_clearance,
             total_samples,
+            sample_offset: start_step,
+            computed_limit,
         };
 
-        timeline.wait_for_the_pointer(cursor_events, &crops, spring);
+        let cluster_range = windowed_prefix.then(|| {
+            let start_secs = start_step as f64 * STEP_MS / 1000.0;
+            let end_secs = (computed_limit.saturating_sub(1)) as f64 * STEP_MS / 1000.0;
+            let margin =
+                timeline.longest_lead_secs.max(INSTANT_SNAP_WINDOW_SECS) + STEP_MS / 1000.0 * 2.0;
+            (start_secs - margin, end_secs + margin)
+        });
+        timeline.fill_clusters(cursor_events, &plan.crops, plan.follow, cluster_range);
+        timeline.wait_for_the_pointer(cursor_events, &plan.crops, plan.spring);
 
-        // Seed the simulations at rest on the t=0 target so the very first
-        // frame is already correct and `samples` is never empty.
-        // Seeded without the lead-in: a zoom starting within it still has to
-        // animate in from the unzoomed opening frame.
-        let initial = timeline.targets_with_lead(0.0, XY::new(0.5, 0.5), 0.0);
+        let spring_config = SpringMassDamperSimulationConfig {
+            tension: plan.spring.stiffness,
+            mass: plan.spring.mass,
+            friction: plan.spring.damping,
+        };
+        let start_secs = start_step as f64 * STEP_MS / 1000.0;
+        let initial = if start_step == 0 {
+            // Seeded without the lead-in: a zoom starting within it still has to
+            // animate in from the unzoomed opening frame.
+            timeline.targets_with_lead(0.0, XY::new(0.5, 0.5), 0.0)
+        } else {
+            timeline.targets_with_lead(start_secs, XY::new(0.5, 0.5), timeline.lead_in_secs)
+        };
         let mut center_sim = SpringMassDamperSimulation::new(spring_config);
         center_sim.set_position(initial.center);
         center_sim.set_velocity(XY::new(0.0, 0.0));
@@ -1629,7 +1789,7 @@ impl ZoomTransformTimeline {
             activity: initial.activity.clamp(0.0, 1.0),
             snapped: false,
         });
-        let pace = paced.then(|| {
+        let pace = plan.paced.then(|| {
             Pace::new(
                 spring_config,
                 initial.segment,
@@ -1644,6 +1804,64 @@ impl ZoomTransformTimeline {
             pace,
         });
         timeline
+    }
+
+    fn fill_clusters(
+        &mut self,
+        cursor_events: &CursorEvents,
+        crops: &CursorCropMaps,
+        follow: FollowRule,
+        range: Option<(f64, f64)>,
+    ) {
+        let moves_time_ordered = self
+            .zoom_segments
+            .iter()
+            .any(|segment| matches!(segment.mode, ZoomMode::Auto))
+            && cursor_events
+                .moves
+                .is_sorted_by(|a, b| a.time_ms <= b.time_ms);
+        let mut clusters = Vec::with_capacity(self.zoom_segments.len());
+        for segment in self.zoom_segments.iter() {
+            let relevant =
+                range.is_none_or(|(start, end)| segment.end >= start && segment.start <= end);
+            if !relevant || matches!(segment.mode, ZoomMode::Manual { .. }) {
+                clusters.push(None);
+                continue;
+            }
+            let recording_start = map_timeline_to_recording_secs(
+                &self.time_map,
+                segment.start,
+                self.recording_clip,
+                self.prefer_outgoing,
+            );
+            let recording_end = map_timeline_to_recording_secs(
+                &self.time_map,
+                segment.end,
+                self.recording_clip,
+                self.prefer_outgoing,
+            )
+            .max(recording_start);
+            let cut = cursor_events_across_cut(
+                &self.time_map,
+                segment,
+                self.recording_clip,
+                cursor_events,
+            );
+            let (events, recording_start, recording_end) = match &cut {
+                Some((events, start, end)) => (events, *start, *end),
+                None => (cursor_events, recording_start, recording_end),
+            };
+            clusters.push(Some(ZoomClusters::new(
+                events,
+                moves_time_ordered || cut.is_some(),
+                recording_start,
+                recording_end,
+                segment,
+                crops,
+                follow,
+            )));
+        }
+        self.clusters = clusters;
     }
 
     /// Whether a project edit can keep zoom samples for unchanged recording
@@ -1747,6 +1965,103 @@ impl ZoomTransformTimeline {
         )
     }
 
+    /// Windowed constructor for exporters and one-off preview frames. Unpaced
+    /// projects simulate only a bounded warmup prefix plus the window (within
+    /// `WINDOW_SEED_TOLERANCE` of full precompute); paced projects fall back to
+    /// an exact prefix from t=0.
+    pub fn from_project_for_clip_in_window(
+        project: &ProjectConfiguration,
+        cursor_events: &CursorEvents,
+        duration_secs: f64,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+        recording_clip: u32,
+        window: ZoomTimelineWindow,
+    ) -> Self {
+        let plan = ZoomProjectPlan::for_project(project, screen_size, camera_size);
+        Self::from_project_for_clip_with_plan_in_window(
+            &plan,
+            cursor_events,
+            duration_secs,
+            recording_clip,
+            window,
+        )
+    }
+
+    /// Outgoing-transition counterpart of
+    /// [`Self::from_project_for_clip_in_window`].
+    pub fn from_project_for_outgoing_clip_in_window(
+        project: &ProjectConfiguration,
+        cursor_events: &CursorEvents,
+        duration_secs: f64,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+        recording_clip: u32,
+        window: ZoomTimelineWindow,
+    ) -> Self {
+        let plan = ZoomProjectPlan::for_project(project, screen_size, camera_size);
+        Self::from_project_for_outgoing_clip_with_plan_in_window(
+            &plan,
+            cursor_events,
+            duration_secs,
+            recording_clip,
+            window,
+        )
+    }
+
+    /// Windowed incoming timeline sharing a prebuilt [`ZoomProjectPlan`].
+    pub fn from_project_for_clip_with_plan_in_window(
+        plan: &ZoomProjectPlan,
+        cursor_events: &CursorEvents,
+        duration_secs: f64,
+        recording_clip: u32,
+        window: ZoomTimelineWindow,
+    ) -> Self {
+        Self::new_for_recording_clip_with_plan(
+            plan,
+            cursor_events,
+            duration_secs,
+            RecordingClipSelection {
+                recording_clip: Some(recording_clip),
+                prefer_outgoing: false,
+            },
+            Some(window),
+        )
+    }
+
+    /// Windowed outgoing timeline sharing a prebuilt [`ZoomProjectPlan`].
+    pub fn from_project_for_outgoing_clip_with_plan_in_window(
+        plan: &ZoomProjectPlan,
+        cursor_events: &CursorEvents,
+        duration_secs: f64,
+        recording_clip: u32,
+        window: ZoomTimelineWindow,
+    ) -> Self {
+        Self::new_for_recording_clip_with_plan(
+            plan,
+            cursor_events,
+            duration_secs,
+            RecordingClipSelection {
+                recording_clip: Some(recording_clip),
+                prefer_outgoing: true,
+            },
+            Some(window),
+        )
+    }
+
+    #[cfg(test)]
+    fn precomputed_sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    #[cfg(test)]
+    fn built_cluster_count(&self) -> usize {
+        self.clusters
+            .iter()
+            .filter(|cluster| cluster.is_some())
+            .count()
+    }
+
     fn from_project_for_recording_clip(
         project: &ProjectConfiguration,
         cursor_events: &CursorEvents,
@@ -1756,23 +2071,16 @@ impl ZoomTransformTimeline {
         recording_clip: Option<u32>,
         prefer_outgoing: bool,
     ) -> Self {
-        Self::new_for_recording_clip(
-            project
-                .timeline
-                .as_ref()
-                .map(|t| t.zoom_segments.as_slice())
-                .unwrap_or(&[]),
-            project.timeline.as_ref(),
+        let plan = ZoomProjectPlan::for_project(project, screen_size, camera_size);
+        Self::new_for_recording_clip_with_plan(
+            &plan,
             cursor_events,
-            project.screen_movement_spring,
             duration_secs,
-            CursorCropMaps::from_project(project, screen_size),
             RecordingClipSelection {
                 recording_clip,
                 prefer_outgoing,
             },
-            FollowRule::for_version(project.screen_motion_version),
-            CameraClearance::from_project(project, screen_size, camera_size),
+            None,
         )
     }
 
@@ -1783,12 +2091,11 @@ impl ZoomTransformTimeline {
         if self.state.is_none() {
             return;
         }
-        let need_ms = (f64::from(timeline_secs).max(0.0)) * 1000.0;
-        // +2: floor index plus its lerp partner.
-        let need_samples = ((need_ms / STEP_MS).ceil() as usize)
-            .saturating_add(2)
-            .min(self.total_samples);
-        while self.samples.len() < need_samples && self.state.is_some() {
+        let need_samples = samples_for_time(timeline_secs)
+            .min(self.total_samples)
+            .min(self.computed_limit);
+        let dense_need = need_samples.saturating_sub(self.sample_offset);
+        while self.samples.len() < dense_need && self.state.is_some() {
             self.advance_one_step();
         }
     }
@@ -1805,20 +2112,20 @@ impl ZoomTransformTimeline {
     /// safe for the render hot path. Times outside the precomputed range clamp
     /// to the nearest cached sample.
     pub fn sample(&self, timeline_secs: f32) -> InterpolatedZoom {
-        let Some(last) = self.samples.len().checked_sub(1) else {
+        let Some(last_dense) = self.samples.len().checked_sub(1) else {
             return InterpolatedZoom {
                 t: 0.0,
                 bounds: SegmentBounds::default(),
             };
         };
-
+        let last = self.sample_offset + last_dense;
         let pos = (f64::from(timeline_secs).max(0.0)) * 1000.0 / STEP_MS;
-        let idx = (pos as usize).min(last);
+        let idx = (pos as usize).clamp(self.sample_offset, last);
         let next = (idx + 1).min(last);
         let frac = (pos - idx as f64).clamp(0.0, 1.0) as f32;
 
-        let a = self.samples[idx];
-        let b = self.samples[next];
+        let a = self.samples[idx - self.sample_offset];
+        let b = self.samples[next - self.sample_offset];
 
         let amount = a.amount + (b.amount - a.amount) * frac;
         let center_x = a.center.x + (b.center.x - a.center.x) * frac;
@@ -1841,11 +2148,12 @@ impl ZoomTransformTimeline {
         if self.samples.is_empty() {
             return false;
         }
-        let last = self.samples.len() - 1;
+        let last = self.sample_offset + self.samples.len() - 1;
         let lo_ms = f64::from(from_secs.min(to_secs)).max(0.0) * 1000.0;
         let hi_ms = f64::from(from_secs.max(to_secs)).max(0.0) * 1000.0;
-        let lo = ((lo_ms / STEP_MS) as usize).min(last);
-        let hi = ((hi_ms / STEP_MS).ceil() as usize).min(last);
+        let lo = ((lo_ms / STEP_MS) as usize).clamp(self.sample_offset, last) - self.sample_offset;
+        let hi = ((hi_ms / STEP_MS).ceil() as usize).clamp(self.sample_offset, last)
+            - self.sample_offset;
         self.samples[lo..=hi].iter().any(|s| s.snapped)
     }
 
@@ -1855,7 +2163,7 @@ impl ZoomTransformTimeline {
         };
         let held_center = state.held_center_target;
 
-        let step_index = self.samples.len();
+        let step_index = self.sample_offset + self.samples.len();
         let step_secs = step_index as f64 * STEP_MS / 1000.0;
         let targets = self.targets_at(step_secs, held_center);
 
@@ -1903,7 +2211,7 @@ impl ZoomTransformTimeline {
             snapped,
         });
 
-        if self.samples.len() >= self.total_samples {
+        if self.sample_offset + self.samples.len() >= self.computed_limit {
             self.state = None;
         }
     }
@@ -1986,10 +2294,13 @@ impl ZoomTransformTimeline {
             }
             // Asked for with nothing led into, the targets part-way through
             // the gap are the framing the camera keeps.
-            let join_lead = std::mem::replace(&mut self.transitions[index].lead_secs, -1.0);
+            let join_lead = std::mem::replace(
+                &mut Arc::make_mut(&mut self.transitions)[index].lead_secs,
+                -1.0,
+            );
             let kept = self.targets_at(ends + across / 2.0, XY::new(0.5, 0.5));
             if kept.segment != Some(index - 1) {
-                self.transitions[index].lead_secs = join_lead;
+                Arc::make_mut(&mut self.transitions)[index].lead_secs = join_lead;
                 continue;
             }
             let picture = KeptPicture::new(&kept);
@@ -2006,9 +2317,10 @@ impl ZoomTransformTimeline {
                 // The move in has from where it starts to the end of the
                 // segment to land in.
                 let to_land = spring_landing_secs(spring) / (next.end - next.start + lead);
-                self.transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
+                Arc::make_mut(&mut self.transitions)[index].into =
+                    chosen.max(to_land.min(1.0)) as f32;
             }
-            self.transitions[index].lead_secs = lead;
+            Arc::make_mut(&mut self.transitions)[index].lead_secs = lead;
         }
     }
 
@@ -6211,6 +6523,649 @@ mod tests {
                         "{rule:?}: no frame falls between the two steps around an instant cut"
                     );
                 }
+            }
+        }
+    }
+
+    struct TestRng(u64);
+
+    impl TestRng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn range(&mut self, low: f64, high: f64) -> f64 {
+            low + (high - low) * self.unit()
+        }
+    }
+
+    fn random_cursor(seed: u64, span_secs: f64) -> CursorEvents {
+        let mut rng = TestRng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1));
+        let count = 60 + (rng.next() % 80) as usize;
+        let mut moves: Vec<CursorMoveEvent> = (0..count)
+            .map(|index| {
+                let t = index as f64 * span_secs * 1000.0 / count as f64;
+                move_event(t, rng.unit(), rng.unit())
+            })
+            .collect();
+        moves.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        CursorEvents {
+            moves,
+            clicks: (0..5)
+                .map(|index| click_event(index as f64 * 900.0 + 123.0))
+                .collect(),
+        }
+    }
+
+    fn random_window_project(
+        seed: u64,
+    ) -> (
+        ProjectConfiguration,
+        Vec<CursorEvents>,
+        f64,
+        XY<u32>,
+        Option<XY<u32>>,
+    ) {
+        let mut rng = TestRng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d).max(1));
+        let recording_clips = 2usize;
+        let clips = 2 + (rng.next() % 4) as usize;
+        let mut segments = Vec::with_capacity(clips);
+        let mut max_source_end = 0.0f64;
+        for _ in 0..clips {
+            let recording_clip = (rng.next() % recording_clips as u64) as u32;
+            let start = rng.range(0.0, 4.0);
+            let length = rng.range(1.0, 4.0);
+            let timescale = [0.5, 1.0, 1.5, 2.0][(rng.next() % 4) as usize];
+            max_source_end = max_source_end.max(start + length);
+            segments.push(TimelineSegment {
+                recording_clip,
+                timescale,
+                start,
+                end: start + length,
+                ..Default::default()
+            });
+        }
+        let duration = segments.iter().map(TimelineSegment::duration).sum::<f64>();
+        let zoom_count = 5 + (rng.next() % 9) as usize;
+        let mut zooms = Vec::with_capacity(zoom_count);
+        for _ in 0..zoom_count {
+            let start = rng.range(0.0, (duration - 0.1).max(0.1));
+            let length = rng.range(0.05, (duration - start).max(0.05));
+            let end = (start + length).min(duration);
+            let amount = rng.range(1.1, 4.0);
+            let mut segment = if rng.next() % 3 == 0 {
+                manual_segment(start, end, amount, rng.unit(), rng.unit())
+            } else {
+                auto_segment(start, end, amount)
+            };
+            let instant = rng.next() % 6 == 0;
+            let set_in = rng.next() % 7 == 0;
+            let set_out = rng.next() % 9 == 0;
+            let cut_in = rng.next() % 11 == 0;
+            let cut_out = rng.next() % 13 == 0;
+            if instant {
+                segment.instant_animation = true;
+            } else {
+                if set_in {
+                    let speed = [0.3, 0.5, 1.5, 2.5][rng.next() as usize % 4];
+                    segment.set_transition_speed(ZoomSide::In, speed);
+                    segment.separate_transition_speeds = true;
+                }
+                if set_out {
+                    let speed = [0.4, 0.75, 2.0][rng.next() as usize % 3];
+                    segment.set_transition_speed(ZoomSide::Out, speed);
+                    segment.separate_transition_speeds = true;
+                }
+                if cut_in {
+                    segment.set_cut(ZoomSide::In, true);
+                }
+                if cut_out {
+                    segment.set_cut(ZoomSide::Out, true);
+                }
+            }
+            zooms.push(segment);
+        }
+        let mut project = project_with_crop_styles(zooms, Vec::new());
+        let timeline = project.timeline.as_mut().expect("timeline");
+        timeline.segments = segments;
+        if rng.next() % 3 == 0 {
+            let crop = Some(Crop {
+                position: XY::new(40, 60),
+                size: XY::new(800, 600),
+            });
+            timeline
+                .style_segments
+                .push(crop_style(0.5, duration * 0.6, 0, crop));
+        }
+        if rng.next() % 4 == 0 {
+            project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION;
+        }
+        if rng.next() % 3 == 0 {
+            project.screen_movement_spring = ScreenMovementSpring::NEW_PROJECT;
+        }
+        if rng.next() % 5 == 0 {
+            project.screen_movement_spring = ScreenMovementSpring {
+                stiffness: 80.0,
+                damping: 22.0,
+                mass: 2.0,
+                start_zooms_early: true,
+            };
+        }
+        let screen = XY::new(1920, 1080);
+        let camera = (rng.next() % 2 == 0).then_some(XY::new(1280, 720));
+        let cursors = (0..recording_clips)
+            .map(|clip| random_cursor(seed * 17 + clip as u64 + 1, max_source_end + 1.0))
+            .collect();
+        (project, cursors, duration, screen, camera)
+    }
+
+    fn assert_zoom_matches(
+        label: &str,
+        actual: InterpolatedZoom,
+        expected: InterpolatedZoom,
+        tolerance: f64,
+    ) {
+        let close = |a: f64, b: f64| {
+            if a.is_nan() && b.is_nan() {
+                true
+            } else {
+                (a - b).abs() <= tolerance
+            }
+        };
+        assert!(
+            close(actual.t, expected.t),
+            "{label}: t {} vs {}",
+            actual.t,
+            expected.t
+        );
+        for (name, a, b) in [
+            ("tl.x", actual.bounds.top_left.x, expected.bounds.top_left.x),
+            ("tl.y", actual.bounds.top_left.y, expected.bounds.top_left.y),
+            (
+                "br.x",
+                actual.bounds.bottom_right.x,
+                expected.bounds.bottom_right.x,
+            ),
+            (
+                "br.y",
+                actual.bounds.bottom_right.y,
+                expected.bounds.bottom_right.y,
+            ),
+        ] {
+            assert!(close(a, b), "{label}: {name} {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn windowed_timelines_match_full_simulation_over_random_projects_and_windows() {
+        const FPS: u32 = 30;
+        for seed in 1..=12u64 {
+            let (project, cursors, duration, screen, camera) = random_window_project(seed);
+            let total_frames = (duration * f64::from(FPS)).ceil() as u32;
+            for clip in 0..cursors.len() {
+                let plan = ZoomProjectPlan::for_project(&project, screen, camera);
+                let paced = plan.paced;
+                for outgoing in [false, true] {
+                    let mut eager = if outgoing {
+                        ZoomTransformTimeline::from_project_for_outgoing_clip(
+                            &project,
+                            &cursors[clip],
+                            duration,
+                            screen,
+                            camera,
+                            clip as u32,
+                        )
+                    } else {
+                        ZoomTransformTimeline::from_project_for_clip(
+                            &project,
+                            &cursors[clip],
+                            duration,
+                            screen,
+                            camera,
+                            clip as u32,
+                        )
+                    };
+                    eager.precompute();
+                    let window_count = 3u32;
+                    for chunk in 0..window_count {
+                        let start_frame = total_frames * chunk / window_count;
+                        let end_frame =
+                            (total_frames * (chunk + 1) / window_count).max(start_frame + 1);
+                        let from = ((start_frame as f64 / f64::from(FPS)) - 2.0 / f64::from(FPS))
+                            .max(0.0) as f32;
+                        let to = (end_frame as f32) / FPS as f32;
+                        let window = ZoomTimelineWindow {
+                            from_secs: from,
+                            to_secs: to,
+                        };
+                        let mut windowed = if outgoing {
+                            ZoomTransformTimeline::from_project_for_outgoing_clip_with_plan_in_window(
+                                &plan,
+                                &cursors[clip],
+                                duration,
+                                clip as u32,
+                                window,
+                            )
+                        } else {
+                            ZoomTransformTimeline::from_project_for_clip_with_plan_in_window(
+                                &plan,
+                                &cursors[clip],
+                                duration,
+                                clip as u32,
+                                window,
+                            )
+                        };
+                        for frame in start_frame..end_frame.min(total_frames) {
+                            let ensure = (frame as f32 + 1.0) / FPS as f32;
+                            windowed.ensure_precomputed_until(ensure);
+                            let time = frame as f32 / FPS as f32;
+                            let prev = if frame == 0 {
+                                0.0
+                            } else {
+                                (frame - 1) as f32 / FPS as f32
+                            };
+                            let label = format!(
+                                "seed {seed} clip {clip} outgoing {outgoing} frame {frame}"
+                            );
+                            assert_zoom_matches(
+                                &label,
+                                windowed.sample(time),
+                                eager.sample(time),
+                                if paced { 0.0 } else { 1e-6 },
+                            );
+                            assert_zoom_matches(
+                                &format!("{label} prev"),
+                                windowed.sample(prev),
+                                eager.sample(prev),
+                                if paced { 0.0 } else { 1e-6 },
+                            );
+                            assert_eq!(
+                                windowed.snapped_within(prev, time),
+                                eager.snapped_within(prev, time),
+                                "{label} snapped"
+                            );
+                        }
+                        for time in [from, (from + to) * 0.5, to, from.midpoint(to)] {
+                            if time >= 0.0 && f64::from(time) <= duration {
+                                assert_zoom_matches(
+                                    &format!(
+                                        "seek seed {seed} clip {clip} outgoing {outgoing} at {time}"
+                                    ),
+                                    windowed.sample(time),
+                                    eager.sample(time),
+                                    if paced { 0.0 } else { 1e-6 },
+                                );
+                            }
+                        }
+                        if !paced && start_frame > 0 {
+                            assert!(
+                                windowed.precomputed_sample_count()
+                                    < eager.precomputed_sample_count(),
+                                "seed {seed} clip {clip} chunk {chunk}: windowed {} vs eager {}",
+                                windowed.precomputed_sample_count(),
+                                eager.precomputed_sample_count()
+                            );
+                            assert!(
+                                windowed.built_cluster_count() <= eager.built_cluster_count(),
+                                "seed {seed} clip {clip} chunk {chunk}: clusters {} vs {}",
+                                windowed.built_cluster_count(),
+                                eager.built_cluster_count()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn export_windows_cover_only_frames_in_the_requested_chunks() {
+        use crate::FrameWindows;
+        let (project, cursors, duration, screen, camera) = random_window_project(7);
+        let fps = 30u32;
+        let total_frames = (duration * f64::from(fps)).ceil() as u32;
+        let chunks = 4u32;
+        let mut eager = ZoomTransformTimeline::from_project_for_clip(
+            &project,
+            &cursors[0],
+            duration,
+            screen,
+            camera,
+            0,
+        );
+        eager.precompute();
+        let plan = ZoomProjectPlan::for_project(&project, screen, camera);
+        for chunk in 0..chunks {
+            let start = total_frames * chunk / chunks;
+            let end = total_frames * (chunk + 1) / chunks;
+            let windows = FrameWindows::new(vec![start..end]);
+            let (incoming, _outgoing) =
+                crate::zoom_timeline_windows(&project, fps, &windows, cursors.len());
+            let Some(window) = incoming[0] else { continue };
+            let mut timeline = ZoomTransformTimeline::from_project_for_clip_with_plan_in_window(
+                &plan,
+                &cursors[0],
+                duration,
+                0,
+                window,
+            );
+            for frame in start..end {
+                let time_f64 = frame as f64 / f64::from(fps);
+                let Some((_, clip)) = crate::timeline_frame_range(&project, time_f64) else {
+                    continue;
+                };
+                if clip != 0 {
+                    continue;
+                }
+                timeline.ensure_precomputed_until((frame as f32 + 1.0) / fps as f32);
+                let time = frame as f32 / fps as f32;
+                assert_zoom_matches(
+                    &format!("chunk {chunk} frame {frame}"),
+                    timeline.sample(time),
+                    eager.sample(time),
+                    if plan.paced { 0.0 } else { 1e-6 },
+                );
+            }
+        }
+    }
+
+    fn synthetic_clip_project(clips: usize) -> (ProjectConfiguration, Vec<CursorEvents>, f64) {
+        let duration = 3600.0f64;
+        let clip_len = duration / clips as f64;
+        let mut segments = Vec::with_capacity(clips);
+        let mut zooms = Vec::with_capacity(clips);
+        let mut cursors = Vec::with_capacity(clips);
+        for clip in 0..clips {
+            let start = clip as f64 * clip_len;
+            segments.push(TimelineSegment {
+                recording_clip: clip as u32,
+                timescale: 1.0,
+                start: 0.0,
+                end: clip_len,
+                name: None,
+                speed_audio_mode: None,
+                volume: None,
+                hide_cursor: None,
+                voice_eq: None,
+            });
+            zooms.push(auto_segment(
+                start + clip_len * 0.05,
+                start + clip_len * 0.95,
+                2.0,
+            ));
+            let moves = (0..(clip_len * 30.0) as usize)
+                .map(|index| {
+                    let t_ms = index as f64 * 1000.0 / 30.0;
+                    move_event(
+                        t_ms,
+                        ((index as f64 * 0.07 + clip as f64 * 0.13).sin() + 1.0) / 2.0,
+                        ((index as f64 * 0.05 + clip as f64 * 0.11).cos() + 1.0) / 2.0,
+                    )
+                })
+                .collect();
+            cursors.push(CursorEvents {
+                moves,
+                clicks: Vec::new(),
+            });
+        }
+        let mut project = project_with_crop_styles(zooms, Vec::new());
+        project.timeline.as_mut().expect("timeline").segments = segments;
+        (project, cursors, duration)
+    }
+
+    #[test]
+    fn export_windows_include_outgoing_transition_clips() {
+        use crate::FrameWindows;
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    {"recordingClip": 0, "start": 0.0, "end": 4.0, "timescale": 1.0},
+                    {"recordingClip": 1, "start": 0.0, "end": 4.0, "timescale": 1.0}
+                ],
+                "transitions": [
+                    {"segmentIndex": 1, "type": "cross-fade", "duration": 0.6}
+                ],
+                "zoomSegments": [
+                    {"start": 0.0, "end": 3.0, "amount": 2.0, "mode": "auto"},
+                    {"start": 3.5, "end": 6.0, "amount": 1.8,
+                     "mode": {"manual": {"x": 0.3, "y": 0.7}}}
+                ]
+            }
+        }))
+        .expect("project");
+        let duration = project.timeline.as_ref().expect("timeline").duration();
+        let fps = 30u32;
+        let total_frames = (duration * f64::from(fps)).ceil() as u32;
+        let screen = XY::new(1920, 1080);
+        let cursors = vec![random_cursor(3, 10.0), random_cursor(4, 10.0)];
+        let eager_incoming: Vec<_> = (0..2)
+            .map(|clip| {
+                let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+                    &project,
+                    &cursors[clip],
+                    duration,
+                    screen,
+                    None,
+                    clip as u32,
+                );
+                timeline.precompute();
+                timeline
+            })
+            .collect();
+        let eager_outgoing: Vec<_> = (0..2)
+            .map(|clip| {
+                let mut timeline = ZoomTransformTimeline::from_project_for_outgoing_clip(
+                    &project,
+                    &cursors[clip],
+                    duration,
+                    screen,
+                    None,
+                    clip as u32,
+                );
+                timeline.precompute();
+                timeline
+            })
+            .collect();
+        let plan = ZoomProjectPlan::for_project(&project, screen, None);
+        let mut saw_transition = false;
+        for chunk in 0..4u32 {
+            let start = total_frames * chunk / 4;
+            let end = total_frames * (chunk + 1) / 4;
+            let windows = FrameWindows::new(vec![start..end]);
+            let (incoming, outgoing) = crate::zoom_timeline_windows(&project, fps, &windows, 2);
+            for clip in 0..2usize {
+                if let Some(window) = incoming[clip] {
+                    let mut timeline =
+                        ZoomTransformTimeline::from_project_for_clip_with_plan_in_window(
+                            &plan,
+                            &cursors[clip],
+                            duration,
+                            clip as u32,
+                            window,
+                        );
+                    for frame in start..end {
+                        timeline.ensure_precomputed_until((frame as f32 + 1.0) / fps as f32);
+                        let time = frame as f32 / fps as f32;
+                        assert_zoom_matches(
+                            &format!("incoming clip {clip} chunk {chunk} frame {frame}"),
+                            timeline.sample(time),
+                            eager_incoming[clip].sample(time),
+                            if plan.paced { 0.0 } else { 1e-6 },
+                        );
+                    }
+                }
+                if let Some(window) = outgoing[clip] {
+                    let mut timeline =
+                        ZoomTransformTimeline::from_project_for_outgoing_clip_with_plan_in_window(
+                            &plan,
+                            &cursors[clip],
+                            duration,
+                            clip as u32,
+                            window,
+                        );
+                    for frame in start..end {
+                        let frame_time = f64::from(frame) / f64::from(fps);
+                        let transition = project
+                            .timeline
+                            .as_ref()
+                            .and_then(|timeline| timeline.get_frame_mapping(frame_time));
+                        let is_outgoing = matches!(
+                            transition,
+                            Some(cap_project::TimelineFrameMapping::Transition {
+                                outgoing: source,
+                                ..
+                            }) if source.segment.recording_clip == clip as u32
+                        );
+                        if !is_outgoing {
+                            continue;
+                        }
+                        saw_transition = true;
+                        timeline.ensure_precomputed_until((frame as f32 + 1.0) / fps as f32);
+                        let time = frame as f32 / fps as f32;
+                        let prev = (time - 1.0 / fps as f32).max(0.0);
+                        assert_zoom_matches(
+                            &format!("outgoing clip {clip} chunk {chunk} frame {frame}"),
+                            timeline.sample(time),
+                            eager_outgoing[clip].sample(time),
+                            if plan.paced { 0.0 } else { 1e-6 },
+                        );
+                        assert_zoom_matches(
+                            &format!("outgoing prev clip {clip} chunk {chunk} frame {frame}"),
+                            timeline.sample(prev),
+                            eager_outgoing[clip].sample(prev),
+                            if plan.paced { 0.0 } else { 1e-6 },
+                        );
+                    }
+                }
+            }
+        }
+        assert!(saw_transition, "transition frames were not exercised");
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_zoom_timeline_clip_fanout() {
+        use std::time::Instant;
+
+        let screen = XY::new(1920, 1080);
+        let fps = 30u32;
+        println!(
+            "| clips | path | chunk | timelines | clusters | simulated samples | chunk ms | max single-ensure ms |"
+        );
+        println!("| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for clips in [100usize, 1000] {
+            let (project, cursors, duration) = synthetic_clip_project(clips);
+            let clip_len = duration / clips as f64;
+            let chunk_ranges: Vec<(usize, usize)> = (0..4)
+                .map(|chunk| {
+                    let start_clip = clips * chunk / 4;
+                    let end_clip = clips * (chunk + 1) / 4;
+                    (start_clip, end_clip)
+                })
+                .collect();
+            for before in [true, false] {
+                let mut total_clusters = 0usize;
+                let mut total_samples = 0usize;
+                let mut total_timelines = 0usize;
+                let mut total_ms = 0.0;
+                let mut chunk_summaries = Vec::new();
+                for (chunk, (start_clip, end_clip)) in chunk_ranges.iter().enumerate() {
+                    let start = Instant::now();
+                    let plan = if before {
+                        None
+                    } else {
+                        Some(ZoomProjectPlan::for_project(&project, screen, None))
+                    };
+                    let mut max_ensure_ms = 0.0f64;
+                    let mut chunk_clusters = 0usize;
+                    let mut chunk_samples = 0usize;
+                    let mut chunk_timelines = 0usize;
+                    if before {
+                        for clip in 0..clips {
+                            let t0 = Instant::now();
+                            let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+                                &project,
+                                &cursors[clip],
+                                duration,
+                                screen,
+                                None,
+                                clip as u32,
+                            );
+                            chunk_timelines += 1;
+                            chunk_clusters += timeline.built_cluster_count();
+                            if (*start_clip..*end_clip).contains(&clip) {
+                                timeline.ensure_precomputed_until(
+                                    (clip as f64 * clip_len + clip_len) as f32,
+                                );
+                                max_ensure_ms =
+                                    max_ensure_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+                                chunk_samples += timeline.precomputed_sample_count();
+                            }
+                        }
+                    } else {
+                        let plan = plan.as_ref().expect("plan");
+                        let to = (*end_clip as f64 * clip_len) as f32;
+                        for clip in *start_clip..*end_clip {
+                            let t0 = Instant::now();
+                            let clip_start = clip as f64 * clip_len;
+                            let from = (clip_start - 2.0 / f64::from(fps)).max(0.0) as f32;
+                            let clip_end = ((clip + 1) as f64 * clip_len) as f32;
+                            let window = ZoomTimelineWindow {
+                                from_secs: from,
+                                to_secs: to.min(clip_end),
+                            };
+                            let mut timeline =
+                                ZoomTransformTimeline::from_project_for_clip_with_plan_in_window(
+                                    plan,
+                                    &cursors[clip],
+                                    duration,
+                                    clip as u32,
+                                    window,
+                                );
+                            chunk_timelines += 1;
+                            chunk_clusters += timeline.built_cluster_count();
+                            timeline
+                                .ensure_precomputed_until(((clip + 1) as f64 * clip_len) as f32);
+                            max_ensure_ms = max_ensure_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+                            chunk_samples += timeline.precomputed_sample_count();
+                        }
+                    }
+                    let chunk_ms = start.elapsed().as_secs_f64() * 1000.0;
+                    total_ms += chunk_ms;
+                    total_clusters += chunk_clusters;
+                    total_samples += chunk_samples;
+                    total_timelines += chunk_timelines;
+                    chunk_summaries.push((
+                        chunk,
+                        chunk_timelines,
+                        chunk_clusters,
+                        chunk_samples,
+                        chunk_ms,
+                        max_ensure_ms,
+                    ));
+                }
+                for (chunk, timelines, clusters, samples, chunk_ms, max_ms) in &chunk_summaries {
+                    println!(
+                        "| {clips} | {} | {chunk} | {timelines} | {clusters} | {samples} | {chunk_ms:.2} | {max_ms:.2} |",
+                        if before { "before" } else { "after" }
+                    );
+                }
+                println!(
+                    "| {clips} | {} | all | {total_timelines} | {total_clusters} | {total_samples} | {total_ms:.2} | {} |",
+                    if before { "before" } else { "after" },
+                    {
+                        let max = chunk_summaries.iter().map(|s| s.5).fold(0.0f64, f64::max);
+                        format!("{max:.2}")
+                    }
+                );
+                std::hint::black_box((total_timelines, total_clusters, total_samples));
             }
         }
     }

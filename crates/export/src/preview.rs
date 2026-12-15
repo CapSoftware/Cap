@@ -406,7 +406,10 @@ async fn render_preview_frame(
         cap_rendering::DecodedSegmentFrames::timeline_tail(render_constants.options.screen_size)
     };
 
-    let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
+    let zoom_until = (frame_number as f32 + 1.0) / settings.fps as f32;
+    let zoom_from =
+        (frame_number as f32 / settings.fps as f32 - 2.0 / settings.fps as f32).max(0.0);
+    let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip_in_window(
         project_config,
         segment_media.cursor,
         total_duration,
@@ -416,8 +419,12 @@ async fn render_preview_frame(
             .camera_size
             .filter(|_| segment_media.decoders.has_camera()),
         recording_clip,
+        cap_rendering::ZoomTimelineWindow {
+            from_secs: zoom_from,
+            to_secs: zoom_until,
+        },
     );
-    zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
+    zoom_timeline.ensure_precomputed_until(zoom_until);
 
     let cursor_timeline = PrecomputedCursorTimeline::from_project(
         segment_media.cursor,
@@ -482,7 +489,7 @@ async fn render_preview_frame(
             )
             .await
             .ok_or_else(|| ExportError::Other("Failed to decode outgoing frame".to_string()))?;
-        let mut outgoing_zoom = ZoomTransformTimeline::from_project_for_outgoing_clip(
+        let mut outgoing_zoom = ZoomTransformTimeline::from_project_for_outgoing_clip_in_window(
             project_config,
             outgoing_media.cursor,
             total_duration,
@@ -492,8 +499,12 @@ async fn render_preview_frame(
                 .camera_size
                 .filter(|_| outgoing_media.decoders.has_camera()),
             outgoing.segment.recording_clip,
+            cap_rendering::ZoomTimelineWindow {
+                from_secs: zoom_from,
+                to_secs: zoom_until,
+            },
         );
-        outgoing_zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
+        outgoing_zoom.ensure_precomputed_until(zoom_until);
         let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
