@@ -341,10 +341,10 @@ pub(crate) fn capture_queue_depth(fps: u32) -> usize {
 }
 
 /// ScreenCaptureKit documents 3 as the smallest queue depth and says not to
-/// exceed 8, without saying what a larger value does. The MP4 frame copier
-/// lets the writer keep all but two of these surfaces, so a depth above what
-/// the stream really allocates would let the writer hold every surface and
-/// stop screen delivery, as before #4403.
+/// exceed 8, and `StreamCfgBuilder` caps the stream at 8. The MP4 frame
+/// copier lets the writer keep all but two of these surfaces, so a depth
+/// above what the stream really gets would let the writer hold every surface
+/// and stop screen delivery, as before #4403.
 const MIN_CAPTURE_QUEUE_DEPTH: isize = 3;
 const MAX_CAPTURE_QUEUE_DEPTH: isize = 8;
 
