@@ -60,15 +60,23 @@ async fn preview_superseded_while_fresh(
     }
 }
 
+/// How far a newer request has moved from `frame_time`, in seconds of the
+/// recording, for a clip playing at `timescale`.
+fn source_secs_moved((frame, fps): (u32, u32), frame_time: f64, timescale: f64) -> f32 {
+    ((f64::from(frame) / f64::from(fps) - frame_time) * timescale) as f32
+}
+
 /// The frames for a moving playhead, asked for at `frame_time` on the
-/// timeline. A newer request cuts the decode short, and is still queued
-/// afterwards, so the playhead always settles on the exact frame.
+/// timeline, from a clip playing at `timescale`. A newer request cuts the
+/// decode short, and is still queued afterwards, so the playhead always
+/// settles on the exact frame.
 async fn scrub_frames(
     decoders: &RecordingSegmentDecoders,
     segment_time: f32,
     needs_camera: bool,
     offsets: ClipOffsets,
     frame_time: f64,
+    timescale: f64,
     mut preview_rx: watch::Receiver<PreviewRequest>,
 ) -> Option<DecodedSegmentFrames> {
     let cutoff = ScrubCutoff::default();
@@ -77,7 +85,7 @@ async fn scrub_frames(
         _ = async {
             while preview_rx.changed().await.is_ok() {
                 if let Some((frame, fps, _)) = *preview_rx.borrow_and_update() {
-                    cutoff.raise((f64::from(frame) / f64::from(fps) - frame_time) as f32);
+                    cutoff.raise(source_secs_moved((frame, fps), frame_time, timescale));
                 }
             }
             std::future::pending::<()>().await;
@@ -1644,6 +1652,9 @@ impl EditorInstance {
                                     project.requires_camera(),
                                     clip_offsets,
                                     frame_time,
+                                    project
+                                        .get_segment_time(frame_time)
+                                        .map_or(1.0, |(_, segment)| segment.timescale),
                                     preview_rx.clone(),
                                 ).await
                             }
@@ -1742,6 +1753,7 @@ impl EditorInstance {
                                                     project.requires_camera(),
                                                     outgoing_offsets,
                                                     frame_time,
+                                                    outgoing.segment.timescale,
                                                     preview_rx.clone(),
                                                 )
                                                 .await
@@ -2582,6 +2594,19 @@ mod tests {
         assert!(preview_frame_overdue(None));
         assert!(!preview_frame_overdue(Some(Instant::now())));
         assert!(preview_frame_overdue(overdue_frame()));
+    }
+
+    #[test]
+    fn scrub_movement_follows_the_clip_speed() {
+        for (frame, timescale, moved) in [
+            (96, 1.0, -0.4),
+            (96, 0.25, -0.1),
+            (96, 2.0, -0.8),
+            (150, 2.0, 1.0),
+        ] {
+            let actual = source_secs_moved((frame, 60), 2.0, timescale);
+            assert!((actual - moved).abs() < 1e-6, "{timescale}x: {actual}");
+        }
     }
 
     #[test]
