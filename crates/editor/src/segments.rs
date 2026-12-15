@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use cap_audio::AudioData;
-use cap_project::ProjectConfiguration;
+use cap_project::{AudioTrackSegment, ProjectConfiguration};
 use tracing::warn;
 
 use crate::{
@@ -18,6 +18,18 @@ fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
     }
 }
 
+fn music_window(segment: &AudioTrackSegment) -> Option<std::ops::Range<usize>> {
+    if !segment.enabled || segment.end <= segment.start || segment.volume_db <= MUSIC_SILENCE_DB {
+        return None;
+    }
+    let rate = AudioData::SAMPLE_RATE as f64;
+    let trim = (segment.trim_start.max(0.0) * rate).round() as usize;
+    let start = (segment.start * rate).round() as i64;
+    let end = (segment.end * rate).round() as i64;
+    let duration = end.saturating_sub(start).max(0) as usize;
+    (duration > 0).then(|| trim..trim.saturating_add(duration))
+}
+
 /// The source sample range (48 kHz frames) of every distinct timeline audio
 /// file the mixer will play, keyed by the config path string. Silent, disabled
 /// and empty segments are left out because playback never reads them.
@@ -26,30 +38,18 @@ pub fn music_track_ranges(project: &ProjectConfiguration) -> HashMap<&str, (usiz
     let Some(timeline) = &project.timeline else {
         return ranges;
     };
-    let sample_rate = AudioData::SAMPLE_RATE as f64;
 
     for segment in &timeline.audio_segments {
-        if !segment.enabled || segment.end <= segment.start || segment.volume_db <= MUSIC_SILENCE_DB
-        {
+        let Some(window) = music_window(segment) else {
             continue;
-        }
-
-        let trim_start = (segment.trim_start.max(0.0) * sample_rate).round() as usize;
-        let start = (segment.start * sample_rate).round() as i64;
-        let end = (segment.end * sample_rate).round() as i64;
-        let duration = end.saturating_sub(start).max(0) as usize;
-        if duration == 0 {
-            continue;
-        }
-
-        let trim_end = trim_start.saturating_add(duration);
+        };
         ranges
             .entry(segment.path.as_str())
             .and_modify(|(source_start, source_end)| {
-                *source_start = (*source_start).min(trim_start);
-                *source_end = (*source_end).max(trim_end);
+                *source_start = (*source_start).min(window.start);
+                *source_end = (*source_end).max(window.end);
             })
-            .or_insert((trim_start, trim_end));
+            .or_insert((window.start, window.end));
     }
     ranges
 }
@@ -131,6 +131,48 @@ pub fn load_music_tracks_uncached(
 ) -> MusicTracks {
     let mut cache = MusicTracks::new();
     load_music_tracks(project, project_path, &mut cache)
+}
+
+/// Only the export audio worker uses this copy. The editor and waveform
+/// cache still address samples by their original offsets in the file.
+pub fn prepare_export_music(
+    project: &ProjectConfiguration,
+    project_path: &Path,
+) -> (ProjectConfiguration, MusicTracks) {
+    let mut audio = project.clone();
+    let tracks = separated_music(&mut audio, project_path)
+        .unwrap_or_else(|| load_music_tracks_uncached(project, project_path));
+    (audio, tracks)
+}
+
+fn separated_music(project: &mut ProjectConfiguration, project_path: &Path) -> Option<MusicTracks> {
+    let [a, b] = project.timeline.as_mut()?.audio_segments.as_mut_slice() else {
+        return None;
+    };
+    if a.path != b.path {
+        return None;
+    }
+    let (first, last) = if a.trim_start <= b.trim_start {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let early = music_window(first)?;
+    let late = music_window(last)?;
+    let gap = late.start.checked_sub(early.end)?;
+    let span = late.end.checked_sub(early.start)?;
+    // Two decoder opens cost more than reading small gaps. Only split
+    // spans of ten minutes or more where at least 75% would be discarded.
+    if span < 600 * AudioData::SAMPLE_RATE as usize || span - gap > span / 4 {
+        return None;
+    }
+
+    let offset = early.len();
+    let path = resolve_music_path(project_path, &first.path);
+    let data = AudioData::from_pcm_wav_windows(&path, [early, late])?;
+    first.trim_start = 0.0;
+    last.trim_start = offset as f64 / AudioData::SAMPLE_RATE as f64;
+    Some(MusicTracks::from([(first.path.clone(), Arc::new(data))]))
 }
 
 /// Waits for a segment track's background decode, degrading a failed track to

@@ -1,7 +1,7 @@
 use crate::{ExporterBase, Mp4ExporterBase};
 use cap_editor::{
     AudioRenderer, ExportAudioError, ExportAudioRenderer, InputSounds, get_audio_segments,
-    load_music_tracks_uncached,
+    prepare_export_music,
 };
 use cap_enc_ffmpeg::{AudioEncoder, PacketQueue, aac::AACEncoder, h264::H264Encoder, mp4::*};
 use cap_media_info::{RawVideoFormat, VideoInfo};
@@ -489,7 +489,8 @@ impl Mp4ExportSettings {
         video_info.time_base = ffmpeg::Rational::new(1, fps as i32);
 
         let audio_segments = get_audio_segments(&base.segments).await;
-        let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+        let (project_for_audio, music) =
+            prepare_export_music(&base.project_config, &base.project_path);
 
         let has_recording_audio = audio_segments
             .first()
@@ -503,7 +504,6 @@ impl Mp4ExportSettings {
         let injected_failure_at = base.video_encoder_failure_at.filter(|_| !software_encoder);
         let nv12_render_startup_breakdown_ms = mode.nv12_render_startup_breakdown_ms;
 
-        let project_for_audio = base.project_config.clone();
         let pipeline_start_for_encoder = pipeline_start;
         let encoder_temporary_output = temporary_output.clone();
         let encoder_cancellation = audio_cancellation.clone();

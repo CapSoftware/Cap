@@ -30,13 +30,20 @@ pub struct AudioData {
     covered_source_end_sample: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeMode {
+    Seek,
+    FromStart,
+    IndependentPcm,
+}
+
 impl AudioData {
     pub const SAMPLE_FORMAT: avformat::Sample =
         avformat::Sample::F32(avformat::sample::Type::Packed);
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::decode(path.as_ref(), None, true)
+        Self::decode(path.as_ref(), None, DecodeMode::Seek)
     }
 
     pub fn from_file_range(
@@ -47,11 +54,30 @@ impl AudioData {
         Self::decode(
             path.as_ref(),
             Some(source_start_sample..source_end_sample.max(source_start_sample)),
-            true,
+            DecodeMode::Seek,
         )
     }
 
-    fn decode(path: &Path, range: Option<Range<usize>>, allow_seek: bool) -> Result<Self, String> {
+    /// Concatenate complete source windows only when seeking cannot reset a
+    /// resampler or lose codec history. Offsets in the result start at zero.
+    pub fn from_pcm_wav_windows(path: &Path, windows: [Range<usize>; 2]) -> Option<Self> {
+        let decode = |window: Range<usize>| {
+            let frames = window.len();
+            if frames == 0 {
+                return None;
+            }
+            let audio = Self::decode(path, Some(window), DecodeMode::IndependentPcm).ok()?;
+            (audio.sample_count() == frames).then_some(audio)
+        };
+        let [first, last] = windows;
+        let mut samples = decode(first)?.into_samples();
+        let tail = decode(last)?;
+        samples.try_reserve_exact(tail.samples().len()).ok()?;
+        samples.extend_from_slice(tail.samples());
+        Some(Self::from_samples(samples, 2))
+    }
+
+    fn decode(path: &Path, range: Option<Range<usize>>, mode: DecodeMode) -> Result<Self, String> {
         let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
             .map_err(|e| format!("Input Open / {e}"))?;
         let input_stream = input_ctx
@@ -66,6 +92,16 @@ impl AudioData {
             .audio()
             .map_err(|e| format!("Set Parameters / {e}"))?;
 
+        if mode == DecodeMode::IndependentPcm
+            && (input_ctx.format().name() != "wav"
+                || decoder.id() != avcodec::Id::PCM_S16LE
+                || decoder.rate() != Self::SAMPLE_RATE
+                || decoder.channels() != 2
+                || (!decoder.channel_layout().is_empty()
+                    && decoder.channel_layout() != ChannelLayout::STEREO))
+        {
+            return Err("Audio requires contiguous decoding".into());
+        }
         let source_channels = decoder.channels().max(1);
         if decoder.channel_layout().is_empty() {
             decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
@@ -99,13 +135,18 @@ impl AudioData {
         let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
         let mut sought = false;
 
-        if allow_seek && source_start_sample > AudioData::SAMPLE_RATE as usize * 2 {
+        if mode != DecodeMode::FromStart
+            && source_start_sample > AudioData::SAMPLE_RATE as usize * 2
+        {
             let seek_sample =
                 source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
             let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
                 + stream_start_time as f64 * stream_time_base;
             let seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
             sought = input_ctx.seek(seek_timestamp, ..seek_timestamp).is_ok();
+            if !sought && mode == DecodeMode::IndependentPcm {
+                return Err("Cannot seek to PCM window".into());
+            }
         }
 
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
@@ -147,18 +188,22 @@ impl AudioData {
                 }
 
                 if next_source_sample.is_none() {
-                    let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
-                    else {
-                        return Self::decode(path, range, false);
+                    let position = decoded_frame
+                        .timestamp()
+                        .or_else(|| decoded_frame.pts())
+                        .map(|timestamp| {
+                            (timestamp.saturating_sub(stream_start_time) as f64
+                                * stream_time_base
+                                * AudioData::SAMPLE_RATE as f64)
+                                .round()
+                                .max(0.0) as usize
+                        });
+                    let Some(position) = position.filter(|&v| v <= source_start_sample) else {
+                        if mode == DecodeMode::IndependentPcm {
+                            return Err("Cannot establish PCM seek position".into());
+                        }
+                        return Self::decode(path, range, DecodeMode::FromStart);
                     };
-                    let position = ((timestamp.saturating_sub(stream_start_time)) as f64
-                        * stream_time_base
-                        * AudioData::SAMPLE_RATE as f64)
-                        .round()
-                        .max(0.0) as usize;
-                    if position > source_start_sample {
-                        return Self::decode(path, range, false);
-                    }
                     next_source_sample = Some(position);
                 }
 
@@ -973,6 +1018,26 @@ mod tests {
             rms(data.samples()) > 0.01,
             "centre/rear-only surround downmix collapsed to silence (channel truncation?)"
         );
+    }
+
+    #[test]
+    fn pcm_windows_require_complete_native_stereo_audio() {
+        let _ = ffmpeg::init();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.wav");
+        let windows = [137..48_137, 239_280..287_280];
+        for (rate, channels) in [(44_100, 2), (48_000, 1), (48_000, 2)] {
+            write_pcm_wav(&path, rate, 6 * rate as usize, &[700, -900][..channels]);
+            let packed = AudioData::from_pcm_wav_windows(&path, windows.clone());
+            if rate == 48_000 && channels == 2 {
+                assert_eq!(packed.unwrap().sample_count(), 96_000);
+                assert!(
+                    AudioData::from_pcm_wav_windows(&path, [0..48_000, 239_280..288_001]).is_none()
+                );
+            } else {
+                assert!(packed.is_none());
+            }
+        }
     }
 
     #[test]

@@ -882,7 +882,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     });
 
     let audio_segments = get_audio_segments(&base.segments).await;
-    let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+    let (project_for_audio, music) = prepare_export_music(&base.project_config, &base.project_path);
     let has_recording_audio = audio_segments
         .first()
         .filter(|_| !base.project_config.audio.mute)
@@ -896,7 +896,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
                     .with_input_sounds(input_sounds),
             ),
         };
-        (source, base.project_config.clone())
+        (source, project_for_audio)
     });
 
     let shared = RenderShared {
