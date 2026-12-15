@@ -95,11 +95,14 @@ fn os_release() -> String {
         if libc::uname(&mut name) != 0 {
             return String::new();
         }
-        let field = |value: &[libc::c_char; _]| {
-            CStr::from_ptr(value.as_ptr())
-                .to_string_lossy()
-                .into_owned()
-        };
+        fn field(value: &[libc::c_char]) -> String {
+            // SAFETY: utsname character arrays are NUL-terminated by uname.
+            unsafe {
+                CStr::from_ptr(value.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
         format!(
             "{} {} {}",
             field(&name.sysname),
