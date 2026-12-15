@@ -4465,6 +4465,17 @@ impl ProjectConfiguration {
     /// The project file's JSON. A ratio older versions do not know goes in
     /// `aspectRatioExact`, with its nearest known ratio in `aspectRatio`.
     pub fn to_file_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(&self.file_contents()?)
+    }
+
+    fn file_contents(&self) -> Result<impl Serialize + '_, serde_json::Error> {
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Contents<'a> {
+            Original(&'a ProjectConfiguration),
+            WithLegacyRatio(serde_json::Value),
+        }
+
         match &self.aspect_ratio {
             Some(ratio) if !ratio.is_legacy() => {
                 let mut value = serde_json::to_value(self)?;
@@ -4472,9 +4483,9 @@ impl ProjectConfiguration {
                     object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
                     object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
                 }
-                serde_json::to_string_pretty(&value)
+                Ok(Contents::WithLegacyRatio(value))
             }
-            _ => serde_json::to_string_pretty(self),
+            _ => Ok(Contents::Original(self)),
         }
     }
 
@@ -4487,9 +4498,13 @@ impl ProjectConfiguration {
         let temp_path = tempfile::TempPath::from_path(
             project_path.join(format!(".project-config-{}.json.tmp", uuid::Uuid::new_v4())),
         );
-        let config = self.to_file_json()?;
-        let mut file = std::fs::File::create(&temp_path)?;
-        file.write_all(config.as_bytes())?;
+        let config = self.file_contents()?;
+        let file = std::fs::File::create(&temp_path)?;
+        {
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &file);
+            serde_json::to_writer_pretty(&mut writer, &config)?;
+            writer.flush()?;
+        }
         file.sync_all()?;
         drop(file);
 
@@ -4697,8 +4712,10 @@ mod tests {
             (AspectRatio::FourByFive, OldAspectRatio::Tall),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let mut config = ProjectConfiguration::default();
-            config.aspect_ratio = Some(ratio.clone());
+            let config = ProjectConfiguration {
+                aspect_ratio: Some(ratio.clone()),
+                ..Default::default()
+            };
             config.write(dir.path()).unwrap();
             let file = std::fs::read_to_string(dir.path().join("project-config.json")).unwrap();
             let older: OldConfig = serde_json::from_str(&file).unwrap();
@@ -4710,8 +4727,10 @@ mod tests {
             );
         }
 
-        let mut classic = ProjectConfiguration::default();
-        classic.aspect_ratio = Some(AspectRatio::Classic);
+        let classic = ProjectConfiguration {
+            aspect_ratio: Some(AspectRatio::Classic),
+            ..Default::default()
+        };
         assert_eq!(
             classic.to_file_json().unwrap(),
             serde_json::to_string_pretty(&classic).unwrap(),

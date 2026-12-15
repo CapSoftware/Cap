@@ -1,5 +1,34 @@
-use crate::ProjectConfiguration;
+use crate::{AspectRatio, CaptionSegment, CaptionsData, ProjectConfiguration};
 use std::io::Read;
+
+#[test]
+fn large_caption_saves_match_the_in_memory_json() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().join("project-config.json");
+    let mut config = ProjectConfiguration {
+        captions: Some(CaptionsData {
+            segments: vec![CaptionSegment {
+                id: "caption".into(),
+                text: "Cap 🎥 \"字幕\"\n".repeat(8192),
+                end: 4.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for ratio in [None, Some(AspectRatio::Wide), Some(AspectRatio::ThreeByTwo)] {
+        config.aspect_ratio = ratio;
+        config.write(project.path()).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved == config.to_file_json().unwrap());
+        let reloaded = ProjectConfiguration::load(project.path()).unwrap();
+        assert!(
+            reloaded.captions.unwrap().segments[0].text
+                == config.captions.as_ref().unwrap().segments[0].text
+        );
+    }
+}
 
 #[test]
 fn replacing_config_keeps_the_previous_file_intact() {
