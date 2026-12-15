@@ -1,5 +1,9 @@
 use std::ops::Range;
 
+/// Below this many windows a linear scan beats the binary search
+/// (see `window_index`).
+const BINARY_SEARCH_MIN_WINDOWS: usize = 32;
+
 /// The frames an export renders: every frame of the timeline, or sparse
 /// windows sampled from it in one pass so decoders, layers and the encoder
 /// are set up once.
@@ -91,11 +95,18 @@ impl FrameWindows {
     /// suffices and a miss means the frame is in a gap. Non-normalised
     /// values (only constructible in tests) keep the original linear scan,
     /// so the result is identical for every possible `self.windows`.
+    ///
+    /// The binary search only pays off once the list is long enough: every
+    /// production path builds few windows (a normal export is one window,
+    /// export estimates sample 1–4, previews at most 16), where a linear
+    /// scan over a handful of ranges beats `partition_point`'s overhead.
+    /// Small normalised lists therefore keep the linear scan too, and the
+    /// search takes over where it wins.
     fn window_index(&self, frame: u32) -> Option<usize> {
         if self.windows.is_empty() {
             return None;
         }
-        if self.normalised {
+        if self.normalised && self.windows.len() > BINARY_SEARCH_MIN_WINDOWS {
             let index = self.windows.partition_point(|window| window.start <= frame);
             let index = index.checked_sub(1)?;
             return self.windows[index].contains(&frame).then_some(index);
