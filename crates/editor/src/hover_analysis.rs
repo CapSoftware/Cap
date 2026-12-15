@@ -647,21 +647,19 @@ impl HoverDetector {
 
     fn spread(&self, luma: &[u8], cx: usize, cy: usize) -> f32 {
         let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
-        let mut sum = 0u64;
-        let mut sum_sq = 0u64;
-        let count = ((y1 - y0 + 1) * (x1 - x0 + 1)) as f64;
+        let mut sum = 0f32;
+        let mut sum_sq = 0f32;
+        let mut count = 0f32;
         for y in y0..=y1 {
-            let row = y * self.width;
-            for &value in &luma[row + x0..=row + x1] {
-                let v = u64::from(value);
-                sum += v;
-                sum_sq += v * v;
+            for &value in &luma[y * self.width + x0..=y * self.width + x1] {
+                let value = f32::from(value);
+                sum += value;
+                sum_sq += value * value;
+                count += 1.0;
             }
         }
-        let mean = sum as f64 / count.max(1.0);
-        (sum_sq as f64 / count.max(1.0) - mean * mean)
-            .max(0.0)
-            .sqrt() as f32
+        let mean = sum / count.max(1.0);
+        (sum_sq / count.max(1.0) - mean * mean).max(0.0).sqrt()
     }
 
     /// Scrolling slides content past a pointer that stays put; a hover
