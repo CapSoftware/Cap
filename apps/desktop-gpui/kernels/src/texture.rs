@@ -1,26 +1,47 @@
 const NOISE_OCTAVES: usize = 4;
 
-struct NoiseColumn {
-    left: u32,
-    right: u32,
-    smooth: f32,
+/// Per-octave x terms, one entry per texture column.
+struct NoiseColumns {
+    left: Vec<u32>,
+    right: Vec<u32>,
+    smooth: Vec<f32>,
+}
+
+/// One octave and seed's lattice rows, interpolated along x, for the y cell
+/// the previous texture row used. Rows that share a y cell reuse them, and a
+/// row one cell further down reuses the previous bottom line as its top line.
+struct NoiseLines {
+    cell: Option<i32>,
+    upper: Vec<f32>,
+    lower: Vec<f32>,
 }
 
 pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image::RgbaImage {
     let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
     let width = rgba.width() as usize;
-    let columns: [Vec<NoiseColumn>; NOISE_OCTAVES] = std::array::from_fn(|octave| {
+    let columns: [NoiseColumns; NOISE_OCTAVES] = std::array::from_fn(|octave| {
         let frequency = (1u32 << octave) as f32;
-        (0..width)
-            .map(|x| {
-                let (cell, smooth) = noise_axis(x as f32 * base_frequency * frequency);
-                NoiseColumn {
-                    left: (cell as u32).wrapping_mul(374_761_393),
-                    right: ((cell + 1) as u32).wrapping_mul(374_761_393),
-                    smooth,
-                }
-            })
-            .collect()
+        let mut columns = NoiseColumns {
+            left: Vec::with_capacity(width),
+            right: Vec::with_capacity(width),
+            smooth: Vec::with_capacity(width),
+        };
+        for x in 0..width {
+            let (cell, smooth) = noise_axis(x as f32 * base_frequency * frequency);
+            columns.left.push((cell as u32).wrapping_mul(374_761_393));
+            columns
+                .right
+                .push(((cell + 1) as u32).wrapping_mul(374_761_393));
+            columns.smooth.push(smooth);
+        }
+        columns
+    });
+    let mut lines: [[NoiseLines; 2]; NOISE_OCTAVES] = std::array::from_fn(|_| {
+        std::array::from_fn(|_| NoiseLines {
+            cell: None,
+            upper: vec![0.; width],
+            lower: vec![0.; width],
+        })
     });
     let mut value = vec![0f32; width];
     let mut alpha = vec![0f32; width];
@@ -28,21 +49,14 @@ pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image
         value.fill(0.);
         alpha.fill(0.);
         let (mut amplitude, mut total) = (1f32, 0f32);
-        for (octave, columns) in columns.iter().enumerate() {
+        for (octave, (columns, lines)) in columns.iter().zip(&mut lines).enumerate() {
             let frequency = (1u32 << octave) as f32;
             let (cell, smooth) = noise_axis(y as f32 * base_frequency * frequency);
-            let top = (cell as u32).wrapping_mul(668_265_263);
-            let bottom = ((cell + 1) as u32).wrapping_mul(668_265_263);
-            for (seed, sums) in [(0u32, &mut value), (7, &mut alpha)] {
+            for ((seed, sums), lines) in
+                [(0u32, &mut value), (7, &mut alpha)].into_iter().zip(lines)
+            {
                 let seed = (seed + octave as u32).wrapping_mul(2_246_822_519);
-                noise_octave_row(
-                    sums,
-                    columns,
-                    top.wrapping_add(seed),
-                    bottom.wrapping_add(seed),
-                    smooth,
-                    amplitude,
-                );
+                noise_octave_row(sums, columns, lines, cell, seed, smooth, amplitude);
             }
             total += amplitude;
             amplitude *= 0.5;
@@ -68,21 +82,50 @@ fn noise_axis(position: f32) -> (i32, f32) {
 
 fn noise_octave_row(
     sums: &mut [f32],
-    columns: &[NoiseColumn],
-    top: u32,
-    bottom: u32,
+    columns: &NoiseColumns,
+    lines: &mut NoiseLines,
+    cell: i32,
+    seed: u32,
     smooth_y: f32,
     amplitude: f32,
 ) {
-    for (sum, column) in sums.iter_mut().zip(columns) {
-        let top_left = lattice_hash(column.left.wrapping_add(top));
-        let top_right = lattice_hash(column.right.wrapping_add(top));
-        let bottom_left = lattice_hash(column.left.wrapping_add(bottom));
-        let bottom_right = lattice_hash(column.right.wrapping_add(bottom));
-        let upper = top_left + column.smooth * (top_right - top_left);
-        let lower = bottom_left + column.smooth * (bottom_right - bottom_left);
-        *sum += amplitude * (upper + smooth_y * (lower - upper));
+    let n = sums.len();
+    let (left, right, smooth_x) = (
+        &columns.left[..n],
+        &columns.right[..n],
+        &columns.smooth[..n],
+    );
+    let bottom = ((cell + 1) as u32)
+        .wrapping_mul(668_265_263)
+        .wrapping_add(seed);
+    if lines.cell == Some(cell) {
+        let (upper, lower) = (&lines.upper[..n], &lines.lower[..n]);
+        for i in 0..n {
+            sums[i] += amplitude * (upper[i] + smooth_y * (lower[i] - upper[i]));
+        }
+    } else if lines.cell.and_then(|previous| previous.checked_add(1)) == Some(cell) {
+        std::mem::swap(&mut lines.upper, &mut lines.lower);
+        let (upper, lower) = (&lines.upper[..n], &mut lines.lower[..n]);
+        for i in 0..n {
+            let bottom_left = lattice_hash(left[i].wrapping_add(bottom));
+            let bottom_right = lattice_hash(right[i].wrapping_add(bottom));
+            lower[i] = bottom_left + smooth_x[i] * (bottom_right - bottom_left);
+            sums[i] += amplitude * (upper[i] + smooth_y * (lower[i] - upper[i]));
+        }
+    } else {
+        let top = (cell as u32).wrapping_mul(668_265_263).wrapping_add(seed);
+        let (upper, lower) = (&mut lines.upper[..n], &mut lines.lower[..n]);
+        for i in 0..n {
+            let top_left = lattice_hash(left[i].wrapping_add(top));
+            let top_right = lattice_hash(right[i].wrapping_add(top));
+            let bottom_left = lattice_hash(left[i].wrapping_add(bottom));
+            let bottom_right = lattice_hash(right[i].wrapping_add(bottom));
+            upper[i] = top_left + smooth_x[i] * (top_right - top_left);
+            lower[i] = bottom_left + smooth_x[i] * (bottom_right - bottom_left);
+            sums[i] += amplitude * (upper[i] + smooth_y * (lower[i] - upper[i]));
+        }
     }
+    lines.cell = Some(cell);
 }
 
 fn lattice_hash(mut hash: u32) -> f32 {
