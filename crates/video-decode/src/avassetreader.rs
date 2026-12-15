@@ -447,7 +447,7 @@ fn reader_start_time(keyframe_index: Option<&Arc<KeyframeIndex>>, requested_time
 pub struct AVAssetReaderDecoder {
     path: PathBuf,
     pixel_format: cv::PixelFormat,
-    tokio_handle: TokioHandle,
+    track: ReaderTrack,
     source: ReaderSource,
     width: u32,
     height: u32,
@@ -515,19 +515,13 @@ impl AVAssetReaderDecoder {
 
         let seek_time = compute_seek_time(keyframe_index.as_ref(), start_time);
 
-        let source = Self::get_reader_track_output(
-            &path,
-            reader_start_time(keyframe_index.as_ref(), start_time),
-            &tokio_handle,
-            pixel_format,
-            width,
-            height,
-        )?;
+        let track = ReaderTrack::new(&path, &tokio_handle, pixel_format, width, height)?;
+        let source = track.source(reader_start_time(keyframe_index.as_ref(), start_time))?;
 
         Ok(Self {
             path,
             pixel_format,
-            tokio_handle,
+            track,
             source,
             width,
             height,
@@ -541,14 +535,10 @@ impl AVAssetReaderDecoder {
 
         let seek_time = compute_seek_time(self.keyframe_index.as_ref(), requested_time);
 
-        self.source = Self::get_reader_track_output(
-            &self.path,
-            reader_start_time(self.keyframe_index.as_ref(), requested_time),
-            &self.tokio_handle,
-            self.pixel_format,
-            self.width,
-            self.height,
-        )?;
+        self.source = self.track.source(reader_start_time(
+            self.keyframe_index.as_ref(),
+            requested_time,
+        ))?;
 
         self.current_position_secs = seek_time;
 
@@ -583,81 +573,6 @@ impl AVAssetReaderDecoder {
         self.keyframe_index.clone()
     }
 
-    fn get_reader_track_output(
-        path: &Path,
-        start: cm::Time,
-        handle: &TokioHandle,
-        pixel_format: cv::PixelFormat,
-        width: u32,
-        height: u32,
-    ) -> Result<ReaderSource, String> {
-        let time_range = cm::TimeRange {
-            start,
-            duration: cm::Time::infinity(),
-        };
-
-        #[cfg(feature = "scripted")]
-        if let Some(state) = crate::scripted::lookup(path) {
-            return Ok(ReaderSource::Scripted(crate::scripted::AvfReader::start(
-                state,
-                time_range.start,
-            )));
-        }
-
-        let asset = av::UrlAsset::with_url(
-            &ns::Url::with_fs_path_str(
-                path.to_str()
-                    .ok_or_else(|| format!("Invalid UTF-8 in path: {path:?}"))?,
-                false,
-            ),
-            None,
-        )
-        .ok_or_else(|| format!("UrlAsset::with_url{{{path:?}}}"))?;
-
-        let mut reader = av::AssetReader::with_asset(&asset)
-            .map_err(|e| format!("AssetReader::with_asset: {e}"))?;
-
-        reader.set_time_range(time_range);
-
-        let tracks = handle
-            .block_on(asset.load_tracks_with_media_type(av::MediaType::video()))
-            .map_err(|e| format!("asset.load_tracks_with_media_type: {e}"))?;
-
-        let track = tracks.get(0).map_err(|e| e.to_string())?;
-
-        let mut reader_track_output = av::AssetReaderTrackOutput::with_track(
-            &track,
-            Some(&ns::Dictionary::with_keys_values(
-                &[
-                    cv::pixel_buffer::keys::pixel_format().as_ns(),
-                    cv::pixel_buffer::keys::width().as_ns(),
-                    cv::pixel_buffer::keys::height().as_ns(),
-                ],
-                &[
-                    pixel_format.to_cf_number().as_ns().as_id_ref(),
-                    ns::Number::with_u32(width).as_id_ref(),
-                    ns::Number::with_u32(height).as_id_ref(),
-                ],
-            )),
-        )
-        .map_err(|e| format!("asset.reader_track_output{{{pixel_format:?}}}): {e}"))?;
-
-        reader_track_output.set_always_copies_sample_data(false);
-
-        reader
-            .add_output(&reader_track_output)
-            .map_err(|e| format!("reader.add_output: {e}"))?;
-
-        reader
-            .start_reading()
-            .map_err(|e| format!("reader.start_reading: {e}"))?;
-
-        Ok(ReaderSource::Native {
-            track_output: reader_track_output,
-            reader,
-        })
-    }
-
     pub fn frames(&mut self) -> FramesIter<'_> {
         FramesIter {
             source: &mut self.source,
@@ -689,6 +604,125 @@ impl AVAssetReaderDecoder {
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+}
+
+enum ReaderTrack {
+    Native(NativeTrack),
+    #[cfg(feature = "scripted")]
+    Scripted(Arc<crate::scripted::ScriptState>),
+}
+
+struct NativeTrack {
+    asset: R<av::UrlAsset>,
+    track: R<av::asset::Track>,
+    settings: R<ns::Dictionary<ns::String, ns::Id>>,
+}
+
+impl ReaderTrack {
+    fn new(
+        path: &Path,
+        handle: &TokioHandle,
+        pixel_format: cv::PixelFormat,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        #[cfg(feature = "scripted")]
+        if let Some(state) = crate::scripted::lookup(path) {
+            return Ok(Self::Scripted(state));
+        }
+        Ok(Self::Native(NativeTrack::new(
+            path,
+            handle,
+            pixel_format,
+            width,
+            height,
+        )?))
+    }
+
+    fn source(&self, start: cm::Time) -> Result<ReaderSource, String> {
+        match self {
+            Self::Native(track) => track.source(start),
+            #[cfg(feature = "scripted")]
+            Self::Scripted(state) => Ok(ReaderSource::Scripted(crate::scripted::AvfReader::start(
+                state.clone(),
+                start,
+            ))),
+        }
+    }
+}
+
+impl NativeTrack {
+    fn new(
+        path: &Path,
+        handle: &TokioHandle,
+        pixel_format: cv::PixelFormat,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        let asset = av::UrlAsset::with_url(
+            &ns::Url::with_fs_path_str(
+                path.to_str()
+                    .ok_or_else(|| format!("Invalid UTF-8 in path: {path:?}"))?,
+                false,
+            ),
+            None,
+        )
+        .ok_or_else(|| format!("UrlAsset::with_url{{{path:?}}}"))?;
+
+        let tracks = handle
+            .block_on(asset.load_tracks_with_media_type(av::MediaType::video()))
+            .map_err(|e| format!("asset.load_tracks_with_media_type: {e}"))?;
+
+        let track = tracks.get(0).map_err(|e| e.to_string())?;
+
+        let settings = ns::Dictionary::with_keys_values(
+            &[
+                cv::pixel_buffer::keys::pixel_format().as_ns(),
+                cv::pixel_buffer::keys::width().as_ns(),
+                cv::pixel_buffer::keys::height().as_ns(),
+            ],
+            &[
+                pixel_format.to_cf_number().as_ns().as_id_ref(),
+                ns::Number::with_u32(width).as_id_ref(),
+                ns::Number::with_u32(height).as_id_ref(),
+            ],
+        );
+
+        Ok(Self {
+            asset,
+            track,
+            settings,
+        })
+    }
+
+    fn source(&self, start: cm::Time) -> Result<ReaderSource, String> {
+        let mut reader = av::AssetReader::with_asset(&self.asset)
+            .map_err(|e| format!("AssetReader::with_asset: {e}"))?;
+
+        reader.set_time_range(cm::TimeRange {
+            start,
+            duration: cm::Time::infinity(),
+        });
+
+        let mut reader_track_output =
+            av::AssetReaderTrackOutput::with_track(&self.track, Some(&self.settings))
+                .map_err(|e| format!("asset.reader_track_output: {e}"))?;
+
+        reader_track_output.set_always_copies_sample_data(false);
+
+        reader
+            .add_output(&reader_track_output)
+            .map_err(|e| format!("reader.add_output: {e}"))?;
+
+        reader
+            .start_reading()
+            .map_err(|e| format!("reader.start_reading: {e}"))?;
+
+        Ok(ReaderSource::Native {
+            track_output: reader_track_output,
+            reader,
+        })
     }
 }
 
