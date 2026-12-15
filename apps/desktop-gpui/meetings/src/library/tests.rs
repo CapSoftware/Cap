@@ -1,6 +1,7 @@
 use chrono::{Duration, NaiveDate, TimeZone};
 
 use super::*;
+use crate::test_rng::Rng;
 use crate::transcript::{LogLine, Utterance, append_jsonl};
 
 fn t(day: u32, hour: u32) -> DateTime<Utc> {
@@ -1175,5 +1176,618 @@ fn bench_library_search_transcripts() {
         "bench_library_search_transcripts bytes={bytes_written} missing_hits={} missing_ms={missing_ms:.3} matching_hits={} matching_ms={matching_ms:.3}",
         missing.len(),
         matching.len()
+    );
+}
+
+const RANDOM_TOKENS: &[&str] = &[
+    "alpha",
+    "beta",
+    "café",
+    "naïve",
+    "résumé",
+    "Straße",
+    "STRASSE",
+    "İstanbul",
+    "Łódź",
+    "ミーティング",
+    "🚀",
+    "🎉",
+    "“quoted”",
+    "back\\slash",
+    "say \"hi\"",
+    "a/b",
+    "roadmap",
+    "multi",
+    "word",
+    "José",
+    "Álvarez",
+    "zebracorn",
+    "zzqzqzqz",
+    "meeting",
+    "text",
+    "utterance",
+    "Cafe\u{301}",
+    "ELIXIR",
+];
+
+const RANDOM_QUERIES: &[&str] = &[
+    "alpha",
+    "ALPHA",
+    "cafe",
+    "CAFÉ",
+    "jose alvarez",
+    "José Álvarez",
+    "strasse",
+    "STRASSE",
+    "istanbul",
+    "lodz",
+    "ミーティング",
+    "🚀",
+    "🎉",
+    "quoted",
+    "“quoted”",
+    "back\\slash",
+    "say \"hi\"",
+    "a/b",
+    "roadmap",
+    "multi word",
+    "meeting",
+    "text",
+    "utterance",
+    "zebracorn",
+    "zzqzqzqz",
+    "elixir",
+    "cafe\u{301}",
+    "abs Não",
+    "  alpha  ",
+    "  ",
+];
+
+fn escaped_json_string(text: &str, rng: &mut Rng) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        let code = c as u32;
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c.is_control() => out.push_str(&format!("\\u{code:04x}")),
+            '/' if rng.chance(50) => out.push_str("\\/"),
+            _ if rng.chance(8) => {
+                if code <= 0xFFFF {
+                    if rng.chance(50) {
+                        out.push_str(&format!("\\u{code:04X}"));
+                    } else {
+                        out.push_str(&format!("\\u{code:04x}"));
+                    }
+                } else {
+                    let adjusted = code - 0x10000;
+                    let high = 0xD800 + (adjusted >> 10);
+                    let low = 0xDC00 + (adjusted & 0x3FF);
+                    if rng.chance(50) {
+                        out.push_str(&format!("\\u{high:04X}\\u{low:04X}"));
+                    } else {
+                        out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn random_text(rng: &mut Rng) -> String {
+    let count = 1 + rng.below(6) as usize;
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        parts.push(*rng.pick(RANDOM_TOKENS));
+    }
+    parts.join(" ")
+}
+
+fn random_transcript_line(rng: &mut Rng) -> String {
+    let text = random_text(rng);
+    let encoded = escaped_json_string(&text, rng);
+    match rng.below(10) {
+        0 => {
+            let fallback = escaped_json_string(&random_text(rng), rng);
+            let utterance = match rng.below(4) {
+                0 => "null".to_string(),
+                1 => "123".to_string(),
+                2 => "true".to_string(),
+                _ => escaped_json_string("other", rng),
+            };
+            format!("{{\"utterance\":{utterance},\"text\":{fallback}}}")
+        }
+        1 => format!(
+            "{{\"utterance\":{{\"text\":{}}},\"text\":{}}}",
+            escaped_json_string("ignored top", rng),
+            encoded
+        ),
+        2 => format!(
+            "{{\"utterance\":{{\"text\":{},\"words\":[{{\"text\":{}}}]}}}}",
+            encoded,
+            escaped_json_string(&random_text(rng), rng)
+        ),
+        3 => format!(
+            "{{\"utterance\":{{\"text\":{}}},\"text\":{}}}",
+            encoded,
+            escaped_json_string("unused", rng)
+        ),
+        4 => "{\"utterance\":123}".to_string(),
+        5 => format!(
+            "{{\"utterance\":{{\"text\":42}},\"text\":{}}}",
+            escaped_json_string(&random_text(rng), rng)
+        ),
+        6 => format!(
+            "{{\"utterance\":{{\"text\":{}}},\"utterance\":{{\"text\":{}}}}}",
+            escaped_json_string(&random_text(rng), rng),
+            encoded
+        ),
+        7 => "{\"op\":\"delete\",\"ids\":[\"u1\"]}".to_string(),
+        8 => format!(
+            "{{\"utterance\":{{\"text\":{},\"speaker\":{}}}}}",
+            encoded,
+            escaped_json_string("José 🚀", rng)
+        ),
+        _ => format!("{{\"utterance\":{{\"text\":{}}}", encoded),
+    }
+}
+
+fn random_query(rng: &mut Rng) -> String {
+    let token = *rng.pick(RANDOM_TOKENS);
+    let mut query = if rng.chance(30) {
+        token
+            .chars()
+            .map(|c| {
+                if rng.chance(50) {
+                    c.to_uppercase().next().unwrap_or(c)
+                } else {
+                    c
+                }
+            })
+            .collect()
+    } else {
+        token.to_string()
+    };
+    if rng.chance(25) {
+        query.push(' ');
+        query.push_str(rng.pick(RANDOM_TOKENS));
+    }
+    if rng.chance(20) {
+        let chars: Vec<char> = query.chars().collect();
+        if chars.len() > 2 {
+            let start = rng.below(chars.len() as u64 - 1) as usize;
+            let end =
+                (start + 1 + rng.below((chars.len() - start) as u64) as usize).min(chars.len());
+            query = chars[start..end].iter().collect();
+        }
+    }
+    if rng.chance(15) {
+        query = format!("  {query} ");
+    }
+    query
+}
+
+fn reference_transcript_hits(docs: &[(DocMeta, Vec<String>)], query: &str) -> Vec<SearchHit> {
+    let needle = fold_query(query);
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for (meta, lines) in docs {
+        for line in lines {
+            let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(line.as_bytes())
+            else {
+                continue;
+            };
+            let text = extracted.text();
+            if let Some(range) = find_ci(text, &needle) {
+                hits.push(SearchHit {
+                    id: meta.id.clone(),
+                    kind: meta.kind.clone(),
+                    title: meta.title.clone(),
+                    field: SearchField::Transcript,
+                    snippet: snippet(text, range.0, range.1, 40),
+                    score: TRANSCRIPT_SCORE,
+                    sort_time: meta.sort_time(),
+                });
+                break;
+            }
+        }
+    }
+    hits.sort_by(|a, b| rank(b, a));
+    hits
+}
+
+#[test]
+fn search_transcript_handles_escapes_quotes_backslashes_and_unicode() {
+    let (_dir, library) = lib();
+    let doc = library.create(DocKind::Meeting, t(1, 0), 1).unwrap();
+    let lines: Vec<String> = [
+        r#"{"utterance":{"text":"say \"hello\" and \\ path"}}"#,
+        r#"{"utterance":{"text":"caf\u00e9 r\u00e9sum\u00e9 \u0072oadmap"}}"#,
+        r#"{"utterance":{"text":"\ud83d\ude80 launch \u201csmart\u201d"}}"#,
+        "{\"utterance\":{\"text\":\"Straße Café Łódź İstanbul ミーティング 🚀\"}}",
+        r#"{"utterance":{"text":"Cafe\u0301 au lait"}}"#,
+        r#"{"utterance":{"text":"a\/b \u212aelvin"}}"#,
+        r#"{"utterance":123,"text":"fallback \"quoted\" keyword"}"#,
+        r#"{"utterance":{"text":42},"text":"ignored keyword"}"#,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    fs::write(
+        library.transcript_path(&doc.id).unwrap(),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+
+    let docs = vec![(doc, lines)];
+    for query in [
+        "say \"hello\"",
+        "hello",
+        "\\ path",
+        "cafe resume roadmap",
+        "🚀 launch",
+        "“smart”",
+        "strasse",
+        "cafe au lait",
+        "a/b",
+        "kelvin",
+        "fallback \"quoted\" keyword",
+        "ignored keyword",
+        "zzqzqzqz",
+    ] {
+        let expected = reference_transcript_hits(&docs, query);
+        let got = library
+            .search(
+                query,
+                &SearchOptions {
+                    limit: 1000,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(got, expected, "query {query:?}");
+    }
+    assert!(
+        library
+            .search("ignored keyword", &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn prefilter_never_misses_reference_transcript_matches() {
+    let mut rng = Rng::new(0x5507_f11e);
+    let lines: Vec<String> = (0..400).map(|_| random_transcript_line(&mut rng)).collect();
+    let mut queries: Vec<String> = RANDOM_QUERIES.iter().map(|q| (*q).to_string()).collect();
+    for _ in 0..20 {
+        queries.push(random_query(&mut rng));
+    }
+    for query in queries {
+        let needle = fold_query(&query);
+        if needle.is_empty() {
+            continue;
+        }
+        let prefilter = TranscriptPrefilter::new(&needle);
+        for line in &lines {
+            let bytes = line.as_bytes();
+            let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(bytes) else {
+                continue;
+            };
+            let text = extracted.text();
+            let matched = find_ci(text, &needle).is_some();
+            let allowed = prefilter.line_may_match(bytes, &needle);
+            if matched {
+                assert!(
+                    allowed,
+                    "prefilter dropped query {query:?} for line {line:?}"
+                );
+            }
+            if allowed && let Some(parsed) = candidate_transcript_line(bytes, &needle, &prefilter) {
+                assert_eq!(parsed.text(), text);
+            }
+        }
+    }
+}
+
+#[test]
+fn search_transcript_streams_files_above_the_buffer_limit() {
+    let (_dir, library) = lib();
+    let doc = library.create(DocKind::Meeting, t(1, 0), 1).unwrap();
+    let filler = "lorem ipsum ".repeat(300);
+    let filler_line = format!("{{\"utterance\":{{\"text\":\"{filler}\"}}}}\n");
+    let count = WHOLE_TRANSCRIPT_LIMIT as usize / filler_line.len() + 10;
+    let mut content = filler_line.repeat(count);
+    content.push_str("{\"utterance\":{\"text\":\"the zebracorn is here\"}}\n");
+    let path = library.transcript_path(&doc.id).unwrap();
+    fs::write(&path, content).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > WHOLE_TRANSCRIPT_LIMIT);
+    let hits = library
+        .search("zebracorn", &SearchOptions::default())
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].field, SearchField::Transcript);
+    assert!(hits[0].snippet.contains("zebracorn"));
+    assert!(
+        library
+            .search("absent phrase", &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn randomized_transcripts_match_reference_scan() {
+    let (_dir, library) = lib();
+    let mut rng = Rng::new(0x5507_c0de);
+    let mut docs = Vec::new();
+    for index in 0..4u64 {
+        let meta = library
+            .create(
+                DocKind::Meeting,
+                t(1, 0) + Duration::hours(index as i64),
+                index + 1,
+            )
+            .unwrap();
+        let lines: Vec<String> = (0..16).map(|_| random_transcript_line(&mut rng)).collect();
+        let trailing = if rng.chance(50) { "\n" } else { "" };
+        fs::write(
+            library.transcript_path(&meta.id).unwrap(),
+            lines.join("\n") + trailing,
+        )
+        .unwrap();
+        docs.push((meta, lines));
+    }
+    let mut queries: Vec<String> = RANDOM_QUERIES.iter().map(|q| (*q).to_string()).collect();
+    for _ in 0..12 {
+        queries.push(random_query(&mut rng));
+    }
+    for query in queries {
+        let expected = reference_transcript_hits(&docs, &query);
+        let got = library
+            .search(
+                &query,
+                &SearchOptions {
+                    limit: 1000,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(got, expected, "query {query:?}");
+    }
+}
+
+fn bench_escaped_text(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            'a' | 'e' | 'i' | 'o' | 'u' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            '\u{00e9}' | '\u{00e8}' | '\u{00ea}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ if !c.is_ascii() => {
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    out.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    let adjusted = code - 0x10000;
+                    let high = 0xD800 + (adjusted >> 10);
+                    let low = 0xDC00 + (adjusted & 0x3FF);
+                    out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn bench_line_json(index: u64, words: &[String], encoded_text: &str) -> String {
+    let mut words_json = String::from("[");
+    for (word_index, word) in words.iter().enumerate() {
+        if word_index > 0 {
+            words_json.push(',');
+        }
+        let encoded = serde_json::to_string(word).unwrap();
+        let start = index * 2_000 + word_index as u64 * 100;
+        words_json.push_str(&format!(
+            "{{\"text\":{encoded},\"startMs\":{start},\"endMs\":{}}}",
+            start + 100
+        ));
+    }
+    words_json.push(']');
+    format!(
+        "{{\"op\":\"upsert\",\"utterance\":{{\"id\":\"u{index}\",\"source\":\"mic\",\"startMs\":{},\"endMs\":{},\"text\":{encoded_text},\"isFinal\":true,\"words\":{words_json}}}}}",
+        index * 2_000,
+        index * 2_000 + 1_500
+    )
+}
+
+fn populate_bench_library(
+    library: &Library,
+    docs: u64,
+    lines: u64,
+    tokens: &[&str],
+    unicode: bool,
+    escaped: bool,
+) -> u64 {
+    let mut bytes_written = 0u64;
+    for doc_index in 0..docs {
+        let meta = DocMeta::new(
+            new_id(t(1, 0) + Duration::minutes(doc_index as i64), doc_index),
+            DocKind::Meeting,
+            t(1, 0) + Duration::minutes(doc_index as i64),
+        );
+        let dir = library.doc_dir(&meta.id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(DOC_FILE), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let file = File::create(dir.join(TRANSCRIPT_FILE)).unwrap();
+        let mut writer = std::io::BufWriter::new(file);
+        for line_index in 0..lines {
+            let last = if line_index + 1 == lines {
+                "zebracorn"
+            } else {
+                tokens[14]
+            };
+            let mut text = tokens[..14].join(" ");
+            text.push(' ');
+            text.push_str(last);
+            let words: Vec<String> = text.split(' ').map(str::to_string).collect();
+            let encoded = if escaped {
+                bench_escaped_text(&text)
+            } else if unicode {
+                let mut enriched = text.clone();
+                enriched.push_str(" café résumé 🚀 “planning”");
+                serde_json::to_string(&enriched).unwrap()
+            } else {
+                serde_json::to_string(&text).unwrap()
+            };
+            let line_bytes = bench_line_json(line_index, &words, &encoded);
+            writer.write_all(line_bytes.as_bytes()).unwrap();
+            writer.write_all(b"\n").unwrap();
+            bytes_written += line_bytes.len() as u64 + 1;
+        }
+        writer.flush().unwrap();
+    }
+    bytes_written
+}
+
+#[cfg(unix)]
+fn process_cpu_ms() -> f64 {
+    unsafe extern "C" {
+        fn clock() -> core::ffi::c_long;
+    }
+    (unsafe { clock() } as f64) * 1_000.0 / 1_000_000.0
+}
+
+#[cfg(not(unix))]
+fn process_cpu_ms() -> f64 {
+    f64::NAN
+}
+
+fn bench_search_scenario(
+    label: &str,
+    library: &Library,
+    docs: usize,
+    lines: usize,
+    bytes: u64,
+    query: &str,
+) {
+    let options = SearchOptions {
+        limit: 1_000,
+        ..SearchOptions::default()
+    };
+    let mut wall_times = Vec::new();
+    let mut cpu_times = Vec::new();
+    let mut hits = 0;
+    let mut parses = 0;
+    for _ in 0..5 {
+        TRANSCRIPT_LINE_PARSES.store(0, Ordering::Relaxed);
+        let cpu_started = process_cpu_ms();
+        let started = std::time::Instant::now();
+        hits = library.search(query, &options).unwrap().len();
+        wall_times.push(started.elapsed().as_secs_f64() * 1_000.0);
+        cpu_times.push(process_cpu_ms() - cpu_started);
+        let observed = TRANSCRIPT_LINE_PARSES.load(Ordering::Relaxed);
+        if parses == 0 {
+            parses = observed;
+        }
+    }
+    wall_times.sort_by(f64::total_cmp);
+    cpu_times.sort_by(f64::total_cmp);
+    let wall_best = wall_times[0];
+    let wall_median = wall_times[wall_times.len() / 2];
+    let cpu_best = cpu_times[0];
+    let cpu_median = cpu_times[cpu_times.len() / 2];
+    println!(
+        "bench_library_search_squeeze {label} bytes={bytes} docs={docs} lines={lines} query={query:?} hits={hits} parses={parses} wall_best_ms={wall_best:.3} wall_median_ms={wall_median:.3} cpu_best_ms={cpu_best:.3} cpu_median_ms={cpu_median:.3} cpu_docs_per_sec={:.1}",
+        docs as f64 / (cpu_best / 1_000.0)
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_library_search_squeeze() {
+    let tokens = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+        "lambda", "mu", "nu", "xi", "omicron",
+    ];
+    let docs = 64u64;
+    let lines = 400u64;
+    let (_plain_dir, plain) = lib();
+    let plain_bytes = populate_bench_library(&plain, docs, lines, &tokens, false, false);
+    let (_unicode_dir, unicode) = lib();
+    let unicode_bytes = populate_bench_library(&unicode, docs, lines, &tokens, true, false);
+    let (_escaped_dir, escaped) = lib();
+    let escaped_bytes = populate_bench_library(&escaped, docs, lines, &tokens, false, true);
+    let docs = docs as usize;
+    let lines = lines as usize;
+    bench_search_scenario(
+        "plain-missing-topic",
+        &plain,
+        docs,
+        lines,
+        plain_bytes,
+        "topic",
+    );
+    bench_search_scenario(
+        "plain-missing-rare",
+        &plain,
+        docs,
+        lines,
+        plain_bytes,
+        "zzqzqzqz",
+    );
+    bench_search_scenario(
+        "plain-matching",
+        &plain,
+        docs,
+        lines,
+        plain_bytes,
+        "zebracorn",
+    );
+    bench_search_scenario(
+        "unicode-missing",
+        &unicode,
+        docs,
+        lines,
+        unicode_bytes,
+        "topic",
+    );
+    bench_search_scenario(
+        "unicode-matching",
+        &unicode,
+        docs,
+        lines,
+        unicode_bytes,
+        "zebracorn",
+    );
+    bench_search_scenario(
+        "escaped-missing",
+        &escaped,
+        docs,
+        lines,
+        escaped_bytes,
+        "topic",
+    );
+    bench_search_scenario(
+        "escaped-matching",
+        &escaped,
+        docs,
+        lines,
+        escaped_bytes,
+        "zebracorn",
     );
 }
