@@ -140,20 +140,6 @@ async function send(
 	}
 }
 
-export async function deliverPushToUser(
-	userId: string,
-	message: PushMessage,
-): Promise<void> {
-	try {
-		const config = apnsConfig();
-		if (!config) return;
-		const targets = await liveTokens(userId);
-		if (targets.length > 0) await send(config, targets, message);
-	} catch (error) {
-		console.error("Failed to deliver push notification", error);
-	}
-}
-
 export interface NotificationPushInput {
 	type: PushNotificationType;
 	recipientId: string;

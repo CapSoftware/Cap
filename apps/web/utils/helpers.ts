@@ -1,7 +1,5 @@
 import { buildEnv, serverEnv } from "@cap/env";
 import { type ClassValue, clsx } from "clsx";
-import type { ReadonlyHeaders } from "next/dist/server/web/spec-extension/adapters/headers";
-import type { NextRequest } from "next/server";
 import { twMerge } from "tailwind-merge";
 
 export function classNames(...inputs: ClassValue[]) {
@@ -56,44 +54,6 @@ export function getHeaders(origin: string | null): Record<string, string> {
 		"Access-Control-Allow-Methods": "GET, OPTIONS",
 		"Access-Control-Allow-Headers": "Content-Type, Authorization",
 	};
-}
-
-const rateLimitMap = new Map();
-
-export function rateLimitMiddleware(
-	limit: number,
-	request: NextRequest | Promise<Response>,
-	headersList: ReadonlyHeaders,
-) {
-	const ip = headersList.get("x-forwarded-for");
-	const windowMs = 60 * 1000;
-
-	if (!rateLimitMap.has(ip)) {
-		rateLimitMap.set(ip, {
-			count: 0,
-			lastReset: Date.now(),
-		});
-	}
-
-	const ipData = rateLimitMap.get(ip) as {
-		count: number;
-		lastReset: number;
-	};
-
-	if (Date.now() - ipData.lastReset > windowMs) {
-		ipData.count = 0;
-		ipData.lastReset = Date.now();
-	}
-
-	if (ipData.count >= limit) {
-		return new Response("Too many requests", {
-			status: 429,
-		});
-	}
-
-	ipData.count += 1;
-
-	return request;
 }
 
 export const CACHE_CONTROL_HEADERS = {

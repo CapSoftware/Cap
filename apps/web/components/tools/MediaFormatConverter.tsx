@@ -14,18 +14,6 @@ import {
 } from "@/lib/media-converters";
 import { waitForVideoEvent } from "@/lib/wait-for-video-event";
 
-export const SUPPORTED_FORMATS = {
-	video: ["mp4", "webm", "mov", "avi", "mkv"],
-	audio: ["mp3"],
-	image: ["gif"],
-};
-
-export const FORMAT_GROUPS = {
-	video: ["mp4", "webm", "mov", "avi", "mkv"],
-	audio: ["mp3"],
-	image: ["gif"],
-};
-
 export const CONVERSION_CONFIGS: Record<
 	string,
 	{

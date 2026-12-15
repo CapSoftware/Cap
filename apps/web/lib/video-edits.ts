@@ -830,33 +830,6 @@ export function setTimelineTrim(
 	});
 }
 
-export function moveSplitPoint(
-	state: VideoTimelineState,
-	splitIndex: number,
-	newTime: number,
-): VideoTimelineState {
-	const sorted = [...state.splitPoints].sort((a, b) => a - b);
-	if (splitIndex < 0 || splitIndex >= sorted.length) return state;
-	const lowerBound =
-		splitIndex > 0
-			? (sorted[splitIndex - 1] ?? state.trimStart)
-			: state.trimStart;
-	const upperBound =
-		splitIndex < sorted.length - 1
-			? (sorted[splitIndex + 1] ?? state.trimEnd)
-			: state.trimEnd;
-	sorted[splitIndex] = clampEditTime(
-		newTime,
-		lowerBound + MIN_RANGE_DURATION,
-		upperBound - MIN_RANGE_DURATION,
-	);
-	return normalizeTimelineState({
-		...state,
-		splitPoints: sorted,
-		selectedSegmentId: null,
-	});
-}
-
 export function removeSplitPoint(
 	state: VideoTimelineState,
 	splitIndex: number,

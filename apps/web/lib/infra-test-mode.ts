@@ -32,8 +32,6 @@ export function developerKeyMode(credential: string): DeveloperKeyMode {
 		: "live";
 }
 
-export const isTestKeyMode = (mode: DeveloperKeyMode) => mode === "test";
-
 export function testVideoTooLongMessage(seconds: number) {
 	return `Test videos can be at most ${INFRA_TEST_VIDEO_MAX_DURATION_SECONDS / 60} minutes long, and this one is ${formatSeconds(seconds)}. Trim it, or upload it with a live key once the app has credit.`;
 }

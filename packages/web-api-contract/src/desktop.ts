@@ -117,12 +117,6 @@ const publicContract = {
 	},
 };
 
-export const DesktopAuthHeaders = z.object({ authorization: z.string() });
-
-export const DesktopUnauthorizedResponse = z.object({
-	error: z.string().or(z.boolean()),
-});
-
 const protectedContract = {
 	submitFeedback: {
 		method: "POST",

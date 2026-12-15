@@ -5,7 +5,7 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoIdLength } from "@cap/database/helpers";
 import { spaceMembers } from "@cap/database/schema";
 import { Space, User } from "@cap/web-domain";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
@@ -254,63 +254,4 @@ export async function setSpaceMembers(
 
 	revalidatePath(`/dashboard/spaces/${spaceId}`);
 	return { success: true, count: allMemberIds.length };
-}
-
-const batchRemoveSpaceMembersSchema = z.object({
-	memberIds: z.array(z.string()),
-});
-
-export async function batchRemoveSpaceMembers(
-	data: z.infer<typeof batchRemoveSpaceMembersSchema>,
-) {
-	const validation = batchRemoveSpaceMembersSchema.safeParse(data);
-	if (!validation.success) {
-		throw new Error("Invalid input");
-	}
-
-	const currentUser = await getCurrentUser();
-	if (!currentUser) {
-		throw new Error("Unauthorized");
-	}
-
-	const { memberIds } = validation.data;
-	if (memberIds.length === 0) {
-		return { success: true, removed: [] };
-	}
-
-	const members = await db()
-		.select({
-			id: spaceMembers.id,
-			spaceId: spaceMembers.spaceId,
-			userId: spaceMembers.userId,
-		})
-		.from(spaceMembers)
-		.where(inArray(spaceMembers.id, memberIds));
-	const spaceId = members[0]?.spaceId;
-
-	if (!spaceId) {
-		return { success: true, removed: [] };
-	}
-
-	if (members.some((member) => member.spaceId !== spaceId)) {
-		throw new Error("Cannot remove members from multiple spaces at once");
-	}
-
-	const access = await requireSpaceManager(currentUser.id, spaceId);
-	const protectedMember = members.find(
-		(member) =>
-			!canRemoveSpaceMember({
-				canManage: access.canManage,
-				targetUserId: member.userId,
-				createdById: access.createdById,
-			}),
-	);
-
-	if (protectedMember) {
-		throw new Error("You do not have permission to remove one or more members");
-	}
-
-	await db().delete(spaceMembers).where(inArray(spaceMembers.id, memberIds));
-	revalidatePath(`/dashboard/spaces/${spaceId}`);
-	return { success: true, removed: memberIds };
 }
