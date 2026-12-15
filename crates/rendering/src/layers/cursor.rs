@@ -36,6 +36,21 @@ const CURSOR_MAX_STRENGTH: f32 = 4.0;
 static SVG_CURSOR_RASTERIZED_HEIGHT: u32 = 200;
 
 const CIRCLE_CURSOR_SIZE: u32 = 256;
+const MAX_ROTATION_RADIANS: f32 = 0.34906584;
+
+pub(crate) enum CpuCursorPlan<'a> {
+    Hidden,
+    Eligible {
+        position_size: [f32; 4],
+        screen_bounds: [f32; 4],
+        opacity: f32,
+        rotation_rad: f32,
+        rgba: &'a [u8],
+        width: u32,
+        height: u32,
+    },
+    Unsupported,
+}
 
 fn cursor_asset_shape(
     recorded: Option<cap_cursor_info::CursorShape>,
@@ -459,46 +474,29 @@ impl CursorLayer {
         self.cursor_assets_preloaded = true;
     }
 
-    pub fn prepare(
+    fn resolve_cursor_uniforms(
         &mut self,
         segment_frames: &DecodedSegmentFrames,
         cursor: &CursorEvents,
         uniforms: &ProjectUniforms,
         constants: &RenderVideoConstants,
-    ) {
+    ) -> Option<(CursorUniforms, &CursorTexture)> {
         let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
         if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
-            self.bind_group = None;
-            return;
+            return None;
         }
 
         let time_s = segment_frames.recording_time;
-
-        let Some(interpolated_cursor) = &uniforms.interpolated_cursor else {
-            self.bind_group = None;
-            return;
-        };
-
-        // Out-of-band positions (cursor in a cropped-away region, spring
-        // overshoot past a display edge) still render: the shader's
-        // screen_bounds clip confines the sprite to the display card, so it
-        // slides off the card edge and back instead of popping in and out.
-        // Only non-finite data hides it outright.
+        let interpolated_cursor = uniforms.interpolated_cursor.as_ref()?;
         let cursor_uv = &interpolated_cursor.position.coord;
         if !cursor_uv.x.is_finite() || !cursor_uv.y.is_finite() {
-            self.bind_group = None;
-            return;
+            return None;
         }
 
         let fps = uniforms.frame_rate.max(1) as f32;
         let fps_scale = fps / CURSOR_BASELINE_FPS;
         let cursor_strength = (uniforms.motion_blur_amount * CURSOR_MULTIPLIER * fps_scale)
             .clamp(0.0, CURSOR_MAX_STRENGTH);
-        // How far the cursor moved on the frame since the previous frame:
-        // its own travel over the screen plus however far the screen carried
-        // it (a pan, a zoom). A pan the screen smears is left out: the
-        // shader lays that smear over the cursor, so the cursor's own would
-        // add the pan a second time.
         let carrying_motion = uniforms
             .display_motion
             .filter(|_| !screen_smears_pan(&uniforms.display));
@@ -528,9 +526,6 @@ impl CursorLayer {
             )
         };
 
-        // Length-based semantics: smear length = per-frame travel x amount,
-        // linear all the way down (a sub-pixel kernel is the identity, so no
-        // response ramp is needed to avoid popping).
         let scaled_motion = if cursor_strength > f32::EPSILON {
             cursor_blur_vector(combined_motion_px, cursor_strength)
         } else {
@@ -559,8 +554,6 @@ impl CursorLayer {
 
         let cursor_type = uniforms.project.cursor.cursor_type().clone();
 
-        // The family a cursor id resolves to is baked into its texture, so a
-        // type change has to evict every cached sprite, not just the circle.
         if self.prev_cursor_type.as_ref() != Some(&cursor_type) {
             self.prev_cursor_type = Some(cursor_type.clone());
             self.circle_cursor = None;
@@ -601,8 +594,7 @@ impl CursorLayer {
             }
             let Some(tex) = self.cursors.get(&interpolated_cursor.cursor_id) else {
                 error!("Cursor {:?} not found!", interpolated_cursor.cursor_id);
-                self.bind_group = None;
-                return;
+                return None;
             };
             tex
         };
@@ -642,12 +634,10 @@ impl CursorLayer {
             };
 
             Coord::<FrameSpace>::new(if texture_size_aspect > 1.0 {
-                // Wide cursor: base sizing on width to prevent excessive width
                 let width = size;
                 let height = size / texture_size_aspect;
                 XY::new(width, height).into()
             } else {
-                // Tall or square cursor: base sizing on height (current behavior)
                 XY::new(size * texture_size_aspect, size).into()
             })
         };
@@ -680,8 +670,6 @@ impl CursorLayer {
             motion_vector_strength: [
                 scaled_motion.x,
                 scaled_motion.y,
-                // Pure on/off gate: the amount is baked into the smear
-                // length (scaled_motion), never an opacity mix.
                 if cursor_strength > f32::EPSILON {
                     1.0
                 } else {
@@ -708,21 +696,89 @@ impl CursorLayer {
             ],
         };
 
+        Some((cursor_uniforms, cursor_texture))
+    }
+
+    pub(crate) fn prepare_cpu<'a>(
+        &'a mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) -> CpuCursorPlan<'a> {
+        let Some((cursor_uniforms, cursor_texture)) =
+            self.resolve_cursor_uniforms(segment_frames, cursor, uniforms, constants)
+        else {
+            return CpuCursorPlan::Hidden;
+        };
+
+        if cursor_uniforms.grain_params[2] >= 0.5 || cursor_uniforms.screen_blur[0] >= 0.5 {
+            return CpuCursorPlan::Unsupported;
+        }
+
+        let mv_x = cursor_uniforms.motion_vector_strength[0];
+        let mv_y = cursor_uniforms.motion_vector_strength[1];
+        let blur_strength = cursor_uniforms.motion_vector_strength[2];
+        let cw = cursor_uniforms.position_size[2];
+        let ch = cursor_uniforms.position_size[3];
+        let motion_len = mv_x.hypot(mv_y);
+        if motion_len >= 0.5 && blur_strength >= 0.001 && cw > 0.0 && ch > 0.0 {
+            let raw_vel_len = (mv_x / cw).hypot(mv_y / ch);
+            if raw_vel_len >= 0.005 {
+                return CpuCursorPlan::Unsupported;
+            }
+        }
+
+        let opacity = cursor_uniforms.motion_vector_strength[3];
+        if opacity <= 0.0001 || cw <= 0.0 || ch <= 0.0 {
+            return CpuCursorPlan::Hidden;
+        }
+
+        let level = cursor_texture.mip_for_size(cw, ch);
+        let clamped_tilt =
+            cursor_uniforms.rotation_params[2].clamp(-MAX_ROTATION_RADIANS, MAX_ROTATION_RADIANS);
+        let rotation_rad = clamped_tilt + cursor_uniforms.rotation_params[1];
+
+        CpuCursorPlan::Eligible {
+            position_size: cursor_uniforms.position_size,
+            screen_bounds: cursor_uniforms.screen_bounds,
+            opacity,
+            rotation_rad,
+            rgba: &level.rgba,
+            width: level.dimensions.0,
+            height: level.dimensions.1,
+        }
+    }
+
+    pub fn prepare(
+        &mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) {
+        let Some((cursor_uniforms, cursor_texture)) =
+            self.resolve_cursor_uniforms(segment_frames, cursor, uniforms, constants)
+        else {
+            self.bind_group = None;
+            return;
+        };
+
         constants.queue.write_buffer(
             &self.statics.uniform_buffer,
             0,
             bytemuck::cast_slice(&[cursor_uniforms]),
         );
 
-        let texture = &cursor_texture.texture;
+        let texture = cursor_texture.texture.clone();
         if self
             .texture_bind_group
             .as_ref()
-            .is_none_or(|(cached, _)| cached != texture)
+            .is_none_or(|(cached, _)| cached != &texture)
         {
             self.texture_bind_group = Some((
                 texture.clone(),
-                self.statics.create_bind_group(&constants.device, texture),
+                self.statics.create_bind_group(&constants.device, &texture),
             ));
         }
         self.bind_group = self
@@ -1260,6 +1316,23 @@ fn held_press_scale(
 struct CursorTexture {
     texture: wgpu::Texture,
     hotspot: XY<f64>,
+    mip_levels: Vec<CursorMipLevel>,
+}
+
+impl CursorTexture {
+    fn mip_for_size(&self, target_w: f32, target_h: f32) -> &CursorMipLevel {
+        if self.mip_levels.len() <= 1 {
+            return &self.mip_levels[0];
+        }
+        let base = self.mip_levels[0].dimensions;
+        let ratio = (base.0 as f32 / target_w.max(1.0)).max(base.1 as f32 / target_h.max(1.0));
+        let lod = if ratio <= 1.0 {
+            0usize
+        } else {
+            ratio.log2().floor().max(0.0) as usize
+        };
+        &self.mip_levels[lod.min(self.mip_levels.len() - 1)]
+    }
 }
 
 struct CursorMipLevel {
@@ -1387,7 +1460,14 @@ impl CursorTexture {
             },
         );
 
-        Self { texture, hotspot }
+        Self {
+            texture,
+            hotspot,
+            mip_levels: vec![CursorMipLevel {
+                rgba: rgba.to_vec(),
+                dimensions,
+            }],
+        }
     }
 
     fn prepare_svg_mipmapped(
@@ -1434,10 +1514,13 @@ impl CursorTexture {
             );
         }
 
-        Self { texture, hotspot }
+        Self {
+            texture,
+            hotspot,
+            mip_levels,
+        }
     }
 
-    /// Prepare a cursor texture on the GPU from a raw SVG file
     fn prepare_svg(
         constants: &RenderVideoConstants,
         svg_data: &str,

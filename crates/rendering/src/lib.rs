@@ -41,6 +41,7 @@ pub mod camera3d;
 pub mod camera_picture;
 pub mod composite_frame;
 mod coord;
+mod cpu_compositor;
 pub mod cpu_yuv;
 mod cursor_interpolation;
 #[cfg(target_os = "windows")]
@@ -8953,7 +8954,10 @@ mod export_order_tests {
 mod nv12_flush_tests {
     use super::*;
 
-    async fn nv12_test_constants(is_software_adapter: bool) -> Option<RenderVideoConstants> {
+    #[cfg(test)]
+    pub(crate) async fn nv12_test_constants(
+        is_software_adapter: bool,
+    ) -> Option<RenderVideoConstants> {
         let instance = create_wgpu_instance_sync();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -9217,6 +9221,8 @@ pub struct FrameRenderer<'a> {
     bgra_surface_converter: Option<RgbaToBgraSurfaceConverter>,
     nv12_buffer_pool: NV12BufferPool,
     transition_compositor: Option<TransitionCompositor>,
+    cpu_compositor: cpu_compositor::CpuCompositor,
+    pending_cpu_nv12: Option<frame_pipeline::Nv12RenderedFrame>,
     export_deadlines: bool,
     owned_frames: bool,
 }
@@ -9236,6 +9242,8 @@ impl<'a> FrameRenderer<'a> {
             bgra_surface_converter: None,
             nv12_buffer_pool: NV12BufferPool::new(6),
             transition_compositor: None,
+            cpu_compositor: cpu_compositor::CpuCompositor::default(),
+            pending_cpu_nv12: None,
             export_deadlines: false,
             owned_frames: false,
         }
@@ -9669,7 +9677,7 @@ impl<'a> FrameRenderer<'a> {
         Err(last_error.unwrap_or(RenderingError::BufferMapWaitingFailed))
     }
 
-    pub async fn flush_pipeline_nv12(
+    pub(crate) async fn flush_gpu_pipeline_nv12(
         &mut self,
     ) -> Option<Result<frame_pipeline::Nv12RenderedFrame, RenderingError>> {
         if self.constants.is_software_adapter {
@@ -9686,6 +9694,16 @@ impl<'a> FrameRenderer<'a> {
         )
     }
 
+    pub async fn flush_pipeline_nv12(
+        &mut self,
+    ) -> Option<Result<frame_pipeline::Nv12RenderedFrame, RenderingError>> {
+        if let Some(frame) = self.pending_cpu_nv12.take() {
+            return Some(Ok(frame));
+        }
+
+        self.flush_gpu_pipeline_nv12().await
+    }
+
     pub async fn render_nv12(
         &mut self,
         segment_frames: DecodedSegmentFrames,
@@ -9694,17 +9712,67 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
-        if self.constants.is_software_adapter {
-            return self
-                .render_nv12_software_path(segment_frames, uniforms, cursor, render_display, layers)
-                .await;
+        if cpu_compositor::enabled_for_adapter(self.constants.is_software_adapter)
+            && let Some(rendered) = self.cpu_compositor.try_render_nv12(
+                self.constants,
+                &segment_frames,
+                &uniforms,
+                cursor,
+                render_display,
+                layers,
+                &self.nv12_buffer_pool,
+            )
+        {
+            let previous = if let Some(prev) = self.pending_cpu_nv12.take() {
+                Some(prev)
+            } else {
+                self.flush_gpu_pipeline_nv12().await.transpose()?
+            };
+            self.pending_cpu_nv12 = Some(rendered);
+            return Ok(previous);
         }
 
-        self.render_nv12_gpu_path(segment_frames, uniforms, cursor, render_display, layers)
-            .await
+        let pending_cpu = self.pending_cpu_nv12.take();
+        let gpu_result = if self.constants.is_software_adapter {
+            self.render_nv12_software_path(segment_frames, uniforms, cursor, render_display, layers)
+                .await
+        } else {
+            self.render_nv12_gpu_path(segment_frames, uniforms, cursor, render_display, layers)
+                .await
+        };
+        match (pending_cpu, gpu_result) {
+            (Some(prev), Ok(None)) => Ok(Some(prev)),
+            (Some(prev), Err(err)) => {
+                self.pending_cpu_nv12 = Some(prev);
+                Err(err)
+            }
+            (_, result) => result,
+        }
     }
 
     pub async fn render_transition_nv12(
+        &mut self,
+        outgoing: TransitionRenderInput<'_>,
+        incoming: TransitionRenderInput<'_>,
+        kind: ClipTransitionType,
+        progress: f32,
+        layers: &mut RendererLayers,
+    ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
+        let pending_cpu = self.pending_cpu_nv12.take();
+        let gpu_result = self
+            .render_transition_nv12_gpu(outgoing, incoming, kind, progress, layers)
+            .await;
+        match (pending_cpu, gpu_result) {
+            (Some(prev), Ok(None)) => Ok(Some(prev)),
+            (Some(prev), Err(err)) => {
+                self.pending_cpu_nv12 = Some(prev);
+                Err(err)
+            }
+            (_, result) => result,
+        }
+    }
+
+    async fn render_transition_nv12_gpu(
         &mut self,
         outgoing: TransitionRenderInput<'_>,
         incoming: TransitionRenderInput<'_>,
@@ -9887,7 +9955,7 @@ impl<'a> FrameRenderer<'a> {
         Err(last_error.unwrap_or(RenderingError::BufferMapWaitingFailed))
     }
 
-    async fn render_nv12_software_path(
+    pub(crate) async fn render_nv12_software_path(
         &mut self,
         segment_frames: DecodedSegmentFrames,
         uniforms: ProjectUniforms,
@@ -10131,6 +10199,10 @@ impl RendererLayers {
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
+    }
+
+    pub(crate) fn cursor_mut(&mut self) -> Option<&mut CursorLayer> {
+        self.cursor.as_mut()
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {

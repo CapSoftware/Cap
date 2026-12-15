@@ -80,3 +80,4 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 build-time = "0.1"
+cc = "1"

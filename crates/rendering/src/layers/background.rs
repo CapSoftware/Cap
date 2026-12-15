@@ -12,7 +12,7 @@ use crate::{ProjectUniforms, RenderVideoConstants, RenderingError, create_shader
 
 use super::AnimatedGradientLayer;
 
-const MAX_BACKGROUND_DIMENSION: u32 = 2560;
+pub(crate) const MAX_BACKGROUND_DIMENSION: u32 = 2560;
 
 const DEFAULT_BACKGROUND_CACHE_CAPACITY: usize = 8;
 
@@ -31,7 +31,7 @@ pub fn clean_background_path(path: &str) -> Option<String> {
         .then_some(clean_path)
 }
 
-fn decode_background_rgba(
+pub(crate) fn decode_background_rgba(
     path: &str,
     max_dimension: u32,
 ) -> Result<(Vec<u8>, u32, u32), image::ImageError> {
@@ -247,11 +247,11 @@ impl BackgroundTextureCache {
 
 #[derive(PartialEq, Debug, Clone, Copy, Serialize, Deserialize, Type)]
 pub struct Gradient {
-    start: [f32; 4],
-    end: [f32; 4],
-    angle: f32,
-    noise_intensity: f32,
-    noise_scale: f32,
+    pub(crate) start: [f32; 4],
+    pub(crate) end: [f32; 4],
+    pub(crate) angle: f32,
+    pub(crate) noise_intensity: f32,
+    pub(crate) noise_scale: f32,
 }
 
 #[derive(PartialEq)]

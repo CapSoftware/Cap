@@ -133,12 +133,14 @@ impl SourceBindGroups {
 
 pub use animated_gradient::*;
 pub use background::*;
+pub(crate) use background::{MAX_BACKGROUND_DIMENSION, decode_background_rgba};
 pub use blur::*;
 pub use camera::*;
 pub use camera3d::*;
 pub use captions::*;
 pub use click_ripple::*;
 pub use color_grade::*;
+pub(crate) use cursor::CpuCursorPlan;
 pub use cursor::*;
 pub use display::*;
 pub use frame::*;
