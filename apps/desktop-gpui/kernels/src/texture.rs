@@ -255,7 +255,6 @@ struct PresetRow {
     b: Vec<f32>,
 }
 
-/// Replaces each pixel's colour with `f(index, colour)`.
 #[inline(always)]
 fn map_colors(
     r: &mut [f32],
@@ -282,7 +281,6 @@ impl PresetRow {
         }
     }
 
-    /// `gradient_position` of every pixel in the row, into `positions`.
     fn positions(&mut self, yf: f32, wf: f32, hf: f32, angle: f32) {
         for (position, &xf) in self.positions.iter_mut().zip(&self.xs) {
             *position = gradient_position(xf, yf, wf, hf, angle);
@@ -481,7 +479,6 @@ impl PresetGrain {
 /// reuses `bottom` as its `top`.
 struct GrainOctave {
     seed: u32,
-    /// Per pixel column: the x lattice hash terms of its cell and the next, and its weight.
     cells: Vec<u32>,
     nexts: Vec<u32>,
     weights: Vec<f32>,
@@ -516,7 +513,6 @@ impl GrainOctave {
         }
     }
 
-    /// Moves to the lattice row holding `position` and returns its y weight.
     fn seek(&mut self, position: f32) -> f32 {
         let (cell, weight) = lattice_cell(position);
         if self.cell != Some(cell) {
@@ -533,7 +529,6 @@ impl GrainOctave {
         weight
     }
 
-    /// The noise on lattice row `cell`, interpolated along x for every pixel column.
     fn interpolate_x(&self, cell: i32, mut out: Vec<f32>) -> Vec<f32> {
         let row = (cell as u32)
             .wrapping_mul(GRAIN_Y_MULTIPLIER)
@@ -548,7 +543,6 @@ impl GrainOctave {
     }
 }
 
-/// `value_noise`'s lattice cell and smoothstep weight along one axis.
 fn lattice_cell(position: f32) -> (i32, f32) {
     let cell = position.floor();
     let t = position - cell;
@@ -602,7 +596,6 @@ mod tests {
         }
     }
 
-    /// `preset_preview_bgra` before it was split into row passes: one pixel at a time.
     fn preset_preview_per_pixel(
         filter: &[Filter],
         overlay: Option<Overlay>,
