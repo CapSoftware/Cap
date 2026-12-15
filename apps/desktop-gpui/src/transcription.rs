@@ -1886,13 +1886,13 @@ fn is_special_token(token_text: &str) -> bool {
         || trimmed.contains("<|")
 }
 
-/// Threads for each Whisper pass: whisper.cpp's own default, at most 4 and
-/// no more than the cores, but counting the cores this process may run on.
-/// whisper.cpp counts every core of the computer (`hardware_concurrency`),
-/// so with fewer allowed (CPU affinity, a container's limit) its threads
-/// outnumber them and its spinning barriers starve each other.
+/// Threads for each Whisper pass: one per core this process may run on, up
+/// to 8. whisper.cpp counts every core of the computer
+/// (`hardware_concurrency`), so with fewer allowed (CPU affinity, a
+/// container's limit) its threads outnumber them and its spinning barriers
+/// starve each other; past 8 its per-token decoder ops are too small to split.
 fn whisper_threads(available: Option<usize>) -> i32 {
-    available.unwrap_or(4).clamp(1, 4) as i32
+    available.unwrap_or(4).clamp(1, 8) as i32
 }
 
 fn whisper_params<'a, 'b>(strategy: SamplingStrategy) -> FullParams<'a, 'b> {
@@ -3976,6 +3976,52 @@ mod tests {
         );
     }
 
+    /// `CAP_WHISPER_BENCH_MODEL=ggml-small.bin CAP_WHISPER_BENCH_WAV=clip.wav
+    /// CAP_WHISPER_BENCH_THREADS=4,8,4,8 cargo test --release --bin cap-gpui
+    /// benchmark_whisper_threads -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs CAP_WHISPER_BENCH_MODEL and CAP_WHISPER_BENCH_WAV"]
+    fn benchmark_whisper_threads() {
+        let model = std::env::var("CAP_WHISPER_BENCH_MODEL").expect("CAP_WHISPER_BENCH_MODEL");
+        let wav =
+            PathBuf::from(std::env::var("CAP_WHISPER_BENCH_WAV").expect("CAP_WHISPER_BENCH_WAV"));
+        let threads: Vec<i32> = std::env::var("CAP_WHISPER_BENCH_THREADS")
+            .unwrap_or_else(|_| "4,8".into())
+            .split(',')
+            .filter_map(|count| count.trim().parse().ok())
+            .collect();
+        let samples = read_wav_16k_mono(&wav).expect("16 kHz mono WAV");
+        let context = WhisperContext::new_with_params(&model, WhisperContextParameters::default())
+            .expect("load Whisper model");
+        println!(
+            "available_parallelism={:?} whisper_threads={}",
+            std::thread::available_parallelism().ok(),
+            whisper_threads(std::thread::available_parallelism().ok().map(|n| n.get()))
+        );
+        println!("| threads | seconds | segments |");
+        for count in threads {
+            let mut params = whisper_params(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: 1.0,
+            });
+            params.set_n_threads(count);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_token_timestamps(true);
+            params.set_language(Some("en"));
+            params.set_max_len(i32::MAX);
+            let mut state = context.create_state().expect("Whisper state");
+            let started = std::time::Instant::now();
+            state.full(params, &samples).expect("Whisper transcription");
+            println!(
+                "| {count} | {:.2} | {} |",
+                started.elapsed().as_secs_f64(),
+                state.full_n_segments().expect("segments")
+            );
+        }
+    }
+
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     #[test]
     #[ignore = "needs CAP_PARAKEET_BENCH_MODEL and CAP_PARAKEET_BENCH_WAV"]
@@ -4252,14 +4298,15 @@ mod tests {
     // -- Model paths ----------------------------------------------------------
 
     #[test]
-    fn whisper_uses_its_own_default_counting_only_the_cores_it_may_use() {
+    fn whisper_uses_the_cores_it_may_use_up_to_eight() {
         // whisper.cpp's default is min(4, cores): unchanged wherever every
         // core is available, fewer threads only where fewer cores are.
         assert_eq!(whisper_threads(Some(1)), 1);
         assert_eq!(whisper_threads(Some(2)), 2);
         assert_eq!(whisper_threads(Some(3)), 3);
         assert_eq!(whisper_threads(Some(4)), 4);
-        assert_eq!(whisper_threads(Some(16)), 4);
+        assert_eq!(whisper_threads(Some(8)), 8);
+        assert_eq!(whisper_threads(Some(16)), 8);
         assert_eq!(whisper_threads(None), 4);
     }
 
