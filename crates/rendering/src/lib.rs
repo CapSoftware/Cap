@@ -2996,8 +2996,15 @@ fn export_frame_reuse_disabled() -> bool {
 type CompositeUniformBytes = [u8; std::mem::size_of::<CompositeVideoFrameUniforms>()];
 
 fn composite_uniform_bytes(uniforms: &CompositeVideoFrameUniforms) -> CompositeUniformBytes {
+    let mut normalized = *uniforms;
+    normalized.grain_params[1] = 0.0;
+    if normalized.motion_blur_params[0] < 0.5 || normalized.motion_blur_params[1] < 0.001 {
+        normalized.motion_blur_vector = [0.0, 0.0];
+        normalized.motion_blur_zoom_center = [0.0, 0.0];
+        normalized.motion_blur_params = [0.0; 4];
+    }
     let mut bytes = [0u8; std::mem::size_of::<CompositeVideoFrameUniforms>()];
-    bytes.copy_from_slice(bytemuck::bytes_of(uniforms));
+    bytes.copy_from_slice(bytemuck::bytes_of(&normalized));
     bytes
 }
 
@@ -3170,35 +3177,44 @@ impl ExportFrameReuseKey {
                     uniforms,
                     segment_frames.recording_time,
                 );
+                let cursor_blur_active = uniforms.motion_blur_amount > f32::EPSILON;
                 CursorReuseState {
                     position: [
                         interpolated.position.coord.x.to_bits(),
                         interpolated.position.coord.y.to_bits(),
                     ],
                     cursor_id: interpolated.cursor_id.clone(),
-                    prev_position: uniforms.prev_cursor.as_ref().map(|prev| {
-                        (
-                            [
-                                prev.position.coord.x.to_bits(),
-                                prev.position.coord.y.to_bits(),
-                            ],
-                            prev.cursor_id.clone(),
-                        )
-                    }),
+                    prev_position: cursor_blur_active
+                        .then(|| {
+                            uniforms.prev_cursor.as_ref().map(|prev| {
+                                (
+                                    [
+                                        prev.position.coord.x.to_bits(),
+                                        prev.position.coord.y.to_bits(),
+                                    ],
+                                    prev.cursor_id.clone(),
+                                )
+                            })
+                        })
+                        .flatten(),
                     clip_visibility: uniforms.cursor_clip_visibility.to_bits(),
                     cursor_size: uniforms.cursor_size.to_bits(),
                     cursor_x_axis_tilt: uniforms.cursor_x_axis_tilt_radians.to_bits(),
                     motion_blur_amount: uniforms.motion_blur_amount.to_bits(),
-                    display_motion: uniforms.display_motion.map(|motion| {
-                        (
-                            f32x4_bits(motion.bounds),
-                            [
-                                motion.start_delta.x.to_bits(),
-                                motion.start_delta.y.to_bits(),
-                            ],
-                            [motion.size_delta.x.to_bits(), motion.size_delta.y.to_bits()],
-                        )
-                    }),
+                    display_motion: cursor_blur_active
+                        .then(|| {
+                            uniforms.display_motion.map(|motion| {
+                                (
+                                    f32x4_bits(motion.bounds),
+                                    [
+                                        motion.start_delta.x.to_bits(),
+                                        motion.start_delta.y.to_bits(),
+                                    ],
+                                    [motion.size_delta.x.to_bits(), motion.size_delta.y.to_bits()],
+                                )
+                            })
+                        })
+                        .flatten(),
                     idle_opacity: idle_opacity.to_bits(),
                     click_scale: click_scale.to_bits(),
                 }
@@ -3228,11 +3244,15 @@ impl ExportFrameReuseKey {
             display: composite_uniform_bytes(&uniforms.display),
             camera: uniforms.camera.as_ref().map(composite_uniform_bytes),
             camera_only: uniforms.camera_only.as_ref().map(composite_uniform_bytes),
-            screen_color_grade: (
-                f32x4_bits(uniforms.screen_color_grade.color_adjust_a),
-                f32x4_bits(uniforms.screen_color_grade.color_adjust_b),
-                f32x4_bits(uniforms.screen_color_grade.grain_params),
-            ),
+            screen_color_grade: {
+                let mut grain = uniforms.screen_color_grade.grain_params;
+                grain[1] = 0.0;
+                (
+                    f32x4_bits(uniforms.screen_color_grade.color_adjust_a),
+                    f32x4_bits(uniforms.screen_color_grade.color_adjust_b),
+                    f32x4_bits(grain),
+                )
+            },
             screen_enhance,
             frame_chrome: uniforms
                 .frame_chrome
@@ -9675,6 +9695,66 @@ mod nv12_flush_tests {
             assert!(frame.data.len() >= 24);
             assert!(renderer.flush_pipeline_nv12().await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn export_frame_reuse_key_matches_consecutive_static_frames() {
+        let Some(constants) = nv12_test_constants(true).await else {
+            return;
+        };
+        let project = Arc::new(ProjectConfiguration::default());
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![],
+        };
+        let decoded = DecodedFrame::new_nv12(vec![128u8; 24], 4, 4, 4, 4);
+        let frames0 = DecodedSegmentFrames {
+            screen_size: XY::new(4, 4),
+            screen_frame: Some(decoded.clone()),
+            camera_frame: None,
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let frames1 = DecodedSegmentFrames {
+            screen_size: XY::new(4, 4),
+            screen_frame: Some(decoded),
+            camera_frame: None,
+            segment_time: 1.0 / 60.0,
+            recording_time: 1.0 / 60.0,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 1.0, XY::new(4, 4));
+        let u0 = ProjectUniforms::new(
+            &constants,
+            &project,
+            0,
+            60,
+            XY::new(4, 4),
+            &cursor,
+            &frames0,
+            1.0,
+            &zoom,
+        );
+        let u1 = ProjectUniforms::new(
+            &constants,
+            &project,
+            1,
+            60,
+            XY::new(4, 4),
+            &cursor,
+            &frames1,
+            1.0,
+            &zoom,
+        );
+
+        let k0 = ExportFrameReuseKey::capture(&constants, &frames0, &u0, &cursor, true)
+            .expect("frame 0 should produce reuse key");
+        let k1 = ExportFrameReuseKey::capture(&constants, &frames1, &u1, &cursor, true)
+            .expect("frame 1 should produce reuse key");
+        assert!(k0.matches(&k1));
     }
 }
 
