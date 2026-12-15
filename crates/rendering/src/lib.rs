@@ -1757,7 +1757,6 @@ pub async fn render_video_to_channel(
                     sender.send((reused, current_frame_number)).await?;
                     continue;
                 }
-                last_rendered_key = None;
             }
 
             let render_result = if let Some((outgoing, kind, progress)) = transition_mapping {
@@ -2503,7 +2502,6 @@ pub async fn render_video_to_channel_nv12(
                     }
                     continue;
                 }
-                last_rendered_key = None;
             }
 
             let (
