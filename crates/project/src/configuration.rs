@@ -4347,7 +4347,20 @@ impl ProjectConfiguration {
         Self::read_file(project_path, false)
     }
 
+    /// Like [`Self::load`], also returning the exact config bytes the loaded
+    /// project came from, so callers can skip reparsing to detect edits.
+    pub fn load_with_source(project_path: impl AsRef<Path>) -> std::io::Result<(Self, Vec<u8>)> {
+        Self::read_file_with_source(project_path.as_ref(), true)
+    }
+
     pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
+        Self::read_file_with_source(project_path, allow_writes).map(|(config, _)| config)
+    }
+
+    pub(crate) fn read_file_with_source(
+        project_path: &Path,
+        allow_writes: bool,
+    ) -> std::io::Result<(Self, Vec<u8>)> {
         let config_path = project_path.join("project-config.json");
         let keep_unreadable = |bytes: &[u8]| {
             if allow_writes {
@@ -4442,6 +4455,7 @@ impl ProjectConfiguration {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
 
+        let mut migrated = false;
         if allow_writes
             && (needs_camera_migration
                 || needs_motion_blur_clamp
@@ -4451,6 +4465,7 @@ impl ProjectConfiguration {
         {
             match config.write(project_path) {
                 Ok(_) => {
+                    migrated = true;
                     eprintln!("Updated project-config.json migrated settings");
                 }
                 Err(error) => {
@@ -4459,7 +4474,12 @@ impl ProjectConfiguration {
             }
         }
 
-        Ok(config)
+        let source = if migrated {
+            std::fs::read(&config_path)?
+        } else {
+            config_str.into_bytes()
+        };
+        Ok((config, source))
     }
 
     /// The project file's JSON. A ratio older versions do not know goes in
@@ -4942,6 +4962,24 @@ mod tests {
         assert_eq!(reloaded.follow, CursorFollow::Trailing);
         assert_eq!(reloaded.press_animation, CursorPressAnimation::Held);
         assert_eq!(reloaded.size, CursorConfiguration::NEW_PROJECT_SIZE);
+    }
+
+    #[test]
+    fn load_with_source_returns_the_config_bytes_the_project_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 12.5;
+        project.write(dir.path()).unwrap();
+        let (loaded, source) = ProjectConfiguration::load_with_source(dir.path()).unwrap();
+        assert_eq!(
+            source,
+            std::fs::read(dir.path().join("project-config.json")).unwrap()
+        );
+        assert_eq!(loaded.background.padding, 12.5);
+        assert_eq!(
+            serde_json::to_vec(&loaded).unwrap(),
+            serde_json::to_vec(&ProjectConfiguration::load(dir.path()).unwrap()).unwrap()
+        );
     }
 
     #[test]

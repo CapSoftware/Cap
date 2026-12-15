@@ -23,6 +23,10 @@ name = "audio-output-idle-benchmark"
 path = "examples/audio-output-idle-benchmark.rs"
 
 [[example]]
+name = "thumbnail-benchmark"
+path = "examples/thumbnail-benchmark.rs"
+
+[[example]]
 name = "editor-startup-benchmark"
 path = "examples/editor-startup-benchmark.rs"
 
