@@ -5534,7 +5534,7 @@ impl ProjectUniforms {
             let layout = display_layout;
             let display_offset = Coord::<FrameSpace>::new(layout.content_offset);
             let display_size = Coord::<FrameSpace>::new(layout.content_size);
-            let frame_config = project.background.frame.clone().filter(|f| f.is_active());
+            let frame_config = project.background.frame.as_ref().filter(|f| f.is_active());
 
             if camera3d_pose_active {
                 // Re-express the (neutralized) 2D zoom as a magnification of
@@ -5819,8 +5819,8 @@ impl ProjectUniforms {
                     },
                     style: frame.style,
                     theme: frame.theme,
-                    url: frame.url,
-                    title: frame.title,
+                    url: frame.url.clone(),
+                    title: frame.title.clone(),
                     raster_size: layout.outer_size,
                     content_height: layout.content_size.y,
                 }
@@ -9363,8 +9363,8 @@ impl<'a> FrameRenderer<'a> {
 
             match produce_frame_with_timings(
                 self.constants,
-                segment_frames.clone(),
-                uniforms.clone(),
+                &segment_frames,
+                &uniforms,
                 cursor,
                 render_display,
                 layers,
@@ -11587,8 +11587,8 @@ impl LayerPasses<'_> {
 
 async fn produce_frame_with_timings(
     constants: &RenderVideoConstants,
-    segment_frames: DecodedSegmentFrames,
-    uniforms: ProjectUniforms,
+    segment_frames: &DecodedSegmentFrames,
+    uniforms: &ProjectUniforms,
     cursor: &CursorEvents,
     render_display: bool,
     layers: &mut RendererLayers,
@@ -11604,8 +11604,8 @@ async fn produce_frame_with_timings(
     let mut timings = layers
         .prepare_with_encoder_timed(
             constants,
-            &uniforms,
-            &segment_frames,
+            uniforms,
+            segment_frames,
             cursor,
             &mut encoder,
             render_display,
@@ -11621,7 +11621,7 @@ async fn produce_frame_with_timings(
             &constants.queue,
             &mut encoder,
             session,
-            &uniforms,
+            uniforms,
             render_display,
         )?;
     }
@@ -11632,7 +11632,7 @@ async fn produce_frame_with_timings(
         session,
         &constants.device,
         &constants.queue,
-        &uniforms,
+        uniforms,
         encoder,
     )
     .await?;
