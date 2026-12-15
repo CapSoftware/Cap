@@ -21479,7 +21479,7 @@ mod add_caption_ui_tests {
             .unwrap()
             .caption_segments
             .iter()
-            .map(|segment| (segment.text.clone(), segment.start, segment.end))
+            .map(|segment| (segment.text.to_string(), segment.start, segment.end))
             .collect()
     }
 

@@ -806,6 +806,7 @@ fn same_source_caption(left: &CaptionSegment, right: &CaptionSegment) -> bool {
         && (left.words.ptr_eq(&right.words) || *left.words == *right.words)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn incremental_caption_track(
     source_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
