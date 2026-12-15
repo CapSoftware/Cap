@@ -157,7 +157,7 @@ pub fn encode_cursor_record(
 
 pub fn encode_keyboard_record(presses: &[KeyPressEvent]) -> Result<Vec<u8>, SidecarLogError> {
     let mut payload = Vec::new();
-    bincode::serde::encode_into_std_write(&presses, &mut payload, bincode::config::standard())
+    bincode::serde::encode_into_std_write(presses, &mut payload, bincode::config::standard())
         .map_err(|error| SidecarLogError::Encoding(error.to_string()))?;
     encode_log_record(RECORD_KIND_KEYBOARD, &payload)
 }
@@ -261,7 +261,7 @@ impl LogReader {
         if got < HEADER_LEN {
             if got > 0 {
                 let magic_bytes = got.min(LOG_MAGIC.len());
-                if &header[..magic_bytes] != &LOG_MAGIC[..magic_bytes] {
+                if header[..magic_bytes] != LOG_MAGIC[..magic_bytes] {
                     return Err(SidecarLogError::NotALog);
                 }
                 if got > LOG_MAGIC.len() && header[LOG_MAGIC.len()] != expected as u8 {
