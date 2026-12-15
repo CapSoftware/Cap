@@ -64,6 +64,7 @@ pub struct CursorLayer {
     prev_is_svg_assets_enabled: Option<bool>,
     prev_cursor_type: Option<CursorType>,
     cursor_assets_preloaded: bool,
+    held_press: HeldPressCache,
 }
 
 struct Statics {
@@ -243,6 +244,7 @@ impl CursorLayer {
             prev_is_svg_assets_enabled: None,
             prev_cursor_type: None,
             cursor_assets_preloaded: false,
+            held_press: HeldPressCache::default(),
         }
     }
 
@@ -616,7 +618,7 @@ impl CursorLayer {
                         get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
                     click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
                 }
-                CursorPressAnimation::Held => held_press_scale(
+                CursorPressAnimation::Held => self.held_press.scale(
                     &cursor.clicks,
                     time_ms,
                     uniforms.cursor_event_order.clicks,
@@ -1126,6 +1128,10 @@ struct PressSpring {
     friction: f64,
 }
 
+fn active_press_spring(spring: Option<PressSpring>) -> Option<PressSpring> {
+    spring.filter(|spring| spring.tension > 0.0 && spring.mass > 0.0 && spring.friction.is_finite())
+}
+
 /// Whether the held press aims down at `time_ms`: toward a press up to
 /// `HELD_PRESS_LOOKAHEAD_MS` ahead, away from a release that close, and
 /// otherwise down while the last button event so far was a press. `clicks`
@@ -1208,9 +1214,7 @@ fn held_press_scale(
     if !time_ms.is_finite() {
         return 1.0;
     }
-    let Some(spring) = spring
-        .filter(|spring| spring.tension > 0.0 && spring.mass > 0.0 && spring.friction.is_finite())
-    else {
+    let Some(spring) = active_press_spring(spring) else {
         return held_press_target(clicks, time_ms) as f32;
     };
 
@@ -1255,6 +1259,407 @@ fn held_press_scale(
     let end = step * HELD_PRESS_STEP_MS;
     let u = ((time_ms - (end - HELD_PRESS_STEP_MS)) / HELD_PRESS_STEP_MS).clamp(0.0, 1.0);
     (previous + (value - previous) * u) as f32
+}
+
+const HELD_PRESS_CACHE_MAX_ABS_MS: f64 = 1.0e12;
+
+#[derive(Default)]
+struct HeldPressCache {
+    cached: Option<CachedHeldPress>,
+}
+
+struct CachedHeldPress {
+    clicks_ordered: bool,
+    spring_bits: Option<[u64; 3]>,
+    clicks_key: Vec<(u64, bool)>,
+    clicks_sorted: Vec<CursorClickEvent>,
+    cacheable: bool,
+    curve: HeldPressCurve,
+}
+
+#[derive(Default)]
+struct HeldPressCurve {
+    changes: Vec<f64>,
+    run_start: Vec<usize>,
+    intervals: Vec<HeldPressInterval>,
+    segments: Vec<Option<HeldPressSegment>>,
+    last_interval: usize,
+}
+
+struct HeldPressInterval {
+    low_ms: f64,
+    high_ms: f64,
+    segment_index: usize,
+}
+
+#[derive(Default)]
+struct HeldPressSegment {
+    records: Vec<HeldPressGridState>,
+    last_record: usize,
+}
+
+#[derive(Clone, Copy)]
+struct HeldPressGridState {
+    grid_ms: f64,
+    previous: f64,
+    value: f64,
+}
+
+enum HeldPressCurveResult {
+    Value(f32),
+    Settled,
+    Fallback,
+}
+
+fn press_spring_bits(spring: Option<PressSpring>) -> Option<[u64; 3]> {
+    spring.map(|spring| {
+        [
+            spring.tension.to_bits(),
+            spring.mass.to_bits(),
+            spring.friction.to_bits(),
+        ]
+    })
+}
+
+impl HeldPressCache {
+    fn scale(
+        &mut self,
+        clicks: &[CursorClickEvent],
+        time_ms: f64,
+        clicks_ordered: bool,
+        spring: Option<PressSpring>,
+    ) -> f32 {
+        if !time_ms.is_finite() {
+            return 1.0;
+        }
+        let spring_bits = press_spring_bits(spring);
+        let stale = self
+            .cached
+            .as_ref()
+            .is_none_or(|cached| !cached.matches(clicks, clicks_ordered, spring_bits));
+        if stale {
+            self.cached = Some(CachedHeldPress::new(
+                clicks,
+                clicks_ordered,
+                spring_bits,
+                spring,
+            ));
+        }
+        let Some(cached) = self.cached.as_mut() else {
+            return held_press_scale(clicks, time_ms, clicks_ordered, spring);
+        };
+        if !cached.cacheable {
+            return held_press_scale(clicks, time_ms, clicks_ordered, spring);
+        }
+        let Some(spring) = active_press_spring(spring) else {
+            return held_press_target(&cached.clicks_sorted, time_ms) as f32;
+        };
+        match cached.curve.query(time_ms) {
+            HeldPressCurveResult::Value(value) => value,
+            HeldPressCurveResult::Settled => {
+                held_press_target(&cached.clicks_sorted, time_ms) as f32
+            }
+            HeldPressCurveResult::Fallback => {
+                held_press_scale(clicks, time_ms, clicks_ordered, Some(spring))
+            }
+        }
+    }
+}
+
+impl CachedHeldPress {
+    fn new(
+        clicks: &[CursorClickEvent],
+        clicks_ordered: bool,
+        spring_bits: Option<[u64; 3]>,
+        spring: Option<PressSpring>,
+    ) -> Self {
+        let clicks_key = clicks
+            .iter()
+            .map(|click| (click.time_ms.to_bits(), click.down))
+            .collect();
+        let mut clicks_sorted = clicks.to_vec();
+        if !clicks_ordered {
+            clicks_sorted.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        }
+        let cacheable = clicks_sorted.iter().all(|click| {
+            click.time_ms.is_finite() && click.time_ms.abs() <= HELD_PRESS_CACHE_MAX_ABS_MS
+        }) && clicks_sorted
+            .windows(2)
+            .all(|pair| pair[0].time_ms <= pair[1].time_ms);
+        let curve = if cacheable {
+            active_press_spring(spring).map_or_else(HeldPressCurve::default, |spring| {
+                HeldPressCurve::build(&clicks_sorted, spring)
+            })
+        } else {
+            HeldPressCurve::default()
+        };
+        Self {
+            clicks_ordered,
+            spring_bits,
+            clicks_key,
+            clicks_sorted,
+            cacheable,
+            curve,
+        }
+    }
+
+    fn matches(
+        &self,
+        clicks: &[CursorClickEvent],
+        clicks_ordered: bool,
+        spring_bits: Option<[u64; 3]>,
+    ) -> bool {
+        if self.clicks_ordered != clicks_ordered
+            || self.spring_bits != spring_bits
+            || self.clicks_key.len() != clicks.len()
+        {
+            return false;
+        }
+        let mut matches = true;
+        for ((time_bits, down), click) in self.clicks_key.iter().zip(clicks) {
+            matches &= (*time_bits == click.time_ms.to_bits()) & (*down == click.down);
+        }
+        matches
+    }
+}
+
+impl HeldPressCurve {
+    fn build(clicks: &[CursorClickEvent], spring: PressSpring) -> Self {
+        let mut changes = Vec::with_capacity(clicks.len() * 2);
+        for click in clicks {
+            changes.push(click.time_ms - HELD_PRESS_LOOKAHEAD_MS);
+            changes.push(click.time_ms);
+        }
+        changes.sort_by(|a, b| a.total_cmp(b));
+        changes.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        let count = changes.len();
+        if count == 0 {
+            return Self::default();
+        }
+        let mut run_start = vec![0; count];
+        for index in 0..count {
+            if index > 0 && changes[index] - changes[index - 1] < HELD_PRESS_SETTLE_MS {
+                run_start[index] = run_start[index - 1];
+            } else {
+                run_start[index] = index;
+            }
+        }
+        let curve = Self {
+            changes,
+            run_start,
+            intervals: Vec::new(),
+            segments: std::iter::repeat_with(|| None).take(count).collect(),
+            last_interval: 0,
+        };
+        let ranges = curve.active_ranges();
+        let mut segments = Vec::with_capacity(count);
+        let mut intervals = Vec::new();
+        for (index, range) in ranges.into_iter().enumerate() {
+            let segment = range.map(|(low_ms, high_ms)| {
+                let segment =
+                    HeldPressSegment::build(clicks, spring, curve.changes[index], low_ms, high_ms);
+                intervals.push(HeldPressInterval {
+                    low_ms,
+                    high_ms,
+                    segment_index: index,
+                });
+                segment
+            });
+            segments.push(segment);
+        }
+        intervals.sort_by(|a, b| a.low_ms.total_cmp(&b.low_ms));
+        Self {
+            changes: curve.changes,
+            run_start: curve.run_start,
+            intervals,
+            segments,
+            last_interval: 0,
+        }
+    }
+
+    fn query(&mut self, time_ms: f64) -> HeldPressCurveResult {
+        if self.intervals.is_empty() {
+            return HeldPressCurveResult::Settled;
+        }
+        let hinted = self
+            .intervals
+            .get(self.last_interval)
+            .is_some_and(|interval| time_ms >= interval.low_ms && time_ms <= interval.high_ms);
+        if !hinted {
+            let count = self
+                .intervals
+                .partition_point(|interval| interval.low_ms <= time_ms);
+            let Some(index) = count.checked_sub(1) else {
+                return HeldPressCurveResult::Settled;
+            };
+            self.last_interval = index;
+        }
+        let interval = &self.intervals[self.last_interval];
+        if time_ms > interval.high_ms {
+            return HeldPressCurveResult::Settled;
+        }
+        if time_ms < interval.low_ms {
+            return HeldPressCurveResult::Settled;
+        }
+        let segment_index = interval.segment_index;
+        self.segments
+            .get_mut(segment_index)
+            .and_then(Option::as_mut)
+            .and_then(|segment| segment.evaluate(time_ms))
+            .map_or(HeldPressCurveResult::Fallback, HeldPressCurveResult::Value)
+    }
+
+    fn active_ranges(&self) -> Vec<Option<(f64, f64)>> {
+        let mut candidates = Vec::with_capacity(self.changes.len() * 5);
+        for &change in &self.changes {
+            candidates.push(change);
+            let recent = max_valid_offset_time(change, HELD_PRESS_SETTLE_MS, false);
+            candidates.push(recent);
+            candidates.push(recent.next_up());
+            let history = max_valid_offset_time(change, HELD_PRESS_MAX_HISTORY_MS, true);
+            candidates.push(history);
+            candidates.push(history.next_up());
+        }
+        candidates.sort_by(|a, b| a.total_cmp(b));
+        candidates.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        let mut ranges = vec![None; self.changes.len()];
+        let mut update = |time: f64, index: Option<usize>| {
+            let Some(index) = index else {
+                return;
+            };
+            let range = &mut ranges[index];
+            match range {
+                Some((low, high)) => {
+                    if time < *low {
+                        *low = time;
+                    }
+                    if time > *high {
+                        *high = time;
+                    }
+                }
+                None => *range = Some((time, time)),
+            }
+        };
+        for &candidate in &candidates {
+            update(candidate, self.start_index(candidate));
+        }
+        for pair in candidates.windows(2) {
+            let (low_bound, high_bound) = (pair[0], pair[1]);
+            if low_bound < high_bound {
+                let low = low_bound.next_up();
+                let high = high_bound.next_down();
+                if low <= high && low < high_bound && high > low_bound {
+                    let low_index = self.start_index(low);
+                    let high_index = self.start_index(high);
+                    debug_assert_eq!(low_index, high_index);
+                    update(low, low_index);
+                    update(high, high_index);
+                }
+            }
+        }
+        ranges
+    }
+
+    fn start_index(&self, time_ms: f64) -> Option<usize> {
+        let latest = self
+            .changes
+            .partition_point(|&change| change <= time_ms)
+            .checked_sub(1)?;
+        if time_ms - self.changes[latest] >= HELD_PRESS_SETTLE_MS {
+            return None;
+        }
+        let mut low = self.run_start[latest];
+        let mut high = latest;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if time_ms - self.changes[middle] <= HELD_PRESS_MAX_HISTORY_MS {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Some(low)
+    }
+}
+
+fn max_valid_offset_time(origin_ms: f64, offset_ms: f64, inclusive: bool) -> f64 {
+    let valid = |time: f64| {
+        let elapsed = time - origin_ms;
+        if inclusive {
+            elapsed <= offset_ms
+        } else {
+            elapsed < offset_ms
+        }
+    };
+    let mut time = origin_ms + offset_ms;
+    while !valid(time) {
+        time = time.next_down();
+    }
+    while valid(time.next_up()) {
+        time = time.next_up();
+    }
+    time
+}
+
+impl HeldPressSegment {
+    fn build(
+        clicks: &[CursorClickEvent],
+        spring: PressSpring,
+        start_ms: f64,
+        range_low: f64,
+        range_high: f64,
+    ) -> Self {
+        let mut step = (start_ms / HELD_PRESS_STEP_MS).floor() - 1.0;
+        let mut value = held_press_target(clicks, step * HELD_PRESS_STEP_MS);
+        let mut velocity = 0.0;
+        let mut records = Vec::new();
+        loop {
+            let previous = value;
+            step += 1.0;
+            let grid_ms = step * HELD_PRESS_STEP_MS;
+            let target = held_press_target(clicks, grid_ms);
+            held_press_step(spring, &mut value, &mut velocity, target);
+            if grid_ms >= range_low {
+                records.push(HeldPressGridState {
+                    grid_ms,
+                    previous,
+                    value,
+                });
+            }
+            if grid_ms >= range_high {
+                break;
+            }
+        }
+        Self {
+            records,
+            last_record: 0,
+        }
+    }
+
+    fn evaluate(&mut self, time_ms: f64) -> Option<f32> {
+        let records = &self.records;
+        let mut index = self.last_record;
+        let hinted = index < records.len()
+            && records[index].grid_ms >= time_ms
+            && (index == 0 || records[index - 1].grid_ms < time_ms);
+        if !hinted {
+            let next = index + 1;
+            let next_hinted = next < records.len()
+                && records[index].grid_ms < time_ms
+                && records[next].grid_ms >= time_ms;
+            index = if next_hinted {
+                next
+            } else {
+                records.partition_point(|state| state.grid_ms < time_ms)
+            };
+        }
+        let state = *records.get(index)?;
+        self.last_record = index;
+        let end = state.grid_ms;
+        let progress =
+            ((time_ms - (end - HELD_PRESS_STEP_MS)) / HELD_PRESS_STEP_MS).clamp(0.0, 1.0);
+        Some((state.previous + (state.value - state.previous) * progress) as f32)
+    }
 }
 
 struct CursorTexture {
@@ -2339,12 +2744,442 @@ mod tests {
         }
     }
 
+    fn assert_held_press_cache_matches(
+        cache: &mut HeldPressCache,
+        clicks: &[CursorClickEvent],
+        times: &[f64],
+        clicks_ordered: bool,
+        spring: Option<PressSpring>,
+    ) {
+        for &time in times {
+            let expected = held_press_scale(clicks, time, clicks_ordered, spring);
+            let actual = cache.scale(clicks, time, clicks_ordered, spring);
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{time}ms ordered={clicks_ordered} spring={spring:?}"
+            );
+        }
+        for &time in times.iter().rev() {
+            let expected = held_press_scale(clicks, time, clicks_ordered, spring);
+            let actual = cache.scale(clicks, time, clicks_ordered, spring);
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "reverse {time}ms ordered={clicks_ordered} spring={spring:?}"
+            );
+        }
+    }
+
+    fn held_press_edge_queries(clicks: &[CursorClickEvent]) -> Vec<f64> {
+        let mut queries = vec![
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            -20_000.0,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            1.0e9,
+        ];
+        for click in clicks {
+            for base in [click.time_ms, click.time_ms - HELD_PRESS_LOOKAHEAD_MS] {
+                for offset in [
+                    -HELD_PRESS_MAX_HISTORY_MS,
+                    -HELD_PRESS_SETTLE_MS,
+                    0.0,
+                    HELD_PRESS_LOOKAHEAD_MS,
+                    HELD_PRESS_SETTLE_MS,
+                    HELD_PRESS_MAX_HISTORY_MS,
+                ] {
+                    let time = base + offset;
+                    queries.extend([time.next_down(), time, time.next_up()]);
+                }
+            }
+        }
+        queries
+    }
+
+    fn held_press_random_queries(clicks: &[CursorClickEvent], count: usize, seed: u64) -> Vec<f64> {
+        let mut state = seed;
+        let mut queries = Vec::with_capacity(count);
+        for _ in 0..count {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let unit = (state >> 11) as f64 / (1u64 << 53) as f64;
+            let first = clicks.first().map_or(0.0, |click| click.time_ms);
+            let last = clicks.last().map_or(0.0, |click| click.time_ms);
+            queries.push(first - 1000.0 + unit * (last - first + 12_000.0));
+        }
+        queries
+    }
+
+    #[test]
+    fn a_held_press_cache_matches_the_reference_for_dense_clicks_and_seeks() {
+        let clicks: Vec<CursorClickEvent> = (0..27)
+            .map(|index| click_event(f64::from(index) * 1500.0, index % 2 == 0))
+            .collect();
+        let mut times: Vec<f64> = (0..=1200)
+            .map(|frame| f64::from(frame) * 1000.0 / 60.0)
+            .collect();
+        times.extend(held_press_edge_queries(&clicks));
+        times.extend(held_press_random_queries(&clicks, 600, 0x5eed));
+        let mut cache = HeldPressCache::default();
+        assert_held_press_cache_matches(
+            &mut cache,
+            &clicks,
+            &times,
+            true,
+            new_project_press_spring(),
+        );
+        for (index, &time) in times.iter().enumerate().rev().step_by(3) {
+            let expected = held_press_scale(&clicks, time, true, new_project_press_spring());
+            let actual = cache.scale(&clicks, time, true, new_project_press_spring());
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "jump {index} at {time}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_press_cache_matches_the_reference_for_bursts_gaps_and_unordered_clicks() {
+        let mut times = vec![
+            1.5, 10.0, 499.0, 900.0, 1500.0, 1999.5, 2000.0, 2000.5, 5000.0, 10_500.0, 20_000.0,
+        ];
+        let mut add_bursts = |start_ms: f64, spacing_ms: f64, count: usize| {
+            for index in 0..count {
+                times.push(start_ms + index as f64 * spacing_ms);
+            }
+        };
+        add_bursts(100.0, 10.0, 80);
+        add_bursts(2500.0, 33.0, 30);
+        add_bursts(5000.0, 250.0, 24);
+        add_bursts(400.0, 0.0, 5);
+        add_bursts(1200.0, 1.0, 40);
+        add_bursts(4500.0, 1.5, 50);
+        add_bursts(6500.0, 7.0, 60);
+        times.sort_by(f64::total_cmp);
+        let clicks: Vec<CursorClickEvent> = times
+            .iter()
+            .enumerate()
+            .map(|(index, &time)| click_event(time, index % 2 == 0))
+            .collect();
+        let mut queries = held_press_edge_queries(&clicks);
+        queries.extend(held_press_random_queries(&clicks, 300, 0xb0057));
+        queries.extend([-5000.0, -500.0, 19_999.0, 20_000.0, 20_500.0, 30_000.0]);
+        let mut cache = HeldPressCache::default();
+        assert_held_press_cache_matches(
+            &mut cache,
+            &clicks,
+            &queries,
+            true,
+            new_project_press_spring(),
+        );
+
+        let mut reversed = clicks.clone();
+        reversed.reverse();
+        assert_held_press_cache_matches(
+            &mut cache,
+            &reversed,
+            &queries,
+            false,
+            new_project_press_spring(),
+        );
+        assert_held_press_cache_matches(
+            &mut cache,
+            &clicks,
+            &queries,
+            true,
+            new_project_press_spring(),
+        );
+    }
+
+    #[test]
+    fn a_held_press_cache_matches_the_reference_at_sparse_and_edge_events() {
+        let patterns: Vec<Vec<CursorClickEvent>> = vec![
+            vec![],
+            vec![click_event(0.0, true)],
+            vec![click_event(0.0, true), click_event(1500.0, false)],
+            vec![
+                click_event(0.0, true),
+                click_event(2000.0, false),
+                click_event(4000.0, true),
+                click_event(6000.0, false),
+            ],
+            vec![
+                click_event(-3000.0, true),
+                click_event(-2500.0, false),
+                click_event(-0.0, true),
+                click_event(0.0, false),
+                click_event(500.0, true),
+                click_event(500.0, true),
+                click_event(500.0, false),
+            ],
+            vec![
+                click_event(1000.0, true),
+                click_event(1000.0, false),
+                click_event(7000.0, true),
+                click_event(12_000.0, false),
+                click_event(20_000.0, true),
+                click_event(20_000.001, false),
+            ],
+        ];
+        let springs = [
+            new_project_press_spring(),
+            None,
+            Some(PressSpring {
+                tension: 470.0,
+                mass: 3.0,
+                friction: 70.0,
+            }),
+            Some(PressSpring {
+                tension: 0.0,
+                mass: 1.0,
+                friction: 10.0,
+            }),
+            Some(PressSpring {
+                tension: 125.0,
+                mass: 0.0,
+                friction: 12.0,
+            }),
+            Some(PressSpring {
+                tension: 125.0,
+                mass: 1.5,
+                friction: f64::NAN,
+            }),
+            Some(PressSpring {
+                tension: 5.0,
+                mass: 40.0,
+                friction: 0.2,
+            }),
+        ];
+        let mut cache = HeldPressCache::default();
+        for (pattern_index, clicks) in patterns.iter().enumerate() {
+            let mut queries = held_press_edge_queries(clicks);
+            queries.extend(held_press_random_queries(
+                clicks,
+                80,
+                pattern_index as u64 + 1,
+            ));
+            let ordered = clicks
+                .windows(2)
+                .all(|pair| pair[0].time_ms <= pair[1].time_ms);
+            for spring in springs {
+                assert_held_press_cache_matches(&mut cache, clicks, &queries, ordered, spring);
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_press_cache_invalidates_on_click_and_spring_changes() {
+        let mut cache = HeldPressCache::default();
+        let mut clicks = vec![click_event(1000.0, true), click_event(1100.0, false)];
+        let times = held_press_edge_queries(&clicks);
+        let spring = new_project_press_spring();
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        clicks[1].time_ms = 1700.0;
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        clicks.insert(1, click_event(1200.0, true));
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        clicks[0].down = false;
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        clicks.pop();
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        let other_spring = Some(PressSpring {
+            tension: 200.0,
+            mass: 1.0,
+            friction: 20.0,
+        });
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, other_spring);
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, None);
+        assert_held_press_cache_matches(&mut cache, &clicks, &times, true, spring);
+
+        let mut non_finite = clicks.clone();
+        non_finite[0].time_ms = f64::NAN;
+        let queries = [-1.0, 0.0, 999.0, 1000.0, 2000.0, 5000.0, f64::NAN];
+        assert_held_press_cache_matches(&mut cache, &non_finite, &queries, true, spring);
+        non_finite[0].time_ms = 1000.0;
+        non_finite.push(click_event(f64::INFINITY, false));
+        assert_held_press_cache_matches(&mut cache, &non_finite, &queries, true, spring);
+    }
+
     #[test]
     fn the_path_blur_kernel_runs_only_for_new_screen_motion() {
         assert_eq!(cursor_path_kernel(&ProjectConfiguration::default()), 0.0);
         assert_eq!(
             cursor_path_kernel(&ProjectConfiguration::for_new_project()),
             1.0
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_held_press_scale_release() {
+        use std::time::Instant;
+
+        const FPS: u32 = 60;
+        const DURATION_S: f64 = 60.0;
+        let clicks: Vec<CursorClickEvent> = (0..40)
+            .map(|i| click_event(f64::from(i) * 1500.0, i % 2 == 0))
+            .collect();
+        let frames: Vec<f64> = (0..=(FPS * DURATION_S as u32))
+            .map(|frame| f64::from(frame) * 1000.0 / f64::from(FPS))
+            .collect();
+        let spring = new_project_press_spring();
+        let reference_start = Instant::now();
+        let expected: Vec<f32> = frames
+            .iter()
+            .map(|&time| held_press_scale(&clicks, time, true, spring))
+            .collect();
+        let reference_elapsed = reference_start.elapsed();
+
+        let mut cache = HeldPressCache::default();
+        let mut cache_start = Instant::now();
+        let first = cache.scale(&clicks, frames[0], true, spring);
+        let build_elapsed = cache_start.elapsed();
+        let mut cached = Vec::with_capacity(frames.len());
+        cached.push(first);
+        cache_start = Instant::now();
+        for &time in &frames[1..] {
+            cached.push(cache.scale(&clicks, time, true, spring));
+        }
+        let query_elapsed = cache_start.elapsed();
+        assert_eq!(cached.len(), expected.len());
+        for (index, (new, old)) in cached.iter().zip(&expected).enumerate() {
+            assert_eq!(new.to_bits(), old.to_bits(), "frame {index}");
+        }
+        let queries = frames.len() as u32 - 1;
+        println!(
+            "held_press_scale_release frames={} clicks={} reference={:?} ({:.1} ns/frame) cache_build={:?} cache_queries={:?} ({:.1} ns/frame) warm_speedup={:.1}x total_speedup={:.1}x",
+            frames.len(),
+            clicks.len(),
+            reference_elapsed,
+            reference_elapsed.as_nanos() as f64 / frames.len() as f64,
+            build_elapsed,
+            query_elapsed,
+            query_elapsed.as_nanos() as f64 / f64::from(queries),
+            reference_elapsed.as_nanos() as f64 / query_elapsed.as_nanos().max(1) as f64,
+            reference_elapsed.as_nanos() as f64
+                / (build_elapsed + query_elapsed).as_nanos().max(1) as f64,
+        );
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_cursor_layer_prepare_release() {
+        use crate::{RenderOptions, ZoomTransformTimeline};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        const FPS: u32 = 60;
+        const DURATION: f64 = 60.0;
+        const FRAMES: u32 = 60 * 60;
+        let size = XY::new(640u32, 360u32);
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "cursor-bench",
+            "display": { "path": "display.mp4", "fps": FPS },
+            "camera": null, "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: None,
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+
+        let cursor = CursorEvents {
+            clicks: (0..40)
+                .map(|i| click_event(f64::from(i) * 1500.0, i % 2 == 0))
+                .collect(),
+            moves: (0..=FRAMES)
+                .map(|frame| move_event(f64::from(frame) * 1000.0 / 60.0, 0.5, 0.5))
+                .collect(),
+        };
+        let mut project = ProjectConfiguration::default();
+        project.background.source = BackgroundSource::Color {
+            value: [0, 0, 0],
+            alpha: 255,
+        };
+        project.cursor.set_cursor_type(CursorType::Circle);
+        project.cursor.press_animation = CursorPressAnimation::Held;
+        project.cursor.raw = false;
+        project.cursor.tension = 125.0;
+        project.cursor.mass = 1.5;
+        project.cursor.friction = 12.0;
+        project.cursor.hide_when_idle = false;
+        project.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [{ "start": 0.0, "end": DURATION, "timescale": 1.0 }],
+                "zoomSegments": []
+            }))
+            .expect("timeline"),
+        );
+        let project = Arc::new(project);
+        let frames: Vec<_> = (0..FRAMES)
+            .map(|frame| DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: None,
+                camera_frame: None,
+                segment_time: frame as f32 / FPS as f32,
+                recording_time: frame as f32 / FPS as f32,
+                segment_has_camera: false,
+                display_placeholder: false,
+            })
+            .collect();
+        let mut zoom = ZoomTransformTimeline::from_project(&project, &cursor, DURATION, size);
+        zoom.precompute();
+        let uniforms: Vec<_> = frames
+            .iter()
+            .enumerate()
+            .map(|(frame, decoded)| {
+                ProjectUniforms::new(
+                    &constants,
+                    &project,
+                    frame as u32,
+                    FPS,
+                    size,
+                    &cursor,
+                    decoded,
+                    DURATION,
+                    &zoom,
+                )
+            })
+            .collect();
+        let mut layer = CursorLayer::new(&constants.device, false);
+        let render_pass = |layer: &mut CursorLayer| {
+            for (decoded, frame_uniforms) in frames.iter().zip(&uniforms) {
+                layer.prepare(decoded, &cursor, frame_uniforms, &constants);
+            }
+        };
+        let cold_start = Instant::now();
+        render_pass(&mut layer);
+        let cold_elapsed = cold_start.elapsed();
+        let warm_start = Instant::now();
+        render_pass(&mut layer);
+        let warm_elapsed = warm_start.elapsed();
+        println!(
+            "cursor_layer_prepare_release frames={} cold={:?} ({:.1} us/frame) warm={:?} ({:.1} us/frame)",
+            FRAMES,
+            cold_elapsed,
+            cold_elapsed.as_micros() as f64 / f64::from(FRAMES),
+            warm_elapsed,
+            warm_elapsed.as_micros() as f64 / f64::from(FRAMES),
         );
     }
 }
