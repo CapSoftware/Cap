@@ -2296,6 +2296,136 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn process_cpu_seconds() -> (f64, f64) {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0;
+        if ok {
+            let usage = unsafe { usage.assume_init() };
+            (
+                usage.ru_utime.tv_sec as f64 + usage.ru_utime.tv_usec as f64 / 1_000_000.0,
+                usage.ru_stime.tv_sec as f64 + usage.ru_stime.tv_usec as f64 / 1_000_000.0,
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn process_cpu_seconds() -> (f64, f64) {
+        (0.0, 0.0)
+    }
+
+    #[test]
+    #[ignore = "benchmark; set CAP_AUDIO_BENCH_DIR to a prepared fixture project"]
+    fn export_audio_worker_benchmark() {
+        ffmpeg::init().unwrap();
+        let directory = std::path::PathBuf::from(std::env::var_os("CAP_AUDIO_BENCH_DIR").unwrap());
+        let recording = cap_project::RecordingMeta::load_for_project(&directory).unwrap();
+        let meta = recording.studio_meta().unwrap().clone();
+        let project = cap_project::ProjectConfiguration::load(&directory).unwrap();
+        let duration = project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|segment| segment.end)
+            .fold(0.0, f64::max);
+        let fps = 30u32;
+        let frames = (duration * f64::from(fps)).round() as u32;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let segments = runtime
+            .block_on(cap_editor::create_segments_without_audio(
+                &recording, &meta, false,
+            ))
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prepared = cap_editor::ExportAudioPreparation::open(
+            &recording,
+            &meta,
+            cancel.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let audio = prepared.finish(&segments).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("worker.mp4");
+        let mut output = ffmpeg::format::output_as(&path, "mp4").unwrap();
+        let encoder = AACEncoder::init_for_export(AudioRenderer::info(), &mut output).unwrap();
+        let stream_time_base = output.stream(encoder.stream_index()).unwrap().time_base();
+        output.write_header().unwrap();
+        let (cpu_user_before, cpu_sys_before) = process_cpu_seconds();
+        let started = std::time::Instant::now();
+        let mut worker = ExportAudioWorker::spawn(
+            stream_time_base,
+            encoder,
+            ExportAudioSource::Streaming(audio),
+            ExportAudioTimeline {
+                project,
+                fps,
+                sampled: false,
+            },
+            || false,
+        )
+        .map_err(Mp4PipelineError::message)
+        .unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut packets = 0u64;
+        let mut packet_bytes = 0u64;
+        let consume = |batch: Vec<ffmpeg::Packet>,
+                       hash: &mut u64,
+                       packets: &mut u64,
+                       packet_bytes: &mut u64| {
+            for packet in batch {
+                let data = packet.data().unwrap_or_default();
+                *packets += 1;
+                *packet_bytes += data.len() as u64;
+                for &byte in data {
+                    *hash ^= u64::from(byte);
+                    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                *hash ^= packet.pts().unwrap_or(0) as u64;
+                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                *hash ^= packet.duration() as u64;
+                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for frame in 0..frames {
+            worker.request(frame, frame);
+            while let Ok(batch) = worker.packets.try_recv() {
+                consume(batch, &mut hash, &mut packets, &mut packet_bytes);
+            }
+        }
+        let ExportAudioWorker {
+            jobs,
+            packets: receiver,
+            thread,
+            ..
+        } = worker;
+        drop(jobs);
+        for batch in receiver.iter() {
+            consume(batch, &mut hash, &mut packets, &mut packet_bytes);
+        }
+        let mut encoder = match thread.unwrap().join().unwrap() {
+            Ok(encoder) => encoder,
+            Err(error) => panic!("audio worker failed: {}", error.message()),
+        };
+        let mut queue = PacketQueue::new(stream_time_base);
+        encoder.flush_to(&mut queue).unwrap();
+        consume(queue.take(), &mut hash, &mut packets, &mut packet_bytes);
+        let wall = started.elapsed().as_secs_f64();
+        let (cpu_user_after, cpu_sys_after) = process_cpu_seconds();
+        eprintln!(
+            "MP4_AUDIO_BENCH frames={frames} wall={wall:.4} cpu_user={:.4} cpu_sys={:.4} packets={packets} bytes={packet_bytes} hash={hash:016x}",
+            (cpu_user_after - cpu_user_before).max(0.0),
+            (cpu_sys_after - cpu_sys_before).max(0.0),
+        );
+    }
+
     #[test]
     fn pipeline_interruption_preserves_the_peer_failure() {
         assert_eq!(

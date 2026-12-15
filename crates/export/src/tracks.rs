@@ -1141,6 +1141,7 @@ pub(crate) fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
 struct WavWriter {
     file: BufWriter<File>,
     frames: u64,
+    bytes: Vec<u8>,
 }
 
 const WAV_CHANNELS: u16 = 2;
@@ -1154,6 +1155,7 @@ impl WavWriter {
         let mut writer = Self {
             file: BufWriter::with_capacity(1 << 20, file),
             frames: 0,
+            bytes: Vec::new(),
         };
         writer.header(0)?;
         Ok(writer)
@@ -1165,11 +1167,15 @@ impl WavWriter {
     }
 
     fn write(&mut self, interleaved: &[f32]) -> Result<(), String> {
-        let mut bytes = Vec::with_capacity(interleaved.len() * 3);
-        for sample in interleaved {
-            bytes.extend_from_slice(&pcm24(*sample));
+        let bytes_len = interleaved.len() * usize::from(WAV_BYTES_PER_SAMPLE);
+        self.bytes.resize(bytes_len, 0);
+        for (sample, bytes) in interleaved.iter().zip(
+            self.bytes
+                .chunks_exact_mut(usize::from(WAV_BYTES_PER_SAMPLE)),
+        ) {
+            bytes.copy_from_slice(&pcm24(*sample));
         }
-        self.file.write_all(&bytes).map_err(io_error)?;
+        self.file.write_all(&self.bytes).map_err(io_error)?;
         self.frames += (interleaved.len() / usize::from(WAV_CHANNELS)) as u64;
         Ok(())
     }
@@ -1178,8 +1184,13 @@ impl WavWriter {
         if frames == 0 {
             return Ok(());
         }
-        let bytes = vec![0u8; frames * usize::from(WAV_CHANNELS * WAV_BYTES_PER_SAMPLE)];
-        self.file.write_all(&bytes).map_err(io_error)?;
+        let zeros = [0u8; 8_192];
+        let mut remaining = frames * usize::from(WAV_CHANNELS * WAV_BYTES_PER_SAMPLE);
+        while remaining > 0 {
+            let count = remaining.min(zeros.len());
+            self.file.write_all(&zeros[..count]).map_err(io_error)?;
+            remaining -= count;
+        }
         self.frames += frames as u64;
         Ok(())
     }
