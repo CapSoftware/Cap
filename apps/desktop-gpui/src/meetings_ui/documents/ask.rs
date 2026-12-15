@@ -7,12 +7,12 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription,
-    Task, TextLayout, WeakEntity, Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext as _, ClipboardItem, Context, CursorStyle,
+    DispatchPhase, Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, TextLayout, WeakEntity,
+    Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
 };
 
 mod select;
@@ -186,6 +186,12 @@ struct Drag {
     reveal: Option<Vec<String>>,
 }
 
+struct DocCache {
+    answer: String,
+    links: Option<AnswerLinks>,
+    doc: Rc<AnswerDoc>,
+}
+
 pub struct AskPanel {
     doc_id: Option<String>,
     palette: Palette,
@@ -215,6 +221,7 @@ pub struct AskPanel {
     /// Each answer's laid-out lines from the last frame, to find the
     /// character under the pointer.
     layouts: RefCell<HashMap<usize, Vec<TextLayout>>>,
+    docs: RefCell<HashMap<usize, DocCache>>,
     hover_stamp: bool,
     copied: Option<usize>,
     software_render: Option<bool>,
@@ -296,6 +303,7 @@ impl AskPanel {
             selection: None,
             drag: None,
             layouts: RefCell::new(HashMap::new()),
+            docs: RefCell::new(HashMap::new()),
             hover_stamp: false,
             copied: None,
             software_render: None,
@@ -437,6 +445,7 @@ impl AskPanel {
             self.reset_answers();
             self.links.clear();
             self.thread.clear();
+            self.docs.get_mut().clear();
             self.task = None;
             self.input.update(cx, |input, cx| input.set_text("", cx));
             cx.notify();
@@ -506,6 +515,7 @@ impl AskPanel {
         }
         self.reset_answers();
         self.thread.clear();
+        self.docs.get_mut().clear();
         self.links.clear();
         self.task = None;
         cx.notify();
@@ -807,13 +817,33 @@ pub(super) fn render_doc(
 }
 
 impl AskPanel {
-    fn doc(&self, exchange: usize) -> Option<AnswerDoc> {
+    fn doc(&self, exchange: usize) -> Option<Rc<AnswerDoc>> {
         let e = self
             .thread
             .get(exchange)
             .filter(|e| e.error.is_none() && e.locked.is_none() && !e.answer.is_empty())?;
-        let links = self.links.get(&exchange).filter(|_| e.done);
-        Some(answer_doc(&e.answer, links))
+        let links = self.links.get(&exchange).filter(|_| e.done).cloned();
+        let mut cache = self.docs.borrow_mut();
+        if let Some(entry) = cache.get(&exchange)
+            && entry.answer == e.answer
+            && match (&entry.links, &links) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+        {
+            return Some(entry.doc.clone());
+        }
+        let doc = Rc::new(answer_doc(&e.answer, links.as_ref()));
+        cache.insert(
+            exchange,
+            DocCache {
+                answer: e.answer.clone(),
+                links,
+                doc: doc.clone(),
+            },
+        );
+        Some(doc)
     }
 
     fn selected_range(&self, exchange: usize, doc: &AnswerDoc) -> Option<Range<Pos>> {
@@ -825,7 +855,7 @@ impl AskPanel {
     pub(super) fn selected_text(&self) -> Option<String> {
         let exchange = self.selection?.exchange;
         let doc = self.doc(exchange)?;
-        let range = self.selected_range(exchange, &doc)?;
+        let range = self.selected_range(exchange, doc.as_ref())?;
         Some(doc.text(range)).filter(|text| !text.is_empty())
     }
 
@@ -1033,8 +1063,8 @@ impl AskPanel {
         let Some(doc) = self.doc(i) else {
             return div().into_any_element();
         };
-        let selected = self.selected_range(i, &doc);
-        let (blocks, layouts) = render_doc(&doc, &self.palette, selected.as_ref());
+        let selected = self.selected_range(i, doc.as_ref());
+        let (blocks, layouts) = render_doc(doc.as_ref(), &self.palette, selected.as_ref());
         self.layouts.borrow_mut().insert(i, layouts);
         div()
             .id(("ask-answer", i))
@@ -1252,7 +1282,10 @@ impl AskPanel {
             (None, true) => thinking::render(
                 &palette,
                 i,
-                exchange.started_at.map(|at| at.elapsed()).unwrap_or_default(),
+                exchange
+                    .started_at
+                    .map(|at| at.elapsed())
+                    .unwrap_or_default(),
                 still || !exchange.thinking(),
             ),
             (None, false) => {
@@ -1807,6 +1840,7 @@ impl AskPanel {
         self.serial += 1;
         self.reset_answers();
         self.links.clear();
+        self.docs.get_mut().clear();
         self.thread = vec![Exchange {
             question: question.to_string(),
             answer: answer.to_string(),
@@ -1823,6 +1857,7 @@ impl AskPanel {
     pub fn debug_thread(&mut self, cx: &mut Context<Self>) {
         self.serial += 1;
         self.reset_answers();
+        self.docs.get_mut().clear();
         self.thread = vec![Exchange {
             question: suggestions()[1].to_string(),
             answer: "### Action items\n\n- Ana: share the onboarding designs by Thursday\n- Ben: follow up with legal about the contract\n- You: write down the pricing decision".into(),

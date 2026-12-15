@@ -708,7 +708,33 @@ impl Home {
 }
 
 pub(super) fn char_ranges_ci(text: &str, needle: &str) -> Vec<Range<usize>> {
-    let needle: Vec<char> = needle.trim().chars().flat_map(char::to_lowercase).collect();
+    let trimmed = needle.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if text.is_ascii() && trimmed.is_ascii() {
+        let needle: Vec<u8> = trimmed
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .collect();
+        let haystack = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + needle.len() <= haystack.len() {
+            if haystack[i..i + needle.len()]
+                .iter()
+                .zip(&needle)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            {
+                out.push(i..i + needle.len());
+                i += needle.len();
+            } else {
+                i += 1;
+            }
+        }
+        return out;
+    }
+    let needle: Vec<char> = trimmed.chars().flat_map(char::to_lowercase).collect();
     if needle.is_empty() {
         return Vec::new();
     }

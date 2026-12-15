@@ -2009,3 +2009,116 @@ fn id_index_stays_consistent_across_upserts_removals_and_reassignments() {
     assert_eq!(t.len(), 1);
     assert_eq!(t.get("u-18").unwrap().speaker_id, Some(10));
 }
+
+fn baseline_turns(transcript: &Transcript) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut included = vec![false; transcript.utterances.len()];
+    for (index, u) in transcript.utterances.iter().enumerate() {
+        if included[index] || u.text.trim().is_empty() {
+            continue;
+        }
+        let filled = super::filled_pauses(&transcript.utterances, index);
+        let (text, inserts) = filled
+            .as_ref()
+            .map_or((u.text.trim(), &[][..]), |(text, inserts)| {
+                (text.trim(), inserts.as_slice())
+            });
+        for &i in inserts {
+            included[i] = true;
+        }
+        let ids = std::iter::once(u.id.clone())
+            .chain(inserts.iter().map(|&i| transcript.utterances[i].id.clone()));
+        if let Some(last) = turns.last_mut()
+            && last.source == u.source
+            && last.speaker == u.speaker
+            && last.speaker_id == u.speaker_id
+            && u.start_ms.saturating_sub(last.end_ms) < TURN_GAP_MS
+        {
+            last.text.push(' ');
+            last.text.push_str(text);
+            last.end_ms = last.end_ms.max(u.end_ms);
+            last.utterance_ids.extend(ids);
+            continue;
+        }
+        turns.push(Turn {
+            source: u.source,
+            speaker: u.speaker.clone(),
+            speaker_id: u.speaker_id,
+            start_ms: u.start_ms,
+            end_ms: u.end_ms,
+            text: text.to_string(),
+            utterance_ids: ids.collect(),
+        });
+    }
+    turns
+}
+
+#[test]
+#[ignore]
+fn bench_turn_extraction() {
+    for turns_count in [2000usize, 5000usize] {
+        let mut t = Transcript::new();
+        for i in 0..turns_count {
+            let source = if i % 2 == 0 {
+                Source::Mic
+            } else {
+                Source::System
+            };
+            let speaker = (i % 3 == 0).then(|| format!("Jordan {}", i % 5));
+            t.upsert(Utterance {
+                id: format!("u{i}"),
+                source,
+                speaker,
+                speaker_id: (i % 3 != 0).then_some((i % 4) as u32 + 1),
+                start_ms: i as u64 * 4_000,
+                end_ms: i as u64 * 4_000 + 3_000,
+                text: format!("Line number {i} discusses the quarterly roadmap and key decisions for the team."),
+                is_final: true,
+                ..Utterance::default()
+            });
+        }
+        t.upsert(Utterance {
+            id: "live".into(),
+            source: Source::Mic,
+            speaker_id: Some(1),
+            start_ms: turns_count as u64 * 4_000,
+            end_ms: turns_count as u64 * 4_000 + 1_000,
+            text: "streaming words".into(),
+            is_final: false,
+            ..Utterance::default()
+        });
+        let expected = baseline_turns(&t);
+        let mut seen = 0usize;
+        t.visit_turns(|_| seen += 1);
+        assert_eq!(seen, expected.len());
+        let mut old_us = Vec::new();
+        let mut new_us = Vec::new();
+        for _ in 0..40 {
+            let started = std::time::Instant::now();
+            let owned = baseline_turns(&t);
+            std::hint::black_box(&owned);
+            old_us.push(started.elapsed().as_secs_f64() * 1_000_000.);
+            let started = std::time::Instant::now();
+            let mut count = 0usize;
+            t.visit_turns(|turn| {
+                std::hint::black_box(turn.text.len());
+                count += 1;
+            });
+            std::hint::black_box(count);
+            new_us.push(started.elapsed().as_secs_f64() * 1_000_000.);
+        }
+        old_us.sort_by(f64::total_cmp);
+        new_us.sort_by(f64::total_cmp);
+        println!(
+            "turn-extract turns={turns_count} baseline_p50={:.1}us visit_p50={:.1}us ratio={:.1}x baseline_bytes_allocated_text={} ",
+            old_us[old_us.len() / 2],
+            new_us[new_us.len() / 2],
+            old_us[old_us.len() / 2] / new_us[new_us.len() / 2],
+            expected
+                .iter()
+                .map(|turn| turn.text.len()
+                    + turn.utterance_ids.iter().map(|id| id.len()).sum::<usize>())
+                .sum::<usize>(),
+        );
+    }
+}

@@ -73,6 +73,18 @@ pub struct Turn {
     pub utterance_ids: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TurnRef<'a> {
+    pub source: Source,
+    pub speaker: Option<&'a str>,
+    pub speaker_id: Option<u32>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: &'a str,
+    pub utterance_ids: &'a [&'a str],
+    pub partial: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MinuteGroup {
     pub minute: u64,
@@ -557,6 +569,10 @@ impl Transcript {
         self.names.as_ref()
     }
 
+    pub fn left_out_choices(&self) -> &[(Voice, bool)] {
+        &self.left_out
+    }
+
     /// Records the person's choice on a voice without a told-apart id: left
     /// out (`Some(true)`), put back in (`Some(false)`), or none.
     pub fn choose_voice(&mut self, voice: Voice, choice: Option<bool>) {
@@ -895,46 +911,120 @@ impl Transcript {
         before - self.gaps.len()
     }
 
-    pub fn turns(&self) -> Vec<Turn> {
-        let mut turns: Vec<Turn> = Vec::new();
+    pub fn visit_turns(&self, mut visit: impl FnMut(TurnRef<'_>)) {
         let mut included = vec![false; self.utterances.len()];
+        let mut ids: Vec<&str> = Vec::new();
+        let mut text_owned = String::new();
+        let mut has_pending = false;
+        let mut p_source = Source::Mic;
+        let mut p_speaker: Option<&str> = None;
+        let mut p_speaker_id: Option<u32> = None;
+        let mut p_start_ms = 0u64;
+        let mut p_end_ms = 0u64;
+        let mut p_partial = false;
+        let mut p_borrowed: Option<&str> = None;
         for (index, u) in self.utterances.iter().enumerate() {
             if included[index] || u.text.trim().is_empty() {
                 continue;
             }
             let filled = filled_pauses(&self.utterances, index);
-            let (text, inserts) = filled
+            let inserts: &[usize] = filled
                 .as_ref()
-                .map_or((u.text.trim(), &[][..]), |(text, inserts)| {
-                    (text.trim(), inserts.as_slice())
-                });
+                .map_or(&[], |(_, inserts)| inserts.as_slice());
             for &i in inserts {
                 included[i] = true;
             }
-            let ids = std::iter::once(u.id.clone())
-                .chain(inserts.iter().map(|&i| self.utterances[i].id.clone()));
-            if let Some(last) = turns.last_mut()
-                && last.source == u.source
-                && last.speaker == u.speaker
-                && last.speaker_id == u.speaker_id
-                && u.start_ms.saturating_sub(last.end_ms) < TURN_GAP_MS
+            if has_pending
+                && p_source == u.source
+                && p_speaker == u.speaker.as_deref()
+                && p_speaker_id == u.speaker_id
+                && u.start_ms.saturating_sub(p_end_ms) < TURN_GAP_MS
             {
-                last.text.push(' ');
-                last.text.push_str(text);
-                last.end_ms = last.end_ms.max(u.end_ms);
-                last.utterance_ids.extend(ids);
+                if let Some(first) = p_borrowed.take() {
+                    text_owned.clear();
+                    text_owned.push_str(first);
+                }
+                text_owned.push(' ');
+                match &filled {
+                    Some((text, _)) => text_owned.push_str(text.trim()),
+                    None => text_owned.push_str(u.text.trim()),
+                }
+                ids.push(u.id.as_str());
+                for &i in inserts {
+                    ids.push(self.utterances[i].id.as_str());
+                }
+                p_end_ms = p_end_ms.max(u.end_ms);
+                p_partial |= !u.is_final;
                 continue;
             }
-            turns.push(Turn {
-                source: u.source,
-                speaker: u.speaker.clone(),
-                speaker_id: u.speaker_id,
-                start_ms: u.start_ms,
-                end_ms: u.end_ms,
-                text: text.to_string(),
-                utterance_ids: ids.collect(),
+            if has_pending {
+                let shown = p_borrowed.unwrap_or(text_owned.as_str());
+                visit(TurnRef {
+                    source: p_source,
+                    speaker: p_speaker,
+                    speaker_id: p_speaker_id,
+                    start_ms: p_start_ms,
+                    end_ms: p_end_ms,
+                    text: shown,
+                    utterance_ids: &ids,
+                    partial: p_partial,
+                });
+                ids.clear();
+                text_owned.clear();
+            }
+            has_pending = true;
+            p_source = u.source;
+            p_speaker = u.speaker.as_deref();
+            p_speaker_id = u.speaker_id;
+            p_start_ms = u.start_ms;
+            p_end_ms = u.end_ms;
+            p_partial = !u.is_final;
+            match &filled {
+                Some((text, _)) => {
+                    p_borrowed = None;
+                    text_owned.clear();
+                    text_owned.push_str(text.trim());
+                }
+                None => p_borrowed = Some(u.text.trim()),
+            }
+            ids.clear();
+            ids.push(u.id.as_str());
+            for &i in inserts {
+                ids.push(self.utterances[i].id.as_str());
+            }
+        }
+        if has_pending {
+            let shown = p_borrowed.unwrap_or(text_owned.as_str());
+            visit(TurnRef {
+                source: p_source,
+                speaker: p_speaker,
+                speaker_id: p_speaker_id,
+                start_ms: p_start_ms,
+                end_ms: p_end_ms,
+                text: shown,
+                utterance_ids: &ids,
+                partial: p_partial,
             });
         }
+    }
+
+    pub fn turns(&self) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        self.visit_turns(|turn| {
+            turns.push(Turn {
+                source: turn.source,
+                speaker: turn.speaker.map(str::to_string),
+                speaker_id: turn.speaker_id,
+                start_ms: turn.start_ms,
+                end_ms: turn.end_ms,
+                text: turn.text.to_string(),
+                utterance_ids: turn
+                    .utterance_ids
+                    .iter()
+                    .map(|id| (*id).to_string())
+                    .collect(),
+            });
+        });
         turns
     }
 

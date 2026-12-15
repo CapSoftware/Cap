@@ -24,6 +24,8 @@ mod glass;
 mod home;
 pub(crate) mod menu;
 mod pane;
+#[cfg(test)]
+mod perf_tests;
 pub(crate) use pane::{PREVIEW_KEY, summary_preview};
 mod player;
 mod sidebar;
