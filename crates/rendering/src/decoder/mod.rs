@@ -660,6 +660,19 @@ impl DecodedFrame {
             .and_then(|b| b.uv_handle())
     }
 
+    /// Keeps a Media Foundation frame's planes alive until the GPU work submitted so far is
+    /// done. The D3D12 import of the planes holds no reference the decoder can see, so without
+    /// this the decoder could pool them and decode the next frame into them mid-read.
+    #[cfg(target_os = "windows")]
+    pub fn retain_d3d11_planes_until_done(&self, queue: &wgpu::Queue) {
+        if let Some(backing) = &self.d3d11_texture_backing
+            && backing.planes.is_some()
+        {
+            let backing = backing.clone();
+            queue.on_submitted_work_done(move || drop(backing));
+        }
+    }
+
     /// Returns the frame's contiguous CPU bytes when it has them.
     ///
     /// Borrowed FFmpeg YUV frames expose their planes through [`Self::y_plane`],

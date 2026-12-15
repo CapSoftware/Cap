@@ -258,6 +258,8 @@ impl MFDecoder {
             let recycle = |decoder: &mut cap_video_decode::MediaFoundationDecoder,
                            retired: MfSample| match retired {
                 MfSample::Cpu(sample) => decoder.recycle_nv12_buffer(sample.data.data),
+                // Pooled only once this is the last owner: the renderer holds a frame it
+                // imported until the GPU work reading it is done.
                 MfSample::Gpu { planes, .. } => decoder.recycle_textures(planes),
             };
 

@@ -263,6 +263,7 @@ impl DisplayLayer {
             .is_ok()
             && self.yuv_converter.output_texture().is_some()
         {
+            screen_frame.retain_d3d11_planes_until_done(queue);
             self.pending_copy = Some(PendingTextureCopy {
                 width: actual_width,
                 height: actual_height,
@@ -468,6 +469,7 @@ impl DisplayLayer {
                                 .is_ok()
                             && self.yuv_converter.output_texture().is_some()
                         {
+                            screen_frame.retain_d3d11_planes_until_done(queue);
                             self.pending_copy = Some(PendingTextureCopy {
                                 width: actual_width,
                                 height: actual_height,
@@ -805,6 +807,7 @@ impl DisplayLayer {
                                 .is_ok()
                             && self.yuv_converter.output_texture().is_some()
                         {
+                            screen_frame.retain_d3d11_planes_until_done(queue);
                             self.pending_copy = Some(PendingTextureCopy {
                                 width: actual_width,
                                 height: actual_height,

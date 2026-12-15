@@ -198,34 +198,12 @@ unsafe impl Send for FrameTextures {}
 unsafe impl Sync for FrameTextures {}
 
 impl FrameTextures {
-    /// The frame's NV12 bytes with both planes packed at `width` bytes a row, for CPU consumers
-    /// of a frame the renderer reads on the GPU.
+    /// The frame's NV12 bytes with both planes packed at `width` bytes a row, read from the
+    /// split Y and UV planes the renderer samples, for CPU consumers of a GPU frame.
     pub fn read_back_nv12(&self) -> Result<Vec<u8>, String> {
-        let texture = &self.nv12.texture;
-        let (width, height) = (self.nv12.width as usize, self.nv12.height as usize);
-        unsafe {
-            let device = texture
-                .GetDevice()
-                .map_err(|e| format!("GetDevice failed: {e:?}"))?;
-            let context = device
-                .GetImmediateContext()
-                .map_err(|e| format!("GetImmediateContext failed: {e:?}"))?;
-            let staging = create_staging_texture(&device, self.nv12.width, self.nv12.height)?;
-            context.CopyResource(&staging, texture);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(|e| format!("Map staging texture failed: {e:?}"))?;
-            let pitch = mapped.RowPitch as usize;
-            let rows = height + height / 2;
-            let source = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rows);
-            let mut data = Vec::with_capacity(width * rows);
-            for row in source.chunks_exact(pitch) {
-                data.extend_from_slice(&row[..width]);
-            }
-            context.Unmap(&staging, 0);
-            Ok(data)
-        }
+        let mut data = read_back_plane(&self.y, DXGI_FORMAT_R8_UNORM, 1)?;
+        data.extend(read_back_plane(&self.uv, DXGI_FORMAT_R8G8_UNORM, 2)?);
+        Ok(data)
     }
 
     fn create(device: &ID3D11Device, width: u32, height: u32) -> Result<Self, String> {
@@ -275,9 +253,14 @@ impl FrameTextures {
 #[derive(Default)]
 pub struct FramePool {
     free: Vec<FrameTextures>,
+    // Retired sets something else still holds, such as a renderer waiting on the GPU work
+    // that reads them. Each is pooled once the pool is its last owner.
+    held: Vec<Arc<FrameTextures>>,
     width: u32,
     height: u32,
 }
+
+const MAX_HELD_FRAME_TEXTURES: usize = 32;
 
 impl FramePool {
     pub fn new() -> Self {
@@ -292,8 +275,16 @@ impl FramePool {
     ) -> Result<FrameTextures, String> {
         if self.width != width || self.height != height {
             self.free.clear();
+            self.held.clear();
             self.width = width;
             self.height = height;
+        }
+
+        for held in std::mem::take(&mut self.held) {
+            match Arc::try_unwrap(held) {
+                Ok(textures) => self.free.push(textures),
+                Err(held) => self.held.push(held),
+            }
         }
 
         if let Some(textures) = self.free.pop() {
@@ -305,6 +296,14 @@ impl FramePool {
 
     pub fn recycle(&mut self, textures: FrameTextures) {
         self.free.push(textures);
+    }
+
+    pub fn recycle_shared(&mut self, textures: Arc<FrameTextures>) {
+        match Arc::try_unwrap(textures) {
+            Ok(textures) => self.free.push(textures),
+            Err(textures) if self.held.len() < MAX_HELD_FRAME_TEXTURES => self.held.push(textures),
+            Err(_) => {}
+        }
     }
 }
 
@@ -458,10 +457,10 @@ cbuffer FrameSize : register(b0) {
     uint uv_width;
     uint uv_height;
 };
-Texture2D<uint> YPlane : register(t0);
-Texture2D<uint2> UVPlane : register(t1);
-RWTexture2D<uint> OutY : register(u0);
-RWTexture2D<uint2> OutUV : register(u1);
+Texture2D<float> YPlane : register(t0);
+Texture2D<float2> UVPlane : register(t1);
+RWTexture2D<float> OutY : register(u0);
+RWTexture2D<float2> OutUV : register(u1);
 
 [numthreads(16,16,1)]
 void main(uint3 dtid : SV_DispatchThreadID) {
@@ -604,13 +603,14 @@ unsafe fn create_staging_texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
 ) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_NV12,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -627,6 +627,38 @@ unsafe fn create_staging_texture(
             .CreateTexture2D(&desc, None, Some(&mut tex))
             .map_err(|e| format!("CreateTexture2D staging failed: {e:?}"))?;
         tex.ok_or_else(|| "CreateTexture2D staging returned null".to_string())
+    }
+}
+
+fn read_back_plane(
+    plane: &FrameTexture,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    bytes_per_pixel: usize,
+) -> Result<Vec<u8>, String> {
+    let row_bytes = plane.width as usize * bytes_per_pixel;
+    unsafe {
+        let device = plane
+            .texture
+            .GetDevice()
+            .map_err(|e| format!("GetDevice failed: {e:?}"))?;
+        let context = device
+            .GetImmediateContext()
+            .map_err(|e| format!("GetImmediateContext failed: {e:?}"))?;
+        let staging = create_staging_texture(&device, plane.width, plane.height, format)?;
+        context.CopyResource(&staging, &plane.texture);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        context
+            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| format!("Map staging texture failed: {e:?}"))?;
+        let pitch = mapped.RowPitch as usize;
+        let source =
+            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * plane.height as usize);
+        let mut data = Vec::with_capacity(row_bytes * plane.height as usize);
+        for row in source.chunks_exact(pitch) {
+            data.extend_from_slice(&row[..row_bytes]);
+        }
+        context.Unmap(&staging, 0);
+        Ok(data)
     }
 }
 
@@ -846,7 +878,9 @@ impl MediaFoundationDecoder {
         let plane_converter = Nv12PlaneConverter::new(&d3d11_device, &d3d11_context)?;
 
         let readback_free = (0..READBACK_DEPTH)
-            .map(|_| unsafe { create_staging_texture(&d3d11_device, width, height) })
+            .map(|_| unsafe {
+                create_staging_texture(&d3d11_device, width, height, DXGI_FORMAT_NV12)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         if width > capabilities.max_width || height > capabilities.max_height {
@@ -992,11 +1026,7 @@ impl MediaFoundationDecoder {
     }
 
     pub fn recycle_textures(&mut self, textures: Arc<FrameTextures>) {
-        if Arc::strong_count(&textures) == 1
-            && let Ok(textures) = Arc::try_unwrap(textures)
-        {
-            self.frame_pool.recycle(textures);
-        }
+        self.frame_pool.recycle_shared(textures);
     }
 
     pub fn recycle_nv12_buffer(&mut self, buffer: Arc<Vec<u8>>) {
