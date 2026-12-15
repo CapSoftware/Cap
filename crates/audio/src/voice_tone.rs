@@ -14,6 +14,8 @@ const DETECTION_FLOOR: f64 = 3e-4;
 const CACHED_BLOCKS: usize = 3;
 const BUTTERWORTH_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 const MAX_SECTIONS: usize = 10;
+const MAX_DECLICK_GAP: usize = 128;
+const BAND_WIDTH: usize = AR_ORDER + 1;
 
 pub const VOICE_TONE_LOOKBEHIND_SAMPLES: usize =
     BLOCK_FRAMES + EQ_PREROLL_FRAMES + DETECTION_MARGIN + DEPENDENCY_MARGIN;
@@ -252,6 +254,50 @@ impl Biquad {
     }
 }
 
+struct InterpolateScratch {
+    autocorrelation: [f64; AR_ORDER + 1],
+    excitation: [f64; MAX_DECLICK_GAP + AR_ORDER],
+    band: [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+    rhs: [f64; MAX_DECLICK_GAP],
+    values: [f64; MAX_DECLICK_GAP],
+}
+
+impl InterpolateScratch {
+    fn new() -> Self {
+        Self {
+            autocorrelation: [0.0; AR_ORDER + 1],
+            excitation: [0.0; MAX_DECLICK_GAP + AR_ORDER],
+            band: [[0.0; BAND_WIDTH]; MAX_DECLICK_GAP],
+            rhs: [0.0; MAX_DECLICK_GAP],
+            values: [0.0; MAX_DECLICK_GAP],
+        }
+    }
+}
+
+struct DeclickScratch {
+    coefficients: Vec<Coefficients>,
+    padded: Vec<f64>,
+    forward: Vec<f64>,
+    backward: Vec<f64>,
+    thresholds: Vec<(f64, f64)>,
+    percentile: Vec<f64>,
+    interpolate: InterpolateScratch,
+}
+
+impl DeclickScratch {
+    fn new() -> Self {
+        Self {
+            coefficients: Vec::new(),
+            padded: Vec::new(),
+            forward: Vec::new(),
+            backward: Vec::new(),
+            thresholds: Vec::new(),
+            percentile: Vec::with_capacity(3 * SUB_BLOCK),
+            interpolate: InterpolateScratch::new(),
+        }
+    }
+}
+
 /// Renders a microphone track through the voice EQ and de-click. Every output
 /// block is computed from a fresh filter state primed over a fixed pre-roll
 /// on an absolute sample grid, so a sample's value never depends on where
@@ -261,15 +307,34 @@ pub struct VoiceTone {
     sections: Vec<Biquad>,
     channels: usize,
     blocks: VecDeque<(usize, usize, Vec<f32>)>,
+    declick_scratch: DeclickScratch,
+    block_input: Vec<f64>,
+    block_repaired: Vec<f64>,
+    declick_tail: Vec<Vec<f64>>,
+    next_declick_tail: Vec<Vec<f64>>,
+    declick_tail_end: Option<usize>,
+    declick_tail_len: usize,
 }
 
 impl VoiceTone {
     pub fn new(channels: u16, settings: VoiceToneSettings) -> Self {
+        let channels = usize::from(channels.max(1));
         Self {
             sections: settings.sections(),
             settings,
-            channels: usize::from(channels.max(1)),
+            channels,
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
+            declick_scratch: DeclickScratch::new(),
+            block_input: Vec::new(),
+            block_repaired: Vec::new(),
+            declick_tail: (0..channels)
+                .map(|_| Vec::with_capacity(EQ_PREROLL_FRAMES))
+                .collect(),
+            next_declick_tail: (0..channels)
+                .map(|_| Vec::with_capacity(EQ_PREROLL_FRAMES))
+                .collect(),
+            declick_tail_end: None,
+            declick_tail_len: 0,
         }
     }
 
@@ -355,7 +420,7 @@ impl VoiceTone {
     }
 
     fn compute_block<T: AudioSampleSource>(
-        &self,
+        &mut self,
         source: &T,
         block_start: usize,
         block_end: usize,
@@ -363,38 +428,108 @@ impl VoiceTone {
         let total = source.sample_count();
         let channels = self.channels;
         let region_start = self.region_start(block_start);
-        let read_start = region_start.saturating_sub(self.context());
-        let read_end = block_end.saturating_add(self.context()).min(total);
+        let context = self.context();
+        let declick_strength = self.settings.declick;
+        let cache_declick = !self.sections.is_empty() && declick_strength.is_some();
+        let reuse_tail = cache_declick
+            && self.declick_tail_end == Some(block_start)
+            && self.declick_tail_len >= block_start.saturating_sub(region_start);
+        let (read_start, read_end) = if reuse_tail {
+            (
+                block_start.saturating_sub(context),
+                block_end.saturating_add(context).min(total),
+            )
+        } else {
+            (
+                region_start.saturating_sub(context),
+                block_end.saturating_add(context).min(total),
+            )
+        };
+        let region_len = block_end - region_start;
+        let tail_len = region_len.min(EQ_PREROLL_FRAMES);
         let mut output = vec![0.0; (block_end - block_start) * channels];
-        let mut input = Vec::with_capacity(read_end - read_start);
-        let mut repaired = Vec::new();
+        let Self {
+            sections,
+            declick_scratch,
+            block_input,
+            block_repaired,
+            declick_tail,
+            next_declick_tail,
+            declick_tail_end,
+            declick_tail_len,
+            ..
+        } = self;
+        if cache_declick {
+            for tail in next_declick_tail.iter_mut() {
+                tail.clear();
+            }
+        }
         for channel in 0..channels {
-            input.clear();
-            input.extend((read_start..read_end).map(|frame| {
+            block_input.clear();
+            block_input.extend((read_start..read_end).map(|frame| {
                 source
                     .sample(frame * channels + channel)
                     .copied()
                     .filter(|value| value.is_finite())
                     .map_or(0.0, f64::from)
             }));
-            let region = if let Some(strength) = self.settings.declick {
+            block_repaired.clear();
+            if let Some(strength) = declick_strength {
                 let signal = Signal {
-                    samples: &input,
+                    samples: block_input.as_slice(),
                     offset: read_start,
                     total,
                 };
-                repaired.clear();
-                repaired
-                    .extend_from_slice(&input[region_start - read_start..block_end - read_start]);
-                declick(&signal, region_start, &mut repaired, strength);
-                &mut repaired
+                if reuse_tail {
+                    let preroll_len = block_start - region_start;
+                    let tail_start = declick_tail_len.saturating_sub(preroll_len);
+                    block_repaired.extend_from_slice(&declick_tail[channel][tail_start..]);
+                    block_repaired.extend_from_slice(
+                        &block_input[block_start - read_start..block_end - read_start],
+                    );
+                    declick(
+                        &signal,
+                        block_start,
+                        &mut block_repaired[preroll_len..],
+                        strength,
+                        declick_scratch,
+                    );
+                } else {
+                    block_repaired.extend_from_slice(
+                        &block_input[region_start - read_start..block_end - read_start],
+                    );
+                    declick(
+                        &signal,
+                        region_start,
+                        block_repaired,
+                        strength,
+                        declick_scratch,
+                    );
+                }
             } else {
-                &mut input
-            };
-            Biquad::process_cascade(&self.sections, region);
-            for (frame, value) in region[block_start - region_start..].iter().enumerate() {
+                block_repaired.extend_from_slice(
+                    &block_input[region_start - read_start..block_end - read_start],
+                );
+            }
+            if cache_declick {
+                next_declick_tail[channel]
+                    .extend_from_slice(&block_repaired[region_len - tail_len..]);
+            }
+            Biquad::process_cascade(sections, block_repaired);
+            for (frame, value) in block_repaired[block_start - region_start..]
+                .iter()
+                .enumerate()
+            {
                 output[frame * channels + channel] = *value as f32;
             }
+        }
+        if cache_declick {
+            *declick_tail_end = Some(block_end);
+            *declick_tail_len = tail_len;
+            std::mem::swap(declick_tail, next_declick_tail);
+        } else {
+            *declick_tail_end = None;
+            *declick_tail_len = 0;
         }
         output
     }
@@ -511,6 +646,7 @@ fn declick(
     region_start: usize,
     region: &mut [f64],
     strength: DeclickStrength,
+    scratch: &mut DeclickScratch,
 ) -> usize {
     let region_end = region_start + region.len();
     let detect_start = region_start.saturating_sub(DETECTION_MARGIN);
@@ -522,41 +658,59 @@ fn declick(
     let last_block = (detect_end - 1) / SUB_BLOCK;
     let residual_first = first_block.saturating_sub(1);
     let residual_end = last_block + 2;
-    let coefficients = (residual_first..residual_end)
-        .map(|block| sub_block_coefficients(signal, block))
-        .collect::<Vec<_>>();
     let base = residual_first * SUB_BLOCK;
     let length = (residual_end - residual_first) * SUB_BLOCK;
-    let padded = (0..length + 2 * AR_ORDER)
-        .map(|index| signal.at((base + index) as isize - AR_ORDER as isize))
-        .collect::<Vec<_>>();
-    let mut forward = vec![0.0; length];
-    let mut backward = vec![0.0; length];
-    for index in 0..length {
-        let a = &coefficients[index / SUB_BLOCK];
-        let center = index + AR_ORDER;
-        let (mut ahead, mut behind) = (0.0, 0.0);
-        for (lag, coefficient) in a.iter().enumerate() {
-            behind += coefficient * padded[center - lag];
-            ahead += coefficient * padded[center + lag];
+    let DeclickScratch {
+        coefficients,
+        padded,
+        forward,
+        backward,
+        thresholds,
+        percentile,
+        interpolate: interpolate_scratch,
+    } = scratch;
+    coefficients.clear();
+    coefficients
+        .extend((residual_first..residual_end).map(|block| sub_block_coefficients(signal, block)));
+    padded.resize(length + 2 * AR_ORDER, 0.0);
+    for (index, value) in padded.iter_mut().enumerate() {
+        *value = signal.at((base + index) as isize - AR_ORDER as isize);
+    }
+    forward.resize(length, 0.0);
+    backward.resize(length, 0.0);
+    for (sub_block, a) in coefficients.iter().enumerate() {
+        let start = sub_block * SUB_BLOCK;
+        let end = start + SUB_BLOCK;
+        let forward_slice = &mut forward[start..end];
+        let backward_slice = &mut backward[start..end];
+        for (offset, (forward_value, backward_value)) in forward_slice
+            .iter_mut()
+            .zip(backward_slice.iter_mut())
+            .enumerate()
+        {
+            let center = start + offset + AR_ORDER;
+            let (mut ahead, mut behind) = (0.0, 0.0);
+            for (lag, &coefficient) in a.iter().enumerate() {
+                behind += coefficient * padded[center - lag];
+                ahead += coefficient * padded[center + lag];
+            }
+            *forward_value = behind.abs();
+            *backward_value = ahead.abs();
         }
-        forward[index] = behind.abs();
-        backward[index] = ahead.abs();
     }
     let threshold = strength.threshold();
-    let mut scratch = Vec::with_capacity(3 * SUB_BLOCK);
-    let thresholds = (first_block..=last_block)
-        .map(|block| {
-            let from = block.saturating_sub(1) * SUB_BLOCK - base;
-            let to = (block + 2) * SUB_BLOCK - base;
-            let mut level = |values: &[f64]| {
-                scratch.clear();
-                scratch.extend_from_slice(&values[from..to]);
-                percentile_98(&mut scratch) * threshold
-            };
-            (level(&forward), level(&backward))
-        })
-        .collect::<Vec<_>>();
+    thresholds.clear();
+    for block in first_block..=last_block {
+        let from = block.saturating_sub(1) * SUB_BLOCK - base;
+        let to = (block + 2) * SUB_BLOCK - base;
+        percentile.clear();
+        percentile.extend_from_slice(&forward[from..to]);
+        let forward_limit = percentile_98(percentile) * threshold;
+        percentile.clear();
+        percentile.extend_from_slice(&backward[from..to]);
+        let backward_limit = percentile_98(percentile) * threshold;
+        thresholds.push((forward_limit, backward_limit));
+    }
     let outliers = |frame: usize| {
         let index = frame - base;
         let (forward_limit, backward_limit) = thresholds[frame / SUB_BLOCK - first_block];
@@ -612,11 +766,12 @@ fn declick(
             continue;
         }
         let a = &coefficients[((gap_start + gap_end) / 2) / SUB_BLOCK - residual_first];
-        let values = interpolate(signal, a, gap_start, gap_end);
-        for (offset, value) in values.into_iter().enumerate() {
+        interpolate(signal, a, gap_start, gap_end, interpolate_scratch);
+        let gap = gap_end - gap_start;
+        for (offset, value) in interpolate_scratch.values[..gap].iter().enumerate() {
             let frame = gap_start + offset;
             if (region_start..region_end).contains(&frame) {
-                region[frame - region_start] = value;
+                region[frame - region_start] = *value;
             }
         }
         repaired += 1;
@@ -624,11 +779,33 @@ fn declick(
     repaired
 }
 
+fn fill_linear_interpolation(signal: &Signal, start: usize, end: usize, values: &mut [f64]) {
+    let gap = end - start;
+    let before = signal.at(start as isize - 1);
+    let after = signal.at(end as isize);
+    for (index, value) in values[..gap].iter_mut().enumerate() {
+        *value = before + (after - before) * (index + 1) as f64 / (gap + 1) as f64;
+    }
+}
+
 /// Least-squares AR interpolation of `start..end`: the missing samples that
 /// minimise the model's prediction error across the gap and `AR_ORDER`
 /// samples past it, with a straight line as the fallback.
-fn interpolate(signal: &Signal, a: &Coefficients, start: usize, end: usize) -> Vec<f64> {
+fn interpolate(
+    signal: &Signal,
+    a: &Coefficients,
+    start: usize,
+    end: usize,
+    scratch: &mut InterpolateScratch,
+) {
     let gap = end - start;
+    let InterpolateScratch {
+        autocorrelation,
+        excitation,
+        band,
+        rhs,
+        values,
+    } = scratch;
     let known = |frame: usize| {
         if (start..end).contains(&frame) {
             0.0
@@ -636,80 +813,77 @@ fn interpolate(signal: &Signal, a: &Coefficients, start: usize, end: usize) -> V
             signal.at(frame as isize)
         }
     };
-    let autocorrelation = (0..=AR_ORDER)
-        .map(|lag| {
-            (0..=AR_ORDER - lag)
-                .map(|index| a[index] * a[index + lag])
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
-    let excitation = (start..end + AR_ORDER)
-        .map(|frame| {
-            (0..=AR_ORDER)
-                .filter(|lag| *lag <= frame)
-                .map(|lag| a[lag] * known(frame - lag))
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
-    let mut matrix = vec![0.0; gap * gap];
-    let mut rhs = vec![0.0; gap];
-    for row in 0..gap {
-        for column in 0..gap {
-            let lag = row.abs_diff(column);
-            if lag <= AR_ORDER {
-                matrix[row * gap + column] = autocorrelation[lag];
-            }
+    for (lag, value) in autocorrelation.iter_mut().enumerate() {
+        *value = (0..=AR_ORDER - lag)
+            .map(|index| a[index] * a[index + lag])
+            .sum::<f64>();
+    }
+    for (offset, frame) in (start..end + AR_ORDER).enumerate() {
+        let mut sum = 0.0;
+        let max_lag = AR_ORDER.min(frame);
+        for (lag, &coefficient) in a.iter().enumerate().take(max_lag + 1) {
+            sum += coefficient * known(frame - lag);
         }
-        matrix[row * gap + row] += autocorrelation[0] * 1e-9;
-        rhs[row] = -(0..=AR_ORDER)
+        excitation[offset] = sum;
+    }
+    for (row, rhs_value) in rhs[..gap].iter_mut().enumerate() {
+        *rhs_value = -(0..=AR_ORDER)
             .map(|lag| a[lag] * excitation[row + lag])
             .sum::<f64>();
     }
-    solve_cholesky(&mut matrix, &mut rhs, gap)
-        .filter(|values| values.iter().all(|value| value.is_finite()))
-        .unwrap_or_else(|| {
-            let before = signal.at(start as isize - 1);
-            let after = signal.at(end as isize);
-            (0..gap)
-                .map(|index| before + (after - before) * (index + 1) as f64 / (gap + 1) as f64)
-                .collect()
-        })
+    if solve_banded_cholesky(autocorrelation, gap, band, rhs)
+        && rhs[..gap].iter().all(|value| value.is_finite())
+    {
+        values[..gap].copy_from_slice(&rhs[..gap]);
+    } else {
+        fill_linear_interpolation(signal, start, end, values);
+    }
 }
 
-fn solve_cholesky(matrix: &mut [f64], rhs: &mut [f64], size: usize) -> Option<Vec<f64>> {
-    for column in 0..size {
-        let mut diagonal = matrix[column * size + column];
-        for index in 0..column {
-            diagonal -= matrix[column * size + index] * matrix[column * size + index];
+fn solve_banded_cholesky(
+    autocorrelation: &[f64; AR_ORDER + 1],
+    gap: usize,
+    band: &mut [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+    rhs: &mut [f64; MAX_DECLICK_GAP],
+) -> bool {
+    for column in 0..gap {
+        let mut diagonal = autocorrelation[0] + autocorrelation[0] * 1e-9;
+        for index in column.saturating_sub(AR_ORDER)..column {
+            let value = band[column][column - index];
+            diagonal -= value * value;
         }
         if diagonal <= 0.0 || !diagonal.is_finite() {
-            return None;
+            return false;
         }
         let diagonal = diagonal.sqrt();
-        matrix[column * size + column] = diagonal;
-        for row in column + 1..size {
-            let mut value = matrix[row * size + column];
-            for index in 0..column {
-                value -= matrix[row * size + index] * matrix[column * size + index];
+        band[column][0] = diagonal;
+        let last_row = (column + 1 + AR_ORDER).min(gap);
+        for row in column + 1..last_row {
+            let mut value = autocorrelation[row - column];
+            for index in row.saturating_sub(AR_ORDER)..column {
+                value -= band[row][row - index] * band[column][column - index];
             }
-            matrix[row * size + column] = value / diagonal;
+            band[row][row - column] = value / diagonal;
         }
     }
-    for row in 0..size {
+    for row in 0..gap {
         let mut value = rhs[row];
-        for index in 0..row {
-            value -= matrix[row * size + index] * rhs[index];
+        let start = row.saturating_sub(AR_ORDER);
+        for (offset, &prev) in rhs[start..row].iter().enumerate() {
+            value -= band[row][row - (start + offset)] * prev;
         }
-        rhs[row] = value / matrix[row * size + row];
+        rhs[row] = value / band[row][0];
     }
-    for row in (0..size).rev() {
+    for row in (0..gap).rev() {
         let mut value = rhs[row];
-        for index in row + 1..size {
-            value -= matrix[index * size + row] * rhs[index];
+        let end = (row + 1 + AR_ORDER).min(gap);
+        for (offset, &next) in rhs[row + 1..end].iter().enumerate() {
+            let index = row + 1 + offset;
+            value -= band[index][index - row] * next;
         }
-        rhs[row] = value / matrix[row * size + row];
+        rhs[row] = value / band[row][0];
     }
-    Some(rhs.to_vec())
+    true
 }
 
 #[cfg(test)]
@@ -1258,6 +1432,83 @@ mod tests {
                     error_db(&output, &source.data)
                 );
             }
+        }
+    }
+
+    fn fnv1a64(bytes: impl IntoIterator<Item = u8>) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    #[test]
+    #[ignore = "audio optimization benchmark"]
+    fn voice_tone_optimization_benchmark() {
+        let left = voice(60.0, 9);
+        let right = voice(60.0, 10);
+        let frames = left.len();
+        let mut clean = Vec::with_capacity(frames * 2);
+        for index in 0..frames {
+            clean.push(left[index]);
+            clean.push(right[index]);
+        }
+        for rate in [10.0_f64, 40.0] {
+            let mut noisy = clean.clone();
+            let mut random = Random(0x51a7_c0de_1234_5678 ^ rate.to_bits());
+            let mut clicked = 0usize;
+            for channel in 0..2 {
+                let mut frame = 4_000;
+                let mut click_index = 0usize;
+                while frame + 200 < frames {
+                    frame += (SAMPLE_RATE / rate * (0.5 + random.next())) as usize;
+                    if frame + 200 >= frames {
+                        break;
+                    }
+                    let width = match click_index % 3 {
+                        0 => 1 + (random.next() * 6.0) as usize,
+                        1 => 1 + (random.next() * 40.0) as usize,
+                        _ => 80 + (random.next() * 45.0) as usize,
+                    };
+                    let width = width.min(DeclickStrength::Strong.max_gap() - GAP_PADDING * 2 - 1);
+                    let amplitude =
+                        (0.08 + random.next() * 0.5) * if random.next() > 0.5 { 1.0 } else { -1.0 };
+                    for offset in 0..width {
+                        let shape = 1.0 - offset as f64 / (width as f64 + 1.0);
+                        let index = (frame + offset) * 2 + channel;
+                        noisy[index] += (amplitude * shape) as f32;
+                    }
+                    clicked += 1;
+                    click_index += 1;
+                }
+            }
+            let source = Samples {
+                data: noisy,
+                channels: 2,
+            };
+            let settings = VoiceToneSettings {
+                declick: Some(DeclickStrength::Strong),
+                ..eq_only()
+            };
+            let started = std::time::Instant::now();
+            let output = render_all(settings, &source);
+            let elapsed = started.elapsed();
+            let checksum = fnv1a64(
+                output
+                    .iter()
+                    .flat_map(|value| value.to_bits().to_le_bytes()),
+            );
+            let max_abs = output
+                .iter()
+                .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+            eprintln!(
+                "VOICE_TONE_BENCH rate={rate} clicks={clicked} time_ms={:.3} checksum={checksum:016x} max_abs={max_abs:.6} samples={}",
+                elapsed.as_secs_f64() * 1000.0,
+                output.len()
+            );
+            assert_eq!(output.len(), source.data.len());
         }
     }
 
