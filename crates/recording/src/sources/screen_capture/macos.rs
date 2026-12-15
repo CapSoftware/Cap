@@ -367,6 +367,7 @@ const SYSTEM_AUDIO_FORMAT: ffmpeg::format::Sample =
     ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
 const SYSTEM_AUDIO_RATE: u32 = 48_000;
 const SYSTEM_AUDIO_CHANNELS: usize = 2;
+const SYSTEM_AUDIO_POOL_SLOTS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 enum SystemAudioCopyError {
@@ -382,40 +383,89 @@ enum SystemAudioCopyError {
     SourceTooShort { needed: usize, available: usize },
     #[error("could not allocate an audio frame for {samples} samples")]
     Allocation { samples: usize },
+    #[error("could not reference the pooled audio frame: {0}")]
+    Reference(ffmpeg::Error),
 }
 
-fn copy_system_audio_planes(
+/// Holds the frames that ScreenCaptureKit system audio is copied into. Each
+/// chunk is sent downstream as a new reference to a pooled frame's buffers,
+/// and a slot is only refilled once every reference to it has been dropped.
+#[derive(Default)]
+struct SystemAudioFramePool {
+    frames: Vec<ffmpeg::frame::Audio>,
     samples: usize,
-    source: &[u8],
-    plane_bytes: usize,
-) -> Result<ffmpeg::frame::Audio, SystemAudioCopyError> {
-    if samples == 0 {
-        return Err(SystemAudioCopyError::Empty);
-    }
-    let expected = samples.saturating_mul(SYSTEM_AUDIO_FORMAT.bytes());
-    if plane_bytes != expected {
-        return Err(SystemAudioCopyError::PlaneSizeMismatch {
-            plane_bytes,
-            samples,
-            expected,
-        });
-    }
-    let needed = plane_bytes.saturating_mul(SYSTEM_AUDIO_CHANNELS);
-    if source.len() < needed {
-        return Err(SystemAudioCopyError::SourceTooShort {
-            needed,
-            available: source.len(),
-        });
+    next_slot: usize,
+}
+
+impl SystemAudioFramePool {
+    fn copy_planes(
+        &mut self,
+        samples: usize,
+        source: &[u8],
+        plane_bytes: usize,
+    ) -> Result<ffmpeg::frame::Audio, SystemAudioCopyError> {
+        if samples == 0 {
+            return Err(SystemAudioCopyError::Empty);
+        }
+        let expected = samples.saturating_mul(SYSTEM_AUDIO_FORMAT.bytes());
+        if plane_bytes != expected {
+            return Err(SystemAudioCopyError::PlaneSizeMismatch {
+                plane_bytes,
+                samples,
+                expected,
+            });
+        }
+        let needed = plane_bytes.saturating_mul(SYSTEM_AUDIO_CHANNELS);
+        if source.len() < needed {
+            return Err(SystemAudioCopyError::SourceTooShort {
+                needed,
+                available: source.len(),
+            });
+        }
+
+        let slot = self.acquire(samples);
+        if slot.planes() != SYSTEM_AUDIO_CHANNELS {
+            return Err(SystemAudioCopyError::Allocation { samples });
+        }
+        for (plane, data) in source[..needed].chunks_exact(plane_bytes).enumerate() {
+            slot.data_mut(plane)[..plane_bytes].copy_from_slice(data);
+        }
+
+        let mut frame = ffmpeg::frame::Audio::empty();
+        let ret = unsafe { ffmpeg::ffi::av_frame_ref(frame.as_mut_ptr(), slot.as_ptr()) };
+        if ret < 0 {
+            return Err(SystemAudioCopyError::Reference(ffmpeg::Error::from(ret)));
+        }
+        Ok(frame)
     }
 
-    let mut frame = new_system_audio_frame(samples);
-    if frame.planes() != SYSTEM_AUDIO_CHANNELS {
-        return Err(SystemAudioCopyError::Allocation { samples });
+    fn acquire(&mut self, samples: usize) -> &mut ffmpeg::frame::Audio {
+        if self.samples != samples {
+            self.frames.clear();
+            self.samples = samples;
+            self.next_slot = 0;
+        }
+
+        let len = self.frames.len();
+        for offset in 0..len {
+            let idx = (self.next_slot + offset) % len;
+            if unsafe { ffmpeg::ffi::av_frame_is_writable(self.frames[idx].as_mut_ptr()) } != 0 {
+                self.next_slot = (idx + 1) % len;
+                return &mut self.frames[idx];
+            }
+        }
+
+        if len < SYSTEM_AUDIO_POOL_SLOTS {
+            self.frames.push(new_system_audio_frame(samples));
+            return self.frames.last_mut().expect("frame just pushed");
+        }
+
+        let idx = self.next_slot % len;
+        self.next_slot = (idx + 1) % len;
+        let frame = &mut self.frames[idx];
+        *frame = new_system_audio_frame(samples);
+        frame
     }
-    for (plane, data) in source[..needed].chunks_exact(plane_bytes).enumerate() {
-        frame.data_mut(plane)[..plane_bytes].copy_from_slice(data);
-    }
-    Ok(frame)
 }
 
 fn new_system_audio_frame(samples: usize) -> ffmpeg::frame::Audio {
@@ -724,6 +774,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                 let stall_health_tx = stall_health_tx.clone();
                 let mut loss =
                     CaptureLossTracker::new(self.config.fps, display, frame_accounting.clone());
+                let mut audio_pool = SystemAudioFramePool::default();
                 move |frame| {
                     let sample_buffer = frame.sample_buf();
 
@@ -857,7 +908,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 return;
                             };
 
-                            let frame = match copy_system_audio_planes(
+                            let frame = match audio_pool.copy_planes(
                                 sample_buffer.num_samples() as usize,
                                 slice,
                                 buf_list.list().buffers[0].data_bytes_size as usize,
@@ -1816,6 +1867,7 @@ async fn rebuild_capturer(
             let stall_health_tx = params.stall_health_tx.clone();
             let mut loss =
                 CaptureLossTracker::new(params.config.fps, display, params.frame_accounting.clone());
+            let mut audio_pool = SystemAudioFramePool::default();
             move |frame| {
                 let sample_buffer = frame.sample_buf();
 
@@ -1947,7 +1999,7 @@ async fn rebuild_capturer(
                             return;
                         };
 
-                        let frame = match copy_system_audio_planes(
+                        let frame = match audio_pool.copy_planes(
                             sample_buffer.num_samples() as usize,
                             slice,
                             buf_list.list().buffers[0].data_bytes_size as usize,
@@ -2501,9 +2553,10 @@ mod tests {
 
     #[test]
     fn system_audio_copy_fills_both_planes() {
+        let mut pool = SystemAudioFramePool::default();
         let source = planar_chunk(1024, 0.25, -0.5);
 
-        let frame = copy_system_audio_planes(1024, &source, 4096).unwrap();
+        let frame = pool.copy_planes(1024, &source, 4096).unwrap();
 
         assert_eq!(frame.samples(), 1024);
         assert_eq!(frame.rate(), SYSTEM_AUDIO_RATE);
@@ -2515,9 +2568,10 @@ mod tests {
 
     #[test]
     fn system_audio_copy_drops_a_buffer_shorter_than_its_planes() {
+        let mut pool = SystemAudioFramePool::default();
         let source = planar_chunk(1024, 0.25, -0.5);
 
-        let result = copy_system_audio_planes(1024, &source[..4096 + 100], 4096);
+        let result = pool.copy_planes(1024, &source[..4096 + 100], 4096);
 
         assert!(matches!(
             result,
@@ -2530,26 +2584,98 @@ mod tests {
 
     #[test]
     fn system_audio_copy_drops_planes_that_do_not_match_the_sample_count() {
+        let mut pool = SystemAudioFramePool::default();
         let source = planar_chunk(1024, 0.25, -0.5);
 
         assert!(matches!(
-            copy_system_audio_planes(1024, &source, 2048),
+            pool.copy_planes(1024, &source, 2048),
             Err(SystemAudioCopyError::PlaneSizeMismatch { .. })
         ));
         assert!(matches!(
-            copy_system_audio_planes(0, &[], 0),
+            pool.copy_planes(0, &[], 0),
             Err(SystemAudioCopyError::Empty)
         ));
     }
 
     #[test]
     fn system_audio_copy_handles_sample_counts_ffmpeg_pads() {
+        let mut pool = SystemAudioFramePool::default();
         let source = planar_chunk(1000, 0.75, 0.125);
 
-        let frame = copy_system_audio_planes(1000, &source, 4000).unwrap();
+        let frame = pool.copy_planes(1000, &source, 4000).unwrap();
 
         assert_eq!(frame.samples(), 1000);
         assert!(plane_values(&frame, 0).iter().all(|&v| v == 0.75));
         assert!(plane_values(&frame, 1).iter().all(|&v| v == 0.125));
+    }
+
+    #[test]
+    fn system_audio_pool_reuses_a_slot_once_its_frame_is_dropped() {
+        let mut pool = SystemAudioFramePool::default();
+        let source = planar_chunk(1024, 0.25, -0.5);
+
+        let first = pool.copy_planes(1024, &source, 4096).unwrap();
+        let first_ptr = first.data(0).as_ptr();
+        drop(first);
+        let second = pool.copy_planes(1024, &source, 4096).unwrap();
+
+        assert_eq!(second.data(0).as_ptr(), first_ptr);
+        assert_eq!(pool.frames.len(), 1);
+    }
+
+    #[test]
+    fn system_audio_pool_never_overwrites_a_frame_still_held_downstream() {
+        let mut pool = SystemAudioFramePool::default();
+
+        let held = pool
+            .copy_planes(1024, &planar_chunk(1024, 0.25, -0.5), 4096)
+            .unwrap();
+        let next = pool
+            .copy_planes(1024, &planar_chunk(1024, 0.5, 0.5), 4096)
+            .unwrap();
+
+        assert_ne!(next.data(0).as_ptr(), held.data(0).as_ptr());
+        assert!(plane_values(&held, 0).iter().all(|&v| v == 0.25));
+        assert!(plane_values(&held, 1).iter().all(|&v| v == -0.5));
+        assert_eq!(pool.frames.len(), 2);
+    }
+
+    #[test]
+    fn system_audio_pool_hands_out_fresh_frames_when_every_slot_is_held() {
+        let mut pool = SystemAudioFramePool::default();
+        let held: Vec<_> = (0..SYSTEM_AUDIO_POOL_SLOTS)
+            .map(|i| {
+                pool.copy_planes(64, &planar_chunk(64, i as f32, i as f32), 256)
+                    .unwrap()
+            })
+            .collect();
+
+        let extra = pool
+            .copy_planes(64, &planar_chunk(64, 100.0, 100.0), 256)
+            .unwrap();
+
+        assert_eq!(pool.frames.len(), SYSTEM_AUDIO_POOL_SLOTS);
+        assert!(plane_values(&extra, 0).iter().all(|&v| v == 100.0));
+        for (i, frame) in held.iter().enumerate() {
+            assert!(plane_values(frame, 0).iter().all(|&v| v == i as f32));
+            assert!(plane_values(frame, 1).iter().all(|&v| v == i as f32));
+        }
+    }
+
+    #[test]
+    fn system_audio_pool_reallocates_when_the_sample_count_changes() {
+        let mut pool = SystemAudioFramePool::default();
+
+        drop(
+            pool.copy_planes(1024, &planar_chunk(1024, 0.25, 0.25), 4096)
+                .unwrap(),
+        );
+        let frame = pool
+            .copy_planes(480, &planar_chunk(480, 0.5, 0.5), 1920)
+            .unwrap();
+
+        assert_eq!(frame.samples(), 480);
+        assert_eq!(pool.frames.len(), 1);
+        assert!(plane_values(&frame, 1).iter().all(|&v| v == 0.5));
     }
 }
