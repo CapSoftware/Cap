@@ -1,16 +1,93 @@
+const NOISE_OCTAVES: usize = 4;
+
+struct NoiseColumn {
+    left: u32,
+    right: u32,
+    smooth: f32,
+}
+
 pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image::RgbaImage {
     let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let value = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 0);
-        let alpha = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 7);
-        let level = (value.clamp(0., 1.) * 255.) as u8;
-        *pixel = image::Rgba([level, level, level, (alpha.clamp(0., 1.) * 255.) as u8]);
+    let width = rgba.width() as usize;
+    let columns: [Vec<NoiseColumn>; NOISE_OCTAVES] = std::array::from_fn(|octave| {
+        let frequency = (1u32 << octave) as f32;
+        (0..width)
+            .map(|x| {
+                let (cell, smooth) = noise_axis(x as f32 * base_frequency * frequency);
+                NoiseColumn {
+                    left: (cell as u32).wrapping_mul(374_761_393),
+                    right: ((cell + 1) as u32).wrapping_mul(374_761_393),
+                    smooth,
+                }
+            })
+            .collect()
+    });
+    let mut value = vec![0f32; width];
+    let mut alpha = vec![0f32; width];
+    for (y, row) in rgba.rows_mut().enumerate() {
+        value.fill(0.);
+        alpha.fill(0.);
+        let (mut amplitude, mut total) = (1f32, 0f32);
+        for (octave, columns) in columns.iter().enumerate() {
+            let frequency = (1u32 << octave) as f32;
+            let (cell, smooth) = noise_axis(y as f32 * base_frequency * frequency);
+            let top = (cell as u32).wrapping_mul(668_265_263);
+            let bottom = ((cell + 1) as u32).wrapping_mul(668_265_263);
+            for (seed, sums) in [(0u32, &mut value), (7, &mut alpha)] {
+                let seed = (seed + octave as u32).wrapping_mul(2_246_822_519);
+                noise_octave_row(
+                    sums,
+                    columns,
+                    top.wrapping_add(seed),
+                    bottom.wrapping_add(seed),
+                    smooth,
+                    amplitude,
+                );
+            }
+            total += amplitude;
+            amplitude *= 0.5;
+        }
+        for ((pixel, value), alpha) in row.zip(&value).zip(&alpha) {
+            let level = ((value / total).clamp(0., 1.) * 255.) as u8;
+            *pixel = image::Rgba([
+                level,
+                level,
+                level,
+                ((alpha / total).clamp(0., 1.) * 255.) as u8,
+            ]);
+        }
     }
     rgba
 }
 
-fn fractal_noise(x: f32, y: f32, seed: u32) -> f32 {
-    fractal_noise_octaves(x, y, seed, 4)
+fn noise_axis(position: f32) -> (i32, f32) {
+    let cell = position.floor();
+    let fraction = position - cell;
+    (cell as i32, fraction * fraction * (3. - 2. * fraction))
+}
+
+fn noise_octave_row(
+    sums: &mut [f32],
+    columns: &[NoiseColumn],
+    top: u32,
+    bottom: u32,
+    smooth_y: f32,
+    amplitude: f32,
+) {
+    for (sum, column) in sums.iter_mut().zip(columns) {
+        let top_left = lattice_hash(column.left.wrapping_add(top));
+        let top_right = lattice_hash(column.right.wrapping_add(top));
+        let bottom_left = lattice_hash(column.left.wrapping_add(bottom));
+        let bottom_right = lattice_hash(column.right.wrapping_add(bottom));
+        let upper = top_left + column.smooth * (top_right - top_left);
+        let lower = bottom_left + column.smooth * (bottom_right - bottom_left);
+        *sum += amplitude * (upper + smooth_y * (lower - upper));
+    }
+}
+
+fn lattice_hash(mut hash: u32) -> f32 {
+    hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+    f32::from((hash ^ (hash >> 16)) as u16) / 65_535.
 }
 
 pub fn fractal_noise_octaves(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
@@ -36,12 +113,11 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 }
 
 fn lattice(x: i32, y: i32, seed: u32) -> f32 {
-    let mut hash = (x as u32)
+    let hash = (x as u32)
         .wrapping_mul(374_761_393)
         .wrapping_add((y as u32).wrapping_mul(668_265_263))
         .wrapping_add(seed.wrapping_mul(2_246_822_519));
-    hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
-    f32::from((hash ^ (hash >> 16)) as u16) / 65_535.
+    lattice_hash(hash)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -253,6 +329,80 @@ pub fn preset_preview_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_noise_matches_the_per_pixel_noise_bit_for_bit() {
+        let mut frequencies: Vec<f32> = (1..=100)
+            .map(|scale| ((0.3 + ((100. - scale as f32) / 100.) * 1.2) * 1000.).round() / 1000.)
+            .collect();
+        frequencies.extend([
+            0.,
+            0.001,
+            0.0625,
+            2.5,
+            37.7,
+            -0.9,
+            f32::NAN,
+            f32::NEG_INFINITY,
+        ]);
+        for frequency in frequencies {
+            for (width, height) in [(374, 112), (1, 1), (13, 7), (9, 1), (1, 9), (0, 3)] {
+                assert!(
+                    noise_texture_bgra(width, height, frequency)
+                        == per_pixel::noise_texture_bgra(width, height, frequency),
+                    "{width}x{height} at {frequency}"
+                );
+            }
+        }
+    }
+
+    mod per_pixel {
+        pub fn noise_texture_bgra(
+            width: u32,
+            height: u32,
+            base_frequency: f32,
+        ) -> image::RgbaImage {
+            let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
+            for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+                let value = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 0);
+                let alpha = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 7);
+                let level = (value.clamp(0., 1.) * 255.) as u8;
+                *pixel = image::Rgba([level, level, level, (alpha.clamp(0., 1.) * 255.) as u8]);
+            }
+            rgba
+        }
+
+        fn fractal_noise(x: f32, y: f32, seed: u32) -> f32 {
+            let (mut value, mut amplitude, mut total, mut frequency) = (0., 1., 0., 1.);
+            for octave in 0..4 {
+                value += amplitude * value_noise(x * frequency, y * frequency, seed + octave);
+                total += amplitude;
+                amplitude *= 0.5;
+                frequency *= 2.;
+            }
+            value / total
+        }
+
+        fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = (x - x0, y - y0);
+            let (sx, sy) = (fx * fx * (3. - 2. * fx), fy * fy * (3. - 2. * fy));
+            let (x0, y0) = (x0 as i32, y0 as i32);
+            let corner = |dx: i32, dy: i32| lattice(x0 + dx, y0 + dy, seed);
+            let top = corner(0, 0) + sx * (corner(1, 0) - corner(0, 0));
+            let bottom = corner(0, 1) + sx * (corner(1, 1) - corner(0, 1));
+            top + sy * (bottom - top)
+        }
+
+        fn lattice(x: i32, y: i32, seed: u32) -> f32 {
+            let mut hash = (x as u32)
+                .wrapping_mul(374_761_393)
+                .wrapping_add((y as u32).wrapping_mul(668_265_263))
+                .wrapping_add(seed.wrapping_mul(2_246_822_519));
+            hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+            f32::from((hash ^ (hash >> 16)) as u16) / 65_535.
+        }
+    }
 
     #[test]
     fn noise_texture_has_the_requested_size_and_grey_channels() {
