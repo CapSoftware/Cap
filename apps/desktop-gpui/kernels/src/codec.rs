@@ -29,26 +29,13 @@ pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
 
 pub fn flatten_rgba_to_rgb_over_white(rgba: &[u8]) -> Vec<u8> {
     let mut dst = vec![0u8; rgba.len() / 4 * 3];
-    let mut i = 0;
-    for px in rgba.chunks_exact(4) {
-        let alpha = px[3];
-        let out = &mut dst[i..i + 3];
-        if alpha == 255 {
-            out[0] = px[0];
-            out[1] = px[1];
-            out[2] = px[2];
-        } else if alpha == 0 {
-            out[0] = 255;
-            out[1] = 255;
-            out[2] = 255;
-        } else {
-            let a = u32::from(alpha);
-            let inv = 255 - a;
-            out[0] = ((u32::from(px[0]) * a + 255 * inv + 127) / 255) as u8;
-            out[1] = ((u32::from(px[1]) * a + 255 * inv + 127) / 255) as u8;
-            out[2] = ((u32::from(px[2]) * a + 255 * inv + 127) / 255) as u8;
-        }
-        i += 3;
+    for (src, out) in rgba.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+        let alpha = u32::from(src[3]);
+        let inverse = 255 - alpha;
+        let blend = 255 * inverse + 127;
+        out[0] = ((u32::from(src[0]) * alpha + blend) / 255) as u8;
+        out[1] = ((u32::from(src[1]) * alpha + blend) / 255) as u8;
+        out[2] = ((u32::from(src[2]) * alpha + blend) / 255) as u8;
     }
     dst
 }
@@ -101,6 +88,16 @@ pub fn encode_jpeg_rgb(
     height: u32,
     quality: u8,
 ) -> image::ImageResult<Vec<u8>> {
+    crate::jpeg::encode_rgb(rgb, width, height, quality)
+}
+
+#[cfg(test)]
+pub fn encode_jpeg_rgb_reference(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> image::ImageResult<Vec<u8>> {
     let mut buffer = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffer, quality).encode(
         rgb,
@@ -111,15 +108,40 @@ pub fn encode_jpeg_rgb(
     Ok(buffer)
 }
 
+pub fn encode_jpeg_rgba_over_white(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> image::ImageResult<Vec<u8>> {
+    crate::jpeg::encode_rgba_over_white(rgba, width, height, quality)
+}
+
+pub fn encode_webp_lossless_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    opaque: bool,
+) -> image::ImageResult<Vec<u8>> {
+    crate::webp::encode(
+        rgba,
+        width,
+        height,
+        if opaque {
+            crate::webp::WebpColor::RgbaOpaque
+        } else {
+            crate::webp::WebpColor::Rgba8
+        },
+    )
+}
+
 pub fn encode_jpeg_rgba_as_rgb(
     rgba: &image::RgbaImage,
     quality: u8,
 ) -> image::ImageResult<Vec<u8>> {
     use image::buffer::ConvertBuffer as _;
     let rgb: image::RgbImage = rgba.convert();
-    let mut encoded = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality).encode_image(&rgb)?;
-    Ok(encoded)
+    crate::jpeg::encode_rgb(rgb.as_raw(), rgba.width(), rgba.height(), quality)
 }
 
 pub fn save_rgb_image(

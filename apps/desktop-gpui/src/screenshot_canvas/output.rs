@@ -320,15 +320,6 @@ pub fn unique_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
-    image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
-        let [r, g, b, a] = image.get_pixel(x, y).0;
-        let a = u16::from(a);
-        let over = |c: u8| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8;
-        image::Rgb([over(r), over(g), over(b)])
-    })
-}
-
 /// The resolution and colour profile of the capture in `bundle`, for a file
 /// of its edited pixels. Reads the bundle, so off the main thread.
 pub fn file_meta(bundle: &Path) -> ImageMeta {
@@ -496,17 +487,23 @@ fn encode_image(
             image_meta::tag_png(png, meta)
         }
         SaveFormat::Jpeg => {
-            let mut bytes = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92)
-                .encode_image(&flatten_onto_white(image))
-                .map_err(|error| error.to_string())?;
+            let bytes = cap_gpui_kernels::codec::encode_jpeg_rgba_over_white(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                92,
+            )
+            .map_err(|error| error.to_string())?;
             image_meta::tag_jpeg(bytes, meta)
         }
         SaveFormat::WebP => {
-            let mut bytes = Vec::new();
-            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-                .encode(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgba8)
-                .map_err(|error| error.to_string())?;
+            let bytes = cap_gpui_kernels::codec::encode_webp_lossless_rgba(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                false,
+            )
+            .map_err(|error| error.to_string())?;
             image_meta::tag_webp(bytes, meta)
         }
         SaveFormat::Heic => return encode_heic(image, meta),

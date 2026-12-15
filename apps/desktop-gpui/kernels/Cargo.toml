@@ -63,3 +63,6 @@ harness = false
 [[bench]]
 name = "screenshot_resize"
 harness = false
+
+[dev-dependencies]
+libc = "0.2"

@@ -808,6 +808,40 @@ mod tests {
     }
 
     #[test]
+    fn scale_to_one_x_matches_image_resize_byte_for_byte() {
+        for (width, height, target_width, target_height) in [
+            (1024, 640, 512, 320),
+            (1025, 641, 512, 320),
+            (777, 555, 389, 278),
+            (600, 600, 300, 300),
+        ] {
+            for alpha in [Some(255), None, Some(0)] {
+                let source = noise(width, height);
+                let source = if let Some(alpha) = alpha {
+                    let mut source = source;
+                    for pixel in source.pixels_mut() {
+                        pixel[3] = alpha;
+                    }
+                    source
+                } else {
+                    source
+                };
+                let expected = image::imageops::resize(
+                    &source,
+                    target_width,
+                    target_height,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                let actual = resize_lanczos3_image(&source, target_width, target_height);
+                assert_eq!(
+                    actual, expected,
+                    "{width}x{height} into {target_width}x{target_height}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn exact_size_preserves_hidden_rgb_and_source_pixels() {
         for alpha in [Some(255), None, Some(0)] {
             let source = source(320, 180, alpha);

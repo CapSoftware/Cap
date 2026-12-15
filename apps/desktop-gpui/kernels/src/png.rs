@@ -34,16 +34,23 @@ pub fn write_capture<W: std::io::Write>(
     height: u32,
     color: image::ExtendedColorType,
 ) -> image::ImageResult<()> {
-    let rgb;
-    let (data, color) = if color == image::ExtendedColorType::Rgba8
+    if color == image::ExtendedColorType::Rgba8
         && data.len().is_multiple_of(4)
         && crate::screenshot::is_opaque(data)
     {
-        rgb = crate::codec::rgba_to_rgb(data);
-        (rgb.as_slice(), image::ExtendedColorType::Rgb8)
-    } else {
-        (data, color)
-    };
+        let level = if u64::from(width) * u64::from(height) > 8_000_000 {
+            FAST_LEVEL
+        } else {
+            LEVEL
+        };
+        return write_strips_source(
+            out,
+            Source::OpaqueRgba(data),
+            width,
+            height,
+            Encoding::new(level),
+        );
+    }
     if u64::from(width) * u64::from(height) > 8_000_000 {
         write_fast(out, data, width, height, color)
     } else {
@@ -79,22 +86,48 @@ impl Encoding {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Packed(&'a [u8], image::ExtendedColorType),
+    OpaqueRgba(&'a [u8]),
+}
+
 fn write_strips<W: std::io::Write>(
-    mut out: W,
+    out: W,
     data: &[u8],
     width: u32,
     height: u32,
     color: image::ExtendedColorType,
     encoding: Encoding,
 ) -> image::ImageResult<()> {
-    let (bpp, color_type) = match color {
-        image::ExtendedColorType::Rgb8 => (3, 2),
-        image::ExtendedColorType::Rgba8 => (4, 6),
-        _ => return write_single(&mut out, data, width, height, color),
+    write_strips_source(out, Source::Packed(data, color), width, height, encoding)
+}
+
+fn write_strips_source<W: std::io::Write>(
+    mut out: W,
+    source: Source<'_>,
+    width: u32,
+    height: u32,
+    encoding: Encoding,
+) -> image::ImageResult<()> {
+    let (data, bpp, color_type, fallback_color) = match source {
+        Source::Packed(data, color) => {
+            let (bpp, color_type) = match color {
+                image::ExtendedColorType::Rgb8 => (3, 2),
+                image::ExtendedColorType::Rgba8 => (4, 6),
+                _ => return write_single(&mut out, data, width, height, color),
+            };
+            (data, bpp, color_type, color)
+        }
+        Source::OpaqueRgba(data) => (data, 3, 2, image::ExtendedColorType::Rgb8),
     };
     let rows = height as usize;
     let stride = width as usize * bpp;
-    if stride.checked_mul(rows) != Some(data.len()) {
+    let input_stride = match source {
+        Source::Packed(_, _) => stride,
+        Source::OpaqueRgba(_) => width as usize * 4,
+    };
+    if input_stride.checked_mul(rows) != Some(data.len()) {
         return Err(image::ImageError::Parameter(
             image::error::ParameterError::from_kind(
                 image::error::ParameterErrorKind::DimensionMismatch,
@@ -102,7 +135,7 @@ fn write_strips<W: std::io::Write>(
         ));
     }
     if width == 0 || height == 0 {
-        return write_single(&mut out, data, width, height, color);
+        return write_single(&mut out, data, width, height, fallback_color);
     }
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -132,14 +165,14 @@ fn write_strips<W: std::io::Write>(
         let filtered = &mut buffer[..count * row_size];
         let strip_len = per_strip * row_size;
         let compressed = if count <= per_strip {
-            filter_rows(data, stride, bpp, first, filtered);
+            filter_source(source, width, stride, bpp, first, filtered);
             adler.write(filtered);
             vec![compress_strip(filtered, &[], last, encoding.level)?]
         } else {
             std::thread::scope(|scope| {
                 for (i, strip) in filtered.chunks_mut(strip_len).enumerate() {
                     scope.spawn(move || {
-                        filter_rows(data, stride, bpp, first + i * per_strip, strip)
+                        filter_source(source, width, stride, bpp, first + i * per_strip, strip)
                     });
                 }
             });
@@ -264,6 +297,48 @@ fn write_chunk<W: std::io::Write>(
         if remaining == 0 {
             return Ok(());
         }
+    }
+}
+
+fn filter_source(
+    source: Source<'_>,
+    width: u32,
+    stride: usize,
+    bpp: usize,
+    first_row: usize,
+    out: &mut [u8],
+) {
+    match source {
+        Source::Packed(data, _) => filter_rows(data, stride, bpp, first_row, out),
+        Source::OpaqueRgba(data) => filter_rows_rgba_to_rgb(data, width as usize, first_row, out),
+    }
+}
+
+fn convert_rgba_row_to_rgb(row: &[u8], out: &mut [u8]) {
+    for (src, dst) in row.chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+    }
+}
+
+fn filter_rows_rgba_to_rgb(rgba: &[u8], width: usize, first_row: usize, out: &mut [u8]) {
+    let source_stride = width * 4;
+    let stride = width * 3;
+    let mut previous = vec![0u8; stride];
+    if first_row > 0 {
+        let start = (first_row - 1) * source_stride;
+        convert_rgba_row_to_rgb(&rgba[start..start + source_stride], &mut previous);
+    }
+    let mut current = vec![0u8; stride];
+    let mut candidate = vec![0u8; stride];
+    for (index, row_out) in out.chunks_exact_mut(stride + 1).enumerate() {
+        let row = first_row + index;
+        let start = row * source_stride;
+        convert_rgba_row_to_rgb(&rgba[start..start + source_stride], &mut current);
+        let (kind, filtered) = row_out.split_at_mut(1);
+        kind[0] = adaptive_filter(3, &previous, &current, filtered, &mut candidate);
+        std::mem::swap(&mut previous, &mut current);
     }
 }
 
@@ -690,6 +765,50 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fused_opaque_capture_matches_the_converted_rgb_stream_byte_for_byte() {
+        for (width, height) in [(1u32, 1u32), (7, 3), (64, 48), (301, 203)] {
+            let mut rgba = screen_like(width, height, 4);
+            for alpha in rgba.iter_mut().skip(3).step_by(4) {
+                *alpha = 255;
+            }
+            let rgb = crate::codec::rgba_to_rgb(&rgba);
+            for level in [LEVEL, FAST_LEVEL] {
+                let encoding = Encoding::new(level);
+                let mut expected = Vec::new();
+                write_strips(
+                    &mut expected,
+                    &rgb,
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgb8,
+                    Encoding { ..encoding },
+                )
+                .unwrap();
+                let mut actual = Vec::new();
+                write_strips_source(
+                    &mut actual,
+                    Source::OpaqueRgba(&rgba),
+                    width,
+                    height,
+                    Encoding { ..encoding },
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "{width}x{height} level {level}");
+            }
+            let mut actual = Vec::new();
+            write_capture(
+                &mut actual,
+                &rgba,
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+            assert_round_trip(&actual, &rgba, width, height, 4);
         }
     }
 

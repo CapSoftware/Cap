@@ -1872,6 +1872,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "image 0.25.10",
+ "libc",
  "md-5",
  "moxcms",
  "simd-adler32",

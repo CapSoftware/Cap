@@ -31,27 +31,19 @@ pub fn flatten_onto_white(rgba: &[u8]) -> Vec<u8> {
     if is_opaque(rgba) {
         return rgba.to_vec();
     }
-    let mut rgba = rgba.to_vec();
-    for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = pixel[3];
-        if alpha == 255 {
-            continue;
-        }
-        if alpha == 0 {
-            pixel[0] = 255;
-            pixel[1] = 255;
-            pixel[2] = 255;
-            pixel[3] = 255;
-            continue;
-        }
-        let a = u32::from(alpha);
-        let inv = 255 - a;
-        for channel in &mut pixel[..3] {
-            *channel = ((u32::from(*channel) * a + 255 * inv + 127) / 255) as u8;
-        }
-        pixel[3] = 255;
+    let mut out = vec![0u8; rgba.len()];
+    for (dst, src) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+        let alpha = u32::from(src[3]);
+        let inverse = 255 - alpha;
+        let blend = 255 * inverse + 127;
+        dst[0] = ((u32::from(src[0]) * alpha + blend) / 255) as u8;
+        dst[1] = ((u32::from(src[1]) * alpha + blend) / 255) as u8;
+        dst[2] = ((u32::from(src[2]) * alpha + blend) / 255) as u8;
+        dst[3] = 255;
     }
-    rgba
+    let tail = rgba.len() / 4 * 4;
+    out[tail..].copy_from_slice(&rgba[tail..]);
+    out
 }
 
 fn blend_pixel_over(dst: &mut [u8], src: [u8; 4]) {
