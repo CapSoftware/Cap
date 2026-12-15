@@ -18,6 +18,7 @@ type CFMutableDataRef = *mut c_void;
 const ALPHA_NONE: u32 = 0;
 const ALPHA_LAST: u32 = 3;
 const ALPHA_NONE_SKIP_LAST: u32 = 5;
+const CG_COLOR_SPACE_MODEL_RGB: i32 = 1;
 const KV_IMAGE_NO_ERROR: isize = 0;
 const KV_IMAGE_NO_ALLOCATE: u32 = 512;
 
@@ -102,8 +103,10 @@ unsafe extern "C" {
     static kCGColorSpaceSRGB: CFStringRef;
     fn CGColorSpaceCreateWithName(name: CFStringRef) -> CFTypeRef;
     fn CGColorSpaceCreateWithICCData(data: CFTypeRef) -> CFTypeRef;
+    fn CGColorSpaceGetModel(space: CFTypeRef) -> i32;
     fn CGImageGetWidth(image: CFTypeRef) -> usize;
     fn CGImageGetHeight(image: CFTypeRef) -> usize;
+    fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;
     fn CGDataProviderCreateWithData(
         info: *mut c_void,
         data: *const c_void,
@@ -262,11 +265,20 @@ pub fn decode_rgb(path: &Path) -> Option<RgbImage> {
     let total_bytes = row_bytes.checked_mul(height)?;
 
     let mut rgb = vec![0u8; total_bytes];
-    let space = Owned::new(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceSRGB) })?;
+    let native_space = unsafe { CGImageGetColorSpace(cg_image.0) };
+    let fallback_space;
+    let color_space = if !native_space.is_null()
+        && unsafe { CGColorSpaceGetModel(native_space) } == CG_COLOR_SPACE_MODEL_RGB
+    {
+        native_space
+    } else {
+        fallback_space = Owned::new(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceSRGB) })?;
+        fallback_space.0
+    };
     let mut format = VImageCGImageFormat {
         bits_per_component: 8,
         bits_per_pixel: 24,
-        color_space: space.0,
+        color_space,
         bitmap_info: ALPHA_NONE,
         version: 0,
         decode: std::ptr::null(),
@@ -464,7 +476,10 @@ mod tests {
         assert_eq!(decoded.dimensions(), (64, 48));
 
         let left = decoded.get_pixel(16, 24).0;
-        assert!(left[0].abs_diff(220) <= 16, "unexpected left pixel {left:?}");
+        assert!(
+            left[0].abs_diff(220) <= 16,
+            "unexpected left pixel {left:?}"
+        );
         assert!(left[1].abs_diff(40) <= 16, "unexpected left pixel {left:?}");
         assert!(left[2].abs_diff(20) <= 16, "unexpected left pixel {left:?}");
 
@@ -552,5 +567,45 @@ mod tests {
         assert_eq!((w, h), (300, 150));
 
         assert!(decode_rgb(&dir.path().join("missing.heic")).is_none());
+    }
+
+    #[test]
+    fn decode_rgb_preserves_display_p3_raw_channel_values() {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            static kCGColorSpaceDisplayP3: CFStringRef;
+            fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
+        }
+
+        let p3_space = Owned::new(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3) })
+            .expect("Display P3 color space");
+        let icc_ref = Owned::new(unsafe { CGColorSpaceCopyICCData(p3_space.0) })
+            .expect("Display P3 ICC data");
+        let icc_len = unsafe { CFDataGetLength(icc_ref.0) } as usize;
+        let icc_ptr = unsafe { CFDataGetBytePtr(icc_ref.0) };
+        let icc = unsafe { std::slice::from_raw_parts(icc_ptr, icc_len) }.to_vec();
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = RgbaImage::from_pixel(32, 32, image::Rgba([200, 50, 30, 255]));
+        let png =
+            cap_gpui_kernels::png::encode(source.as_raw(), 32, 32, image::ExtendedColorType::Rgba8)
+                .unwrap();
+        let meta = ImageMeta {
+            dpi: None,
+            colour: Colour::Profile(icc.clone().into()),
+        };
+        let png_path = dir.path().join("p3.png");
+        std::fs::write(&png_path, cap_gpui_kernels::image_meta::tag_png(png, &meta)).unwrap();
+        let decoded_png = decode_rgb(&png_path).expect("decode P3 PNG");
+        assert_eq!(decoded_png.get_pixel(16, 16).0, [200, 50, 30]);
+
+        let heic_path = dir.path().join("p3.heic");
+        std::fs::write(&heic_path, encode_heic(&source, &meta).unwrap()).unwrap();
+        let decoded_heic = decode_rgb(&heic_path).expect("decode P3 HEIC");
+        let px = decoded_heic.get_pixel(16, 16).0;
+        assert!(
+            px[0].abs_diff(200) <= 6 && px[1].abs_diff(50) <= 6 && px[2].abs_diff(30) <= 6,
+            "expected raw Display P3 RGB near [200, 50, 30], got {px:?}"
+        );
     }
 }
