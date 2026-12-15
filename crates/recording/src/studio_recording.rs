@@ -200,7 +200,7 @@ fn persist_segment_input_events(
             .and_then(|bytes| {
                 crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
             })
-            .and_then(|()| {
+            .map(|()| {
                 if cursor_incremental {
                     let log = cap_project::sidecar_log::sidecar_log_path(path);
                     if let Err(error) = std::fs::remove_file(&log)
@@ -213,7 +213,6 @@ fn persist_segment_input_events(
                         );
                     }
                 }
-                Ok::<(), anyhow::Error>(())
             })
             .with_context(|| format!("Could not save cursor events to {}", path.display()));
         accumulate_finalization_error(failure, result);
@@ -231,7 +230,7 @@ fn persist_segment_input_events(
         .and_then(|bytes| {
             crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
         })
-        .and_then(|()| {
+        .map(|()| {
             if keyboard_incremental {
                 let log = cap_project::sidecar_log::sidecar_log_path(path);
                 if let Err(error) = std::fs::remove_file(&log)
@@ -244,7 +243,6 @@ fn persist_segment_input_events(
                     );
                 }
             }
-            Ok::<(), anyhow::Error>(())
         })
         .with_context(|| format!("Could not save keyboard events to {}", path.display()));
         accumulate_finalization_error(failure, result);
