@@ -3,6 +3,7 @@ use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_diarize::{Label, SpeakerId};
 use serde::{Deserialize, Serialize};
@@ -277,7 +278,42 @@ pub struct LoadReport {
 
 pub const TURN_GAP_MS: u64 = 2_000;
 
-#[derive(Clone, Debug, Default)]
+const CHANGE_LOG_LIMIT: usize = 512;
+
+static NEXT_TRANSCRIPT_IDENTITY: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UtteranceState {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub source: Source,
+    pub speaker: Option<String>,
+    pub speaker_id: Option<u32>,
+}
+
+impl UtteranceState {
+    fn of(u: &Utterance) -> Self {
+        Self {
+            start_ms: u.start_ms,
+            end_ms: u.end_ms,
+            source: u.source,
+            speaker: u.speaker.clone(),
+            speaker_id: u.speaker_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Utterance {
+        id: String,
+        old: Option<UtteranceState>,
+        new: Option<UtteranceState>,
+    },
+    Reset,
+}
+
+#[derive(Debug)]
 pub struct Transcript {
     utterances: Vec<Utterance>,
     id_index: HashMap<String, usize>,
@@ -289,6 +325,126 @@ pub struct Transcript {
     /// the notes (true) or put back in (false). No entry: no choice.
     left_out: Vec<(Voice, bool)>,
     echo_cache: Option<EchoCache>,
+    identity: u64,
+    revision: u64,
+    log_base: u64,
+    log: Vec<Change>,
+    partials: [HashSet<String>; 2],
+    speaking: std::cell::RefCell<SpeakingCache>,
+}
+
+#[derive(Debug, Default)]
+struct SpeakingCache {
+    dirty: bool,
+    order: Vec<u32>,
+    counts: HashMap<u32, usize>,
+    first: HashMap<u32, (u64, Source, String)>,
+}
+
+impl SpeakingCache {
+    fn rebuild(&mut self, utterances: &[Utterance]) {
+        self.order.clear();
+        self.counts.clear();
+        self.first.clear();
+        for u in utterances {
+            let Some(id) = speaking_contribution(u) else {
+                continue;
+            };
+            *self.counts.entry(id).or_default() += 1;
+            let key = (u.start_ms, u.source, u.id.clone());
+            self.first
+                .entry(id)
+                .and_modify(|first| {
+                    if key < *first {
+                        *first = key.clone();
+                    }
+                })
+                .or_insert(key);
+        }
+        self.order = self.counts.keys().copied().collect();
+        self.order.sort_by(|a, b| self.first[a].cmp(&self.first[b]));
+        self.dirty = false;
+    }
+
+    fn add(&mut self, id: u32, key: (u64, Source, String)) {
+        let count = self.counts.entry(id).or_default();
+        *count += 1;
+        if *count == 1 {
+            self.first.insert(id, key.clone());
+            let out_of_order = self
+                .order
+                .last()
+                .and_then(|last| self.first.get(last))
+                .is_some_and(|last_key| key < *last_key);
+            if out_of_order {
+                self.dirty = true;
+            } else {
+                self.order.push(id);
+            }
+        } else if self.first.get(&id).is_some_and(|first| key < *first) {
+            self.first.insert(id, key);
+            self.dirty = true;
+        }
+    }
+
+    fn remove(&mut self, id: u32, key: &(u64, Source, String)) {
+        let Some(count) = self.counts.get_mut(&id) else {
+            return;
+        };
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.counts.remove(&id);
+            self.first.remove(&id);
+            self.order.retain(|seen| *seen != id);
+        } else if self.first.get(&id) == Some(key) {
+            self.dirty = true;
+        }
+    }
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Self {
+            utterances: Vec::new(),
+            id_index: HashMap::new(),
+            mic_label: None,
+            system_label: None,
+            names: None,
+            gaps: Vec::new(),
+            left_out: Vec::new(),
+            echo_cache: None,
+            identity: NEXT_TRANSCRIPT_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+            log_base: 0,
+            log: Vec::new(),
+            partials: [HashSet::new(), HashSet::new()],
+            speaking: std::cell::RefCell::new(SpeakingCache::default()),
+        }
+    }
+}
+
+impl Clone for Transcript {
+    fn clone(&self) -> Self {
+        Self {
+            utterances: self.utterances.clone(),
+            id_index: self.id_index.clone(),
+            mic_label: self.mic_label.clone(),
+            system_label: self.system_label.clone(),
+            names: self.names.clone(),
+            gaps: self.gaps.clone(),
+            left_out: self.left_out.clone(),
+            echo_cache: self.echo_cache.clone(),
+            identity: NEXT_TRANSCRIPT_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            revision: self.revision,
+            log_base: self.log_base,
+            log: self.log.clone(),
+            partials: self.partials.clone(),
+            speaking: std::cell::RefCell::new(SpeakingCache {
+                dirty: true,
+                ..SpeakingCache::default()
+            }),
+        }
+    }
 }
 
 impl PartialEq for Transcript {
@@ -318,6 +474,21 @@ impl LogLine {
 
 fn order_key(u: &Utterance) -> (u64, Source, &str) {
     (u.start_ms, u.source, u.id.as_str())
+}
+
+fn source_slot(source: Source) -> usize {
+    match source {
+        Source::Mic => 0,
+        Source::System => 1,
+    }
+}
+
+fn speaking_contribution(u: &Utterance) -> Option<u32> {
+    if u.text.trim().is_empty() {
+        None
+    } else {
+        u.speaker_id
+    }
 }
 
 fn words_match_text(line: &Utterance) -> bool {
@@ -353,13 +524,20 @@ fn has_original_words(line: &Utterance) -> bool {
 
 // A repair can land between two words of an already saved line. Keep each
 // original id on one turn so deleting or moving that turn remains reversible.
-fn filled_pauses(lines: &[Utterance], index: usize) -> Option<(String, Vec<usize>)> {
+pub fn filled_pauses_at(
+    lines: &[Utterance],
+    index: usize,
+    mut skip: impl FnMut(&Utterance) -> bool,
+) -> Option<(String, Vec<usize>)> {
     let line = &lines[index];
     if !line.is_final || line.words.len() < 2 {
         return None;
     }
     let mut inserts = Vec::new();
     for (offset, other) in lines[index + 1..].iter().enumerate() {
+        if skip(other) {
+            continue;
+        }
         if other.start_ms >= line.end_ms {
             break;
         }
@@ -398,6 +576,10 @@ fn filled_pauses(lines: &[Utterance], index: usize) -> Option<(String, Vec<usize
     Some((text, inserts))
 }
 
+fn filled_pauses(lines: &[Utterance], index: usize) -> Option<(String, Vec<usize>)> {
+    filled_pauses_at(lines, index, |_| false)
+}
+
 impl Transcript {
     pub fn new() -> Self {
         Self::default()
@@ -415,28 +597,30 @@ impl Transcript {
         self.utterances.is_empty()
     }
 
+    pub fn identity(&self) -> u64 {
+        self.identity
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn changes_since(&self, revision: u64) -> Option<&[Change]> {
+        if revision > self.revision || revision < self.log_base {
+            return None;
+            }
+        let start = (revision - self.log_base) as usize;
+        self.log.get(start..)
+        }
+
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.id_index.get(id).copied()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Utterance> {
         self.id_index
             .get(id)
             .and_then(|&index| self.utterances.get(index))
-    }
-
-    fn rebuild_id_index(&mut self) {
-        self.id_index.clear();
-        self.id_index.reserve(self.utterances.len());
-        for (index, u) in self.utterances.iter().enumerate() {
-            self.id_index.insert(u.id.clone(), index);
-        }
-    }
-
-    fn update_id_index_from(&mut self, from: usize) {
-        for (index, u) in self.utterances.iter().enumerate().skip(from) {
-            if let Some(slot) = self.id_index.get_mut(u.id.as_str()) {
-                *slot = index;
-            } else {
-                self.id_index.insert(u.id.clone(), index);
-            }
-        }
     }
 
     pub fn utterance_at(&self, ms: u64) -> Option<&Utterance> {
@@ -455,20 +639,78 @@ impl Transcript {
             .filter(move |u| u.start_ms < end_ms && u.end_ms >= start_ms)
     }
 
+    fn push_change(&mut self, change: Change) {
+        if self.log.len() >= CHANGE_LOG_LIMIT {
+            self.log.clear();
+            self.log_base = self.revision;
+        }
+        self.log.push(change);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn remove_positions(&mut self, positions: &[usize]) -> usize {
+        if positions.is_empty() {
+            return 0;
+        }
+        let before = self.utterances.len();
+        for &pos in positions {
+            let u = &self.utterances[pos];
+            let key = (u.start_ms, u.source, u.id.clone());
+            if let Some(id) = speaking_contribution(u) {
+                self.speaking.get_mut().remove(id, &key);
+            }
+            self.partials[source_slot(u.source)].remove(u.id.as_str());
+            self.id_index.remove(u.id.as_str());
+        }
+        let removed = positions.len();
+        if positions.first().copied() == Some(before - removed) {
+            self.utterances.truncate(before - removed);
+            return removed;
+        }
+        let mut next = 0usize;
+        let mut index = 0usize;
+        self.utterances.retain(|_| {
+            let drop = next < positions.len() && positions[next] == index;
+            if drop {
+                next += 1;
+            }
+            index += 1;
+            !drop
+        });
+        for slot in self.id_index.values_mut() {
+            let shift = positions.partition_point(|&pos| pos < *slot);
+            *slot -= shift;
+        }
+        removed
+    }
+
     pub fn upsert(&mut self, mut utterance: Utterance) -> bool {
         if utterance.id.is_empty() {
             return false;
         }
         utterance.end_ms = utterance.end_ms.max(utterance.start_ms);
-        if let Some(&pos) = self.id_index.get(utterance.id.as_str()) {
-            let existing = &self.utterances[pos];
-            if (existing.is_final && !utterance.is_final) || *existing == utterance {
-                return false;
-            }
-            let old = self.echo_side(existing);
-            let new = self.echo_side_for(&utterance);
-            let id = utterance.id.clone();
-            if order_key(existing) == order_key(&utterance) {
+        let id = utterance.id.clone();
+        let existing = self.id_index.get(id.as_str()).copied();
+        let old_state = existing.map(|pos| UtteranceState::of(&self.utterances[pos]));
+        let old_partial = existing.map(|pos| {
+            let u = &self.utterances[pos];
+            (u.source, u.is_final)
+        });
+        let old_speaking = existing.and_then(|pos| {
+            let u = &self.utterances[pos];
+            speaking_contribution(u).map(|sid| (sid, (u.start_ms, u.source, id.clone())))
+        });
+        let (old_echo, new_echo) = if let Some(pos) = existing {
+            let same_order = {
+                let current = &self.utterances[pos];
+                if (current.is_final && !utterance.is_final) || *current == utterance {
+                    return false;
+                }
+                order_key(current) == order_key(&utterance)
+            };
+            let old_echo = self.echo_side(&self.utterances[pos]);
+            let new_echo = self.echo_side_for(&utterance);
+            if same_order {
                 self.utterances[pos] = utterance;
             } else {
                 self.utterances.remove(pos);
@@ -476,47 +718,132 @@ impl Transcript {
                     .utterances
                     .partition_point(|u| order_key(u) < order_key(&utterance));
                 self.utterances.insert(at, utterance);
-                self.update_id_index_from(pos.min(at));
+                if pos < at {
+                    for slot in self.id_index.values_mut() {
+                        if *slot > pos && *slot <= at {
+                            *slot -= 1;
+                        }
+                    }
+                } else if at < pos {
+                    for slot in self.id_index.values_mut() {
+                        if *slot >= at && *slot < pos {
+                            *slot += 1;
+                        }
+                    }
+                }
+                if let Some(slot) = self.id_index.get_mut(id.as_str()) {
+                    *slot = at;
+                }
             }
-            if let (Some(cache), Some(old), Some(new)) = (self.echo_cache.as_mut(), old, new) {
-                update_echo_cache_upsert(cache, &id, Some(old), new);
-            }
-            return true;
-        }
-        let old = None;
-        let new = self.echo_side_for(&utterance);
-        let at = if self
-            .utterances
-            .last()
-            .is_none_or(|last| order_key(last) < order_key(&utterance))
-        {
-            self.utterances.len()
+            (old_echo, new_echo)
         } else {
-            self.utterances
-                .partition_point(|u| order_key(u) < order_key(&utterance))
+            let new_echo = self.echo_side_for(&utterance);
+            let at = if self
+                .utterances
+                .last()
+                .is_none_or(|last| order_key(last) < order_key(&utterance))
+            {
+                self.utterances.len()
+            } else {
+                self.utterances
+                    .partition_point(|u| order_key(u) < order_key(&utterance))
+            };
+            if at == self.utterances.len() {
+                self.utterances.push(utterance);
+                self.id_index.insert(id.clone(), at);
+            } else {
+                self.utterances.insert(at, utterance);
+                for slot in self.id_index.values_mut() {
+                    if *slot >= at {
+                        *slot += 1;
+                    }
+                }
+                self.id_index.insert(id.clone(), at);
+            }
+            (None, new_echo)
         };
-        let id = utterance.id.clone();
-        if at == self.utterances.len() {
-            self.utterances.push(utterance);
-            self.id_index.insert(id.clone(), at);
-        } else {
-            self.utterances.insert(at, utterance);
-            self.id_index.insert(id.clone(), at);
-            self.update_id_index_from(at + 1);
+        let current = self.get(&id).expect("upserted utterance is indexed");
+        let new_state = UtteranceState::of(current);
+        let new_partial = (current.source, current.is_final);
+        let new_speaking = speaking_contribution(current)
+            .map(|sid| (sid, (current.start_ms, current.source, id.clone())));
+        if let Some((source, false)) = old_partial
+            && old_partial != Some(new_partial)
+        {
+            self.partials[source_slot(source)].remove(id.as_str());
         }
-        if let (Some(cache), Some(new)) = (self.echo_cache.as_mut(), new) {
-            update_echo_cache_upsert(cache, &id, old, new);
+        if !new_partial.1 && old_partial != Some(new_partial) {
+            self.partials[source_slot(new_partial.0)].insert(id.clone());
         }
+        if old_speaking != new_speaking {
+            let speaking = self.speaking.get_mut();
+            if let Some((sid, key)) = old_speaking {
+                speaking.remove(sid, &key);
+            }
+            if let Some((sid, key)) = new_speaking {
+                speaking.add(sid, key);
+            }
+        }
+        if let (Some(cache), Some(new)) = (self.echo_cache.as_mut(), new_echo) {
+            match old_echo {
+                Some(old) => update_echo_cache_upsert(cache, &id, Some(old), new),
+                None => update_echo_cache_upsert(cache, &id, None, new),
+            }
+        }
+        self.push_change(Change::Utterance {
+            id,
+            old: old_state,
+            new: Some(new_state),
+        });
         true
     }
 
+    pub fn stale_partials(&self, source: Source, before_ms: u64, except: &str) -> Vec<String> {
+        let mut found: Vec<(usize, &str)> = Vec::new();
+        for id in &self.partials[source_slot(source)] {
+            if id == except {
+                continue;
+            }
+            let Some(&index) = self.id_index.get(id.as_str()) else {
+                continue;
+            };
+            let Some(u) = self.utterances.get(index) else {
+                continue;
+            };
+            if !u.is_final && u.source == source && u.start_ms < before_ms {
+                found.push((index, id.as_str()));
+            }
+        }
+        found.sort_unstable_by_key(|(index, _)| *index);
+        found.into_iter().map(|(_, id)| id.to_string()).collect()
+    }
+
     pub fn retract_partials(&mut self, source: Source) -> usize {
-        let before = self.utterances.len();
-        self.utterances.retain(|u| u.is_final || u.source != source);
-        let removed = before - self.utterances.len();
-        if removed > 0 {
-            self.rebuild_id_index();
-            self.echo_cache = None;
+        let positions: Vec<usize> = self
+            .utterances
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| !u.is_final && u.source == source)
+            .map(|(index, _)| index)
+            .collect();
+        if positions.is_empty() {
+            return 0;
+        }
+        let changes: Vec<Change> = positions
+            .iter()
+            .map(|&pos| {
+                let u = &self.utterances[pos];
+                Change::Utterance {
+                    id: u.id.clone(),
+                    old: Some(UtteranceState::of(u)),
+                    new: None,
+                }
+            })
+            .collect();
+        let removed = self.remove_positions(&positions);
+        self.echo_cache = None;
+        for change in changes {
+            self.push_change(change);
         }
         removed
     }
@@ -525,48 +852,43 @@ impl Transcript {
         if ids.is_empty() {
             return 0;
         }
-        let before = self.utterances.len();
-        let removed_ids: Vec<String>;
+        let mut positions = Vec::new();
         if ids.len() <= 8 {
-            let mut positions: Vec<usize> = ids
-                .iter()
-                .filter_map(|id| self.id_index.get(id.as_ref()).copied())
-                .collect();
+            for id in ids {
+                if let Some(&pos) = self.id_index.get(id.as_ref()) {
+                    positions.push(pos);
+                }
+            }
             positions.sort_unstable();
             positions.dedup();
-            if positions.is_empty() {
-                return 0;
-            }
-            removed_ids = positions
-                .iter()
-                .map(|&pos| self.utterances[pos].id.clone())
-                .collect();
-            for &pos in positions.iter().rev() {
-                self.utterances.remove(pos);
-            }
-            for id in &removed_ids {
-                self.id_index.remove(id.as_str());
-            }
-            self.update_id_index_from(positions[0]);
         } else {
-            removed_ids = if self.echo_cache.is_some() {
-                let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
-                self.utterances
-                    .iter()
-                    .filter(|u| set.contains(u.id.as_str()))
-                    .map(|u| u.id.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
-            self.utterances.retain(|u| !set.contains(u.id.as_str()));
-            self.rebuild_id_index();
+            for (index, u) in self.utterances.iter().enumerate() {
+                if set.contains(u.id.as_str()) {
+                    positions.push(index);
+                }
+            }
         }
-        let removed = before - self.utterances.len();
-        if removed > 0
-            && let Some(cache) = self.echo_cache.as_mut()
-        {
+        if positions.is_empty() {
+            return 0;
+        }
+        let removed_ids: Vec<String> = positions
+            .iter()
+            .map(|&pos| self.utterances[pos].id.clone())
+            .collect();
+        let changes: Vec<Change> = positions
+            .iter()
+            .map(|&pos| {
+                let u = &self.utterances[pos];
+                Change::Utterance {
+                    id: u.id.clone(),
+                    old: Some(UtteranceState::of(u)),
+                    new: None,
+                }
+            })
+            .collect();
+        let removed = self.remove_positions(&positions);
+        if let Some(cache) = self.echo_cache.as_mut() {
             let mut call_starts = Vec::new();
             let mut word_starts = Vec::new();
             let mut calls_removed = false;
@@ -585,19 +907,21 @@ impl Transcript {
             }
             mark_echo_cache_dirty(cache, &call_starts, &word_starts);
         }
+        for change in changes {
+            self.push_change(change);
+        }
         removed
     }
 
     pub fn rename_speaker(&mut self, from: &str, to: &str) -> usize {
         let to = to.trim();
-        // The name's choice goes with it; onto a name with a choice of its
-        // own, left out wins, as when voices merge.
+        let mut touched = false;
         if let Some(choice) = self.voice_choice(&Voice::Named(from.to_string())) {
-            self.choose_voice(Voice::Named(from.to_string()), None);
+            touched |= self.choose_voice_inner(Voice::Named(from.to_string()), None);
             if !to.is_empty() {
                 let target = Voice::Named(to.to_string());
                 let merged = choice || self.voice_choice(&target).unwrap_or(false);
-                self.choose_voice(target, Some(merged));
+                touched |= self.choose_voice_inner(target, Some(merged));
             }
         }
         let mut changed = 0;
@@ -607,6 +931,9 @@ impl Transcript {
                 changed += 1;
             }
         }
+        if changed > 0 || touched {
+            self.push_change(Change::Reset);
+        }
         changed
     }
 
@@ -614,9 +941,13 @@ impl Transcript {
         let label = label
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty());
-        match source {
-            Source::Mic => self.mic_label = label,
-            Source::System => self.system_label = label,
+        let slot = match source {
+            Source::Mic => &mut self.mic_label,
+            Source::System => &mut self.system_label,
+        };
+        if *slot != label {
+            *slot = label;
+            self.push_change(Change::Reset);
         }
     }
 
@@ -631,13 +962,33 @@ impl Transcript {
         self.names.as_ref()
     }
 
+    fn choose_voice_inner(&mut self, voice: Voice, choice: Option<bool>) -> bool {
+        match (self.left_out.iter_mut().find(|(v, _)| *v == voice), choice) {
+            (Some(entry), Some(out)) => {
+                if entry.1 == out {
+                    false
+                } else {
+                    entry.1 = out;
+                    true
+                }
+            }
+            (None, Some(out)) => {
+                self.left_out.push((voice, out));
+                true
+            }
+            (Some(_), None) => {
+                self.left_out.retain(|(v, _)| *v != voice);
+                true
+            }
+            (None, None) => false,
+        }
+    }
+
     /// Records the person's choice on a voice without a told-apart id: left
     /// out (`Some(true)`), put back in (`Some(false)`), or none.
     pub fn choose_voice(&mut self, voice: Voice, choice: Option<bool>) {
-        match (self.left_out.iter_mut().find(|(v, _)| *v == voice), choice) {
-            (Some(entry), Some(out)) => entry.1 = out,
-            (None, Some(out)) => self.left_out.push((voice, out)),
-            (_, None) => self.left_out.retain(|(v, _)| *v != voice),
+        if self.choose_voice_inner(voice, choice) {
+            self.push_change(Change::Reset);
         }
     }
 
@@ -709,7 +1060,10 @@ impl Transcript {
     }
 
     pub fn set_names(&mut self, names: SpeakerNames) {
+        if self.names.as_ref() != Some(&names) {
         self.names = Some(names);
+            self.push_change(Change::Reset);
+        }
     }
 
     /// Moves utterances to the voices the end-of-meeting pass chose.
@@ -724,21 +1078,20 @@ impl Transcript {
                 changed += 1;
             }
         }
+        if changed > 0 {
+            self.speaking.get_mut().dirty = true;
+            self.push_change(Change::Reset);
+        }
         changed
     }
 
     /// Voices with at least one line of words, in order of their first line.
     pub fn speaking_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = Vec::new();
-        for u in &self.utterances {
-            if let Some(id) = u.speaker_id
-                && !u.text.trim().is_empty()
-                && !ids.contains(&id)
-            {
-                ids.push(id);
-            }
+        let mut speaking = self.speaking.borrow_mut();
+        if speaking.dirty {
+            speaking.rebuild(&self.utterances);
         }
-        ids
+        speaking.order.clone()
     }
 
     /// The largest voice id in the transcript, so a resumed meeting numbers
@@ -957,8 +1310,16 @@ impl Transcript {
             return;
         }
         match self.gaps.iter_mut().find(|g| g.id == gap.id) {
-            Some(existing) => *existing = gap,
-            None => self.gaps.push(gap),
+            Some(existing) => {
+                if *existing != gap {
+                    *existing = gap;
+                    self.push_change(Change::Reset);
+                }
+            }
+            None => {
+                self.gaps.push(gap);
+                self.push_change(Change::Reset);
+            }
         }
     }
 
@@ -966,7 +1327,11 @@ impl Transcript {
         let before = self.gaps.len();
         self.gaps
             .retain(|g| !ids.iter().any(|id| id.as_ref() == g.id));
-        before - self.gaps.len()
+        let removed = before - self.gaps.len();
+        if removed > 0 {
+            self.push_change(Change::Reset);
+        }
+        removed
     }
 
     pub fn turns(&self) -> Vec<Turn> {

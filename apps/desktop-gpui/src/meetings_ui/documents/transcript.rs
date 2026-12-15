@@ -9,7 +9,10 @@ use std::{
 use cap_diarize::SpeakerId;
 use cap_meetings::{
     library::DocMeta,
-    transcript::{Source, SpeakerLabel, Transcript, format_timestamp},
+    transcript::{
+        Change, Source, SpeakerLabel, TURN_GAP_MS, Transcript, Turn, Utterance, UtteranceState,
+        filled_pauses_at, format_timestamp,
+    },
 };
 use chrono::{DateTime, Utc};
 use gpui::{
@@ -91,6 +94,7 @@ pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
     })
 }
 
+#[cfg(test)]
 pub fn build_rows(
     transcript: &Transcript,
     started_at: Option<DateTime<Utc>>,
@@ -180,9 +184,18 @@ pub fn build_rows(
 pub struct SpeakerColours {
     voices: HashMap<u32, Option<usize>>,
     names: HashMap<String, Option<usize>>,
+    raw: HashMap<String, Option<usize>>,
 }
 
 impl SpeakerColours {
+    fn empty() -> Self {
+        Self {
+            voices: HashMap::new(),
+            names: HashMap::new(),
+            raw: HashMap::new(),
+        }
+    }
+
     pub fn new(transcript: &Transcript, self_name: Option<&str>) -> Self {
         let key = |name: &str| name.trim().to_lowercase();
         let mut voices: HashMap<u32, Option<usize>> = HashMap::new();
@@ -217,18 +230,33 @@ impl SpeakerColours {
                 }
             }
         }
+        let mut raw: HashMap<String, Option<usize>> = HashMap::new();
+        let mut seen_keys: HashMap<String, String> = HashMap::new();
         let mut alone = 0;
         for utterance in transcript.utterances() {
-            let Some(name) = utterance.speaker.as_deref().filter(|n| !n.trim().is_empty()) else {
+            let Some(name) = utterance
+                .speaker
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            else {
                 continue;
             };
-            names.entry(key(name)).or_insert_with(|| {
+            if raw.contains_key(name) {
+                continue;
+            }
+            let lower = seen_keys
+                .entry(name.to_string())
+                .or_insert_with(|| name.to_lowercase())
+                .clone();
+            let slot = *names.entry(lower).or_insert_with(|| {
                 let slot = style::SPEAKER_COLOURS - 1 - alone % style::SPEAKER_COLOURS;
                 alone += 1;
                 Some(slot)
             });
+            raw.insert(name.to_string(), slot);
         }
-        Self { voices, names }
+        Self { voices, names, raw }
     }
 
     pub fn of(&self, turn: &cap_meetings::transcript::Turn, who: &SpeakerLabel) -> Option<usize> {
@@ -236,9 +264,13 @@ impl SpeakerColours {
             return None;
         }
         if let Some(name) = turn.speaker.as_deref().filter(|n| !n.trim().is_empty()) {
+            let trimmed = name.trim();
+            if let Some(slot) = self.raw.get(trimmed) {
+                return *slot;
+            }
             return self
                 .names
-                .get(&name.trim().to_lowercase())
+                .get(&trimmed.to_lowercase())
                 .copied()
                 .unwrap_or(Some(0));
         }
@@ -259,12 +291,654 @@ pub fn rename_target(turn: &TurnRow) -> SpeakerRef {
     }
 }
 
+#[cfg(test)]
 pub fn common_prefix(old: &[TRow], new: &[TRow]) -> usize {
     old.iter().zip(new).take_while(|(a, b)| a == b).count()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RowSplice {
+    pub start: usize,
+    pub old_len: usize,
+    pub new_len: usize,
+    #[cfg(test)]
+    pub rebuilt_rows: usize,
+}
+
+impl RowSplice {
+    pub fn changed(&self) -> bool {
+        self.new_len > 0 || self.old_len > 0
+    }
+}
+
+struct ScannedTurn {
+    turn: Turn,
+    absorbed: Vec<String>,
+}
+
+struct ColourDelta {
+    names: HashMap<String, i64>,
+    voices: HashMap<u32, i64>,
+}
+
+pub(super) struct RowProjection {
+    transcript_id: u64,
+    revision: u64,
+    started_at: Option<DateTime<Utc>>,
+    self_name: Option<String>,
+    hidden_revision: u64,
+    colours: SpeakerColours,
+    name_counts: HashMap<String, usize>,
+    name_first: HashMap<String, (u64, Source, String)>,
+    speaker_counts: HashMap<u32, usize>,
+    turns: Vec<Turn>,
+    turn_absorbed: Vec<Vec<String>>,
+    absorbed_owner: HashMap<String, Vec<usize>>,
+    turn_rows: Vec<usize>,
+    prefix_max_end: Vec<u64>,
+    pub(super) rows: Vec<TRow>,
+    pub(super) folded: Vec<String>,
+    pub(super) rows_built_total: u64,
+    pub(super) full_rebuilds: u64,
+    pub(super) incremental_updates: u64,
+}
+
+impl Default for RowProjection {
+    fn default() -> Self {
+        Self {
+            transcript_id: 0,
+            revision: 0,
+            started_at: None,
+            self_name: None,
+            hidden_revision: 0,
+            colours: SpeakerColours::empty(),
+            name_counts: HashMap::new(),
+            name_first: HashMap::new(),
+            speaker_counts: HashMap::new(),
+            turns: Vec::new(),
+            turn_absorbed: Vec::new(),
+            absorbed_owner: HashMap::new(),
+            turn_rows: Vec::new(),
+            prefix_max_end: Vec::new(),
+            rows: Vec::new(),
+            folded: Vec::new(),
+            rows_built_total: 0,
+            full_rebuilds: 0,
+            incremental_updates: 0,
+        }
+    }
+}
+
+fn speaker_name_key(state: &UtteranceState) -> Option<String> {
+    state
+        .speaker
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn turn_row(
+    transcript: &Transcript,
+    colours: &SpeakerColours,
+    self_name: Option<&str>,
+    turn: &Turn,
+) -> TurnRow {
+    let who = transcript.turn_speaker(turn);
+    let label = export::word_speaker(&who, self_name);
+    let placeholder = match &who {
+        SpeakerLabel::Named(_) => false,
+        SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
+        SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
+    };
+    let color = colours.of(turn, &who);
+    let voice = turn
+        .speaker
+        .as_deref()
+        .is_none_or(|n| n.trim().is_empty())
+        .then_some(turn.speaker_id)
+        .flatten()
+        .map(SpeakerId);
+    let names = transcript.names();
+    let you =
+        voice.is_some_and(|id| names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User));
+    let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
+    let left_out = transcript.turn_left_out(turn);
+    let partial = turn
+        .utterance_ids
+        .iter()
+        .any(|id| transcript.get(id).is_some_and(|u| !u.is_final));
+    TurnRow {
+        source: turn.source,
+        speaker: turn.speaker.clone(),
+        speaker_id: turn.speaker_id,
+        label,
+        placeholder,
+        color,
+        start_ms: turn.start_ms,
+        partial,
+        text: turn.text.clone(),
+        ids: turn.utterance_ids.clone(),
+        you,
+        disowned,
+        left_out,
+    }
+}
+
+fn scan_turns(
+    utterances: &[Utterance],
+    hidden: &HashSet<String>,
+    absorbed_owner: &HashMap<String, Vec<usize>>,
+    prefix_turns: usize,
+    from: usize,
+) -> Vec<ScannedTurn> {
+    let mut out: Vec<ScannedTurn> = Vec::new();
+    let mut included: HashSet<usize> = HashSet::new();
+    for index in from..utterances.len() {
+        let u = &utterances[index];
+        if hidden.contains(&u.id) {
+            continue;
+        }
+        if absorbed_owner
+            .get(&u.id)
+            .is_some_and(|owners| owners.iter().any(|owner| *owner < prefix_turns))
+        {
+            continue;
+        }
+        if included.contains(&index) || u.text.trim().is_empty() {
+            continue;
+        }
+        let filled = filled_pauses_at(utterances, index, |other| hidden.contains(&other.id));
+        let (text, inserts) = match &filled {
+            Some((text, inserts)) => (text.trim(), inserts.as_slice()),
+            None => (u.text.trim(), &[][..]),
+        };
+        for &i in inserts {
+            included.insert(i);
+        }
+        let ids =
+            std::iter::once(u.id.clone()).chain(inserts.iter().map(|&i| utterances[i].id.clone()));
+        let absorbed: Vec<String> = inserts.iter().map(|&i| utterances[i].id.clone()).collect();
+        if let Some(last) = out.last_mut()
+            && last.turn.source == u.source
+            && last.turn.speaker == u.speaker
+            && last.turn.speaker_id == u.speaker_id
+            && u.start_ms.saturating_sub(last.turn.end_ms) < TURN_GAP_MS
+        {
+            last.turn.text.push(' ');
+            last.turn.text.push_str(text);
+            last.turn.end_ms = last.turn.end_ms.max(u.end_ms);
+            last.turn.utterance_ids.extend(ids);
+            last.absorbed.extend(absorbed);
+            continue;
+        }
+        out.push(ScannedTurn {
+            turn: Turn {
+                source: u.source,
+                speaker: u.speaker.clone(),
+                speaker_id: u.speaker_id,
+                start_ms: u.start_ms,
+                end_ms: u.end_ms,
+                text: text.to_string(),
+                utterance_ids: ids.collect(),
+            },
+            absorbed,
+        });
+    }
+    out
+}
+
+impl RowProjection {
+    fn mark_dirty(&self, start: u64, end: u64, dirty_min: &mut usize) {
+        let turns = &self.turns;
+        if turns.is_empty() {
+            return;
+        }
+        let upper = turns.partition_point(|t| t.start_ms <= end.saturating_add(TURN_GAP_MS));
+        let lower = self
+            .prefix_max_end
+            .partition_point(|m| m.saturating_add(TURN_GAP_MS) < start);
+        if lower < upper {
+            *dirty_min = (*dirty_min).min(lower);
+        }
+        if upper < turns.len() {
+            *dirty_min = (*dirty_min).min(upper);
+        }
+    }
+
+    fn colour_delta(&self, changes: &[Change]) -> Option<ColourDelta> {
+        let mut delta = ColourDelta {
+            names: HashMap::new(),
+            voices: HashMap::new(),
+        };
+        for change in changes {
+            let Change::Utterance { id, old, new } = change else {
+                return None;
+            };
+            if let (Some(before), Some(after)) = (old, new)
+                && before.speaker == after.speaker
+                && before.speaker_id == after.speaker_id
+                && before.start_ms == after.start_ms
+                && before.source == after.source
+            {
+                continue;
+            }
+            let old_order = old
+                .as_ref()
+                .map(|state| (state.start_ms, state.source, id.clone()));
+            let new_order = new
+                .as_ref()
+                .map(|state| (state.start_ms, state.source, id.clone()));
+            let old_key = old.as_ref().and_then(speaker_name_key);
+            let new_key = new.as_ref().and_then(speaker_name_key);
+            if let Some(key) = &old_key {
+                *delta.names.entry(key.clone()).or_default() -= 1;
+            }
+            if let Some(key) = &new_key {
+                *delta.names.entry(key.clone()).or_default() += 1;
+            }
+            if let Some(state) = old
+                && let Some(voice) = state.speaker_id
+            {
+                *delta.voices.entry(voice).or_default() -= 1;
+            }
+            if let Some(state) = new
+                && let Some(voice) = state.speaker_id
+            {
+                *delta.voices.entry(voice).or_default() += 1;
+            }
+            let same_order_same_key = old_key == new_key && old_order == new_order;
+            if same_order_same_key {
+                continue;
+            }
+            if let Some(key) = &old_key
+                && let Some(order) = &old_order
+                && self.name_first.get(key).is_some_and(|first| first == order)
+            {
+                return None;
+            }
+            if let Some(key) = &new_key
+                && let Some(order) = &new_order
+            {
+                match self.name_first.get(key) {
+                    None => return None,
+                    Some(first) if order < first => return None,
+                    Some(_) => {}
+                }
+            }
+        }
+        for (key, amount) in &delta.names {
+            let before = self.name_counts.get(key).copied().unwrap_or(0) as i64;
+            let after = before + amount;
+            if after < 0 || (before == 0) != (after == 0) {
+                return None;
+            }
+        }
+        for (voice, amount) in &delta.voices {
+            let before = self.speaker_counts.get(voice).copied().unwrap_or(0) as i64;
+            let after = before + amount;
+            if after < 0 || (before == 0) != (after == 0) {
+                return None;
+            }
+        }
+        Some(delta)
+    }
+
+    fn apply_counts(&mut self, delta: ColourDelta) {
+        for (key, amount) in delta.names {
+            let entry = self.name_counts.entry(key.clone()).or_default();
+            *entry = (*entry as i64 + amount) as usize;
+            if *entry == 0 {
+                self.name_counts.remove(&key);
+            }
+        }
+        for (voice, amount) in delta.voices {
+            let entry = self.speaker_counts.entry(voice).or_default();
+            *entry = (*entry as i64 + amount) as usize;
+            if *entry == 0 {
+                self.speaker_counts.remove(&voice);
+            }
+        }
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        transcript: &Transcript,
+        started_at: Option<DateTime<Utc>>,
+        self_name: Option<&str>,
+        hidden: &HashSet<String>,
+        hidden_revision: u64,
+    ) -> RowSplice {
+        let meta_same = self.transcript_id == transcript.identity()
+            && self.started_at == started_at
+            && self.self_name.as_deref() == self_name
+            && self.hidden_revision == hidden_revision;
+        if meta_same && self.revision == transcript.revision() {
+            return RowSplice::default();
+        }
+        if meta_same && let Some(changes) = transcript.changes_since(self.revision) {
+            if changes.is_empty() {
+                self.revision = transcript.revision();
+                return RowSplice::default();
+            }
+            if changes.len() <= 256
+                && !changes.iter().any(|change| matches!(change, Change::Reset))
+                && let Some(splice) = self.try_incremental(transcript, changes, self_name, hidden)
+            {
+                return splice;
+            }
+        }
+        self.rebuild_full(transcript, started_at, self_name, hidden, hidden_revision)
+    }
+
+    fn try_incremental(
+        &mut self,
+        transcript: &Transcript,
+        changes: &[Change],
+        self_name: Option<&str>,
+        hidden: &HashSet<String>,
+    ) -> Option<RowSplice> {
+        let delta = self.colour_delta(changes)?;
+        let old_turns_len = self.turns.len();
+        let mut dirty_min = old_turns_len;
+        for change in changes {
+            let Change::Utterance { old, new, .. } = change else {
+                return None;
+            };
+            if let Some(state) = old {
+                self.mark_dirty(state.start_ms, state.end_ms, &mut dirty_min);
+            }
+            if let Some(state) = new {
+                self.mark_dirty(state.start_ms, state.end_ms, &mut dirty_min);
+            }
+        }
+        let start_turn = if old_turns_len == 0 || dirty_min == 0 {
+            0
+        } else {
+            (dirty_min - 1).min(old_turns_len - 1)
+        };
+        let trusted = old_turns_len > 0 && start_turn < dirty_min;
+        let from = if start_turn == 0 || old_turns_len == 0 {
+            0
+        } else {
+            let primary = self.turns[start_turn].utterance_ids.first()?;
+            transcript.index_of(primary)?
+        };
+        let scanned = scan_turns(
+            transcript.utterances(),
+            hidden,
+            &self.absorbed_owner,
+            start_turn,
+            from,
+        );
+        if trusted {
+            let first = scanned.first()?;
+            if first.turn != self.turns[start_turn]
+                || first.absorbed != self.turn_absorbed[start_turn]
+            {
+                return None;
+            }
+        }
+        let old_rows_len = self.rows.len();
+        let mut minute_state = if start_turn > 0 {
+            self.turns
+                .get(start_turn - 1)
+                .map(|turn| turn.start_ms / 60_000)
+        } else {
+            None
+        };
+        let prefix_rows = if start_turn < old_turns_len {
+            let row = self.turn_rows[start_turn];
+            if minute_state == Some(self.turns[start_turn].start_ms / 60_000) {
+                row
+            } else {
+                row.saturating_sub(1)
+            }
+        } else {
+            old_rows_len
+        };
+        let mut new_rows = Vec::with_capacity(scanned.len() + 1);
+        let mut new_folded = Vec::with_capacity(scanned.len() + 1);
+        let mut new_turn_rows = Vec::with_capacity(scanned.len());
+        for scanned_turn in &scanned {
+            let minute = scanned_turn.turn.start_ms / 60_000;
+            if minute_state != Some(minute) {
+                new_rows.push(TRow::Minute {
+                    minute,
+                    label: minute_label(self.started_at, minute),
+                });
+                new_folded.push(String::new());
+                minute_state = Some(minute);
+            }
+            let row = turn_row(transcript, &self.colours, self_name, &scanned_turn.turn);
+            new_turn_rows.push(prefix_rows + new_rows.len());
+            new_folded.push(scanned_turn.turn.text.to_lowercase());
+            new_rows.push(TRow::Turn(row));
+        }
+        let rows_equal = self.rows[prefix_rows..] == new_rows[..];
+        for turn_index in start_turn..self.turns.len() {
+            for id in &self.turn_absorbed[turn_index] {
+                if let Some(owners) = self.absorbed_owner.get_mut(id) {
+                    owners.retain(|owner| *owner != turn_index);
+                }
+                if self.absorbed_owner.get(id).is_some_and(Vec::is_empty) {
+                    self.absorbed_owner.remove(id);
+                }
+            }
+        }
+        self.turns.truncate(start_turn);
+        self.turn_absorbed.truncate(start_turn);
+        self.turn_rows.truncate(start_turn);
+        self.prefix_max_end.truncate(start_turn);
+        let mut max_end = self.prefix_max_end.last().copied().unwrap_or(0);
+        let base_turn = self.turns.len();
+        for (offset, scanned_turn) in scanned.into_iter().enumerate() {
+            max_end = max_end.max(scanned_turn.turn.end_ms);
+            self.prefix_max_end.push(max_end);
+            for id in &scanned_turn.absorbed {
+                self.absorbed_owner
+                    .entry(id.clone())
+                    .or_default()
+                    .push(base_turn + offset);
+            }
+            self.turns.push(scanned_turn.turn);
+            self.turn_absorbed.push(scanned_turn.absorbed);
+        }
+        self.turn_rows.extend(new_turn_rows);
+        self.apply_counts(delta);
+        self.revision = transcript.revision();
+        self.rows_built_total = self.rows_built_total.saturating_add(new_rows.len() as u64);
+        self.incremental_updates = self.incremental_updates.saturating_add(1);
+        if rows_equal {
+            return Some(RowSplice::default());
+        }
+        let new_len = new_rows.len();
+        self.rows.truncate(prefix_rows);
+        self.rows.extend(new_rows);
+        self.folded.truncate(prefix_rows);
+        self.folded.extend(new_folded);
+        Some(RowSplice {
+            start: prefix_rows,
+            old_len: old_rows_len - prefix_rows,
+            new_len,
+            #[cfg(test)]
+            rebuilt_rows: new_len,
+        })
+    }
+
+    fn rebuild_full(
+        &mut self,
+        transcript: &Transcript,
+        started_at: Option<DateTime<Utc>>,
+        self_name: Option<&str>,
+        hidden: &HashSet<String>,
+        hidden_revision: u64,
+    ) -> RowSplice {
+        let old_rows_len = self.rows.len();
+        let colours = SpeakerColours::new(transcript, self_name);
+        let mut raw_counts: HashMap<&str, usize> = HashMap::new();
+        let mut raw_first: HashMap<&str, (u64, Source, String)> = HashMap::new();
+        let mut speaker_counts: HashMap<u32, usize> = HashMap::new();
+        for u in transcript.utterances() {
+            if let Some(raw) = u.speaker.as_deref() {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    *raw_counts.entry(trimmed).or_default() += 1;
+                    let order = (u.start_ms, u.source, u.id.clone());
+                    raw_first
+                        .entry(trimmed)
+                        .and_modify(|first| {
+                            if order < *first {
+                                *first = order.clone();
+                            }
+                        })
+                        .or_insert(order);
+                }
+            }
+            if let Some(id) = u.speaker_id {
+                *speaker_counts.entry(id).or_default() += 1;
+            }
+        }
+        let mut name_counts: HashMap<String, usize> = HashMap::new();
+        let mut name_first: HashMap<String, (u64, Source, String)> = HashMap::new();
+        for (raw, count) in raw_counts {
+            let key = raw.to_lowercase();
+            *name_counts.entry(key.clone()).or_default() += count;
+            if let Some(first) = raw_first.get(raw) {
+                name_first
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if first < existing {
+                            *existing = first.clone();
+                        }
+                    })
+                    .or_insert_with(|| first.clone());
+            }
+        }
+        let scanned = scan_turns(transcript.utterances(), hidden, &HashMap::new(), 0, 0);
+        let mut turns = Vec::with_capacity(scanned.len());
+        let mut turn_absorbed = Vec::with_capacity(scanned.len());
+        let mut turn_rows = Vec::with_capacity(scanned.len());
+        let mut prefix_max_end = Vec::with_capacity(scanned.len());
+        let mut absorbed_owner: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut rows: Vec<TRow> = Vec::new();
+        let mut folded: Vec<String> = Vec::new();
+        let mut minute_state = None;
+        let mut max_end = 0u64;
+        for (turn_index, scanned_turn) in scanned.into_iter().enumerate() {
+            let minute = scanned_turn.turn.start_ms / 60_000;
+            if minute_state != Some(minute) {
+                rows.push(TRow::Minute {
+                    minute,
+                    label: minute_label(started_at, minute),
+                });
+                folded.push(String::new());
+                minute_state = Some(minute);
+            }
+            for id in &scanned_turn.absorbed {
+                absorbed_owner
+                    .entry(id.clone())
+                    .or_default()
+                    .push(turn_index);
+            }
+            turn_rows.push(rows.len());
+            folded.push(scanned_turn.turn.text.to_lowercase());
+            let row = turn_row(transcript, &colours, self_name, &scanned_turn.turn);
+            rows.push(TRow::Turn(row));
+            max_end = max_end.max(scanned_turn.turn.end_ms);
+            prefix_max_end.push(max_end);
+            turns.push(scanned_turn.turn);
+            turn_absorbed.push(scanned_turn.absorbed);
+        }
+        let changed = self.rows != rows;
+        self.transcript_id = transcript.identity();
+        self.revision = transcript.revision();
+        self.started_at = started_at;
+        self.self_name = self_name.map(str::to_string);
+        self.hidden_revision = hidden_revision;
+        self.colours = colours;
+        self.name_counts = name_counts;
+        self.name_first = name_first;
+        self.speaker_counts = speaker_counts;
+        self.turns = turns;
+        self.turn_absorbed = turn_absorbed;
+        self.absorbed_owner = absorbed_owner;
+        self.turn_rows = turn_rows;
+        self.prefix_max_end = prefix_max_end;
+        self.rows_built_total = self.rows_built_total.saturating_add(rows.len() as u64);
+        self.full_rebuilds = self.full_rebuilds.saturating_add(1);
+        if !changed {
+            return RowSplice::default();
+        }
+        self.rows = rows;
+        self.folded = folded;
+        RowSplice {
+            start: 0,
+            old_len: old_rows_len,
+            new_len: self.rows.len(),
+            #[cfg(test)]
+            rebuilt_rows: self.rows.len(),
+        }
+    }
+}
+
+pub(super) fn matched_rows(folded: &[String], query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    folded
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.contains(query))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+pub(super) fn splice_matches(
+    mut old: Vec<usize>,
+    folded: &[String],
+    query: &str,
+    start: usize,
+    old_end: usize,
+    new_len: usize,
+) -> Vec<usize> {
+    if query.is_empty() {
+        old.clear();
+        return old;
+    }
+    let prefix_end = old.partition_point(|&index| index < start);
+    let tail_start = old.partition_point(|&index| index < old_end);
+    if tail_start == old.len() {
+        old.truncate(prefix_end);
+        for (offset, text) in folded[start..start + new_len].iter().enumerate() {
+            if text.contains(query) {
+                old.push(start + offset);
+            }
+        }
+        return old;
+    }
+    let delta = new_len as isize - (old_end - start) as isize;
+    let tail: Vec<usize> = old[tail_start..]
+        .iter()
+        .filter_map(|&index| {
+            let shifted = index as isize + delta;
+            (shifted >= 0).then_some(shifted as usize)
+        })
+        .collect();
+    old.truncate(prefix_end);
+    for (offset, text) in folded[start..start + new_len].iter().enumerate() {
+        if text.contains(query) {
+            old.push(start + offset);
+        }
+    }
+    old.extend(tail);
+    old
+}
+
 struct Find {
     input: Entity<TextInputState>,
+    query: String,
+    folded_query: String,
     matches: Vec<usize>,
     current: usize,
     _subscription: Subscription,
@@ -277,7 +951,9 @@ pub struct TranscriptView {
     meta: Option<DocMeta>,
     focus: FocusHandle,
     list: ListState,
-    rows: Rc<Vec<TRow>>,
+    projection: RowProjection,
+    rows_revision: u64,
+    hidden_revision: u64,
     passages: Arc<Vec<evidence::Passage>>,
     audio_revision: u64,
     live: bool,
@@ -597,7 +1273,9 @@ impl TranscriptView {
             meta: None,
             focus: cx.focus_handle(),
             list,
-            rows: Rc::new(Vec::new()),
+            projection: RowProjection::default(),
+            rows_revision: 0,
+            hidden_revision: 0,
             passages: Arc::default(),
             audio_revision: 0,
             live: false,
@@ -680,8 +1358,10 @@ impl TranscriptView {
         }
         self.commit_hidden(cx);
         self.hidden.clear();
+        self.hidden_revision = self.hidden_revision.wrapping_add(1);
         self.doc_id = id;
-        self.rows = Rc::new(Vec::new());
+        self.projection = RowProjection::default();
+        self.rows_revision = self.rows_revision.wrapping_add(1);
         self.passages = Arc::default();
         self.selection = None;
         self.renaming = None;
@@ -786,17 +1466,21 @@ impl TranscriptView {
         let started_at = self.started_at();
         let self_name = self.self_name();
         let announce = self.a11y;
+        let projection = &mut self.projection;
+        let hidden = &self.hidden;
+        let hidden_revision = self.hidden_revision;
         let live_rows = Meetings::try_global(cx).and_then(|meetings| {
             meetings.update(cx, |m, _| {
                 if !m.is_finishing(&id) {
                     return None;
                 }
                 let transcript = m.transcript(&id)?;
-                let rows = build_rows(
+                let splice = projection.sync(
                     &transcript,
                     started_at,
                     self_name.as_deref(),
-                    &self.hidden,
+                    hidden,
+                    hidden_revision,
                 );
                 let finals: Option<Vec<(String, String)>> = announce.then(|| {
                     transcript
@@ -806,20 +1490,20 @@ impl TranscriptView {
                         .map(|u| (u.id.clone(), u.text.clone()))
                         .collect()
                 });
-                Some((rows, finals))
+                Some((splice, finals))
             })
         });
         let recording = Meetings::try_global(cx)
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
-        if let Some((rows, finals)) = live_rows {
+        if let Some((splice, finals)) = live_rows {
             self.load = None;
             if !self.passages.is_empty() {
                 self.passages = Arc::default();
                 self.changed(cx);
             }
             if let Some(finals) = finals
-                && self.announcer.observe(&id, &rows, &finals)
+                && self.announcer.observe(&id, &self.projection.rows, &finals)
             {
                 self.schedule_announcement(cx);
             }
@@ -833,7 +1517,7 @@ impl TranscriptView {
                     });
             }
             self.loaded = true;
-            self.apply(rows, cx);
+            self.apply_splice(splice, cx);
             return;
         }
         if self.live {
@@ -847,7 +1531,13 @@ impl TranscriptView {
                 if this.doc_id.as_deref() != Some(id.as_str()) {
                     return;
                 }
-                let rows = build_rows(&transcript, started_at, self_name.as_deref(), &this.hidden);
+                let splice = this.projection.sync(
+                    &transcript,
+                    started_at,
+                    self_name.as_deref(),
+                    &this.hidden,
+                    this.hidden_revision,
+                );
                 let passages = evidence::passages(&transcript, &this.hidden);
                 if *this.passages != passages {
                     this.passages = Arc::new(passages);
@@ -868,30 +1558,35 @@ impl TranscriptView {
                     this.suggestions = Rc::new(suggestions);
                     this.changed(cx);
                 }
-                this.apply(rows, cx);
+                this.apply_splice(splice, cx);
             })
             .ok();
         }));
     }
 
-    fn apply(&mut self, rows: Vec<TRow>, cx: &mut Context<Self>) {
-        let prefix = common_prefix(&self.rows, &rows);
-        let old_len = self.rows.len();
-        if prefix == old_len && prefix == rows.len() {
+    fn apply_splice(&mut self, splice: RowSplice, cx: &mut Context<Self>) {
+        if !splice.changed() {
             return;
         }
         let lead = self.lead_count();
         if !self.collapsed() {
-            self.list
-                .splice(lead + prefix..lead + old_len, rows.len() - prefix);
+            self.list.splice(
+                lead + splice.start..lead + splice.start + splice.old_len,
+                splice.new_len,
+            );
         }
-        self.rows = Rc::new(rows);
+        self.rows_revision = self.rows_revision.wrapping_add(1);
         if let Some((a, b)) = self.selection
-            && (a.max(b) >= self.rows.len())
+            && (a.max(b) >= self.projection.rows.len())
         {
             self.selection = None;
         }
-        self.refresh_find(cx);
+        self.sync_find_after_splice(
+            splice.start,
+            splice.start + splice.old_len,
+            splice.new_len,
+            cx,
+        );
         self.changed(cx);
     }
 
@@ -916,6 +1611,7 @@ impl TranscriptView {
     /// whether the words may still change.
     pub fn latest(&self, n: usize) -> Vec<(String, gpui::Hsla, String, bool, String)> {
         let mut out: Vec<_> = self
+            .projection
             .rows
             .iter()
             .rev()
@@ -941,9 +1637,16 @@ impl TranscriptView {
     /// Tests: show these lines as if loaded from the library.
     #[cfg(test)]
     pub(super) fn load_for_test(&mut self, transcript: &Transcript, cx: &mut Context<Self>) {
-        let rows = build_rows(transcript, self.started_at(), None, &self.hidden);
+        let started_at = self.started_at();
+        let splice = self.projection.sync(
+            transcript,
+            started_at,
+            None,
+            &self.hidden,
+            self.hidden_revision,
+        );
         self.loaded = true;
-        self.apply(rows, cx);
+        self.apply_splice(splice, cx);
     }
 
     /// Tests: the first line of each turn left out of the notes, and of
@@ -951,7 +1654,8 @@ impl TranscriptView {
     #[cfg(test)]
     pub(super) fn voice_choices_shown(&self) -> (Vec<String>, Vec<String>) {
         let first = |pick: fn(&TurnRow) -> bool| {
-            self.rows
+            self.projection
+                .rows
                 .iter()
                 .filter_map(|row| match row {
                     TRow::Turn(turn) if pick(turn) => turn.ids.first().cloned(),
@@ -964,7 +1668,7 @@ impl TranscriptView {
 
     pub(super) fn source_revision(&self) -> (usize, usize, u64) {
         (
-            Rc::as_ptr(&self.rows) as usize,
+            self.rows_revision as usize,
             Arc::as_ptr(&self.passages) as usize,
             self.audio_revision,
         )
@@ -1044,7 +1748,8 @@ impl TranscriptView {
     /// The lines as the notes see them: each turn's words, who said it,
     /// when, and the utterance it starts with.
     pub fn turns(&self) -> Vec<(String, String, u64, String)> {
-        self.rows
+        self.projection
+            .rows
             .iter()
             .filter_map(|row| match row {
                 TRow::Turn(turn) if !turn.partial && !turn.left_out => Some((
@@ -1059,7 +1764,7 @@ impl TranscriptView {
     }
 
     fn row_of(&self, id: &str) -> Option<usize> {
-        self.rows.iter().position(|row| match row {
+        self.projection.rows.iter().position(|row| match row {
             TRow::Turn(turn) => turn.ids.iter().any(|i| i == id),
             TRow::Minute { .. } => false,
         })
@@ -1116,7 +1821,11 @@ impl TranscriptView {
 
     /// How many lines the list holds after the page's items.
     fn listed_rows(&self) -> usize {
-        if self.collapsed() { 0 } else { self.rows.len() }
+        if self.collapsed() {
+            0
+        } else {
+            self.projection.rows.len()
+        }
     }
 
     /// The heading's toggle: the choice is saved for every note.
@@ -1150,11 +1859,14 @@ impl TranscriptView {
     }
 
     pub fn has_transcript(&self) -> bool {
-        self.rows.iter().any(|r| matches!(r, TRow::Turn(_)))
+        self.projection
+            .rows
+            .iter()
+            .any(|r| matches!(r, TRow::Turn(_)))
     }
 
     fn turn(&self, index: usize) -> Option<&TurnRow> {
-        match self.rows.get(index) {
+        match self.projection.rows.get(index) {
             Some(TRow::Turn(turn)) => Some(turn),
             _ => None,
         }
@@ -1196,6 +1908,7 @@ impl TranscriptView {
             return;
         }
         let turns: Vec<usize> = self
+            .projection
             .rows
             .iter()
             .enumerate()
@@ -1229,7 +1942,7 @@ impl TranscriptView {
         let Some((hovered, byte)) = self.hover.get().filter(|(r, _)| *r == row) else {
             return;
         };
-        let Some(TRow::Turn(turn)) = self.rows.get(hovered) else {
+        let Some(TRow::Turn(turn)) = self.projection.rows.get(hovered) else {
             return;
         };
         let Some(wrong) = word_at(&turn.text, byte) else {
@@ -1646,6 +2359,7 @@ impl TranscriptView {
         let turns = self.selected_turns().len();
         self.commit_hidden(cx);
         self.hidden.extend(ids.iter().cloned());
+        self.hidden_revision = self.hidden_revision.wrapping_add(1);
         self.pending_delete = ids.clone();
         self.selection = None;
         self.rebuild_from_scratch(cx);
@@ -1663,6 +2377,7 @@ impl TranscriptView {
                     for id in &ids {
                         this.hidden.remove(id);
                     }
+                    this.hidden_revision = this.hidden_revision.wrapping_add(1);
                     this.rebuild_from_scratch(cx);
                 })
                 .ok();
@@ -1984,6 +2699,7 @@ impl TranscriptView {
             }
         }
         let shown: HashSet<&str> = self
+            .projection
             .rows
             .iter()
             .filter_map(|row| match row {
@@ -2028,7 +2744,8 @@ impl TranscriptView {
     /// How a label from [`Self::people`] is drawn: hidden while streaming
     /// unless it is a stand-in such as "Person 2".
     pub fn shown_name(&self, label: &str) -> String {
-        self.rows
+        self.projection
+            .rows
             .iter()
             .find_map(|row| match row {
                 TRow::Turn(turn) if turn.label == label => Some(turn.shown_label()),
@@ -2041,7 +2758,7 @@ impl TranscriptView {
     /// for the name pills in the summary.
     pub fn people(&self) -> Vec<(String, gpui::Hsla)> {
         let mut out: Vec<(String, gpui::Hsla)> = Vec::new();
-        for row in self.rows.iter() {
+        for row in self.projection.rows.iter() {
             if let TRow::Turn(turn) = row
                 && !turn.partial
                 && !out.iter().any(|(name, _)| *name == turn.label)
@@ -2063,7 +2780,7 @@ impl TranscriptView {
         let mut out = self.people();
         let prompt = SpeakerLabel::User.english(None);
         if !out.iter().any(|(name, _)| *name == prompt)
-            && let Some(turn) = unnamed_user(&self.rows)
+            && let Some(turn) = unnamed_user(&self.projection.rows)
         {
             let color = match turn.color {
                 None => self.palette.accent,
@@ -2084,6 +2801,7 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         let turn = self
+            .projection
             .rows
             .iter()
             .find_map(|row| match row {
@@ -2092,7 +2810,7 @@ impl TranscriptView {
             })
             .or_else(|| {
                 (label == SpeakerLabel::User.english(None))
-                    .then(|| unnamed_user(&self.rows).cloned())
+                    .then(|| unnamed_user(&self.projection.rows).cloned())
                     .flatten()
             });
         if let Some(turn) = turn {
@@ -2104,7 +2822,7 @@ impl TranscriptView {
     /// gives this voice that name, so both read as one person everywhere.
     fn other_speakers(&self, label: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for row in self.rows.iter() {
+        for row in self.projection.rows.iter() {
             if let TRow::Turn(turn) = row
                 && turn.label != label
                 && !out.contains(&turn.label)
@@ -2126,7 +2844,7 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(turn) = self.rows.iter().find_map(|row| match row {
+        let Some(turn) = self.projection.rows.iter().find_map(|row| match row {
             TRow::Turn(turn) if turn.label == label => Some(turn.clone()),
             _ => None,
         }) else {
@@ -2168,6 +2886,8 @@ impl TranscriptView {
         input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
         self.find = Some(Find {
             input,
+            query: String::new(),
+            folded_query: String::new(),
             matches: Vec::new(),
             current: 0,
             _subscription: subscription,
@@ -2189,28 +2909,51 @@ impl TranscriptView {
     }
 
     fn refresh_find(&mut self, cx: &mut Context<Self>) {
-        let query = self.find_query(cx).to_lowercase();
+        let query = self.find_query(cx);
+        let folded = query.to_lowercase();
+        let matches = matched_rows(&self.projection.folded, &folded);
         let Some(find) = self.find.as_mut() else {
             return;
         };
-        find.matches = if query.is_empty() {
-            Vec::new()
-        } else {
-            self.rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| match row {
-                    TRow::Turn(turn) => turn.text.to_lowercase().contains(&query),
-                    TRow::Minute { .. } => false,
-                })
-                .map(|(i, _)| i)
-                .collect()
-        };
+        find.query = query;
+        find.folded_query = folded;
+        find.matches = matches;
         find.current = find.current.min(find.matches.len().saturating_sub(1));
         if let Some(index) = find.matches.get(find.current).copied() {
             self.list.scroll_to_reveal_item(self.lead_count() + index);
         }
         self.changed(cx);
+    }
+
+    fn sync_find_after_splice(
+        &mut self,
+        start: usize,
+        old_end: usize,
+        new_len: usize,
+        _cx: &mut Context<Self>,
+    ) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        if find.folded_query.is_empty() {
+            find.matches.clear();
+            find.current = 0;
+            return;
+        }
+        let updated = splice_matches(
+            std::mem::take(&mut find.matches),
+            &self.projection.folded,
+            &find.folded_query,
+            start,
+            old_end,
+            new_len,
+        );
+        find.matches = updated;
+        find.current = find.current.min(find.matches.len().saturating_sub(1));
+        let scroll = find.matches.get(find.current).copied();
+        if let Some(index) = scroll {
+            self.list.scroll_to_reveal_item(self.lead_count() + index);
+        }
     }
 
     fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -2331,7 +3074,7 @@ impl Focusable for TranscriptView {
 }
 
 impl TranscriptView {
-    fn render_row(&self, index: usize, entity: &Entity<Self>, cx: &App) -> AnyElement {
+    fn render_row(&self, index: usize, entity: &Entity<Self>, _cx: &App) -> AnyElement {
         let palette = self.palette;
         let pad = column_padding(self.width);
         let column = |child: AnyElement| {
@@ -2343,7 +3086,7 @@ impl TranscriptView {
                 .child(div().w_full().max_w(px(COLUMN_WIDTH)).child(child))
                 .into_any_element()
         };
-        match self.rows.get(index) {
+        match self.projection.rows.get(index) {
             Some(TRow::Minute { label, .. }) => column(
                 div()
                     .pt(px(if index == 0 { 4. } else { 14. }))
@@ -2362,11 +3105,10 @@ impl TranscriptView {
                 let current_match = find
                     .and_then(|f| f.matches.get(f.current))
                     .is_some_and(|m| *m == index);
-                let query = if find.is_some_and(|f| f.matches.contains(&index)) {
-                    self.find_query(cx)
-                } else {
-                    String::new()
-                };
+                let query = find
+                    .filter(|f| f.matches.binary_search(&index).is_ok())
+                    .map(|f| f.query.as_str())
+                    .unwrap_or("");
                 let color = match turn.color {
                     None => palette.accent,
                     Some(i) => palette.speaker(i),
@@ -2431,7 +3173,7 @@ impl TranscriptView {
                     div().child(turn.text.clone()).into_any_element()
                 } else {
                     div()
-                        .child(emphasised(turn.text.clone().into(), &query, &palette))
+                        .child(emphasised(turn.text.clone().into(), query, &palette))
                         .into_any_element()
                 };
                 let lit = self
@@ -2501,7 +3243,12 @@ impl TranscriptView {
                             row.with_animation(
                                 ("turn-lit", serial),
                                 gpui::Animation::new(LIT_FADE).with_easing(gpui::ease_out_quint()),
-                                move |el, t| el.bg(gpui::Hsla { a: wash.a * t, ..wash }),
+                                move |el, t| {
+                                    el.bg(gpui::Hsla {
+                                        a: wash.a * t,
+                                        ..wash
+                                    })
+                                },
                             )
                             .into_any_element()
                         }
@@ -2524,10 +3271,10 @@ impl TranscriptView {
             return None;
         }
         let top_row = top.item_ix - lead;
-        if self.rows.is_empty() {
+        if self.projection.rows.is_empty() {
             return None;
         }
-        self.rows[..=top_row.min(self.rows.len() - 1)]
+        self.projection.rows[..=top_row.min(self.projection.rows.len() - 1)]
             .iter()
             .rev()
             .find_map(|row| match row {
@@ -3329,7 +4076,7 @@ impl TranscriptView {
             .as_ref()
             .and_then(|m| m.meeting.as_ref())
             .is_some_and(|m| m.app_id.is_some());
-        let numbered = self.rows.iter().any(|row| {
+        let numbered = self.projection.rows.iter().any(|row| {
             matches!(row, TRow::Turn(t) if t.speaker.is_none() && t.speaker_id.is_some()
                 && t.label.chars().last().is_some_and(|c| c.is_ascii_digit()))
         });
@@ -3431,6 +4178,7 @@ impl TranscriptView {
 
     pub fn debug_select(&mut self, cx: &mut Context<Self>) {
         let turns: Vec<usize> = self
+            .projection
             .rows
             .iter()
             .enumerate()

@@ -5293,14 +5293,7 @@ impl Meetings {
                         .is_none_or(|n| n.label(cap_diarize::SpeakerId(id)).is_none())
                 });
                 if is_final {
-                    let stale: Vec<String> = transcript
-                        .utterances()
-                        .iter()
-                        .filter(|u| {
-                            !u.is_final && u.source == source && u.start_ms < end_ms && u.id != id
-                        })
-                        .map(|u| u.id.clone())
-                        .collect();
+                    let stale = transcript.stale_partials(source, end_ms, &id);
                     transcript.remove(&stale);
                     let stretches = echo.stretches().to_vec();
                     let echoes = remove_echoes(transcript, echo);
