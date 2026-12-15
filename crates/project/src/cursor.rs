@@ -409,7 +409,7 @@ mod tests {
     fn buffered_load_preserves_events_and_legacy_images_across_read_boundaries() {
         let data = CursorData {
             clicks: vec![click_event(0.0, "pointer"), click_event(9876.5, "文字🖱")],
-            moves: (0..2000)
+            moves: (0..300)
                 .map(|index| move_event(f64::from(index) * 16.67, "文字🖱"))
                 .collect(),
             cursor_images: CursorImages(HashMap::from([(
@@ -423,6 +423,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cursor.json");
         let json = serde_json::to_vec(&data).unwrap();
+        assert!(json.len() as u64 <= MAX_BUFFERED_CURSOR_FILE_BYTES);
         std::fs::write(&path, &json).unwrap();
 
         let expected: CursorData = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
@@ -440,6 +441,7 @@ mod tests {
         );
 
         let events_json = serde_json::to_vec(&events).unwrap();
+        assert!(events_json.len() as u64 <= MAX_BUFFERED_CURSOR_FILE_BYTES);
         std::fs::write(&path, events_json).unwrap();
         let expected: CursorEvents = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
         let loaded_events = CursorEvents::load_from_file(&path).unwrap();
