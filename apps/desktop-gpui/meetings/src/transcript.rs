@@ -287,6 +287,7 @@ pub struct Transcript {
     /// The person's choices on voices without a told-apart id: left out of
     /// the notes (true) or put back in (false). No entry: no choice.
     left_out: Vec<(Voice, bool)>,
+    echo_cache: Option<EchoCache>,
 }
 
 impl PartialEq for Transcript {
@@ -319,12 +320,24 @@ fn order_key(u: &Utterance) -> (u64, Source, &str) {
 }
 
 fn words_match_text(line: &Utterance) -> bool {
-    line.words
-        .iter()
-        .map(|w| w.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
-        == line.text
+    let mut words = line.words.iter().map(|w| w.text.as_str());
+    let Some(first) = words.next() else {
+        return line.text.is_empty();
+    };
+    if !line.text.starts_with(first) {
+        return false;
+    }
+    let mut offset = first.len();
+    for word in words {
+        let Some(rest) = line.text[offset..].strip_prefix(' ') else {
+            return false;
+        };
+        if !rest.starts_with(word) {
+            return false;
+        }
+        offset += 1 + word.len();
+    }
+    offset == line.text.len()
 }
 
 fn has_original_words(line: &Utterance) -> bool {
@@ -451,18 +464,26 @@ impl Transcript {
             if (existing.is_final && !utterance.is_final) || *existing == utterance {
                 return false;
             }
+            let old = self.echo_side(existing);
+            let new = self.echo_side_for(&utterance);
+            let id = utterance.id.clone();
             if order_key(existing) == order_key(&utterance) {
                 self.utterances[pos] = utterance;
-                return true;
+            } else {
+                self.utterances.remove(pos);
+                let at = self
+                    .utterances
+                    .partition_point(|u| order_key(u) < order_key(&utterance));
+                self.utterances.insert(at, utterance);
+                self.update_id_index_from(pos.min(at));
             }
-            self.utterances.remove(pos);
-            let at = self
-                .utterances
-                .partition_point(|u| order_key(u) < order_key(&utterance));
-            self.utterances.insert(at, utterance);
-            self.update_id_index_from(pos.min(at));
+            if let (Some(cache), Some(old), Some(new)) = (self.echo_cache.as_mut(), old, new) {
+                update_echo_cache_upsert(cache, &self.utterances, &id, Some(old), new);
+            }
             return true;
         }
+        let old = None;
+        let new = self.echo_side_for(&utterance);
         let at = if self
             .utterances
             .last()
@@ -476,11 +497,14 @@ impl Transcript {
         let id = utterance.id.clone();
         if at == self.utterances.len() {
             self.utterances.push(utterance);
-            self.id_index.insert(id, at);
+            self.id_index.insert(id.clone(), at);
         } else {
             self.utterances.insert(at, utterance);
-            self.id_index.insert(id, at);
+            self.id_index.insert(id.clone(), at);
             self.update_id_index_from(at + 1);
+        }
+        if let (Some(cache), Some(new)) = (self.echo_cache.as_mut(), new) {
+            update_echo_cache_upsert(cache, &self.utterances, &id, old, new);
         }
         true
     }
@@ -491,6 +515,7 @@ impl Transcript {
         let removed = before - self.utterances.len();
         if removed > 0 {
             self.rebuild_id_index();
+            self.echo_cache = None;
         }
         removed
     }
@@ -500,16 +525,65 @@ impl Transcript {
             return 0;
         }
         let before = self.utterances.len();
-        if ids.len() > 8 {
+        let removed_ids: Vec<String>;
+        if ids.len() <= 8 {
+            let mut positions: Vec<usize> = ids
+                .iter()
+                .filter_map(|id| self.id_index.get(id.as_ref()).copied())
+                .collect();
+            positions.sort_unstable();
+            positions.dedup();
+            if positions.is_empty() {
+                return 0;
+            }
+            removed_ids = positions
+                .iter()
+                .map(|&pos| self.utterances[pos].id.clone())
+                .collect();
+            for &pos in positions.iter().rev() {
+                self.utterances.remove(pos);
+            }
+            for id in &removed_ids {
+                self.id_index.remove(id.as_str());
+            }
+            self.update_id_index_from(positions[0]);
+        } else {
+            removed_ids = if self.echo_cache.is_some() {
+                let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
+                self.utterances
+                    .iter()
+                    .filter(|u| set.contains(u.id.as_str()))
+                    .map(|u| u.id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
             self.utterances.retain(|u| !set.contains(u.id.as_str()));
-        } else {
-            self.utterances
-                .retain(|u| !ids.iter().any(|id| id.as_ref() == u.id));
+            self.rebuild_id_index();
         }
         let removed = before - self.utterances.len();
-        if removed > 0 {
-            self.rebuild_id_index();
+        if removed > 0
+            && let Some(cache) = self.echo_cache.as_mut()
+        {
+            let mut call_starts = Vec::new();
+            let mut word_starts = Vec::new();
+            let mut calls_removed = false;
+            for id in &removed_ids {
+                cache.seen.remove(id.as_str());
+                cache.dirty.remove(id.as_str());
+                cache.mic_words.remove(id.as_str());
+                if let Some(pos) = cache.calls.iter().position(|call| call.id == *id) {
+                    let call = cache.calls.remove(pos);
+                    call_starts.push(call.start_ms);
+                    word_starts.extend(call.words.iter().map(|word| word.start_ms));
+                    calls_removed = true;
+                }
+            }
+            if calls_removed {
+                rebuild_echo_far(cache);
+            }
+            mark_echo_cache_dirty(cache, &self.utterances, &call_starts, &word_starts);
         }
         removed
     }
@@ -1121,72 +1195,99 @@ impl Transcript {
         config: &EchoConfig,
         short_spans: &[(u64, u64)],
     ) -> EchoReport {
-        let mut heard_at_ms = Vec::new();
-        let calls: Vec<_> = self
-            .utterances
-            .iter()
-            .filter(|u| u.source == Source::System && u.is_final)
-            .collect();
-        if calls.is_empty() {
+        let cache_matches = self.echo_cache.as_ref().is_some_and(|cache| {
+            cache.config == *config && cache.short_spans.as_slice() == short_spans
+        });
+        if !cache_matches {
+            let cache = self.build_echo_cache(config, short_spans);
+            self.echo_cache = Some(cache);
+        }
+        if self
+            .echo_cache
+            .as_ref()
+            .is_none_or(|cache| cache.calls.is_empty())
+        {
             return EchoReport::default();
         }
-        let mut far: Vec<_> = calls.iter().copied().flat_map(timed_words).collect();
-        far.sort_by_key(|w| w.start_ms);
+        let mut cache = self.echo_cache.take().unwrap();
+        let mut heard_at_ms = Vec::new();
         let mut echoes = Vec::new();
         let mut replies = Vec::new();
         for mic in self.utterances.iter().filter(|u| u.source == Source::Mic) {
-            let words = timed_words(mic);
-            if words.len() < ECHO_MIN_WORDS {
-                let judged = short_spans
-                    .iter()
-                    .any(|&(from, until)| (from..until).contains(&mic.start_ms));
-                if judged && short_echo(&words, &far) {
-                    echoes.push(mic.id.clone());
+            let id = mic.id.as_str();
+            if cache.seen.contains(id) && !cache.dirty.contains(id) {
+                continue;
+            }
+            if !cache.mic_words.contains_key(id) {
+                let words = timed_words(mic);
+                cache.mic_words.insert(mic.id.clone(), words);
+            }
+            let mut short_hit = false;
+            {
+                let words = cache.mic_words.get(id).unwrap();
+                if words.len() < ECHO_MIN_WORDS {
+                    let judged = short_spans
+                        .iter()
+                        .any(|&(from, until)| (from..until).contains(&mic.start_ms));
+                    short_hit = judged && short_echo(words, &cache.far);
+                } else if words.len() <= config.max_words {
+                    let from = mic.start_ms.saturating_sub(config.slack_ms);
+                    let to = mic.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+                    let first_call = cache.calls.partition_point(|call| call.start_ms < from);
+                    let mut trimmed = false;
+                    if mic.is_final {
+                        for call in cache.calls[first_call..]
+                            .iter()
+                            .take_while(|call| call.start_ms <= to)
+                        {
+                            let Some(utterance) = self.get(&call.id) else {
+                                continue;
+                            };
+                            if let Some((reply, at)) = split_echo(mic, utterance) {
+                                heard_at_ms.push(at);
+                                replies.push((reply, call.id.clone()));
+                                trimmed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !trimmed {
+                        let first = cache.far.partition_point(|w| w.start_ms < from);
+                        let overlapping: Vec<&TimedWord> = cache.far[first..]
+                            .iter()
+                            .take_while(|w| w.start_ms <= to)
+                            .take(config.max_words.saturating_mul(2))
+                            .collect();
+                        if !overlapping.is_empty()
+                            && words.len() as f64 <= overlapping.len() as f64 * config.max_mic_ratio
+                            && let Some((common, (mic_first, far_first), far_last)) =
+                                align(words, &overlapping)
+                        {
+                            let start = words[mic_first].start_ms;
+                            let lags = start.saturating_add(ECHO_EARLY_SLACK_MS)
+                                >= overlapping[far_first].start_ms;
+                            // An echo starts while the call is still saying the sentence.
+                            // Someone reading it back ("four one five two nine") waits for
+                            // the end.
+                            let during = start < overlapping[far_last].start_ms;
+                            if lags
+                                && during
+                                && common as f64 >= config.min_containment * words.len() as f64
+                            {
+                                heard_at_ms.push(mic.start_ms);
+                                echoes.push(mic.id.clone());
+                            }
+                        }
+                    }
                 }
-                continue;
             }
-            if words.len() > config.max_words {
-                continue;
-            }
-            let from = mic.start_ms.saturating_sub(config.slack_ms);
-            let to = mic.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
-            let first_call = calls.partition_point(|u| u.start_ms < from);
-            if mic.is_final
-                && let Some((call, (reply, at))) = calls[first_call..]
-                    .iter()
-                    .take_while(|u| u.start_ms <= to)
-                    .find_map(|u| split_echo(mic, u).map(|trim| (&u.id, trim)))
-            {
-                heard_at_ms.push(at);
-                replies.push((reply, call.clone()));
-                continue;
-            }
-            let first = far.partition_point(|w| w.start_ms < from);
-            let overlapping: Vec<&TimedWord> = far[first..]
-                .iter()
-                .take_while(|w| w.start_ms <= to)
-                .take(config.max_words.saturating_mul(2))
-                .collect();
-            if overlapping.is_empty()
-                || words.len() as f64 > overlapping.len() as f64 * config.max_mic_ratio
-            {
-                continue;
-            }
-            let Some((common, (mic_first, far_first), far_last)) = align(&words, &overlapping)
-            else {
-                continue;
-            };
-            let start = words[mic_first].start_ms;
-            let lags = start.saturating_add(ECHO_EARLY_SLACK_MS) >= overlapping[far_first].start_ms;
-            // An echo starts while the call is still saying the sentence.
-            // Someone reading it back ("four one five two nine") waits for
-            // the end.
-            let during = start < overlapping[far_last].start_ms;
-            if lags && during && common as f64 >= config.min_containment * words.len() as f64 {
-                heard_at_ms.push(mic.start_ms);
+            if short_hit {
                 echoes.push(mic.id.clone());
             }
+            cache.seen.insert(mic.id.clone());
+            cache.dirty.remove(id);
         }
+        self.echo_cache = Some(cache);
         self.remove(&echoes);
         let mut trimmed = Vec::new();
         for (reply, call) in replies {
@@ -1202,6 +1303,71 @@ impl Transcript {
             heard: !heard_at_ms.is_empty(),
             heard_at_ms,
         }
+    }
+
+    fn build_echo_cache(&self, config: &EchoConfig, short_spans: &[(u64, u64)]) -> EchoCache {
+        let mut calls = Vec::new();
+        let mut far = Vec::new();
+        for utterance in &self.utterances {
+            if utterance.source == Source::System && utterance.is_final {
+                let words = timed_words(utterance);
+                far.extend(words.iter().cloned());
+                calls.push(CachedCall {
+                    id: utterance.id.clone(),
+                    start_ms: utterance.start_ms,
+                    words,
+                });
+            }
+        }
+        far.sort_by_key(|word| word.start_ms);
+        EchoCache {
+            config: *config,
+            short_spans: short_spans.to_vec(),
+            calls,
+            far,
+            mic_words: HashMap::new(),
+            seen: HashSet::new(),
+            dirty: HashSet::new(),
+        }
+    }
+
+    fn echo_side(&self, utterance: &Utterance) -> Option<EchoSide> {
+        let cache = self.echo_cache.as_ref()?;
+        let is_mic = utterance.source == Source::Mic;
+        let is_call = utterance.source == Source::System && utterance.is_final;
+        let call = is_call.then(|| {
+            cache
+                .calls
+                .iter()
+                .find(|call| call.id == utterance.id)
+                .cloned()
+                .unwrap_or_else(|| CachedCall {
+                    id: utterance.id.clone(),
+                    start_ms: utterance.start_ms,
+                    words: timed_words(utterance),
+                })
+        });
+        Some(EchoSide {
+            is_mic,
+            is_call,
+            call,
+        })
+    }
+
+    fn echo_side_for(&self, utterance: &Utterance) -> Option<EchoSide> {
+        self.echo_cache.as_ref()?;
+        let is_mic = utterance.source == Source::Mic;
+        let is_call = utterance.source == Source::System && utterance.is_final;
+        let call = is_call.then(|| CachedCall {
+            id: utterance.id.clone(),
+            start_ms: utterance.start_ms,
+            words: timed_words(utterance),
+        });
+        Some(EchoSide {
+            is_mic,
+            is_call,
+            call,
+        })
     }
 
     pub fn load_jsonl(path: &Path) -> io::Result<(Transcript, LoadReport)> {
@@ -1393,6 +1559,142 @@ const ECHO_EARLY_SLACK_MS: u64 = 250;
 /// hundred.
 const SHORT_ECHO_LAG_MS: u64 = 300;
 
+#[derive(Clone, Debug)]
+struct EchoCache {
+    config: EchoConfig,
+    short_spans: Vec<(u64, u64)>,
+    calls: Vec<CachedCall>,
+    far: Vec<TimedWord>,
+    mic_words: HashMap<String, Vec<TimedWord>>,
+    seen: HashSet<String>,
+    dirty: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedCall {
+    id: String,
+    start_ms: u64,
+    words: Vec<TimedWord>,
+}
+
+struct EchoSide {
+    is_mic: bool,
+    is_call: bool,
+    call: Option<CachedCall>,
+}
+
+fn rebuild_echo_far(cache: &mut EchoCache) {
+    let mut far = Vec::new();
+    for call in &cache.calls {
+        far.extend(call.words.iter().cloned());
+    }
+    far.sort_by_key(|word| word.start_ms);
+    cache.far = far;
+}
+
+fn mark_echo_cache_dirty(
+    cache: &mut EchoCache,
+    utterances: &[Utterance],
+    call_starts: &[u64],
+    word_starts: &[u64],
+) {
+    if cache.seen.is_empty() || (call_starts.is_empty() && word_starts.is_empty()) {
+        return;
+    }
+    let slack = cache.config.slack_ms;
+    for utterance in utterances {
+        if utterance.source != Source::Mic || !cache.seen.contains(utterance.id.as_str()) {
+            continue;
+        }
+        let from = utterance.start_ms.saturating_sub(slack);
+        let to = utterance.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+        let mut affected = call_starts
+            .iter()
+            .any(|&start| start >= from && start <= to)
+            || word_starts
+                .iter()
+                .any(|&start| start >= from && start <= to);
+        if !affected
+            && !word_starts.is_empty()
+            && let Some(words) = cache.mic_words.get(utterance.id.as_str())
+        {
+            affected = words.iter().any(|word| {
+                let word_from = word.start_ms.saturating_sub(SHORT_ECHO_LAG_MS);
+                let word_to = word.start_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+                word_starts
+                    .iter()
+                    .any(|&start| start >= word_from && start <= word_to)
+            });
+        }
+        if affected {
+            cache.dirty.insert(utterance.id.clone());
+        }
+    }
+}
+
+fn update_echo_cache_upsert(
+    cache: &mut EchoCache,
+    utterances: &[Utterance],
+    id: &str,
+    old: Option<EchoSide>,
+    new: EchoSide,
+) {
+    let mut call_starts = Vec::new();
+    let mut word_starts = Vec::new();
+    let mut rebuild = false;
+    if let Some(old) = old {
+        if old.is_mic {
+            cache.mic_words.remove(id);
+            cache.seen.remove(id);
+            cache.dirty.remove(id);
+        }
+        if old.is_call {
+            if let Some(call) = old.call {
+                call_starts.push(call.start_ms);
+                word_starts.extend(call.words.iter().map(|word| word.start_ms));
+            }
+            if let Some(pos) = cache.calls.iter().position(|call| call.id == id) {
+                cache.calls.remove(pos);
+            }
+            rebuild = true;
+        }
+    }
+    if new.is_call {
+        let call = new.call.unwrap();
+        call_starts.push(call.start_ms);
+        word_starts.extend(call.words.iter().map(|word| word.start_ms));
+        let pos = cache
+            .calls
+            .partition_point(|item| (item.start_ms, item.id.as_str()) < (call.start_ms, id));
+        let appended = pos == cache.calls.len();
+        let sorted = call
+            .words
+            .windows(2)
+            .all(|window| window[0].start_ms <= window[1].start_ms);
+        let after = cache.far.last().is_none_or(|last| {
+            call.words
+                .first()
+                .is_none_or(|first| first.start_ms >= last.start_ms)
+        });
+        let extent = call.words.clone();
+        cache.calls.insert(pos, call);
+        if rebuild || !appended || !sorted || !after {
+            rebuild = true;
+        } else {
+            cache.far.extend(extent);
+        }
+    } else if new.is_mic {
+        cache.dirty.insert(id.to_string());
+    } else {
+        cache.dirty.remove(id);
+    }
+    if rebuild {
+        rebuild_echo_far(cache);
+    }
+    mark_echo_cache_dirty(cache, utterances, &call_starts, &word_starts);
+}
+
+#[derive(Clone, Debug)]
 struct TimedWord {
     text: String,
     start_ms: u64,

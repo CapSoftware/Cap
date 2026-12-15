@@ -2009,3 +2009,187 @@ fn id_index_stays_consistent_across_upserts_removals_and_reassignments() {
     assert_eq!(t.len(), 1);
     assert_eq!(t.get("u-18").unwrap().speaker_id, Some(10));
 }
+
+#[test]
+#[ignore]
+fn bench_echo_suppression_incremental() {
+    let mut transcript = Transcript::new();
+    let config = EchoConfig::default();
+    let mut durations_ms = Vec::with_capacity(1_500);
+    let started = std::time::Instant::now();
+    let mut removed = 0usize;
+    for i in 0..1_500u64 {
+        let source = if i % 2 == 0 {
+            Source::System
+        } else {
+            Source::Mic
+        };
+        let prefix = if source == Source::System {
+            "call"
+        } else {
+            "mic"
+        };
+        let text = format!("{prefix} line {i} alpha beta gamma delta epsilon zeta eta theta iota");
+        let line = timed(&format!("u{i}"), source, i * 2_000, &text, 280);
+        let at = std::time::Instant::now();
+        transcript.upsert(line);
+        let report = transcript.suppress_echo_in(&config, &[]);
+        durations_ms.push(at.elapsed().as_secs_f64() * 1_000.0);
+        removed += report.removed.len();
+    }
+    let total = started.elapsed();
+    durations_ms.sort_by(|a, b| a.total_cmp(b));
+    let p99 = durations_ms[(durations_ms.len() * 99).div_ceil(100) - 1];
+    let p50 = durations_ms[durations_ms.len() / 2];
+    let max = durations_ms[durations_ms.len() - 1];
+    println!(
+        "bench_echo_suppression_incremental total_ms={:.3} p50_ms={:.3} p99_ms={:.3} max_ms={:.3} utterances={} removed={removed}",
+        total.as_secs_f64() * 1_000.0,
+        p50,
+        p99,
+        max,
+        transcript.len()
+    );
+}
+
+#[test]
+fn incremental_echo_suppression_matches_a_fresh_transcript() {
+    let config = EchoConfig::default();
+    let mut transcript = Transcript::new();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as u32
+    };
+    let phrases = [
+        "Can you hear us?",
+        "Yes, clearly.",
+        "Yes.",
+        "four one five two nine",
+        "alpha beta gamma delta epsilon",
+        "the squire was not pleased with the answer",
+        "Merci.",
+        "Soft heart,",
+    ];
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for step in 0..320 {
+        match rand() % 8 {
+            0..=4 => {
+                let id = format!("u{}", rand() % 48);
+                let source = if rand() % 2 == 0 {
+                    Source::System
+                } else {
+                    Source::Mic
+                };
+                let slot = (rand() % 30) as u64;
+                let start = slot * 1_200 + (rand() % 5) as u64 * 120;
+                let text = phrases[(rand() % phrases.len() as u32) as usize];
+                let mut line = if rand() % 5 == 0 {
+                    utt(&id, source, start, start + 1_300, text, rand() % 6 != 0)
+                } else {
+                    timed(&id, source, start, text, 140 + (rand() % 4) as u64 * 60)
+                };
+                line.is_final = rand() % 6 != 0;
+                transcript.upsert(line);
+            }
+            5 => {
+                let id = format!("u{}", rand() % 48);
+                transcript.remove(&[id]);
+            }
+            6 if rand() % 4 == 0 => {
+                spans.push((
+                    (rand() % 30) as u64 * 1_200,
+                    (rand() % 30) as u64 * 1_200 + 2_400,
+                ));
+            }
+            _ => {}
+        }
+        let active_spans: &[(u64, u64)] = if rand() % 5 == 0 { &spans } else { &[] };
+        let mut fresh = Transcript::new();
+        for line in transcript.utterances() {
+            fresh.upsert(line.clone());
+        }
+        let expected = fresh.suppress_echo_in(&config, active_spans);
+        let actual = transcript.suppress_echo_in(&config, active_spans);
+        assert_eq!(actual.removed, expected.removed, "step {step} removed");
+        assert_eq!(actual.trimmed, expected.trimmed, "step {step} trimmed");
+        assert_eq!(actual.heard, expected.heard, "step {step} heard");
+        assert_eq!(
+            actual.heard_at_ms, expected.heard_at_ms,
+            "step {step} heard_at"
+        );
+        assert_eq!(transcript, fresh, "step {step} transcript");
+        let again = transcript.suppress_echo_in(&config, active_spans);
+        assert_eq!(again, EchoReport::default(), "step {step} second pass");
+    }
+}
+
+#[test]
+fn a_changed_call_rechecks_a_kept_microphone_line() {
+    let config = EchoConfig::default();
+    let mut transcript = Transcript::new();
+    let mic = timed(
+        "mic",
+        Source::Mic,
+        10_000,
+        "alpha beta gamma delta epsilon",
+        200,
+    );
+    let wrong = timed(
+        "call",
+        Source::System,
+        10_050,
+        "one two three four five",
+        200,
+    );
+    transcript.upsert(mic);
+    transcript.upsert(wrong);
+    assert!(transcript.suppress_echo_in(&config, &[]).removed.is_empty());
+    let right = timed(
+        "call",
+        Source::System,
+        10_050,
+        "alpha beta gamma delta epsilon",
+        200,
+    );
+    transcript.upsert(right);
+    let report = transcript.suppress_echo_in(&config, &[]);
+    assert_eq!(report.removed, vec!["mic".to_string()]);
+    assert!(report.heard);
+}
+
+#[test]
+fn removed_calls_recheck_previously_kept_mics() {
+    let config = EchoConfig::default();
+    let mut transcript = Transcript::new();
+    let call = timed(
+        "call",
+        Source::System,
+        10_000,
+        "alpha beta gamma delta epsilon",
+        200,
+    );
+    let mic = timed(
+        "mic",
+        Source::Mic,
+        10_050,
+        "alpha beta gamma delta epsilon",
+        200,
+    );
+    transcript.upsert(call);
+    transcript.upsert(mic);
+    assert_eq!(
+        transcript.suppress_echo_in(&config, &[]).removed,
+        vec!["mic".to_string()]
+    );
+    let mut fresh = Transcript::new();
+    for line in transcript.utterances() {
+        fresh.upsert(line.clone());
+    }
+    assert_eq!(
+        transcript.suppress_echo_in(&config, &[]),
+        fresh.suppress_echo_in(&config, &[])
+    );
+}
