@@ -23,6 +23,8 @@ export type FileSpec = {
 	size: number;
 	/** Byte ranges [start, end) to fetch, or "all". */
 	ranges: [number, number][] | "all";
+	/** Strong object identity from storage, when the planner has it. */
+	etag?: string;
 };
 
 const PIECE = 4 << 20;

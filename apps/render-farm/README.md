@@ -99,6 +99,67 @@ expiry there is only a backstop.
 | `RF_DRAIN_MS` | 15 min | Longest a `SIGTERM` drain may take |
 | `CAP_DECODER_READAHEAD` | `0` | Frames each decoder decodes ahead of the renderer. Leave off until the decoder's readahead keeps the first frames of a clip (see the worker's `engineEnv`) |
 | `RF_HOT_SWAP` | off | Development: pull the engine, app and tuning from the bucket's `bin/` pointers |
+| `RF_CACHE` | on | Set to `0` to disable the persistent chunk/audio/transcode cache |
+| `RF_CACHE_DIR` | `<RF_WORK_DIR>/cache` | Local disk cache directory; set the same path on a local coordinator and worker to share it |
+| `RF_CACHE_MAX_BYTES` | 2 GiB | Local cache size cap; least-recently-used entries are evicted |
+| `RF_CACHE_REMOTE` | off | Workers publish and read cache artifacts under `cache/v1/` in the farm bucket and the coordinator reuses them during planning |
+| `RF_CACHE_REMOTE_MAX_BYTES` | none | Optional cap; remote entries are evicted oldest-first after publishing |
+| `RF_CACHE_VERIFY_REMOTE` | on | Coordinator downloads and checksums a remote cached payload before reuse; `0` skips the read and trusts the content-addressed object |
+| `RF_CACHE_TOOL_VERSION` | `cap-render-farm-cache-1` | Bump (or set) when engine/renderer output changes; part of every cache key |
+| `RF_CACHE_LOCK_WAIT_MS` | `30000` | How long a worker waits for another process building the same key before rendering uncached |
+
+## Cross-job chunk cache
+
+Every video chunk, audio section and source transcode has a content-addressed
+key: SHA-256 over the canonicalised source `FileSpec`s (object key, size, byte
+ranges and S3 ETag where the planner read one), content digests of the small
+project/overlay files (path-stable, so an unchanged project re-saved into a new
+project folder still hits), render settings (fps, resolution, bpp, frame range,
+threads), the audio packet range and audio source inputs for muxed chunks, the
+encoder and `RF_CACHE_TOOL_VERSION`. Identical inputs under a new project
+folder or new output key therefore reuse the previous job's work. A change to
+a global project config invalidates every chunk that reads it; partial reuse
+applies when only some chunks' ranges or inputs change (for example trimming
+the tail changes the last chunk while earlier chunks hit).
+
+- **Worker local cache** (`RF_CACHE_DIR`): `v1/<kind>/<key>/{meta.json,payload}`
+  with atomic temp+rename writes, SHA-256 verification on every read, a
+  per-key file lock plus in-process single-flight (a concurrent slot waits for
+  the builder or falls back to rendering), LRU eviction, and GC of temp files,
+  orphan entries and stale locks. A cache hit skips source materialisation and
+  the GPU engine and uploads the cached bytes directly. HLS hits rebuild the
+  raw video view from the interleaved payload and replay the same segment
+  builder, so segment bytes and reports match a fresh render.
+- **Shared object-store cache** (`RF_CACHE_REMOTE=1`): workers additionally
+  write `cache/v1/<kind>/<key>/meta.json` and `payload.*` to the farm bucket
+  (`journalS3`); workers on other boxes import and verify the payload into
+  their local cache, and the coordinator checks the cache during planning.
+  Cached video chunks are not dispatched to workers at all: the coordinator
+  validates the payload checksum, synthesises matching HLS segments if needed
+  (using the stored interleaved layout and video block table), and stitches
+  cached and fresh chunks together. A cached chunk is stitched from its
+  content-addressed payload object with a server-side `UploadPartCopy` when it
+  can stand alone, or joined into the header/neighbour part; cached payloads
+  never pass through worker upload parts. Cached audio sections are fetched by
+  the coordinator and accepted through the normal `acceptAudio` path.
+- **Protocol compatibility**: `cacheKey` and `sourceSize` are additive task
+  fields ignored by older workers, and `cache` on results plus `cache` in the
+  job summary/plan are additive. Older coordinators omit `cacheKey`; new
+  workers then compute the same key from the task fields locally. Stats show
+  `hits`, `misses`, `reusedBytes`, `coordinatorHits`, `workerHits` and
+  `fallbacks`; a checksum, size, metadata or upload failure invalidates the
+  entry and enqueues a fresh render/transcode instead of failing the job.
+- **Determinism boundary**: encoded bytes are only reused for the exact same
+  key (codec, encoder options, renderer version and inputs). Raising
+  `RF_CACHE_TOOL_VERSION` or changing `RF_ENCODER`/`RF_TRANSCODE_ENCODER`
+  misses all old entries; the Rust engine remains a stateless renderer and
+  needs no cache code of its own. Without `RF_CACHE_DIR` the default local
+  cache lives beside the role's `RF_WORK_DIR`; setting `RF_CACHE_DIR` to the
+  same directory on a local coordinator and worker gives local/cloud parity
+  without S3. Remote caches rely on S3's atomic PUT for whole-object
+  visibility; concurrent builders on different hosts write identical bytes
+  for the same key. Add `cache/` to the bucket lifecycle rule or set
+  `RF_CACHE_REMOTE_MAX_BYTES` to bound stored artifacts.
 
 ## Product integration
 

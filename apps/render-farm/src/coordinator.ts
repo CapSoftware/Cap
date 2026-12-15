@@ -4,10 +4,10 @@ import {
 	randomUUID,
 	timingSafeEqual,
 } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Engine } from "./engine";
-import { initSegment, playlist } from "./fmp4";
+import { initSegment, playlist, segmentHeader } from "./fmp4";
 import { checkSegmentReport, segmentCuts, segmentKey } from "./hls";
 import { type FileSpec, ProjectCache } from "./materialize";
 import {
@@ -33,12 +33,28 @@ import {
 	MIN_PART,
 	type SegmentReport,
 	type Task,
+	type TaskTimings,
 	type TranscodeTask,
 	type VideoResult,
 	type VideoTask,
 	type WorkItem,
 } from "./protocol";
 import { acceptOnce, completeUpload, reservePartRange } from "./recovery";
+import {
+	type AudioCacheMeta,
+	audioCacheKey,
+	cacheEnabled,
+	cacheEncoder,
+	cacheRootDir,
+	cacheToolVersion,
+	cacheTranscodeEncoder,
+	RenderCache,
+	sha256Hex,
+	sliceRawVideo,
+	transcodeCacheKey,
+	type VideoCacheMeta,
+	videoCacheKey,
+} from "./render-cache";
 import { mediaS3ConfigFromEnv, S3, s3ConfigFromEnv } from "./s3";
 import { pickQueued as pickQueuedTask } from "./scheduler";
 import {
@@ -61,6 +77,15 @@ const s3 = new S3(mediaS3ConfigFromEnv());
 const journalS3 = new S3(s3ConfigFromEnv());
 const ENGINE_BIN = process.env.RF_ENGINE_BIN ?? "cap-render-farm";
 const WORK_DIR = process.env.RF_WORK_DIR ?? "/tmp/rf-coordinator";
+const renderCache = new RenderCache({
+	root: cacheRootDir(process.env, join(WORK_DIR, "cache")),
+	env: process.env,
+	remote: journalS3,
+});
+const CACHE_REUSE =
+	cacheEnabled(process.env) &&
+	(process.env.RF_CACHE_REMOTE === "1" ||
+		process.env.RF_CACHE_DIR !== undefined);
 const PORT = Number(process.env.PORT ?? 8080);
 const PUBLIC_URL = process.env.RF_COORDINATOR_URL ?? `http://127.0.0.1:${PORT}`;
 const TOKEN = process.env.RF_TOKEN ?? "";
@@ -261,6 +286,62 @@ type Chunk = {
 	dispatches: number;
 };
 
+type ReuseChunk = {
+	task: VideoTask;
+	key: string;
+	meta: VideoCacheMeta;
+	payloadKey?: string;
+	localPath?: string;
+};
+
+type ReuseAudio = {
+	task: AudioTask;
+	key: string;
+	meta: AudioCacheMeta;
+	payloadKey?: string;
+	localPath?: string;
+};
+
+type CacheStats = {
+	video: {
+		hits: number;
+		misses: number;
+		reusedBytes: number;
+		coordinatorHits: number;
+		workerHits: number;
+		fallbacks: number;
+	};
+	audio: {
+		hits: number;
+		misses: number;
+		reusedBytes: number;
+		coordinatorHits: number;
+		workerHits: number;
+		fallbacks: number;
+	};
+};
+
+function emptyCacheStats(): CacheStats {
+	return {
+		video: {
+			hits: 0,
+			misses: 0,
+			reusedBytes: 0,
+			coordinatorHits: 0,
+			workerHits: 0,
+			fallbacks: 0,
+		},
+		audio: {
+			hits: 0,
+			misses: 0,
+			reusedBytes: 0,
+			coordinatorHits: 0,
+			workerHits: 0,
+			fallbacks: 0,
+		},
+	};
+}
+
 type TaskState = {
 	task: Task;
 	state: "queued" | "running" | "done";
@@ -344,6 +425,11 @@ type Job = {
 	waiters: (() => void)[];
 	taskStats: Record<string, unknown>[];
 	audioCache?: ProjectCache;
+	reuse?: Map<number, ReuseChunk>;
+	reuseResolving?: Promise<void>;
+	audioReuseResolving?: Promise<void>;
+	cachedAudio?: Map<number, ReuseAudio>;
+	cache?: CacheStats;
 };
 
 const workers = new Map<string, Worker>();
@@ -444,6 +530,7 @@ type Mp4Meta = {
 	head: [number, number];
 	moov: [number, number];
 	index: ReturnType<typeof indexVideoTrack>;
+	etag?: string;
 };
 
 // Every web Save renders from a new project folder, so the per-recording
@@ -484,7 +571,10 @@ async function mp4MetaRanges(key: string, size: number): Promise<Mp4Meta> {
 		mp4Metas.set(cacheKey, cached);
 		return cached;
 	}
-	const meta = await readMp4Meta(key, size, head);
+	const meta = {
+		...(await readMp4Meta(key, size, head)),
+		...(etag ? { etag } : {}),
+	};
 	if (cacheKey) {
 		mp4Metas.set(cacheKey, meta);
 		if (mp4Metas.size > MP4_META_CACHE_ENTRIES)
@@ -561,6 +651,7 @@ type SourceIndex = {
 			index: TrackIndex;
 			size: number;
 			key: string;
+			etag?: string;
 		}
 	>;
 };
@@ -683,6 +774,7 @@ async function sourceIndex(
 					...meta,
 					size: file.size,
 					key: keyOf(file),
+					...(meta.etag ? { etag: meta.etag } : {}),
 				});
 			}),
 	]);
@@ -737,6 +829,110 @@ function baseFileSpecs(
 	];
 }
 
+function cachedVideoMatches(meta: VideoCacheMeta, task: VideoTask) {
+	return (
+		meta.fps === task.fps &&
+		meta.frames[0] === task.frames[0] &&
+		meta.frames[1] === task.frames[1] &&
+		meta.sizes.length === task.frames[1] - task.frames[0] &&
+		(task.audio
+			? meta.audioPackets !== null &&
+				meta.audioPackets[0] === task.audio.first &&
+				meta.audioPackets[1] === task.audio.end
+			: meta.audioPackets === null)
+	);
+}
+
+async function lookupReusableVideo(
+	task: VideoTask,
+	key: string,
+): Promise<ReuseChunk | null> {
+	try {
+		const local = renderCache.lookupLocal<VideoCacheMeta>("video", key);
+		if (local && cachedVideoMatches(local.meta, task)) {
+			return { task, key, meta: local.meta, localPath: local.path };
+		}
+	} catch {}
+	try {
+		const remote = await renderCache.lookupRemote<VideoCacheMeta>("video", key);
+		if (remote && cachedVideoMatches(remote.meta, task)) {
+			return {
+				task,
+				key,
+				meta: remote.meta,
+				payloadKey: remote.payloadKey,
+			};
+		}
+	} catch {}
+	return null;
+}
+
+async function lookupReusableAudio(
+	task: AudioTask,
+	key: string,
+): Promise<ReuseAudio | null> {
+	try {
+		const local = renderCache.lookupLocal<AudioCacheMeta>("audio", key);
+		if (local) {
+			return { task, key, meta: local.meta, localPath: local.path };
+		}
+	} catch {}
+	try {
+		const remote = await renderCache.lookupRemote<AudioCacheMeta>("audio", key);
+		if (remote) {
+			return {
+				task,
+				key,
+				meta: remote.meta,
+				payloadKey: remote.payloadKey,
+			};
+		}
+	} catch {}
+	return null;
+}
+
+function audioRangeForJob(job: Job, from: number, to: number) {
+	if (to <= from) return { sizes: [] as number[], data: new Uint8Array() };
+	const sizes: number[] = [];
+	const pieces: Uint8Array[] = [];
+	let packet = from;
+	while (packet < to) {
+		let found = false;
+		for (const { meta, data } of job.audioSections.values()) {
+			const end = meta.firstPacket + meta.sizes.length;
+			if (packet < meta.firstPacket || packet >= end) continue;
+			let offset = 0;
+			for (let index = 0; index < packet - meta.firstPacket; index++) {
+				offset += meta.sizes[index] ?? 0;
+			}
+			const last = Math.min(to, end);
+			for (
+				let index = packet - meta.firstPacket;
+				index < last - meta.firstPacket;
+				index++
+			) {
+				const size = meta.sizes[index] ?? 0;
+				sizes.push(size);
+				pieces.push(data.subarray(offset, offset + size));
+				offset += size;
+			}
+			packet = last;
+			found = true;
+			break;
+		}
+		if (!found) return null;
+	}
+	const data = new Uint8Array(
+		pieces.reduce((sum, piece) => sum + piece.byteLength, 0),
+	);
+	let offset = 0;
+	for (const piece of pieces) {
+		data.set(piece, offset);
+		offset += piece.byteLength;
+	}
+	return { sizes, data };
+}
+
 async function planJob(job: Job) {
 	const request = job.request;
 	const prefix = request.recording.replace(/\/$/, "");
@@ -772,6 +968,7 @@ async function planJob(job: Job) {
 			key: meta.key,
 			size: meta.size,
 			ranges: mergeRanges([meta.head, meta.moov, ...extra]),
+			...(meta.etag ? { etag: meta.etag } : {}),
 		};
 	};
 
@@ -786,6 +983,26 @@ async function planJob(job: Job) {
 		throw failed.reason;
 	}
 	job.t.materialized = now();
+	const smallFileDigests = new Map<string, string>();
+	for (const file of manifestFiles(manifest).smallFiles) {
+		try {
+			const raw = readFileSync(join(probeDir, file.path));
+			const bytes =
+				file.path === "project-config.json"
+					? Buffer.from(
+							raw.toString("utf8").replaceAll(probeDir, "$RF_PROJECT"),
+						)
+					: raw;
+			smallFileDigests.set(file.path, sha256Hex(bytes));
+		} catch {}
+	}
+	const cacheFileSpecs = (files: FileSpec[]) =>
+		files.map((file) => {
+			const digest = smallFileDigests.get(file.path);
+			return digest
+				? { ...file, key: `project/${file.path}/${digest}`, etag: digest }
+				: file;
+		});
 
 	const gop = job.fps * 2;
 	type Probe = {
@@ -1050,7 +1267,13 @@ async function planJob(job: Job) {
 		),
 	};
 
-	for (const section of job.sections) {
+	const audioSectionFiles = [
+		...baseSpecs("all"),
+		...mediaFiles.map((file) => mediaSpec(file.path, [])),
+	];
+	const cacheTool = cacheToolVersion(process.env);
+	const cacheVideoEncoder = cacheEncoder(process.env);
+	const audioTasks: AudioTask[] = job.sections.map((section) => {
 		const task: AudioTask = {
 			kind: "audio",
 			taskId: `${job.id}:a${section.index}`,
@@ -1059,14 +1282,21 @@ async function planJob(job: Job) {
 			fps: job.fps,
 			range: section.range,
 			preroll: section.preroll,
-			files: [
-				...baseSpecs("all"),
-				...mediaFiles.map((file) => mediaSpec(file.path, [])),
-			],
+			files: audioSectionFiles,
 		};
-		enqueue(job, task);
-	}
-	for (const chunk of job.chunks) {
+		task.cacheKey = audioCacheKey({
+			fps: job.fps,
+			section: section.range,
+			preroll: section.preroll,
+			files: cacheFileSpecs(audioSectionFiles),
+			toolVersion: cacheTool,
+			encoder: "aac",
+		});
+		return task;
+	});
+	const uploadId = job.uploadId;
+	if (!uploadId) throw new Error("no upload");
+	const videoTasks: VideoTask[] = job.chunks.map((chunk) => {
 		const task: VideoTask = {
 			kind: "video",
 			taskId: `${job.id}:v${chunk.index}`,
@@ -1080,7 +1310,7 @@ async function planJob(job: Job) {
 			files: chunk.files,
 			upload: {
 				key: job.key,
-				uploadId: job.uploadId,
+				uploadId,
 				firstPart: chunk.firstPart,
 				partLimit: chunk.partLimit,
 				partTarget,
@@ -1100,11 +1330,79 @@ async function planJob(job: Job) {
 					}
 				: null,
 		};
-		enqueue(job, task);
+		task.cacheKey = videoCacheKey({
+			fps: job.fps,
+			resolution: job.resolution,
+			bpp: job.bpp,
+			frames: chunk.frames,
+			threads: 8,
+			files: cacheFileSpecs(chunk.files),
+			audio: hasAudio
+				? {
+						first: chunk.packets[0],
+						end: chunk.packets[1],
+						fps: job.fps,
+						files: cacheFileSpecs(audioSectionFiles),
+					}
+				: null,
+			toolVersion: cacheTool,
+			encoder: cacheVideoEncoder,
+		});
+		return task;
+	});
+	if (cacheEnabled(process.env)) job.cache = emptyCacheStats();
+	if (CACHE_REUSE) {
+		const [videoReuses, audioReuses] = await Promise.all([
+			Promise.all(
+				videoTasks.map((task) =>
+					lookupReusableVideo(task, task.cacheKey as string),
+				),
+			),
+			Promise.all(
+				audioTasks.map((task) =>
+					lookupReusableAudio(task, task.cacheKey as string),
+				),
+			),
+		]);
+		job.reuse = new Map();
+		job.cachedAudio = new Map();
+		videoTasks.forEach((task, index) => {
+			const reuse = videoReuses[index];
+			if (reuse) {
+				job.tasks.set(task.taskId, { task, state: "queued", attempts: 0 });
+				job.reuse?.set(index, reuse);
+			} else {
+				enqueue(job, task);
+			}
+		});
+		audioTasks.forEach((task, index) => {
+			const reuse = audioReuses[index];
+			if (reuse) {
+				job.tasks.set(task.taskId, { task, state: "queued", attempts: 0 });
+				job.cachedAudio?.set(index, reuse);
+			} else {
+				enqueue(job, task);
+			}
+		});
+		if (job.reuse.size === 0) job.reuse = undefined;
+		if (job.cachedAudio.size === 0) job.cachedAudio = undefined;
+		job.plan.cache = {
+			plannedVideoHits: job.reuse?.size ?? 0,
+			plannedAudioHits: job.cachedAudio?.size ?? 0,
+		};
+	} else {
+		for (const task of audioTasks) enqueue(job, task);
+		for (const task of videoTasks) enqueue(job, task);
 	}
 	await journalJob(job);
 	job.status = "rendering";
 	dispatch();
+	if (job.cachedAudio) {
+		resolveReusedAudio(job).catch((error) =>
+			console.error(`job ${job.id} audio cache reuse: ${error}`),
+		);
+	}
+	if (audioReady(job)) maybeAssemble(job);
 }
 
 // ----------------------------------------------------------------- journal ---
@@ -1616,6 +1914,12 @@ async function ensureTranscode(source: string, output: string) {
 	if (existing && existing.state !== "error") return existing;
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const id = createHash("sha256").update(output).digest("hex").slice(0, 16);
+	const transcodeCacheBase = {
+		source,
+		keyframeSeconds: TRANSCODE_KEYFRAME_SECONDS,
+		toolVersion: cacheToolVersion(process.env),
+		encoder: cacheTranscodeEncoder(process.env),
+	};
 	const transcode: Transcode = {
 		id,
 		task: {
@@ -1624,6 +1928,7 @@ async function ensureTranscode(source: string, output: string) {
 			source,
 			output,
 			keyframeSeconds: TRANSCODE_KEYFRAME_SECONDS,
+			cacheKey: transcodeCacheKey(transcodeCacheBase),
 		},
 		state: "checking",
 		attempts: 0,
@@ -1636,7 +1941,12 @@ async function ensureTranscode(source: string, output: string) {
 		if (size !== null) {
 			settleTranscode(transcode, "ready", size);
 		} else {
-			await transcodeSourceSize(source);
+			const sourceSize = await transcodeSourceSize(source);
+			transcode.task.sourceSize = sourceSize;
+			transcode.task.cacheKey = transcodeCacheKey({
+				...transcodeCacheBase,
+				sourceSize,
+			});
 			transcode.state = "queued";
 			dispatch();
 		}
@@ -2226,6 +2536,17 @@ async function acceptVideo(job: Job, state: TaskState, result: VideoResult) {
 	});
 	job.cpuSeconds += result.timings.cpuSeconds;
 	job.fetchedBytes += result.timings.fetch.bytes;
+	if (job.cache) {
+		if (result.cache?.hit) {
+			job.cache.video.hits++;
+			job.cache.video.reusedBytes += result.bytes;
+			if (result.cache.source === "coordinator")
+				job.cache.video.coordinatorHits++;
+			else job.cache.video.workerHits++;
+		} else {
+			job.cache.video.misses++;
+		}
+	}
 
 	for (const other of job.tasks.values()) {
 		// The sibling copy (original or hedge) is now redundant.
@@ -2306,9 +2627,316 @@ async function acceptAudio(
 	});
 	job.cpuSeconds += meta.timings.cpuSeconds;
 	job.fetchedBytes += meta.timings.fetch.bytes;
+	if (job.cache) {
+		if (meta.cache?.hit) {
+			job.cache.audio.hits++;
+			job.cache.audio.reusedBytes += data.byteLength;
+			if (meta.cache.source === "coordinator")
+				job.cache.audio.coordinatorHits++;
+			else job.cache.audio.workerHits++;
+		} else {
+			job.cache.audio.misses++;
+		}
+	}
 	if (audioReady(job)) job.t.audioDone = now();
 	for (const waiter of job.audioWaiters.splice(0)) waiter();
 	if (audioReady(job)) maybeAssemble(job);
+}
+
+async function resolveReusedAudio(job: Job) {
+	if (job.audioReuseResolving) return job.audioReuseResolving;
+	const pending = job.cachedAudio;
+	if (!pending || pending.size === 0) return;
+	job.cachedAudio = undefined;
+	job.audioReuseResolving = (async () => {
+		for (const [section, entry] of pending) {
+			if (job.status !== "rendering" || job.audioSections.has(section))
+				continue;
+			const state = job.tasks.get(entry.task.taskId);
+			try {
+				const payload = await renderCache.fetchPayload("audio", entry.key);
+				if (!payload) throw new Error("cached audio payload is unavailable");
+				const meta = payload.meta as AudioCacheMeta;
+				if (
+					meta.firstPacket !== entry.meta.firstPacket ||
+					meta.sizes.length !== entry.meta.sizes.length ||
+					meta.extradata !== entry.meta.extradata ||
+					meta.sizes.some((size, index) => size !== entry.meta.sizes[index])
+				) {
+					throw new Error("cached audio metadata changed");
+				}
+				if (!state) continue;
+				const resultMeta: AudioResultMeta = {
+					taskId: entry.task.taskId,
+					worker: "cache",
+					firstPacket: meta.firstPacket,
+					sizes: meta.sizes,
+					extradata: meta.extradata,
+					timings: {
+						queuedMs: 0,
+						fetch: { bytes: 0, requests: 0, ms: 0 },
+						engine: { cache_hit: 1 },
+						engineMs: 0,
+						audioWaitMs: 0,
+						uploadMs: 0,
+						totalMs: 0,
+						cpuSeconds: 0,
+					},
+					cache: { hit: true, key: entry.key, source: "coordinator" },
+				};
+				await acceptAudio(job, state, resultMeta, payload.bytes);
+			} catch (error) {
+				console.warn(
+					`job ${job.id} audio section ${section} cache reuse failed: ${error}`,
+				);
+				if (job.cache) job.cache.audio.fallbacks++;
+				await renderCache.invalidateRemote("audio", entry.key).catch(() => {});
+				if (
+					state &&
+					job.status === "rendering" &&
+					!job.audioSections.has(section)
+				) {
+					state.state = "queued";
+					state.worker = undefined;
+					state.heldUntil = undefined;
+					if (!queue.includes(state)) queue.unshift(state);
+					dispatch();
+				}
+			}
+		}
+	})().finally(() => {
+		job.audioReuseResolving = undefined;
+	});
+	await job.audioReuseResolving;
+}
+
+async function buildReusedVideoResult(
+	job: Job,
+	entry: ReuseChunk,
+): Promise<VideoResult> {
+	const task = entry.task;
+	const chunk = job.chunks[task.chunk];
+	if (!chunk) throw new Error("cached chunk is not in the plan");
+	const meta = entry.meta;
+	if (
+		!cachedVideoMatches(meta, task) ||
+		chunk.frames[0] !== meta.frames[0] ||
+		chunk.frames[1] !== meta.frames[1]
+	) {
+		throw new Error("cached chunk does not match the plan");
+	}
+	const firstPart = chunk.firstPart;
+	let stashKey = entry.payloadKey;
+	let payloadBytes: Uint8Array | null = null;
+	const verifyRemote = renderCache.env.RF_CACHE_VERIFY_REMOTE !== "0";
+	if (job.hls || !stashKey || verifyRemote) {
+		const payload = await renderCache.fetchPayload("video", entry.key);
+		if (!payload || payload.meta.kind !== "video") {
+			throw new Error("cached video payload is unavailable");
+		}
+		const fetched = payload.meta;
+		if (
+			fetched.sha256 !== meta.sha256 ||
+			fetched.bytes !== meta.bytes ||
+			!cachedVideoMatches(fetched, task)
+		) {
+			throw new Error("cached video payload changed");
+		}
+		payloadBytes = payload.bytes;
+	}
+	if (!stashKey) {
+		if (!payloadBytes) throw new Error("cached video payload is unavailable");
+		stashKey = `stash/${job.id}/cache-c${chunk.index}-p${firstPart}`;
+		await journalS3.put(stashKey, payloadBytes);
+	}
+	if (job.hls) {
+		if (!payloadBytes) throw new Error("cached video payload is unavailable");
+		const offsets = [0];
+		for (const size of meta.sizes) {
+			offsets.push((offsets[offsets.length - 1] ?? 0) + size);
+		}
+		const cuts = segmentCuts(
+			meta.keyframes,
+			meta.sizes.length,
+			Math.round(job.fps * HLS_SEGMENT_SECONDS),
+		);
+		const first = chunk.frames[0];
+		const audio = task.audio;
+		const packetAt = (frame: number) => {
+			if (!audio) return 0;
+			const sample = frame * (48_000 / task.fps);
+			const packet = Math.ceil(sample / 1024) + 1;
+			return Math.min(audio.end, Math.max(audio.first, packet));
+		};
+		for (let index = 0; index < cuts.length; index++) {
+			const cut = cuts[index];
+			if (!cut) continue;
+			const [a, b] = cut;
+			const last = index === cuts.length - 1;
+			const packets: [number, number] = audio
+				? [
+						a === 0 ? audio.first : packetAt(first + a),
+						last ? audio.end : packetAt(first + b),
+					]
+				: [0, 0];
+			const range = audioRangeForJob(job, packets[0], packets[1]);
+			if (!range) throw new Error("audio is not ready for a cached segment");
+			const videoBytes = sliceRawVideo(
+				payloadBytes,
+				meta.videoBlocks,
+				offsets[a] ?? 0,
+				offsets[b] ?? 0,
+			);
+			const header = segmentHeader({
+				sequence: first + a + 1,
+				firstFrame: first + a,
+				videoSizes: meta.sizes.slice(a, b),
+				firstPacket: packets[0],
+				audioSizes: range.sizes,
+			});
+			const body = new Uint8Array(
+				header.byteLength + videoBytes.byteLength + range.data.byteLength,
+			);
+			body.set(header, 0);
+			body.set(videoBytes, header.byteLength);
+			body.set(range.data, header.byteLength + videoBytes.byteLength);
+			await s3.put(
+				segmentKey(job.hls.prefix, chunk.index, firstPart, index),
+				body,
+				"video/iso.segment",
+			);
+		}
+	}
+	const timings: TaskTimings = {
+		queuedMs: 0,
+		fetch: { bytes: 0, requests: 0, ms: 0 },
+		engine: { cache_hit: 1 },
+		engineMs: 0,
+		audioWaitMs: 0,
+		uploadMs: 0,
+		totalMs: 0,
+		cpuSeconds: 0,
+	};
+	return {
+		taskId: task.taskId,
+		worker: "cache",
+		sizes: meta.sizes,
+		keyframes: meta.keyframes,
+		extradata: meta.extradata,
+		width: meta.width,
+		height: meta.height,
+		videoRuns: meta.videoRuns,
+		audioRuns: meta.audioRuns,
+		firstPart,
+		stash: { key: stashKey, bytes: meta.bytes },
+		parts: [],
+		bytes: meta.bytes,
+		timings,
+		cache: { hit: true, key: entry.key, source: "coordinator" },
+	};
+}
+
+async function acceptReusedVideo(
+	job: Job,
+	entry: ReuseChunk,
+	result: VideoResult,
+) {
+	const chunk = entry.task.chunk;
+	await journalPut(
+		journalKey(job.id, `v/${chunk}.json`),
+		JSON.stringify(result),
+	);
+	if (job.status !== "rendering") return;
+	const state = job.tasks.get(entry.task.taskId);
+	if (state) {
+		state.state = "done";
+		const queued = queue.indexOf(state);
+		if (queued >= 0) queue.splice(queued, 1);
+	}
+	job.videoResults.set(chunk, result);
+	job.t.lastProgress = now();
+	if (job.cache) {
+		job.cache.video.hits++;
+		job.cache.video.coordinatorHits++;
+		job.cache.video.reusedBytes += result.bytes;
+	}
+	recordStat(job, "video", chunk, "cache", {
+		...result.timings,
+		fetchBytes: 0,
+		fetchMs: 0,
+		engineRenderMs: 0,
+		frames: result.sizes.length,
+		bytes: result.bytes,
+		cacheHit: true,
+		cacheSource: "coordinator",
+	});
+	if (job.hls) {
+		job.hls.extradata ??= result.extradata;
+		const plan = job.chunks[chunk];
+		if (plan) {
+			const known =
+				job.hls.segments.get(chunk) ?? new Map<number, SegmentReport>();
+			for (const segment of segmentsFromResult(job, plan, result)) {
+				if (!known.has(segment.index)) known.set(segment.index, segment);
+			}
+			job.hls.segments.set(chunk, known);
+			publishPlaylist(job);
+		}
+	}
+	if (job.videoResults.size === job.chunks.length) {
+		job.t.videoDone = now();
+		maybeAssemble(job);
+	}
+}
+
+async function resolveReusedChunks(job: Job) {
+	if (job.reuseResolving) return job.reuseResolving;
+	if (!job.reuse || job.reuse.size === 0 || !audioReady(job)) return;
+	job.reuseResolving = (async () => {
+		const entries = [...(job.reuse?.entries() ?? [])];
+		for (const [index, entry] of entries) {
+			if (job.status !== "rendering") return;
+			if (job.videoResults.has(index)) {
+				job.reuse?.delete(index);
+				continue;
+			}
+			const state = job.tasks.get(entry.task.taskId);
+			try {
+				const result = await buildReusedVideoResult(job, entry);
+				await acceptReusedVideo(job, entry, result);
+				job.reuse?.delete(index);
+			} catch (error) {
+				console.warn(
+					`job ${job.id} chunk ${index} cache reuse failed: ${error}`,
+				);
+				job.reuse?.delete(index);
+				if (job.cache) job.cache.video.fallbacks++;
+				await renderCache.invalidateRemote("video", entry.key).catch(() => {});
+				if (
+					state &&
+					job.status === "rendering" &&
+					!job.videoResults.has(index)
+				) {
+					state.state = "queued";
+					state.worker = undefined;
+					state.heldUntil = undefined;
+					if (!queue.includes(state)) queue.unshift(state);
+				}
+			}
+		}
+		if (job.reuse && job.reuse.size === 0) job.reuse = undefined;
+		dispatch();
+	})().finally(() => {
+		job.reuseResolving = undefined;
+	});
+	await job.reuseResolving;
+	if (
+		job.status === "rendering" &&
+		audioReady(job) &&
+		job.videoResults.size === job.chunks.length
+	) {
+		maybeAssemble(job);
+	}
 }
 
 function audioReady(job: Job) {
@@ -2317,6 +2945,11 @@ function audioReady(job: Job) {
 
 function maybeAssemble(job: Job) {
 	if (job.status !== "rendering") return;
+	if (job.reuse && job.reuse.size > 0) {
+		if (job.reuseResolving || !audioReady(job)) return;
+		resolveReusedChunks(job).catch((error) => failJob(job, error));
+		return;
+	}
 	if (job.videoResults.size !== job.chunks.length || !audioReady(job)) return;
 	job.status = "assembling";
 	assemble(job).catch((error) => failJob(job, error));
@@ -2722,6 +3355,7 @@ function summary(job: Job) {
 		timeline: rel,
 		plan: job.plan,
 		probe: job.probe,
+		...(job.cache ? { cache: job.cache } : {}),
 		workersUsed: job.workersUsed.size,
 		verified: job.verified,
 		hlsUrl: job.hls?.url,
