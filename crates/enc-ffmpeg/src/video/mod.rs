@@ -1,5 +1,7 @@
 use ffmpeg::frame;
 
+#[cfg(target_arch = "x86_64")]
+mod bicubic_3to2;
 pub mod colour;
 pub mod h264;
 pub mod h264_packet;
@@ -47,6 +49,10 @@ pub(crate) fn convert_or_scale(
     dst: &mut frame::Video,
     scaler: &mut ffmpeg::software::scaling::Context,
 ) -> Result<(), ffmpeg::Error> {
+    #[cfg(target_arch = "x86_64")]
+    if bicubic_3to2::try_convert(src, dst) {
+        return Ok(());
+    }
     if packed_yuv::try_convert(src, dst) || rgb_to_yuv::try_convert(src, dst) {
         Ok(())
     } else {
