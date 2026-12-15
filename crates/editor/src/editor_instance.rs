@@ -207,6 +207,7 @@ pub(super) struct PreviewCursorCache {
     entries: Vec<PreviewCursorCacheEntry>,
     event_orders: Vec<PreviewCursorOrderEntry>,
     build: Option<tokio::task::JoinHandle<()>>,
+    stand_ins: Vec<(Arc<CursorEvents>, Arc<PrecomputedCursorTimeline>)>,
 }
 
 struct PreviewCursorOrderEntry {
@@ -355,10 +356,21 @@ impl PreviewCursorCache {
             return self.get_from(recording_clip, cursor, hover_changes, project, Some(shared));
         }
 
-        let stand_in = last.map_or_else(
-            || Arc::new(PrecomputedCursorTimeline::new(cursor, None, None)),
-            |entry| Arc::clone(&entry.timeline),
-        );
+        let stand_in = last
+            .map(|entry| &entry.timeline)
+            .or_else(|| {
+                self.stand_ins
+                    .iter()
+                    .find(|(events, _)| Arc::ptr_eq(events, cursor))
+                    .map(|(_, stand_in)| stand_in)
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                let stand_in = Arc::new(PrecomputedCursorTimeline::new(cursor, None, None));
+                self.stand_ins
+                    .push((Arc::clone(cursor), Arc::clone(&stand_in)));
+                stand_in
+            });
         if self.build.is_none() {
             let (shared, cursor, hover_changes, config) = (
                 Arc::clone(shared),
@@ -379,7 +391,10 @@ impl PreviewCursorCache {
             let result = build.await;
             self.build = None;
             match result {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.stand_ins.clear();
+                    return;
+                }
                 Err(error) => warn!("Failed to build the preview cursor timeline: {error}"),
             }
         }
@@ -1538,7 +1553,8 @@ impl EditorInstance {
                         render_still = true;
                     }
                     _ = cursor_cache.built() => {
-                        render_still = presented_still;
+                        render_still =
+                            presented_still && !preview_rx.has_changed().unwrap_or(false);
                     }
                     changed = playback_rx.changed(), if has_source_video => {
                         if changed.is_err() {
@@ -1569,6 +1585,7 @@ impl EditorInstance {
                     else {
                         break;
                     };
+                    presented_still = false;
 
                     if let Some(token) = prefetch_cancel_token.take() {
                         token.cancel();
@@ -2924,6 +2941,12 @@ mod tests {
         let stand_in = cache
             .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
             .unwrap();
+        assert!(Arc::ptr_eq(
+            &stand_in,
+            &cache
+                .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
+                .unwrap()
+        ));
         let raw = PrecomputedCursorTimeline::new(&cursor, None, None);
         for step in 0..=200 {
             let time = step as f32 * 0.01;
