@@ -736,13 +736,15 @@ impl EditorInstance {
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
+            let playback_recordings = preloaded_recordings.clone();
             async move {
                 create_segments_with_audio(
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
-                    Some(AudioLoader::spawn_for_playback),
+                    true,
                     completed_audio.as_deref(),
+                    playback_recordings.as_deref(),
                 )
                 .await
             }
@@ -2281,15 +2283,23 @@ fn segment_audio_timing_repair(
     }
 }
 
+// For short tracks the two verification passes can offset the decode savings.
+// Do not probe another file just to decide whether to track an input.
+fn track_playback_reads(duration: Option<f64>) -> bool {
+    const MIN_SOURCE_SECONDS: f64 = 30.0;
+    duration.is_some_and(|seconds| seconds.is_finite() && seconds >= MIN_SOURCE_SECONDS)
+}
+
 fn audio_loader_with_completed(
     path: PathBuf,
     label: String,
     completed: Option<&Arc<cap_audio::DecodedAudio>>,
-    spawn: fn(PathBuf, String) -> AudioLoader,
+    duration: Option<f64>,
 ) -> AudioLoader {
     match completed {
         Some(audio) => AudioLoader::from_result(Ok(Some(audio.clone()))),
-        None => spawn(path, label),
+        None if track_playback_reads(duration) => AudioLoader::spawn_for_playback(path, label),
+        None => AudioLoader::spawn(path, label),
     }
 }
 
@@ -2298,14 +2308,7 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(
-        recording_meta,
-        meta,
-        force_ffmpeg,
-        Some(AudioLoader::spawn),
-        None,
-    )
-    .await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, None).await
 }
 
 pub async fn create_segments_without_audio(
@@ -2313,16 +2316,18 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, None, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, None).await
 }
 
 async fn create_segments_with_audio(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
-    load_audio: Option<fn(PathBuf, String) -> AudioLoader>,
+    load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
+    playback_recordings: Option<&ProjectRecordingsMeta>,
 ) -> Result<Vec<SegmentMedia>, String> {
+    let playback = |index: usize| playback_recordings.and_then(|r| r.segments.get(index));
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
@@ -2332,15 +2337,15 @@ async fn create_segments_with_audio(
             let audio = s
                 .audio
                 .as_ref()
-                .zip(load_audio)
-                .map(|(audio_meta, spawn)| {
+                .filter(|_| load_audio)
+                .map(|audio_meta| {
                     audio_loader_with_completed(
                         recording_meta.path(&audio_meta.path),
                         "SingleSegment Audio".to_string(),
                         completed_audio
                             .and_then(|segments| segments.first())
                             .and_then(|segment| segment.mic.as_ref()),
-                        spawn,
+                        playback(0).and_then(|s| s.mic).map(|audio| audio.duration),
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2403,30 +2408,32 @@ async fn create_segments_with_audio(
                 let audio = s
                     .mic
                     .as_ref()
-                    .zip(load_audio)
-                    .map(|(audio, spawn)| {
+                    .filter(|_| load_audio)
+                    .map(|audio| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
                             format!("MultipleSegments {i} Audio"),
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.mic.as_ref()),
-                            spawn,
+                            playback(i).and_then(|s| s.mic).map(|audio| audio.duration),
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
 
                 let system_audio = s
                     .usable_system_audio()
-                    .zip(load_audio)
-                    .map(|(audio, spawn)| {
+                    .filter(|_| load_audio)
+                    .map(|audio| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
                             format!("MultipleSegments {i} System Audio"),
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.system_audio.as_ref()),
-                            spawn,
+                            playback(i)
+                                .and_then(|s| s.system_audio)
+                                .map(|audio| audio.duration),
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
@@ -2606,6 +2613,21 @@ mod tests {
         assert_eq!(*rx.borrow_and_update(), scrub_request(10));
     }
 
+    #[test]
+    fn short_or_unknown_tracks_keep_the_ordinary_loader() {
+        for duration in [
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(0.0),
+            Some(29.99),
+        ] {
+            assert!(!track_playback_reads(duration));
+        }
+        assert!(track_playback_reads(Some(30.0)));
+        assert!(track_playback_reads(Some(1_200.0)));
+    }
+
     #[tokio::test]
     async fn completed_pcm_loader_reuses_arc_without_opening_a_missing_file() {
         let audio = crate::completed_audio::tests::audio();
@@ -2613,7 +2635,7 @@ mod tests {
             "not-created/audio.m4a".into(),
             "cached".into(),
             Some(&audio),
-            AudioLoader::spawn_for_playback,
+            Some(120.0),
         );
         let loaded = loader.get().await.unwrap().unwrap();
         assert!(Arc::ptr_eq(&loaded, &audio));
@@ -2621,7 +2643,7 @@ mod tests {
             "not-created/audio.m4a".into(),
             "ordinary".into(),
             None,
-            AudioLoader::spawn_for_playback,
+            None,
         );
         assert!(missing.get().await.is_err());
     }
