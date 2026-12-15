@@ -5,6 +5,7 @@ mod fragment_metadata;
 mod fragment_prefix;
 pub mod fragmented_audio;
 pub mod fragmented_mp4;
+pub mod manifest_cadence;
 pub mod mov;
 pub mod mp4;
 pub mod ogg;

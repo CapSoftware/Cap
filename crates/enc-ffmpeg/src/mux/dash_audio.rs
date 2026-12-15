@@ -1,4 +1,5 @@
 use super::fragment_metadata::read_fragment_metadata;
+use super::manifest_cadence::InProgressManifestCadence;
 use crate::audio::aac::{AACEncoder, AACEncoderError};
 use crate::mux::segmented_stream::{
     SegmentCompletedEvent, SegmentMediaType, SegmentSender, notify_segment,
@@ -71,6 +72,7 @@ struct AudioSegmentMux {
 
     segment_tx: SegmentSender,
     init_notified: bool,
+    manifest_cadence: InProgressManifestCadence,
 }
 
 impl MuxTarget for AudioSegmentMux {
@@ -243,6 +245,7 @@ impl DashAudioSegmentEncoder {
             frames_since_segment_scan: 0,
             segment_tx: SegmentSender::default(),
             init_notified: false,
+            manifest_cadence: InProgressManifestCadence::default(),
         };
         let segment_tx = mux.segment_tx.clone();
 
@@ -399,6 +402,15 @@ impl AudioSegmentMux {
         }
 
         if self.current_index != first_index {
+            self.maybe_write_in_progress_manifest();
+        }
+    }
+
+    fn maybe_write_in_progress_manifest(&self) {
+        if self
+            .manifest_cadence
+            .should_write(self.completed_segments.len())
+        {
             self.write_in_progress_manifest();
         }
     }
@@ -418,6 +430,8 @@ impl AudioSegmentMux {
     }
 
     fn write_in_progress_manifest(&self) {
+        self.manifest_cadence
+            .record_write(self.completed_segments.len());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -1017,5 +1031,51 @@ mod tests {
 
         assert!(manifest["is_complete"].as_bool().unwrap());
         assert!(manifest["total_duration"].is_number());
+    }
+
+    #[test]
+    fn dash_audio_in_progress_manifest_stays_valid_and_final_lists_all_segments() {
+        ffmpeg::init().ok();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = DashAudioSegmentEncoder::init(
+            base_path.clone(),
+            test_audio_info(),
+            DashAudioSegmentEncoderConfig {
+                segment_duration: Duration::from_millis(100),
+            },
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        let mut sample_offset = 0u64;
+        for i in 0..200 {
+            let frame = create_test_audio_frame(1024, sample_offset);
+            sample_offset += 1024;
+            encoder
+                .queue_frame(frame, Duration::from_millis(i * 21))
+                .unwrap();
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            assert_eq!(manifest["is_complete"], false);
+            let segments = manifest["segments"].as_array().unwrap();
+            assert!(segments.last().unwrap()["is_complete"] == false);
+        }
+        let completed = encoder.completed_segments().len();
+        assert!(completed >= 2);
+        encoder
+            .finish_with_timestamp(Duration::from_millis(200 * 21))
+            .unwrap();
+        let completed = encoder.completed_segments().len();
+        let final_manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(final_manifest["is_complete"], true);
+        let segments = final_manifest["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), completed);
+        assert!(
+            segments
+                .iter()
+                .all(|segment| segment["is_complete"] == true)
+        );
+        assert!(final_manifest["total_duration"].as_f64().unwrap() > 0.0);
     }
 }

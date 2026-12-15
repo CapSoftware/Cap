@@ -1,4 +1,5 @@
 use super::fragment_metadata::read_fragment_metadata;
+use super::manifest_cadence::InProgressManifestCadence;
 use super::write_behind::{MuxSink, MuxTarget, PendingFinish};
 use cap_media_info::VideoInfo;
 use ffmpeg::{format, frame};
@@ -214,6 +215,61 @@ pub(crate) fn notify_segment(sender: &SegmentSender, event: SegmentCompletedEven
     }
 }
 
+#[cfg(test)]
+mod manifest_metrics {
+    use std::cell::Cell;
+
+    #[derive(Debug, Default, Clone, Copy)]
+    pub(super) struct ManifestWriteMetrics {
+        pub manifest_writes: u64,
+        pub entries_serialized: u64,
+        pub bytes_written: u64,
+        pub fsyncs: u64,
+    }
+
+    std::thread_local! {
+        static METRICS: Cell<ManifestWriteMetrics> = const {
+            Cell::new(ManifestWriteMetrics {
+                manifest_writes: 0,
+                entries_serialized: 0,
+                bytes_written: 0,
+                fsyncs: 0,
+            })
+        };
+    }
+
+    fn update(f: impl FnOnce(&mut ManifestWriteMetrics)) {
+        METRICS.with(|metrics| {
+            let mut value = metrics.get();
+            f(&mut value);
+            metrics.set(value);
+        });
+    }
+
+    pub(super) fn reset() {
+        METRICS.with(|metrics| metrics.set(ManifestWriteMetrics::default()));
+    }
+
+    pub(super) fn snapshot() -> ManifestWriteMetrics {
+        METRICS.with(Cell::get)
+    }
+
+    pub(super) fn record_manifest_write(entries: usize) {
+        update(|metrics| {
+            metrics.manifest_writes += 1;
+            metrics.entries_serialized += entries as u64;
+        });
+    }
+
+    pub(super) fn record_bytes(bytes: usize) {
+        update(|metrics| metrics.bytes_written += bytes as u64);
+    }
+
+    pub(super) fn record_fsync() {
+        update(|metrics| metrics.fsyncs += 1);
+    }
+}
+
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     atomic_write_json_unless(path, data, || false)
 }
@@ -229,9 +285,13 @@ fn atomic_write_json_unless<T: Serialize>(
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    #[cfg(test)]
+    manifest_metrics::record_bytes(json.len());
 
     let mut file = std::fs::File::create(&temp_path)?;
     file.write_all(json.as_bytes())?;
+    #[cfg(test)]
+    manifest_metrics::record_fsync();
     file.sync_all()?;
 
     if cancelled() {
@@ -246,12 +306,15 @@ fn atomic_write_json_unless<T: Serialize>(
 
     if let Some(parent) = path.parent()
         && let Ok(dir) = std::fs::File::open(parent)
-        && let Err(e) = dir.sync_all()
     {
-        tracing::warn!(
-            "Directory fsync failed after rename for {}: {e}",
-            parent.display()
-        );
+        #[cfg(test)]
+        manifest_metrics::record_fsync();
+        if let Err(e) = dir.sync_all() {
+            tracing::warn!(
+                "Directory fsync failed after rename for {}: {e}",
+                parent.display()
+            );
+        }
     }
 
     Ok(())
@@ -340,6 +403,7 @@ struct SegmentLedger {
     segment_tx: SegmentSender,
     init_notified: bool,
     cancelled: Arc<AtomicBool>,
+    manifest_cadence: InProgressManifestCadence,
 }
 
 impl MuxTarget for SegmentMux {
@@ -945,6 +1009,7 @@ impl SegmentedVideoEncoder {
                 segment_tx: segment_tx.clone(),
                 init_notified: false,
                 cancelled: Arc::default(),
+                manifest_cadence: InProgressManifestCadence::default(),
             }),
             initial_manifest_pending: true,
             encoder_tail_lost: false,
@@ -1547,6 +1612,15 @@ impl SegmentLedger {
         let first_index = self.current_index;
         self.collect_pending_segments();
         if self.current_index != first_index && !self.is_cancelled() {
+            self.maybe_write_in_progress_manifest();
+        }
+    }
+
+    fn maybe_write_in_progress_manifest(&self) {
+        if self
+            .manifest_cadence
+            .should_write(self.completed_segments.len())
+        {
             self.write_in_progress_manifest();
         }
     }
@@ -1599,6 +1673,8 @@ impl SegmentLedger {
     }
 
     fn write_in_progress_manifest(&self) {
+        self.manifest_cadence
+            .record_write(self.completed_segments.len());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -1640,6 +1716,8 @@ impl SegmentLedger {
             encoder_tail_lost: false,
         };
 
+        #[cfg(test)]
+        manifest_metrics::record_manifest_write(manifest.segments.len());
         let manifest_path = self.base_path.join("manifest.json");
         if let Err(e) = atomic_write_json_unless(&manifest_path, &manifest, || self.is_cancelled())
         {
@@ -1812,6 +1890,8 @@ impl SegmentLedger {
             encoder_tail_lost,
         };
 
+        #[cfg(test)]
+        manifest_metrics::record_manifest_write(manifest.segments.len());
         let manifest_path = self.base_path.join("manifest.json");
         atomic_write_json(&manifest_path, &manifest)
     }
@@ -4554,5 +4634,441 @@ mod tests {
         let mut probe = SinkProbe::new(&mut rejecting);
         assert!(probe.write_packet(ffmpeg::Packet::copy(b"no")).is_err());
         assert!(probe.failed);
+    }
+
+    fn synthetic_ledger(base_path: PathBuf) -> SegmentLedger {
+        SegmentLedger {
+            base_path,
+            current_index: 1,
+            completed_segments: Vec::new(),
+            codec_info: CodecInfo {
+                width: 1920,
+                height: 1080,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                time_base_num: 1,
+                time_base_den: 1_000_000,
+                pixel_format: "NV12".into(),
+            },
+            segment_tx: SegmentSender::default(),
+            init_notified: true,
+            cancelled: Arc::default(),
+            manifest_cadence: InProgressManifestCadence::default(),
+        }
+    }
+
+    fn synthetic_segment(base_path: &Path, index: u32) -> VideoSegmentInfo {
+        VideoSegmentInfo {
+            path: base_path.join(format!("segment_{index:03}.m4s")),
+            index,
+            duration: Duration::from_micros(1_500_000 + u64::from(index) * 1_017),
+            file_size: Some(42_000 + u64::from(index) * 331),
+        }
+    }
+
+    fn eager_write_in_progress_manifest(ledger: &SegmentLedger) {
+        let mut segments: Vec<SegmentEntry> = ledger
+            .completed_segments
+            .iter()
+            .map(|s| SegmentEntry {
+                path: s
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                index: s.index,
+                duration: s.duration.as_secs_f64(),
+                is_complete: true,
+                file_size: s.file_size,
+            })
+            .collect();
+
+        segments.push(SegmentEntry {
+            path: ledger
+                .current_segment_path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            index: ledger.current_index,
+            duration: 0.0,
+            is_complete: false,
+            file_size: None,
+        });
+
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            manifest_type: "m4s_segments",
+            init_segment: Some(INIT_SEGMENT_NAME.to_string()),
+            codec_info: Some(ledger.codec_info.clone()),
+            segments,
+            total_duration: None,
+            is_complete: false,
+            encoder_tail_lost: false,
+        };
+
+        #[cfg(test)]
+        manifest_metrics::record_manifest_write(manifest.segments.len());
+        let manifest_path = ledger.base_path.join("manifest.json");
+        atomic_write_json_unless(&manifest_path, &manifest, || ledger.is_cancelled()).unwrap();
+    }
+
+    fn completed_count_in_manifest(path: &Path) -> usize {
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        manifest["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|segment| segment["is_complete"].as_bool().unwrap_or(false))
+            .count()
+    }
+
+    #[test]
+    fn throttled_in_progress_manifests_match_eager_manifest_and_final_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let eager_dir = temp.path().join("eager");
+        let throttled_dir = temp.path().join("throttled");
+        std::fs::create_dir_all(&eager_dir).unwrap();
+        std::fs::create_dir_all(&throttled_dir).unwrap();
+
+        let mut eager = synthetic_ledger(eager_dir.clone());
+        let mut throttled = synthetic_ledger(throttled_dir.clone());
+        eager_write_in_progress_manifest(&eager);
+        throttled.write_in_progress_manifest();
+
+        let mut written_at = Vec::new();
+        for index in 1..=64u32 {
+            eager
+                .completed_segments
+                .push(synthetic_segment(&eager_dir, index));
+            eager.current_index = index + 1;
+            throttled
+                .completed_segments
+                .push(synthetic_segment(&throttled_dir, index));
+            throttled.current_index = index + 1;
+
+            eager_write_in_progress_manifest(&eager);
+            let before = std::fs::read(throttled_dir.join("manifest.json")).unwrap();
+            throttled.maybe_write_in_progress_manifest();
+            let after = std::fs::read(throttled_dir.join("manifest.json")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_slice(&after).unwrap();
+            assert_eq!(manifest["is_complete"], false);
+            let segments = manifest["segments"].as_array().unwrap();
+            for (position, segment) in segments.iter().enumerate() {
+                let expected_index = position as u32 + 1;
+                assert_eq!(segment["index"], expected_index);
+                assert_eq!(segment["path"], format!("segment_{expected_index:03}.m4s"));
+                if position + 1 == segments.len() {
+                    assert_eq!(segment["is_complete"], false);
+                    assert_eq!(segment["duration"], 0.0);
+                    assert!(segment.get("file_size").is_none());
+                } else {
+                    assert_eq!(segment["is_complete"], true);
+                    assert!(segment["file_size"].as_u64().is_some());
+                }
+            }
+            if after != before {
+                assert_eq!(
+                    after,
+                    std::fs::read(eager_dir.join("manifest.json")).unwrap()
+                );
+                assert_eq!(segments.len(), index as usize + 1);
+                written_at.push(index);
+            } else {
+                assert!(segments.len() <= index as usize);
+            }
+        }
+        assert_eq!(written_at, [1, 2, 4, 8, 16, 32, 64]);
+
+        eager.finalize_manifest(false).unwrap();
+        throttled.finalize_manifest(false).unwrap();
+        let final_bytes = std::fs::read(throttled_dir.join("manifest.json")).unwrap();
+        assert_eq!(
+            final_bytes,
+            std::fs::read(eager_dir.join("manifest.json")).unwrap()
+        );
+        let expected_total: Duration = throttled
+            .completed_segments
+            .iter()
+            .map(|segment| segment.duration)
+            .sum();
+        let expected = Manifest {
+            version: MANIFEST_VERSION,
+            manifest_type: "m4s_segments",
+            init_segment: Some(INIT_SEGMENT_NAME.to_string()),
+            codec_info: Some(throttled.codec_info.clone()),
+            segments: throttled
+                .completed_segments
+                .iter()
+                .map(|segment| SegmentEntry {
+                    path: segment
+                        .path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    index: segment.index,
+                    duration: segment.duration.as_secs_f64(),
+                    is_complete: true,
+                    file_size: segment.file_size,
+                })
+                .collect(),
+            total_duration: Some(expected_total.as_secs_f64()),
+            is_complete: true,
+            encoder_tail_lost: false,
+        };
+        assert_eq!(
+            final_bytes,
+            serde_json::to_string_pretty(&expected).unwrap().as_bytes()
+        );
+    }
+
+    fn queue_cutting_frames(
+        encoder: &mut SegmentedVideoEncoder,
+        start_frame: u64,
+        stop: impl Fn(usize) -> bool,
+    ) -> u64 {
+        let mut frame_index = start_frame;
+        while !stop(encoder.completed_segments().len()) && frame_index < start_frame + 600 {
+            let mut frame = create_test_frame(320, 240);
+            if frame_index.is_multiple_of(3) {
+                frame.set_kind(ffmpeg::picture::Type::I);
+            }
+            encoder
+                .queue_frame(frame, Duration::from_micros(frame_index * 33_333))
+                .unwrap();
+            frame_index += 1;
+        }
+        frame_index
+    }
+
+    #[test]
+    fn encoder_manifest_survives_crash_keeps_valid_intermediate_reads_and_finalizes_exact_bytes() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+
+        let crashed_dir = temp.path().join("crashed");
+        let mut crashed = SegmentedVideoEncoder::init_libx264(
+            crashed_dir.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_millis(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_path = crashed_dir.join("manifest.json");
+        let initial_manifest = std::fs::read(&manifest_path).unwrap();
+        let mut frame_index = 0u64;
+        let mut intermediate_reads = 0;
+        while crashed.completed_segments().len() < 3 && frame_index < 600 {
+            let mut frame = create_test_frame(320, 240);
+            if frame_index.is_multiple_of(3) {
+                frame.set_kind(ffmpeg::picture::Type::I);
+            }
+            crashed
+                .queue_frame(frame, Duration::from_micros(frame_index * 33_333))
+                .unwrap();
+            frame_index += 1;
+            let bytes = std::fs::read(&manifest_path).unwrap();
+            let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(manifest["is_complete"], false);
+            intermediate_reads += 1;
+        }
+        let completed_before_drop = crashed.completed_segments().len();
+        assert!(completed_before_drop >= 3);
+        assert!(intermediate_reads > 0);
+        drop(crashed);
+        let crashed_manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        assert_ne!(crashed_manifest_bytes, initial_manifest);
+        let crashed_manifest: serde_json::Value =
+            serde_json::from_slice(&crashed_manifest_bytes).unwrap();
+        assert_eq!(crashed_manifest["is_complete"], false);
+        let crashed_segments = crashed_manifest["segments"].as_array().unwrap();
+        for (position, segment) in crashed_segments.iter().enumerate() {
+            let index = position as u32 + 1;
+            assert_eq!(segment["index"], index);
+            if position + 1 == crashed_segments.len() {
+                assert_eq!(segment["is_complete"], false);
+            } else {
+                assert_eq!(segment["is_complete"], true);
+            }
+        }
+        assert!(!crashed_dir.join("manifest.json.tmp").exists());
+
+        let final_dir = temp.path().join("final");
+        let mut final_encoder = SegmentedVideoEncoder::init_libx264(
+            final_dir.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_millis(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        queue_cutting_frames(&mut final_encoder, 0, |completed| completed >= 3);
+        final_encoder.finish().unwrap();
+        let completed = final_encoder.completed_segments();
+        let manifest_bytes = std::fs::read(final_dir.join("manifest.json")).unwrap();
+        let expected_total: Duration = completed.iter().map(|segment| segment.duration).sum();
+        let expected = Manifest {
+            version: MANIFEST_VERSION,
+            manifest_type: "m4s_segments",
+            init_segment: Some(INIT_SEGMENT_NAME.to_string()),
+            codec_info: Some(CodecInfo {
+                width: 320,
+                height: 240,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                time_base_num: 1,
+                time_base_den: 1_000_000,
+                pixel_format: "NV12".into(),
+            }),
+            segments: completed
+                .iter()
+                .map(|segment| SegmentEntry {
+                    path: segment
+                        .path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    index: segment.index,
+                    duration: segment.duration.as_secs_f64(),
+                    is_complete: true,
+                    file_size: segment.file_size,
+                })
+                .collect(),
+            total_duration: Some(expected_total.as_secs_f64()),
+            is_complete: true,
+            encoder_tail_lost: false,
+        };
+        assert_eq!(
+            manifest_bytes,
+            serde_json::to_string_pretty(&expected).unwrap().as_bytes()
+        );
+    }
+
+    #[test]
+    fn finish_error_publishes_the_latest_in_progress_manifest() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_millis(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        let mut frame_index = 0;
+        while frame_index < 600 {
+            let mut frame = create_test_frame(320, 240);
+            if frame_index % 3 == 0 {
+                frame.set_kind(ffmpeg::picture::Type::I);
+            }
+            encoder
+                .queue_frame(frame, Duration::from_micros(frame_index * 33_333))
+                .unwrap();
+            frame_index += 1;
+            let completed = encoder.completed_segments().len();
+            if completed >= 5 && completed_count_in_manifest(&manifest_path) < completed {
+                break;
+            }
+        }
+        let stale_count = completed_count_in_manifest(&manifest_path);
+        let completed_before_finish = encoder.completed_segments().len();
+        assert!(
+            completed_before_finish >= 5,
+            "expected enough segments to skip an in-progress manifest write"
+        );
+        assert!(
+            stale_count < completed_before_finish,
+            "expected the last in-progress write to be throttled"
+        );
+
+        let dash_manifest = base_path.join("dash_manifest.mpd");
+        std::fs::remove_file(&dash_manifest).unwrap();
+        std::fs::create_dir(&dash_manifest).unwrap();
+        assert!(encoder.finish().is_err());
+
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["is_complete"], false);
+        let segments = manifest["segments"].as_array().unwrap();
+        let complete_count = segments
+            .iter()
+            .filter(|segment| segment["is_complete"].as_bool() == Some(true))
+            .count();
+        let completed_after_finish = encoder.completed_segments().len();
+        assert_eq!(complete_count, completed_after_finish);
+        assert!(complete_count > stale_count);
+        assert_eq!(segments.len(), complete_count + 1);
+        assert_eq!(segments.last().unwrap()["is_complete"], false);
+    }
+
+    #[test]
+    #[ignore = "release manifest scaling benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_in_progress_manifest_scaling() {
+        for segments in [1_000u32, 1_800] {
+            let run = |legacy: bool| {
+                let dir = tempfile::tempdir().unwrap();
+                let base_path = dir.path().to_path_buf();
+                let mut ledger = synthetic_ledger(base_path.clone());
+                manifest_metrics::reset();
+                let started = Instant::now();
+                if legacy {
+                    eager_write_in_progress_manifest(&ledger);
+                } else {
+                    ledger.write_in_progress_manifest();
+                }
+                for index in 1..=segments {
+                    ledger
+                        .completed_segments
+                        .push(synthetic_segment(&base_path, index));
+                    ledger.current_index = index + 1;
+                    if index < segments {
+                        if legacy {
+                            eager_write_in_progress_manifest(&ledger);
+                        } else {
+                            ledger.maybe_write_in_progress_manifest();
+                        }
+                    }
+                }
+                ledger.finalize_manifest(false).unwrap();
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let metrics = manifest_metrics::snapshot();
+                let final_bytes = std::fs::read(base_path.join("manifest.json")).unwrap();
+                (metrics, elapsed_ms, final_bytes)
+            };
+            let (before, before_ms, before_final) = run(true);
+            let (after, after_ms, after_final) = run(false);
+            assert_eq!(before_final, after_final);
+            println!(
+                "segments={segments} BEFORE(HEAD): writes={} time_ms={before_ms:.3} entries_serialized={} bytes_written={} fsyncs={}",
+                before.manifest_writes,
+                before.entries_serialized,
+                before.bytes_written,
+                before.fsyncs
+            );
+            println!(
+                "segments={segments} AFTER: writes={} time_ms={after_ms:.3} entries_serialized={} bytes_written={} fsyncs={}",
+                after.manifest_writes, after.entries_serialized, after.bytes_written, after.fsyncs
+            );
+            println!(
+                "segments={segments} speedup: time={:.1}x entries={:.1}x bytes={:.1}x fsyncs={:.1}x",
+                before_ms / after_ms,
+                before.entries_serialized as f64 / after.entries_serialized as f64,
+                before.bytes_written as f64 / after.bytes_written as f64,
+                before.fsyncs as f64 / after.fsyncs as f64
+            );
+            assert!(after.entries_serialized <= u64::from(segments) * 3);
+            assert!(after.fsyncs <= 2 * (u32::BITS - segments.leading_zeros() + 2) as u64);
+        }
     }
 }
