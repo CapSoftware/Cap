@@ -931,8 +931,12 @@ fn noisy_pixelate(
     let out_stride = width as usize * 4;
     let mut raw = vec![0u8; out_stride * height as usize];
     let mut by = 0;
-    while by < height {
+    while by < height && width > 0 {
         let bh = block.min(height - by);
+        let start = by as usize * out_stride;
+        let band = &mut raw[start..start + bh as usize * out_stride];
+        let (first, rest) = band.split_at_mut(out_stride);
+        let first = first.as_chunks_mut::<4>().0;
         let mut bx = 0;
         while bx < width {
             let bw = block.min(width - bx);
@@ -960,18 +964,11 @@ fn noisy_pixelate(
             let count = u64::from(bw * bh).max(1);
             let average = sum.map(|total| (total / count) as i32);
             let color = noisy_color(average, seed, (bx / block, by / block), amplitude);
-            let dst_x_start = bx as usize * 4;
-            let dst_x_end = dst_x_start + bw as usize * 4;
-            for y in by..by + bh {
-                let row_start = y as usize * out_stride;
-                for px in raw[row_start + dst_x_start..row_start + dst_x_end]
-                    .as_chunks_mut::<4>()
-                    .0
-                {
-                    *px = color;
-                }
-            }
+            first[bx as usize..(bx + bw) as usize].fill(color);
             bx += block;
+        }
+        for row in rest.chunks_exact_mut(out_stride) {
+            row.copy_from_slice(first.as_flattened());
         }
         by += block;
     }
@@ -1027,6 +1024,25 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn noisy_pixelate_repeats_partial_blocks_at_the_region_edges() {
+        let rgba = gradient(32, 24);
+        let image = noisy_pixelate(&rgba, 32 * 4, (3, 2, 19, 13), 8, 7, 0);
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let left = x / 8 * 8;
+            let top = y / 8 * 8;
+            let right = (left + 8).min(19);
+            let bottom = (top + 8).min(13);
+            let red = (3 + left..3 + right).map(|x| x * 7).sum::<u32>() / (right - left);
+            let green = (2 + top..2 + bottom).map(|y| y * 5).sum::<u32>() / (bottom - top);
+            assert_eq!(
+                pixel.0,
+                noisy_color([red as i32, green as i32, 90, 255], 7, (x / 8, y / 8), 0)
+            );
+        }
+        assert!(noisy_pixelate(&rgba, 32 * 4, (3, 2, 0, 13), 8, 7, 0).is_empty());
     }
 
     #[test]
