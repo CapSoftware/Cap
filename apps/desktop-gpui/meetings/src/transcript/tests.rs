@@ -1033,6 +1033,50 @@ fn jsonl_round_trip_with_edits() {
 }
 
 #[test]
+fn replay_keeps_edit_order_when_repairs_arrive_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    let put = |utterance| LogLine::Upsert { utterance };
+    let lines = vec![
+        put(timed("call", Source::System, 1120, "Can you hear us?", 200)),
+        put(utt("late", Source::System, 5000, 5400, "last", true)),
+        put(timed(
+            "mic",
+            Source::Mic,
+            1000,
+            "Can you hear us? Yes.",
+            200,
+        )),
+        LogLine::TrimEcho {
+            mic: "mic".into(),
+            call: "call".into(),
+        },
+        LogLine::Delete {
+            ids: vec!["call".into(), "call".into(), "missing".into()],
+        },
+        put(utt("mic", Source::Mic, 0, 200, "stale", false)),
+        put(utt("call", Source::Mic, 1800, 1900, "new", true)),
+        put(utt("late", Source::System, 1800, 1700, "retimed", true)),
+        LogLine::Speakers {
+            assign: vec![("mic".into(), 4)],
+        },
+    ];
+    append_jsonl(&path, &lines).unwrap();
+    let mut live = Transcript::new();
+    for line in lines {
+        live.apply(line);
+    }
+    let (loaded, report) = Transcript::load_jsonl(&path).unwrap();
+    assert_eq!(report.skipped, 0);
+    assert_eq!(loaded, live);
+    assert_eq!(ids(&loaded), ["call", "mic", "late"]);
+    assert_eq!(loaded.get("mic").unwrap().text, "Yes.");
+    for line in live.utterances() {
+        assert_eq!(loaded.get(&line.id), Some(line));
+    }
+}
+
+#[test]
 fn loader_tolerates_torn_lines_unknown_fields_and_ops() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcript.jsonl");
