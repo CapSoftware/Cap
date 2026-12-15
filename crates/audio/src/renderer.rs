@@ -83,11 +83,7 @@ pub fn render_audio<T: AudioSampleSource>(
             && let Some(input) = track.data.sample_slice(first..end)
             && input.len() == out.len()
         {
-            let mut index = 0;
-            while index < out.len() {
-                out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
-                index += 1;
-            }
+            scale_clamp_stereo(input, out, gain);
             return samples;
         }
     }
@@ -119,15 +115,13 @@ pub fn render_audio<T: AudioSampleSource>(
         match track.data.channels() {
             1 => {
                 if let Some(input) = track.data.sample_slice(first..first + count) {
-                    for (sample, frame) in input.iter().zip(output.chunks_exact_mut(2)) {
-                        frame[0] += sample * 0.707 * gain;
-                        frame[1] += sample * 0.707 * gain;
-                    }
+                    mix_mono_slice(input, output, count, gain);
                 } else {
                     for (index, frame) in output.chunks_exact_mut(2).enumerate() {
                         if let Some(sample) = track.data.sample(first + index) {
-                            frame[0] += sample * 0.707 * gain;
-                            frame[1] += sample * 0.707 * gain;
+                            let sample = sample * 0.707 * gain;
+                            frame[0] += sample;
+                            frame[1] += sample;
                         }
                     }
                 }
@@ -158,9 +152,7 @@ pub fn render_audio<T: AudioSampleSource>(
             _ => {}
         }
     }
-    for sample in out {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
+    clamp_unit_slice(out);
 
     samples
 }
@@ -189,11 +181,78 @@ fn try_render_single_mono<T: AudioSampleSource>(
         return false;
     }
     let gain = gain_for_db(track.gain);
+    scale_clamp_mono_to_stereo(input, out, gain);
+    true
+}
+
+#[inline(always)]
+fn scale_clamp_stereo(input: &[f32], out: &mut [f32], gain: f32) {
+    #[cfg(target_arch = "x86_64")]
+    if input.len() >= 8 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; slices have equal lengths.
+        unsafe {
+            avx2::scale_clamp_stereo(input, out, gain);
+        }
+        return;
+    }
+    let mut index = 0;
+    while index < out.len() {
+        out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
+        index += 1;
+    }
+}
+
+#[inline(always)]
+fn scale_clamp_mono_to_stereo(input: &[f32], out: &mut [f32], gain: f32) {
+    #[cfg(target_arch = "x86_64")]
+    if input.len() >= 8 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; `out.len() == input.len() * 2`.
+        unsafe {
+            avx2::scale_clamp_mono_to_stereo(input, out, gain);
+        }
+        return;
+    }
     for (sample, frame) in input.iter().zip(out.chunks_exact_mut(2)) {
         let sample = (0.0 + sample * 0.707 * gain).clamp(-1.0, 1.0);
-        frame.fill(sample);
+        frame[0] = sample;
+        frame[1] = sample;
     }
-    true
+}
+
+#[inline(always)]
+fn clamp_unit_slice(out: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if out.len() >= 8 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above.
+        unsafe {
+            avx2::clamp_unit_slice(out);
+        }
+        return;
+    }
+    for sample in out {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+}
+
+#[inline(always)]
+fn mix_mono_slice(input: &[f32], output: &mut [f32], frames: usize, gain: f32) {
+    let frames = frames.min(input.len()).min(output.len() / 2);
+    #[cfg(target_arch = "x86_64")]
+    if frames >= 8 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; `frames <= input.len()` and `frames * 2 <= output.len()`.
+        unsafe {
+            avx2::mix_mono_slice(&input[..frames], &mut output[..frames * 2], gain);
+        }
+        return;
+    }
+    for (sample, frame) in input[..frames]
+        .iter()
+        .zip(output[..frames * 2].chunks_exact_mut(2))
+    {
+        let sample = sample * 0.707 * gain;
+        frame[0] += sample;
+        frame[1] += sample;
+    }
 }
 
 #[inline(always)]
@@ -207,6 +266,14 @@ fn mix_stereo_slice(
     let frames = frames.min(input.len() / 2).min(output.len() / 2);
     match mode {
         StereoMode::Stereo => {
+            #[cfg(target_arch = "x86_64")]
+            if frames >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability verified above; both slices have at least `frames * 2` elements.
+                unsafe {
+                    avx2::mix_stereo_slice(&input[..frames * 2], &mut output[..frames * 2], gain);
+                }
+                return;
+            }
             let mut index = 0;
             while index < frames {
                 let base = index * 2;
@@ -257,6 +324,140 @@ fn gain_for_db(db: f32) -> f32 {
 }
 fn db_to_linear(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn scale_clamp_stereo(input: &[f32], out: &mut [f32], gain: f32) {
+        let len = input.len().min(out.len());
+        let v_gain = _mm256_set1_ps(gain);
+        let v_zero = _mm256_setzero_ps();
+        let v_neg_one = _mm256_set1_ps(-1.0);
+        let v_pos_one = _mm256_set1_ps(1.0);
+        let mut i = 0;
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
+        while i + 8 <= len {
+            let x = unsafe { _mm256_loadu_ps(src.add(i)) };
+            let scaled = _mm256_add_ps(v_zero, _mm256_mul_ps(x, v_gain));
+            let clamped = _mm256_min_ps(v_pos_one, _mm256_max_ps(v_neg_one, scaled));
+            unsafe { _mm256_storeu_ps(dst.add(i), clamped) };
+            i += 8;
+        }
+        while i < len {
+            out[i] = (0.0 + input[i] * gain).clamp(-1.0, 1.0);
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn scale_clamp_mono_to_stereo(input: &[f32], out: &mut [f32], gain: f32) {
+        let frames = input.len().min(out.len() / 2);
+        let v_half_sq = _mm256_set1_ps(0.707);
+        let v_gain = _mm256_set1_ps(gain);
+        let v_zero = _mm256_setzero_ps();
+        let v_neg_one = _mm256_set1_ps(-1.0);
+        let v_pos_one = _mm256_set1_ps(1.0);
+        let mut i = 0;
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
+        while i + 8 <= frames {
+            let x = unsafe { _mm256_loadu_ps(src.add(i)) };
+            let scaled = _mm256_add_ps(v_zero, _mm256_mul_ps(_mm256_mul_ps(x, v_half_sq), v_gain));
+            let clamped = _mm256_min_ps(v_pos_one, _mm256_max_ps(v_neg_one, scaled));
+            let lo = _mm256_unpacklo_ps(clamped, clamped);
+            let hi = _mm256_unpackhi_ps(clamped, clamped);
+            let out0 = _mm256_permute2f128_ps(lo, hi, 0x20);
+            let out1 = _mm256_permute2f128_ps(lo, hi, 0x31);
+            unsafe {
+                _mm256_storeu_ps(dst.add(i * 2), out0);
+                _mm256_storeu_ps(dst.add(i * 2 + 8), out1);
+            }
+            i += 8;
+        }
+        while i < frames {
+            let sample = (0.0 + input[i] * 0.707 * gain).clamp(-1.0, 1.0);
+            out[i * 2] = sample;
+            out[i * 2 + 1] = sample;
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn mix_mono_slice(input: &[f32], output: &mut [f32], gain: f32) {
+        let frames = input.len().min(output.len() / 2);
+        let v_half_sq = _mm256_set1_ps(0.707);
+        let v_gain = _mm256_set1_ps(gain);
+        let mut i = 0;
+        let src = input.as_ptr();
+        let dst = output.as_mut_ptr();
+        while i + 8 <= frames {
+            let x = unsafe { _mm256_loadu_ps(src.add(i)) };
+            let scaled = _mm256_mul_ps(_mm256_mul_ps(x, v_half_sq), v_gain);
+            let lo = _mm256_unpacklo_ps(scaled, scaled);
+            let hi = _mm256_unpackhi_ps(scaled, scaled);
+            let dup0 = _mm256_permute2f128_ps(lo, hi, 0x20);
+            let dup1 = _mm256_permute2f128_ps(lo, hi, 0x31);
+            unsafe {
+                let y0 = _mm256_loadu_ps(dst.add(i * 2));
+                let y1 = _mm256_loadu_ps(dst.add(i * 2 + 8));
+                _mm256_storeu_ps(dst.add(i * 2), _mm256_add_ps(y0, dup0));
+                _mm256_storeu_ps(dst.add(i * 2 + 8), _mm256_add_ps(y1, dup1));
+            }
+            i += 8;
+        }
+        while i < frames {
+            let sample = input[i] * 0.707 * gain;
+            output[i * 2] += sample;
+            output[i * 2 + 1] += sample;
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn mix_stereo_slice(input: &[f32], output: &mut [f32], gain: f32) {
+        let len = input.len().min(output.len());
+        let v_gain = _mm256_set1_ps(gain);
+        let mut i = 0;
+        let src = input.as_ptr();
+        let dst = output.as_mut_ptr();
+        while i + 8 <= len {
+            unsafe {
+                let x = _mm256_loadu_ps(src.add(i));
+                let y = _mm256_loadu_ps(dst.add(i));
+                _mm256_storeu_ps(dst.add(i), _mm256_add_ps(y, _mm256_mul_ps(x, v_gain)));
+            }
+            i += 8;
+        }
+        while i < len {
+            output[i] += input[i] * gain;
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn clamp_unit_slice(out: &mut [f32]) {
+        let len = out.len();
+        let v_neg_one = _mm256_set1_ps(-1.0);
+        let v_pos_one = _mm256_set1_ps(1.0);
+        let mut i = 0;
+        let dst = out.as_mut_ptr();
+        while i + 8 <= len {
+            unsafe {
+                let x = _mm256_loadu_ps(dst.add(i));
+                let clamped = _mm256_min_ps(v_pos_one, _mm256_max_ps(v_neg_one, x));
+                _mm256_storeu_ps(dst.add(i), clamped);
+            }
+            i += 8;
+        }
+        while i < len {
+            out[i] = out[i].clamp(-1.0, 1.0);
+            i += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -636,5 +837,158 @@ mod tests {
         // Frames 4..10: short track exhausted -> contributes silence, long track remains.
         assert!((out[4 * 2] - 0.5).abs() < 1e-6);
         assert!((out[9 * 2] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vectorized_mixing_and_clamping_match_scalar_across_vector_and_tail_lengths() {
+        let special = [
+            0.0_f32,
+            -0.0,
+            -2.0,
+            2.0,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_1234),
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.25,
+            -0.25,
+            0.75,
+            -0.75,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            0.125,
+            -0.125,
+        ];
+        let mono_data = AudioData::from_raw_f32(special.to_vec(), 1);
+        let stereo_data =
+            AudioData::from_raw_f32(special.iter().flat_map(|&v| [v, -v]).collect(), 2);
+        for gain in [-6.0_f32, 0.0, 6.0, f32::INFINITY, f32::NAN] {
+            let assert_bits = |actual: &[f32], expected: &[f32]| {
+                assert_eq!(actual.len(), expected.len());
+                for (a, e) in actual.iter().zip(expected) {
+                    if e.is_nan() {
+                        assert!(a.is_nan());
+                    } else {
+                        assert_eq!(a.to_bits(), e.to_bits());
+                    }
+                }
+            };
+
+            let mono_slice = Source {
+                data: &mono_data,
+                slices: true,
+            };
+            let mono_indexed = Source {
+                data: &mono_data,
+                slices: false,
+            };
+            let stereo_slice = Source {
+                data: &stereo_data,
+                slices: true,
+            };
+            let stereo_indexed = Source {
+                data: &stereo_data,
+                slices: false,
+            };
+
+            let mut out_actual = vec![0.0; special.len() * 2];
+            let mut out_expected = vec![0.0; special.len() * 2];
+            render_audio(
+                &[AudioRendererTrack {
+                    data: &mono_slice,
+                    gain,
+                    stereo_mode: StereoMode::Stereo,
+                    offset: 0,
+                }],
+                0,
+                special.len(),
+                0,
+                &mut out_actual,
+            );
+            render_audio(
+                &[AudioRendererTrack {
+                    data: &mono_indexed,
+                    gain,
+                    stereo_mode: StereoMode::Stereo,
+                    offset: 0,
+                }],
+                0,
+                special.len(),
+                0,
+                &mut out_expected,
+            );
+            assert_bits(&out_actual, &out_expected);
+
+            render_audio(
+                &[AudioRendererTrack {
+                    data: &stereo_slice,
+                    gain,
+                    stereo_mode: StereoMode::Stereo,
+                    offset: 0,
+                }],
+                0,
+                special.len(),
+                0,
+                &mut out_actual,
+            );
+            render_audio(
+                &[AudioRendererTrack {
+                    data: &stereo_indexed,
+                    gain,
+                    stereo_mode: StereoMode::Stereo,
+                    offset: 0,
+                }],
+                0,
+                special.len(),
+                0,
+                &mut out_expected,
+            );
+            assert_bits(&out_actual, &out_expected);
+
+            render_audio(
+                &[
+                    AudioRendererTrack {
+                        data: &mono_slice,
+                        gain,
+                        stereo_mode: StereoMode::Stereo,
+                        offset: 0,
+                    },
+                    AudioRendererTrack {
+                        data: &stereo_slice,
+                        gain: -3.0,
+                        stereo_mode: StereoMode::Stereo,
+                        offset: 0,
+                    },
+                ],
+                0,
+                special.len(),
+                0,
+                &mut out_actual,
+            );
+            render_audio(
+                &[
+                    AudioRendererTrack {
+                        data: &mono_indexed,
+                        gain,
+                        stereo_mode: StereoMode::Stereo,
+                        offset: 0,
+                    },
+                    AudioRendererTrack {
+                        data: &stereo_indexed,
+                        gain: -3.0,
+                        stereo_mode: StereoMode::Stereo,
+                        offset: 0,
+                    },
+                ],
+                0,
+                special.len(),
+                0,
+                &mut out_expected,
+            );
+            assert_bits(&out_actual, &out_expected);
+        }
     }
 }
