@@ -2894,9 +2894,9 @@ enum ImportVideoOutput {
 /// Whether the source's H264 stream can go into the project as-is, giving the
 /// editor the same kind of stream the transcode would: 8-bit 4:2:0 at the
 /// square-pixel size the transcode would scale to (so no anamorphic sources),
-/// constant frame rate, no B-frames or rotation, limited-range BT.709, and a
-/// keyframe at least every `KEYFRAME_INTERVAL_SECS` so seeking stays as cheap
-/// as in an encoded import. Untagged sources are re-encoded so the import can
+/// constant frame rate, no B-frames or rotation, limited-range BT.709, no
+/// frames hidden by an edit list, and a keyframe at least every
+/// `KEYFRAME_INTERVAL_SECS` so seeking stays as cheap as in an encoded import. Untagged sources are re-encoded so the import can
 /// choose and tag their matrix.
 fn h264_stream_copy_eligible(
     source_path: &Path,
@@ -2990,6 +2990,14 @@ fn keyframes_within(
         let Some(timestamp) = packet.pts().or(packet.dts()) else {
             return false;
         };
+        // A lossless trim keeps the frames before its cut and hides them with
+        // an edit list; the demuxer hands them over flagged for discard at
+        // negative times. Copied, they would play before the audio starts.
+        let flags = unsafe { (*ffmpeg::packet::Ref::as_ptr(&packet)).flags };
+        let hidden = flags & ffmpeg::ffi::AV_PKT_FLAG_DISCARD != 0;
+        if hidden || timestamp < 0 {
+            return false;
+        }
         match last_keyframe {
             None if !packet.is_key() => return false,
             Some(keyframe) if packet.is_key() && seconds(timestamp - keyframe) > max_gap_secs => {
@@ -5266,6 +5274,58 @@ mod tests {
         assert_eq!(video_packet_data(&strict_copy), video_packet_data(&source));
         let duration = media_duration(&copied).unwrap().as_secs_f64();
         assert!((duration - 2.0).abs() < 0.01, "{duration}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What a lossless trim writes: every packet of `source` shifted back by
+    /// `hidden` frames, so the mp4 muxer keeps them behind an edit list.
+    fn write_trimmed_copy(source: &Path, path: &Path, hidden: i64) {
+        let mut input = avformat::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let frame = frame_duration_ticks(time_base, 25);
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            packet.set_pts(packet.pts().map(|pts| pts - hidden * frame));
+            packet.set_dts(packet.dts().map(|dts| dts - hidden * frame));
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn trimmed_sources_with_hidden_lead_in_frames_are_re_encoded() {
+        let root = temp_dir("trimmed");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let trimmed = root.join("trimmed.mp4");
+        write_trimmed_copy(&source, &trimmed, 10);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+
+        assert!(stream_copy_eligible(&source, 25));
+        assert!(!stream_copy_eligible(&trimmed, 25));
+        assert_eq!(decoded_video_frames(&trimmed), 40);
+
+        let output = root.join("display.mp4");
+        transcode_video(&trimmed, &output, None, &root, &|_| {}, None).unwrap();
+        assert_eq!(decoded_video_frames(&output), 40);
         std::fs::remove_dir_all(root).unwrap();
     }
 
