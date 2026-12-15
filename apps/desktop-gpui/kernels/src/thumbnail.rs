@@ -307,7 +307,6 @@ fn vertical_pass(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], source_row:
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if is_x86_feature_detected!("avx2") {
-        // SAFETY: `avx2` was just detected, and `pixels` covers every tap row.
         unsafe { vertical_pass_avx2(vertical, pixels, rows, source_row) };
         return;
     }
@@ -355,60 +354,7 @@ fn vertical_pass_avx512(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], sour
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 fn vertical_pass_avx2(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], source_row: usize) {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
-    use std::arch::x86_64::*;
-
-    // SAFETY: caller checked `avx2`. Loads stay inside each tap row; four
-    // independent groups hide add latency without changing one lane's sum.
-    unsafe {
-        for (row, taps) in vertical.chunks_exact_mut(source_row).zip(rows) {
-            let mut offset = 0;
-            while offset + 32 <= source_row {
-                let mut sum0 = _mm256_setzero_ps();
-                let mut sum1 = _mm256_setzero_ps();
-                let mut sum2 = _mm256_setzero_ps();
-                let mut sum3 = _mm256_setzero_ps();
-                for (index, &weight) in taps.weights.iter().enumerate() {
-                    let start = (taps.start + index) * source_row + offset;
-                    let raw = _mm256_loadu_si256(pixels.as_ptr().add(start).cast());
-                    let low = _mm256_castsi256_si128(raw);
-                    let high = _mm256_extracti128_si256(raw, 1);
-                    let scale = _mm256_set1_ps(weight);
-                    sum0 = _mm256_add_ps(
-                        sum0,
-                        _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(low)), scale),
-                    );
-                    sum1 = _mm256_add_ps(
-                        sum1,
-                        _mm256_mul_ps(
-                            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128(low, 8))),
-                            scale,
-                        ),
-                    );
-                    sum2 = _mm256_add_ps(
-                        sum2,
-                        _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(high)), scale),
-                    );
-                    sum3 = _mm256_add_ps(
-                        sum3,
-                        _mm256_mul_ps(
-                            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128(high, 8))),
-                            scale,
-                        ),
-                    );
-                }
-                let dest = row.as_mut_ptr().add(offset);
-                _mm256_storeu_ps(dest, sum0);
-                _mm256_storeu_ps(dest.add(8), sum1);
-                _mm256_storeu_ps(dest.add(16), sum2);
-                _mm256_storeu_ps(dest.add(24), sum3);
-                offset += 32;
-            }
-            accumulate_vertical_tail(row, pixels, taps, source_row, offset);
-        }
-    }
+    vertical_pass_portable(vertical, pixels, rows, source_row);
 }
 
 fn accumulate_vertical_tail(
@@ -989,6 +935,14 @@ mod tests {
                     vertical_pass_avx2(&mut avx2, source.as_raw(), &rows, source_row);
                 }
                 assert!(same_bits(&avx2, &portable), "{width}x{height} avx2");
+            }
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx512f") {
+                let mut avx512 = vec![0f32; source_row * target_height as usize];
+                unsafe {
+                    vertical_pass_avx512(&mut avx512, source.as_raw(), &rows, source_row);
+                }
+                assert!(same_bits(&avx512, &portable), "{width}x{height} avx512");
             }
         }
     }
