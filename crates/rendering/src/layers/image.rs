@@ -1390,5 +1390,17 @@ mod tests {
         assert_eq!(levels[0].dimensions(), (16, 8));
         assert_eq!(levels.last().unwrap().dimensions(), (1, 1));
         assert_eq!(levels.len(), 5);
+
+        let odd = RgbaImage::from_fn(15, 9, |x, y| {
+            image::Rgba([(x * 16) as u8, (y * 24) as u8, 120, 255])
+        });
+        let odd_levels = premultiplied_mips(odd, 64);
+        assert_eq!(
+            odd_levels
+                .iter()
+                .map(RgbaImage::dimensions)
+                .collect::<Vec<_>>(),
+            vec![(15, 9), (7, 4), (3, 2), (1, 1)]
+        );
     }
 }
