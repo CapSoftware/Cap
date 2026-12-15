@@ -215,6 +215,7 @@ fn load_composed(bundle: &std::path::Path, edit: &CanvasEdit) -> Option<RgbaImag
 
 impl ScreenshotEditorWindow {
     pub(crate) fn enter_crop_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ruler = Default::default();
         if self.canvas.crop.is_some() || self.canvas.reloading {
             return;
         }

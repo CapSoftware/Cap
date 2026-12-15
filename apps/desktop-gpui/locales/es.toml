@@ -2033,6 +2033,8 @@ prompt = "Elige «Permitir» en el aviso de macOS"
 system_settings = "Esperando a Ajustes del Sistema"
 
 [screenshot_editor]
+measure = "Regla"
+measure_hint = "Arrastra o haz clic · Mayús+clic ↕ · 1–3 escala · Intro para añadir"
 loading_preview = "Cargando vista previa..."
 zoom_in = "Acercar"
 zoom_out = "Alejar"

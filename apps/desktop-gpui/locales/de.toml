@@ -2033,6 +2033,8 @@ prompt = "Wählen Sie „Erlauben“ in der macOS-Abfrage"
 system_settings = "Warten auf die Systemeinstellungen"
 
 [screenshot_editor]
+measure = "Lineal"
+measure_hint = "Ziehen oder Lücke anklicken · Umschalt+Klick ↕ · 1–3 Skala · Enter hinzufügen"
 loading_preview = "Vorschau wird geladen..."
 zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"

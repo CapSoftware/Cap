@@ -1838,7 +1838,7 @@ impl ScreenshotEditorWindow {
             return false;
         }
         // An in-canvas colour pick takes Esc first: it cancels the pick.
-        if self.tool_picking() {
+        if self.ruler.active || self.tool_picking() {
             return false;
         }
         if self.active_popover.is_some() || self.tool_popover_open() {

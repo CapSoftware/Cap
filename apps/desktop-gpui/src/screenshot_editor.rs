@@ -18,6 +18,8 @@
 //! annotation engine itself lives behind the seam in
 //! [`crate::screenshot_annotations`]; sharing and the crop dialog are Phase 3.
 
+mod ruler;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1187,6 +1189,7 @@ pub struct ScreenshotEditorWindow {
     pub(crate) pan: (f32, f32),
     pub(crate) preview_area: BoundsCell,
     pub(crate) viewport: BoundsCell,
+    pub(crate) ruler: ruler::Ruler,
     panning: Option<PanDrag>,
     /// The one cached checkerboard tile the preview paints under everything.
     checker: Option<Arc<RenderImage>>,
@@ -1284,6 +1287,7 @@ impl ScreenshotEditorWindow {
             pan: (0., 0.),
             preview_area: BoundsCell::default(),
             viewport: BoundsCell::default(),
+            ruler: Default::default(),
             panning: None,
             checker: Some(checkerboard_tile()),
 
@@ -2431,6 +2435,10 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ruler.active && event.button == MouseButton::Left && !self.canvas_wants_pan(event) {
+            self.ruler_down(event, cx);
+            return;
+        }
         // The image surface hands the press to the annotation layer first; a
         // press it does not want falls through to the pan, which is what
         // `onBackgroundMouseDown` does over there.
@@ -2464,7 +2472,9 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.annotation_mouse_move(event.position, window, cx) {
+        if self.ruler_move(event.position, cx)
+            || self.annotation_mouse_move(event.position, window, cx)
+        {
             return;
         }
         let Some(drag) = self.panning else {
@@ -2993,7 +3003,10 @@ impl ScreenshotEditorWindow {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let modified = modifiers.platform || modifiers.control;
-        if self.menu.is_none() && self.annotation_key_down(key, modifiers, window, cx) {
+        if self.menu.is_none()
+            && (self.ruler_key(key, modifiers, window, cx)
+                || self.annotation_key_down(key, modifiers, window, cx))
+        {
             cx.stop_propagation();
             return;
         }
@@ -4294,6 +4307,11 @@ impl ScreenshotEditorWindow {
                             this.preview_mouse_down(event, window, cx);
                         }),
                     )
+                    // A quick click can end before the drag layer's first paint.
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| this.ruler_up(event, cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -4386,7 +4404,8 @@ impl ScreenshotEditorWindow {
                                             geometry.scaled,
                                             image_rect,
                                             cx,
-                                        )),
+                                        ))
+                                        .children(self.ruler_layer(geometry.scaled)),
                                 )
                                 .into_any_element(),
                         ),
@@ -4665,6 +4684,10 @@ impl Render for ScreenshotEditorWindow {
         self.canvas_render_tick(window, cx);
         let theme = self.theme;
 
+        let drag_button = self
+            .panning
+            .map(|drag| drag.button)
+            .or(self.ruler.start.map(|_| MouseButton::Left));
         let root = div()
             .id("screenshot-editor-root")
             .track_focus(&self.focus)
@@ -4763,14 +4786,15 @@ impl Render for ScreenshotEditorWindow {
                     }),
                 ))
             })
-            .when_some(self.panning.map(|drag| drag.button), |root, button| {
+            .when_some(drag_button, |root, button| {
                 root.child(ui::Slider::drag_layer_for(
                     "screenshot-pan-drag",
                     button,
                     cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.preview_mouse_move(event, window, cx);
                     }),
-                    cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.ruler_up(event, cx);
                         this.preview_mouse_up(window, cx);
                     }),
                 ))

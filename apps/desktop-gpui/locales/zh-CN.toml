@@ -2033,6 +2033,8 @@ prompt = "在 macOS 提示中选择“允许”"
 system_settings = "正在等待系统设置"
 
 [screenshot_editor]
+measure = "标尺"
+measure_hint = "拖动或点击间隙 · Shift+点击 ↕ · 1–3 倍率 · 回车添加"
 loading_preview = "正在加载预览..."
 zoom_in = "放大"
 zoom_out = "缩小"
