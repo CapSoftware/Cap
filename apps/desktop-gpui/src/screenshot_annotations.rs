@@ -5117,13 +5117,21 @@ fn paint_styled_text(
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
     let offset = tools::shadow_offset(annotation, 1.);
 
-    let measured = if text.is_empty() {
-        0.
+    let fill_line = if text.is_empty() || (editing && look.boxed.is_none()) {
+        None
     } else {
-        f64::from(f32::from(
-            shape_run(text, look.family, look.bold, size, gpui::black(), window).width,
-        )) / f64::from(scale.max(0.001))
+        Some(shape_run(
+            text,
+            look.family,
+            look.bold,
+            size,
+            op_color(look.color),
+            window,
+        ))
     };
+    let measured = fill_line.as_ref().map_or(0., |line| {
+        f64::from(f32::from(line.width)) / f64::from(scale.max(0.001))
+    });
     if let Some((fill, radius)) = look.boxed {
         let width = measured.max(annotation.height * 0.5);
         let rect = tools::text_box(
@@ -5145,10 +5153,12 @@ fn paint_styled_text(
     if editing || text.is_empty() {
         return;
     }
+    let Some(fill_line) = fill_line else {
+        return;
+    };
     let left = origin.x + px(annotation.x as f32 * scale);
     let baseline = origin.y + px(baseline_frame as f32 * scale);
-    let draw = |dx: f64, dy: f64, color: Hsla, window: &mut Window, cx: &mut App| {
-        let line = shape_run(text, look.family, look.bold, size, color, window);
+    let draw = |line: &gpui::ShapedLine, dx: f64, dy: f64, window: &mut Window, cx: &mut App| {
         let _ = line.paint(
             gpui::point(
                 left + px(dx as f32 * scale),
@@ -5163,14 +5173,30 @@ fn paint_styled_text(
     };
     if shadow && look.boxed.is_none() {
         let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
-        draw(offset * 0.35, offset, op_color(([0, 0, 0], alpha)), window, cx);
+        let shadow_line = shape_run(
+            text,
+            look.family,
+            look.bold,
+            size,
+            op_color(([0, 0, 0], alpha)),
+            window,
+        );
+        draw(&shadow_line, offset * 0.35, offset, window, cx);
     }
     if let Some((ring, width)) = look.outline {
+        let outline_line = shape_run(
+            text,
+            look.family,
+            look.bold,
+            size,
+            op_color(ring),
+            window,
+        );
         for (dx, dy) in tools::outline_offsets(width) {
-            draw(dx, dy, op_color(ring), window, cx);
+            draw(&outline_line, dx, dy, window, cx);
         }
     }
-    draw(0., 0., op_color(look.color), window, cx);
+    draw(&fill_line, 0., 0., window, cx);
 }
 
 /// `<text x y+height font-size=height>` (`:879-891`). SVG anchors a line on its
