@@ -384,13 +384,12 @@ pub struct PlaybackHandle {
 }
 
 #[derive(Clone)]
-struct PrefetchRequest {
-    generation: u64,
+struct PlaybackPosition {
     frame: u32,
     hidden_camera: Arc<[Range<f64>]>,
 }
 
-impl PrefetchRequest {
+impl PlaybackPosition {
     fn skip_camera(&self, time: f64, clip_transition: bool) -> bool {
         if clip_transition {
             return false;
@@ -432,17 +431,17 @@ fn hidden_camera_spans(project: &ProjectConfiguration, has_camera: bool) -> Vec<
 }
 
 struct PrefetchControl {
-    requests: watch::Sender<PrefetchRequest>,
+    positions: watch::Sender<PlaybackPosition>,
+    requests: watch::Sender<(u64, u32)>,
     next_generation: Arc<AtomicU64>,
     has_camera: bool,
+    fps: f64,
 }
 
 impl PrefetchControl {
-    fn request(&self, generation: u64, frame: u32) {
-        self.requests.send_modify(|request| {
-            request.generation = generation;
-            request.frame = frame;
-        });
+    fn set_position(&self, frame: u32) {
+        self.positions
+            .send_modify(|position| position.frame = frame);
     }
 
     fn refresh_camera(
@@ -454,19 +453,36 @@ impl PrefetchControl {
         cache: &mut FrameCache,
     ) {
         let spans = hidden_camera_spans(project, self.has_camera);
-        if self.requests.borrow().hidden_camera.as_ref() == spans {
+        let previous = self.positions.borrow().clone();
+        if previous.hidden_camera.as_ref() == spans {
             return;
         }
-        // A live edit can reveal frames already cached, queued or in flight.
-        // Publish the new plan and generation together so stale frames stay out.
-        *generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        buffer.clear();
-        cache.clear();
-        self.requests.send_replace(PrefetchRequest {
-            generation: *generation,
+        let next = PlaybackPosition {
             frame,
             hidden_camera: spans.into(),
-        });
+        };
+        let revealed = |number: u32| {
+            let time = f64::from(number) / self.fps;
+            previous.skip_camera(time, false) && !next.skip_camera(time, false)
+        };
+        let stale = |number, frames: &DecodedSegmentFrames| {
+            frames.segment_has_camera && frames.camera_frame.is_none() && revealed(number)
+        };
+        cache.evict_if(|number, frames| stale(number, &frames.0));
+        buffer.retain(|p| !stale(p.frame_number, &p.segment_frames));
+
+        // A producer holding the old plan can only schedule through its
+        // position's lookahead, including a batch started at a faster speed.
+        let fastest = PreviewSpeed::ALL.into_iter().max().unwrap();
+        let horizon = previous
+            .frame
+            .saturating_add((MAX_PREFETCH_BUFFER_SIZE as f64 * fastest.as_f64()).ceil() as u32);
+        let reset = (frame..=horizon).any(revealed);
+        self.positions.send_replace(next);
+        if reset {
+            *generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = self.requests.send((*generation, frame));
+        }
     }
 }
 
@@ -701,11 +717,6 @@ impl FrameCache {
         }
     }
 
-    fn clear(&mut self) {
-        self.cache.clear();
-        self.cache_bytes = 0;
-    }
-
     fn get(&mut self, frame_number: u32) -> Option<CachedFrame> {
         self.cache
             .get(&frame_number)
@@ -755,16 +766,14 @@ impl FrameCache {
     }
 
     fn evict_far_from(&mut self, current_frame: u32, max_distance: u32) {
+        self.evict_if(|number, _| number.abs_diff(current_frame) > max_distance);
+    }
+
+    fn evict_if(&mut self, mut should_evict: impl FnMut(u32, &CachedFrame) -> bool) {
         let keys_to_remove: Vec<u32> = self
             .cache
             .iter()
-            .filter_map(|(k, _)| {
-                if (*k).abs_diff(current_frame) > max_distance {
-                    Some(*k)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(&number, frame)| should_evict(number, frame).then_some(number))
             .collect();
 
         for key in keys_to_remove {
@@ -997,18 +1006,19 @@ impl Playback {
             .segment_medias
             .iter()
             .any(|media| media.decoders.has_camera());
-        let (requests, mut frame_request_rx) = watch::channel(PrefetchRequest {
-            generation: 0,
+        let (frame_request_tx, mut frame_request_rx) =
+            watch::channel((0u64, self.start_frame_number));
+        let (positions, mut playback_position_rx) = watch::channel(PlaybackPosition {
             frame: self.start_frame_number,
             hidden_camera: hidden_camera_spans(&self.project.borrow(), has_camera).into(),
         });
         let prefetch = PrefetchControl {
-            requests,
+            positions,
+            requests: frame_request_tx.clone(),
             next_generation: Arc::clone(&handle.seek_generation),
             has_camera,
+            fps: fps_f64,
         };
-        let (playback_position_tx, mut playback_position_rx) =
-            watch::channel(self.start_frame_number);
         let prefetch_frame_limit = Arc::new(AtomicUsize::new(INITIAL_PREFETCH_BUFFER_SIZE));
 
         let output_size = ProjectUniforms::get_output_size(
@@ -1051,9 +1061,8 @@ impl Playback {
             }
             type PrefetchFuture =
                 std::pin::Pin<Box<dyn std::future::Future<Output = PrefetchDecodeResult> + Send>>;
-            let mut request = frame_request_rx.borrow_and_update().clone();
-            let mut seek_generation = request.generation;
-            let mut next_prefetch_frame = request.frame;
+            let (mut seek_generation, mut next_prefetch_frame) =
+                *frame_request_rx.borrow_and_update();
             let mut request_changed = false;
             let mut in_flight: FuturesUnordered<PrefetchFuture> = FuturesUnordered::new();
             let mut frames_decoded: u32 = 0;
@@ -1071,9 +1080,7 @@ impl Playback {
 
                 if request_changed || frame_request_rx.has_changed().unwrap_or(false) {
                     request_changed = false;
-                    request = frame_request_rx.borrow_and_update().clone();
-                    let requested_generation = request.generation;
-                    let requested = request.frame;
+                    let (requested_generation, requested) = *frame_request_rx.borrow_and_update();
                     let generation_changed = requested_generation != seek_generation;
                     let reset = should_reset_prefetch(
                         seek_generation,
@@ -1137,7 +1144,8 @@ impl Playback {
                     }
                 }
 
-                let current_playback_frame = *playback_position_rx.borrow_and_update();
+                let position = playback_position_rx.borrow_and_update().clone();
+                let current_playback_frame = position.frame;
                 let speed = if prefetch_preparing_owns_clock.load(Ordering::Acquire) {
                     PreviewSpeed::NORMAL
                 } else {
@@ -1233,7 +1241,7 @@ impl Playback {
                             segment_index,
                             offsets: clip_offsets,
                             hide_camera: hide_camera
-                                || request.skip_camera(prefetch_time, transition.is_some()),
+                                || position.skip_camera(prefetch_time, transition.is_some()),
                             is_initial,
                             transition,
                         })));
@@ -1403,8 +1411,8 @@ impl Playback {
                     if target > frame_number {
                         frame_number = target;
                         prefetch_buffer.retain(|frame| frame.frame_number >= target);
-                        prefetch.request(seek_generation, target);
-                        let _ = playback_position_tx.send(target);
+                        prefetch.set_position(target);
+                        let _ = frame_request_tx.send((seek_generation, target));
                     }
                 }
                 refresh_prefetch_limit(
@@ -1418,8 +1426,8 @@ impl Playback {
                     prefetch_buffer.clear();
                     first_frame_time = None;
                     warmup_start = Instant::now();
-                    prefetch.request(seek_generation, frame_number);
-                    let _ = playback_position_tx.send(frame_number);
+                    prefetch.set_position(frame_number);
+                    let _ = frame_request_tx.send((seek_generation, frame_number));
                     event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
                 }
 
@@ -1724,7 +1732,7 @@ impl Playback {
                         total_frames_rendered += 1;
                         event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
                         frame_number = speed.next_frame(frame_number);
-                        let _ = playback_position_tx.send(frame_number);
+                        prefetch.set_position(frame_number);
                     }
                 }
             }
@@ -1895,7 +1903,7 @@ impl Playback {
                         continue;
                     }
                     frame_number = target;
-                    let _ = playback_position_tx.send(target);
+                    prefetch.set_position(target);
                 }
                 let limit_now = refresh_prefetch_limit(
                     &prefetch_frame_limit,
@@ -1912,8 +1920,8 @@ impl Playback {
                     start = Instant::now();
                     prefetch_buffer.clear();
                     frame_cache.evict_far_from(target, limit_now as u32);
-                    prefetch.request(seek_generation, target);
-                    let _ = playback_position_tx.send(target);
+                    prefetch.set_position(target);
+                    let _ = frame_request_tx.send((seek_generation, target));
                     event_tx.send(PlaybackEvent::Frame(target)).ok();
                     if let Some(generation) = audio_generation {
                         let target_secs = target as f64 / fps_f64;
@@ -2085,8 +2093,8 @@ impl Playback {
                         frame_number,
                         prefetch_frame_limit.load(Ordering::Relaxed) as u32,
                     );
-                    prefetch.request(seek_generation, frame_number);
-                    let _ = playback_position_tx.send(frame_number);
+                    prefetch.set_position(frame_number);
+                    let _ = frame_request_tx.send((seek_generation, frame_number));
                     if let Some(telemetry) = &self.telemetry {
                         telemetry.emit(PlaybackTelemetryEvent::FrameSkipped {
                             frame_number: skipped_from,
@@ -2145,7 +2153,7 @@ impl Playback {
                         .position(|frame| frame.frame_number == frame_number)
                         .and_then(|index| prefetch_buffer.remove(index));
                     if exact.is_none() {
-                        prefetch.request(seek_generation, frame_number);
+                        let _ = frame_request_tx.send((seek_generation, frame_number));
                         match receive_prefetched_frame(
                             &prefetch_rx,
                             seek_generation,
@@ -2183,7 +2191,7 @@ impl Playback {
                         prefetch_hits += 1;
                         Some(prefetched.into_cached())
                     } else if prefetch_buffer.is_empty() {
-                        prefetch.request(seek_generation, frame_number);
+                        let _ = frame_request_tx.send((seek_generation, frame_number));
 
                         let wait_ms = if total_frames_rendered < 15 { 20 } else { 8 };
                         let prefetched_opt = match receive_prefetched_frame(
@@ -2252,8 +2260,8 @@ impl Playback {
                                 total_frames_skipped += 1;
                                 starvation_skips += 1;
                                 boost_until = Some(Instant::now() + BOOST_CLEAN_WINDOW);
-                                prefetch.request(seek_generation, frame_number);
-                                let _ = playback_position_tx.send(frame_number);
+                                prefetch.set_position(frame_number);
+                                let _ = frame_request_tx.send((seek_generation, frame_number));
                                 if let Some(telemetry) = &self.telemetry {
                                     telemetry.emit(PlaybackTelemetryEvent::FrameSkipped {
                                         frame_number: skipped_from,
@@ -2273,18 +2281,18 @@ impl Playback {
                             }
                         }
                     } else {
-                        // IMPORTANT: Do NOT call prefetch.request from these skip paths.
-                        // prefetch.request resets the prefetch pipeline's next_prefetch_frame
+                        // IMPORTANT: Do NOT send frame_request_tx from these skip paths.
+                        // frame_request_tx resets the prefetch pipeline's next_prefetch_frame
                         // via a watch channel. Since the prefetch is already decoding well ahead
                         // (e.g. next_prefetch_frame=119), sending a lower frame number here
                         // (e.g. 63) is interpreted as a backward seek, which clears ALL in-flight
                         // decode tasks via `in_flight = FuturesUnordered::new()`. This creates a
                         // cascading failure: dropped decode tasks create more gaps → more skips
                         // → more resets → progressively worse playback. The prefetch already
-                        // tracks playback position via playback_position_tx/rx.
+                        // tracks playback position via playback_position_rx.
                         //
                         // Note: the overshoot skip (above) and clock-drift skip (below) DO still
-                        // call prefetch.request because those advance frame_number forward from
+                        // send frame_request_tx because those advance frame_number forward from
                         // the playback clock, which the prefetch correctly treats as demand for
                         // higher frames. These buffer-gap skips are different — the frame_number
                         // we'd send is always BEHIND the prefetch's next_prefetch_frame.
@@ -2334,7 +2342,7 @@ impl Playback {
                                 total_frames_skipped += jumped as u64;
                                 starvation_skips += jumped as u64;
                                 boost_until = Some(Instant::now() + BOOST_CLEAN_WINDOW);
-                                let _ = playback_position_tx.send(frame_number);
+                                prefetch.set_position(frame_number);
                                 if let Some(telemetry) = &self.telemetry {
                                     telemetry.emit(PlaybackTelemetryEvent::FrameSkipped {
                                         frame_number: skipped_from,
@@ -2357,7 +2365,7 @@ impl Playback {
                             total_frames_skipped += 1;
                             starvation_skips += 1;
                             boost_until = Some(Instant::now() + BOOST_CLEAN_WINDOW);
-                            let _ = playback_position_tx.send(frame_number);
+                            prefetch.set_position(frame_number);
                             if let Some(telemetry) = &self.telemetry {
                                 telemetry.emit(PlaybackTelemetryEvent::FrameSkipped {
                                     frame_number: skipped_from,
@@ -2535,7 +2543,7 @@ impl Playback {
                 }
 
                 frame_number = speed.next_frame(frame_number);
-                let _ = playback_position_tx.send(frame_number);
+                prefetch.set_position(frame_number);
                 if has_audio
                     && audio_playhead_tx
                         .send(frame_number as f64 / fps_f64)
@@ -2569,8 +2577,8 @@ impl Playback {
                         frame_number,
                         prefetch_frame_limit.load(Ordering::Relaxed) as u32,
                     );
-                    prefetch.request(seek_generation, frame_number);
-                    let _ = playback_position_tx.send(frame_number);
+                    prefetch.set_position(frame_number);
+                    let _ = frame_request_tx.send((seek_generation, frame_number));
                     if let Some(telemetry) = &self.telemetry {
                         telemetry.emit(PlaybackTelemetryEvent::FrameSkipped {
                             frame_number: skipped_from,
@@ -3171,8 +3179,7 @@ mod tests {
     fn camera_prefetch_keeps_transitions_short_scenes_and_reveal_preroll() {
         let project = camera_project();
         assert!(project.requires_camera());
-        let request = PrefetchRequest {
-            generation: 0,
+        let request = PlaybackPosition {
             frame: 0,
             hidden_camera: hidden_camera_spans(&project, true).into(),
         };
@@ -3188,41 +3195,76 @@ mod tests {
         assert!(hidden_camera_spans(&overlapping, true).is_empty());
     }
 
-    #[test]
-    fn revealing_the_camera_rejects_cached_buffered_and_in_flight_frames() {
-        let mut project = camera_project();
-        let (requests, mut producer) = watch::channel(PrefetchRequest {
-            generation: 0,
+    fn camera_prefetch(
+        project: &ProjectConfiguration,
+    ) -> (PrefetchControl, watch::Receiver<(u64, u32)>) {
+        let (positions, _) = watch::channel(PlaybackPosition {
             frame: 90,
-            hidden_camera: hidden_camera_spans(&project, true).into(),
+            hidden_camera: hidden_camera_spans(project, true).into(),
         });
+        let (requests, producer) = watch::channel((0, 90));
         let prefetch = PrefetchControl {
+            positions,
             requests,
             next_generation: Arc::new(AtomicU64::new(0)),
             has_camera: true,
+            fps: 30.0,
         };
+        (prefetch, producer)
+    }
+
+    #[test]
+    fn distant_camera_edits_keep_the_prefetch_queue_and_cache() {
+        let mut project = camera_project();
+        let (prefetch, producer) = camera_prefetch(&project);
         let mut generation = 0;
         let mut buffer = VecDeque::from([prefetched_frame(0, 91)]);
         let mut cache = FrameCache::new(2, 32);
         cache.insert(90, Arc::new(decoded_frames(4)), 0, None);
+        let distant = &mut project.timeline.as_mut().unwrap().scene_segments[2];
+        distant.start = 60.0;
+        distant.end = 70.0;
+        prefetch.refresh_camera(&project, 90, &mut generation, &mut buffer, &mut cache);
+        assert!(prefetch.positions.borrow().skip_camera(62.0, false));
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .scene_segments
+            .pop()
+            .unwrap();
+        prefetch.refresh_camera(&project, 90, &mut generation, &mut buffer, &mut cache);
+        assert!(!prefetch.positions.borrow().skip_camera(62.0, false));
+        assert!(!producer.has_changed().unwrap());
+        assert_eq!(generation, 0);
+        assert_eq!(buffer.len(), 1);
+        assert!(cache.get(90).is_some());
+    }
+
+    #[test]
+    fn revealing_the_camera_rejects_only_stale_cached_and_buffered_frames() {
+        let mut project = camera_project();
+        let (prefetch, mut producer) = camera_prefetch(&project);
+        let mut generation = 0;
+        let mut stale = prefetched_frame(0, 91);
+        stale.segment_frames.segment_has_camera = true;
+        let mut cache = FrameCache::new(2, 32);
+        cache.insert(90, Arc::new(stale.segment_frames.clone()), 0, None);
+        cache.insert(89, Arc::new(decoded_frames(4)), 0, None);
+        let mut buffer = VecDeque::from([stale, prefetched_frame(0, 92)]);
         let (tx, rx) = prefetch_channel(2);
         tx.try_send(prefetched_frame(0, 90)).unwrap();
 
-        prefetch.refresh_camera(&project, 90, &mut generation, &mut buffer, &mut cache);
-        assert!(!producer.has_changed().unwrap());
-        assert_eq!(buffer.len(), 1);
-        assert!(cache.get(90).is_some());
-
         project.timeline.as_mut().unwrap().scene_segments.clear();
         prefetch.refresh_camera(&project, 90, &mut generation, &mut buffer, &mut cache);
-        let request = producer.borrow_and_update().clone();
-        assert_eq!((request.generation, request.frame), (1, 90));
-        assert!(!request.skip_camera(3.0, false));
-        assert!(buffer.is_empty());
+        assert_eq!(*producer.borrow_and_update(), (1, 90));
+        assert!(!prefetch.positions.borrow().skip_camera(3.0, false));
+        assert_eq!(buffer.len(), 1);
+        assert_eq!(buffer[0].frame_number, 92);
         assert!(cache.get(90).is_none());
-        assert_eq!(cache.cache_bytes, 0);
-        tx.try_send(prefetched_frame(request.generation, 90))
-            .unwrap();
+        assert!(cache.get(89).is_some());
+        assert_eq!(cache.cache_bytes, 4);
+        tx.try_send(prefetched_frame(generation, 90)).unwrap();
         let visible = receive_prefetched_frame(&rx, generation, Duration::ZERO).unwrap();
         assert_eq!(visible.seek_generation, 1);
     }
