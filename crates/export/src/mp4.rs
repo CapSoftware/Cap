@@ -666,20 +666,28 @@ impl Mp4ExportSettings {
 
                 match &input.payload {
                     ExportFramePayload::Cpu(nv12_data) => {
-                        fill_nv12_frame_direct(
-                            &mut reusable_frame,
+                        let mut wrapped_frame = wrap_nv12_frame_direct(
                             nv12_data,
                             input.width,
                             input.height,
                             input.y_stride,
                             input.frame_number as i64,
                         );
-                        encoder
-                            .queue_video_frame_reusable(
+                        let frame = if let Some(frame) = wrapped_frame.as_mut() {
+                            frame
+                        } else {
+                            fill_nv12_frame_direct(
                                 &mut reusable_frame,
-                                &mut converted_frame,
-                                Duration::MAX,
-                            )
+                                nv12_data,
+                                input.width,
+                                input.height,
+                                input.y_stride,
+                                input.frame_number as i64,
+                            );
+                            &mut reusable_frame
+                        };
+                        encoder
+                            .queue_video_frame_reusable(frame, &mut converted_frame, Duration::MAX)
                             .map_err(|err| video_failure(err.to_string()))?;
                     }
                     #[cfg(target_os = "macos")]
@@ -1735,6 +1743,68 @@ fn fill_nv12_frame_from_surface(
     })
 }
 
+unsafe extern "C" fn release_shared_nv12(opaque: *mut std::ffi::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        drop(unsafe { Box::from_raw(opaque.cast::<SharedNv12Buffer>()) });
+    }
+}
+
+fn wrap_nv12_frame_direct(
+    nv12_data: &SharedNv12Buffer,
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    pts: i64,
+) -> Option<ffmpeg::frame::Video> {
+    let width = width as usize;
+    let height = height as usize;
+    let stride = y_stride as usize;
+    // AVFrame::new aligns NV12 linesizes to 32; only wrap layouts that already match it.
+    if !width.is_multiple_of(32) || !height.is_multiple_of(2) || stride != width {
+        return None;
+    }
+    let y_size = stride.checked_mul(height)?;
+    let uv_size = stride.checked_mul(height / 2)?;
+    let total_size = y_size.checked_add(uv_size)?;
+    if nv12_data.len() < total_size {
+        return None;
+    }
+    // The AVBuffer free callback owns a SharedNv12Buffer clone, so FFmpeg
+    // reference counting keeps the planes alive for as long as the frame does.
+    unsafe {
+        let owner = Box::into_raw(Box::new(nv12_data.clone()));
+        let base = nv12_data.as_ref().as_ptr().cast_mut();
+        let buffer = ffmpeg::ffi::av_buffer_create(
+            base,
+            total_size,
+            Some(release_shared_nv12),
+            owner.cast(),
+            0,
+        );
+        if buffer.is_null() {
+            drop(Box::from_raw(owner));
+            return None;
+        }
+        let mut frame = ffmpeg::frame::Video::empty();
+        let ptr = frame.as_mut_ptr();
+        (*ptr).format = ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 as i32;
+        (*ptr).width = width as i32;
+        (*ptr).height = height as i32;
+        (*ptr).pts = pts;
+        (*ptr).data[0] = base;
+        (*ptr).data[1] = base.add(y_size);
+        (*ptr).linesize[0] = stride as i32;
+        (*ptr).linesize[1] = stride as i32;
+        (*ptr).buf[0] = buffer;
+        let uv_buffer = ffmpeg::ffi::av_buffer_ref(buffer);
+        if uv_buffer.is_null() {
+            return None;
+        }
+        (*ptr).buf[1] = uv_buffer;
+        Some(frame)
+    }
+}
+
 fn fill_nv12_frame_direct(
     frame: &mut ffmpeg::frame::Video,
     nv12_data: &[u8],
@@ -2686,6 +2756,132 @@ mod tests {
                 assert_eq!(src_val, dst_val, "UV mismatch at ({col}, {row})");
             }
         }
+    }
+
+    #[test]
+    fn wrapped_nv12_frame_matches_copied_frame_and_retains_its_buffer() {
+        ffmpeg::init().unwrap();
+
+        let width = 64u32;
+        let height = 36u32;
+        let y_size = width as usize * height as usize;
+        let nv12_data = (0..y_size + y_size / 2)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let shared = SharedNv12Buffer::from_vec(nv12_data.clone());
+
+        let wrapped = wrap_nv12_frame_direct(&shared, width, height, width, 42).unwrap();
+        assert_eq!(wrapped.format(), ffmpeg::format::Pixel::NV12);
+        assert_eq!(wrapped.width(), width);
+        assert_eq!(wrapped.height(), height);
+        assert_eq!(wrapped.pts(), Some(42));
+
+        let mut copied = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+        fill_nv12_frame_direct(&mut copied, &nv12_data, width, height, width, 42);
+        for plane in 0..=1 {
+            assert_eq!(wrapped.data(plane), copied.data(plane), "plane {plane}");
+            assert_eq!(wrapped.stride(plane), copied.stride(plane));
+        }
+
+        let mut referenced = ffmpeg::frame::Video::empty();
+        assert!(
+            unsafe { ffmpeg::ffi::av_frame_ref(referenced.as_mut_ptr(), wrapped.as_ptr()) } >= 0
+        );
+        drop(wrapped);
+        for plane in 0..=1 {
+            assert_eq!(referenced.data(plane), copied.data(plane), "plane {plane}");
+        }
+
+        assert!(wrap_nv12_frame_direct(&shared, 48, height, 48, 0).is_none());
+        assert!(wrap_nv12_frame_direct(&shared, width, height, width + 4, 0).is_none());
+        assert!(
+            wrap_nv12_frame_direct(
+                &SharedNv12Buffer::from_vec(nv12_data[..nv12_data.len() - 1].to_vec()),
+                width,
+                height,
+                width,
+                0,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn wrapped_nv12_frames_encode_identically_to_copied_frames() {
+        ffmpeg::init().unwrap();
+
+        let width = 64u32;
+        let height = 36u32;
+        let frames = (0..4u32)
+            .map(|frame_number| {
+                (0..width as usize * height as usize * 3 / 2)
+                    .map(|index| {
+                        ((index
+                            .wrapping_mul(29)
+                            .wrapping_add(frame_number as usize * 53))
+                            % 251) as u8
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let encode_sequence = |wrapped_frames: bool| {
+            let mut encoder = cap_enc_ffmpeg::h264::H264EncoderBuilder::new(VideoInfo::from_raw(
+                RawVideoFormat::Nv12,
+                width,
+                height,
+                30,
+            ))
+            .with_bpp(cap_enc_ffmpeg::h264::H264EncoderBuilder::QUALITY_BPP)
+            .with_export_settings()
+            .with_encoder_priority_override(&["libx264"])
+            .with_external_conversion()
+            .build_standalone()
+            .unwrap();
+            let mut converted = None;
+            let mut packets = Vec::new();
+            for (index, data) in frames.iter().enumerate() {
+                let mut frame = if wrapped_frames {
+                    let shared = SharedNv12Buffer::from_vec(data.clone());
+                    wrap_nv12_frame_direct(&shared, width, height, width, index as i64)
+                        .expect("wrapped frame")
+                } else {
+                    let mut frame =
+                        ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+                    fill_nv12_frame_direct(&mut frame, data, width, height, width, index as i64);
+                    frame
+                };
+                encoder
+                    .encode_frame_reusable(&mut frame, &mut converted, Duration::MAX, |packet| {
+                        packets.push((
+                            packet.pts,
+                            packet.dts,
+                            packet.duration,
+                            packet.is_keyframe,
+                            packet.data,
+                        ));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            encoder
+                .flush(|packet| {
+                    packets.push((
+                        packet.pts,
+                        packet.dts,
+                        packet.duration,
+                        packet.is_keyframe,
+                        packet.data,
+                    ));
+                    Ok(())
+                })
+                .unwrap();
+            packets
+        };
+
+        let wrapped_packets = encode_sequence(true);
+        let copied_packets = encode_sequence(false);
+        assert!(!wrapped_packets.is_empty());
+        assert_eq!(wrapped_packets, copied_packets);
     }
 
     #[test]
