@@ -71,6 +71,16 @@ impl MOVFile {
         self.video.queue_frame(frame, timestamp, &mut self.output)
     }
 
+    pub fn try_repeat_video_frame(
+        &mut self,
+        timestamp: Duration,
+    ) -> Result<bool, crate::video::prores::QueueFrameError> {
+        if self.is_finished || timestamp == Duration::MAX {
+            return Ok(false);
+        }
+        self.video.try_repeat_frame(timestamp, &mut self.output)
+    }
+
     pub fn finish(&mut self) -> Result<(), FinishError> {
         if self.is_finished {
             return Err(FinishError::AlreadyFinished);
@@ -145,6 +155,42 @@ mod tests {
         decoder.send_eof().unwrap();
         receive(&mut decoder, &mut shades);
         shades
+    }
+
+    #[test]
+    fn repeated_conversions_keep_every_packet_and_timestamp() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let encode = |reuse: bool| {
+            let path = dir.path().join(format!("frames-{reuse}.mov"));
+            let info = VideoInfo::from_raw(RawVideoFormat::Rgba, WIDTH, HEIGHT, 30);
+            let mut mov = MOVFile::init(path.clone(), |output| {
+                ProResEncoder::builder(info).build(output)
+            })
+            .unwrap();
+            assert!(!mov.try_repeat_video_frame(Duration::ZERO).unwrap());
+            let mut frame = frame::Video::new(format::Pixel::RGBA, WIDTH, HEIGHT);
+            for i in 0..48 {
+                let time = Duration::from_secs_f64(i as f64 / 30.0);
+                if reuse && i % 12 != 0 {
+                    assert!(mov.try_repeat_video_frame(time).unwrap());
+                } else {
+                    frame.data_mut(0).fill(shade(i / 12));
+                    mov.queue_video_frame(&mut frame, time).unwrap();
+                }
+            }
+            mov.finish().unwrap();
+            assert!(!mov.try_repeat_video_frame(Duration::ZERO).unwrap());
+            drop(mov);
+            let mut input = format::input(&path).unwrap();
+            input
+                .packets()
+                .map(|(_, p)| (p.pts(), p.dts(), p.duration(), p.data().unwrap().to_vec()))
+                .collect::<Vec<_>>()
+        };
+        let expected = encode(false);
+        assert_eq!(expected.len(), 48);
+        assert_eq!(expected, encode(true));
     }
 
     #[test]

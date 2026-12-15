@@ -227,6 +227,23 @@ impl ProResEncoder {
         result
     }
 
+    pub(crate) fn try_repeat_frame(
+        &mut self,
+        timestamp: Duration,
+        output: &mut format::context::Output,
+    ) -> Result<bool, QueueFrameError> {
+        // queue_frame returns the newest conversion to the end of the pool.
+        // FFmpeg may still hold its pixels. Only the local frame's PTS changes.
+        let Some(previous) = self.converted_frames.last_mut() else {
+            return Ok(false);
+        };
+        self.base.update_pts(previous, timestamp, &mut self.encoder);
+        self.base
+            .send_frame(previous, output, &mut self.encoder)
+            .map_err(QueueFrameError::Encode)?;
+        Ok(true)
+    }
+
     pub fn flush(&mut self, output: &mut format::context::Output) -> Result<(), ffmpeg::Error> {
         self.base.process_eof(output, &mut self.encoder)
     }

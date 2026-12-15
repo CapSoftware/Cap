@@ -116,8 +116,12 @@ impl MovExportSettings {
                     return Err(ExportError::Other("Export cancelled".to_string()));
                 }
 
-                fill_rgba_frame(&mut reusable_frame, &frame)
-                    .map_err(|e| ExportError::Other(format!("Failed to prepare frame: {e}")))?;
+                let changed = update_rgba_frame(
+                    &mut reusable_frame,
+                    &frame,
+                    self.cursor_only && frame_count > 0,
+                )
+                .map_err(|e| ExportError::Other(format!("Failed to prepare frame: {e}")))?;
                 let encoded_frame = if sample_timing.is_some() {
                     frame_count
                 } else {
@@ -125,9 +129,17 @@ impl MovExportSettings {
                 };
                 let timestamp = Duration::from_secs_f64(encoded_frame as f64 / fps as f64);
 
-                mov_encoder
-                    .queue_video_frame(&mut reusable_frame, timestamp)
-                    .map_err(|e| ExportError::Other(format!("Failed to encode MOV frame: {e}")))?;
+                let encode_error =
+                    |e| ExportError::Other(format!("Failed to encode MOV frame: {e}"));
+                if changed
+                    || !mov_encoder
+                        .try_repeat_video_frame(timestamp)
+                        .map_err(encode_error)?
+                {
+                    mov_encoder
+                        .queue_video_frame(&mut reusable_frame, timestamp)
+                        .map_err(encode_error)?;
+                }
 
                 if sample_timing
                     .as_ref()
@@ -183,27 +195,65 @@ impl MovExportSettings {
     }
 }
 
-fn fill_rgba_frame(
+fn update_rgba_frame(
     ffmpeg_frame: &mut ffmpeg::frame::Video,
     frame: &RenderedFrame,
-) -> Result<(), String> {
+    compare_previous: bool,
+) -> Result<bool, String> {
     let dst_stride = ffmpeg_frame.stride(0);
     let src_stride = frame.padded_bytes_per_row as usize;
-    let row_bytes = (frame.width * 4) as usize;
-
+    let row_bytes = frame.width as usize * 4;
+    if frame.width != ffmpeg_frame.width()
+        || frame.height != ffmpeg_frame.height()
+        || src_stride < row_bytes
+        || dst_stride < row_bytes
+    {
+        return Err("Frame buffer dimensions do not match".into());
+    }
+    let mut changed = !compare_previous;
     for row in 0..frame.height as usize {
         let src_start = row * src_stride;
         let dst_start = row * dst_stride;
-
-        if src_start + row_bytes > frame.data.len()
-            || dst_start + row_bytes > ffmpeg_frame.data_mut(0).len()
-        {
-            return Err("Frame buffer bounds exceeded".to_string());
+        let src = frame
+            .data
+            .get(src_start..src_start + row_bytes)
+            .ok_or("Frame buffer bounds exceeded")?;
+        let dst = ffmpeg_frame
+            .data_mut(0)
+            .get_mut(dst_start..dst_start + row_bytes)
+            .ok_or("Frame buffer bounds exceeded")?;
+        if changed || src != dst {
+            dst.copy_from_slice(src);
+            changed = true;
         }
-
-        ffmpeg_frame.data_mut(0)[dst_start..dst_start + row_bytes]
-            .copy_from_slice(&frame.data[src_start..src_start + row_bytes]);
     }
+    Ok(changed)
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn compares_only_visible_rgba_including_alpha() {
+        let mut buffer = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 2, 2);
+        let mut frame = RenderedFrame {
+            width: 2,
+            height: 2,
+            padded_bytes_per_row: 12,
+            data: Arc::new(vec![0; 20]),
+            frame_number: 0,
+            target_time_ns: 0,
+        };
+        assert!(update_rgba_frame(&mut buffer, &frame, false).unwrap());
+        Arc::make_mut(&mut frame.data)[9] = 1;
+        assert!(!update_rgba_frame(&mut buffer, &frame, true).unwrap());
+        Arc::make_mut(&mut frame.data)[19] = 255;
+        assert!(update_rgba_frame(&mut buffer, &frame, true).unwrap());
+        assert_eq!(buffer.data(0)[buffer.stride(0) + 7], 255);
+        assert!(!update_rgba_frame(&mut buffer, &frame, true).unwrap());
+        Arc::make_mut(&mut frame.data).truncate(19);
+        assert!(update_rgba_frame(&mut buffer, &frame, true).is_err());
+    }
 }
