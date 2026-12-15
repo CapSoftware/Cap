@@ -741,7 +741,7 @@ impl EditorInstance {
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
-                    true,
+                    SegmentAudioSelection::ALL,
                     completed_audio.as_deref(),
                 )
                 .await
@@ -2292,12 +2292,40 @@ fn audio_loader_with_completed(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct SegmentAudioSelection {
+    pub microphone: bool,
+    pub system_audio: bool,
+}
+
+impl SegmentAudioSelection {
+    const ALL: Self = Self {
+        microphone: true,
+        system_audio: true,
+    };
+}
+
+pub async fn create_segments_for_tracks(
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    force_ffmpeg: bool,
+    audio: SegmentAudioSelection,
+) -> Result<Vec<SegmentMedia>, String> {
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, audio, None).await
+}
+
 pub async fn create_segments(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_for_tracks(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        SegmentAudioSelection::ALL,
+    )
+    .await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,14 +2333,20 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_for_tracks(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        SegmentAudioSelection::default(),
+    )
+    .await
 }
 
 async fn create_segments_with_audio(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
-    load_audio: bool,
+    selection: SegmentAudioSelection,
     completed_audio: Option<&[CompletedAudioSegment]>,
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
@@ -2324,7 +2358,7 @@ async fn create_segments_with_audio(
             let audio = s
                 .audio
                 .as_ref()
-                .filter(|_| load_audio)
+                .filter(|_| selection.microphone)
                 .map(|audio_meta| {
                     audio_loader_with_completed(
                         recording_meta.path(&audio_meta.path),
@@ -2394,7 +2428,7 @@ async fn create_segments_with_audio(
                 let audio = s
                     .mic
                     .as_ref()
-                    .filter(|_| load_audio)
+                    .filter(|_| selection.microphone)
                     .map(|audio| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
@@ -2408,7 +2442,7 @@ async fn create_segments_with_audio(
 
                 let system_audio = s
                     .usable_system_audio()
-                    .filter(|_| load_audio)
+                    .filter(|_| selection.system_audio)
                     .map(|audio| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
@@ -2593,6 +2627,55 @@ mod tests {
         );
         assert!(rx.has_changed().unwrap());
         assert_eq!(*rx.borrow_and_update(), scrub_request(10));
+    }
+
+    #[tokio::test]
+    async fn track_selection_skips_unrequested_audio_but_keeps_clip_timing() {
+        use crate::completed_audio::tests::{metadata, segments_mut};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut recording = metadata();
+        recording.project_path = temp.path().into();
+        let clips = segments_mut(&mut recording);
+        clips.truncate(1);
+        clips[0].display.path = "display.mp4".into();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../video-decode/tests/fixtures/h264-no-reordering.mp4"),
+            temp.path().join("display.mp4"),
+        )
+        .unwrap();
+
+        // Neither audio file exists. An attempted decode must fail, while
+        // an unchecked track must resolve successfully with no audio.
+        for (microphone, system_audio) in
+            [(true, false), (false, true), (false, false), (true, true)]
+        {
+            let segments = create_segments_for_tracks(
+                &recording,
+                recording.studio_meta().unwrap(),
+                true,
+                SegmentAudioSelection {
+                    microphone,
+                    system_audio,
+                },
+            )
+            .await
+            .unwrap();
+            let segment = &segments[0];
+            assert_eq!(segment.keyboard_offset_secs, 0.125);
+            for (loader, selected) in [
+                (&segment.audio, microphone),
+                (&segment.system_audio, system_audio),
+            ] {
+                let result = loader.get().await;
+                if selected {
+                    assert!(result.is_err());
+                } else {
+                    assert!(result.unwrap().is_none());
+                }
+            }
+        }
     }
 
     #[tokio::test]
