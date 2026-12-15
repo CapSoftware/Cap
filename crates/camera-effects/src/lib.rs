@@ -659,6 +659,25 @@ impl BlurProcessor {
         encoder: &mut wgpu::CommandEncoder,
         mode: BlurMode,
     ) {
+        self.process_into_encoder_with_mask_wait(
+            device,
+            queue,
+            input_texture,
+            encoder,
+            mode,
+            |_| device.poll(wgpu::PollType::Wait),
+        );
+    }
+
+    pub fn process_into_encoder_with_mask_wait(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input_texture: &wgpu::Texture,
+        encoder: &mut wgpu::CommandEncoder,
+        mode: BlurMode,
+        wait: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
+    ) {
         let width = input_texture.width();
         let height = input_texture.height();
 
@@ -680,7 +699,7 @@ impl BlurProcessor {
             Segmenter::Onnx(_) => {
                 if should_infer {
                     self.inference_requested = false;
-                    if self.run_segmentation(device, queue, input_texture) {
+                    if self.run_segmentation(device, queue, input_texture, wait) {
                         self.last_inference = Instant::now();
                         self.mask_dirty = true;
                     }
@@ -855,6 +874,7 @@ impl BlurProcessor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input_texture: &wgpu::Texture,
+        wait: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
     ) -> bool {
         let failure_revision = self.mask_status.failure_revision;
         let Some(frame) = self.readback_downsampled(
@@ -862,6 +882,7 @@ impl BlurProcessor {
             queue,
             input_texture,
             self.frame_synchronous || !self.mask_initialized,
+            wait,
         ) else {
             return false;
         };
@@ -933,7 +954,9 @@ impl BlurProcessor {
         } else {
             // Waiting only covers the small downsample copy; it lets Vision
             // start on this frame instead of one frame later.
-            let Some(frame) = self.readback_downsampled(device, queue, input_texture, true) else {
+            let Some(frame) = self.readback_downsampled(device, queue, input_texture, true, |_| {
+                device.poll(wgpu::PollType::Wait)
+            }) else {
                 return updated;
             };
             let Segmenter::Vision(segmenter) = &mut self.segmenter else {
@@ -1012,8 +1035,9 @@ impl BlurProcessor {
         queue: &wgpu::Queue,
         input_texture: &wgpu::Texture,
         wait_for_result: bool,
+        wait: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
     ) -> Option<ReadbackFrame> {
-        let mut completed = self.take_completed_readback(device, wgpu::PollType::Poll);
+        let mut completed = self.take_completed_readback(|_| device.poll(wgpu::PollType::Poll));
 
         if completed.is_none()
             && matches!(self.readback_state, ReadbackState::Idle)
@@ -1107,9 +1131,7 @@ impl BlurProcessor {
             };
 
             if wait_for_result {
-                completed = self
-                    .take_completed_readback(device, wgpu::PollType::Wait)
-                    .or(completed);
+                completed = self.take_completed_readback(wait).or(completed);
             }
         }
 
@@ -1118,8 +1140,7 @@ impl BlurProcessor {
 
     fn take_completed_readback(
         &mut self,
-        device: &wgpu::Device,
-        poll_type: wgpu::PollType,
+        poll: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
     ) -> Option<ReadbackFrame> {
         let ReadbackState::InFlight {
             status,
@@ -1131,7 +1152,7 @@ impl BlurProcessor {
         };
         let submitted_at = *submitted_at;
         let dimensions = *dimensions;
-        if let Err(error) = device.poll(poll_type) {
+        if let Err(error) = poll(&|| status.load(Ordering::Acquire) != READBACK_PENDING) {
             self.mask_status.fail(BlurFailure::Readback(format!(
                 "GPU polling failed: {error}"
             )));

@@ -24,7 +24,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record on Windows with Cap",
 			description:
-				"To screen record on Windows, download Cap from <a href='/download'>cap.so/download</a> and install it on your Windows PC. Cap Desktop runs on 64-bit Windows 10 version 1903 or later, including Windows 11. Open Cap, choose Instant Mode or Studio Mode, and start recording. When you stop, share the recording with a link, or export it as an MP4 or a GIF.",
+				"To screen record on Windows, download Cap from <a href='/download'>cap.so/download</a> and install it on your Windows PC. Cap Desktop runs on 64-bit Windows 10 version 1903 or later, including Windows 11. Open Cap, choose Instant Mode or Studio Mode, and start recording. When you stop, share the recording with a link, or export it as an MP4 or a GIF. For each step, and the shortcuts built into Windows, read our <a href='/blog/how-to-screen-record-on-windows'>guide to screen recording on Windows</a>.",
 		},
 		{
 			title: "How to Screen Record on Windows 10 and 11 with Audio",

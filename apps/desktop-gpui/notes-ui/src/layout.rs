@@ -286,11 +286,21 @@ impl BlockLayout {
         let Some(row) = self.rows.get(row_index).copied() else {
             return (0, false);
         };
+        let Some(line) = self.lines.get(row.line) else {
+            return (row.start, false);
+        };
+        let base = self.line_starts[row.line];
+        let glyph_table = LineCaretTable::build(&line.unwrapped_layout);
         let slice = self.text.get(row.start..row.end).unwrap_or_default();
         let mut best = row.start;
         let mut best_distance = f32::MAX;
         let consider = |offset: usize, best: &mut usize, best_distance: &mut f32| {
-            let distance = (self.x_in_row(offset, row_index) - x).abs();
+            let cx = if offset == row.start {
+                0.
+            } else {
+                (glyph_table.caret_x(offset - base) - row.x0).clamp(0., row.width)
+            };
+            let distance = (cx - x).abs();
             if distance < *best_distance {
                 *best_distance = distance;
                 *best = offset;
@@ -311,51 +321,196 @@ impl BlockLayout {
     /// Right-to-left runs reorder glyphs visually, so one logical range can
     /// cover several separate spans on a row.
     pub fn row_spans(&self, row_index: usize, range: Range<usize>) -> Vec<(f32, f32)> {
-        let mut spans: Vec<(f32, f32)> = Vec::new();
         let Some(row) = self.rows.get(row_index) else {
-            return spans;
+            return Vec::new();
         };
         let Some(line) = self.lines.get(row.line) else {
-            return spans;
+            return Vec::new();
         };
-        let base = self.line_starts[row.line];
-        let width = f32::from(line.unwrapped_layout.width);
-        let mut glyphs = line
-            .unwrapped_layout
-            .runs
-            .iter()
-            .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
-            .peekable();
-        let row_end = row.x0 + row.width;
-        while let Some((index, x)) = glyphs.next() {
-            let right = glyphs.peek().map_or(width, |next| next.1);
-            if x < row.x0 - 0.01 || x >= row_end - 0.01 || index < row.start || index >= row.end {
+        row_spans_for_line(
+            &line.unwrapped_layout,
+            self.line_starts[row.line],
+            row,
+            range,
+        )
+    }
+
+    pub fn range_rects(&self, range: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
+        let mut out = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < self.rows.len() {
+            let line_index = self.rows[cursor].line;
+            let group_start = cursor;
+            while cursor < self.rows.len() && self.rows[cursor].line == line_index {
+                cursor += 1;
+            }
+            let group = &self.rows[group_start..cursor];
+            let mut active: Vec<usize> = Vec::new();
+            for (local_row, row) in group.iter().enumerate() {
+                if range.start.max(row.start) < range.end.min(row.end) {
+                    active.push(local_row);
+                }
+            }
+            if active.is_empty() {
                 continue;
             }
-            if index < range.start || index >= range.end {
+            let Some(line) = self.lines.get(line_index) else {
+                continue;
+            };
+            let per_row = line_range_spans(
+                &line.unwrapped_layout,
+                self.line_starts[line_index],
+                group,
+                &active,
+                range.clone(),
+            );
+            for (slot, spans) in per_row.into_iter().enumerate() {
+                let row = &group[active[slot]];
+                for (x0, x1) in spans {
+                    out.push((x0, row.top, x1, row.top + self.metrics.line_height));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn row_spans_for_line(
+    line: &LineLayout,
+    base: usize,
+    row: &Row,
+    range: Range<usize>,
+) -> Vec<(f32, f32)> {
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let width = f32::from(line.width);
+    let mut glyphs = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
+        .peekable();
+    let row_end = row.x0 + row.width;
+    while let Some((index, x)) = glyphs.next() {
+        let right = glyphs.peek().map_or(width, |next| next.1);
+        if x < row.x0 - 0.01 || x >= row_end - 0.01 || index < row.start || index >= row.end {
+            continue;
+        }
+        if index < range.start || index >= range.end {
+            continue;
+        }
+        let (x0, x1) = (x - row.x0, right.min(row_end) - row.x0);
+        match spans.last_mut() {
+            Some(last) if (last.1 - x0).abs() < 0.5 => last.1 = x1,
+            _ => spans.push((x0, x1)),
+        }
+    }
+    spans
+}
+
+fn line_range_spans(
+    line: &LineLayout,
+    base: usize,
+    group: &[Row],
+    active: &[usize],
+    range: Range<usize>,
+) -> Vec<Vec<(f32, f32)>> {
+    let width = f32::from(line.width);
+    let mut per_row: Vec<Vec<(f32, f32)>> = vec![Vec::new(); active.len()];
+    let mut glyphs = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
+        .peekable();
+    while let Some((index, x)) = glyphs.next() {
+        let right = glyphs.peek().map_or(width, |next| next.1);
+        if index < range.start || index >= range.end {
+            continue;
+        }
+        let pos = active.partition_point(|&r| {
+            let row = &group[r];
+            x >= row.x0 + row.width - 0.01
+        });
+        for slot in pos.saturating_sub(1)..active.len() {
+            let row = &group[active[slot]];
+            if x < row.x0 - 0.01 {
+                break;
+            }
+            let row_end = row.x0 + row.width;
+            if x >= row_end - 0.01 || index < row.start || index >= row.end {
                 continue;
             }
             let (x0, x1) = (x - row.x0, right.min(row_end) - row.x0);
+            let spans = &mut per_row[slot];
             match spans.last_mut() {
                 Some(last) if (last.1 - x0).abs() < 0.5 => last.1 = x1,
                 _ => spans.push((x0, x1)),
             }
         }
-        spans
     }
+    per_row
+}
 
-    pub fn range_rects(&self, range: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
-        let mut out = Vec::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            if range.start.max(row.start) >= range.end.min(row.end) {
+struct LineCaretTable {
+    entries: Vec<(usize, f32, f32)>,
+    first_x: f32,
+}
+
+impl LineCaretTable {
+    fn build(line: &LineLayout) -> Self {
+        let width = f32::from(line.width);
+        let total: usize = line.runs.iter().map(|run| run.glyphs.len()).sum();
+        let mut entries: Vec<(usize, f32, f32)> = Vec::with_capacity(total);
+        let mut first_x = 0.0f32;
+        let mut has_first = false;
+        let mut before: Option<(usize, f32)> = None;
+        let mut iter = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+            .peekable();
+        let mut sorted = true;
+        let mut prev_key = 0usize;
+        while let Some(here) = iter.next() {
+            if !has_first {
+                first_x = here.1;
+                has_first = true;
+            }
+            let next = iter.peek().copied();
+            let rtl = next.is_some_and(|n| n.0 < here.0) || before.is_some_and(|b| b.0 > here.0);
+            let right = next.map_or(width, |n| n.1);
+            let exact = if rtl { right } else { here.1 };
+            let after = if rtl { here.1 } else { right };
+            if !entries.is_empty() && here.0 < prev_key {
+                sorted = false;
+            }
+            prev_key = here.0;
+            entries.push((here.0, exact, after));
+            before = Some(here);
+        }
+        if !sorted {
+            entries.sort_by_key(|entry| entry.0);
+        }
+        let mut deduped: Vec<(usize, f32, f32)> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if deduped.last().is_some_and(|last| last.0 == entry.0) {
                 continue;
             }
-            for (x0, x1) in self.row_spans(index, range.clone()) {
-                out.push((x0, row.top, x1, row.top + self.metrics.line_height));
-            }
+            deduped.push(entry);
         }
-        out
+        Self {
+            entries: deduped,
+            first_x,
+        }
+    }
+
+    fn caret_x(&self, index: usize) -> f32 {
+        match self.entries.binary_search_by_key(&index, |entry| entry.0) {
+            Ok(pos) => self.entries[pos].1,
+            Err(0) => self.first_x,
+            Err(pos) => self.entries[pos - 1].2,
+        }
     }
 }
 
@@ -801,5 +956,106 @@ mod tests {
         assert_eq!(caret_x(&l, 4), 30.);
         assert_eq!(caret_x(&l, 5), 50.);
         assert_eq!(caret_x(&l, 6), 60.);
+    }
+
+    #[test]
+    fn line_caret_table_matches_caret_x_on_mixed_rtl_and_repeated_glyph_indexes() {
+        let cases = [
+            line(&[], 0.),
+            line(&[(0, 0.), (1, 10.), (2, 20.)], 30.),
+            line(&[(2, 0.), (1, 10.), (0, 20.)], 30.),
+            line(
+                &[(0, 0.), (1, 10.), (4, 20.), (3, 30.), (2, 40.), (5, 50.)],
+                60.,
+            ),
+            line(
+                &[
+                    (0, 0.),
+                    (0, 6.),
+                    (2, 12.),
+                    (5, 22.),
+                    (4, 30.),
+                    (4, 36.),
+                    (3, 44.),
+                    (6, 54.),
+                ],
+                64.,
+            ),
+        ];
+        for l in cases {
+            let table = LineCaretTable::build(&l);
+            for index in 0..=l.len + 2 {
+                assert_eq!(
+                    table.caret_x(index),
+                    caret_x(&l, index),
+                    "mismatch at index {index} for len {}",
+                    l.len
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn range_rects_matches_row_spans_across_wrapped_rows_and_mixed_rtl() {
+        let unwrapped = line(
+            &[
+                (0, 0.),
+                (1, 10.),
+                (4, 20.),
+                (3, 30.),
+                (2, 40.),
+                (5, 50.),
+                (6, 60.),
+                (6, 65.),
+                (8, 70.),
+                (7, 80.),
+            ],
+            90.,
+        );
+        let rows = [
+            Row {
+                line: 0,
+                start: 10,
+                end: 15,
+                x0: 0.,
+                width: 50.,
+                top: 0.,
+            },
+            Row {
+                line: 0,
+                start: 15,
+                end: 19,
+                x0: 50.,
+                width: 40.,
+                top: 20.,
+            },
+        ];
+
+        for start in 10..=19 {
+            for end in start..=19 {
+                let range = start..end;
+                let active: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| range.start.max(row.start) < range.end.min(row.end))
+                    .map(|(ix, _)| ix)
+                    .collect();
+                let per_row = line_range_spans(&unwrapped, 10, &rows, &active, range.clone());
+                let mut got = Vec::new();
+                for (slot, spans) in per_row.into_iter().enumerate() {
+                    let row = &rows[active[slot]];
+                    for (x0, x1) in spans {
+                        got.push((x0, row.top, x1, row.top + 20.));
+                    }
+                }
+                let mut expected = Vec::new();
+                for row in &rows {
+                    for (x0, x1) in row_spans_for_line(&unwrapped, 10, row, range.clone()) {
+                        expected.push((x0, row.top, x1, row.top + 20.));
+                    }
+                }
+                assert_eq!(got, expected, "mismatch for selection {start}..{end}");
+            }
+        }
     }
 }

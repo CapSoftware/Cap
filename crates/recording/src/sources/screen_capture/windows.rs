@@ -144,7 +144,7 @@ impl ScreenFrame {
                     scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
                 };
                 let mut ff_frame =
-                    ffmpeg::frame::Video::new(ffmpeg_pixel, scaled.width, scaled.height);
+                    allocate_screen_frame(ffmpeg_pixel, scaled.width, scaled.height)?;
                 let dest_stride = ff_frame.stride(0);
                 let dest_bytes = ff_frame.data_mut(0);
                 let row_length = (scaled.width * 4) as usize;
@@ -251,7 +251,7 @@ impl WindowsFrameScaler {
             scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
         };
 
-        let mut src_frame = ffmpeg::frame::Video::new(src_pixel, src_width, src_height);
+        let mut src_frame = allocate_screen_frame(src_pixel, src_width, src_height).ok()?;
         let ff_stride = src_frame.stride(0);
         let ff_data = src_frame.data_mut(0);
 
@@ -274,13 +274,15 @@ impl WindowsFrameScaler {
 
         let state = self.state.as_mut()?;
         let mut dst_frame =
-            ffmpeg::frame::Video::new(src_pixel, self.target_width, self.target_height);
+            allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
         state.context.run(&src_frame, &mut dst_frame).ok()?;
 
         let dst_stride = dst_frame.stride(0);
         let dst_row_length = (self.target_width * 4) as usize;
         let total_bytes = dst_row_length * self.target_height as usize;
-        let mut pixel_data = vec![0u8; total_bytes];
+        let mut pixel_data = Vec::new();
+        pixel_data.try_reserve_exact(total_bytes).ok()?;
+        pixel_data.resize(total_bytes, 0);
         let dst_data = dst_frame.data(0);
 
         for row in 0..self.target_height as usize {
@@ -407,6 +409,9 @@ enum KeptPacing {
     RemoteSession,
     HdrDisplay,
     MixedDpi,
+    /// A software adapter (no GPU) records still screens as more frames of
+    /// the same picture, and so more keyframes, when it follows the refresh.
+    SoftwareAdapter,
     AdapterNotMeasured,
     DisplayOnOtherAdapter,
     RefreshNotMeasured,
@@ -476,8 +481,8 @@ fn refresh_pacing(facts: &PacingFacts) -> Result<(), KeptPacing> {
         facts.adapter.vendor_id,
         facts.adapter.drives_monitor,
     ) {
-        (Some(true), _, _) => Ok(()),
-        (Some(false), Some(MICROSOFT_VENDOR_ID), _) => Ok(()),
+        (Some(true), _, _) => Err(KeptPacing::SoftwareAdapter),
+        (Some(false), Some(MICROSOFT_VENDOR_ID), _) => Err(KeptPacing::SoftwareAdapter),
         (Some(false), Some(NVIDIA_VENDOR_ID), Some(true)) => Ok(()),
         (Some(false), Some(NVIDIA_VENDOR_ID), Some(false)) => {
             Err(KeptPacing::DisplayOnOtherAdapter)
@@ -604,6 +609,14 @@ fn crop_for_target(
     }
 }
 
+pub fn supports_hidden_cursor() -> bool {
+    scap_direct3d::Settings::can_is_cursor_capture_enabled().unwrap_or(false)
+}
+
+pub fn supports_isolated_window_capture() -> bool {
+    scap_direct3d::is_supported().unwrap_or(false) && supports_hidden_cursor()
+}
+
 impl ScreenCaptureConfig<Direct3DCapture> {
     pub async fn to_sources(
         &self,
@@ -642,7 +655,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             settings.is_border_required = Some(false);
         }
 
-        if let Ok(true) = scap_direct3d::Settings::can_is_cursor_capture_enabled() {
+        if supports_hidden_cursor() {
             settings.is_cursor_capture_enabled = Some(self.config.show_cursor);
         }
 
@@ -866,7 +879,7 @@ fn create_d3d_capturer(
             .map_err(|e| anyhow!("Failed to create GraphicsCaptureItem: {}", e))?,
     };
 
-    scap_direct3d::Capturer::new_with_admission(
+    scap_direct3d::Capturer::new_with_optional_admission(
         capture_item,
         params.settings.clone(),
         {
@@ -874,20 +887,20 @@ fn create_d3d_capturer(
             // refresh rate on systems without MinUpdateInterval support), so
             // cap delivery at the nominal rate before the frame is copied,
             // converted or queued.
-            let video_decimated_counter = params.video_decimated_counter.clone();
-            let mut cadence_gate = params
+            params
                 .cadence_interval_hns
                 .filter(|_| params.refresh_pacing)
-                .map(FrameCadenceGate::nearest_deadline);
-            move |capture_time: windows::Foundation::TimeSpan| {
-                let admitted = cadence_gate
-                    .as_mut()
-                    .is_none_or(|gate| gate.admit(capture_time.Duration));
-                if !admitted {
-                    video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                }
-                admitted
-            }
+                .map(|interval| {
+                    let video_decimated_counter = params.video_decimated_counter.clone();
+                    let mut gate = FrameCadenceGate::nearest_deadline(interval);
+                    move |capture_time: windows::Foundation::TimeSpan| {
+                        let admitted = gate.admit(capture_time.Duration);
+                        if !admitted {
+                            video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                        }
+                        admitted
+                    }
+                })
         },
         {
             let video_frame_counter = params.video_frame_counter.clone();
@@ -2044,12 +2057,9 @@ mod update_interval_tests {
                                         && remote_session == Some(false)
                                         && hdr == Some(false)
                                         && uniform_dpi == Some(true)
-                                        && (software == Some(true)
-                                            || (software == Some(false)
-                                                && vendor_id == Some(0x1414))
-                                            || (software == Some(false)
-                                                && vendor_id == Some(0x10DE)
-                                                && drives_monitor == Some(true)));
+                                        && software == Some(false)
+                                        && vendor_id == Some(0x10DE)
+                                        && drives_monitor == Some(true);
                                     assert_eq!(
                                         refresh_pacing(&facts).is_ok(),
                                         measured,
@@ -2063,7 +2073,7 @@ mod update_interval_tests {
                 }
             }
         }
-        assert_eq!(enabled, 3 * 5 + 3 + 1);
+        assert_eq!(enabled, 1);
     }
 
     #[test]
@@ -2100,6 +2110,14 @@ mod update_interval_tests {
         assert_eq!(
             with(|f| f.uniform_dpi = Some(false)),
             Err(KeptPacing::MixedDpi)
+        );
+        assert_eq!(
+            with(|f| f.adapter.software = Some(true)),
+            Err(KeptPacing::SoftwareAdapter)
+        );
+        assert_eq!(
+            with(|f| f.adapter.vendor_id = Some(0x1414)),
+            Err(KeptPacing::SoftwareAdapter)
         );
         assert_eq!(
             with(|f| f.adapter.vendor_id = Some(0x8086)),

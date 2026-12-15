@@ -566,11 +566,7 @@ impl PartialEq for MaskStyle {
 
 impl Default for MaskStyle {
     fn default() -> Self {
-        let contract = cap_project::mask_effect_contract();
-        Self {
-            pixelation: contract.blur_encoding_offset + contract.default_amount,
-            ..Self::of(&crate::editor_edits::default_mask_segment(0., 0., 0))
-        }
+        Self::of(&crate::editor_edits::default_mask_segment(0., 0., 0))
     }
 }
 
@@ -1100,6 +1096,10 @@ pub fn new_mask_segment(start: f64, end: f64, track: u32) -> MaskSegment {
     let mut segment = crate::editor_edits::default_mask_segment(start, end, track);
     if let Some(style) = default_style::<MaskStyle>() {
         style.apply_to(&mut segment);
+        segment.pixelation = encode_mask_effect(
+            crate::editor_panels::MaskEffect::Pixelate,
+            mask_effect_amount(&segment),
+        );
     }
     segment
 }
@@ -1317,7 +1317,7 @@ mod tests {
         );
         assert_eq!(
             mask_effect(&created_mask),
-            crate::editor_panels::MaskEffect::Solid
+            crate::editor_panels::MaskEffect::Pixelate
         );
         let mut from_a_bare_preset = created_mask.clone();
         serde_json::from_value::<MaskStyle>(json!({}))
@@ -1325,7 +1325,7 @@ mod tests {
             .apply_to(&mut from_a_bare_preset);
         assert_eq!(
             mask_effect(&from_a_bare_preset),
-            crate::editor_panels::MaskEffect::Blur
+            crate::editor_panels::MaskEffect::Pixelate
         );
         let created_style = new_style_segment(1., 3., 0);
         assert!(created_style.overrides.background.is_none());
@@ -1639,6 +1639,30 @@ mod tests {
         assert_eq!(presets.get(&fresh).unwrap().name, "My text style 2");
         assert!(presets.is_default(&fresh));
         assert_eq!(presets.matching(&lower_third()).unwrap().id, existing);
+    }
+
+    #[test]
+    fn new_masks_start_pixelated_and_keep_the_saved_strength() {
+        use crate::editor_panels::MaskEffect;
+
+        let _store = TempStore::new(None);
+        for effect in [MaskEffect::Blur, MaskEffect::Solid, MaskEffect::Pixelate] {
+            let style = MaskStyle {
+                pixelation: encode_mask_effect(effect, 24.),
+                feather: 0.25,
+                ..MaskStyle::default()
+            };
+            StylePresets::<MaskStyle>::update(|presets| {
+                presets.make_default_from(style.clone(), "My mask")
+            })
+            .unwrap();
+            let mut mask = new_mask_segment(1., 3., 0);
+            assert_eq!(mask_effect(&mask), MaskEffect::Pixelate);
+            assert_eq!(mask_effect_amount(&mask), 24.);
+            assert_eq!(mask.feather, 0.25);
+            style.apply_to(&mut mask);
+            assert_eq!(mask_effect(&mask), effect);
+        }
     }
 
     #[test]

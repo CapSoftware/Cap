@@ -12,7 +12,25 @@ const LOCK_DIR: &str = ".recording-locks";
 struct Entry {
     id: u64,
     project: PathBuf,
+    #[cfg(target_os = "macos")]
+    file: std::sync::Arc<LockFile>,
+    #[cfg(target_os = "macos")]
+    starting: std::sync::Weak<()>,
+    #[cfg(not(target_os = "macos"))]
     _file: LockFile,
+}
+
+impl Entry {
+    fn is_starting(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.starting.strong_count() != 0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
 }
 
 static HELD: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
@@ -26,6 +44,11 @@ fn held() -> MutexGuard<'static, Vec<Entry>> {
 /// the recorder's own discard and delete paths do both.
 fn lock_path(project: &Path) -> io::Result<(PathBuf, PathBuf)> {
     let project = project.canonicalize()?;
+    let path = canonical_lock_path(&project)?;
+    Ok((project, path))
+}
+
+fn canonical_lock_path(project: &Path) -> io::Result<PathBuf> {
     let parent = project
         .parent()
         .ok_or_else(|| io::Error::other("Recording has no parent directory"))?;
@@ -33,10 +56,9 @@ fn lock_path(project: &Path) -> io::Result<(PathBuf, PathBuf)> {
     let identity = project.to_string_lossy().to_lowercase().into_bytes();
     #[cfg(not(windows))]
     let identity = project.as_os_str().as_encoded_bytes().to_vec();
-    let path = parent
+    Ok(parent
         .join(LOCK_DIR)
-        .join(format!("{}.lock", blake3::hash(&identity).to_hex()));
-    Ok((project, path))
+        .join(format!("{}.lock", blake3::hash(&identity).to_hex())))
 }
 
 #[must_use]
@@ -46,23 +68,46 @@ pub struct RecordingLock {
 
 impl RecordingLock {
     pub fn acquire(project: &Path) -> io::Result<Self> {
+        Self::acquire_inner(
+            project,
+            #[cfg(target_os = "macos")]
+            std::sync::Weak::new(),
+        )
+    }
+
+    fn acquire_inner(
+        project: &Path,
+        #[cfg(target_os = "macos")] starting: std::sync::Weak<()>,
+    ) -> io::Result<Self> {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (project, path) = lock_path(project)?;
         let directory = path.parent().unwrap_or(&project);
         let mut attempts = 0;
         let file = loop {
-            match create_lock_dir(directory).and_then(|()| LockFile::exclusive(&path)) {
+            let result = with_lock_directory(|| {
+                create_lock_dir(directory)?;
+                LockFile::exclusive(&path)
+            });
+            match result {
                 Ok(file) => break file,
-                Err(error)
-                    if attempts < 5
-                        && (error.kind() == io::ErrorKind::NotFound || is_busy(&error)) =>
-                {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
                 Err(error) => {
-                    let _ = std::fs::remove_dir(directory);
-                    return Err(error);
+                    let missing = error.kind() == io::ErrorKind::NotFound;
+                    // Other processes can cycle the directory several times in
+                    // one retry interval. Keep lock contention on its old budget.
+                    let (retries, delay_ms) = if cfg!(target_os = "macos") && missing {
+                        (20, 2)
+                    } else {
+                        (5, 10)
+                    };
+                    // Windows can report access denied while another process's
+                    // last handle keeps the deleted lock directory pending.
+                    let pending_delete = cfg!(windows) && error.raw_os_error() == Some(5);
+                    if attempts >= retries || !(missing || pending_delete || is_busy(&error)) {
+                        let _ = remove_lock_dir(directory);
+                        return Err(error);
+                    }
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 }
             }
         };
@@ -70,6 +115,11 @@ impl RecordingLock {
         held().push(Entry {
             id,
             project,
+            #[cfg(target_os = "macos")]
+            file: std::sync::Arc::new(file),
+            #[cfg(target_os = "macos")]
+            starting,
+            #[cfg(not(target_os = "macos"))]
             _file: file,
         });
         Ok(Self { id })
@@ -96,18 +146,72 @@ impl Drop for RecordingLock {
     }
 }
 
-fn held_here(project: &Path) -> bool {
-    let held = held();
-    !held.is_empty()
-        && project
-            .canonicalize()
-            .is_ok_and(|project| held.iter().any(|entry| entry.project == project))
+fn local_startup(project: &Path) -> Option<bool> {
+    if held().is_empty() {
+        return None;
+    }
+    let project = project.canonicalize().ok()?;
+    held()
+        .iter()
+        .find(|entry| entry.project == project)
+        .map(Entry::is_starting)
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(crate) struct WriterPin {
+    _file: std::sync::Arc<LockFile>,
+}
+
+#[cfg(target_os = "macos")]
+impl WriterPin {
+    pub(crate) fn retain(project: &Path) -> Option<Self> {
+        // A detached finalizer can outlive both the actor and ReleaseWhenDone.
+        // A duplicate fd would share the explicit unlock done by LockFile::drop.
+        held()
+            .iter()
+            .find(|entry| entry.project == project)
+            .map(|entry| Self {
+                _file: entry.file.clone(),
+            })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn writer_elsewhere(project: &Path) -> io::Result<bool> {
+    if let Some(entry) = held().iter().find(|entry| entry.project == project) {
+        return Ok(entry.is_starting());
+    }
+    let path = canonical_lock_path(project)?;
+    match LockFile::shared(&path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if is_busy(&error) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct RecordingLockHolder(std::sync::Arc<std::sync::OnceLock<RecordingLock>>);
 
 impl RecordingLockHolder {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn start_instant(&self, project: &Path) -> std::sync::Arc<()> {
+        // A concurrent recovery can release the project before the writer registers.
+        let startup = std::sync::Arc::new(());
+        if self.0.get().is_none() {
+            match RecordingLock::acquire_inner(project, std::sync::Arc::downgrade(&startup)) {
+                Ok(lock) => {
+                    let _ = self.0.set(lock);
+                }
+                Err(error) => {
+                    tracing::warn!(path = %project.display(), %error, "Could not mark the project as recording")
+                }
+            }
+        }
+        startup
+    }
+
     pub fn hold(&self, project: &Path) {
         if self.0.get().is_none()
             && let Some(lock) = RecordingLock::acquire_for_recording(project)
@@ -125,7 +229,7 @@ pub(super) fn release(project: &Path) {
     let mut released = Vec::new();
     let mut index = 0;
     while index < held.len() {
-        if held[index].project == project {
+        if held[index].project == project && !held[index].is_starting() {
             released.push(held.swap_remove(index));
         } else {
             index += 1;
@@ -153,8 +257,12 @@ pub(super) struct RecordingProbe {
 /// unrecoverable over it.
 pub(super) fn probe(project: &Path) -> Result<RecordingProbe, RecoveryError> {
     let free = RecordingProbe { _file: None };
-    if held_here(project) {
-        return Ok(free);
+    if let Some(starting) = local_startup(project) {
+        return if starting {
+            Err(RecoveryError::RecordingInProgress)
+        } else {
+            Ok(free)
+        };
     }
     let path = match lock_path(project) {
         Ok((_, path)) => path,
@@ -210,7 +318,7 @@ fn remove_stale(path: &Path, locked: &File) {
         return;
     }
     if let Some(directory) = path.parent()
-        && let Err(error) = std::fs::remove_dir(directory)
+        && let Err(error) = remove_lock_dir(directory)
     {
         tracing::debug!(path = %directory.display(), %error, "Recording lock directory kept");
     }
@@ -234,6 +342,22 @@ fn is_busy(error: &io::Error) -> bool {
     {
         error.kind() == io::ErrorKind::WouldBlock
     }
+}
+
+// On APFS, removing the last sibling's lock directory during open(O_CREAT)
+// can fail the open with EINVAL or return a file with no directory entry.
+// Windows can leave the directory pending deletion during the same race.
+fn with_lock_directory<T>(operation: impl FnOnce() -> T) -> T {
+    #[cfg(any(target_os = "macos", windows))]
+    let _guard = {
+        static DIRECTORY: Mutex<()> = Mutex::new(());
+        DIRECTORY.lock().unwrap_or_else(PoisonError::into_inner)
+    };
+    operation()
+}
+
+fn remove_lock_dir(directory: &Path) -> io::Result<()> {
+    with_lock_directory(|| std::fs::remove_dir(directory))
 }
 
 fn create_lock_dir(directory: &Path) -> io::Result<()> {
@@ -367,7 +491,18 @@ impl LockFile {
                 .share_mode(0)
                 .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file = options.open(path)?;
+        let opened = options.open(path);
+        // Only open can report this directory race as EINVAL. A failing
+        // flock must keep its original meaning.
+        #[cfg(target_os = "macos")]
+        let opened = opened.map_err(|error| {
+            if error.raw_os_error() == Some(libc::EINVAL) {
+                io::Error::new(io::ErrorKind::NotFound, error)
+            } else {
+                error
+            }
+        });
+        let file = opened?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() != 0 || is_link(&metadata) {
             return Err(io::Error::other("Invalid recording lock file"));
@@ -375,7 +510,12 @@ impl LockFile {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() } {
+            let owned = metadata.uid() == unsafe { libc::geteuid() };
+            #[cfg(target_os = "macos")]
+            if owned && metadata.nlink() == 0 {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            if !owned || metadata.nlink() != 1 {
                 return Err(io::Error::other("Recording lock is not exclusively owned"));
             }
         }
@@ -388,6 +528,9 @@ impl LockFile {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
+            #[cfg(target_os = "macos")]
+            options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK);
+            #[cfg(not(target_os = "macos"))]
             options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
         #[cfg(windows)]
@@ -401,12 +544,37 @@ impl LockFile {
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
         let file = options.open(path)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let directory = path
+                .parent()
+                .ok_or_else(|| io::Error::other("Invalid recording lock path"))?
+                .symlink_metadata()?;
+            if !directory.is_dir() || directory.uid() != unsafe { libc::geteuid() } {
+                return Err(io::Error::other("Invalid recording lock directory"));
+            }
+            let metadata = file.metadata()?;
+            if !metadata.is_file()
+                || metadata.len() != 0
+                || metadata.nlink() != 1
+                || metadata.uid() != unsafe { libc::geteuid() }
+            {
+                return Err(io::Error::other("Invalid recording lock"));
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
                 return Err(io::Error::last_os_error());
             }
+        }
+        #[cfg(target_os = "macos")]
+        if !same_file(&file, path) {
+            return Err(io::Error::other(
+                "The recording lock changed during inspection",
+            ));
         }
         Ok(Self {
             file: Some(file),
@@ -426,7 +594,12 @@ impl Drop for LockFile {
             if owned.pid != unsafe { libc::getpid() } {
                 return;
             }
-            if let Err(error) = std::fs::remove_file(&owned.path)
+            if (!cfg!(target_os = "macos")
+                || self
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| same_file(file, &owned.path)))
+                && let Err(error) = std::fs::remove_file(&owned.path)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 tracing::debug!(path = %owned.path.display(), %error, "Recording lock file kept");
@@ -439,7 +612,7 @@ impl Drop for LockFile {
         }
         drop(self.file.take());
         if let Some(directory) = owned.path.parent()
-            && let Err(error) = std::fs::remove_dir(directory)
+            && let Err(error) = remove_lock_dir(directory)
         {
             tracing::debug!(path = %directory.display(), %error, "Recording lock directory kept");
         }
@@ -590,6 +763,180 @@ mod tests {
         project.canonicalize().unwrap()
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn instant_writer_pin_spans_startup_release_and_finalizer() {
+        let root = tempfile::tempdir().unwrap();
+        let project = instant_project(root.path(), "active.cap");
+        let content = project.join("content");
+        let owner = super::RecordingLockHolder::default();
+        let startup = owner.start_instant(&project);
+        let verdict = root.path().join("verdict");
+        assert!(matches!(
+            super::probe(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        assert!(crate::instant_video::ensure_finished(&content).is_err());
+        assert!(matches!(
+            crate::recovery::RecoveryManager::remux_if_needed(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        super::release(&project);
+        assert_eq!(probe_in_child(&project, &verdict), "busy");
+        let writer = crate::instant_video::Writer::register(&content);
+        drop(startup);
+        assert_eq!(super::local_startup(&project), Some(false));
+        super::release(&project);
+        drop(owner);
+        assert_eq!(probe_in_child(&project, &verdict), "busy");
+        drop(writer);
+        assert_eq!(probe_in_child(&project, &verdict), "free");
+        assert!(crate::instant_video::ensure_finished(&content).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn instant_writer_pin_failed_start_leaves_no_live_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let project = instant_project(root.path(), "failed.cap");
+        let owner = super::RecordingLockHolder::default();
+        let startup = owner.start_instant(&project);
+        super::release(&project);
+        drop(startup);
+        drop(owner);
+        assert!(crate::instant_video::ensure_finished(&project.join("content")).is_ok());
+        assert_eq!(
+            probe_in_child(&project, &root.path().join("verdict")),
+            "free"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn instant_writer_pin_retains_the_recording_lock_until_the_writer_exits() {
+        let recordings = tempfile::tempdir().unwrap();
+        let project = instant_project(recordings.path(), "active.cap");
+        let sibling = instant_project(recordings.path(), "idle.cap");
+        let content = project.join("content");
+        let owner = RecordingLock::acquire(&project).unwrap();
+        let path = lock_path(&project).unwrap().1;
+        let before = tree(&project);
+        let verdict = recordings.path().join("verdict");
+        assert!(!super::writer_elsewhere(&project).unwrap());
+        let writer = crate::instant_video::Writer::register(&content);
+        assert!(crate::instant_video::ensure_finished(&sibling.join("content")).is_ok());
+        assert!(matches!(
+            RecoveryManager::finalize_instant_output(
+                &content.join("display"),
+                &content.join("audio"),
+                &content.join("output.mp4"),
+            ),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        assert_eq!(super::local_startup(&project), Some(false));
+        super::release(&project);
+        drop(owner);
+        assert_eq!(super::local_startup(&project), None);
+        assert!(path.is_file());
+        assert_eq!(probe_in_child(&project, &verdict), "busy");
+        assert_eq!(tree(&project), before);
+        assert!(!crate::instant_video::is_incomplete(&project).unwrap());
+        drop(writer);
+        assert!(!path.exists());
+        assert_eq!(probe_in_child(&project, &verdict), "free");
+        assert!(crate::instant_video::ensure_finished(&content).is_ok());
+        assert_eq!(tree(&project), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn instant_writer_pin_probe_refuses_sealing_and_does_not_change_stale_locks() {
+        use cap_enc_ffmpeg::segmented_stream::SegmentMediaType;
+
+        let root = tempfile::tempdir().unwrap();
+        let project = instant_project(root.path(), "active.cap");
+        let content = project.join("content");
+        let before = tree(&project);
+        let path = lock_path(&project).unwrap().1;
+        let child = record_in_child(&[&project], &root.path().join("ready"));
+        let busy = crate::instant_video::ensure_finished(&content).unwrap_err();
+        assert!(busy.contains("still being saved"));
+        assert_eq!(
+            crate::upload_resume::seal_interrupted_track(
+                &content.join("display"),
+                SegmentMediaType::Video
+            ),
+            Err(busy.clone())
+        );
+        assert_eq!(
+            crate::upload_resume::collect_segment_events(&project, false).unwrap_err(),
+            busy
+        );
+        assert_eq!(tree(&project), before);
+        drop(child);
+        assert!(path.is_file());
+        assert!(crate::instant_video::ensure_finished(&content).is_ok());
+        assert!(path.is_file());
+        assert_eq!(tree(&project), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn instant_writer_pin_rejects_links_and_never_unlinks_a_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let project = instant_project(root.path(), "active.cap");
+        let owner = RecordingLock::acquire(&project).unwrap();
+        let writer = crate::instant_video::Writer::register(&project.join("content"));
+        drop(owner);
+        let path = lock_path(&project).unwrap().1;
+        let original = root.path().join("moved");
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::write(&path, b"unrelated").unwrap();
+        drop(writer);
+        assert!(!is_recording_elsewhere(&project));
+        assert_eq!(std::fs::read(&path).unwrap(), b"unrelated");
+        assert!(super::writer_elsewhere(&project).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&original, &path).unwrap();
+        assert!(super::writer_elsewhere(&project).is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), original);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::hard_link(&original, &path).unwrap();
+        assert!(!is_recording_elsewhere(&project));
+        assert!(super::writer_elsewhere(&project).is_err());
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        let directory = path.parent().unwrap();
+        let replacement = root.path().join("outside");
+        std::fs::rename(directory, &replacement).unwrap();
+        std::os::unix::fs::symlink(&replacement, directory).unwrap();
+        std::fs::rename(&original, replacement.join(path.file_name().unwrap())).unwrap();
+        assert!(super::writer_elsewhere(&project).is_err());
+        assert_eq!(std::fs::read_link(directory).unwrap(), replacement);
+    }
+
+    #[test]
+    fn a_complete_recording_waits_for_stop_to_finish_writing_the_edit() {
+        let recordings = tempfile::tempdir().unwrap();
+        let project = needs_remux_project(recordings.path(), "studio", 3);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+        assert!(matches!(
+            studio_status(&project),
+            StudioRecordingStatus::Complete
+        ));
+        let child = record_in_child(&[&project], &recordings.path().join("ready"));
+        assert!(matches!(
+            RecoveryManager::remux_if_needed(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        assert!(matches!(
+            RecoveryManager::restore_interrupted_recovery(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        drop(child);
+        assert!(!RecoveryManager::remux_if_needed(&project).unwrap());
+    }
+
     #[test]
     fn recording_in_another_process_leaves_every_project_untouched_until_it_ends() {
         let recordings = tempfile::tempdir().unwrap();
@@ -673,6 +1020,48 @@ mod tests {
         drop(after_finalize);
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn sibling_recordings_can_recreate_the_lock_directory_concurrently() {
+        let root = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let project = root.path().join(format!("{index}.cap"));
+                std::fs::create_dir(&project).unwrap();
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        let lock = RecordingLock::acquire(&project).unwrap();
+                        assert_eq!(super::local_startup(&project), Some(false));
+                        drop(lock);
+                    }
+                });
+            }
+        });
+        assert!(!root.path().join(super::LOCK_DIR).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_acquisition_does_not_adopt_or_unlink_a_hard_link() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project.cap");
+        std::fs::create_dir(&project).unwrap();
+        let (_, path) = lock_path(&project).unwrap();
+        super::create_lock_dir(path.parent().unwrap()).unwrap();
+        let unrelated = root.path().join("unrelated");
+        std::fs::write(&unrelated, []).unwrap();
+        std::fs::hard_link(&unrelated, &path).unwrap();
+        let error = RecordingLock::acquire(&project).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(super::same_file(
+            &std::fs::File::open(&unrelated).unwrap(),
+            &path
+        ));
+    }
+
     #[test]
     fn recording_lock_is_exclusive_until_dropped_and_stays_out_of_the_project() {
         let recordings = tempfile::tempdir().unwrap();
@@ -730,6 +1119,26 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_lock_still_reports_access_denied() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project.cap");
+        std::fs::create_dir(&project).unwrap();
+        let (_, path) = lock_path(&project).unwrap();
+        super::create_lock_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, []).unwrap();
+        let original = path.metadata().unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let result = RecordingLock::acquire(&project);
+        std::fs::set_permissions(&path, original).unwrap();
+        let error = result.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!is_busy(&error));
+    }
+
     #[test]
     fn a_lock_file_nobody_holds_never_refuses_recovery() {
         let recordings = tempfile::tempdir().unwrap();
@@ -744,7 +1153,7 @@ mod tests {
             assert!(!recordings.path().join(super::LOCK_DIR).exists());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             assert!(!is_recording_elsewhere(&project));
         }
         assert!(RecoveryManager::remux_if_needed(&project).unwrap());

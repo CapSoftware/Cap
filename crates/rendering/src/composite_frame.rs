@@ -254,6 +254,29 @@ mod plain_pipeline_gate_tests {
     }
 
     #[test]
+    fn software_gl_preview_is_limited_to_llvmpipe() {
+        use wgpu::{Backend::*, DeviceType::*};
+        for (backend, kind, name, expected) in [
+            (
+                Gl,
+                Cpu,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                cfg!(target_os = "linux"),
+            ),
+            (Gl, Cpu, "softpipe", false),
+            (Gl, IntegratedGpu, "Intel", false),
+            (Vulkan, Cpu, "llvmpipe", false),
+            (Dx12, Cpu, "Microsoft Basic Render Driver", false),
+            (Metal, IntegratedGpu, "Apple M4", false),
+        ] {
+            assert_eq!(
+                super::software_gl_preview(&adapter(backend, kind, 0, name)),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn only_software_adapters_get_the_plain_pipeline_in_the_editor() {
         use wgpu::{Backend::*, DeviceType::*};
         let cases = [
@@ -920,6 +943,13 @@ pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
 }
 
+pub(crate) fn software_gl_preview(adapter: &wgpu::AdapterInfo) -> bool {
+    cfg!(target_os = "linux")
+        && adapter.backend == wgpu::Backend::Gl
+        && adapter.device_type == wgpu::DeviceType::Cpu
+        && adapter.name.starts_with("llvmpipe")
+}
+
 /// A layer's composite uniforms on the GPU and the pipeline their last write
 /// needs, so the layer always draws with the one that matches its buffer.
 pub struct CompositeUniformsBuffer {
@@ -967,8 +997,11 @@ impl CompositeUniformsBuffer {
 /// begin <name>` and `// layer filters: end <name>` replaced by the section of
 /// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.
 fn plain_composite_shader() -> String {
+    composite_shader_with(include_str!("shaders/composite-video-frame-plain.wgsl"))
+}
+
+fn composite_shader_with(stand_ins: &str) -> String {
     let mut shader = include_str!("shaders/composite-video-frame.wgsl").to_string();
-    let stand_ins = include_str!("shaders/composite-video-frame-plain.wgsl");
     for section in stand_ins.split("// stand-in: ").skip(1) {
         let (name, stand_in) = section.split_once('\n').expect("stand-in name line");
         let name = name.trim();
@@ -1097,7 +1130,30 @@ impl CompositeVideoFramePipeline {
         Self::build(device, plain, true)
     }
 
+    pub(crate) fn new_for_software_gl_preview(device: &wgpu::Device) -> Self {
+        Self::build_with_shader(device, false, false, || wgpu::ShaderModuleDescriptor {
+            label: Some("Composite software GL preview"),
+            source: wgpu::ShaderSource::Wgsl(
+                composite_shader_with(include_str!(
+                    "shaders/composite-video-frame-software-gl.wgsl"
+                ))
+                .into(),
+            ),
+        })
+    }
+
     fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
+        Self::build_with_shader(device, plain, full_in_background, || {
+            include_wgsl!("shaders/composite-video-frame.wgsl")
+        })
+    }
+
+    fn build_with_shader(
+        device: &wgpu::Device,
+        plain: bool,
+        full_in_background: bool,
+        shader_source: fn() -> wgpu::ShaderModuleDescriptor<'static>,
+    ) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
 
@@ -1132,8 +1188,7 @@ impl CompositeVideoFramePipeline {
             let layout = pipeline_layout.clone();
             let cache = pipeline_cache.clone();
             move || {
-                let shader = device
-                    .create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
+                let shader = device.create_shader_module(shader_source());
                 let pipeline = create_composite_pipeline(
                     &device,
                     &layout,

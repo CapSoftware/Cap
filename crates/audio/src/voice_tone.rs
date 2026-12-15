@@ -367,7 +367,7 @@ impl VoiceTone {
         let read_end = block_end.saturating_add(self.context()).min(total);
         let mut output = vec![0.0; (block_end - block_start) * channels];
         let mut input = Vec::with_capacity(read_end - read_start);
-        let mut region = Vec::with_capacity(block_end - region_start);
+        let mut repaired = Vec::new();
         for channel in 0..channels {
             input.clear();
             input.extend((read_start..read_end).map(|frame| {
@@ -377,17 +377,21 @@ impl VoiceTone {
                     .filter(|value| value.is_finite())
                     .map_or(0.0, f64::from)
             }));
-            region.clear();
-            region.extend_from_slice(&input[region_start - read_start..block_end - read_start]);
-            if let Some(strength) = self.settings.declick {
+            let region = if let Some(strength) = self.settings.declick {
                 let signal = Signal {
                     samples: &input,
                     offset: read_start,
                     total,
                 };
-                declick(&signal, region_start, &mut region, strength);
-            }
-            Biquad::process_cascade(&self.sections, &mut region);
+                repaired.clear();
+                repaired
+                    .extend_from_slice(&input[region_start - read_start..block_end - read_start]);
+                declick(&signal, region_start, &mut repaired, strength);
+                &mut repaired
+            } else {
+                &mut input
+            };
+            Biquad::process_cascade(&self.sections, region);
             for (frame, value) in region[block_start - region_start..].iter().enumerate() {
                 output[frame * channels + channel] = *value as f32;
             }
@@ -434,11 +438,34 @@ fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
         *value = signal.at(start + index as isize) * hann;
     }
-    let mut correlation = [0.0; AR_ORDER + 1];
-    for (lag, value) in correlation.iter_mut().enumerate() {
-        *value = window[lag..].iter().zip(&window).map(|(a, b)| a * b).sum();
+    levinson(&autocorrelation(&window)).unwrap_or(IDENTITY)
+}
+
+fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    // Accumulate independent lags together without changing the summation order of any lag.
+    let (groups, rest) = correlation.as_chunks_mut::<4>();
+    for (group, sums) in groups.iter_mut().enumerate() {
+        let shifted = &window[group * 4..];
+        let mut lanes = [-0.0; 4];
+        for (samples, value) in shifted.windows(4).zip(window) {
+            lanes[0] += samples[0] * value;
+            lanes[1] += samples[1] * value;
+            lanes[2] += samples[2] * value;
+            lanes[3] += samples[3] * value;
+        }
+        for index in shifted.len() - 3..shifted.len() {
+            for (sum, sample) in lanes.iter_mut().zip(&shifted[index..]) {
+                *sum += sample * window[index];
+            }
+        }
+        *sums = lanes;
     }
-    levinson(&correlation).unwrap_or(IDENTITY)
+    for (index, value) in rest.iter_mut().enumerate() {
+        let lag = groups.len() * 4 + index;
+        *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+    }
+    correlation
 }
 
 fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
@@ -689,6 +716,28 @@ fn solve_cholesky(matrix: &mut [f64], rhs: &mut [f64], size: usize) -> Option<Ve
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn autocorrelation_matches_each_scalar_lag_bit_for_bit() {
+        let mut state = 0x5324_1a7d_u32;
+        let noise = std::array::from_fn(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state as i32) as f64 / i32::MAX as f64
+        });
+        let alternating = std::array::from_fn(|i| if i % 2 == 0 { -0.0 } else { 0.0 });
+        let mut tail = [0.0; WINDOW];
+        tail[WINDOW - AR_ORDER - 1..].fill(1.0);
+        for window in [[0.0; WINDOW], alternating, noise, tail] {
+            for (lag, value) in autocorrelation(&window).iter().enumerate() {
+                let expected = window[lag..]
+                    .iter()
+                    .zip(&window)
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>();
+                assert_eq!(value.to_bits(), expected.to_bits(), "lag {lag}");
+            }
+        }
+    }
 
     struct Samples {
         data: Vec<f32>,

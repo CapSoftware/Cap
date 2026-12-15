@@ -7,6 +7,7 @@ use cidre::{
 };
 use std::{
     fmt::Display,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -225,18 +226,31 @@ impl VideoDataOutputSampleBufDelegateImpl for CallbackOutputDelegate {
     }
 }
 
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferGetBaseAddress(pixel_buffer: &PixelBuf) -> *const u8;
+    fn CVPixelBufferGetBytesPerRow(pixel_buffer: &PixelBuf) -> usize;
+}
+
+fn mach_timebase() -> (u32, u32) {
+    static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let info = mach::TimeBaseInfo::new();
+        (info.numer, info.denom)
+    })
+}
+
 fn mach_time_to_microseconds(mach_time: u64) -> Duration {
-    let timebase_info = mach::TimeBaseInfo::new();
-    if timebase_info.numer == timebase_info.denom {
+    let (numer, denom) = mach_timebase();
+    if numer == denom {
         return Duration::from_nanos(mach_time);
     }
-    if timebase_info.denom == 0 {
+    if denom == 0 {
         warn!("Invalid mach timebase denominator");
         return Duration::ZERO;
     }
 
-    let microseconds =
-        (mach_time as u128 * timebase_info.numer as u128) / (timebase_info.denom as u128 * 1000);
+    let microseconds = (mach_time as u128 * numer as u128) / (denom as u128 * 1000);
     Duration::from_micros(microseconds.min(u64::MAX as u128) as u64)
 }
 
@@ -262,9 +276,39 @@ pub struct BaseAddrLockGuard<'a>(&'a mut PixelBuf, LockFlags);
 
 impl<'a> BaseAddrLockGuard<'a> {
     pub fn plane_data(&self, index: usize) -> &[u8] {
-        let base_addr = self.0.plane_base_address(index);
-        let plane_size = self.0.plane_bytes_per_row(index);
-        unsafe { std::slice::from_raw_parts(base_addr, plane_size * self.0.plane_height(index)) }
+        self.plane_data_with_stride(index)
+            .map(|(data, _)| data)
+            .unwrap_or(&[])
+    }
+
+    pub fn plane_data_with_stride(&self, index: usize) -> Option<(&[u8], usize)> {
+        if self.0.plane_count() > 0 {
+            let base_addr = self.0.plane_base_address(index);
+            if base_addr.is_null() {
+                return None;
+            }
+            let stride = self.0.plane_bytes_per_row(index);
+            let len = stride.checked_mul(self.0.plane_height(index))?;
+            Some((
+                unsafe { std::slice::from_raw_parts(base_addr, len) },
+                stride,
+            ))
+        } else if index == 0 {
+            // Non-planar CoreVideo buffers (2vuy, yuvs, BGRA, etc.) have plane_count == 0
+            // and return NULL/0 from CVPixelBufferGet*OfPlane.
+            let base_addr = unsafe { CVPixelBufferGetBaseAddress(self.0) };
+            if base_addr.is_null() {
+                return None;
+            }
+            let stride = unsafe { CVPixelBufferGetBytesPerRow(self.0) };
+            let len = stride.checked_mul(self.0.height())?;
+            Some((
+                unsafe { std::slice::from_raw_parts(base_addr, len) },
+                stride,
+            ))
+        } else {
+            None
+        }
     }
 }
 

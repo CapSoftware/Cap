@@ -6,7 +6,11 @@
 bool cap_hdr_screenshot_supported(void) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
-        return true;
+        Class configClass = NSClassFromString(@"SCScreenshotConfiguration");
+        Class managerClass = NSClassFromString(@"SCScreenshotManager");
+        return configClass != Nil
+            && managerClass != Nil
+            && [managerClass respondsToSelector:@selector(captureScreenshotWithFilter:configuration:completionHandler:)];
     }
 #endif
     return false;
@@ -17,7 +21,17 @@ bool cap_capture_hdr_screenshot(SCContentFilter *filter, CGRect area,
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         @autoreleasepool {
-            SCScreenshotConfiguration *config = [SCScreenshotConfiguration new];
+            // Resolve macOS 26/14 ScreenCaptureKit classes at runtime: macOS 26 SDK headers
+            // place a stray semicolon after API_AVAILABLE(macos(26.0)) on SCScreenshotConfiguration,
+            // causing clang to emit a strong dyld import that aborts launch on macOS 15 and older.
+            Class configClass = NSClassFromString(@"SCScreenshotConfiguration");
+            Class managerClass = NSClassFromString(@"SCScreenshotManager");
+            if (!configClass || !managerClass
+                || ![managerClass respondsToSelector:@selector(captureScreenshotWithFilter:configuration:completionHandler:)]) {
+                return false;
+            }
+            SCScreenshotConfiguration *config = [configClass new];
+            if (!config) return false;
             config.showsCursor = NO;
             config.ignoreShadows = YES;
             config.includeChildWindows = NO;
@@ -35,9 +49,9 @@ bool cap_capture_hdr_screenshot(SCContentFilter *filter, CGRect area,
 
             dispatch_semaphore_t finished = dispatch_semaphore_create(0);
             __block SCScreenshotOutput *capture;
-            [SCScreenshotManager captureScreenshotWithFilter:filter
-                                               configuration:config
-                                           completionHandler:^(SCScreenshotOutput *output, NSError *error) {
+            [managerClass captureScreenshotWithFilter:filter
+                                        configuration:config
+                                    completionHandler:^(SCScreenshotOutput *output, NSError *error) {
                 if (!error) capture = output;
                 dispatch_semaphore_signal(finished);
             }];

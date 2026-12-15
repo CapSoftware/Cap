@@ -24,3 +24,29 @@ Start-Sleep -Seconds 3
 $endpoints = Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' }
 $endpoints | Select-Object FriendlyName, Status | Out-Host
 if (-not ($endpoints | Where-Object { $_.FriendlyName -like '*VB-Audio*' })) { throw 'the virtual cable has no audio endpoint' }
+
+if ($env:CAP_MEETINGS_RUNNER -eq 'github-hosted' -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -eq 'Windows') {
+    $devices = @(Get-PnpDevice -PresentOnly -Class AudioEndpoint | Where-Object { $_.Status -eq 'OK' })
+    if ($devices.Count -ne 2 -or
+        $devices.FriendlyName -notcontains 'Speakers (VB-Audio Virtual Cable)' -or
+        $devices.FriendlyName -notcontains 'CABLE Output (VB-Audio Virtual Cable)') {
+        Write-Warning 'Could not confirm an isolated virtual cable. Keeping Windows notification sounds unchanged.'
+        return
+    }
+
+    $disabled = 0
+    foreach ($eventName in 'SystemNotification', 'Notification.Default', 'Notification.IM', 'Notification.Mail', 'Notification.Reminder', 'Notification.SMS') {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("AppEvents\Schemes\Apps\.Default\$eventName\.Current", $true)
+        if ($null -eq $key) { continue }
+        try {
+            if ($key.GetValue('')) {
+                $key.SetValue('', '', [Microsoft.Win32.RegistryValueKind]::String)
+                if ($key.GetValue('') -ne '') { throw 'Could not isolate the notification sound' }
+                $disabled++
+            }
+        } finally {
+            $key.Dispose()
+        }
+    }
+    Write-Host "Windows notification sounds disabled for the fixture: $disabled"
+}
