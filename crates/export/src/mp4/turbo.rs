@@ -15,7 +15,7 @@ const MIN_CHUNK_SECS: u32 = 4;
 const MAX_CHUNKS: usize = 8;
 const CORES_PER_CHUNK: usize = 4;
 const MAX_IN_FLIGHT_BYTES: usize = 512 * 1024 * 1024;
-const MIN_IN_FLIGHT_FRAMES: usize = 32;
+const MIN_IN_FLIGHT_FRAMES_PER_STREAM: usize = 4;
 const MAX_IN_FLIGHT_FRAMES: usize = 128;
 const MAX_MEM_SPOOL_BYTES: usize = 16 * 1024 * 1024;
 
@@ -81,7 +81,6 @@ fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> 
 fn schedule_chunks(
     plan: &TurboPlan,
     fps: u32,
-    _frame_bytes: usize,
     optimize_filesize: bool,
     target_workers: usize,
 ) -> Vec<Range<u32>> {
@@ -488,12 +487,17 @@ impl PacketSink for Spool {
         if let SpoolStorage::Memory(packets) = &mut self.storage
             && self.mem_bytes.saturating_add(pkt_bytes) > MAX_MEM_SPOOL_BYTES
         {
-            let file = tempfile::tempfile().map_err(|_| ffmpeg::Error::External)?;
+            let file = tempfile::tempfile().map_err(|error| {
+                warn!(%error, "Turbo chunk spool failed to create temp file");
+                ffmpeg::Error::External
+            })?;
             let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
             let mut count = 0usize;
             for existing in packets.drain(..) {
-                write_spooled_packet_to_writer(&mut writer, &existing)
-                    .map_err(|_| ffmpeg::Error::External)?;
+                write_spooled_packet_to_writer(&mut writer, &existing).map_err(|error| {
+                    warn!(%error, "Turbo chunk spool failed to spill buffered packets");
+                    ffmpeg::Error::External
+                })?;
                 count += 1;
             }
             self.storage = SpoolStorage::File(writer, count);
@@ -505,8 +509,10 @@ impl PacketSink for Spool {
                 packets.push(spooled);
             }
             SpoolStorage::File(writer, count) => {
-                write_spooled_packet_to_writer(writer, &spooled)
-                    .map_err(|_| ffmpeg::Error::External)?;
+                write_spooled_packet_to_writer(writer, &spooled).map_err(|error| {
+                    warn!(%error, "Turbo chunk spool failed to write packet");
+                    ffmpeg::Error::External
+                })?;
                 *count += 1;
             }
         }
@@ -553,10 +559,16 @@ fn queue_export_frame<S: PacketSink + ?Sized>(
     pts: i64,
     sink: &mut S,
 ) -> Result<(), String> {
-    if let ExportFramePayload::Cpu(nv12_data) = &input.payload
-        && let Some(mut wrapped) =
+    let wrapped = match &input.payload {
+        ExportFramePayload::Cpu(nv12_data) => {
             wrap_nv12_buffer_as_frame(nv12_data, input.width, input.height, input.y_stride, pts)
-    {
+        }
+        #[cfg(target_os = "linux")]
+        ExportFramePayload::Gpu(_) => None,
+        #[cfg(target_os = "macos")]
+        ExportFramePayload::Surface(_) => None,
+    };
+    if let Some(mut wrapped) = wrapped {
         return encoder
             .queue_frame_reusable(&mut wrapped, converted, Duration::MAX, sink)
             .map_err(|error| error.to_string());
@@ -615,27 +627,22 @@ async fn acquire_frame_permit(
     stream_permits: &Arc<Semaphore>,
     last_cpu_frame: &mut Option<(usize, Arc<OwnedSemaphorePermit>)>,
 ) -> Option<Arc<OwnedSemaphorePermit>> {
+    let cpu_ptr = match &frame.payload {
+        ExportFramePayload::Cpu(buf) => Some(buf.ptr_identity()),
+        #[cfg(target_os = "macos")]
+        ExportFramePayload::Surface(_) => None,
+        #[cfg(target_os = "linux")]
+        ExportFramePayload::Gpu(_) => None,
+    };
     if frame.is_held_duplicate
-        && let ExportFramePayload::Cpu(buf) = &frame.payload
+        && let Some(ptr) = cpu_ptr
         && let Some((prev_ptr, prev_permit)) = last_cpu_frame.as_ref()
-        && *prev_ptr == buf.ptr_identity()
+        && *prev_ptr == ptr
     {
         return Some(prev_permit.clone());
     }
     let permit = Arc::new(stream_permits.clone().acquire_owned().await.ok()?);
-    match &frame.payload {
-        ExportFramePayload::Cpu(buf) => {
-            *last_cpu_frame = Some((buf.ptr_identity(), permit.clone()));
-        }
-        #[cfg(target_os = "macos")]
-        ExportFramePayload::Surface(_) => {
-            *last_cpu_frame = None;
-        }
-        #[cfg(target_os = "linux")]
-        ExportFramePayload::Gpu(_) => {
-            *last_cpu_frame = None;
-        }
-    }
+    *last_cpu_frame = cpu_ptr.map(|ptr| (ptr, permit.clone()));
     Some(permit)
 }
 
@@ -1328,13 +1335,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     } else {
         plan.chunks.len()
     };
-    let chunks = schedule_chunks(
-        &plan,
-        fps,
-        frame_bytes,
-        settings.optimize_filesize,
-        max_workers,
-    );
+    let chunks = schedule_chunks(&plan, fps, settings.optimize_filesize, max_workers);
 
     let desired_streams = if sample_windows.is_none()
         && !base.render_constants.is_software_adapter
@@ -1400,19 +1401,14 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         video_info,
         bpp,
         optimize_filesize: settings.optimize_filesize,
-        crf: if settings.optimize_filesize {
-            settings.compression.crf_value().saturating_sub(1)
-        } else {
-            settings.compression.crf_value()
-        },
+        crf: settings.compression.crf_value(),
         tuning: SoftwareEncoderTuning {
             threads: encoder_threads,
-            capped_crf: (!settings.optimize_filesize)
-                .then(|| constant_quality(bpp, fps).saturating_add(2)),
+            capped_crf: (!settings.optimize_filesize).then(|| constant_quality(bpp, fps)),
             preset: Some(if settings.optimize_filesize {
-                "veryfast"
+                "medium"
             } else {
-                "ultrafast"
+                "veryfast"
             }),
         },
     };
@@ -1430,9 +1426,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .as_ref()
         .map(|control| control.stop.clone())
         .unwrap_or_default();
-    let total_in_flight = (MAX_IN_FLIGHT_BYTES / frame_bytes.max(1))
-        .clamp(MIN_IN_FLIGHT_FRAMES, MAX_IN_FLIGHT_FRAMES);
-    let per_stream_in_flight = (total_in_flight / render_streams.max(1)).max(32);
+    let min_total_in_flight = render_streams.max(1) * MIN_IN_FLIGHT_FRAMES_PER_STREAM;
+    let total_in_flight =
+        (MAX_IN_FLIGHT_BYTES / frame_bytes.max(1)).clamp(min_total_in_flight, MAX_IN_FLIGHT_FRAMES);
+    let per_stream_in_flight =
+        (total_in_flight / render_streams.max(1)).max(MIN_IN_FLIGHT_FRAMES_PER_STREAM);
     let enforce_chunk_permits = chunks.len() > worker_count + 2;
     let per_stream_chunk_slots = worker_count.max(2);
     let work_queue = Arc::new(PriorityWorkQueue::new(render_streams));
@@ -1624,8 +1622,10 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             },
             later_result_txs: group_later_txs,
             enforce_chunk_permits,
-            screenshot_project_path: (stream_idx == 0 && sample_windows.is_none())
-                .then(|| base.project_path.clone()),
+            screenshot_project_path: (stream_idx == 0
+                && sample_windows.is_none()
+                && base.reserved_encoder_path.is_none())
+            .then(|| base.project_path.clone()),
         };
         renders.push(spawn_render_and_route(spec, progress.clone()).map_err(spawn_failure)?);
     }
@@ -1663,6 +1663,9 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         ) = &stitched
         {
             stitch_progress.fail(error.clone());
+        } else if stitched.is_err() {
+            stitch_progress.stop.store(true, Ordering::Relaxed);
+            stitch_progress.close_permits();
         }
         let mut errors = vec![stitched.err()];
         for render in renders {
@@ -1757,14 +1760,9 @@ mod tests {
 
     #[test]
     fn scheduled_chunks_and_groups_cover_every_frame_in_order() {
-        for (total, fps, frame_bytes) in [
-            (900, 60, 1920 * 1080 * 3 / 2),
-            (900, 60, 3840 * 2160 * 3 / 2),
-            (18_000, 60, 1920 * 1080 * 3 / 2),
-            (420, 60, 1920 * 1080 * 3 / 2),
-        ] {
+        for (total, fps) in [(900, 60), (18_000, 60), (420, 60)] {
             let plan = plan(total, fps, 32, None);
-            let chunks = schedule_chunks(&plan, fps, frame_bytes, false, plan.chunks.len());
+            let chunks = schedule_chunks(&plan, fps, false, plan.chunks.len());
             assert!(!chunks.is_empty());
             assert_eq!(chunks[0].start, 0);
             assert_eq!(chunks.last().unwrap().end, total);

@@ -917,9 +917,9 @@ impl CompositeVideoFrameUniforms {
     }
 }
 
-/// Adapters that export with the plain pipeline: every adapter on Direct3D 12
-/// and Metal, and lavapipe. Hardware adapters on Vulkan, which include the
-/// render farm's, and GL keep the single full pipeline.
+/// Adapters that export with the plain pipeline: Direct3D 12, Metal, llvmpipe,
+/// and non-SwiftShader Vulkan adapters (including hardware Vulkan). SwiftShader
+/// and GL keep the single full pipeline.
 pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     match (adapter.backend, adapter.device_type) {
         (wgpu::Backend::Dx12 | wgpu::Backend::Metal, _) => true,

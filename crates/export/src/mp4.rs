@@ -2176,15 +2176,17 @@ fn copy_gpu_nv12_to_cuda_frame(
             width as usize,
             height as usize,
         )?;
-        cap_rendering::linux_gpu::copy_plane(
+        let uv_res = cap_rendering::linux_gpu::copy_plane(
             source + gpu.uv_offset,
             gpu.uv_stride as usize,
             (*raw).data[1] as u64,
             (*raw).linesize[1] as usize,
             width as usize,
             height as usize / 2,
-        )?;
-        cap_rendering::linux_gpu::synchronize()
+        );
+        let sync_res = cap_rendering::linux_gpu::synchronize();
+        uv_res?;
+        sync_res
     }
 }
 
@@ -3016,10 +3018,13 @@ mod tests {
         };
 
         let result = nv12_from_rendered_frame(frame);
-        let ExportFramePayload::Cpu(nv12_data) = &result.payload else {
-            panic!("CPU frame must stay a CPU payload");
-        };
-        assert_eq!(&**nv12_data, data.as_slice());
+        match &result.payload {
+            ExportFramePayload::Cpu(nv12_data) => assert_eq!(&**nv12_data, data.as_slice()),
+            #[cfg(target_os = "macos")]
+            ExportFramePayload::Surface(_) => panic!("CPU frame must stay a CPU payload"),
+            #[cfg(target_os = "linux")]
+            ExportFramePayload::Gpu(_) => panic!("CPU frame must stay a CPU payload"),
+        }
     }
 
     #[test]
