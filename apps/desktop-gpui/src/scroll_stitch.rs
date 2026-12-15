@@ -110,8 +110,12 @@ impl Signature {
         let prior = prior.filter(|(prev, signature, shift)| {
             let n = frame.height as usize;
             let skip = shift.unsigned_abs() as usize;
-            if *shift == 0 || prev.width != frame.width || prev.height != frame.height
-                || signature.len() != n || skip >= n || n - skip < n / 4
+            if *shift == 0
+                || prev.width != frame.width
+                || prev.height != frame.height
+                || signature.len() != n
+                || skip >= n
+                || n - skip < n / 4
             {
                 return false;
             }
@@ -123,7 +127,8 @@ impl Signature {
                     frame.line(cur_start + i) == prev.line(prev_start + i)
                 })
                 .take(6)
-                .count() == 6
+                .count()
+                == 6
         });
         let lines = frame.height as usize;
         let mut hashes = Vec::with_capacity(lines);
@@ -131,7 +136,11 @@ impl Signature {
         let mut detailed = Vec::with_capacity(lines);
         let mut previous = &[][..];
         let mut summary = Default::default();
-        for (i, line) in frame.rgba.chunks_exact(frame.width as usize * 4).enumerate() {
+        for (i, line) in frame
+            .rgba
+            .chunks_exact(frame.width as usize * 4)
+            .enumerate()
+        {
             if line != previous {
                 // Compare all pixel bytes before copying the previous row's
                 // summary. Even on repaints the fallback is the original code.
@@ -142,7 +151,9 @@ impl Signature {
                     }
                     let prior_line = prev.line(j);
                     // Reject changed right edges (e.g. scrollbars) cheaply.
-                    if line.last_chunk::<16>() != prior_line.last_chunk::<16>() || line != prior_line {
+                    if line.last_chunk::<16>() != prior_line.last_chunk::<16>()
+                        || line != prior_line
+                    {
                         return None;
                     }
                     Some((
@@ -1106,7 +1117,9 @@ impl Stitcher {
         }
         let signature = Signature::of(
             &frame,
-            self.prev.as_ref().map(|(prev, signature)| (prev.as_ref(), signature, self.last_shift)),
+            self.prev
+                .as_ref()
+                .map(|(prev, signature)| (prev.as_ref(), signature, self.last_shift)),
         );
         let frame = std::sync::Arc::new(frame);
 
