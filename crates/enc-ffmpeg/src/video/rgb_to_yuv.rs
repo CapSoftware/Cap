@@ -78,6 +78,37 @@ fn luma_from_sum(r_sum: i32, g_sum: i32, b_sum: i32, n: i32) -> u8 {
     (16 + y).clamp(16, 235) as u8
 }
 
+/// `chroma_from_sum` shifts toward -inf. Truncating `/` disagrees on a negative sum.
+#[cfg(any(target_arch = "x86_64", test))]
+fn floor_div(n: i64, d: i64) -> i64 {
+    let q = n / d;
+    let r = n % d;
+    if r != 0 && n < 0 { q - 1 } else { q }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn luma_from_weight(r_sum: i32, g_sum: i32, b_sum: i32, weight: i32) -> u8 {
+    let acc = i64::from(Y_R) * i64::from(r_sum)
+        + i64::from(Y_G) * i64::from(g_sum)
+        + i64::from(Y_B) * i64::from(b_sum)
+        + i64::from(weight) * i64::from(ROUND);
+    let y = floor_div(acc, i64::from(weight) << 16);
+    (16 + y).clamp(16, 235) as u8
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn chroma_from_weight(r_sum: i32, g_sum: i32, b_sum: i32, weight: i32) -> (u8, u8) {
+    let convert = |cr: i32, cg: i32, cb: i32| {
+        let acc = i64::from(cr) * i64::from(r_sum)
+            + i64::from(cg) * i64::from(g_sum)
+            + i64::from(cb) * i64::from(b_sum)
+            + i64::from(weight) * i64::from(ROUND);
+        let sample = floor_div(acc, i64::from(weight) << 16);
+        (128 + sample).clamp(16, 240) as u8
+    };
+    (convert(CB_R, CB_G, CB_B), convert(CR_R, CR_G, CR_B))
+}
+
 #[cfg(any(target_arch = "x86_64", test))]
 unsafe fn load_rgb(job: &Job, x: usize, y: usize) -> (i32, i32, i32) {
     unsafe {
@@ -244,6 +275,129 @@ fn execute_box2(job: &BoxJob) {
     }
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
+unsafe fn convert_box32(job: &BoxJob, x0: usize, x1: usize, y0: usize, y1: usize) {
+    unsafe {
+        debug_assert!(x0.is_multiple_of(2) && y0.is_multiple_of(2));
+        debug_assert!(x1.is_multiple_of(2) && y1.is_multiple_of(2));
+        debug_assert!(x1 <= job.dst_width && y1 <= job.dst_height);
+        let mut oy = y0;
+        while oy + 1 < y1 {
+            let sy = (oy / 2) * 3;
+            let mut ox = x0;
+            while ox + 1 < x1 {
+                let sx = (ox / 2) * 3;
+                let mut red = [0i32; 9];
+                let mut green = [0i32; 9];
+                let mut blue = [0i32; 9];
+                let mut r_sum = 0i32;
+                let mut g_sum = 0i32;
+                let mut b_sum = 0i32;
+                let mut row = 0;
+                while row < 3 {
+                    let mut col = 0;
+                    while col < 3 {
+                        let (r, g, b) = load_rgb_at(job, sx + col, sy + row);
+                        let index = row * 3 + col;
+                        red[index] = r;
+                        green[index] = g;
+                        blue[index] = b;
+                        r_sum += r;
+                        g_sum += g;
+                        b_sum += b;
+                        col += 1;
+                    }
+                    row += 1;
+                }
+                store_luma32(job, ox, oy, weighted9(&red, &green, &blue, 0, 0));
+                store_luma32(job, ox + 1, oy, weighted9(&red, &green, &blue, 1, 0));
+                store_luma32(job, ox, oy + 1, weighted9(&red, &green, &blue, 0, 1));
+                store_luma32(job, ox + 1, oy + 1, weighted9(&red, &green, &blue, 1, 1));
+                // The 2×2 output covers this 3×3 once. Summing the luma weights would count the shared pixels twice.
+                let (cb, cr) = chroma_from_weight(r_sum, g_sum, b_sum, 9);
+                if job.nv12 {
+                    let offset = (oy / 2) * job.uv_stride + (ox / 2) * 2;
+                    *job.uv.add(offset) = cb;
+                    *job.uv.add(offset + 1) = cr;
+                } else {
+                    *job.u.add((oy / 2) * job.u_stride + ox / 2) = cb;
+                    *job.v.add((oy / 2) * job.v_stride + ox / 2) = cr;
+                }
+                ox += 2;
+            }
+            oy += 2;
+        }
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+#[inline(always)]
+unsafe fn load_rgb_at(job: &BoxJob, x: usize, y: usize) -> (i32, i32, i32) {
+    unsafe {
+        let pixel = job.src.add(y * job.src_stride + x * 4);
+        let c0 = i32::from(*pixel);
+        let c1 = i32::from(*pixel.add(1));
+        let c2 = i32::from(*pixel.add(2));
+        match job.order {
+            ChannelOrder::Bgr => (c2, c1, c0),
+            ChannelOrder::Rgb => (c0, c1, c2),
+        }
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn weighted9(
+    red: &[i32; 9],
+    green: &[i32; 9],
+    blue: &[i32; 9],
+    phase_x: usize,
+    phase_y: usize,
+) -> (i32, i32, i32) {
+    let (x0, wx) = if phase_x == 0 {
+        (0, [2i32, 1])
+    } else {
+        (1, [1, 2])
+    };
+    let (y0, wy) = if phase_y == 0 {
+        (0, [2i32, 1])
+    } else {
+        (1, [1, 2])
+    };
+    let mut r = 0;
+    let mut g = 0;
+    let mut b = 0;
+    for (dy, wy) in wy.into_iter().enumerate() {
+        for (dx, wx) in wx.into_iter().enumerate() {
+            let index = (y0 + dy) * 3 + (x0 + dx);
+            let weight = wx * wy;
+            r += red[index] * weight;
+            g += green[index] * weight;
+            b += blue[index] * weight;
+        }
+    }
+    (r, g, b)
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+#[inline(always)]
+unsafe fn store_luma32(job: &BoxJob, x: usize, y: usize, rgb: (i32, i32, i32)) {
+    unsafe {
+        *job.y.add(y * job.y_stride + x) = luma_from_weight(rgb.0, rgb.1, rgb.2, 9);
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn execute_box32(job: &BoxJob) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        avx2::execute_box32(job);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe {
+        convert_box32(job, 0, job.dst_width, 0, job.dst_height);
+    }
+}
+
 fn avx2_runtime() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -298,7 +452,12 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
         && dst_h_px > 0
         && src_w_px == dst_w_px.saturating_mul(2)
         && src_h_px == dst_h_px.saturating_mul(2);
-    if !same && !exact_2x {
+    // 1920×1080 → 1280×720, the free instant-mode cap on a 1080p screen.
+    let exact_3to2 = dst_w_px > 0
+        && dst_h_px > 0
+        && u64::from(src_w_px) * 2 == u64::from(dst_w_px) * 3
+        && u64::from(src_h_px) * 2 == u64::from(dst_h_px) * 3;
+    if !same && !exact_2x && !exact_3to2 {
         return false;
     }
     #[cfg(any(target_arch = "x86_64", test))]
@@ -371,7 +530,7 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
         (u_stride, v_stride, 0)
     };
     #[cfg(not(any(target_arch = "x86_64", test)))]
-    let _ = (u_stride, v_stride, uv_stride, exact_2x);
+    let _ = (u_stride, v_stride, uv_stride, exact_2x, exact_3to2);
 
     #[cfg(any(target_arch = "x86_64", test))]
     {
@@ -389,8 +548,8 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
             (u_ptr, v_ptr, std::ptr::null_mut())
         };
 
-        if exact_2x {
-            execute_box2(&BoxJob {
+        if exact_2x || exact_3to2 {
+            let job = BoxJob {
                 src: src_ptr,
                 src_stride,
                 order,
@@ -405,7 +564,12 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
                 nv12,
                 dst_width: dst_w,
                 dst_height: dst_h,
-            });
+            };
+            if exact_2x {
+                execute_box2(&job);
+            } else {
+                execute_box32(&job);
+            }
         } else {
             execute(&Job {
                 src: src_ptr,
@@ -518,6 +682,263 @@ mod avx2 {
                 (super::ChannelOrder::Bgr, true) => convert_box::<true, true>(job),
                 (super::ChannelOrder::Rgb, false) => convert_box::<false, false>(job),
                 (super::ChannelOrder::Rgb, true) => convert_box::<false, true>(job),
+            }
+        }
+    }
+
+    pub(super) unsafe fn execute_box32(job: &BoxJob) {
+        unsafe {
+            match (job.order, job.nv12) {
+                (super::ChannelOrder::Bgr, false) => convert32::<true, false>(job),
+                (super::ChannelOrder::Bgr, true) => convert32::<true, true>(job),
+                (super::ChannelOrder::Rgb, false) => convert32::<false, false>(job),
+                (super::ChannelOrder::Rgb, true) => convert32::<false, true>(job),
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn convert32<const BGR: bool, const NV12: bool>(job: &BoxJob) {
+        unsafe {
+            let coeffs = Coeffs::new();
+            let scale = Scale9::new();
+            let mut y = 0;
+            while y + 1 < job.dst_height {
+                let mut x = 0;
+                while x + 8 <= job.dst_width {
+                    kernel32::<BGR, NV12>(job, &coeffs, &scale, x, y);
+                    x += 8;
+                }
+                if x < job.dst_width {
+                    super::convert_box32(job, x, job.dst_width, y, y + 2);
+                }
+                y += 2;
+            }
+        }
+    }
+
+    struct Scale9 {
+        magic: __m256i,
+        adjust: __m256i,
+        round: __m256i,
+        y_bias: __m256i,
+        c_bias: __m256i,
+        two: __m256i,
+        left_lo: __m256i,
+        left_hi: __m256i,
+        right_lo: __m256i,
+        right_hi: __m256i,
+        sum_a_lo: __m256i,
+        sum_a_hi: __m256i,
+        sum_b_lo: __m256i,
+        sum_b_hi: __m256i,
+        sum_c_lo: __m256i,
+        sum_c_hi: __m256i,
+    }
+
+    impl Scale9 {
+        #[target_feature(enable = "avx2")]
+        unsafe fn new() -> Self {
+            Self {
+                magic: _mm256_set1_epi32(7282),
+                adjust: _mm256_set1_epi32((9 << 16) - 1),
+                round: _mm256_set1_epi32(9 * ROUND),
+                y_bias: _mm256_set1_epi32(16),
+                c_bias: _mm256_set1_epi32(128),
+                two: _mm256_set1_epi32(2),
+                left_lo: _mm256_setr_epi32(0, 1, 3, 4, 6, 7, 0, 0),
+                left_hi: _mm256_setr_epi32(1, 2, 0, 0, 0, 0, 1, 2),
+                right_lo: _mm256_setr_epi32(1, 2, 4, 5, 7, 0, 0, 0),
+                right_hi: _mm256_setr_epi32(0, 0, 0, 0, 0, 0, 2, 3),
+                sum_a_lo: _mm256_setr_epi32(0, 3, 6, 0, 0, 0, 0, 0),
+                sum_a_hi: _mm256_setr_epi32(1, 1, 1, 1, 0, 0, 0, 0),
+                sum_b_lo: _mm256_setr_epi32(1, 4, 7, 0, 0, 0, 0, 0),
+                sum_b_hi: _mm256_setr_epi32(2, 2, 2, 2, 0, 0, 0, 0),
+                sum_c_lo: _mm256_setr_epi32(2, 5, 2, 5, 0, 0, 0, 0),
+                sum_c_hi: _mm256_setr_epi32(0, 0, 0, 3, 0, 0, 0, 0),
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn kernel32<const BGR: bool, const NV12: bool>(
+        job: &BoxJob,
+        coeffs: &Coeffs,
+        scale: &Scale9,
+        x: usize,
+        y: usize,
+    ) {
+        unsafe {
+            let sy = (y / 2) * 3;
+            let sx = (x / 2) * 3;
+            let row0 = job.src.add(sy * job.src_stride + sx * 4);
+            let (h0_r, h0_g, h0_b, s0_r, s0_g, s0_b) = row_sums::<BGR>(row0, coeffs, scale);
+            let row1 = row0.add(job.src_stride);
+            let (h1_r, h1_g, h1_b, s1_r, s1_g, s1_b) = row_sums::<BGR>(row1, coeffs, scale);
+            let row2 = row1.add(job.src_stride);
+            let (h2_r, h2_g, h2_b, s2_r, s2_g, s2_b) = row_sums::<BGR>(row2, coeffs, scale);
+            let top_r = _mm256_add_epi32(_mm256_mullo_epi32(h0_r, scale.two), h1_r);
+            let top_g = _mm256_add_epi32(_mm256_mullo_epi32(h0_g, scale.two), h1_g);
+            let top_b = _mm256_add_epi32(_mm256_mullo_epi32(h0_b, scale.two), h1_b);
+            let bot_r = _mm256_add_epi32(h1_r, _mm256_mullo_epi32(h2_r, scale.two));
+            let bot_g = _mm256_add_epi32(h1_g, _mm256_mullo_epi32(h2_g, scale.two));
+            let bot_b = _mm256_add_epi32(h1_b, _mm256_mullo_epi32(h2_b, scale.two));
+            store_y8(
+                job.y.add(y * job.y_stride + x),
+                limited9(top_r, top_g, top_b, scale, Sample::Luma, coeffs),
+            );
+            store_y8(
+                job.y.add((y + 1) * job.y_stride + x),
+                limited9(bot_r, bot_g, bot_b, scale, Sample::Luma, coeffs),
+            );
+            let c_r = _mm256_add_epi32(_mm256_add_epi32(s0_r, s1_r), s2_r);
+            let c_g = _mm256_add_epi32(_mm256_add_epi32(s0_g, s1_g), s2_g);
+            let c_b = _mm256_add_epi32(_mm256_add_epi32(s0_b, s1_b), s2_b);
+            let cb = limited9(c_r, c_g, c_b, scale, Sample::Cb, coeffs);
+            let cr = limited9(c_r, c_g, c_b, scale, Sample::Cr, coeffs);
+            store_chroma4::<NV12>(job, x / 2, y / 2, cb, cr);
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn row_sums<const BGR: bool>(
+        src: *const u8,
+        coeffs: &Coeffs,
+        scale: &Scale9,
+    ) -> (__m256i, __m256i, __m256i, __m256i, __m256i, __m256i) {
+        unsafe {
+            let packed = _mm256_loadu_si256(src.cast());
+            let tail = _mm_loadu_si128(src.add(32).cast());
+            let tail = _mm256_set_m128i(_mm_setzero_si128(), tail);
+            let (r_lo, g_lo, b_lo) = unpack8::<BGR>(packed, coeffs.mask);
+            let (r_hi, g_hi, b_hi) = unpack8::<BGR>(tail, coeffs.mask);
+            (
+                horizontal8(r_lo, r_hi, scale),
+                horizontal8(g_lo, g_hi, scale),
+                horizontal8(b_lo, b_hi, scale),
+                group_sum4(r_lo, r_hi, scale),
+                group_sum4(g_lo, g_hi, scale),
+                group_sum4(b_lo, b_hi, scale),
+            )
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn horizontal8(lo: __m256i, hi: __m256i, scale: &Scale9) -> __m256i {
+        let left = _mm256_blend_epi32::<0xC0>(
+            _mm256_permutevar8x32_epi32(lo, scale.left_lo),
+            _mm256_permutevar8x32_epi32(hi, scale.left_hi),
+        );
+        let right = _mm256_blend_epi32::<0xE0>(
+            _mm256_permutevar8x32_epi32(lo, scale.right_lo),
+            _mm256_permutevar8x32_epi32(hi, scale.right_hi),
+        );
+        let even = _mm256_add_epi32(_mm256_add_epi32(left, left), right);
+        let odd = _mm256_add_epi32(left, _mm256_add_epi32(right, right));
+        _mm256_blend_epi32::<0xAA>(even, odd)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn group_sum4(lo: __m256i, hi: __m256i, scale: &Scale9) -> __m256i {
+        let a = _mm256_blend_epi32::<0x08>(
+            _mm256_permutevar8x32_epi32(lo, scale.sum_a_lo),
+            _mm256_permutevar8x32_epi32(hi, scale.sum_a_hi),
+        );
+        let b = _mm256_blend_epi32::<0x08>(
+            _mm256_permutevar8x32_epi32(lo, scale.sum_b_lo),
+            _mm256_permutevar8x32_epi32(hi, scale.sum_b_hi),
+        );
+        let c = _mm256_blend_epi32::<0x0C>(
+            _mm256_permutevar8x32_epi32(lo, scale.sum_c_lo),
+            _mm256_permutevar8x32_epi32(hi, scale.sum_c_hi),
+        );
+        _mm256_add_epi32(_mm256_add_epi32(a, b), c)
+    }
+
+    #[derive(Clone, Copy)]
+    enum Sample {
+        Luma,
+        Cb,
+        Cr,
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn limited9(
+        r: __m256i,
+        g: __m256i,
+        b: __m256i,
+        scale: &Scale9,
+        sample: Sample,
+        coeffs: &Coeffs,
+    ) -> __m256i {
+        let (cr, cg, cb, bias, lo, hi) = match sample {
+            Sample::Luma => (
+                coeffs.y_r,
+                coeffs.y_g,
+                coeffs.y_b,
+                scale.y_bias,
+                coeffs.y_lo,
+                coeffs.y_hi,
+            ),
+            Sample::Cb => (
+                coeffs.cb_r,
+                coeffs.cb_g,
+                coeffs.cb_b,
+                scale.c_bias,
+                coeffs.c_lo,
+                coeffs.c_hi,
+            ),
+            Sample::Cr => (
+                coeffs.cr_r,
+                coeffs.cr_g,
+                coeffs.cr_b,
+                scale.c_bias,
+                coeffs.c_lo,
+                coeffs.c_hi,
+            ),
+        };
+        let mut acc = _mm256_mullo_epi32(r, cr);
+        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(g, cg));
+        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(b, cb));
+        acc = _mm256_add_epi32(acc, scale.round);
+        // Same quotient as `floor_div(acc, 9 << 16)`, including a negative chroma sum.
+        let sign = _mm256_srai_epi32(acc, 31);
+        let abs = _mm256_sub_epi32(_mm256_xor_si256(acc, sign), sign);
+        let adj = _mm256_add_epi32(abs, _mm256_and_si256(sign, scale.adjust));
+        let q = _mm256_srai_epi32(
+            _mm256_mullo_epi32(_mm256_srai_epi32(adj, 16), scale.magic),
+            16,
+        );
+        let q = _mm256_sub_epi32(_mm256_xor_si256(q, sign), sign);
+        let biased = _mm256_add_epi32(q, bias);
+        _mm256_min_epi32(_mm256_max_epi32(biased, lo), hi)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn store_chroma4<const NV12: bool>(
+        job: &BoxJob,
+        cx: usize,
+        cy: usize,
+        cb: __m256i,
+        cr: __m256i,
+    ) {
+        unsafe {
+            if NV12 {
+                let cb = _mm256_castsi256_si128(cb);
+                let cr = _mm256_castsi256_si128(cr);
+                let lo = _mm_unpacklo_epi32(cb, cr);
+                let hi = _mm_unpackhi_epi32(cb, cr);
+                let bytes = _mm_packus_epi16(_mm_packs_epi32(lo, hi), _mm_setzero_si128());
+                _mm_storel_epi64(job.uv.add(cy * job.uv_stride + cx * 2).cast(), bytes);
+            } else {
+                store_u32(job.u.add(cy * job.u_stride + cx), cb);
+                store_u32(job.v.add(cy * job.v_stride + cx), cr);
             }
         }
     }
@@ -1697,6 +2118,308 @@ mod tests {
     }
 
     #[test]
+    fn weight_divider_matches_the_power_of_two_shift() {
+        for (r, g, b, n) in [
+            (220i32, 40, 40, 4),
+            (0, 0, 0, 4),
+            (255, 255, 255, 16),
+            (10, 200, 30, 4),
+        ] {
+            let r_sum = r * n;
+            let g_sum = g * n;
+            let b_sum = b * n;
+            assert_eq!(
+                luma_from_weight(r_sum, g_sum, b_sum, n),
+                luma_from_sum(r_sum, g_sum, b_sum, n),
+                "luma {r},{g},{b} n={n}"
+            );
+            assert_eq!(
+                chroma_from_weight(r_sum, g_sum, b_sum, n),
+                chroma_from_sum(r_sum, g_sum, b_sum, n),
+                "chroma {r},{g},{b} n={n}"
+            );
+        }
+    }
+
+    #[test]
+    fn exact_3to2_matches_area_weights_and_limited_bt709() {
+        ffmpeg::init().unwrap();
+        if !avx2_ready() {
+            return;
+        }
+        for (src_fmt, dst_fmt, dst_w, dst_h) in [
+            (Pixel::BGRZ, Pixel::YUV420P, 2u32, 2u32),
+            (Pixel::BGRA, Pixel::NV12, 4, 2),
+            (Pixel::RGBA, Pixel::YUV420P, 10, 4),
+            (Pixel::RGBZ, Pixel::NV12, 8, 6),
+            (Pixel::BGRZ, Pixel::YUV420P, 64, 36),
+        ] {
+            assert_frame_box32(src_fmt, dst_fmt, dst_w, dst_h);
+        }
+
+        let mut flat = frame::Video::new(Pixel::BGRZ, 6, 6);
+        paint(&mut flat, |_, _| (220, 40, 40));
+        let mut yuv = frame::Video::new(Pixel::YUV420P, 4, 4);
+        assert!(try_convert(&flat, &mut yuv));
+        assert_eq!(yuv.data(0)[0], 83);
+        assert!((yuv.data(1)[0] as i16 - 110).abs() <= 1);
+        assert!((yuv.data(2)[0] as i16 - 207).abs() <= 1);
+
+        let mut white = frame::Video::new(Pixel::RGBA, 6, 6);
+        paint(&mut white, |_, _| (255, 255, 255));
+        let mut white_nv = frame::Video::new(Pixel::NV12, 4, 4);
+        assert!(try_convert(&white, &mut white_nv));
+        assert_eq!(white_nv.data(0)[0], 235);
+        assert_eq!(white_nv.data(1)[0], 128);
+        assert_eq!(white_nv.data(1)[1], 128);
+
+        let mut black = frame::Video::new(Pixel::BGRA, 6, 6);
+        paint(&mut black, |_, _| (0, 0, 0));
+        let mut black_yuv = frame::Video::new(Pixel::YUV420P, 4, 4);
+        assert!(try_convert(&black, &mut black_yuv));
+        assert_eq!(black_yuv.data(0)[0], 16);
+        assert_eq!(black_yuv.data(1)[0], 128);
+        assert_eq!(black_yuv.data(2)[0], 128);
+
+        let mut dot = frame::Video::new(Pixel::BGRZ, 3, 3);
+        paint(&mut dot, |x, y| {
+            if x == 0 && y == 0 {
+                (255, 255, 255)
+            } else {
+                (0, 0, 0)
+            }
+        });
+        let mut dot_yuv = frame::Video::new(Pixel::YUV420P, 2, 2);
+        assert!(try_convert(&dot, &mut dot_yuv));
+        let dot_stride = dot_yuv.stride(0);
+        assert_eq!(
+            dot_yuv.data(0)[0],
+            luma_from_weight(255 * 4, 255 * 4, 255 * 4, 9)
+        );
+        assert_eq!(dot_yuv.data(0)[1], 16);
+        assert_eq!(dot_yuv.data(0)[dot_stride], 16);
+        assert_eq!(dot_yuv.data(0)[dot_stride + 1], 16);
+        let (cb, cr) = chroma_from_weight(255, 255, 255, 9);
+        assert_eq!((dot_yuv.data(1)[0], dot_yuv.data(2)[0]), (cb, cr));
+
+        let wide = frame::Video::new(Pixel::BGRZ, 2560, 1440);
+        let mut still_swscale = frame::Video::new(Pixel::YUV420P, 1920, 1080);
+        assert!(!try_convert(&wide, &mut still_swscale));
+        let mut hd = frame::Video::new(Pixel::BGRZ, 1920, 1080);
+        paint(&mut hd, |_, _| (16, 32, 48));
+        let mut hd_out = frame::Video::new(Pixel::YUV420P, 1280, 720);
+        assert!(try_convert(&hd, &mut hd_out));
+
+        let mut ramp = frame::Video::new(Pixel::BGRZ, 48, 24);
+        paint(&mut ramp, |x, y| {
+            (
+                (x * 255 / 47) as u8,
+                (y * 255 / 23) as u8,
+                ((x * 3 + y * 5) % 256) as u8,
+            )
+        });
+        let mut ramp_kernel = frame::Video::new(Pixel::YUV420P, 32, 16);
+        let mut ramp_sws = frame::Video::new(Pixel::YUV420P, 32, 16);
+        assert!(try_convert(&ramp, &mut ramp_kernel));
+        bt709_scaler_size(Pixel::BGRZ, Pixel::YUV420P, 48, 24, 32, 16)
+            .run(&ramp, &mut ramp_sws)
+            .unwrap();
+        let luma = plane_delta(&ramp_kernel, &ramp_sws, 0, 32, 16);
+        let cb = plane_delta(&ramp_kernel, &ramp_sws, 1, 16, 8);
+        let cr = plane_delta(&ramp_kernel, &ramp_sws, 2, 16, 8);
+        assert!(
+            luma.max_diff <= 3 && cb.max_diff <= 3 && cr.max_diff <= 3,
+            "smooth 3:2 vs bicubic luma {} cb {} cr {}",
+            luma.max_diff,
+            cb.max_diff,
+            cr.max_diff
+        );
+    }
+
+    #[test]
+    fn exact_3to2_ignores_alpha_and_is_not_bicubic() {
+        ffmpeg::init().unwrap();
+        if !avx2_ready() {
+            return;
+        }
+        let mut clear = frame::Video::new(Pixel::BGRA, 12, 6);
+        let mut opaque = frame::Video::new(Pixel::BGRA, 12, 6);
+        for (frame, alpha) in [(&mut clear, 0u8), (&mut opaque, 255u8)] {
+            paint(frame, |x, y| {
+                ((x * 3 + y) as u8, (y * 5 + 40) as u8, (x * 7 + 90) as u8)
+            });
+            let stride = frame.stride(0);
+            let width = frame.width() as usize;
+            let height = frame.height() as usize;
+            let data = frame.data_mut(0);
+            for y in 0..height {
+                for x in 0..width {
+                    data[y * stride + x * 4 + 3] = alpha;
+                }
+            }
+        }
+        let mut from_clear = frame::Video::new(Pixel::NV12, 8, 4);
+        let mut from_opaque = frame::Video::new(Pixel::NV12, 8, 4);
+        assert!(try_convert(&clear, &mut from_clear));
+        assert!(try_convert(&opaque, &mut from_opaque));
+        assert_max_diff(&from_clear, &from_opaque, 0);
+
+        let mut checks = frame::Video::new(Pixel::BGRZ, 12, 6);
+        paint(&mut checks, |x, y| {
+            let on = u8::from((x + y) % 2 == 0).wrapping_mul(255);
+            (on, on, on)
+        });
+        let mut kernel = frame::Video::new(Pixel::YUV420P, 8, 4);
+        let mut sws = frame::Video::new(Pixel::YUV420P, 8, 4);
+        assert!(try_convert(&checks, &mut kernel));
+        let mut scaler = bt709_scaler_size(Pixel::BGRZ, Pixel::YUV420P, 12, 6, 8, 4);
+        scaler.run(&checks, &mut sws).unwrap();
+        let delta = plane_delta(&kernel, &sws, 0, 8, 4);
+        assert!(delta.max_diff > 0, "checkerboard 3:2 matched bicubic");
+    }
+
+    fn assert_frame_box32(src_fmt: Pixel, dst_fmt: Pixel, dst_w: u32, dst_h: u32) {
+        let src_w = dst_w / 2 * 3;
+        let src_h = dst_h / 2 * 3;
+        let mut src = frame::Video::new(src_fmt, src_w, src_h);
+        paint(&mut src, |x, y| {
+            (
+                (x * 13 + y * 7) as u8,
+                (x * 3 + y) as u8,
+                (x.wrapping_mul(17) ^ y.wrapping_mul(29)) as u8,
+            )
+        });
+        let mut kernel = frame::Video::new(dst_fmt, dst_w, dst_h);
+        let mut reference = frame::Video::new(dst_fmt, dst_w, dst_h);
+        assert!(
+            try_convert(&src, &mut kernel),
+            "{src_fmt:?}->{dst_fmt:?} {src_w}x{src_h}->{dst_w}x{dst_h}"
+        );
+        reference_box32(&src, &mut reference);
+        assert_max_diff(&kernel, &reference, 0);
+    }
+
+    fn paint(frame: &mut frame::Video, rgb: impl Fn(usize, usize) -> (u8, u8, u8)) {
+        let order = match frame.format() {
+            Pixel::BGRA | Pixel::BGRZ => ChannelOrder::Bgr,
+            Pixel::RGBA | Pixel::RGBZ => ChannelOrder::Rgb,
+            other => panic!("paint source {other:?}"),
+        };
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let stride = frame.stride(0);
+        let data = frame.data_mut(0);
+        for y in 0..height {
+            for x in 0..width {
+                let (r, g, b) = rgb(x, y);
+                let pixel = swizzle(order, r, g, b);
+                let offset = y * stride + x * 4;
+                data[offset..offset + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+
+    fn reference_box32(src: &frame::Video, dst: &mut frame::Video) {
+        let order = match src.format() {
+            Pixel::BGRA | Pixel::BGRZ => ChannelOrder::Bgr,
+            Pixel::RGBA | Pixel::RGBZ => ChannelOrder::Rgb,
+            other => panic!("reference source {other:?}"),
+        };
+        let nv12 = dst.format() == Pixel::NV12;
+        let dst_w = dst.width() as usize;
+        let dst_h = dst.height() as usize;
+        let src_stride = src.stride(0);
+        let src_data = src.data(0);
+        let load = |x: usize, y: usize| {
+            let offset = y * src_stride + x * 4;
+            let c0 = i32::from(src_data[offset]);
+            let c1 = i32::from(src_data[offset + 1]);
+            let c2 = i32::from(src_data[offset + 2]);
+            match order {
+                ChannelOrder::Bgr => (c2, c1, c0),
+                ChannelOrder::Rgb => (c0, c1, c2),
+            }
+        };
+        let y_stride = dst.stride(0);
+        {
+            let y_plane = dst.data_mut(0);
+            for oy in 0..dst_h {
+                let phase_y = oy % 2;
+                let sy = (oy / 2) * 3 + phase_y;
+                let wy = if phase_y == 0 { [2i32, 1] } else { [1, 2] };
+                for ox in 0..dst_w {
+                    let phase_x = ox % 2;
+                    let sx = (ox / 2) * 3 + phase_x;
+                    let wx = if phase_x == 0 { [2i32, 1] } else { [1, 2] };
+                    let mut r = 0;
+                    let mut g = 0;
+                    let mut b = 0;
+                    for (dy, wy) in wy.into_iter().enumerate() {
+                        for (dx, wx) in wx.into_iter().enumerate() {
+                            let (pr, pg, pb) = load(sx + dx, sy + dy);
+                            let weight = wx * wy;
+                            r += pr * weight;
+                            g += pg * weight;
+                            b += pb * weight;
+                        }
+                    }
+                    y_plane[oy * y_stride + ox] = luma_from_weight(r, g, b, 9);
+                }
+            }
+        }
+        for cy in 0..dst_h / 2 {
+            for cx in 0..dst_w / 2 {
+                let mut r = 0;
+                let mut g = 0;
+                let mut b = 0;
+                for dy in 0..3 {
+                    for dx in 0..3 {
+                        let (pr, pg, pb) = load(cx * 3 + dx, cy * 3 + dy);
+                        r += pr;
+                        g += pg;
+                        b += pb;
+                    }
+                }
+                let (cb, cr) = chroma_from_weight(r, g, b, 9);
+                if nv12 {
+                    let uv_stride = dst.stride(1);
+                    let uv = dst.data_mut(1);
+                    let offset = cy * uv_stride + cx * 2;
+                    uv[offset] = cb;
+                    uv[offset + 1] = cr;
+                } else {
+                    let u_stride = dst.stride(1);
+                    let v_stride = dst.stride(2);
+                    dst.data_mut(1)[cy * u_stride + cx] = cb;
+                    dst.data_mut(2)[cy * v_stride + cx] = cr;
+                }
+            }
+        }
+    }
+
+    fn bt709_scaler_size(
+        src_fmt: Pixel,
+        dst_fmt: Pixel,
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> ffmpeg::software::scaling::Context {
+        let mut scaler = ffmpeg::software::scaling::Context::get(
+            src_fmt,
+            src_w,
+            src_h,
+            dst_fmt,
+            dst_w,
+            dst_h,
+            ffmpeg::software::scaling::flag::Flags::BICUBIC,
+        )
+        .unwrap();
+        super::super::colour::use_bt709_for_rgb_input(&mut scaler, src_fmt, dst_fmt).unwrap();
+        scaler
+    }
+
+    #[test]
     fn box2_ignores_alpha() {
         ffmpeg::init().unwrap();
         if !avx2_ready() {
@@ -2137,6 +2860,169 @@ mod tests {
         assert!(try_convert(&src, &mut nv_kernel));
         scalar_box_frame(&src, &mut nv_scalar);
         assert_max_diff(&nv_kernel, &nv_scalar, 1);
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --ignored --nocapture"]
+    fn bench_bgrz_box32_1080_to_720() {
+        ffmpeg::init().unwrap();
+        assert!(avx2_ready(), "exact 3:2 bench requires avx2");
+        let model = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("model name"))
+                    .and_then(|line| line.split(':').nth(1))
+                    .map(|value| value.trim().to_string())
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        println!("cpu: {model}");
+        println!("logical_cpus: {cpus}");
+        println!("avx2: true");
+        println!("debug_assertions: {}", cfg!(debug_assertions));
+        println!("pairs: 7 interleaved after 3 warmup pairs; median is the middle sorted sample");
+
+        let src_w = 1920u32;
+        let src_h = 1080u32;
+        let dst_w = 1280u32;
+        let dst_h = 720u32;
+        let mut src = frame::Video::new(Pixel::BGRZ, src_w, src_h);
+        fill_smooth(&mut src);
+        let mut kernel = frame::Video::new(Pixel::YUV420P, dst_w, dst_h);
+        let mut sws = frame::Video::new(Pixel::YUV420P, dst_w, dst_h);
+        let mut bicubic =
+            bt709_scaler_size(Pixel::BGRZ, Pixel::YUV420P, src_w, src_h, dst_w, dst_h);
+        let mut reference = frame::Video::new(Pixel::YUV420P, dst_w, dst_h);
+        assert!(try_convert(&src, &mut kernel));
+        reference_box32(&src, &mut reference);
+        assert_max_diff(&kernel, &reference, 0);
+        bicubic.run(&src, &mut sws).unwrap();
+        let y_stats = plane_delta(&kernel, &sws, 0, dst_w as usize, dst_h as usize);
+        let u_stats = plane_delta(&kernel, &sws, 1, (dst_w / 2) as usize, (dst_h / 2) as usize);
+        let v_stats = plane_delta(&kernel, &sws, 2, (dst_w / 2) as usize, (dst_h / 2) as usize);
+        println!(
+            "smooth vs bicubic luma max {} mean {:.3} cb max {} mean {:.3} cr max {} mean {:.3}",
+            y_stats.max_diff,
+            y_stats.mean,
+            u_stats.max_diff,
+            u_stats.mean,
+            v_stats.max_diff,
+            v_stats.mean
+        );
+        assert!(kernel.data(0).iter().any(|sample| *sample != 16));
+
+        let pairs = 7;
+        let mut kernel_samples = Vec::with_capacity(pairs);
+        let mut sws_samples = Vec::with_capacity(pairs);
+        for _ in 0..3 {
+            bicubic.run(&src, &mut sws).unwrap();
+            assert!(try_convert(&src, &mut kernel));
+        }
+        for pair in 0..pairs {
+            let kernel_first = pair % 2 == 0;
+            let mut time_kernel = || {
+                let started = std::time::Instant::now();
+                assert!(try_convert(&src, &mut kernel));
+                std::hint::black_box(kernel.data(0)[kernel.stride(0)]);
+                std::hint::black_box(kernel.data(1)[0]);
+                std::hint::black_box(kernel.data(2)[0]);
+                started.elapsed().as_nanos()
+            };
+            let mut time_sws = || {
+                let started = std::time::Instant::now();
+                bicubic.run(&src, &mut sws).unwrap();
+                std::hint::black_box(sws.data(0)[sws.stride(0)]);
+                std::hint::black_box(sws.data(1)[0]);
+                std::hint::black_box(sws.data(2)[0]);
+                started.elapsed().as_nanos()
+            };
+            if kernel_first {
+                kernel_samples.push(time_kernel());
+                sws_samples.push(time_sws());
+            } else {
+                sws_samples.push(time_sws());
+                kernel_samples.push(time_kernel());
+            }
+        }
+        let summarize = |label: &str, samples: &mut [u128]| {
+            samples.sort_unstable();
+            let ms = |ns: u128| ns as f64 / 1_000_000.0;
+            println!(
+                "1920x1080->1280x720 {label} median {:.3} ms min {:.3} max {:.3} n={pairs}",
+                ms(samples[samples.len() / 2]),
+                ms(samples[0]),
+                ms(samples[samples.len() - 1])
+            );
+            samples[samples.len() / 2]
+        };
+        let kernel_median = summarize("exact_3to2_bt709_box", &mut kernel_samples);
+        let sws_median = summarize("swscale_bicubic_bt709", &mut sws_samples);
+        println!(
+            "1920x1080->1280x720 exact_3to2_bt709_box speedup {:.2}x vs bicubic",
+            sws_median as f64 / kernel_median as f64
+        );
+
+        let info = cap_media_info::VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, src_w, src_h, 30);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bench.mp4");
+        let mut output = ffmpeg::format::output_as(&path, "mp4").unwrap();
+        let mut encoder = super::super::h264::H264Encoder::builder(info)
+            .with_output_size(dst_w, dst_h)
+            .unwrap()
+            .with_preset(super::super::h264::H264Preset::Ultrafast)
+            .with_encoder_priority_override(&["libx264"])
+            .build(&mut output)
+            .unwrap();
+        let mut sink = crate::PacketQueue::new(ffmpeg::Rational(1, 90_000));
+        let mut frames = Vec::new();
+        for _ in 0..7 {
+            let mut frame = frame::Video::new(Pixel::BGRZ, src_w, src_h);
+            fill_smooth(&mut frame);
+            frames.push(frame);
+        }
+        for index in 0..2 {
+            encoder
+                .queue_frame_to(
+                    frames.pop().unwrap(),
+                    std::time::Duration::from_millis(index * 33),
+                    &mut sink,
+                )
+                .unwrap();
+            sink.take();
+        }
+        let mut encode_samples = Vec::with_capacity(5);
+        for index in 0..5 {
+            let frame = frames.pop().unwrap();
+            let started = std::time::Instant::now();
+            encoder
+                .queue_frame_to(
+                    frame,
+                    std::time::Duration::from_millis((index + 2) * 33),
+                    &mut sink,
+                )
+                .unwrap();
+            encode_samples.push(started.elapsed().as_nanos());
+            sink.take();
+        }
+        encode_samples.sort_unstable();
+        let encode_median = encode_samples[encode_samples.len() / 2];
+        println!(
+            "1920x1080->1280x720 queue_frame_to_libx264_ultrafast median {:.3} ms min {:.3} max {:.3} n=5",
+            encode_median as f64 / 1_000_000.0,
+            encode_samples[0] as f64 / 1_000_000.0,
+            encode_samples[encode_samples.len() - 1] as f64 / 1_000_000.0
+        );
+        let saved = sws_median as i128 - kernel_median as i128;
+        let old_encode = encode_median as i128 + saved;
+        println!(
+            "implied prior encode {:.3} ms; conversion save {:.3} ms is {:.1}% of that",
+            old_encode as f64 / 1_000_000.0,
+            saved as f64 / 1_000_000.0,
+            saved as f64 / old_encode as f64 * 100.0
+        );
     }
 
     fn fill_smooth(frame: &mut frame::Video) {
