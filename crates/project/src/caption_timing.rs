@@ -1,4 +1,8 @@
-use crate::caption_words::{MAX_CAPTION_WORD_DURATION, caption_text_from_words};
+#[cfg(test)]
+use crate::caption_words::caption_text_from_words;
+use crate::caption_words::{
+    MAX_CAPTION_WORD_DURATION, MAX_CAPTION_WORDS_PER_SEGMENT, write_caption_text,
+};
 use crate::{
     CaptionSegment, CaptionTrackSegment, CaptionWord, ProjectConfiguration, TimelineConfiguration,
 };
@@ -289,6 +293,15 @@ fn map_captions_to_edited_timeline(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Vec<MappedCaption> {
+    project_captions(raw_segments, timeline, recording_durations, &mut [])
+}
+
+fn project_captions(
+    raw_segments: &[CaptionSegment],
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+    previous: &mut [CaptionTrackSegment],
+) -> Vec<MappedCaption> {
     if timeline.segments.is_empty() || recording_durations.is_empty() {
         return raw_segments
             .iter()
@@ -415,7 +428,17 @@ fn map_captions_to_edited_timeline(
                     continue;
                 }
 
-                let mut mapped_words = Vec::new();
+                // Positions can change after a cut. Only the storage carries over, never the content.
+                let (mut mapped_words, mut text) = previous
+                    .get_mut(result.len())
+                    .map(|segment| {
+                        (
+                            std::mem::take(&mut segment.words),
+                            std::mem::take(&mut segment.text),
+                        )
+                    })
+                    .unwrap_or_default();
+                let mut written = 0;
                 for word in &caption.words {
                     let Some((start, end)) = map_time_range_within_mapping(
                         f64::from(word.start),
@@ -425,12 +448,24 @@ fn map_captions_to_edited_timeline(
                         continue;
                     };
                     let (start, end) = hold_adjusted(start, end);
-                    mapped_words.push(CaptionWord {
-                        text: word.text.clone(),
-                        start: start as f32,
-                        end: end as f32,
-                    });
+                    if let Some(mapped) = mapped_words.get_mut(written) {
+                        mapped.text.clone_from(&word.text);
+                        mapped.start = start as f32;
+                        mapped.end = end as f32;
+                    } else {
+                        if written == 0 {
+                            mapped_words
+                                .reserve(caption.words.len().min(MAX_CAPTION_WORDS_PER_SEGMENT));
+                        }
+                        mapped_words.push(CaptionWord {
+                            text: word.text.clone(),
+                            start: start as f32,
+                            end: end as f32,
+                        });
+                    }
+                    written += 1;
                 }
+                mapped_words.truncate(written);
 
                 if mapped_words.is_empty() {
                     continue;
@@ -442,11 +477,15 @@ fn map_captions_to_edited_timeline(
                 let end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
+                if text.capacity() == 0 {
+                    text.reserve(mapped_words.iter().map(|word| word.text.len() + 1).sum());
+                }
+                write_caption_text(&mut text, &mapped_words);
                 result.push(MappedCaption {
                     id: String::new(),
                     start,
                     end,
-                    text: caption_text_from_words(&mapped_words),
+                    text,
                     words: mapped_words,
                 });
             } else {
@@ -482,8 +521,15 @@ pub fn derive_caption_track_segments(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Vec<CaptionTrackSegment> {
-    let overrides_by_source_id = timeline
-        .caption_segments
+    let mapped = map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
+    apply_caption_overrides(mapped, &timeline.caption_segments)
+}
+
+fn apply_caption_overrides(
+    mut mapped: Vec<MappedCaption>,
+    previous: &[CaptionTrackSegment],
+) -> Vec<CaptionTrackSegment> {
+    let overrides_by_source_id = previous
         .iter()
         .any(|segment| {
             segment.fade_duration_override.is_some()
@@ -495,7 +541,7 @@ pub fn derive_caption_track_segments(
         })
         .then(|| {
             let mut overrides = HashMap::new();
-            for segment in &timeline.caption_segments {
+            for segment in previous {
                 overrides
                     .entry(source_caption_id(&segment.id))
                     .or_insert(segment);
@@ -503,8 +549,6 @@ pub fn derive_caption_track_segments(
             overrides
         });
 
-    let mut mapped =
-        map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
     mapped.sort_by(|a, b| a.start.total_cmp(&b.start));
 
     mapped
@@ -606,8 +650,14 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
             .sort_by(|a, b| a.start.total_cmp(&b.start));
         captions.source_timed = true;
     }
-    timeline.caption_segments =
-        derive_caption_track_segments(&captions.segments, timeline, recording_durations);
+    let mut previous = std::mem::take(&mut timeline.caption_segments);
+    let mapped = project_captions(
+        &captions.segments,
+        timeline,
+        recording_durations,
+        &mut previous,
+    );
+    timeline.caption_segments = apply_caption_overrides(mapped, &previous);
 }
 
 #[cfg(test)]
@@ -732,6 +782,34 @@ mod tests {
         let mut reopened: ProjectConfiguration = serde_json::from_str(&saved).unwrap();
         synchronize_captions(&mut reopened, &[10.0]);
         assert_eq!(serde_json::to_string(&reopened).unwrap(), saved);
+    }
+
+    #[test]
+    fn resync_reuses_word_storage_without_preserving_stale_words() {
+        let mut project = project(true, 8.0, 9.0);
+        synchronize_captions(&mut project, &[10.0]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments;
+        track[0].color_override = Some("#123456".into());
+        let caption_text = track[0].text.as_ptr();
+        let words = &mut track[0].words;
+        words.push(CaptionWord::default());
+        let buffer = words.as_ptr();
+        let text = words[0].text.as_ptr();
+
+        let source = &mut project.captions.as_mut().unwrap().segments[0].words[0];
+        source.text = "new".into();
+        source.start = 8.5;
+        synchronize_captions(&mut project, &[10.0]);
+
+        let caption = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(caption.color_override.as_deref(), Some("#123456"));
+        assert_eq!(caption.text, "new");
+        assert_eq!(caption.words.len(), 1);
+        assert_eq!(caption.words[0].text, "new");
+        assert_eq!(caption.words[0].start, 7.5);
+        assert_eq!(caption.text.as_ptr(), caption_text);
+        assert_eq!(caption.words.as_ptr(), buffer);
+        assert_eq!(caption.words[0].text.as_ptr(), text);
     }
 
     #[test]

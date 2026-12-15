@@ -102,7 +102,15 @@ pub fn normalize_caption_words(mut words: Vec<CaptionWord>) -> Vec<CaptionWord> 
 
 pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) -> String {
     let mut text = String::new();
+    write_caption_text(&mut text, words);
+    text
+}
 
+pub(super) fn write_caption_text<'a>(
+    text: &mut String,
+    words: impl IntoIterator<Item = &'a CaptionWord>,
+) {
+    text.clear();
     for word in words {
         let word_text = word.text.trim();
         if word_text.is_empty() {
@@ -114,8 +122,6 @@ pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWo
         }
         text.push_str(word_text);
     }
-
-    text
 }
 
 /// Groups normalized words into caption segments aiming for
