@@ -62,22 +62,18 @@ impl Format {
             return None;
         }
         if let Sample::Average(rect) = mode {
-            let sx = w as f32 / display.0;
-            let sy = h as f32 / display.1;
-            if rect.width <= 0. || rect.height <= 0. {
-                return None;
-            }
+            let bounds =
+                super::pixel_rect((rect.x, rect.y, rect.width, rect.height), display, (w, h))?;
             let mut sums = [0u64; 3];
-            let mut n = 0;
-            for j in (rect.y * sy) as u32..(((rect.y + rect.height) * sy).ceil() as u32).min(h) {
-                for i in (rect.x * sx) as u32..(((rect.x + rect.width) * sx).ceil() as u32).min(w) {
+            let n = u64::from(bounds.width) * u64::from(bounds.height);
+            for j in bounds.y..bounds.y + bounds.height {
+                for i in bounds.x..bounds.x + bounds.width {
                     for (sum, c) in sums.iter_mut().zip(rgb(i, j)) {
                         *sum += u64::from(c)
                     }
-                    n += 1;
                 }
             }
-            return (n > 0).then(|| self.label(sums.map(|s| ((s + n / 2) / n) as u8)));
+            return Some(self.label(sums.map(|s| ((s + n / 2) / n) as u8)));
         }
         if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
             return None;
@@ -146,5 +142,48 @@ mod tests {
         assert_eq!(avg(0.1, 0.), None);
         assert_eq!(avg(2., 1.), None);
         assert_eq!(Format::Hsl.label([128; 3]), "hsl(0, 0%, 50%)");
+    }
+
+    #[test]
+    fn text_uses_foreground_on_either_theme_at_the_corner() {
+        for (bg, fg) in [(255, 0), (0, 255)] {
+            let f = image::RgbaImage::from_fn(12, 12, |x, _| {
+                let v = match x {
+                    0 => fg,
+                    1 => 128,
+                    _ => bg,
+                };
+                image::Rgba([v, v, v, 255])
+            });
+            let image = RenderImage::new(smallvec::smallvec![image::Frame::new(f)]);
+            assert_eq!(
+                Format::Hex.sample(&image, (1., 0.), (12., 12.), Sample::Text),
+                Some(Format::Hex.label([fg; 3]))
+            );
+        }
+    }
+
+    #[test]
+    fn fractional_scale_matches_captured_bounds() {
+        let f = image::RgbaImage::from_fn(15, 3, |x, _| {
+            image::Rgba(if (4..11).contains(&x) {
+                [0, 0, 0, 255]
+            } else {
+                [255; 4]
+            })
+        });
+        let image = RenderImage::new(smallvec::smallvec![image::Frame::new(f)]);
+        let rect = AreaRect {
+            x: 2.6666667,
+            y: 0.,
+            width: 4.666667,
+            height: 2.,
+        };
+        assert_eq!(
+            Format::Hex
+                .sample(&image, (0., 0.), (10., 2.), Sample::Average(rect))
+                .as_deref(),
+            Some("#000000")
+        );
     }
 }

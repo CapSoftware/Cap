@@ -5866,6 +5866,12 @@ impl OverlayWindow {
                     };
                     if let Some(hex) = self.color_under_magnifier(mode, cx) {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(hex.clone()));
+                        if drawing && action == PickerKey::CopyAverage {
+                            // Releasing a fresh draw would overwrite the copied value with a screenshot.
+                            self.drag = None;
+                            self.snap_guides.clear();
+                            self.area_snapped = None;
+                        }
                         self.color_copied = Some((hex, Instant::now()));
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(COLOR_COPIED_SHOWN).await;
