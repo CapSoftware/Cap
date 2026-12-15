@@ -26,34 +26,50 @@ fn ticks_to_secs(ticks: i64, time_base: ffmpeg::Rational) -> f64 {
     ticks as f64 * time_base.numerator() as f64 / time_base.denominator() as f64
 }
 
-// MP4/MOV demuxers load every sample's flags from the sample table when the
-// file is opened, so keyframes are known without reading any media. The table
-// stores decode timestamps, which only match presentation timestamps when the
-// stream has no reordering delay, and fragmented files only index the
-// fragments read so far; either case falls back to scanning packets.
+// The MOV demuxer already applied edits to its decode timestamps. A
+// non-fragmented track's unsigned composition offsets turn them back into
+// presentation timestamps without reading the media packets.
 fn container_keyframes(
+    path: &Path,
+    input: &avformat::context::Input,
     stream: &avformat::stream::Stream,
     fps: f64,
     duration_secs: f64,
 ) -> Option<Vec<(u32, f64)>> {
     let time_base = stream.time_base();
     let raw = unsafe { stream.as_ptr() };
-    if unsafe { (*(*raw).codecpar).video_delay } > 0 {
-        return None;
-    }
     let count = unsafe { ffmpeg::ffi::avformat_index_get_entries_count(raw) };
-    if count <= 0 {
+    if count <= 0 || !is_mp4_family(input) {
         return None;
     }
+
+    let moov = read_moov(path)?;
+    let reordered = unsafe { (*(*raw).codecpar).video_delay } > 0;
+    let offsets = composition_runs(&moov, stream.id(), count as u32, reordered)?;
+    let mut runs = offsets.chunks_exact(8);
+    let mut run_end = if offsets.is_empty() { count } else { 0 };
+    let mut offset = 0;
 
     let mut keyframes = Vec::new();
     let mut last_secs = f64::MIN;
     for index in 0..count {
+        if index == run_end {
+            let run = runs.next()?;
+            let samples = i32::try_from(read_be_u32(run, 0)?).ok()?;
+            offset = i64::from(read_be_u32(run, 4)?);
+            if samples == 0 || offset > MAX_COMPOSITION_OFFSET {
+                return None;
+            }
+            run_end = index.checked_add(samples)?;
+        }
         let entry =
             unsafe { ffmpeg::ffi::avformat_index_get_entry(raw.cast_mut(), index).as_ref() }?;
-        let secs = ticks_to_secs(entry.timestamp, time_base);
-        last_secs = last_secs.max(secs);
         let flags = entry.flags();
+        if !offsets.is_empty() && flags & ffmpeg::ffi::AVINDEX_DISCARD_FRAME != 0 {
+            return None;
+        }
+        let secs = ticks_to_secs(entry.timestamp.checked_add(offset)?, time_base);
+        last_secs = last_secs.max(secs);
         if flags & ffmpeg::ffi::AVINDEX_KEYFRAME != 0 {
             keyframes.push(((secs * fps).round() as u32, secs));
         }
@@ -61,11 +77,14 @@ fn container_keyframes(
 
     let covers_stream =
         duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
-    (covers_stream && !keyframes.is_empty()).then_some(keyframes)
+    (run_end == count && runs.next().is_none() && covers_stream && !keyframes.is_empty())
+        .then_some(keyframes)
 }
 
 const INDEX_COVERAGE_SLACK_SECS: f64 = 1.0;
 
+// mov_read_ctts can discard the whole table for offsets beyond this limit.
+const MAX_COMPOSITION_OFFSET: i64 = 1 << 28;
 const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 
 fn box_header(data: &[u8]) -> Option<([u8; 4], usize, usize)> {
@@ -118,7 +137,7 @@ fn read_moov(path: &Path) -> Option<Vec<u8>> {
             1 => return None,
             size => (u64::from(size), 8),
         };
-        if size < header_len || offset + size > file_len {
+        if size < header_len || size > file_len - offset {
             return None;
         }
         match &kind {
@@ -137,37 +156,44 @@ fn read_moov(path: &Path) -> Option<Vec<u8>> {
     moov
 }
 
-// The sample table stores decode times, so it only matches presentation times
-// when every composition offset in the track is zero: the track has no `ctts`
-// box, or all of its entries are zero. Fragmented files keep offsets per
-// fragment instead and are never eligible.
-fn track_has_no_composition_offsets(path: &Path, track_id: i32) -> bool {
-    let check = || -> Option<bool> {
-        let moov_box = read_moov(path)?;
-        let (_, header, size) = box_header(&moov_box)?;
-        let moov = &moov_box[header..size];
-        if child_box(moov, b"mvex").is_some() {
-            return None;
-        }
-        let track = child_boxes(moov)
-            .filter(|(kind, _)| kind == b"trak")
-            .map(|(_, trak)| trak)
-            .find(|trak| {
-                child_box(trak, b"tkhd").and_then(|tkhd| {
-                    let id_at = if tkhd.first() == Some(&1) { 20 } else { 12 };
-                    read_be_u32(tkhd, id_at)
-                }) == Some(track_id as u32)
-            })?;
-        let stbl = child_box(child_box(child_box(track, b"mdia")?, b"minf")?, b"stbl")?;
-        let Some(ctts) = child_box(stbl, b"ctts") else {
-            return Some(true);
-        };
-        let entries = read_be_u32(ctts, 4)? as usize;
-        (0..entries)
-            .map(|entry| read_be_u32(ctts, 8 + entry * 8 + 4))
-            .try_fold(true, |all_zero, offset| Some(all_zero && offset? == 0))
+fn composition_runs(moov_box: &[u8], track_id: i32, count: u32, reordered: bool) -> Option<&[u8]> {
+    let (_, header, size) = box_header(moov_box)?;
+    let moov = &moov_box[header..size];
+    if child_box(moov, b"mvex").is_some() {
+        return None;
+    }
+    let track = child_boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .map(|(_, trak)| trak)
+        .find(|trak| {
+            child_box(trak, b"tkhd").and_then(|tkhd| {
+                let id_at = if tkhd.first() == Some(&1) { 20 } else { 12 };
+                read_be_u32(tkhd, id_at)
+            }) == Some(track_id as u32)
+        })?;
+    let stbl = child_box(child_box(child_box(track, b"mdia")?, b"minf")?, b"stbl")?;
+    let mut tables = child_boxes(stbl).filter(|(kind, _)| kind == b"ctts");
+    let Some((_, ctts)) = tables.next() else {
+        return (!reordered).then_some(&[]);
     };
-    check().unwrap_or(false)
+
+    // Signed offsets may shift FFmpeg's DTS. Multiple edits can repeat or
+    // omit samples, breaking the correspondence between index and ctts.
+    if tables.next().is_some()
+        || read_be_u32(ctts, 0)? != 0
+        || read_be_u32(child_box(stbl, b"stsz")?, 8)? != count
+    {
+        return None;
+    }
+    if let Some(edts) = child_box(track, b"edts")
+        && read_be_u32(child_box(edts, b"elst")?, 4)? != 1
+    {
+        return None;
+    }
+
+    let entries = read_be_u32(ctts, 4)? as usize;
+    let runs = ctts.get(8..)?;
+    (entries > 0 && runs.len() == entries * 8).then_some(runs)
 }
 
 fn is_mp4_family(input: &avformat::context::Input) -> bool {
@@ -242,9 +268,7 @@ impl KeyframeIndex {
             let pixel_format = pixel_to_pixel_format(decoder.format()).ok();
             let width = decoder.width();
             let height = decoder.height();
-            let indexed = container_keyframes(&video_stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, video_stream.id())
-            });
+            let indexed = container_keyframes(path, &input, &video_stream, fps, duration_secs);
 
             (
                 stream_index,
@@ -821,9 +845,7 @@ mod tests {
             let rate = stream.avg_frame_rate();
             let fps = f64::from(rate.numerator()) / f64::from(rate.denominator().max(1));
             let duration_secs = ticks_to_secs(stream.duration(), stream.time_base());
-            let indexed = container_keyframes(&stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, stream.id())
-            });
+            let indexed = container_keyframes(path, &input, &stream, fps, duration_secs);
             (stream.index(), stream.time_base(), fps, indexed)
         };
         let scanned = scan_keyframes(&mut input, stream_index, time_base, fps);
@@ -851,11 +873,11 @@ mod tests {
     }
 
     #[test]
-    fn composition_offsets_later_in_the_track_fall_back_to_a_packet_scan() {
+    fn composition_offsets_later_in_the_track_match_the_packet_scan() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/h264-varying-composition-offset.mp4");
         let (indexed, scanned) = both_indexes(&fixture).unwrap();
-        assert!(indexed.is_none());
+        assert_eq!(indexed.unwrap(), scanned);
         let times: Vec<f64> = scanned.iter().map(|(_, secs)| *secs).collect();
         let expected = [0.0, 0.5, 1.5, 2.0, 2.483_333, 2.733_333];
         assert_eq!(times.len(), expected.len());
@@ -865,12 +887,50 @@ mod tests {
     }
 
     #[test]
-    fn streams_with_reordering_fall_back_to_a_packet_scan() {
+    fn streams_with_reordering_use_presentation_times_from_the_sample_table() {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
         let (indexed, scanned) = both_indexes(&fixture).unwrap();
         assert!(!scanned.is_empty());
-        assert!(indexed.is_none());
+        assert_eq!(indexed.unwrap(), scanned);
+    }
+
+    #[test]
+    fn unsupported_or_incomplete_composition_runs_fall_back_to_scanning() {
+        let source = include_bytes!("../tests/fixtures/h264-varying-composition-offset.mp4");
+        let ctts = source.windows(4).position(|tag| tag == b"ctts").unwrap() + 4;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offsets.mp4");
+        for (field, value) in [
+            (0, 1_u32 << 24),
+            (8, 0),
+            (8, 29),
+            (8, 31),
+            (12, (1 << 28) + 1),
+        ] {
+            let mut data = source.to_vec();
+            let at = ctts + field;
+            data[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            std::fs::write(&path, data).unwrap();
+            let (indexed, scanned) = both_indexes(&path).unwrap();
+            assert!(indexed.is_none(), "ctts field {field} set to {value}");
+            assert_eq!(KeyframeIndex::build(&path).unwrap().keyframes(), scanned);
+        }
+    }
+
+    #[test]
+    fn composition_runs_require_an_unambiguous_sample_mapping() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let mut moov = read_moov(&fixture).unwrap();
+        assert!(composition_runs(&moov, 1, 60, true).is_some());
+        assert!(composition_runs(&moov, 1, 59, true).is_none());
+        let elst = moov.windows(4).position(|tag| tag == b"elst").unwrap();
+        moov[elst + 8..elst + 12].copy_from_slice(&2_u32.to_be_bytes());
+        assert!(composition_runs(&moov, 1, 60, true).is_none());
+
+        let plain = fixture.with_file_name("h264-no-reordering.mp4");
+        assert!(composition_runs(&read_moov(&plain).unwrap(), 1, 90, true).is_none());
     }
 
     #[test]
