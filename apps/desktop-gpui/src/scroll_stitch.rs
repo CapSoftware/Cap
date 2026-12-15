@@ -923,6 +923,18 @@ impl FixedSide {
     }
 }
 
+struct LineLayout {
+    header: usize,
+    body: std::ops::Range<usize>,
+    footer: usize,
+}
+
+impl LineLayout {
+    fn count(&self) -> usize {
+        self.header + self.body.len() + self.footer
+    }
+}
+
 pub struct Stitcher {
     fixed_sides: FixedSides,
     axis: Axis,
@@ -1026,12 +1038,56 @@ impl Stitcher {
     }
 
     pub fn length(&self) -> usize {
-        let mut length = 0;
-        self.for_each_line(|_| length += 1);
-        length
+        self.line_layout().count()
     }
 
-    pub fn bytes(&self) -> usize {
+    fn line_layout(&self) -> LineLayout {
+        let Some(canvas) = &self.canvas else {
+            let lines = self
+                .prev
+                .as_ref()
+                .map_or(0, |(frame, _)| frame.height as usize);
+            return LineLayout {
+                header: 0,
+                body: 0..lines,
+                footer: 0,
+            };
+        };
+        // The outermost frames give only their fixed header and footer: a
+        // capture that filled up mid-frame never stitched the rest of them.
+        let (header_band, footer_band) = self.bands.unwrap_or((0, 0));
+        let header = self.topmost.as_ref().map_or(0, |top| {
+            (canvas.top() - top.position)
+                .clamp(0, top.frame.height as i64)
+                .min(header_band as i64) as usize
+        });
+        // A browser paints content that scrolled in a few frames late. Once
+        // full or lost, no later frame will redraw the newest lines at either
+        // end, so those that had not settled are left out.
+        let (mut first, mut last) = (0, canvas.lines());
+        if (self.full || self.lost) && !self.keep_tail {
+            while last > first && !canvas.settled(last - 1, self.followed) {
+                last -= 1;
+            }
+            while first < last && !canvas.settled(first, self.followed) {
+                first += 1;
+            }
+        }
+        let footer = self.deepest.as_ref().map_or(0, |deep| {
+            let height = deep.frame.height as usize;
+            let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
+                .max(height.saturating_sub(footer_band));
+            height - from
+        });
+        LineLayout {
+            header,
+            body: first..last,
+            footer,
+        }
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
         self.length() * self.line_pixels() * 3
     }
 
@@ -1389,46 +1445,62 @@ impl Stitcher {
         added
     }
 
-    fn for_each_line(&self, mut visit: impl FnMut(LineRef<'_>)) {
+    #[cfg(test)]
+    fn for_each_line(&self, visit: impl FnMut(LineRef<'_>)) {
+        self.for_each_line_in(self.line_layout(), visit);
+    }
+
+    fn line_at(&self, layout: &LineLayout, index: usize) -> Option<LineRef<'_>> {
+        let Some(canvas) = &self.canvas else {
+            return self
+                .prev
+                .as_ref()
+                .map(|(frame, _)| LineRef::Rgba(frame.line(index)));
+        };
+        if index < layout.header {
+            return self
+                .topmost
+                .as_ref()
+                .map(|top| LineRef::Rgba(top.frame.line(index)));
+        }
+        let body_end = layout.header + layout.body.len();
+        if index < body_end {
+            return Some(LineRef::Rgb(
+                canvas.line(layout.body.start + index - layout.header),
+            ));
+        }
+        let offset = index - body_end;
+        self.deepest.as_ref().map(|deep| {
+            let height = deep.frame.height as usize;
+            LineRef::Rgba(deep.frame.line(height - layout.footer + offset))
+        })
+    }
+
+    fn for_each_line_in(&self, layout: LineLayout, mut visit: impl FnMut(LineRef<'_>)) {
+        let LineLayout {
+            header,
+            body,
+            footer,
+        } = layout;
         let Some(canvas) = &self.canvas else {
             if let Some((frame, _)) = &self.prev {
-                for i in 0..frame.height as usize {
+                for i in body {
                     visit(LineRef::Rgba(frame.line(i)));
                 }
             }
             return;
         };
-        // The outermost frames give only their fixed header and footer: a
-        // capture that filled up mid-frame never stitched the rest of them.
-        let (header_band, footer_band) = self.bands.unwrap_or((0, 0));
         if let Some(top) = &self.topmost {
-            let header = (canvas.top() - top.position)
-                .clamp(0, top.frame.height as i64)
-                .min(header_band as i64) as usize;
             for i in 0..header {
                 visit(LineRef::Rgba(top.frame.line(i)));
             }
         }
-        // A browser paints content that scrolled in a few frames late. Once
-        // full or lost, no later frame will redraw the newest lines at either
-        // end, so those that had not settled are left out.
-        let (mut first, mut last) = (0, canvas.lines());
-        if (self.full || self.lost) && !self.keep_tail {
-            while last > first && !canvas.settled(last - 1, self.followed) {
-                last -= 1;
-            }
-            while first < last && !canvas.settled(first, self.followed) {
-                first += 1;
-            }
-        }
-        for i in first..last {
+        for i in body {
             visit(LineRef::Rgb(canvas.line(i)));
         }
         if let Some(deep) = &self.deepest {
             let height = deep.frame.height as usize;
-            let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
-                .max(height.saturating_sub(footer_band));
-            for i in from..height {
+            for i in height - footer..height {
                 visit(LineRef::Rgba(deep.frame.line(i)));
             }
         }
@@ -1458,8 +1530,9 @@ impl Stitcher {
         if width == 0 {
             return None;
         }
-        let mut rgb = Vec::with_capacity(self.bytes());
-        self.for_each_line(|line| match line {
+        let layout = self.line_layout();
+        let mut rgb = Vec::with_capacity(layout.count() * width * 3);
+        self.for_each_line_in(layout, |line| match line {
             LineRef::Rgb(line) => rgb.extend_from_slice(line),
             LineRef::Rgba(line) => push_rgb(&mut rgb, line),
         });
@@ -1478,7 +1551,8 @@ impl Stitcher {
 
     pub fn preview(&self, max_width: u32, max_height: u32) -> Option<(u32, u32, Vec<u8>)> {
         let line_pixels = self.line_pixels();
-        let length = self.length();
+        let layout = self.line_layout();
+        let length = layout.count();
         if line_pixels == 0 || length == 0 || max_width == 0 || max_height == 0 {
             return None;
         }
@@ -1507,13 +1581,19 @@ impl Stitcher {
                 (side, start..end)
             })
             .collect();
-        let mut index = 0usize;
-        self.for_each_line(|line| {
-            let row = ((index as f64 * scale) as usize).min(across - 1);
-            index += 1;
-            if index > 1 && ((index - 2) as f64 * scale) as usize == row {
-                return;
+        for row in 0..across {
+            // Division can round across a row boundary. Match the first source
+            // line that the original forward multiplication assigned to this row.
+            let mut index = ((row as f64 / scale).ceil() as usize).min(length - 1);
+            while index > 0 && ((index - 1) as f64 * scale) as usize == row {
+                index -= 1;
             }
+            while ((index as f64 * scale) as usize).min(across - 1) < row {
+                index += 1;
+            }
+            let Some(line) = self.line_at(&layout, index) else {
+                continue;
+            };
             let out = &mut small[row * along * 4..(row + 1) * along * 4];
             match line {
                 LineRef::Rgb(line) => scroll::sample_row(out, line, 3, &columns),
@@ -1524,16 +1604,16 @@ impl Stitcher {
             {
                 let growth = length - top.frame.height as usize;
                 for (side, range) in &sides {
-                    let row = side.line(&top.frame, index - 1, growth);
+                    let side_row = side.line(&top.frame, index, growth);
                     scroll::sample_row(
                         &mut out[range.start * 4..range.end * 4],
-                        row,
+                        side_row,
                         4,
                         &columns[range.clone()],
                     );
                 }
             }
-        });
+        }
         Some(match self.axis {
             Axis::Vertical => (along as u32, across as u32, small),
             Axis::Horizontal => {
@@ -1865,6 +1945,16 @@ mod tests {
         positions
     }
 
+    fn counted_lines(stitcher: &Stitcher) -> usize {
+        let mut lines = 0;
+        stitcher.for_each_line(|_| lines += 1);
+        lines
+    }
+
+    fn assert_length_matches(stitcher: &Stitcher) {
+        assert_eq!(stitcher.length(), counted_lines(stitcher));
+    }
+
     #[test]
     fn every_offset_from_1_to_500_lines_stitches_without_seams() {
         let page = Page::new(160, 9000, 1);
@@ -1934,7 +2024,10 @@ mod tests {
             Step::Moved { .. }
         ));
         assert_eq!(stitcher.push(viewport.frame(1800)), Step::Lost);
-        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 0));
+        let expected = viewport.expected(0, 0);
+        assert_eq!(stitcher.length(), expected.height as usize);
+        assert_length_matches(&stitcher.primary);
+        assert_same(&stitcher.finish().unwrap(), &expected);
     }
 
     #[test]
@@ -1948,6 +2041,8 @@ mod tests {
         };
         let (stitcher, steps) = run(&viewport, &[0]);
         assert_eq!(steps, vec![Step::Started]);
+        assert_eq!(stitcher.length(), 200);
+        assert_length_matches(&stitcher);
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 0));
     }
 
@@ -1980,8 +2075,10 @@ mod tests {
         };
         let positions = walk(0, &[180; 25]);
         let (stitcher, _) = run(&viewport, &positions);
+        assert_length_matches(&stitcher);
         let result = stitcher.finish().unwrap();
         let expected = viewport.expected(0, *positions.last().unwrap());
+        assert_eq!(stitcher.length(), result.height as usize);
         assert_same(&result, &expected);
         let line = 200 * 3;
         let header_first: Vec<u8> = {
@@ -2554,6 +2651,7 @@ mod tests {
         for &position in &positions {
             stitcher.push(viewport.frame(position).transposed());
         }
+        assert_length_matches(&stitcher);
         let result = stitcher.finish().unwrap();
         let expected = transpose_rgb(&viewport.expected(0, *positions.last().unwrap()));
         assert_same(&result, &expected);
@@ -2849,8 +2947,10 @@ mod tests {
         assert_eq!(stitcher.push(unpainted), Step::Still);
         // The page jumps out of reach before it paints.
         assert_eq!(stitcher.push(viewport.frame(2000)), Step::Lost);
-        let result = stitcher.finish().unwrap();
         let expected = viewport.expected(0, 0);
+        assert_eq!(stitcher.length(), expected.height as usize);
+        assert_length_matches(&stitcher);
+        let result = stitcher.finish().unwrap();
         assert_same(&result, &expected);
         // Followed again, the same rows count once they hold.
         assert!(matches!(
@@ -2894,7 +2994,10 @@ mod tests {
         for _ in 0..SETTLE_FRAMES {
             stitcher.push(viewport.frame(at));
         }
-        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at - 100));
+        let expected = viewport.expected(0, at - 100);
+        assert_eq!(stitcher.length(), expected.height as usize);
+        assert_length_matches(&stitcher);
+        assert_same(&stitcher.finish().unwrap(), &expected);
     }
 
     /// The frame that fills a capture up can still show blank, unpainted
@@ -2930,7 +3033,9 @@ mod tests {
             assert!(matches!(step, Step::Moved { .. }), "at {at}: {step:?}");
             assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
         }
+        assert_length_matches(&stitcher);
         let result = stitcher.finish().unwrap();
+        assert_eq!(stitcher.length(), result.height as usize);
         let expected = viewport.expected(0, at);
         let row = width * 3;
         let rows = result.rgb.len() / row;
@@ -2943,7 +3048,9 @@ mod tests {
         for _ in 0..=SETTLE_FRAMES {
             assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
         }
+        assert_length_matches(&stitcher);
         let later = stitcher.finish().unwrap();
+        assert_eq!(stitcher.length(), later.height as usize);
         assert!(later.rgb.len() >= result.rgb.len());
         assert_eq!(later.rgb[..], expected.rgb[..later.rgb.len()]);
     }
@@ -3068,7 +3175,9 @@ mod tests {
         assert!(full);
         assert!(stitcher.is_full());
         assert!(stitcher.bytes() <= cap);
+        assert_length_matches(&stitcher);
         let result = stitcher.finish().unwrap();
+        assert_eq!(stitcher.length(), result.height as usize);
         let expected = viewport.expected(0, 0);
         assert_eq!(&result.rgb[..expected.rgb.len()], expected.rgb.as_slice());
     }
@@ -3117,6 +3226,7 @@ mod tests {
         }
         assert_eq!(stitcher.push(caret), Step::Still);
         assert_eq!(stitcher.length(), 300);
+        assert_length_matches(&stitcher);
     }
 
     #[test]
@@ -3400,6 +3510,7 @@ mod tests {
         for pos in [72, 354, 1500] {
             assert_eq!(cap.push_verified(view.frame(pos), 150), Step::Lost);
             assert_eq!(cap.length(), 560);
+            assert_length_matches(&cap.primary);
             assert_same(&cap.primary.finish().unwrap(), &view.expected(0, 120));
         }
         assert_eq!(
@@ -3564,6 +3675,149 @@ mod tests {
         assert!(Frame::new(0, 10, Vec::new()).is_none());
         assert!(Frame::new(10, 10, vec![0; 400]).is_some());
         assert!(Frame::new(u32::MAX, u32::MAX, Vec::new()).is_none());
+    }
+
+    fn set_canvas_line(line: &mut [u8], y: usize) {
+        line[0] = y as u8;
+        line[1] = (y >> 8) as u8;
+        line[2] = (y >> 16) as u8;
+        line[4] = (y >> 24) as u8;
+    }
+
+    fn page_frame(width: usize, height: usize, start: usize) -> Frame {
+        let mut line = vec![240u8; width * 4];
+        for pixel in line.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in start..start + height {
+            set_canvas_line(&mut line, y);
+            rgba.extend_from_slice(&line);
+        }
+        Frame::new(width as u32, height as u32, rgba).unwrap()
+    }
+
+    fn captured_canvas(width: usize, height: usize, lines: usize) -> Stitcher {
+        assert!(lines > height);
+        let first_frame = page_frame(width, height, 0);
+        let final_frame = page_frame(width, height, lines - height);
+        let deepest_frame = std::sync::Arc::new(final_frame);
+        let mut canvas = Canvas::new(width, 0);
+        canvas.below.reserve_exact(lines * width * 3);
+        canvas.below_lines.reserve_exact(lines);
+        let mut line = vec![240u8; width * 4];
+        for pixel in line.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        for y in 0..lines {
+            set_canvas_line(&mut line, y);
+            canvas.push_below(
+                &line,
+                CapturedLine::new(&deepest_frame, y % height, hash_line(&line), 0, false),
+            );
+        }
+        let signature = Signature::of(&deepest_frame);
+        let position = (lines - height) as i64;
+        let stitcher = Stitcher {
+            prev: Some((deepest_frame.clone(), signature.clone())),
+            position,
+            bands: Some((0, 0)),
+            canvas: Some(canvas),
+            topmost: Some(Placed {
+                frame: std::sync::Arc::new(first_frame),
+                position: 0,
+            }),
+            deepest: Some(Placed {
+                frame: deepest_frame,
+                position,
+            }),
+            followed: SETTLE_FRAMES,
+            latest: Some(signature),
+            ..Stitcher::new(Axis::Vertical, 640 << 20)
+        };
+        assert_eq!(stitcher.length(), lines);
+        assert_eq!(stitcher.line_layout().footer, 0);
+        stitcher
+    }
+
+    #[test]
+    fn preview_samples_the_first_kept_line_of_each_row_after_trimming() {
+        let mut capture = captured_canvas(32, 64, 401);
+        capture.lost = true;
+        let canvas = capture.canvas.as_mut().unwrap();
+        for line in &mut canvas.below_lines[..13] {
+            line.changed = SETTLE_FRAMES;
+        }
+        assert_eq!(capture.length(), 388);
+        for height in [1, 7, 53, 113, 307, 388] {
+            let (width, rows, pixels) = capture.preview(32, height).unwrap();
+            let scale = f64::from(height) / 388.0;
+            let mut next = 0;
+            for i in 0..388 {
+                if (f64::from(i) * scale) as u32 != next {
+                    continue;
+                }
+                let x = ((0.5 / scale) as usize).min(31);
+                let line = capture.canvas.as_ref().unwrap().line(i as usize + 13);
+                let offset = (next * width * 4) as usize;
+                let pixel = &line[x * 3..x * 3 + 3];
+                assert_eq!(
+                    &pixels[offset..offset + 4],
+                    &[pixel[2], pixel[1], pixel[0], 255]
+                );
+                next += 1;
+            }
+            assert_eq!(next, rows);
+        }
+    }
+
+    fn median_query(stitcher: &Stitcher, query: impl Fn(&Stitcher) -> usize) -> f64 {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let measure = |reps| {
+            let start = Instant::now();
+            for _ in 0..reps {
+                black_box(query(black_box(stitcher)));
+            }
+            start.elapsed().as_nanos()
+        };
+        let mut reps = 1;
+        while measure(reps) < 2_000_000 {
+            reps *= 2;
+        }
+        let mut times = [0; 11];
+        for elapsed in &mut times {
+            *elapsed = measure(reps);
+        }
+        times.sort_unstable();
+        times[5] as f64 / f64::from(reps)
+    }
+
+    /// `cargo test --release -p cap-desktop-gpui scroll_stitch::tests::length_query_benchmark
+    /// -- --ignored --nocapture`: median query cost on a constructed captured canvas.
+    #[test]
+    #[ignore]
+    fn length_query_benchmark() {
+        for (width, height, lines) in [
+            (1440, 640, 1080),
+            (1440, 640, 20_000),
+            (1024, 640, 150_000),
+            (320, 640, 500_000),
+            (96, 640, 2_200_000),
+        ] {
+            let stitcher = captured_canvas(width, height, lines);
+            let bytes = stitcher.canvas.as_ref().unwrap().below.len();
+            assert!(bytes <= 640 * 1024 * 1024);
+            assert_eq!(stitcher.length(), lines);
+            assert_eq!(counted_lines(&stitcher), lines);
+            let scan = median_query(&stitcher, counted_lines);
+            let arithmetic = median_query(&stitcher, Stitcher::length);
+            println!(
+                "length {width}x{lines}: for_each_line median {scan:.3} ns, length median {arithmetic:.3} ns, canvas {:.1} MiB",
+                bytes as f64 / (1024. * 1024.)
+            );
+        }
     }
 
     /// `cargo test --release -p cap-desktop-gpui scroll_stitch::tests::timing
