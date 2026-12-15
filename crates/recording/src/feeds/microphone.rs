@@ -6754,12 +6754,32 @@ mod tests {
     fn macos_hal_summaries_and_formats_match_cpal() {
         let summaries = MicrophoneFeed::list_input_summaries();
         let names = MicrophoneFeed::list_names();
+        let summary_names = summaries
+            .iter()
+            .map(|summary| summary.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(summary_names, names);
+
+        let host = cpal::default_host();
+        let mut cpal_names = IndexMap::new();
+        if let Some(name) = host
+            .default_input_device()
+            .and_then(|device| device.name().ok())
+            .filter(|name| !name.is_empty())
+        {
+            cpal_names.insert(name, ());
+        }
+        for device in host.input_devices().unwrap() {
+            if let Ok(name) = device.name()
+                && !name.is_empty()
+            {
+                cpal_names.entry(name).or_insert(());
+            }
+        }
         assert_eq!(
-            summaries
-                .iter()
-                .map(|summary| summary.name.clone())
-                .collect::<Vec<_>>(),
-            names
+            summary_names,
+            cpal_names.into_keys().collect::<Vec<_>>(),
+            "HAL device list or order diverged from CPAL"
         );
 
         let cpal_devices = MicrophoneFeed::list();
