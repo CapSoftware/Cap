@@ -24,17 +24,33 @@ index 268fa89..920ebe2 100644
      }
  
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 44e26fc..820308e 100644
+index 44e26fc..0afde3b 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
-@@ -43,6 +43,33 @@ use std::{
+@@ -43,6 +43,49 @@ use std::{
      time::Duration,
  };
  
 +#[cfg(feature = "scroll-rubber-banding")]
++#[derive(Clone, Copy, Default)]
++struct ScrollAxisPropagation {
++    consumed_x: bool,
++    consumed_y: bool,
++    override_dx: Option<Pixels>,
++    override_dy: Option<Pixels>,
++}
++
++#[cfg(feature = "scroll-rubber-banding")]
 +thread_local! {
 +    static SCROLL_NEST_DEPTH: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-+    static SCROLL_CONSUMED_AXIS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
++    static SCROLL_AXIS_PROPAGATION: std::cell::Cell<ScrollAxisPropagation> = const {
++        std::cell::Cell::new(ScrollAxisPropagation {
++            consumed_x: false,
++            consumed_y: false,
++            override_dx: None,
++            override_dy: None,
++        })
++    };
 +}
 +
 +#[cfg(feature = "scroll-rubber-banding")]
@@ -61,7 +77,7 @@ index 44e26fc..820308e 100644
  use super::ImageCacheProvider;
  
  const DRAG_THRESHOLD: f64 = 2.;
-@@ -997,6 +1024,45 @@ pub trait InteractiveElement: Sized {
+@@ -997,6 +1040,45 @@ pub trait InteractiveElement: Sized {
          self.interactivity().capture_pinch(listener);
          self
      }
@@ -107,7 +123,7 @@ index 44e26fc..820308e 100644
      /// Capture the given action, before normal action dispatch can fire.
      /// The fluent API equivalent to [`Interactivity::capture_action`].
      ///
-@@ -1426,6 +1492,7 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+@@ -1426,6 +1508,7 @@ pub trait StatefulInteractiveElement: InteractiveElement {
      fn overflow_scroll(mut self) -> Self {
          self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
          self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
@@ -115,7 +131,7 @@ index 44e26fc..820308e 100644
          self
      }
  
-@@ -1971,6 +2038,10 @@ pub struct Interactivity {
+@@ -1971,6 +2054,10 @@ pub struct Interactivity {
      pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
      pub(crate) scroll_anchor: Option<ScrollAnchor>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
@@ -126,7 +142,7 @@ index 44e26fc..820308e 100644
      pub(crate) group: Option<SharedString>,
      /// The base style of the element, before any modifications are applied
      /// by focus, active, etc.
-@@ -2105,6 +2176,18 @@ impl Interactivity {
+@@ -2105,6 +2192,18 @@ impl Interactivity {
                      );
                  }
  
@@ -145,7 +161,7 @@ index 44e26fc..820308e 100644
                  let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
                  let layout_id = f(style, window, cx);
                  (layout_id, element_state)
-@@ -2277,13 +2360,84 @@ impl Interactivity {
+@@ -2277,13 +2376,84 @@ impl Interactivity {
                  .max(&Default::default());
              // Clamp scroll offset in case scroll max is smaller now (e.g., if children
              // were removed or the bounds became larger).
@@ -234,7 +250,7 @@ index 44e26fc..820308e 100644
              }
  
              if let Some(mut scroll_handle_state) = tracked_scroll_handle {
-@@ -2414,6 +2568,12 @@ impl Interactivity {
+@@ -2414,6 +2584,12 @@ impl Interactivity {
                                              }
                                          }
  
@@ -247,7 +263,7 @@ index 44e26fc..820308e 100644
                                          f(&style, window, cx);
  
                                          if let Some(_hitbox) = hitbox {
-@@ -3099,17 +3259,35 @@ impl Interactivity {
+@@ -3099,17 +3275,75 @@ impl Interactivity {
              let line_height = window.line_height();
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
@@ -263,7 +279,47 @@ index 44e26fc..820308e 100644
              window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
 +                #[cfg(feature = "scroll-rubber-banding")]
 +                if phase == DispatchPhase::Capture {
-+                    SCROLL_CONSUMED_AXIS.set((false, false));
++                    SCROLL_AXIS_PROPAGATION.set(ScrollAxisPropagation::default());
++                    if let Some(rb_state) = rubber_band_state.as_ref()
++                        && event.is_precise_trackpad_scroll()
++                        && !hitbox.should_handle_scroll(window)
++                    {
++                        let gesture_ended = matches!(
++                            event.scroll_phase,
++                            crate::ScrollPhase::Ended | crate::ScrollPhase::Cancelled
++                        ) && event.momentum_phase == crate::ScrollPhase::None;
++                        let momentum_ended = matches!(
++                            event.momentum_phase,
++                            crate::ScrollPhase::Ended | crate::ScrollPhase::Cancelled
++                        );
++                        let gesture_began = matches!(
++                            event.scroll_phase,
++                            crate::ScrollPhase::Began | crate::ScrollPhase::MayBegin
++                        );
++                        if gesture_ended || momentum_ended || gesture_began {
++                            let mut rb = rb_state.borrow_mut();
++                            if momentum_ended {
++                                rb.x.momentum_bounced = false;
++                                rb.y.momentum_bounced = false;
++                                rb.chain_to_parent_x = None;
++                                rb.chain_to_parent_y = None;
++                            }
++                            let config = crate::rubber_band_config();
++                            let now = std::time::Instant::now();
++                            let (sx, sy) = rb.start_springs(now, &config);
++                            if gesture_ended {
++                                if sx {
++                                    rb.x.momentum_bounced = true;
++                                }
++                                if sy {
++                                    rb.y.momentum_bounced = true;
++                                }
++                            }
++                            if sx || sy {
++                                cx.notify(current_view);
++                            }
++                        }
++                    }
 +                    return;
 +                }
                  if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
@@ -284,7 +340,7 @@ index 44e26fc..820308e 100644
                              delta_x = delta.y;
                          }
                      }
-@@ -3117,19 +3295,250 @@ impl Interactivity {
+@@ -3117,19 +3351,288 @@ impl Interactivity {
                      if overflow.y == Overflow::Scroll {
                          if !delta.y.is_zero() {
                              delta_y = delta.y;
@@ -314,14 +370,22 @@ index 44e26fc..820308e 100644
 +                        }
 +                    }
 +                    #[cfg(feature = "scroll-rubber-banding")]
-+                    let (mut consumed_x, mut consumed_y) = SCROLL_CONSUMED_AXIS.get();
++                    let mut prop = SCROLL_AXIS_PROPAGATION.get();
 +                    #[cfg(feature = "scroll-rubber-banding")]
 +                    {
-+                        if consumed_x {
++                        if prop.consumed_x {
 +                            delta_x = Pixels::ZERO;
++                        } else if let Some(rem_x) = prop.override_dx
++                            && overflow.x == Overflow::Scroll
++                        {
++                            delta_x = rem_x;
 +                        }
-+                        if consumed_y {
++                        if prop.consumed_y {
                              delta_y = Pixels::ZERO;
++                        } else if let Some(rem_y) = prop.override_dy
++                            && overflow.y == Overflow::Scroll
++                        {
++                            delta_y = rem_y;
 +                        }
 +                    }
 +                    #[cfg(feature = "scroll-rubber-banding")]
@@ -392,7 +456,7 @@ index 44e26fc..820308e 100644
 +                        let mut y_axis = rb.y;
 +                        let mut chain_x = rb.chain_to_parent_x;
 +                        let mut chain_y = rb.chain_to_parent_y;
-+                        let stopped_x = crate::step_trackpad_axis(
++                        let out_x = crate::step_trackpad_axis(
 +                            overscroll_behavior.x,
 +                            nested_x,
 +                            &mut x_axis,
@@ -407,7 +471,7 @@ index 44e26fc..820308e 100644
 +                            now,
 +                            &config,
 +                        );
-+                        let stopped_y = crate::step_trackpad_axis(
++                        let out_y = crate::step_trackpad_axis(
 +                            overscroll_behavior.y,
 +                            nested_y,
 +                            &mut y_axis,
@@ -472,16 +536,22 @@ index 44e26fc..820308e 100644
 +                            }
 +                        }
 +                        rb.last_applied_offset = Some(*scroll_offset);
-+                        if stopped_x || scroll_offset.x != old_scroll_offset.x {
-+                            consumed_x = true;
++                        if out_x.consumed {
++                            prop.consumed_x = true;
++                            prop.override_dx = None;
++                        } else if out_x.remaining_delta.abs() > 1e-4 {
++                            prop.override_dx = Some(px(out_x.remaining_delta));
 +                        }
-+                        if stopped_y || scroll_offset.y != old_scroll_offset.y {
-+                            consumed_y = true;
++                        if out_y.consumed {
++                            prop.consumed_y = true;
++                            prop.override_dy = None;
++                        } else if out_y.remaining_delta.abs() > 1e-4 {
++                            prop.override_dy = Some(px(out_y.remaining_delta));
 +                        }
-+                        SCROLL_CONSUMED_AXIS.set((consumed_x, consumed_y));
-+                        let remaining_x = !delta_x.is_zero() && !consumed_x;
-+                        let remaining_y = !delta_y.is_zero() && !consumed_y;
-+                        let should_stop = (stopped_x || stopped_y)
++                        SCROLL_AXIS_PROPAGATION.set(prop);
++                        let remaining_x = !delta_x.is_zero() && !prop.consumed_x;
++                        let remaining_y = !delta_y.is_zero() && !prop.consumed_y;
++                        let should_stop = (out_x.consumed || out_y.consumed)
 +                            && !remaining_x
 +                            && !remaining_y
 +                            && !(had_chained_axis && delta_x.is_zero() && delta_y.is_zero());
@@ -518,30 +588,54 @@ index 44e26fc..820308e 100644
 +                                crate::OverscrollBehavior::Contain
 +                                    | crate::OverscrollBehavior::None
 +                            );
-+                        if contain_x || scroll_offset.x != old_scroll_offset.x {
-+                            consumed_x = true;
-+                        }
-+                        if contain_y || scroll_offset.y != old_scroll_offset.y {
-+                            consumed_y = true;
-+                        }
-+                        SCROLL_CONSUMED_AXIS.set((consumed_x, consumed_y));
-+                        let remaining_x = !delta_x.is_zero() && !consumed_x;
-+                        let remaining_y = !delta_y.is_zero() && !consumed_y;
-+                        if (consumed_x || consumed_y) && !remaining_x && !remaining_y {
-+                            cx.stop_propagation();
++                        let applied_x = scroll_offset.x - old_scroll_offset.x;
++                        let applied_y = scroll_offset.y - old_scroll_offset.y;
++                        let rem_x = delta_x - applied_x;
++                        let rem_y = delta_y - applied_y;
++                        if contain_x
++                            || (!delta_x.is_zero()
++                                && (overscroll_behavior.x != crate::OverscrollBehavior::Chain
++                                    && applied_x != Pixels::ZERO
++                                    || rem_x.abs() <= px(1e-4)))
++                        {
++                            prop.consumed_x = true;
++                            prop.override_dx = None;
++                        } else if overscroll_behavior.x == crate::OverscrollBehavior::Chain
++                            && rem_x.abs() > px(1e-4)
++                        {
++                            prop.override_dx = Some(rem_x);
                          }
-                     }
--                    scroll_offset.y += delta_y;
--                    scroll_offset.x += delta_x;
++                        if contain_y
++                            || (!delta_y.is_zero()
++                                && (overscroll_behavior.y != crate::OverscrollBehavior::Chain
++                                    && applied_y != Pixels::ZERO
++                                    || rem_y.abs() <= px(1e-4)))
++                        {
++                            prop.consumed_y = true;
++                            prop.override_dy = None;
++                        } else if overscroll_behavior.y == crate::OverscrollBehavior::Chain
++                            && rem_y.abs() > px(1e-4)
++                        {
++                            prop.override_dy = Some(rem_y);
++                        }
++                        SCROLL_AXIS_PROPAGATION.set(prop);
++                        let remaining_x = !delta_x.is_zero() && !prop.consumed_x;
++                        let remaining_y = !delta_y.is_zero() && !prop.consumed_y;
++                        if (prop.consumed_x || prop.consumed_y) && !remaining_x && !remaining_y {
++                            cx.stop_propagation();
++                        }
++                    }
 +                    #[cfg(not(feature = "scroll-rubber-banding"))]
 +                    {
 +                        scroll_offset.y += delta_y;
 +                        scroll_offset.x += delta_x;
-+                    }
+                     }
+-                    scroll_offset.y += delta_y;
+-                    scroll_offset.x += delta_x;
                      if *scroll_offset != old_scroll_offset {
                          cx.notify(current_view);
                      }
-@@ -3371,6 +3780,8 @@ pub struct InteractiveElementState {
+@@ -3371,6 +3874,8 @@ pub struct InteractiveElementState {
      /// blur). `None` means no activation key is pending.
      pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
@@ -625,10 +719,10 @@ index 1feee49..1c95a05 100644
  impl Sealed for ScrollWheelEvent {}
 diff --git a/crates/gpui/src/rubber_band.rs b/crates/gpui/src/rubber_band.rs
 new file mode 100644
-index 0000000..fcbbcee
+index 0000000..816ec7f
 --- /dev/null
 +++ b/crates/gpui/src/rubber_band.rs
-@@ -0,0 +1,1356 @@
+@@ -0,0 +1,1577 @@
 +use std::f32::consts::PI;
 +#[cfg(feature = "scroll-rubber-banding-tuning")]
 +use std::sync::RwLock;
@@ -970,6 +1064,12 @@ index 0000000..fcbbcee
 +    }
 +}
 +
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct StepAxisOutcome {
++    pub consumed: bool,
++    pub remaining_delta: f32,
++}
++
 +#[allow(clippy::too_many_arguments)]
 +pub(crate) fn step_trackpad_axis(
 +    behavior: OverscrollBehavior,
@@ -985,9 +1085,12 @@ index 0000000..fcbbcee
 +    momentum_locked: bool,
 +    now: Instant,
 +    config: &RubberBandConfig,
-+) -> bool {
++) -> StepAxisOutcome {
 +    if delta == 0.0 {
-+        return *chain_to_parent == Some(false);
++        return StepAxisOutcome {
++            consumed: *chain_to_parent == Some(false),
++            remaining_delta: 0.0,
++        };
 +    }
 +
 +    match behavior {
@@ -1005,7 +1108,10 @@ index 0000000..fcbbcee
 +                now,
 +                config,
 +            );
-+            true
++            StepAxisOutcome {
++                consumed: true,
++                remaining_delta: 0.0,
++            }
 +        }
 +        OverscrollBehavior::Contain => {
 +            *chain_to_parent = Some(false);
@@ -1023,7 +1129,10 @@ index 0000000..fcbbcee
 +                    config,
 +                );
 +            }
-+            true
++            StepAxisOutcome {
++                consumed: true,
++                remaining_delta: 0.0,
++            }
 +        }
 +        OverscrollBehavior::Auto => {
 +            if chain_to_parent.is_none() {
@@ -1038,7 +1147,10 @@ index 0000000..fcbbcee
 +                }
 +            }
 +            if *chain_to_parent == Some(true) {
-+                return false;
++                return StepAxisOutcome {
++                    consumed: false,
++                    remaining_delta: delta,
++                };
 +            }
 +            if !momentum_locked {
 +                apply_scroll_delta(
@@ -1054,19 +1166,32 @@ index 0000000..fcbbcee
 +                    config,
 +                );
 +            }
-+            true
++            StepAxisOutcome {
++                consumed: true,
++                remaining_delta: 0.0,
++            }
 +        }
 +        OverscrollBehavior::Chain => {
 +            if nested {
 +                let min = -max_scroll.max(0.0);
 +                let clamped_next = (*offset + delta).clamp(min, 0.0);
-+                if (clamped_next - *offset).abs() > 1e-4 {
++                let applied = clamped_next - *offset;
++                if applied.abs() > 1e-4 {
 +                    axis.raw_overscroll = 0.0;
 +                    axis.spring = None;
 +                    *offset = clamped_next;
-+                    true
++                }
++                let remainder = delta - applied;
++                if remainder.abs() > 1e-4 {
++                    StepAxisOutcome {
++                        consumed: false,
++                        remaining_delta: remainder,
++                    }
 +                } else {
-+                    false
++                    StepAxisOutcome {
++                        consumed: true,
++                        remaining_delta: 0.0,
++                    }
 +                }
 +            } else {
 +                if !momentum_locked {
@@ -1084,7 +1209,10 @@ index 0000000..fcbbcee
 +                        config,
 +                    );
 +                }
-+                true
++                StepAxisOutcome {
++                    consumed: true,
++                    remaining_delta: 0.0,
++                }
 +            }
 +        }
 +    }
@@ -1131,46 +1259,52 @@ index 0000000..fcbbcee
 +        let max_y = 100.0_f32;
 +
 +        // Gesture starts while inner can still scroll down: owns gesture & stops propagation.
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut inner_y,
-+            max_y,
-+            -30.0,
-+            200.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut inner_y,
++                max_y,
++                -30.0,
++                200.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert_eq!(chain, Some(false));
 +        assert!(inner_y < -100.0, "inner should rubber-band past bottom");
 +
 +        // Continued drag & momentum in the SAME gesture must keep stopping propagation.
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut inner_y,
-+            max_y,
-+            -40.0,
-+            200.0,
-+            1.0 / 60.0,
-+            true,
-+            true,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut inner_y,
++                max_y,
++                -40.0,
++                200.0,
++                1.0 / 60.0,
++                true,
++                true,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +
 +        // New gesture starts with inner already settled at bottom: must chain to parent.
 +        axis = RubberBandAxisState::default();
 +        chain = None;
 +        inner_y = -100.0;
-+        assert!(!step_trackpad_axis(
++        let out = step_trackpad_axis(
 +            OverscrollBehavior::Auto,
 +            true,
 +            &mut axis,
@@ -1184,7 +1318,9 @@ index 0000000..fcbbcee
 +            false,
 +            now,
 +            &config,
-+        ));
++        );
++        assert!(!out.consumed);
++        assert_eq!(out.remaining_delta, -30.0);
 +        assert_eq!(chain, Some(true));
 +        assert_eq!(inner_y, -100.0, "inner should not bounce when chaining");
 +    }
@@ -1197,21 +1333,24 @@ index 0000000..fcbbcee
 +        let mut chain = None;
 +        let mut y = 0.0_f32;
 +
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            false,
-+            &mut axis,
-+            &mut chain,
-+            &mut y,
-+            200.0,
-+            40.0,
-+            300.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                false,
++                &mut axis,
++                &mut chain,
++                &mut y,
++                200.0,
++                40.0,
++                300.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert!(y > 0.0, "top-level Auto should rubber-band at top boundary");
 +    }
 +
@@ -1223,21 +1362,24 @@ index 0000000..fcbbcee
 +        let mut chain = None;
 +        let mut inner_y = -100.0_f32;
 +
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Contain,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut inner_y,
-+            100.0,
-+            -30.0,
-+            200.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Contain,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut inner_y,
++                100.0,
++                -30.0,
++                200.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert!(inner_y < -100.0, "Contain should rubber-band locally");
 +    }
 +
@@ -1249,7 +1391,7 @@ index 0000000..fcbbcee
 +        let mut chain = None;
 +        let mut inner_y = -90.0_f32;
 +
-+        assert!(step_trackpad_axis(
++        let out = step_trackpad_axis(
 +            OverscrollBehavior::Chain,
 +            true,
 +            &mut axis,
@@ -1263,11 +1405,12 @@ index 0000000..fcbbcee
 +            false,
 +            now,
 +            &config,
-+        ));
++        );
++        assert!(!out.consumed);
++        assert!((out.remaining_delta - -10.0).abs() < 1e-4);
 +        assert_eq!(inner_y, -100.0);
 +
-+        // Next tick in the same gesture chains directly to parent.
-+        assert!(!step_trackpad_axis(
++        let out = step_trackpad_axis(
 +            OverscrollBehavior::Chain,
 +            true,
 +            &mut axis,
@@ -1281,7 +1424,9 @@ index 0000000..fcbbcee
 +            false,
 +            now,
 +            &config,
-+        ));
++        );
++        assert!(!out.consumed);
++        assert!((out.remaining_delta - -20.0).abs() < 1e-4);
 +        assert_eq!(inner_y, -100.0);
 +    }
 +
@@ -1293,21 +1438,24 @@ index 0000000..fcbbcee
 +        let mut chain = None;
 +        let mut inner_y = -100.0_f32;
 +
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::None,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut inner_y,
-+            100.0,
-+            -30.0,
-+            200.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::None,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut inner_y,
++                100.0,
++                -30.0,
++                200.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert_eq!(inner_y, -100.0, "None must not rubber-band");
 +    }
 +
@@ -1321,21 +1469,24 @@ index 0000000..fcbbcee
 +        let max_x = 150.0_f32;
 +
 +        // Gesture starts while inner can scroll right (negative delta): owns gesture & bounces.
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            true,
-+            &mut x_axis,
-+            &mut chain_x,
-+            &mut inner_x,
-+            max_x,
-+            -50.0,
-+            240.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                true,
++                &mut x_axis,
++                &mut chain_x,
++                &mut inner_x,
++                max_x,
++                -50.0,
++                240.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert_eq!(chain_x, Some(false));
 +        assert!(
 +            inner_x < -150.0,
@@ -1343,27 +1494,30 @@ index 0000000..fcbbcee
 +        );
 +
 +        // Momentum in same horizontal gesture keeps blocking parent.
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            true,
-+            &mut x_axis,
-+            &mut chain_x,
-+            &mut inner_x,
-+            max_x,
-+            -35.0,
-+            240.0,
-+            1.0 / 60.0,
-+            true,
-+            true,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                true,
++                &mut x_axis,
++                &mut chain_x,
++                &mut inner_x,
++                max_x,
++                -35.0,
++                240.0,
++                1.0 / 60.0,
++                true,
++                true,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +
 +        // New horizontal gesture at right edge chains to parent.
 +        x_axis = RubberBandAxisState::default();
 +        chain_x = None;
 +        inner_x = -150.0;
-+        assert!(!step_trackpad_axis(
++        let out = step_trackpad_axis(
 +            OverscrollBehavior::Auto,
 +            true,
 +            &mut x_axis,
@@ -1377,7 +1531,9 @@ index 0000000..fcbbcee
 +            false,
 +            now,
 +            &config,
-+        ));
++        );
++        assert!(!out.consumed);
++        assert_eq!(out.remaining_delta, -30.0);
 +        assert_eq!(chain_x, Some(true));
 +        assert_eq!(inner_x, -150.0);
 +    }
@@ -1391,28 +1547,31 @@ index 0000000..fcbbcee
 +        let mut axis = RubberBandAxisState::default();
 +        let mut chain = None;
 +        let mut x = 0.0_f32;
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Contain,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut x,
-+            150.0,
-+            40.0,
-+            240.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Contain,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut x,
++                150.0,
++                40.0,
++                240.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert!(x > 0.0);
 +
 +        // Chain at left edge: chains immediately to parent without bouncing.
 +        axis = RubberBandAxisState::default();
 +        chain = None;
 +        x = 0.0;
-+        assert!(!step_trackpad_axis(
++        let out = step_trackpad_axis(
 +            OverscrollBehavior::Chain,
 +            true,
 +            &mut axis,
@@ -1426,28 +1585,33 @@ index 0000000..fcbbcee
 +            false,
 +            now,
 +            &config,
-+        ));
++        );
++        assert!(!out.consumed);
++        assert_eq!(out.remaining_delta, 40.0);
 +        assert_eq!(x, 0.0);
 +
 +        // None at left edge: blocks parent and never bounces.
 +        axis = RubberBandAxisState::default();
 +        chain = None;
 +        x = 0.0;
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::None,
-+            true,
-+            &mut axis,
-+            &mut chain,
-+            &mut x,
-+            150.0,
-+            40.0,
-+            240.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::None,
++                true,
++                &mut axis,
++                &mut chain,
++                &mut x,
++                150.0,
++                40.0,
++                240.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert_eq!(x, 0.0);
 +    }
 +
@@ -1459,21 +1623,24 @@ index 0000000..fcbbcee
 +        let mut chain = None;
 +        let mut x = 0.0_f32;
 +
-+        assert!(step_trackpad_axis(
-+            OverscrollBehavior::Auto,
-+            false,
-+            &mut axis,
-+            &mut chain,
-+            &mut x,
-+            150.0,
-+            45.0,
-+            240.0,
-+            1.0 / 60.0,
-+            false,
-+            false,
-+            now,
-+            &config,
-+        ));
++        assert!(
++            step_trackpad_axis(
++                OverscrollBehavior::Auto,
++                false,
++                &mut axis,
++                &mut chain,
++                &mut x,
++                150.0,
++                45.0,
++                240.0,
++                1.0 / 60.0,
++                false,
++                false,
++                now,
++                &config,
++            )
++            .consumed
++        );
 +        assert!(x > 0.0, "top-level horizontal Auto should rubber-band");
 +    }
 +
@@ -1984,9 +2151,157 @@ index 0000000..fcbbcee
 +            "discrete wheel scroll during bounce must cancel spring and persist, got {final_y}"
 +        );
 +    }
++
++    #[crate::test]
++    fn pointer_leaving_stretched_view_still_finishes_gesture(cx: &mut crate::TestAppContext) {
++        use crate::{
++            Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render,
++            ScrollDelta, ScrollHandle, ScrollPhase, ScrollWheelEvent, StatefulInteractiveElement,
++            Styled, TouchPhase, Window, div, point, px,
++        };
++
++        struct SmallScrollBox {
++            scroll: ScrollHandle,
++        }
++
++        impl Render for SmallScrollBox {
++            fn render(
++                &mut self,
++                _window: &mut Window,
++                _cx: &mut Context<Self>,
++            ) -> impl IntoElement {
++                div().size_full().child(
++                    div()
++                        .id("small-box")
++                        .w(px(200.))
++                        .h(px(150.))
++                        .overflow_y_scroll()
++                        .overscroll_behavior(OverscrollBehavior::Auto)
++                        .track_scroll(&self.scroll)
++                        .child(div().w_full().h(px(600.)).flex_shrink_0()),
++                )
++            }
++        }
++
++        let (view, cx) = cx.add_window_view(|_, _| SmallScrollBox {
++            scroll: ScrollHandle::new(),
++        });
++        cx.run_until_parked();
++
++        let inside = view.read_with(cx, |v, _| v.scroll.bounds().center());
++        let outside = point(px(350.), px(350.));
++
++        cx.simulate_event(ScrollWheelEvent {
++            position: inside,
++            delta: ScrollDelta::Pixels(point(px(0.), px(80.))),
++            modifiers: Modifiers::none(),
++            touch_phase: TouchPhase::Started,
++            scroll_phase: ScrollPhase::Began,
++            momentum_phase: ScrollPhase::None,
++        });
++        let stretched_y = view.read_with(cx, |v, _| f32::from(v.scroll.offset().y));
++        assert!(stretched_y > 1.0, "expected overscroll, got {stretched_y}");
++
++        cx.simulate_mouse_move(outside, None, Modifiers::none());
++        cx.simulate_event(ScrollWheelEvent {
++            position: outside,
++            delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
++            modifiers: Modifiers::none(),
++            touch_phase: TouchPhase::Ended,
++            scroll_phase: ScrollPhase::Ended,
++            momentum_phase: ScrollPhase::None,
++        });
++
++        std::thread::sleep(Duration::from_millis(80));
++        view.update(cx, |_, cx| cx.notify());
++        cx.run_until_parked();
++        let after_y = view.read_with(cx, |v, _| f32::from(v.scroll.offset().y));
++        assert!(
++            after_y < stretched_y,
++            "spring must start and pull back even when Ended fires outside hitbox: stretched={stretched_y}, after={after_y}"
++        );
++    }
++
++    #[crate::test]
++    fn chain_forwards_unused_delta_across_edge_in_same_event(cx: &mut crate::TestAppContext) {
++        use crate::{
++            Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render,
++            ScrollDelta, ScrollHandle, ScrollPhase, ScrollWheelEvent, StatefulInteractiveElement,
++            Styled, TouchPhase, Window, div, point, px,
++        };
++
++        struct NestedChain {
++            outer: ScrollHandle,
++            inner: ScrollHandle,
++        }
++
++        impl Render for NestedChain {
++            fn render(
++                &mut self,
++                _window: &mut Window,
++                _cx: &mut Context<Self>,
++            ) -> impl IntoElement {
++                div()
++                    .id("outer-chain")
++                    .w(px(300.))
++                    .h(px(300.))
++                    .overflow_y_scroll()
++                    .overscroll_behavior(OverscrollBehavior::Auto)
++                    .track_scroll(&self.outer)
++                    .child(
++                        div().w_full().h(px(1200.)).flex_shrink_0().child(
++                            div()
++                                .id("inner-chain")
++                                .w(px(200.))
++                                .h(px(100.))
++                                .overflow_y_scroll()
++                                .overscroll_behavior(OverscrollBehavior::Chain)
++                                .track_scroll(&self.inner)
++                                .child(div().w_full().h(px(200.)).flex_shrink_0()),
++                        ),
++                    )
++            }
++        }
++
++        let (view, cx) = cx.add_window_view(|_, _| NestedChain {
++            outer: ScrollHandle::new(),
++            inner: ScrollHandle::new(),
++        });
++        cx.run_until_parked();
++
++        let inner_pt = view.read_with(cx, |v, _| v.inner.bounds().center());
++
++        view.update(cx, |v, cx| {
++            v.inner.set_offset(point(px(0.), px(-90.)));
++            cx.notify();
++        });
++        cx.run_until_parked();
++
++        cx.simulate_event(ScrollWheelEvent {
++            position: inner_pt,
++            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
++            modifiers: Modifiers::none(),
++            touch_phase: TouchPhase::Started,
++            scroll_phase: ScrollPhase::Began,
++            momentum_phase: ScrollPhase::None,
++        });
++        cx.run_until_parked();
++
++        let (inner_y, outer_y) = view.read_with(cx, |v, _| {
++            (f32::from(v.inner.offset().y), f32::from(v.outer.offset().y))
++        });
++        assert!(
++            (inner_y - -100.0).abs() < 0.5,
++            "inner should reach bottom -100, got {inner_y}"
++        );
++        assert!(
++            (outer_y - -90.0).abs() < 0.5,
++            "outer should receive the exact unused -90px remainder, got {outer_y}"
++        );
++    }
 +}
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 6d4942c..229066a 100644
+index 6d4942c..2a0d56a 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -98,8 +98,8 @@ use gpui::{
