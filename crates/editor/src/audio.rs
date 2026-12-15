@@ -5483,49 +5483,44 @@ mod tests {
     }
 
     #[test]
-    fn export_packs_distant_music_without_changing_the_mix_or_editor() {
-        use std::io::{Seek, SeekFrom, Write};
-
+    fn export_packs_split_tracks_without_changing_the_mix_or_editor() {
         let _ = ffmpeg::init();
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("source.wav");
-        write_sine_wav(&path, 731.0, 3.0);
-        let mut late = music_track_segment("source.wav", 0.0, 1.0, 0.01, 0.15);
-        late.trim_start = 0.8213125;
-        let mut early = music_track_segment("source.wav", 0.75, 2.0, 0.25, 0.0);
-        early.trim_start = 0.268;
-        let mut project = music_project(vec![late, early]);
+        write_sine_wav(&dir.path().join("take.wav"), 731.0, 8.0);
+        write_step_wav(&dir.path().join("music.wav"), &[1200, -900, 500]);
+        let clip = |start, end, trim| {
+            let mut segment = music_track_segment("take.wav", start, end, 0.01, 0.15);
+            segment.trim_start = trim;
+            segment
+        };
+        let mut muted = clip(0.0, 1.5, 3.0);
+        muted.enabled = false;
+        let project = music_project(vec![
+            clip(0.0, 1.0, 5.8213125),
+            clip(0.75, 2.0, 0.25),
+            clip(1.5, 2.0, 0.5),
+            clip(2.0, 2.5, 1.25),
+            clip(2.5, 3.0, 7.75),
+            muted,
+            music_track_segment("music.wav", 0.0, 3.0, 0.0, 0.0),
+        ]);
         let render = |tracks, config: &ProjectConfiguration| {
             let mut renderer = AudioRenderer::new(vec![]).with_music(tracks);
-            render_export_audio(&mut renderer, config, 30, 60)
+            render_export_audio(&mut renderer, config, 30, 90)
         };
         let reference = render(
             crate::load_music_tracks_uncached(&project, dir.path()),
             &project,
         );
-        assert!(reference.iter().any(|s| s.abs() > 0.01));
-
-        // Repeat the same waveform after a sparse hole to compare against
-        // the short, contiguous reference without a 230 MB test buffer.
-        let mut bytes = std::fs::read(&path).unwrap();
-        let offset = 600 * AudioData::SAMPLE_RATE * 4;
-        let size = bytes.len() as u32 - 44 + offset;
-        bytes[4..8].copy_from_slice(&(size + 36).to_le_bytes());
-        bytes[40..44].copy_from_slice(&size.to_le_bytes());
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(&bytes).unwrap();
-        file.seek(SeekFrom::Start(44 + u64::from(offset))).unwrap();
-        file.write_all(&bytes[44..]).unwrap();
-        drop(file);
-
-        project.timeline.as_mut().unwrap().audio_segments[0].trim_start += 600.0;
         let (audio, tracks) = crate::prepare_export_music(&project, dir.path());
         assert_eq!(
             project.timeline.as_ref().unwrap().audio_segments[0].trim_start,
-            600.8213125
+            5.8213125
         );
-        assert_eq!(tracks["source.wav"].sample_count(), 108_000);
+        assert_eq!(tracks["take.wav"].sample_count(), 132_000);
+        assert_eq!(tracks["music.wav"].sample_count(), 3 * 48_000);
         let actual = render(tracks, &audio);
+        assert!(reference.iter().any(|s| s.abs() > 0.01));
         assert_eq!(actual.len(), reference.len());
         assert!(
             actual
@@ -5533,25 +5528,6 @@ mod tests {
                 .zip(reference)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
-    }
-
-    #[test]
-    fn export_keeps_original_offsets_for_nearby_or_incomplete_music() {
-        let _ = ffmpeg::init();
-        let dir = TempDir::new().unwrap();
-        write_step_wav(&dir.path().join("music.wav"), &[1000, 2000, 3000]);
-        for offset in [2.0, 601.0] {
-            let first = music_track_segment("music.wav", 0.0, 1.0, 0.0, 0.0);
-            let mut last = music_track_segment("music.wav", 1.0, 2.0, 0.0, 0.0);
-            last.trim_start = offset;
-            let project = music_project(vec![first, last]);
-            let (audio, tracks) = crate::prepare_export_music(&project, dir.path());
-            assert_eq!(audio.timeline.unwrap().audio_segments[1].trim_start, offset);
-            assert_eq!(
-                tracks["music.wav"].sample_count(),
-                3 * AudioData::SAMPLE_RATE as usize
-            );
-        }
     }
 
     #[test]

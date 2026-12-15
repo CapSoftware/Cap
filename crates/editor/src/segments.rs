@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, ops::Range, path::Path, sync::Arc};
 
 use cap_audio::AudioData;
 use cap_project::{AudioTrackSegment, ProjectConfiguration};
@@ -18,7 +18,7 @@ fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
     }
 }
 
-fn music_window(segment: &AudioTrackSegment) -> Option<std::ops::Range<usize>> {
+fn music_window(segment: &AudioTrackSegment) -> Option<Range<usize>> {
     if !segment.enabled || segment.end <= segment.start || segment.volume_db <= MUSIC_SILENCE_DB {
         return None;
     }
@@ -27,7 +27,8 @@ fn music_window(segment: &AudioTrackSegment) -> Option<std::ops::Range<usize>> {
     let start = (segment.start * rate).round() as i64;
     let end = (segment.end * rate).round() as i64;
     let duration = end.saturating_sub(start).max(0) as usize;
-    (duration > 0).then(|| trim..trim.saturating_add(duration))
+    let window = trim..trim.saturating_add(duration);
+    (!window.is_empty()).then_some(window)
 }
 
 /// The source sample range (48 kHz frames) of every distinct timeline audio
@@ -74,16 +75,30 @@ pub fn load_music_tracks(
         {
             result.insert(path.to_string(), Arc::clone(data));
         } else {
-            missing.push((path, source_start, source_end));
+            missing.push((path, source_start..source_end));
         }
     }
 
-    let decode = |ranges: &[(&str, usize, usize)]| {
+    for (path, data) in decode_music_tracks(project_path, &missing, |path, range| {
+        AudioData::from_file_range(path, range.start, range.end)
+    }) {
+        cache.insert(path.clone(), Arc::clone(&data));
+        result.insert(path, data);
+    }
+    result
+}
+
+fn decode_music_tracks<T: Sync>(
+    project_path: &Path,
+    missing: &[(&str, T)],
+    load: impl Fn(&Path, &T) -> Result<AudioData, String> + Sync,
+) -> Vec<(String, Arc<AudioData>)> {
+    let decode = |ranges: &[(&str, T)]| {
         ranges
             .iter()
-            .filter_map(|&(path, source_start, source_end)| {
+            .filter_map(|(path, windows)| {
                 let resolved = resolve_music_path(project_path, path);
-                match AudioData::from_file_range(&resolved, source_start, source_end) {
+                match load(&resolved, windows) {
                     Ok(data) => Some((path.to_string(), Arc::new(data))),
                     Err(error) => {
                         warn!(
@@ -97,8 +112,8 @@ pub fn load_music_tracks(
             })
             .collect::<Vec<_>>()
     };
-    let decoded = if missing.len() < 2 {
-        decode(&missing)
+    if missing.len() < 2 {
+        decode(missing)
     } else {
         std::thread::scope(|scope| {
             let (left, right) = missing.split_at(missing.len().div_ceil(2));
@@ -111,16 +126,10 @@ pub fn load_music_tracks(
                     }
                     decoded
                 }
-                Err(_) => decode(&missing),
+                Err(_) => decode(missing),
             }
         })
-    };
-    for (path, data) in decoded {
-        cache.insert(path.clone(), Arc::clone(&data));
-        result.insert(path, data);
     }
-
-    result
 }
 
 /// Convenience wrapper for one-shot consumers (e.g. export) that don't keep a
@@ -140,39 +149,41 @@ pub fn prepare_export_music(
     project_path: &Path,
 ) -> (ProjectConfiguration, MusicTracks) {
     let mut audio = project.clone();
-    let tracks = separated_music(&mut audio, project_path)
-        .unwrap_or_else(|| load_music_tracks_uncached(project, project_path));
-    (audio, tracks)
-}
-
-fn separated_music(project: &mut ProjectConfiguration, project_path: &Path) -> Option<MusicTracks> {
-    let [a, b] = project.timeline.as_mut()?.audio_segments.as_mut_slice() else {
-        return None;
+    let Some(timeline) = audio.timeline.as_mut() else {
+        return (audio, MusicTracks::new());
     };
-    if a.path != b.path {
-        return None;
+    let mut files = HashMap::new();
+    for segment in &mut timeline.audio_segments {
+        if let Some(window) = music_window(segment) {
+            files
+                .entry(segment.path.as_str())
+                .or_insert_with(Vec::new)
+                .push((window, &mut segment.trim_start));
+        }
     }
-    let (first, last) = if a.trim_start <= b.trim_start {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let early = music_window(first)?;
-    let late = music_window(last)?;
-    let gap = late.start.checked_sub(early.end)?;
-    let span = late.end.checked_sub(early.start)?;
-    // Two decoder opens cost more than reading small gaps. Only split
-    // spans of ten minutes or more where at least 75% would be discarded.
-    if span < 600 * AudioData::SAMPLE_RATE as usize || span - gap > span / 4 {
-        return None;
+    let mut jobs = Vec::with_capacity(files.len());
+    for (path, mut clips) in files {
+        clips.sort_unstable_by_key(|(window, _)| window.start);
+        let mut windows: Vec<Range<usize>> = Vec::new();
+        let mut skipped = 0;
+        for (window, trim) in clips {
+            let start = window.start;
+            if let Some(last) = windows.last_mut()
+                && start <= last.end
+            {
+                last.end = last.end.max(window.end);
+            } else {
+                skipped += start - windows.last().map_or(0, |last| last.end);
+                windows.push(window);
+            }
+            *trim = (start - skipped) as f64 / AudioData::SAMPLE_RATE as f64;
+        }
+        jobs.push((path, windows));
     }
-
-    let offset = early.len();
-    let path = resolve_music_path(project_path, &first.path);
-    let data = AudioData::from_pcm_wav_windows(&path, [early, late])?;
-    first.trim_start = 0.0;
-    last.trim_start = offset as f64 / AudioData::SAMPLE_RATE as f64;
-    Some(MusicTracks::from([(first.path.clone(), Arc::new(data))]))
+    let tracks = decode_music_tracks(project_path, &jobs, |path, windows| {
+        AudioData::from_file_windows(path, windows)
+    });
+    (audio, tracks.into_iter().collect())
 }
 
 /// Waits for a segment track's background decode, degrading a failed track to

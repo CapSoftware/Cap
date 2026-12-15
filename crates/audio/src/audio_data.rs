@@ -30,20 +30,13 @@ pub struct AudioData {
     covered_source_end_sample: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DecodeMode {
-    Seek,
-    FromStart,
-    IndependentPcm,
-}
-
 impl AudioData {
     pub const SAMPLE_FORMAT: avformat::Sample =
         avformat::Sample::F32(avformat::sample::Type::Packed);
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::decode(path.as_ref(), None, DecodeMode::Seek)
+        Self::decode(path.as_ref(), &[], true)
     }
 
     pub fn from_file_range(
@@ -51,33 +44,24 @@ impl AudioData {
         source_start_sample: usize,
         source_end_sample: usize,
     ) -> Result<Self, String> {
-        Self::decode(
-            path.as_ref(),
-            Some(source_start_sample..source_end_sample.max(source_start_sample)),
-            DecodeMode::Seek,
-        )
+        let range = source_start_sample..source_end_sample.max(source_start_sample);
+        Self::decode(path.as_ref(), std::slice::from_ref(&range), true)
     }
 
-    /// Concatenate complete source windows only when seeking cannot reset a
-    /// resampler or lose codec history. Offsets in the result start at zero.
-    pub fn from_pcm_wav_windows(path: &Path, windows: [Range<usize>; 2]) -> Option<Self> {
-        let decode = |window: Range<usize>| {
-            let frames = window.len();
-            if frames == 0 {
-                return None;
-            }
-            let audio = Self::decode(path, Some(window), DecodeMode::IndependentPcm).ok()?;
-            (audio.sample_count() == frames).then_some(audio)
-        };
-        let [first, last] = windows;
-        let mut samples = decode(first)?.into_samples();
-        let tail = decode(last)?;
-        samples.try_reserve_exact(tail.samples().len()).ok()?;
-        samples.extend_from_slice(tail.samples());
-        Some(Self::from_samples(samples, 2))
+    /// Pack disjoint source ranges into a zero-based track. A second seek
+    /// would reset the resampler and can change samples at a 44.1 kHz cut.
+    pub fn from_file_windows(path: &Path, windows: &[Range<usize>]) -> Result<Self, String> {
+        if windows.is_empty()
+            || windows.iter().any(Range::is_empty)
+            || windows.windows(2).any(|pair| pair[0].end > pair[1].start)
+        {
+            return Err("Expected ordered, non-overlapping audio windows".into());
+        }
+        let data = Self::decode(path, windows, true)?;
+        Ok(Self::from_samples(data.samples, data.channels))
     }
 
-    fn decode(path: &Path, range: Option<Range<usize>>, mode: DecodeMode) -> Result<Self, String> {
+    fn decode(path: &Path, windows: &[Range<usize>], allow_seek: bool) -> Result<Self, String> {
         let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
             .map_err(|e| format!("Input Open / {e}"))?;
         let input_stream = input_ctx
@@ -92,16 +76,6 @@ impl AudioData {
             .audio()
             .map_err(|e| format!("Set Parameters / {e}"))?;
 
-        if mode == DecodeMode::IndependentPcm
-            && (input_ctx.format().name() != "wav"
-                || decoder.id() != avcodec::Id::PCM_S16LE
-                || decoder.rate() != Self::SAMPLE_RATE
-                || decoder.channels() != 2
-                || (!decoder.channel_layout().is_empty()
-                    && decoder.channel_layout() != ChannelLayout::STEREO))
-        {
-            return Err("Audio requires contiguous decoding".into());
-        }
         let source_channels = decoder.channels().max(1);
         if decoder.channel_layout().is_empty() {
             decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
@@ -131,33 +105,30 @@ impl AudioData {
         };
         let stream_time_base = f64::from(stream_time_base);
         let stream_duration = input_stream.duration();
-        let source_start_sample = range.as_ref().map_or(0, |window| window.start);
-        let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
+        let source_start_sample = windows.first().map_or(0, |window| window.start);
+        let covered_source_end_sample = windows.last().map_or(usize::MAX, |window| window.end);
         let mut sought = false;
 
-        if mode != DecodeMode::FromStart
-            && source_start_sample > AudioData::SAMPLE_RATE as usize * 2
-        {
+        if allow_seek && source_start_sample > AudioData::SAMPLE_RATE as usize * 2 {
             let seek_sample =
                 source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
             let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
                 + stream_start_time as f64 * stream_time_base;
             let seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
             sought = input_ctx.seek(seek_timestamp, ..seek_timestamp).is_ok();
-            if !sought && mode == DecodeMode::IndependentPcm {
-                return Err("Cannot seek to PCM window".into());
-            }
         }
 
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
         let mut resampler_output = ResamplerOutput::new();
         let mut samples = Vec::new();
         let compressed_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let packed = (!windows.is_empty()).then(|| 0..windows.iter().map(Range::len).sum());
+        let mut remaining = windows;
         let _ = samples.try_reserve(decoded_sample_capacity(
             stream_duration,
             stream_time_base,
             target_channels,
-            range.as_ref(),
+            packed.as_ref(),
             compressed_bytes,
         ));
         let mut resampled_samples = Vec::new();
@@ -177,7 +148,7 @@ impl AudioData {
                 .map_err(|e| format!("Send Packet / {e}"))?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
-                if range.is_none() {
+                if windows.is_empty() {
                     run_resampler(
                         &mut resampler,
                         &decoded_frame,
@@ -188,22 +159,18 @@ impl AudioData {
                 }
 
                 if next_source_sample.is_none() {
-                    let position = decoded_frame
-                        .timestamp()
-                        .or_else(|| decoded_frame.pts())
-                        .map(|timestamp| {
-                            (timestamp.saturating_sub(stream_start_time) as f64
-                                * stream_time_base
-                                * AudioData::SAMPLE_RATE as f64)
-                                .round()
-                                .max(0.0) as usize
-                        });
-                    let Some(position) = position.filter(|&v| v <= source_start_sample) else {
-                        if mode == DecodeMode::IndependentPcm {
-                            return Err("Cannot establish PCM seek position".into());
-                        }
-                        return Self::decode(path, range, DecodeMode::FromStart);
+                    let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
+                    else {
+                        return Self::decode(path, windows, false);
                     };
+                    let position = ((timestamp.saturating_sub(stream_start_time)) as f64
+                        * stream_time_base
+                        * AudioData::SAMPLE_RATE as f64)
+                        .round()
+                        .max(0.0) as usize;
+                    if position > source_start_sample {
+                        return Self::decode(path, windows, false);
+                    }
                     next_source_sample = Some(position);
                 }
 
@@ -219,8 +186,7 @@ impl AudioData {
                     &resampled_samples,
                     &mut next_source_sample,
                     target_channels,
-                    source_start_sample,
-                    covered_source_end_sample,
+                    &mut remaining,
                 );
                 if complete {
                     break 'packets;
@@ -232,7 +198,7 @@ impl AudioData {
             decoder.send_eof().map_err(|e| format!("Send EOF / {e}"))?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
-                if range.is_none() {
+                if windows.is_empty() {
                     run_resampler(
                         &mut resampler,
                         &decoded_frame,
@@ -254,8 +220,7 @@ impl AudioData {
                     &resampled_samples,
                     &mut next_source_sample,
                     target_channels,
-                    source_start_sample,
-                    covered_source_end_sample,
+                    &mut remaining,
                 );
                 if complete {
                     break;
@@ -263,7 +228,7 @@ impl AudioData {
             }
 
             if !complete {
-                if range.is_some() {
+                if !windows.is_empty() {
                     resampled_samples.clear();
                     flush_resampler(
                         &mut resampler,
@@ -275,8 +240,7 @@ impl AudioData {
                         &resampled_samples,
                         &mut next_source_sample,
                         target_channels,
-                        source_start_sample,
-                        covered_source_end_sample,
+                        &mut remaining,
                     );
                 } else {
                     flush_resampler(&mut resampler, &mut resampler_output, &mut samples)?;
@@ -364,23 +328,26 @@ fn append_sample_window(
     resampled: &[f32],
     next_source_sample: &mut Option<usize>,
     channels: u16,
-    source_start_sample: usize,
-    covered_source_end_sample: usize,
+    remaining: &mut &[Range<usize>],
 ) -> bool {
     let channels = channels as usize;
     let frame_start = next_source_sample.unwrap_or(0);
     let frame_end = frame_start.saturating_add(resampled.len() / channels);
-    let overlap_start = frame_start.max(source_start_sample);
-    let overlap_end = frame_end.min(covered_source_end_sample);
-
-    if overlap_start < overlap_end {
-        let start = (overlap_start - frame_start) * channels;
-        let end = (overlap_end - frame_start) * channels;
-        samples.extend_from_slice(&resampled[start..end]);
+    while let Some(window) = remaining.first() {
+        let lo = frame_start.max(window.start);
+        let hi = frame_end.min(window.end);
+        if lo < hi {
+            let start = (lo - frame_start) * channels;
+            let end = (hi - frame_start) * channels;
+            samples.extend_from_slice(&resampled[start..end]);
+        }
+        if frame_end < window.end {
+            break;
+        }
+        *remaining = &remaining[1..];
     }
-
     *next_source_sample = Some(frame_end);
-    frame_end >= covered_source_end_sample
+    remaining.is_empty()
 }
 
 fn target_channels_for_source(channels: u16) -> u16 {
@@ -1021,23 +988,37 @@ mod tests {
     }
 
     #[test]
-    fn pcm_windows_require_complete_native_stereo_audio() {
+    fn packed_windows_keep_resampler_phase_and_drain_the_tail() {
         let _ = ffmpeg::init();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.wav");
-        let windows = [137..48_137, 239_280..287_280];
-        for (rate, channels) in [(44_100, 2), (48_000, 1), (48_000, 2)] {
-            write_pcm_wav(&path, rate, 6 * rate as usize, &[700, -900][..channels]);
-            let packed = AudioData::from_pcm_wav_windows(&path, windows.clone());
-            if rate == 48_000 && channels == 2 {
-                assert_eq!(packed.unwrap().sample_count(), 96_000);
-                assert!(
-                    AudioData::from_pcm_wav_windows(&path, [0..48_000, 239_280..288_001]).is_none()
-                );
-            } else {
-                assert!(packed.is_none());
+        let path = dir.path().join("take.wav");
+        for (rate, channels) in [(44_100, 1), (44_100, 2), (48_000, 1), (48_000, 2)] {
+            write_pcm_wav(&path, rate, 6 * rate as usize, &[0, 0][..channels]);
+            let mut bytes = std::fs::read(&path).unwrap();
+            for (i, dst) in bytes[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                dst.copy_from_slice(&(i.wrapping_mul(997) as i16).to_le_bytes());
             }
+            std::fs::write(&path, bytes).unwrap();
+            let windows = [110_003..110_013, 110_017..110_020, 239_279..288_011];
+            let contiguous = AudioData::from_file_range(&path, 110_003, 288_011).unwrap();
+            let packed = AudioData::from_file_windows(&path, &windows).unwrap();
+            let expected = windows.iter().flat_map(|w| {
+                let lo = (w.start - 110_003) * channels;
+                let hi = ((w.end - 110_003) * channels).min(contiguous.samples().len());
+                &contiguous.samples()[lo..hi]
+            });
+            assert_eq!(packed.channels() as usize, channels);
+            assert_eq!(packed.source_start_sample(), 0);
+            assert!(
+                packed
+                    .samples()
+                    .iter()
+                    .map(|s| s.to_bits())
+                    .eq(expected.map(|s| s.to_bits()))
+            );
         }
+        assert!(AudioData::from_file_windows(&path, &[]).is_err());
+        assert!(AudioData::from_file_windows(&path, &[3..7, 6..9]).is_err());
     }
 
     #[test]
