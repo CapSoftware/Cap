@@ -399,6 +399,7 @@ fn target_channels_for_source(channels: u16) -> u16 {
     if channels <= 1 { 1 } else { 2 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_audio_frame(
     decoded_frame: &FFAudio,
     resampler: &mut Option<resampling::Context>,
