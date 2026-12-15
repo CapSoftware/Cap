@@ -145,38 +145,6 @@ export async function processCpuSeconds(pid: number) {
 	}
 }
 
-/** CPU seconds per thread name, for profiling (RF_PROFILE_THREADS=1). */
-export async function threadCpu(pid: number) {
-	const out: Record<string, number> = {};
-	try {
-		const { readdirSync } = await import("node:fs");
-		for (const tid of readdirSync(`/proc/${pid}/task`)) {
-			try {
-				const stat = await Bun.file(`/proc/${pid}/task/${tid}/stat`).text();
-				const name = stat
-					.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"))
-					.replace(/[-_:]?\d+$/, "");
-				const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-				out[name] =
-					(out[name] ?? 0) + (Number(fields[11]) + Number(fields[12])) / 100;
-			} catch {}
-		}
-	} catch {}
-	return out;
-}
-
-export function diffThreads(
-	before: Record<string, number>,
-	after: Record<string, number>,
-) {
-	const out: Record<string, number> = {};
-	for (const [name, value] of Object.entries(after)) {
-		const delta = value - (before[name] ?? 0);
-		if (delta > 0.05) out[name] = Math.round(delta * 10) / 10;
-	}
-	return out;
-}
-
 /**
  * Samples every thread of `pid` until `until` settles; returns CPU seconds by
  * thread name. Render threads exit with the task, so a before/after diff

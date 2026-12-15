@@ -38,8 +38,6 @@ export const WindowsCursor = ({ className }: CursorProps) => (
 	</svg>
 );
 
-export const CURSOR_RATIO = { macos: 17 / 24, windows: 18 / 25 } as const;
-
 export const PlatformCursor = ({
 	platform,
 	className,

@@ -14,7 +14,6 @@ export const OG_BLUE = "#4785FF";
 export const OG_BLUE_LIGHT = "#ADC9FF";
 export const OG_INK = "#111111";
 export const OG_INK_SOFT = "rgba(17,17,17,0.74)";
-export const OG_INK_MUTED = "rgba(17,17,17,0.5)";
 
 // Light-mode UI palette approximating the desktop app's gray scale.
 const UI = {

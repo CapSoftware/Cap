@@ -10,8 +10,6 @@ export const SHELL = "#FFFFFF";
 
 export const BAND = "#EDF1F6";
 
-export const BODY_COLOR = "rgba(17,17,17,0.78)";
-
 export const MUTED = "rgba(17,17,17,0.5)";
 
 export const HAIRLINE = "#E1E7EE";

@@ -14,11 +14,6 @@ const organizationRoleRank: Record<OrganizationRole, number> = {
 	member: 1,
 };
 
-const spaceRoleRank: Record<SpaceRole, number> = {
-	admin: 2,
-	member: 1,
-};
-
 function includesValue<T extends readonly string[]>(
 	values: T,
 	value: string,
@@ -243,17 +238,5 @@ export function compareOrganizationRoles(
 	return (
 		(organizationRoleRank[roleB ?? "member"] ?? 0) -
 		(organizationRoleRank[roleA ?? "member"] ?? 0)
-	);
-}
-
-export function compareSpaceRoles(
-	a: string | null | undefined,
-	b: string | null | undefined,
-) {
-	const roleA = normalizeSpaceRole(a);
-	const roleB = normalizeSpaceRole(b);
-	return (
-		(spaceRoleRank[roleB ?? "member"] ?? 0) -
-		(spaceRoleRank[roleA ?? "member"] ?? 0)
 	);
 }
