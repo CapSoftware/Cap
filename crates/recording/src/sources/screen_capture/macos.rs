@@ -337,14 +337,27 @@ fn get_screen_buffer_size() -> usize {
 
 /// The surfaces ScreenCaptureKit gives a stream at this frame rate.
 pub(crate) fn capture_queue_depth(fps: u32) -> usize {
-    ((fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, get_max_queue_depth().max(3)) as usize
+    queue_depth_within(fps, get_max_queue_depth())
+}
+
+/// ScreenCaptureKit documents 3 as the smallest queue depth and says not to
+/// exceed 8, without saying what a larger value does. The MP4 frame copier
+/// lets the writer keep all but two of these surfaces, so a depth above what
+/// the stream really allocates would let the writer hold every surface and
+/// stop screen delivery, as before #4403.
+const MIN_CAPTURE_QUEUE_DEPTH: isize = 3;
+const MAX_CAPTURE_QUEUE_DEPTH: isize = 8;
+
+fn queue_depth_within(fps: u32, max_override: isize) -> usize {
+    let max = max_override.clamp(MIN_CAPTURE_QUEUE_DEPTH, MAX_CAPTURE_QUEUE_DEPTH);
+    ((fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(MIN_CAPTURE_QUEUE_DEPTH, max) as usize
 }
 
 fn get_max_queue_depth() -> isize {
     std::env::var("CAP_MAX_QUEUE_DEPTH")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(8)
+        .unwrap_or(MAX_CAPTURE_QUEUE_DEPTH)
 }
 
 #[derive(Debug)]
@@ -2138,6 +2151,30 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_depth_stays_within_what_screen_capture_kit_allows() {
+        for (fps, max_override, depth) in [
+            (30, 8, 5),
+            (60, 8, 8),
+            (120, 8, 8),
+            (10, 8, 3),
+            (60, 5, 5),
+            (60, 16, 8),
+            (120, 64, 8),
+            (240, isize::MAX, 8),
+            (30, 2, 3),
+            (30, 0, 3),
+            (30, -4, 3),
+            (30, isize::MIN, 3),
+        ] {
+            assert_eq!(
+                queue_depth_within(fps, max_override),
+                depth,
+                "{fps} fps, CAP_MAX_QUEUE_DEPTH={max_override}"
+            );
+        }
+    }
 
     #[test]
     fn display_mode_queries_require_a_gap_consumer() {
