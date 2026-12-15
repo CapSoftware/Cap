@@ -683,20 +683,223 @@ index e95e324..990df26 100644
 +    }
  }
 diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
-index 3470ac9..e32c357 100644
+index 3470ac9..9c7d732 100644
 --- a/crates/gpui/src/elements/text.rs
 +++ b/crates/gpui/src/elements/text.rs
-@@ -693,8 +693,9 @@ impl TextLayout {
+@@ -623,6 +623,20 @@ struct TextLayoutInner {
+     bounds: Option<Bounds<Pixels>>,
+ }
+ 
++enum TextLayoutRuns {
++    Single(TextRun),
++    Multiple(Vec<TextRun>),
++}
++
++impl TextLayoutRuns {
++    fn as_slice(&self) -> &[TextRun] {
++        match self {
++            Self::Single(run) => std::slice::from_ref(run),
++            Self::Multiple(runs) => runs.as_slice(),
++        }
++    }
++}
++
+ impl TextLayout {
+     fn layout(
+         &self,
+@@ -631,24 +645,35 @@ impl TextLayout {
+         window: &mut Window,
+         _: &mut App,
+     ) -> LayoutId {
+-        let text_style = window.text_style();
+-        let font_size = text_style.font_size.to_pixels(window.rem_size());
+-        let line_height = window.pixel_snap(
+-            text_style
+-                .line_height
+-                .to_pixels(font_size.into(), window.rem_size()),
+-        );
+-
+-        let runs = if let Some(runs) = runs {
+-            runs
+-        } else {
+-            vec![text_style.to_run(text.len())]
++        let rem_size = window.rem_size();
++        let (font_size, line_height, white_space, line_clamp, text_overflow, truncate_font, runs) = {
++            let text_style = window.text_style_ref();
++            let font_size = text_style.font_size.to_pixels(rem_size);
++            let line_height = window.pixel_snap(
++                text_style
++                    .line_height
++                    .to_pixels(font_size.into(), rem_size),
++            );
++            let runs = match runs {
++                Some(runs) => TextLayoutRuns::Multiple(runs),
++                None => TextLayoutRuns::Single(text_style.to_run(text.len())),
++            };
++            let truncate_font = text_style.text_overflow.is_some().then(|| text_style.font());
++            (
++                font_size,
++                line_height,
++                text_style.white_space,
++                text_style.line_clamp,
++                text_style.text_overflow.clone(),
++                truncate_font,
++                runs,
++            )
+         };
+-        window.request_measured_layout(Default::default(), {
++        window.request_measured_layout_default({
+             let element_state = self.clone();
+ 
+             move |known_dimensions, available_space, window, cx| {
+-                let wrap_width = if text_style.white_space == WhiteSpace::Normal {
++                let wrap_width = if white_space == WhiteSpace::Normal {
+                     known_dimensions.width.or(match available_space.width {
+                         crate::AvailableSpace::Definite(x) => Some(x),
+                         _ => None,
+@@ -658,9 +683,9 @@ impl TextLayout {
+                 };
+ 
+                 let (truncate_width, truncation_affix, truncate_from) =
+-                    if let Some(text_overflow) = text_style.text_overflow.clone() {
++                    if let Some(text_overflow) = text_overflow.as_ref() {
+                         let width = known_dimensions.width.or(match available_space.width {
+-                            crate::AvailableSpace::Definite(x) => match text_style.line_clamp {
++                            crate::AvailableSpace::Definite(x) => match line_clamp {
+                                 Some(max_lines) => Some(x * max_lines),
+                                 None => Some(x),
+                             },
+@@ -668,17 +693,21 @@ impl TextLayout {
+                         });
+ 
+                         match text_overflow {
+-                            TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
+-                            TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
+-                            TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
++                            TextOverflow::Truncate(s) => (width, s.as_ref(), TruncateFrom::End),
++                            TextOverflow::TruncateStart(s) => {
++                                (width, s.as_ref(), TruncateFrom::Start)
++                            }
++                            TextOverflow::TruncateMiddle(s) => {
++                                (width, s.as_ref(), TruncateFrom::Middle)
++                            }
+                         }
+                     } else {
+-                        (None, "".into(), TruncateFrom::End)
++                        (None, "", TruncateFrom::End)
+                     };
+ 
+                 // Only use cached layout if:
+                 // 1. We have a cached size
+-                // 2. wrap_width matches (or both are None)
++                // 2. wrap_width matches (or both are None, or every line fits unwrapped within wrap_width)
+                 // 3. truncate_width is None (if truncate_width is Some, we need to re-layout
+                 //    because the previous layout may have been computed without truncation)
+                 // 4. the cached layout was not truncated (a truncated layout answers an
+@@ -686,29 +715,39 @@ impl TextLayout {
+                 //    sizing with whatever width some earlier measure pass happened to use)
+                 if let Some(text_layout) = element_state.0.borrow().as_ref()
+                     && let Some(size) = text_layout.size
+-                    && (wrap_width.is_none() || wrap_width == text_layout.wrap_width)
+                     && truncate_width.is_none()
+                     && text_layout.truncate_width.is_none()
++                    && (wrap_width.is_none()
++                        || wrap_width == text_layout.wrap_width
++                        || wrap_width.is_some_and(|w| {
++                            text_layout.lines.iter().all(|line| {
++                                line.wrap_boundaries.is_empty()
++                                    && line.unwrapped_layout.width <= w
++                            })
++                        }))
+                 {
                      return size;
                  }
  
 -                let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
++                let runs_slice = runs.as_slice();
                  let (text, runs) = if let Some(truncate_width) = truncate_width {
-+                    let mut line_wrapper =
-+                        cx.text_system().line_wrapper(text_style.font(), font_size);
-                     if let Some(max_lines) = text_style.line_clamp
+-                    if let Some(max_lines) = text_style.line_clamp
++                    let mut line_wrapper = cx
++                        .text_system()
++                        .line_wrapper(truncate_font.clone().unwrap(), font_size);
++                    if let Some(max_lines) = line_clamp
                          && let Some(wrap_width) = wrap_width
                      {
+                         line_wrapper.truncate_wrapped_line(
+                             text.clone(),
+                             wrap_width,
+                             max_lines,
+-                            &truncation_affix,
+-                            &runs,
++                            truncation_affix,
++                            runs_slice,
+                             truncate_from,
+                         )
+                     } else if let Some(unclipped) = window
+                         .text_system()
+-                        .shape_text(text.clone(), font_size, &runs, None, None)
++                        .shape_text(text.clone(), font_size, runs_slice, None, None)
+                         .log_err()
+                         && unclipped
+                             .iter()
+@@ -720,18 +759,18 @@ impl TextLayout {
+                         // whenever the honestly-shaped text fits; the shaping result
+                         // comes from the line layout cache when the same text was
+                         // already measured untruncated this frame.
+-                        (text.clone(), Cow::Borrowed(&*runs))
++                        (text.clone(), Cow::Borrowed(runs_slice))
+                     } else {
+                         line_wrapper.truncate_line(
+                             text.clone(),
+                             truncate_width,
+-                            &truncation_affix,
+-                            &runs,
++                            truncation_affix,
++                            runs_slice,
+                             truncate_from,
+                         )
+                     }
+                 } else {
+-                    (text.clone(), Cow::Borrowed(&*runs))
++                    (text.clone(), Cow::Borrowed(runs_slice))
+                 };
+                 let len = text.len();
+ 
+@@ -741,8 +780,8 @@ impl TextLayout {
+                         text,
+                         font_size,
+                         &runs,
+-                        wrap_width,            // Wrap if we know the width.
+-                        text_style.line_clamp, // Limit the number of lines if line_clamp is set.
++                        wrap_width, // Wrap if we know the width.
++                        line_clamp, // Limit the number of lines if line_clamp is set.
+                     )
+                     .log_err()
+                 else {
+@@ -802,12 +841,12 @@ impl TextLayout {
+ 
+         let line_height = element_state.line_height;
+         let mut line_origin = bounds.origin;
+-        let text_style = window.text_style();
++        let text_align = window.text_style_ref().text_align;
+         for line in &element_state.lines {
+             line.paint_background(
+                 line_origin,
+                 line_height,
+-                text_style.text_align,
++                text_align,
+                 Some(bounds),
+                 window,
+                 cx,
+@@ -816,7 +855,7 @@ impl TextLayout {
+             line.paint(
+                 line_origin,
+                 line_height,
+-                text_style.text_align,
++                text_align,
+                 Some(bounds),
+                 window,
+                 cx,
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
 index 4c1f558..ebeb308 100644
 --- a/crates/gpui/src/scene.rs
@@ -868,33 +1071,35 @@ index 4c1f558..ebeb308 100644
 +    }
 +}
 diff --git a/crates/gpui/src/taffy.rs b/crates/gpui/src/taffy.rs
-index eb3c391..dc4dd84 100644
+index eb3c391..df22dbf 100644
 --- a/crates/gpui/src/taffy.rs
 +++ b/crates/gpui/src/taffy.rs
-@@ -33,9 +33,9 @@ struct NodeContext {
+@@ -33,9 +33,10 @@ struct NodeContext {
  }
  pub struct TaffyLayoutEngine {
      taffy: TaffyTree<NodeContext>,
 -    absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
 -    /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
 -    absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
++    default_style: taffy::style::Style,
 +    /// Snapped absolute bounds, plus the unrounded absolute border-box origin in
 +    /// device pixels that children are placed from.
 +    absolute_layouts: FxHashMap<LayoutId, AbsoluteLayout>,
      computed_layouts: FxHashSet<LayoutId>,
      layout_bounds_scratch_space: Vec<LayoutId>,
  }
-@@ -48,8 +48,7 @@ impl TaffyLayoutEngine {
+@@ -48,8 +49,8 @@ impl TaffyLayoutEngine {
          taffy.disable_rounding();
          TaffyLayoutEngine {
              taffy,
 -            absolute_layout_bounds: FxHashMap::default(),
 -            absolute_outer_origins: FxHashMap::default(),
++            default_style: Style::default().to_taffy(Pixels(16.0), 1.0),
 +            absolute_layouts: FxHashMap::default(),
              computed_layouts: FxHashSet::default(),
              layout_bounds_scratch_space: Vec::new(),
          }
-@@ -57,8 +56,7 @@ impl TaffyLayoutEngine {
+@@ -57,8 +58,7 @@ impl TaffyLayoutEngine {
  
      pub fn clear(&mut self) {
          self.taffy.clear();
@@ -904,7 +1109,35 @@ index eb3c391..dc4dd84 100644
          self.computed_layouts.clear();
      }
  
-@@ -211,8 +209,7 @@ impl TaffyLayoutEngine {
+@@ -111,6 +111,27 @@ impl TaffyLayoutEngine {
+             .into()
+     }
+ 
++    pub fn request_measured_layout_default(
++        &mut self,
++        measure: impl FnMut(
++            Size<Option<Pixels>>,
++            Size<AvailableSpace>,
++            &mut Window,
++            &mut App,
++        ) -> Size<Pixels>
++        + 'static,
++    ) -> LayoutId {
++        self.taffy
++            .new_leaf_with_context(
++                self.default_style.clone(),
++                NodeContext {
++                    measure: StackSafe::new(Box::new(measure)),
++                },
++            )
++            .expect(EXPECT_MESSAGE)
++            .into()
++    }
++
+     /// Treats any `auto` dimension of the given node's style as filling `size`.
+     ///
+     /// This is applied to window roots before layout so they behave like the
+@@ -211,8 +232,7 @@ impl TaffyLayoutEngine {
              let stack = &mut self.layout_bounds_scratch_space;
              stack.push(id);
              while let Some(id) = stack.pop() {
@@ -914,7 +1147,7 @@ index eb3c391..dc4dd84 100644
                  stack.extend(
                      self.taffy
                          .children(id.into())
-@@ -348,8 +345,8 @@ impl TaffyLayoutEngine {
+@@ -348,8 +368,8 @@ impl TaffyLayoutEngine {
      // 1dp residual into descendants.
  
      pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
@@ -925,7 +1158,7 @@ index eb3c391..dc4dd84 100644
          }
  
          let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
-@@ -361,16 +358,15 @@ impl TaffyLayoutEngine {
+@@ -361,16 +381,15 @@ impl TaffyLayoutEngine {
              Some(parent_id) => {
                  let parent_id = LayoutId::from(parent_id);
                  self.layout_bounds(parent_id, scale_factor);
@@ -946,7 +1179,7 @@ index eb3c391..dc4dd84 100644
  
          let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
          let snapped_bounds = Bounds::from_corners(
-@@ -379,11 +375,23 @@ impl TaffyLayoutEngine {
+@@ -379,11 +398,23 @@ impl TaffyLayoutEngine {
          );
  
          let bounds = (snapped_bounds / scale_factor).map(Pixels);
@@ -971,8 +1204,24 @@ index eb3c391..dc4dd84 100644
  /// A unique identifier for a layout node, generated when requesting a layout from Taffy
  #[derive(Copy, Clone, Eq, PartialEq, Debug)]
  #[repr(transparent)]
+@@ -778,4 +809,15 @@ mod tests {
+             taffy::style::LengthPercentage::length(2.0)
+         );
+     }
++
++    #[test]
++    fn default_taffy_style_matches_style_default() {
++        let engine = TaffyLayoutEngine::new();
++        for (rem_size, scale_factor) in [(12.0, 1.0), (16.0, 1.5), (20.0, 2.0)] {
++            assert_eq!(
++                engine.default_style,
++                Style::default().to_taffy(Pixels(rem_size), scale_factor)
++            );
++        }
++    }
+ }
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index f3dc95b..0083f98 100644
+index f3dc95b..9913b24 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
 @@ -3,6 +3,8 @@ mod font_features;
@@ -984,7 +1233,59 @@ index f3dc95b..0083f98 100644
  
  pub use font_fallbacks::*;
  pub use font_features::*;
-@@ -426,7 +428,7 @@ impl WindowTextSystem {
+@@ -21,7 +23,7 @@ use collections::FxHashMap;
+ use core::fmt;
+ use derive_more::{Add, Deref, FromStr, Sub};
+ use itertools::Itertools;
+-use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
++use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockUpgradableReadGuard};
+ use smallvec::{SmallVec, smallvec};
+ use std::{
+     borrow::Cow,
+@@ -290,8 +292,11 @@ impl TextSystem {
+     }
+ 
+     fn read_metrics<T>(&self, font_id: FontId, read: impl FnOnce(&FontMetrics) -> T) -> T {
+-        let lock = self.font_metrics.upgradable_read();
++        if let Some(metrics) = self.font_metrics.read().get(&font_id) {
++            return read(metrics);
++        }
+ 
++        let lock = self.font_metrics.upgradable_read();
+         if let Some(metrics) = lock.get(&font_id) {
+             read(metrics)
+         } else {
+@@ -322,6 +327,10 @@ impl TextSystem {
+ 
+     /// Get the rasterized size and location of a specific, rendered glyph.
+     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
++        if let Some(bounds) = self.raster_bounds.read().get(params) {
++            return Ok(*bounds);
++        }
++
+         let raster_bounds = self.raster_bounds.upgradable_read();
+         if let Some(bounds) = raster_bounds.get(params) {
+             Ok(*bounds)
+@@ -333,11 +342,17 @@ impl TextSystem {
+         }
+     }
+ 
++    pub(crate) fn raster_bounds_read(
++        &self,
++    ) -> RwLockReadGuard<'_, FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>> {
++        self.raster_bounds.read()
++    }
++
+     pub(crate) fn rasterize_glyph(
+         &self,
+         params: &RenderGlyphParams,
++        raster_bounds: Bounds<DevicePixels>,
+     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+-        let raster_bounds = self.raster_bounds(params)?;
+         self.platform_text_system
+             .rasterize_glyph(params, raster_bounds)
+     }
+@@ -426,7 +441,7 @@ impl WindowTextSystem {
              });
          }
  
@@ -993,16 +1294,58 @@ index f3dc95b..0083f98 100644
  
          ShapedLine {
              layout,
-@@ -524,7 +526,7 @@ impl WindowTextSystem {
+@@ -514,6 +529,41 @@ impl WindowTextSystem {
+         wrap_width: Option<Pixels>,
+         line_clamp: Option<usize>,
+     ) -> Result<SmallVec<[WrappedLine; 1]>> {
++        if let [run] = runs
++            && !text.as_bytes().contains(&b'\n')
++            && (text.is_empty() || run.len >= text.len())
++        {
++            let mut decoration_runs = SmallVec::<[DecorationRun; 1]>::new();
++            let font_run = if text.is_empty() {
++                None
++            } else {
++                decoration_runs.push(DecorationRun {
++                    len: text.len() as u32,
++                    color: run.color,
++                    background_color: run.background_color,
++                    underline: run.underline,
++                    strikethrough: run.strikethrough,
++                });
++                Some(FontRun {
++                    len: text.len(),
++                    font_id: self.resolve_font(&run.font),
++                })
++            };
++            let font_runs = font_run.as_slice();
++            let layout = self.line_layout_cache.layout_wrapped_line(
++                &text,
++                font_size,
++                font_runs,
++                wrap_width,
++                line_clamp,
++            );
++            return Ok(smallvec![WrappedLine {
++                layout,
++                decoration_runs,
++                text,
++            }]);
++        }
++
+         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
+         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
+ 
+@@ -524,7 +574,7 @@ impl WindowTextSystem {
          let mut process_line = |line_text: SharedString, line_start, line_end| {
              font_runs.clear();
  
 -            let mut decoration_runs = <Vec<DecorationRun>>::with_capacity(32);
-+            let mut decoration_runs = <Vec<DecorationRun>>::new();
++            let mut decoration_runs = SmallVec::<[DecorationRun; 1]>::new();
              let mut run_start = line_start;
              while run_start < line_end {
                  let Some(run) = runs.peek_mut() else {
-@@ -649,6 +651,20 @@ impl WindowTextSystem {
+@@ -649,6 +699,20 @@ impl WindowTextSystem {
          runs: &[TextRun],
          force_width: Option<Pixels>,
      ) -> Arc<LineLayout> {
@@ -1023,7 +1366,7 @@ index f3dc95b..0083f98 100644
          let mut last_run = None::<&TextRun>;
          let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
          font_runs.clear();
-@@ -681,12 +697,9 @@ impl WindowTextSystem {
+@@ -681,12 +745,9 @@ impl WindowTextSystem {
              }
          }
  
@@ -1038,6 +1381,34 @@ index f3dc95b..0083f98 100644
 +            .layout_line(text, font_size, &font_runs, force_width);
  
          self.font_runs_pool.lock().push(font_runs);
+ 
+@@ -1034,15 +1095,19 @@ pub struct RenderGlyphParams {
+ impl Eq for RenderGlyphParams {}
+ 
+ impl Hash for RenderGlyphParams {
++    #[inline]
+     fn hash<H: Hasher>(&self, state: &mut H) {
+-        self.font_id.0.hash(state);
+-        self.glyph_id.0.hash(state);
+-        self.font_size.0.to_bits().hash(state);
+-        self.subpixel_variant.hash(state);
+-        self.scale_factor.to_bits().hash(state);
+-        self.is_emoji.hash(state);
+-        self.subpixel_rendering.hash(state);
+-        self.dilation.hash(state);
++        let packed = (self.subpixel_variant.x as u64)
++            | ((self.subpixel_variant.y as u64) << 8)
++            | ((self.is_emoji as u64) << 16)
++            | ((self.subpixel_rendering as u64) << 17)
++            | ((self.dilation as u64) << 24)
++            | ((self.glyph_id.0 as u64) << 32);
++        let metrics =
++            (self.font_size.0.to_bits() as u64) | ((self.scale_factor.to_bits() as u64) << 32);
++        state.write_usize(self.font_id.0);
++        state.write_u64(packed);
++        state.write_u64(metrics);
+     }
+ }
  
 diff --git a/crates/gpui/src/text_system/font_features.rs b/crates/gpui/src/text_system/font_features.rs
 index c1ab72b..9b64f74 100644
@@ -1067,25 +1438,115 @@ index c1ab72b..9b64f74 100644
      /// Disables `calt`.
      pub fn disable_ligatures() -> Self {
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index cb66359..367dbb0 100644
+index cb66359..ff77d68 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
-@@ -373,8 +373,10 @@ fn paint_line(
+@@ -1,7 +1,7 @@
+ use crate::{
+-    App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
+-    ShapedGlyph, ShapedRun, SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window,
+-    WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
++    App, Bounds, DevicePixels, Half, Hsla, IsZero, LineLayout, Pixels, Point, RenderGlyphParams,
++    Result, ShapedGlyph, ShapedRun, SharedString, StrikethroughStyle, TextAlign, UnderlineStyle,
++    Window, WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
+ };
+ use derive_more::{Deref, DerefMut};
+ use smallvec::SmallVec;
+@@ -260,7 +260,7 @@ pub struct WrappedLine {
+     pub(crate) layout: Arc<WrappedLineLayout>,
+     /// The text that was shaped for this line.
+     pub text: SharedString,
+-    pub(crate) decoration_runs: Vec<DecorationRun>,
++    pub(crate) decoration_runs: SmallVec<[DecorationRun; 1]>,
+ }
+ 
+ impl WrappedLine {
+@@ -350,6 +350,20 @@ fn paint_line(
+         ),
+     );
+     window.paint_layer(line_bounds, |window| {
++        let content_mask = window.content_mask();
++        let content_mask_left = content_mask.bounds.origin.x;
++        let content_mask_right = content_mask.bounds.right();
++        let content_mask_top = content_mask.bounds.origin.y;
++        let content_mask_bottom = content_mask.bounds.bottom();
++        let has_line_decorations = decoration_runs
++            .iter()
++            .any(|run| run.underline.is_some() || run.strikethrough.is_some());
++        if !has_line_decorations && line_height >= px(0.) && origin.y >= content_mask_bottom {
++            return Ok(());
++        }
++
++        let snapped_content_mask = window.snapped_content_mask();
++        let scale_factor = window.scale_factor();
+         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
+         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+         let mut decoration_runs = decoration_runs.iter();
+@@ -373,8 +387,20 @@ fn paint_line(
          let mut prev_glyph_position = Point::default();
          let mut max_glyph_size = size(px(0.), px(0.));
          let mut first_glyph_x = origin.x;
 +        let mut dilation_for_color: Option<(Hsla, u8)> = None;
          for (run_ix, run) in layout.runs.iter().enumerate() {
              max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++            if !has_line_decorations
++                && wrap_boundaries.is_empty()
++                && layout.runs.len() == 1
++                && origin.y + max_glyph_size.height <= content_mask_top
++            {
++                return Ok(());
++            }
++            let mut line_y_visible = glyph_origin.y < content_mask_bottom
++                && glyph_origin.y + max_glyph_size.height > content_mask_top;
 +            let mut run_subpixel_rendering: Option<bool> = None;
++            let mut raster_bounds_guard = Some(text_system.raster_bounds_read());
  
              for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                  glyph_origin.x += glyph.position.x - prev_glyph_position.x;
-@@ -532,12 +534,25 @@ fn paint_line(
-                             layout.font_size,
-                         )?;
+@@ -428,6 +454,14 @@ fn paint_line(
+                         wraps.peek(),
+                     );
+                     glyph_origin.y += line_height;
++                    if !has_line_decorations
++                        && line_height >= px(0.)
++                        && glyph_origin.y >= content_mask_bottom
++                    {
++                        return Ok(());
++                    }
++                    line_y_visible = glyph_origin.y < content_mask_bottom
++                        && glyph_origin.y + max_glyph_size.height > content_mask_top;
+                 }
+                 prev_glyph_position = glyph.position;
+ 
+@@ -516,29 +550,56 @@ fn paint_line(
+                     );
+                 }
+ 
+-                let max_glyph_bounds = Bounds {
+-                    origin: glyph_origin,
+-                    size: max_glyph_size,
+-                };
+-
+-                let content_mask = window.content_mask();
+-                if max_glyph_bounds.intersects(&content_mask.bounds) {
++                if line_y_visible
++                    && glyph_origin.x < content_mask_right
++                    && glyph_origin.x + max_glyph_size.width > content_mask_left
++                {
+                     let vertical_offset = point(px(0.0), glyph.position.y);
++                    let glyph_pos = glyph_origin + baseline_offset + vertical_offset;
+                     if glyph.is_emoji {
+-                        window.paint_emoji(
+-                            glyph_origin + baseline_offset + vertical_offset,
+-                            run.font_id,
+-                            glyph.id,
+-                            layout.font_size,
+-                        )?;
++                        raster_bounds_guard = None;
++                        window.paint_emoji(glyph_pos, run.font_id, glyph.id, layout.font_size)?;
                      } else {
 -                        window.paint_glyph(
+-                            glyph_origin + baseline_offset + vertical_offset,
 +                        let subpixel_rendering = *run_subpixel_rendering.get_or_insert_with(|| {
 +                            window.should_use_subpixel_rendering(run.font_id, layout.font_size)
 +                        });
@@ -1097,18 +1558,41 @@ index cb66359..367dbb0 100644
 +                                dilation
 +                            }
 +                        };
-+                        window.paint_glyph_with_rendering(
-                             glyph_origin + baseline_offset + vertical_offset,
++                        let (integer_origin, params) = Window::glyph_render_params(
++                            glyph_pos,
                              run.font_id,
                              glyph.id,
                              layout.font_size,
-                             color,
+-                            color,
+-                        )?;
++                            scale_factor,
 +                            subpixel_rendering,
 +                            dilation,
-                         )?;
++                        );
++                        let raster_bounds = if let Some(bounds) = raster_bounds_guard
++                            .get_or_insert_with(|| text_system.raster_bounds_read())
++                            .get(&params)
++                            .copied()
++                        {
++                            bounds
++                        } else {
++                            raster_bounds_guard = None;
++                            text_system.raster_bounds(&params)?
++                        };
++                        if !raster_bounds.is_zero() {
++                            window.paint_glyph_with_raster_bounds(
++                                glyph_pos,
++                                integer_origin,
++                                params,
++                                raster_bounds,
++                                color,
++                                snapped_content_mask,
++                            )?;
++                        }
                      }
                  }
-@@ -596,6 +611,15 @@ fn paint_line_background(
+             }
+@@ -596,6 +657,15 @@ fn paint_line_background(
          ),
      );
      window.paint_layer(line_bounds, |window| {
@@ -1126,10 +1610,10 @@ index cb66359..367dbb0 100644
          let mut run_end = 0;
 diff --git a/crates/gpui/src/text_system/paint_tests.rs b/crates/gpui/src/text_system/paint_tests.rs
 new file mode 100644
-index 0000000..9688c50
+index 0000000..420cd25
 --- /dev/null
 +++ b/crates/gpui/src/text_system/paint_tests.rs
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,358 @@
 +//! Scene-level tests for painting shaped text: every glyph sprite must carry
 +//! the rendering inputs (dilation) of its own color, background runs must
 +//! still paint, and cache hits must return the very layout a miss produced.
@@ -1390,10 +1874,117 @@ index 0000000..9688c50
 +        assert!(!Arc::ptr_eq(&shaped.layout, &other));
 +    });
 +}
++
++#[crate::test]
++fn shape_text_single_run_matches_multi_run_and_empty(cx: &mut TestAppContext) {
++    cx.update(|cx| {
++        let text_system = WindowTextSystem::new(cx.text_system().clone());
++        let color = hsla(0.2, 0.5, 0.5, 1.);
++
++        let empty = text_system
++            .shape_text("".into(), px(14.), &[run(0, color, None)], None, None)
++            .unwrap();
++        assert_eq!(empty.len(), 1);
++        assert_eq!(empty[0].len(), 0);
++        assert!(empty[0].decoration_runs.is_empty());
++
++        let text = "single line fast path";
++        let single = text_system
++            .shape_text(
++                text.into(),
++                px(14.),
++                &[run(text.len(), color, None)],
++                Some(px(200.)),
++                None,
++            )
++            .unwrap();
++        let split = text_system
++            .shape_text(
++                text.into(),
++                px(14.),
++                &[run(7, color, None), run(text.len() - 7, color, None)],
++                Some(px(200.)),
++                None,
++            )
++            .unwrap();
++        assert_eq!(single.len(), split.len());
++        assert_eq!(single[0].width(), split[0].width());
++        assert_eq!(single[0].wrap_boundaries(), split[0].wrap_boundaries());
++        assert_eq!(single[0].decoration_runs.len(), split[0].decoration_runs.len());
++        assert_eq!(single[0].decoration_runs[0].len, split[0].decoration_runs[0].len);
++    });
++}
++
++#[test]
++fn offscreen_and_wrapped_lines_respect_content_mask() {
++    use crate::Styled as _;
++
++    struct ClippedLines;
++
++    impl crate::Render for ClippedLines {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let color = hsla(0., 0., 0.9, 1.);
++            div()
++                .size(px(120.))
++                .overflow_hidden()
++                .flex()
++                .flex_col()
++                .child(
++                    div().h(px(60.)).child(
++                        StyledText::new("visible first line wraps across width here")
++                            .with_runs(vec![run(42, color, None)]),
++                    ),
++                )
++                .child(
++                    div().mt(px(200.)).child(
++                        StyledText::new("completely below clip")
++                            .with_runs(vec![run(21, color, None)]),
++                    ),
++                )
++        }
++    }
++
++    let app = app_with_rasterizing_text_system();
++    let mut app = app.borrow_mut();
++    let cx: &mut App = &mut app;
++    let window: AnyWindowHandle = cx
++        .open_window(
++            WindowOptions {
++                window_bounds: Some(WindowBounds::Windowed(Bounds {
++                    origin: point(px(0.), px(0.)),
++                    size: size(px(400.), px(400.)),
++                })),
++                ..Default::default()
++            },
++            |_, cx| cx.new(|_| ClippedLines),
++        )
++        .expect("open test window")
++        .into();
++
++    window
++        .update(cx, |_, window, cx| {
++            window.draw(cx).clear();
++            let scale = window.scale_factor();
++            let sprites = &window.rendered_frame.scene.monochrome_sprites;
++            assert!(!sprites.is_empty());
++            assert!(sprites.len() <= 42);
++            assert!(sprites.iter().all(|s| s.bounds.origin.y.0 < 120.0 * scale));
++        })
++        .expect("draw test window");
++}
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 82cdc92..0dc181d 100644
+index e75167d..d6ecc22 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
+@@ -54,7 +54,7 @@ use std::{
+     ops::{DerefMut, Range},
+     rc::Rc,
+     sync::{
+-        Arc, Weak,
++        Arc, LazyLock, Weak,
+         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+     },
+     time::Duration,
 @@ -993,6 +993,7 @@ pub(crate) struct Frame {
      pub(crate) window_active: bool,
      pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
@@ -1442,7 +2033,75 @@ index 82cdc92..0dc181d 100644
              }
          }
  
-@@ -3407,12 +3417,19 @@ impl Window {
+@@ -1175,6 +1185,7 @@ pub struct Window {
+     pub(crate) root: Option<AnyView>,
+     pub(crate) element_id_stack: SmallVec<[ElementId; 32]>,
+     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
++    resolved_text_style_stack: Vec<TextStyle>,
+     pub(crate) rendered_entity_stack: Vec<EntityId>,
+     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
+     pub(crate) element_opacity: f32,
+@@ -1914,6 +1925,7 @@ impl Window {
+             root: None,
+             element_id_stack: SmallVec::default(),
+             text_style_stack: Vec::new(),
++            resolved_text_style_stack: Vec::new(),
+             rendered_entity_stack: Vec::new(),
+             element_offset_stack: Vec::new(),
+             content_mask_stack: Vec::new(),
+@@ -2183,11 +2195,23 @@ impl Window {
+ 
+     /// The current text style. Which is composed of all the style refinements provided to `with_text_style`.
+     pub fn text_style(&self) -> TextStyle {
+-        let mut style = TextStyle::default();
++        self.text_style_ref().clone()
++    }
++
++    pub(crate) fn text_style_ref(&self) -> &TextStyle {
++        static DEFAULT_TEXT_STYLE: LazyLock<TextStyle> = LazyLock::new(TextStyle::default);
++        self.resolved_text_style_stack
++            .last()
++            .unwrap_or(&DEFAULT_TEXT_STYLE)
++    }
++
++    fn rebuild_resolved_text_style_stack(&mut self) {
++        self.resolved_text_style_stack.clear();
++        let mut current = TextStyle::default();
+         for refinement in &self.text_style_stack {
+-            style.refine(refinement);
++            current.refine(refinement);
++            self.resolved_text_style_stack.push(current.clone());
+         }
+-        style
+     }
+ 
+     /// Check if the platform window is maximized.
+@@ -2814,7 +2838,7 @@ impl Window {
+     }
+ 
+     #[inline]
+-    fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
++    pub(crate) fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
+         ContentMask {
+             bounds: self.cover_bounds(self.content_mask().bounds),
+         }
+@@ -3312,6 +3336,7 @@ impl Window {
+                         deferred_draw.prepaint_range.clone(),
+                     )
+                 };
++                self.rebuild_resolved_text_style_stack();
+                 self.next_frame.dispatch_tree.set_active_node(parent_node);
+ 
+                 let prepaint_start = self.prepaint_index();
+@@ -3334,6 +3359,7 @@ impl Window {
+ 
+             self.element_id_stack.clear();
+             self.text_style_stack.clear();
++            self.resolved_text_style_stack.clear();
+             round_start = round_end;
+         }
+     }
+@@ -3407,12 +3433,19 @@ impl Window {
                  .iter_mut()
                  .map(|request| request.take()),
          );
@@ -1462,7 +2121,7 @@ index 82cdc92..0dc181d 100644
          self.text_system
              .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
  
-@@ -3477,12 +3494,19 @@ impl Window {
+@@ -3477,12 +3510,19 @@ impl Window {
                  .iter_mut()
                  .map(|listener| listener.take()),
          );
@@ -1482,15 +2141,35 @@ index 82cdc92..0dc181d 100644
          self.next_frame.tab_stops.replay(
              &self.rendered_frame.tab_stops.insertion_history
                  [range.start.tab_handle_index..range.end.tab_handle_index],
-@@ -4440,6 +4464,31 @@ impl Window {
-         glyph_id: GlyphId,
+@@ -3505,9 +3545,13 @@ impl Window {
+     {
+         self.invalidator.debug_assert_paint_or_prepaint();
+         if let Some(style) = style {
++            let mut resolved = self.text_style_ref().clone();
++            resolved.refine(&style);
+             self.text_style_stack.push(style);
++            self.resolved_text_style_stack.push(resolved);
+             let result = f(self);
+             self.text_style_stack.pop();
++            self.resolved_text_style_stack.pop();
+             result
+         } else {
+             f(self)
+@@ -4441,15 +4485,30 @@ impl Window {
          font_size: Pixels,
          color: Hsla,
-+    ) -> Result<()> {
+     ) -> Result<()> {
+-        self.invalidator.debug_assert_paint();
+-
+-        let element_opacity = self.element_opacity_for_bounds(&Bounds {
 +        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
 +        let dilation = self.text_system().glyph_dilation_for_color(color);
 +        self.paint_glyph_with_rendering(
-+            origin,
+             origin,
+-            size: size(font_size * 0.6, font_size),
+-        });
+-        let scale_factor = self.scale_factor();
+-        let glyph_origin = origin.scale(scale_factor);
 +            font_id,
 +            glyph_id,
 +            font_size,
@@ -1498,6 +2177,90 @@ index 82cdc92..0dc181d 100644
 +            subpixel_rendering,
 +            dilation,
 +        )
++    }
+ 
++    #[inline]
++    pub(crate) fn glyph_render_params(
++        origin: Point<Pixels>,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++        scale_factor: f32,
++        subpixel_rendering: bool,
++        dilation: u8,
++    ) -> (Point<ScaledPixels>, RenderGlyphParams) {
++        let glyph_origin = origin.scale(scale_factor);
+         let quantized_origin = Point::new(
+             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                 / SUBPIXEL_VARIANTS_X as f32,
+@@ -4461,8 +4520,6 @@ impl Window {
+             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+         );
+         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+-        let dilation = self.text_system().glyph_dilation_for_color(color);
+         let params = RenderGlyphParams {
+             font_id,
+             glyph_id,
+@@ -4473,48 +4530,104 @@ impl Window {
+             subpixel_rendering,
+             dilation,
+         };
++        (integer_origin, params)
++    }
++
++    pub(crate) fn paint_glyph_with_raster_bounds(
++        &mut self,
++        origin: Point<Pixels>,
++        integer_origin: Point<ScaledPixels>,
++        params: RenderGlyphParams,
++        raster_bounds: Bounds<DevicePixels>,
++        color: Hsla,
++        content_mask: ContentMask<ScaledPixels>,
++    ) -> Result<()> {
++        self.invalidator.debug_assert_paint();
++
++        let element_opacity = self.element_opacity_for_bounds(&Bounds {
++            origin,
++            size: size(params.font_size * 0.6, params.font_size),
++        });
++        let subpixel_rendering = params.subpixel_rendering;
++        let tile = self
++            .sprite_atlas
++            .get_or_insert_with(&params.clone().into(), &mut || {
++                let (size, bytes) = self
++                    .text_system()
++                    .rasterize_glyph(&params, raster_bounds)?;
++                Ok(Some((size, Cow::Owned(bytes))))
++            })?
++            .expect("Callback above only errors or returns Some");
++        let bounds = Bounds {
++            origin: integer_origin + raster_bounds.origin.map(Into::into),
++            size: tile.bounds.size.map(Into::into),
++        };
++
++        if subpixel_rendering {
++            self.next_frame.scene.insert_primitive(SubpixelSprite {
++                order: 0,
++                pad: 0,
++                bounds,
++                content_mask,
++                color: color.opacity(element_opacity),
++                tile,
++                transformation: TransformationMatrix::unit(),
++            });
++        } else {
++            self.next_frame.scene.insert_primitive(MonochromeSprite {
++                order: 0,
++                pad: 0,
++                bounds,
++                content_mask,
++                color: color.opacity(element_opacity),
++                tile,
++                transformation: TransformationMatrix::unit(),
++            });
++        }
++        Ok(())
 +    }
 +
 +    /// `subpixel_rendering` must equal `should_use_subpixel_rendering(font_id,
@@ -1511,19 +2274,65 @@ index 82cdc92..0dc181d 100644
 +        color: Hsla,
 +        subpixel_rendering: bool,
 +        dilation: u8,
-     ) -> Result<()> {
-         self.invalidator.debug_assert_paint();
++    ) -> Result<()> {
++        self.invalidator.debug_assert_paint();
++
++        let scale_factor = self.scale_factor();
++        let (integer_origin, params) = Self::glyph_render_params(
++            origin,
++            font_id,
++            glyph_id,
++            font_size,
++            scale_factor,
++            subpixel_rendering,
++            dilation,
++        );
  
-@@ -4461,8 +4510,6 @@ impl Window {
-             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
-         );
-         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
--        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
--        let dilation = self.text_system().glyph_dilation_for_color(color);
-         let params = RenderGlyphParams {
-             font_id,
-             glyph_id,
-@@ -4514,7 +4561,7 @@ impl Window {
+         let raster_bounds = self.text_system().raster_bounds(&params)?;
+         if !raster_bounds.is_zero() {
+-            let tile = self
+-                .sprite_atlas
+-                .get_or_insert_with(&params.clone().into(), &mut || {
+-                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+-                    Ok(Some((size, Cow::Owned(bytes))))
+-                })?
+-                .expect("Callback above only errors or returns Some");
+-            let bounds = Bounds {
+-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+-                size: tile.bounds.size.map(Into::into),
+-            };
+             let content_mask = self.snapped_content_mask();
+-
+-            if subpixel_rendering {
+-                self.next_frame.scene.insert_primitive(SubpixelSprite {
+-                    order: 0,
+-                    pad: 0,
+-                    bounds,
+-                    content_mask,
+-                    color: color.opacity(element_opacity),
+-                    tile,
+-                    transformation: TransformationMatrix::unit(),
+-                });
+-            } else {
+-                self.next_frame.scene.insert_primitive(MonochromeSprite {
+-                    order: 0,
+-                    pad: 0,
+-                    bounds,
+-                    content_mask,
+-                    color: color.opacity(element_opacity),
+-                    tile,
+-                    transformation: TransformationMatrix::unit(),
+-                });
+-            }
++            self.paint_glyph_with_raster_bounds(
++                origin,
++                integer_origin,
++                params,
++                raster_bounds,
++                color,
++                content_mask,
++            )?;
+         }
          Ok(())
      }
  
@@ -1532,7 +2341,38 @@ index 82cdc92..0dc181d 100644
          if self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque {
              return false;
          }
-@@ -7378,3 +7425,90 @@ mod tests {
+@@ -4569,7 +4682,9 @@ impl Window {
+             let tile = self
+                 .sprite_atlas
+                 .get_or_insert_with(&params.clone().into(), &mut || {
+-                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
++                    let (size, bytes) = self
++                        .text_system()
++                        .rasterize_glyph(&params, raster_bounds)?;
+                     Ok(Some((size, Cow::Owned(bytes))))
+                 })?
+                 .expect("Callback above only errors or returns Some");
+@@ -4936,6 +5051,19 @@ impl Window {
+             .request_measured_layout(style, rem_size, scale_factor, measure)
+     }
+ 
++    pub(crate) fn request_measured_layout_default<F>(&mut self, measure: F) -> LayoutId
++    where
++        F: Fn(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>
++            + 'static,
++    {
++        self.invalidator.debug_assert_prepaint();
++
++        self.layout_engine
++            .as_mut()
++            .unwrap()
++            .request_measured_layout_default(measure)
++    }
++
+     /// Compute the layout for the given id within the given available space.
+     /// This method is called for its side effect, typically by the framework prior to painting.
+     /// After calling it, you can request the bounds of the given layout node id or any descendant.
+@@ -7384,3 +7512,163 @@ mod tests {
          assert_eq!(b_focus_count.get(), 1);
      }
  }
@@ -1621,6 +2461,79 @@ index 82cdc92..0dc181d 100644
 +        child.update(&mut cx, |_, cx| cx.notify());
 +        draw(&mut cx);
 +        assert_eq!(seen.take(), Some(first));
++    }
++}
++
++#[cfg(test)]
++mod text_style_stack_tests {
++    use std::{cell::Cell, rc::Rc};
++
++    use crate::{
++        AbsoluteLength, AnyWindowHandle, AppContext as _, Context, Hsla, IntoElement,
++        ParentElement as _, Render, Styled as _, TestAppContext, TextStyle, TextStyleRefinement,
++        Window, canvas, deferred, div, px, rgb,
++    };
++
++    struct DeferredTextStyleView {
++        verified: Rc<Cell<bool>>,
++    }
++
++    impl Render for DeferredTextStyleView {
++        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            assert_eq!(*window.text_style_ref(), TextStyle::default());
++            let verified = self.verified.clone();
++            div()
++                .size_full()
++                .text_color(rgb(0xabcdef))
++                .text_size(px(18.))
++                .child(deferred(div().size(px(40.)).child(canvas(
++                    move |_, window, _| {
++                        let outer_color: Hsla = rgb(0xabcdef).into();
++                        let outer_size: AbsoluteLength = px(18.).into();
++                        assert_eq!(
++                            window.resolved_text_style_stack.len(),
++                            window.text_style_stack.len()
++                        );
++                        assert_eq!(window.text_style_ref().color, outer_color);
++                        assert_eq!(window.text_style_ref().font_size, outer_size);
++
++                        let inner_color: Hsla = rgb(0x112233).into();
++                        window.with_text_style(
++                            Some(TextStyleRefinement {
++                                color: Some(inner_color),
++                                ..Default::default()
++                            }),
++                            |window| {
++                                assert_eq!(window.text_style_ref().color, inner_color);
++                                assert_eq!(window.text_style_ref().font_size, outer_size);
++                            },
++                        );
++
++                        assert_eq!(window.text_style_ref().color, outer_color);
++                        verified.set(true);
++                    },
++                    |_, _, _, _| {},
++                ))))
++        }
++    }
++
++    #[test]
++    fn resolved_text_style_stack_stays_in_sync_across_nested_and_deferred_draws() {
++        let mut cx = TestAppContext::single();
++        let verified = Rc::new(Cell::new(false));
++        let view_verified = verified.clone();
++        let view = cx.add_window(move |_, _| DeferredTextStyleView {
++            verified: view_verified,
++        });
++        let window: AnyWindowHandle = view.into();
++        cx.update_window(window, |_, window, cx| {
++            window.draw(cx).clear();
++            assert!(verified.get());
++            assert!(window.text_style_stack.is_empty());
++            assert!(window.resolved_text_style_stack.is_empty());
++            assert_eq!(*window.text_style_ref(), TextStyle::default());
++        })
++        .unwrap();
 +    }
 +}
 diff --git a/crates/gpui_macos/src/text_system.rs b/crates/gpui_macos/src/text_system.rs
@@ -1753,3 +2666,70 @@ diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
  pub use action::*;
  pub use anyhow::Result;
  pub use app::*;
+diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
+index d14fed5..13ef38b 100644
+--- a/crates/gpui/src/text_system/line_layout.rs
++++ b/crates/gpui/src/text_system/line_layout.rs
+@@ -450,6 +450,13 @@ impl LineLayoutCache {
+     }
+ 
+     pub fn reuse_layouts(&self, range: Range<LineLayoutIndex>) {
++        if range.start.lines_index == range.end.lines_index
++            && range.start.wrapped_lines_index == range.end.wrapped_lines_index
++            && range.start.lines_by_hash_index == range.end.lines_by_hash_index
++            && range.start.wrapped_lines_by_hash_index == range.end.wrapped_lines_by_hash_index
++        {
++            return;
++        }
+         let mut previous_frame = &mut *self.previous_frame.lock();
+         let mut current_frame = &mut *self.current_frame.write();
+ 
+@@ -537,6 +544,10 @@ impl LineLayoutCache {
+             force_width: None,
+         } as &dyn AsCacheKeyRef;
+ 
++        if let Some(layout) = self.current_frame.read().wrapped_lines.get(key) {
++            return layout.clone();
++        }
++
+         let current_frame = self.current_frame.upgradable_read();
+         if let Some(layout) = current_frame.wrapped_lines.get(key) {
+             return layout.clone();
+@@ -601,6 +612,10 @@ impl LineLayoutCache {
+             force_width,
+         } as &dyn AsCacheKeyRef;
+ 
++        if let Some(layout) = self.current_frame.read().lines.get(key) {
++            return layout.clone();
++        }
++
+         let current_frame = self.current_frame.upgradable_read();
+         if let Some(layout) = current_frame.lines.get(key) {
+             return layout.clone();
+diff --git a/crates/gpui/src/view.rs b/crates/gpui/src/view.rs
+index d2afa33..1346885 100644
+--- a/crates/gpui/src/view.rs
++++ b/crates/gpui/src/view.rs
+@@ -384,12 +384,11 @@ impl<V: View> Element for ViewElement<V> {
+                     global_id.unwrap(),
+                     |element_state, window| {
+                         let content_mask = window.content_mask();
+-                        let text_style = window.text_style();
+ 
+                         if let Some(mut element_state) = element_state
+                             && element_state.cache_key.bounds == bounds
+                             && element_state.cache_key.content_mask == content_mask
+-                            && element_state.cache_key.text_style == text_style
++                            && element_state.cache_key.text_style == *window.text_style_ref()
+                             && !window.dirty_views.contains(&entity_id)
+                             && !window.refreshing
+                             && (element_state.a11y.is_some() || !window.a11y.is_active())
+@@ -407,6 +406,8 @@ impl<V: View> Element for ViewElement<V> {
+                             return (None, element_state);
+                         }
+ 
++                        let text_style = window.text_style();
++
+                         let refreshing = mem::replace(&mut window.refreshing, true);
+                         let prepaint_start = window.prepaint_index();
+                         let a11y_mark = window.a11y.mark();
