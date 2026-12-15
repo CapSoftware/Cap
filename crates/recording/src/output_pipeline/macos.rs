@@ -898,6 +898,7 @@ impl Muxer for AVFoundationMp4Muxer {
 /// writer gets the capture frame itself and no copy is made.
 struct FrameCopier {
     max_held: usize,
+    known_surfaces: usize,
     capture_surfaces: Vec<arc::R<cidre::io::Surf>>,
     pool: Option<FrameCopyPool>,
     counts: FrameCopyCounts,
@@ -941,7 +942,8 @@ impl FrameCopier {
         );
         Self {
             max_held,
-            capture_surfaces: Vec::with_capacity(capture_queue_depth),
+            known_surfaces: capture_queue_depth,
+            capture_surfaces: Vec::with_capacity(capture_queue_depth + 1),
             pool: None,
             counts: FrameCopyCounts::default(),
         }
@@ -989,12 +991,28 @@ impl FrameCopier {
     /// `IOSurfaceRef` alone leaves the use count and the stream alone
     /// (measured: frames held 500 ms at 30 fps with a queue depth of 5
     /// throttle delivery to 10 fps, surface refs held as long keep 30 fps).
+    ///
+    /// Idle surfaces stay known, up to the queue depth, so a surface that
+    /// ScreenCaptureKit refilled for a frame still waiting in the channel
+    /// before the muxer counts as held too.
     fn held_with(&mut self, surface: arc::R<cidre::io::Surf>) -> usize {
         let id = surface.id();
-        self.capture_surfaces
-            .retain(|known| known.id() != id && known.use_count() > 0);
+        self.capture_surfaces.retain(|known| known.id() != id);
         self.capture_surfaces.push(surface);
-        self.capture_surfaces.len()
+        while self.capture_surfaces.len() > self.known_surfaces {
+            let Some(idle) = self
+                .capture_surfaces
+                .iter()
+                .position(|known| known.use_count() == 0)
+            else {
+                break;
+            };
+            self.capture_surfaces.remove(idle);
+        }
+        self.capture_surfaces
+            .iter()
+            .filter(|known| known.use_count() > 0)
+            .count()
     }
 
     fn copy(
@@ -1771,6 +1789,29 @@ mod tests {
         }
         assert_eq!(copier.counts.copied, 3);
         assert_eq!(copier.counts.passed_through, 0);
+    }
+
+    /// Frames still waiting before the muxer hold capture surfaces too, also
+    /// when those surfaces were idle the last time the copier looked.
+    #[test]
+    fn frames_queued_before_the_muxer_count_as_held() {
+        let depth = 5;
+        let pool = capture_surfaces(depth, 64, 48);
+        let mut copier = FrameCopier::new(depth, false);
+        for (index, surface) in pool.iter().enumerate() {
+            let frame = capture_frame(surface, index as i64);
+            assert_copied(&frame, &copier.prepare(frame.clone()), false);
+        }
+        assert!(pool.iter().all(|surface| surface.use_count() == 0));
+
+        let queued: Vec<_> = pool[1..4]
+            .iter()
+            .enumerate()
+            .map(|(index, surface)| capture_frame(surface, 10 + index as i64))
+            .collect();
+        let next = capture_frame(&pool[0], 20);
+        assert_copied(&next, &copier.prepare(next.clone()), true);
+        drop(queued);
     }
 
     /// Frames with no IOSurface cannot be tracked, so they are always copied.
