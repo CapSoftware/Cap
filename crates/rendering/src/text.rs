@@ -535,7 +535,8 @@ impl TextEntry {
         } else {
             ((self.ratio as f32) * reveal.max(0.0)).ceil() as usize
         };
-        let include = !(opacity <= 0.0) && visible > 0 && !(wipe <= 0.0);
+        let include =
+            (opacity > 0.0 || opacity.is_nan()) && visible > 0 && (wipe > 0.0 || wipe.is_nan());
         TextSample {
             include,
             opacity,
@@ -602,16 +603,9 @@ impl TextEntry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct TextPrepareCache {
     state: CacheCell<IndexedCache<TextEntry, TextSample, PreparedText>>,
-}
-
-impl Default for TextPrepareCache {
-    fn default() -> Self {
-        Self {
-            state: CacheCell::default(),
-        }
-    }
 }
 
 impl TextPrepareCache {
@@ -626,7 +620,7 @@ impl TextPrepareCache {
             project,
             output_size,
             frame_time,
-            |project, output_size| build_text_entries(project, output_size),
+            build_text_entries,
             |entry| entry.animated,
             |entry| entry.sample(frame_time),
             |entries, active, samples| {
@@ -744,12 +738,11 @@ fn build_text_entries(
         };
         entries.push(entry);
     }
-    let mut entries = entries;
     for entry in &mut entries {
         if !entry.animated {
             let opacity = entry.segment_opacity;
             let visible = entry.ratio;
-            let include = !(opacity <= 0.0) && visible > 0;
+            let include = (opacity > 0.0 || opacity.is_nan()) && visible > 0;
             let sample = TextSample {
                 include,
                 opacity,

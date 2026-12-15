@@ -202,9 +202,7 @@ impl TakeoverPrepareCache {
             scratch,
             ..
         } = state;
-        let Some(index) = index.as_ref() else {
-            return None;
-        };
+        let index = index.as_ref()?;
         index.query_into(frame_time, active, scratch);
         for &position in active.iter() {
             let Some(&segment_index) = entries.get(position) else {

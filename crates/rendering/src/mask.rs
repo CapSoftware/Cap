@@ -276,16 +276,9 @@ impl MaskEntry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct MaskPrepareCache {
     state: CacheCell<IndexedCache<MaskEntry, MaskSample, PreparedMask>>,
-}
-
-impl Default for MaskPrepareCache {
-    fn default() -> Self {
-        Self {
-            state: CacheCell::default(),
-        }
-    }
 }
 
 impl MaskPrepareCache {
@@ -300,7 +293,7 @@ impl MaskPrepareCache {
             project,
             output_size,
             frame_time,
-            |project, output_size| build_mask_entries(project, output_size),
+            build_mask_entries,
             |entry| entry.animated,
             |entry| MaskSample(entry.prepare(output_size, frame_time)),
             |entries, active, samples| {

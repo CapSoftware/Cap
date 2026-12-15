@@ -340,7 +340,7 @@ impl ShapeEntry {
         );
         let alpha = self.opacity * enter.alpha * exit.alpha;
         ShapeSample {
-            include: !(alpha <= 0.0),
+            include: alpha > 0.0 || alpha.is_nan(),
             alpha,
             scale: enter.scale * exit.scale,
             draw: enter.draw.min(exit.draw),
@@ -380,16 +380,9 @@ impl ShapeEntry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct ShapePrepareCache {
     state: CacheCell<IndexedCache<ShapeEntry, ShapeSample, PreparedShape>>,
-}
-
-impl Default for ShapePrepareCache {
-    fn default() -> Self {
-        Self {
-            state: CacheCell::default(),
-        }
-    }
 }
 
 impl ShapePrepareCache {
@@ -407,7 +400,7 @@ impl ShapePrepareCache {
             project,
             output_size,
             frame_time,
-            |project, output_size| build_shape_entries(project, output_size),
+            build_shape_entries,
             |entry| entry.animated,
             |entry| entry.sample(frame_time),
             |entries, active, samples| {
@@ -525,7 +518,7 @@ fn build_shape_entries(
     for entry in &mut entries {
         if !entry.animated {
             let sample = ShapeSample {
-                include: !(entry.opacity <= 0.0),
+                include: entry.opacity > 0.0 || entry.opacity.is_nan(),
                 alpha: entry.opacity,
                 scale: 1.0,
                 draw: 1.0,
