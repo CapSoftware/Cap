@@ -470,6 +470,14 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   static const float a_hp[2] = {-1.99599, 0.99600};
   static const float b_hp[2] = {-2, 1};
   rnn_biquad(x, st->mem_hp_x, in, b_hp, a_hp, FRAME_SIZE);
+  /* A decaying high-pass tail can keep pitch analysis in subnormal arithmetic
+     throughout a mute. Clear only the filter memory after a frame of zeros. */
+  if (fabsf(st->mem_hp_x[0]) < 1e-15f && fabsf(st->mem_hp_x[1]) < 1e-15f) {
+    for (i=0;i<FRAME_SIZE;i++) {
+      if (in[i] != 0) break;
+    }
+    if (i == FRAME_SIZE) st->mem_hp_x[0] = st->mem_hp_x[1] = 0;
+  }
   silence = rnn_compute_frame_features(st, X, P, Ex, Ep, Exp, features, x);
 
   if (!silence) {
