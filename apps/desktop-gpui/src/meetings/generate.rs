@@ -478,12 +478,16 @@ pub async fn stream(
         None if path == super::ASK_PATH => cloud::credentials()?,
         None => return Err(NotesError::NotSignedIn),
     };
-    let client = cloud::client(None)?;
-    let request = client
-        .post(format!("{server}{path}"))
-        .bearer_auth(token)
-        .header("Accept", "text/event-stream")
-        .json(&body);
+    let client = cloud::stream_client()?;
+    let request = cloud::request(
+        &client,
+        reqwest::Method::POST,
+        format!("{server}{path}"),
+        None,
+    )
+    .bearer_auth(token)
+    .header("Accept", "text/event-stream")
+    .json(&body);
     let response = crate::auth::apply_desktop_headers(request)
         .send()
         .await

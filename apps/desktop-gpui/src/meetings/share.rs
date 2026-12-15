@@ -335,13 +335,17 @@ fn retry_after(response: &reqwest::Response) -> Option<u64> {
 
 pub async fn publish(note: Note) -> Result<Published, ShareError> {
     let (server, token) = cloud::credentials()?;
-    let client = cloud::client(Some(REQUEST_TIMEOUT))?;
+    let client = cloud::client()?;
     let body = serde_json::to_vec(&note).map_err(|_| ShareError::Failed)?;
-    let request = client
-        .post(format!("{server}{SHARE_PATH}"))
-        .header("Content-Type", "application/json")
-        .bearer_auth(token)
-        .body(body);
+    let request = cloud::request(
+        &client,
+        reqwest::Method::POST,
+        format!("{server}{SHARE_PATH}"),
+        Some(REQUEST_TIMEOUT),
+    )
+    .header("Content-Type", "application/json")
+    .bearer_auth(token)
+    .body(body);
     let response = crate::auth::apply_desktop_headers(request)
         .send()
         .await
@@ -367,10 +371,14 @@ pub async fn publish(note: Note) -> Result<Published, ShareError> {
 
 pub async fn unpublish(document_id: String) -> Result<bool, ShareError> {
     let (server, token) = cloud::credentials()?;
-    let client = cloud::client(Some(REQUEST_TIMEOUT))?;
-    let request = client
-        .delete(format!("{server}{SHARE_PATH}/{document_id}"))
-        .bearer_auth(token);
+    let client = cloud::client()?;
+    let request = cloud::request(
+        &client,
+        reqwest::Method::DELETE,
+        format!("{server}{SHARE_PATH}/{document_id}"),
+        Some(REQUEST_TIMEOUT),
+    )
+    .bearer_auth(token);
     let response = crate::auth::apply_desktop_headers(request)
         .send()
         .await
