@@ -27,7 +27,7 @@ struct HookContext {
 }
 
 thread_local! {
-    static HOOK_CONTEXT: RefCell<Option<HookContext>> = RefCell::new(None);
+    static HOOK_CONTEXT: RefCell<Option<HookContext>> = const { RefCell::new(None) };
 }
 
 fn clear_context() {
@@ -38,7 +38,7 @@ fn clear_context() {
 
 fn resolve_virtual_key(vk: u32, scan_code: u32) -> u32 {
     match vk {
-        0x10 | 0x11 | 0x12 => {
+        0x10..=0x12 => {
             let mapped = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK_EX) };
             match (vk, mapped) {
                 (0x10, 0xA0 | 0xA1) => mapped,
