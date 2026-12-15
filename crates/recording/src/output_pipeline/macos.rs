@@ -317,7 +317,7 @@ pub struct AVFoundationMp4Muxer {
     was_paused: bool,
     fatal_error: SharedFatalError,
     health_tx: SharedHealthSender,
-    frame_copier: Option<FrameCopier>,
+    frame_copier: FrameCopier,
 }
 
 #[derive(Default)]
@@ -342,6 +342,10 @@ impl Muxer for AVFoundationMp4Muxer {
     ) -> anyhow::Result<Self> {
         let video_config =
             video_config.ok_or_else(|| anyhow!("Invariant: No video source provided"))?;
+        let frame_copier = FrameCopier::new(
+            screen_capture::capture_queue_depth(video_config.fps()),
+            screen_frame_copy_always(),
+        );
 
         check_disk_space_to_start(&output_path)?;
 
@@ -714,7 +718,7 @@ impl Muxer for AVFoundationMp4Muxer {
             channel_pressure,
             audio_channel_pressure,
             was_paused: false,
-            frame_copier: None,
+            frame_copier,
             fatal_error,
             health_tx,
         })
@@ -741,6 +745,7 @@ impl Muxer for AVFoundationMp4Muxer {
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
         let mut finish_error: Option<anyhow::Error> = None;
         self.frame_drops.log_totals();
+        self.frame_copier.log_totals();
 
         if let Some(mut state) = self.state.take() {
             if let Err(e) = state.video_tx.send(None) {
@@ -887,31 +892,119 @@ impl Muxer for AVFoundationMp4Muxer {
 /// them, which periodically takes up to a second and longer under CPU load.
 /// ScreenCaptureKit gives each stream only a few surfaces and delivers
 /// nothing while the app holds all of them, so the recorded screen froze
-/// for as long as the writer lagged. The writer gets a copy from a pool this
-/// process owns, and the capture surface goes straight back.
+/// for as long as the writer lagged. Once this process holds all but
+/// [`FREE_CAPTURE_SURFACES`] of them, the writer gets a copy from a pool this
+/// process owns and the capture surface goes straight back. Below that, the
+/// writer gets the capture frame itself and no copy is made.
 struct FrameCopier {
+    max_held: usize,
+    capture_surfaces: Vec<arc::R<cidre::io::Surf>>,
+    pool: Option<FrameCopyPool>,
+    counts: FrameCopyCounts,
+}
+
+struct FrameCopyPool {
     size: (usize, usize),
     scaler: Option<screen_capture::FrameScaler>,
     set_up_at: std::time::Instant,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FrameCopyCounts {
+    passed_through: u64,
+    copied: u64,
+    copy_failed: u64,
+}
+
+/// Capture surfaces left free for ScreenCaptureKit before frames are copied.
+const FREE_CAPTURE_SURFACES: usize = 2;
+
 /// How long frames go out uncopied before a failed copier setup is retried.
 const FRAME_COPIER_RETRY: Duration = Duration::from_secs(1);
 
+/// `CAP_SCREEN_FRAME_COPY=always` copies every frame, as before the copy
+/// became adaptive.
+fn screen_frame_copy_always() -> bool {
+    std::env::var("CAP_SCREEN_FRAME_COPY").is_ok_and(|value| value == "always")
+}
+
 impl FrameCopier {
-    /// The copy, or the original frame if it cannot be copied.
-    fn copy(
-        copier: &mut Option<Self>,
+    fn new(capture_queue_depth: usize, always_copy: bool) -> Self {
+        let max_held = if always_copy {
+            0
+        } else {
+            capture_queue_depth.saturating_sub(FREE_CAPTURE_SURFACES)
+        };
+        debug!(
+            capture_queue_depth,
+            max_held, always_copy, "Screen frame copier set up"
+        );
+        Self {
+            max_held,
+            capture_surfaces: Vec::with_capacity(capture_queue_depth),
+            pool: None,
+            counts: FrameCopyCounts::default(),
+        }
+    }
+
+    /// The frame for the writer: the capture frame itself while
+    /// ScreenCaptureKit keeps enough free surfaces, otherwise a copy, or the
+    /// capture frame if it cannot be copied.
+    fn prepare(
+        &mut self,
         sample_buf: arc::R<cidre::cm::SampleBuf>,
     ) -> arc::R<cidre::cm::SampleBuf> {
-        let Some(size) = sample_buf
-            .image_buf()
-            .map(|image| (image.width(), image.height()))
-        else {
+        let Some(image) = sample_buf.image_buf() else {
             return sample_buf;
         };
-        let set_up = copier.as_ref().is_none_or(|c| {
-            c.size != size || (c.scaler.is_none() && c.set_up_at.elapsed() >= FRAME_COPIER_RETRY)
+        let size = (image.width(), image.height());
+        let surface = image.io_surf().map(|surface| surface.retained());
+
+        if let Some(surface) = surface
+            && self.held_with(surface) <= self.max_held
+        {
+            self.counts.passed_through += 1;
+            return sample_buf;
+        }
+
+        match self.copy(size, &sample_buf) {
+            Some(copy) => {
+                self.counts.copied += 1;
+                copy
+            }
+            None => {
+                self.counts.copy_failed += 1;
+                sample_buf
+            }
+        }
+    }
+
+    /// Surfaces of frames seen here that this process still uses, counting
+    /// `surface`.
+    ///
+    /// ScreenCaptureKit reuses a surface only once no pixel buffer in this
+    /// process wraps it, which is what the IOSurface use count tracks: frames
+    /// queued for or inside the writer keep it above zero, and it drops when
+    /// the writer releases a frame or a full queue drops one. Holding the
+    /// `IOSurfaceRef` alone leaves the use count and the stream alone
+    /// (measured: frames held 500 ms at 30 fps with a queue depth of 5
+    /// throttle delivery to 10 fps, surface refs held as long keep 30 fps).
+    fn held_with(&mut self, surface: arc::R<cidre::io::Surf>) -> usize {
+        let id = surface.id();
+        self.capture_surfaces
+            .retain(|known| known.id() != id && known.use_count() > 0);
+        self.capture_surfaces.push(surface);
+        self.capture_surfaces.len()
+    }
+
+    fn copy(
+        &mut self,
+        size: (usize, usize),
+        sample_buf: &cidre::cm::SampleBuf,
+    ) -> Option<arc::R<cidre::cm::SampleBuf>> {
+        let set_up = self.pool.as_ref().is_none_or(|pool| {
+            pool.size != size
+                || (pool.scaler.is_none() && pool.set_up_at.elapsed() >= FRAME_COPIER_RETRY)
         });
         if set_up {
             let scaler = screen_capture::FrameScaler::copier(size.0, size.1);
@@ -922,17 +1015,31 @@ impl FrameCopier {
                     "Could not set up the screen frame copy; recording capture frames directly"
                 );
             }
-            *copier = Some(Self {
+            self.pool = Some(FrameCopyPool {
                 size,
                 scaler,
                 set_up_at: std::time::Instant::now(),
             });
         }
-        copier
+        self.pool
             .as_ref()
-            .and_then(|c| c.scaler.as_ref())
-            .and_then(|scaler| scaler.scale_frame(&sample_buf))
-            .unwrap_or(sample_buf)
+            .and_then(|pool| pool.scaler.as_ref())
+            .and_then(|scaler| scaler.scale_frame(sample_buf))
+    }
+
+    fn log_totals(&self) {
+        let FrameCopyCounts {
+            passed_through,
+            copied,
+            copy_failed,
+        } = self.counts;
+        info!(
+            passed_through,
+            copied,
+            copy_failed,
+            max_held = self.max_held,
+            "Screen frames handed to the writer"
+        );
     }
 }
 
@@ -968,7 +1075,7 @@ impl VideoMuxer for AVFoundationMp4Muxer {
                 pressure.on_send();
             }
 
-            let sample_buf = FrameCopier::copy(&mut self.frame_copier, frame.sample_buf);
+            let sample_buf = self.frame_copier.prepare(frame.sample_buf);
             let send_result = state
                 .video_tx
                 .try_send(Some(VideoFrameMessage::Frame(sample_buf, timestamp)));
@@ -1643,46 +1750,364 @@ mod tests {
         cm::SampleBuf::with_image_buf(&buf, true, None, std::ptr::null(), &desc, &timing).unwrap()
     }
 
-    /// The writer must never hold the capture surface: it gets a different
-    /// pixel buffer with the same size and timing, also after a size change.
+    fn assert_copied(from: &cidre::cm::SampleBuf, to: &cidre::cm::SampleBuf, copied: bool) {
+        let (from, to) = (from.image_buf().unwrap(), to.image_buf().unwrap());
+        assert_eq!(!std::ptr::eq(from, to), copied);
+    }
+
+    /// With the copy forced, the writer never holds the capture surface: it
+    /// gets a different pixel buffer with the same size and timing, also
+    /// after a size change.
     #[test]
-    fn writer_gets_a_copy_of_each_screen_frame() {
-        let mut copier = None;
+    fn writer_gets_a_copy_of_each_screen_frame_when_forced() {
+        let mut copier = FrameCopier::new(5, true);
         for (index, (width, height)) in [(64, 48), (64, 48), (32, 16)].into_iter().enumerate() {
-            let source = screen_frame(width, height, index as i64);
-            let copy = FrameCopier::copy(&mut copier, source.clone());
-            let (from, to) = (source.image_buf().unwrap(), copy.image_buf().unwrap());
-            assert!(!std::ptr::eq(from, to), "frame {index} was not copied");
+            let source = capture_frame(&capture_surfaces(1, width, height)[0], index as i64);
+            let copy = copier.prepare(source.clone());
+            assert_copied(&source, &copy, true);
+            let to = copy.image_buf().unwrap();
             assert_eq!((to.width(), to.height()), (width, height));
             assert_eq!(copy.pts(), source.pts());
         }
+        assert_eq!(copier.counts.copied, 3);
+        assert_eq!(copier.counts.passed_through, 0);
+    }
+
+    /// Frames with no IOSurface cannot be tracked, so they are always copied.
+    #[test]
+    fn untracked_frames_are_copied() {
+        let mut copier = FrameCopier::new(8, false);
+        let source = screen_frame(64, 48, 0);
+        assert_copied(&source, &copier.prepare(source.clone()), true);
     }
 
     #[test]
     fn failed_copier_setup_is_retried() {
         let failed = |since: Duration| {
-            Some(FrameCopier {
+            let mut copier = FrameCopier::new(5, true);
+            copier.pool = Some(FrameCopyPool {
                 size: (64, 48),
                 scaler: None,
                 set_up_at: std::time::Instant::now().checked_sub(since).unwrap(),
-            })
+            });
+            copier
         };
         let source = screen_frame(64, 48, 0);
 
         let mut copier = failed(Duration::ZERO);
-        let frame = FrameCopier::copy(&mut copier, source.clone());
-        assert!(std::ptr::eq(
-            source.image_buf().unwrap(),
-            frame.image_buf().unwrap()
-        ));
+        assert_copied(&source, &copier.prepare(source.clone()), false);
+        assert_eq!(copier.counts.copy_failed, 1);
 
         let mut copier = failed(FRAME_COPIER_RETRY);
-        let frame = FrameCopier::copy(&mut copier, source.clone());
-        assert!(!std::ptr::eq(
-            source.image_buf().unwrap(),
-            frame.image_buf().unwrap()
-        ));
-        assert!(copier.unwrap().scaler.is_some());
+        assert_copied(&source, &copier.prepare(source.clone()), true);
+        assert!(copier.pool.unwrap().scaler.is_some());
+    }
+
+    /// Surfaces standing in for a ScreenCaptureKit pool. Like the real one,
+    /// a surface is free again once no pixel buffer in this process wraps it.
+    fn capture_surfaces(count: usize, width: usize, height: usize) -> Vec<arc::R<cidre::io::Surf>> {
+        use cidre::{cf, cv};
+        let io_props = cf::Dictionary::new();
+        let keys: [&cf::Type; 1] = [cv::pixel_buffer::keys::io_surf_props().as_ref()];
+        let values: [&cf::Type; 1] = [io_props.as_ref()];
+        let attrs = cf::Dictionary::with_keys_values(&keys, &values).unwrap();
+        (0..count)
+            .map(|_| {
+                let buf =
+                    cv::PixelBuf::new(width, height, cv::PixelFormat::_420V, Some(&attrs)).unwrap();
+                buf.io_surf().unwrap().retained()
+            })
+            .collect()
+    }
+
+    fn capture_frame(surface: &cidre::io::Surf, index: i64) -> arc::R<cidre::cm::SampleBuf> {
+        use cidre::{cm, cv};
+        let buf = cv::PixelBuf::with_io_surf(surface, None).unwrap();
+        let desc = cm::VideoFormatDesc::with_image_buf(&buf).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::new(1, 30),
+            pts: cm::Time::new(index, 30),
+            dts: cm::Time::invalid(),
+        };
+        cm::SampleBuf::with_image_buf(&buf, true, None, std::ptr::null(), &desc, &timing).unwrap()
+    }
+
+    struct WriterRun {
+        counts: FrameCopyCounts,
+        starved: u64,
+        most_capture_surfaces_in_writer: usize,
+    }
+
+    /// Delivers a frame from the next free capture surface each tick, as
+    /// ScreenCaptureKit does, and counts the ticks with no free surface. The
+    /// writer keeps each frame until `release_after(tick)` ticks later.
+    fn run_writer(
+        copier: &mut FrameCopier,
+        capture_queue_depth: usize,
+        ticks: u64,
+        release_after: impl Fn(u64) -> u64,
+    ) -> WriterRun {
+        let pool = capture_surfaces(capture_queue_depth, 64, 48);
+        let mut writer = std::collections::VecDeque::<(u64, arc::R<cidre::cm::SampleBuf>)>::new();
+        let mut starved = 0;
+        let mut most_capture_surfaces_in_writer = 0;
+        for tick in 0..ticks {
+            while writer
+                .front()
+                .is_some_and(|(release_at, _)| *release_at <= tick)
+            {
+                writer.pop_front();
+            }
+            let Some(surface) = pool.iter().find(|surface| surface.use_count() == 0) else {
+                starved += 1;
+                continue;
+            };
+            let frame = copier.prepare(capture_frame(surface, tick as i64));
+            let release_at = (tick + release_after(tick)).max(tick + 1);
+            writer.push_back((release_at, frame));
+            most_capture_surfaces_in_writer = most_capture_surfaces_in_writer.max(
+                pool.iter()
+                    .filter(|surface| surface.use_count() > 0)
+                    .count(),
+            );
+        }
+        WriterRun {
+            counts: copier.counts,
+            starved,
+            most_capture_surfaces_in_writer,
+        }
+    }
+
+    #[test]
+    fn frames_go_to_the_writer_uncopied_while_it_keeps_up() {
+        for depth in [3, 5, 8] {
+            let mut copier = FrameCopier::new(depth, false);
+            let run = run_writer(&mut copier, depth, 300, |_| 1);
+            assert_eq!(run.starved, 0, "depth {depth}");
+            assert_eq!(run.counts.passed_through, 300, "depth {depth}");
+            assert_eq!(run.counts.copied, 0, "depth {depth}");
+        }
+    }
+
+    /// A writer that holds frames for seconds at a time, as AVAssetWriter
+    /// does under load, never takes the capture surfaces ScreenCaptureKit
+    /// needs to keep delivering, and the copy stops once it catches up.
+    #[test]
+    fn a_lagging_writer_never_starves_screen_capture() {
+        let lagging = |tick: u64| match tick {
+            100..250 => 250 - tick + 30,
+            400..700 => 45,
+            _ => 1,
+        };
+        for depth in [3, 5, 8] {
+            let mut copier = FrameCopier::new(depth, false);
+            let run = run_writer(&mut copier, depth, 1000, lagging);
+            assert_eq!(run.starved, 0, "depth {depth}");
+            assert!(
+                run.most_capture_surfaces_in_writer <= depth - FREE_CAPTURE_SURFACES,
+                "depth {depth}: writer held {} capture surfaces",
+                run.most_capture_surfaces_in_writer
+            );
+            assert_eq!(run.counts.passed_through + run.counts.copied, 1000);
+            assert_eq!(run.counts.copy_failed, 0);
+            assert!(run.counts.copied > 0, "depth {depth}: nothing was copied");
+            assert!(
+                run.counts.passed_through > 400,
+                "depth {depth}: only {} frames went through uncopied",
+                run.counts.passed_through
+            );
+
+            let mut uncopied = FrameCopier::new(depth, false);
+            uncopied.max_held = depth;
+            let control = run_writer(&mut uncopied, depth, 1000, lagging);
+            assert!(
+                control.starved > 100,
+                "depth {depth}: the stall went unseen"
+            );
+        }
+    }
+
+    /// Runs against the real ScreenCaptureKit, so it needs screen recording
+    /// permission and content that changes on every frame (a spinning layer
+    /// in a window does). Run with
+    /// `cargo test -p cap-recording --lib screen_capture_kit -- --ignored --nocapture --test-threads=1`.
+    mod screen_capture_kit {
+        use super::*;
+        use cidre::sc;
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        const RUN: Duration = Duration::from_secs(4);
+
+        fn display_size() -> (usize, usize) {
+            let size = scap_targets::Display::primary()
+                .raw_handle()
+                .physical_size()
+                .unwrap();
+            (size.width() as usize, size.height() as usize)
+        }
+
+        async fn capture(fps: u32, on_frame: impl FnMut(arc::R<cidre::cm::SampleBuf>) + 'static) {
+            let (width, height) = display_size();
+            let config = scap_screencapturekit::StreamCfgBuilder::default()
+                .with_width(width)
+                .with_height(height)
+                .with_fps(fps as f32)
+                .with_queue_depth(screen_capture::capture_queue_depth(fps) as isize)
+                .build();
+            let mut on_frame = on_frame;
+            let content = sc::ShareableContent::current().await.unwrap();
+            let filter = scap_targets::Display::primary()
+                .raw_handle()
+                .as_content_filter(content)
+                .unwrap();
+            let capturer = scap_screencapturekit::Capturer::builder(filter, config)
+                .with_output_sample_buf_cb(move |frame| {
+                    if let scap_screencapturekit::Frame::Screen(frame) = frame {
+                        on_frame(frame.sample_buf().retained());
+                    }
+                })
+                .build()
+                .unwrap();
+            capturer.start().await.unwrap();
+            tokio::time::sleep(RUN).await;
+            capturer.stop().await.unwrap();
+        }
+
+        /// Frames delivered while a writer keeps every frame it gets for
+        /// `hold`, and what the copier did with them.
+        async fn lagging_writer(
+            fps: u32,
+            hold: Duration,
+            max_held: Option<usize>,
+        ) -> (u64, FrameCopyCounts) {
+            let (writer_tx, writer_rx) = mpsc::channel::<(Instant, arc::R<cidre::cm::SampleBuf>)>();
+            let writer = std::thread::spawn(move || {
+                while let Ok((received, frame)) = writer_rx.recv() {
+                    std::thread::sleep(hold.saturating_sub(received.elapsed()));
+                    drop(frame);
+                }
+            });
+            let result = Arc::new(Mutex::new((0, FrameCopyCounts::default())));
+            let mut copier = FrameCopier::new(screen_capture::capture_queue_depth(fps), false);
+            if let Some(max_held) = max_held {
+                copier.max_held = max_held;
+            }
+            let frame_result = result.clone();
+            capture(fps, move |frame| {
+                let frame = copier.prepare(frame);
+                let _ = writer_tx.send((Instant::now(), frame));
+                let mut result = frame_result.lock().unwrap();
+                result.0 += 1;
+                result.1 = copier.counts;
+            })
+            .await;
+            writer.join().unwrap();
+            *result.lock().unwrap()
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "needs screen recording permission and a screen that changes every frame"]
+        async fn a_lagging_writer_never_starves_screen_capture_kit() {
+            let fps = 30;
+            let depth = screen_capture::capture_queue_depth(fps);
+            let hold = Duration::from_millis(500);
+            let (keeping_up, _) = lagging_writer(fps, Duration::ZERO, None).await;
+            let (adaptive, counts) = lagging_writer(fps, hold, None).await;
+            let (uncopied, _) = lagging_writer(fps, hold, Some(depth)).await;
+            println!(
+                "{fps} fps, queue depth {depth}, writer holds frames {hold:?}, frames in {RUN:?}: \
+                 writer keeping up {keeping_up}, adaptive copy {adaptive} {counts:?}, \
+                 never copied {uncopied}"
+            );
+            assert!(keeping_up >= u64::from(fps) * RUN.as_secs() * 9 / 10);
+            assert!(adaptive >= keeping_up * 9 / 10);
+            assert!(counts.copied > 0 && counts.passed_through > 0);
+            assert!(uncopied <= keeping_up * 6 / 10);
+        }
+
+        fn cpu_time() -> Duration {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+            let usage = unsafe { usage.assume_init() };
+            let time = |t: libc::timeval| {
+                Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
+            };
+            time(usage.ru_utime) + time(usage.ru_stime)
+        }
+
+        /// What the real AVAssetWriter leaves to copy at the display's own
+        /// size, against copying every frame.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "needs screen recording permission and a screen that changes every frame"]
+        async fn real_writer_frame_copies() {
+            let (width, height) = display_size();
+            let fps_runs: Vec<u32> = std::env::var("CAP_FRAME_COPY_TEST_FPS")
+                .ok()
+                .and_then(|fps| fps.split(',').map(|fps| fps.parse().ok()).collect())
+                .unwrap_or_else(|| vec![30, 60]);
+            for fps in fps_runs {
+                for always_copy in [true, false] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let info = VideoInfo::from_raw(
+                        cap_media_info::RawVideoFormat::Nv12,
+                        width as u32,
+                        height as u32,
+                        fps,
+                    );
+                    let mut muxer = <AVFoundationMp4Muxer as Muxer>::setup(
+                        AVFoundationMp4MuxerConfig::default(),
+                        directory.path().join("display.mp4"),
+                        Some(info),
+                        None,
+                        Arc::new(AtomicBool::new(false)),
+                        &mut TaskPool::default(),
+                    )
+                    .await
+                    .unwrap();
+                    muxer.frame_copier =
+                        FrameCopier::new(screen_capture::capture_queue_depth(fps), always_copy);
+                    let muxer = Arc::new(Mutex::new(muxer));
+                    let frame_muxer = muxer.clone();
+                    let in_muxer = Arc::new(Mutex::new((0u64, Duration::ZERO)));
+                    let frame_in_muxer = in_muxer.clone();
+                    let mut first_pts = None;
+                    let cpu_at_start = cpu_time();
+                    capture(fps, move |sample_buf| {
+                        let pts = sample_buf.pts();
+                        let first = *first_pts.get_or_insert(pts.as_secs());
+                        let timestamp = Duration::from_secs_f64((pts.as_secs() - first).max(0.0));
+                        let frame = screen_capture::VideoFrame {
+                            sample_buf,
+                            timestamp: Timestamp::Instant(Instant::now()),
+                            capture: None,
+                        };
+                        let started = Instant::now();
+                        frame_muxer
+                            .lock()
+                            .unwrap()
+                            .send_video_frame(frame, timestamp)
+                            .unwrap();
+                        let mut in_muxer = frame_in_muxer.lock().unwrap();
+                        in_muxer.0 += 1;
+                        in_muxer.1 += started.elapsed();
+                    })
+                    .await;
+                    let cpu = cpu_time().saturating_sub(cpu_at_start);
+                    let mut muxer = muxer.lock().unwrap();
+                    let counts = muxer.frame_copier.counts;
+                    muxer.finish(RUN).unwrap().unwrap();
+                    let (frames, time_in_muxer) = *in_muxer.lock().unwrap();
+                    println!(
+                        "{width}x{height} {fps} fps always_copy={always_copy}: {frames} frames, \
+                         {counts:?}, send_video_frame {:?}/frame, process CPU {cpu:?} over {RUN:?}",
+                        time_in_muxer / frames.max(1) as u32
+                    );
+                    assert_eq!(counts.passed_through + counts.copied, frames);
+                    assert_eq!(counts.copy_failed, 0);
+                }
+            }
+        }
     }
 
     /// The writers behind a resumed Studio segment that got no screen frame

@@ -120,11 +120,10 @@ fn stream_settings(
     captures_window: bool,
     crop_bounds: Option<super::CropBounds>,
 ) -> arc::R<sc::StreamCfg> {
-    let max_queue_depth = get_max_queue_depth();
-    let queue_depth = ((config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
+    let queue_depth = capture_queue_depth(config.fps) as isize;
     debug!(
         queue_depth,
-        max_queue_depth,
+        max_queue_depth = get_max_queue_depth(),
         ?crop_bounds,
         "Screen capture queue depth"
     );
@@ -334,6 +333,11 @@ fn get_screen_buffer_size() -> usize {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(15)
+}
+
+/// The surfaces ScreenCaptureKit gives a stream at this frame rate.
+pub(crate) fn capture_queue_depth(fps: u32) -> usize {
+    ((fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, get_max_queue_depth().max(3)) as usize
 }
 
 fn get_max_queue_depth() -> isize {
