@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::Write as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::UNIX_EPOCH,
 };
@@ -17,6 +18,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::items::{Item, ItemKey, ItemKind};
+use super::load::Scan;
 
 pub const BARS: usize = 64;
 const CACHE_FILE: &str = "library-visuals.json";
@@ -603,35 +605,83 @@ pub fn apply(
     visuals: &HashMap<ItemKey, Visual>,
     previous: &HashMap<ItemKey, Visual>,
 ) -> bool {
-    fn take<T: Clone + PartialEq>(
-        field: &mut Option<T>,
-        old: Option<&Option<T>>,
-        new: &Option<T>,
-    ) -> bool {
-        let from_old = old.is_some_and(|old| old.is_some() && old == field);
-        if (field.is_none() || from_old) && field != new && (new.is_some() || from_old) {
-            *field = new.clone();
-            return true;
-        }
-        false
-    }
     let mut changed = false;
     for item in items {
-        let Some(v) = visuals.get(&item.key) else {
-            continue;
-        };
-        let old = previous.get(&item.key);
-        changed |= take(
-            &mut item.duration_ms,
-            old.map(|o| &o.duration_ms),
-            &v.duration_ms,
-        );
-        changed |= take(&mut item.excerpt, old.map(|o| &o.excerpt), &v.excerpt);
-        if item.kind == ItemKind::Recording {
-            changed |= take(&mut item.thumbnail, old.map(|o| &o.frame), &v.frame);
+        if let Some(update) = item_update(item, visuals, previous) {
+            update.apply(item);
+            changed = true;
         }
     }
     changed
+}
+
+pub(super) fn apply_to_scan(
+    scan: &mut Rc<Scan>,
+    visuals: &HashMap<ItemKey, Visual>,
+    previous: &HashMap<ItemKey, Visual>,
+) -> bool {
+    let Some((index, update)) = scan.items.iter().enumerate().find_map(|(index, item)| {
+        item_update(item, visuals, previous).map(|update| (index, update))
+    }) else {
+        return false;
+    };
+    // A metadata update must invalidate weak scan references held by speaker-name jobs.
+    let items = &mut Rc::make_mut(scan).items;
+    update.apply(&mut items[index]);
+    apply(&mut items[index + 1..], visuals, previous);
+    true
+}
+
+struct ItemUpdate<'a> {
+    duration: Option<&'a Option<u64>>,
+    excerpt: Option<&'a Option<String>>,
+    thumbnail: Option<&'a Option<PathBuf>>,
+}
+
+impl ItemUpdate<'_> {
+    fn apply(self, item: &mut Item) {
+        if let Some(duration) = self.duration {
+            item.duration_ms = *duration;
+        }
+        if let Some(excerpt) = self.excerpt {
+            item.excerpt.clone_from(excerpt);
+        }
+        if let Some(thumbnail) = self.thumbnail {
+            item.thumbnail.clone_from(thumbnail);
+        }
+    }
+}
+
+fn item_update<'a>(
+    item: &Item,
+    visuals: &'a HashMap<ItemKey, Visual>,
+    previous: &HashMap<ItemKey, Visual>,
+) -> Option<ItemUpdate<'a>> {
+    fn replacement<'a, T: PartialEq>(
+        field: &Option<T>,
+        old: Option<&Option<T>>,
+        new: &'a Option<T>,
+    ) -> Option<&'a Option<T>> {
+        (field != new && (field.is_none() || old == Some(field))).then_some(new)
+    }
+    let new = visuals.get(&item.key)?;
+    let old = previous.get(&item.key);
+    let duration = replacement(
+        &item.duration_ms,
+        old.map(|o| &o.duration_ms),
+        &new.duration_ms,
+    );
+    let excerpt = replacement(&item.excerpt, old.map(|o| &o.excerpt), &new.excerpt);
+    let thumbnail = if item.kind == ItemKind::Recording {
+        replacement(&item.thumbnail, old.map(|o| &o.frame), &new.frame)
+    } else {
+        None
+    };
+    (duration.is_some() || excerpt.is_some() || thumbnail.is_some()).then_some(ItemUpdate {
+        duration,
+        excerpt,
+        thumbnail,
+    })
 }
 
 /// A made-up waveform for seeded items (screenshots and benchmarks): speech
@@ -749,6 +799,51 @@ fn rasterize(wave: &Wave, w: f32, h: f32, ink: gpui::Hsla) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_batches_keep_the_scan_until_metadata_changes() {
+        let key = ItemKey::Path("recording.cap".into());
+        let item = Item::new(
+            key.clone(),
+            ItemKind::Recording,
+            "Recording",
+            chrono::DateTime::UNIX_EPOCH,
+            Default::default(),
+        );
+        let mut scan = Rc::new(Scan {
+            items: vec![item],
+            ..Scan::default()
+        });
+        let original = Rc::downgrade(&scan);
+        let mut found = HashMap::from([(
+            key.clone(),
+            Visual {
+                wave: Some(seed_wave(1)),
+                ..Visual::default()
+            },
+        )]);
+        assert!(!apply_to_scan(&mut scan, &found, &HashMap::new()));
+        assert!(original.ptr_eq(&Rc::downgrade(&scan)));
+
+        let visual = found.get_mut(&key).unwrap();
+        visual.duration_ms = Some(1500);
+        visual.frame = Some("preview.png".into());
+        assert!(apply_to_scan(&mut scan, &found, &HashMap::new()));
+        assert!(original.upgrade().is_none());
+        assert_eq!(scan.items[0].duration_ms, Some(1500));
+        assert_eq!(scan.items[0].thumbnail, Some("preview.png".into()));
+
+        let shared = scan.clone();
+        let mut replacement = found.clone();
+        let visual = replacement.get_mut(&key).unwrap();
+        visual.duration_ms = Some(2700);
+        visual.frame = None;
+        assert!(apply_to_scan(&mut scan, &replacement, &found));
+        assert!(!Rc::ptr_eq(&scan, &shared));
+        assert_eq!(shared.items[0].duration_ms, Some(1500));
+        assert_eq!(scan.items[0].duration_ms, Some(2700));
+        assert_eq!(scan.items[0].thumbnail, None);
+    }
 
     #[test]
     fn a_wave_survives_the_cache_text() {

@@ -1256,13 +1256,9 @@ impl LibraryWindow {
             return;
         }
         drop(current);
-        let Some(items) = with_people(&self.scan.items, names) else {
-            return;
-        };
-        let mut next = (*self.scan).clone();
-        next.items = items;
-        self.scan = Rc::new(next);
-        self.reevaluate(cx);
+        if apply_people(&mut self.scan, names) {
+            self.reevaluate(cx);
+        }
     }
 
     fn load_up_next(&mut self, cx: &mut Context<Self>) {
@@ -1395,11 +1391,9 @@ impl LibraryWindow {
         if found.is_empty() {
             return;
         }
-        let mut next = (*self.scan).clone();
-        let changed = visuals::apply(&mut next.items, &found, &self.visuals);
+        let changed = visuals::apply_to_scan(&mut self.scan, &found, &self.visuals);
         self.visuals.extend(found);
         if changed {
-            self.scan = Rc::new(next);
             self.reevaluate(cx);
         }
         cx.notify();
@@ -4524,29 +4518,26 @@ impl Render for LibraryWindow {
     }
 }
 
-/// The items with the speaker names their transcripts give now: names an
-/// earlier read gave are replaced, so a renamed speaker leaves search and
-/// smart folders under the old name, and names from a meeting's saved guests
-/// and attendees stay. `None` when nothing changes: after a rescan that
-/// found nothing new, nothing is copied.
-fn with_people(items: &[Item], names: &HashMap<String, Vec<String>>) -> Option<Vec<Item>> {
+/// Replace transcript names without changing saved guests and attendees.
+/// Leave the scan and its weak references intact if nothing changed.
+fn apply_people(scan: &mut Rc<Scan>, names: &HashMap<String, Vec<String>>) -> bool {
     let heard = |item: &Item| match &item.key {
         items::ItemKey::Doc(id) => names.get(id),
         _ => None,
     };
-    if !items
+    if !scan
+        .items
         .iter()
         .any(|item| heard(item).is_some_and(|found| item.heard_differs(found)))
     {
-        return None;
+        return false;
     }
-    let mut next = items.to_vec();
-    for item in &mut next {
+    for item in &mut Rc::make_mut(scan).items {
         if let Some(found) = heard(item) {
             item.set_heard(found);
         }
     }
-    Some(next)
+    true
 }
 
 #[cfg(test)]
@@ -4663,12 +4654,21 @@ mod save_tests {
                 ..Default::default()
             },
         );
-        let first = with_people(&[item], &people::index(&docs, &cache)).unwrap();
-        assert_eq!(first[0].people, ["Ana Ruiz", "Alex"]);
+        let mut scan = Rc::new(Scan {
+            items: vec![item],
+            ..Scan::default()
+        });
+        assert!(apply_people(&mut scan, &people::index(&docs, &cache)));
+        assert_eq!(scan.items[0].people, ["Ana Ruiz", "Alex"]);
 
         append_jsonl(&transcript, &[named("Sam")]).unwrap();
         let names = people::index(&docs, &cache);
-        let renamed = with_people(&first, &names).unwrap();
+        let previous = Rc::downgrade(&scan);
+        let storage = scan.items.as_ptr();
+        assert!(apply_people(&mut scan, &names));
+        assert!(previous.upgrade().is_none());
+        assert_eq!(scan.items.as_ptr(), storage);
+        let renamed = &scan.items;
         assert_eq!(renamed[0].people, ["Ana Ruiz", "Sam"]);
         assert!(!renamed[0].matches_query("alex"));
         assert!(renamed[0].matches_query("sam") && renamed[0].matches_query("ana"));
@@ -4682,7 +4682,7 @@ mod save_tests {
             let none = |_: &str, _: &Item| false;
             rules::evaluate_all(
                 std::slice::from_ref(&folder),
-                &renamed,
+                renamed,
                 &EvalContext {
                     today: Utc::now().date_naive(),
                     local_day: &utc_day,
@@ -4695,7 +4695,9 @@ mod save_tests {
         assert!(speaker("alex").is_empty());
         assert_eq!(speaker("sam"), vec![0]);
         assert_eq!(speaker("ana"), vec![0]);
-        assert!(with_people(&renamed, &names).is_none(), "nothing changed");
+        let current = Rc::downgrade(&scan);
+        assert!(!apply_people(&mut scan, &names), "nothing changed");
+        assert!(current.ptr_eq(&Rc::downgrade(&scan)));
     }
 
     #[test]
