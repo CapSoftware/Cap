@@ -39,16 +39,54 @@ fn plausible_cursor_time(time_ms: f64) -> bool {
     time_ms.is_finite() && time_ms.abs() <= MAX_CURSOR_EVENT_MS
 }
 
-fn bounded_cursor_events(cursor: &CursorEvents) -> std::borrow::Cow<'_, CursorEvents> {
-    if cursor
-        .moves
-        .iter()
-        .all(|event| plausible_cursor_time(event.time_ms))
-        && cursor
-            .clicks
-            .iter()
-            .all(|event| plausible_cursor_time(event.time_ms))
-    {
+struct CursorInputInfo {
+    event_order: CursorEventOrder,
+    plausible_times: bool,
+}
+
+fn cursor_input_info(cursor: &CursorEvents) -> CursorInputInfo {
+    let mut moves_sorted = true;
+    let mut clicks_sorted = true;
+    let mut visibility_breaks = false;
+    let mut plausible_times = true;
+    let mut previous_move: Option<f64> = None;
+    for event in &cursor.moves {
+        if let Some(previous) = previous_move {
+            moves_sorted &= matches!(
+                previous.partial_cmp(&event.time_ms),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            );
+        }
+        previous_move = Some(event.time_ms);
+        visibility_breaks |= event.is_visibility_break();
+        plausible_times &= plausible_cursor_time(event.time_ms);
+    }
+    let mut previous_click: Option<f64> = Some(f64::NEG_INFINITY);
+    for click in &cursor.clicks {
+        if let Some(previous) = previous_click {
+            clicks_sorted &= matches!(
+                previous.partial_cmp(&click.time_ms),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            );
+        }
+        previous_click = Some(click.time_ms);
+        plausible_times &= plausible_cursor_time(click.time_ms);
+    }
+    CursorInputInfo {
+        event_order: CursorEventOrder {
+            moves: moves_sorted,
+            clicks: clicks_sorted,
+            visibility_breaks,
+        },
+        plausible_times,
+    }
+}
+
+fn bounded_cursor_events(
+    cursor: &CursorEvents,
+    plausible_times: bool,
+) -> std::borrow::Cow<'_, CursorEvents> {
+    if plausible_times {
         return std::borrow::Cow::Borrowed(cursor);
     }
     std::borrow::Cow::Owned(CursorEvents {
@@ -471,6 +509,7 @@ pub struct PrecomputedCursorTimeline {
     has_smoothing: bool,
     hover_changes_ms: Arc<[f64]>,
     variants: Mutex<Vec<CursorTimelineVariant>>,
+    until_secs: f32,
 }
 
 /// Times (recording ms) where the UI under the pointer visibly changed, found
@@ -554,8 +593,29 @@ impl PrecomputedCursorTimeline {
         anchors: CursorAnchors,
         hover_changes_ms: &[f64],
     ) -> Self {
-        let event_order = CursorEventOrder::new(cursor);
-        let bounded = bounded_cursor_events(cursor);
+        Self::new_with_anchors_until(
+            cursor,
+            smoothing,
+            click_spring,
+            anchors,
+            hover_changes_ms,
+            f32::INFINITY,
+        )
+    }
+
+    pub(crate) fn new_with_anchors_until(
+        cursor: &CursorEvents,
+        smoothing: Option<SpringMassDamperSimulationConfig>,
+        click_spring: Option<ClickSpringConfig>,
+        anchors: CursorAnchors,
+        hover_changes_ms: &[f64],
+        until_secs: f32,
+    ) -> Self {
+        let CursorInputInfo {
+            event_order,
+            plausible_times,
+        } = cursor_input_info(cursor);
+        let bounded = bounded_cursor_events(cursor, plausible_times);
         if bounded.moves.is_empty() || smoothing.is_none() {
             return Self {
                 visible_spans: Vec::new(),
@@ -566,6 +626,7 @@ impl PrecomputedCursorTimeline {
                 has_smoothing: false,
                 hover_changes_ms: hover_changes_ms.into(),
                 variants: Mutex::new(Vec::new()),
+                until_secs,
             };
         }
 
@@ -585,7 +646,7 @@ impl PrecomputedCursorTimeline {
                 .collect();
             &hover_changes
         };
-        let prepare = |cursor: &CursorEvents, hover_changes_ms: &[f64]| {
+        let prepare = |cursor: &CursorEvents, hover_changes_ms: &[f64], until_ms: Option<f64>| {
             let filtered_moves = filter_cursor_shake(&cursor.moves);
             let prepared_moves = decimate_cursor_moves(filtered_moves.as_ref());
             if anchors.follow == cap_project::CursorFollow::Trailing {
@@ -597,6 +658,7 @@ impl PrecomputedCursorTimeline {
                     smoothing_config,
                     anchors.interaction,
                     if anchors.hover { hover_changes_ms } else { &[] },
+                    until_ms,
                 )
             } else if anchors.interaction {
                 let with_drag_samples = keep_drag_samples(&cursor.moves, &cursor.clicks);
@@ -608,6 +670,7 @@ impl PrecomputedCursorTimeline {
                     smoothing_config,
                     click_spring,
                     if anchors.hover { hover_changes_ms } else { &[] },
+                    until_ms,
                 )
             } else {
                 build_smoothed_timeline(
@@ -615,16 +678,65 @@ impl PrecomputedCursorTimeline {
                     prepared_moves.as_ref(),
                     smoothing_config,
                     click_spring,
+                    until_ms,
                 )
             }
         };
+        let sim_until_ms = until_secs
+            .is_finite()
+            .then(|| f64::from(until_secs.max(0.0)) * 1000.0 + 2.0 * SIMULATION_STEP_MS + 1.0);
         let (built, visible_spans) = if event_order.visibility_breaks {
             (
                 SmoothedTimeline::default(),
-                build_visible_spans(cursor, hover_changes_ms, prepare),
+                build_visible_spans(cursor, hover_changes_ms, sim_until_ms, prepare),
             )
+        } else if let Some(sim_until_ms) = sim_until_ms
+            && event_order.moves
+            && event_order.clicks
+        {
+            let full_end_ms = cursor.moves.last().map_or(0.0, |event| event.time_ms).max(
+                cursor
+                    .clicks
+                    .last()
+                    .map_or(f64::NEG_INFINITY, |click| click.time_ms),
+            );
+            let lag_ms = max_smoothing_lag_ms(smoothing_config, click_spring);
+            let lookahead_ms = lag_ms.max(500.0).max(0.0);
+            let mut window_end_ms = sim_until_ms + lookahead_ms + 2500.0;
+            loop {
+                if window_end_ms >= full_end_ms || !window_end_ms.is_finite() {
+                    break (
+                        prepare(cursor, hover_changes_ms, Some(sim_until_ms)),
+                        Vec::new(),
+                    );
+                }
+                let windowed = cursor_prefix(cursor, window_end_ms);
+                if windowed.moves.is_empty() {
+                    break (
+                        prepare(cursor, hover_changes_ms, Some(sim_until_ms)),
+                        Vec::new(),
+                    );
+                }
+                if window_group_needs_more(
+                    &windowed,
+                    hover_changes_ms,
+                    smoothing_config,
+                    anchors,
+                    sim_until_ms,
+                    window_end_ms,
+                ) {
+                    window_end_ms *= 2.0;
+                    continue;
+                }
+                let hover = hover_changes_ms
+                    .iter()
+                    .copied()
+                    .filter(|&time| time <= window_end_ms)
+                    .collect::<Vec<_>>();
+                break (prepare(&windowed, &hover, Some(sim_until_ms)), Vec::new());
+            }
         } else {
-            (prepare(cursor, hover_changes_ms), Vec::new())
+            (prepare(cursor, hover_changes_ms, sim_until_ms), Vec::new())
         };
 
         Self {
@@ -636,6 +748,7 @@ impl PrecomputedCursorTimeline {
             has_smoothing: true,
             hover_changes_ms: hover_changes_ms.into(),
             variants: Mutex::new(Vec::new()),
+            until_secs,
         }
     }
 
@@ -646,17 +759,30 @@ impl PrecomputedCursorTimeline {
         hover_changes_ms: &[f64],
         project: &ProjectConfiguration,
     ) -> Self {
-        let smoothing = (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
-            tension: project.cursor.tension,
-            mass: project.cursor.mass,
-            friction: project.cursor.friction,
+        Self::from_project_until(cursor, hover_changes_ms, project, f32::INFINITY)
+    }
+
+    /// Builds only the samples needed for queries up to `until_secs`; queries
+    /// past that horizon are not defined.
+    pub fn from_project_until(
+        cursor: &CursorEvents,
+        hover_changes_ms: &[f64],
+        project: &ProjectConfiguration,
+        until_secs: f32,
+    ) -> Self {
+        let config = &project.cursor;
+        let smoothing = (!config.raw).then_some(SpringMassDamperSimulationConfig {
+            tension: config.tension,
+            mass: config.mass,
+            friction: config.friction,
         });
-        Self::new_with_anchors(
+        Self::new_with_anchors_until(
             cursor,
             smoothing,
-            Some(project.cursor.click_spring_config()),
-            CursorAnchors::from_config(&project.cursor),
+            Some(config.click_spring_config()),
+            CursorAnchors::from_config(config),
             hover_changes_ms,
+            until_secs,
         )
     }
 
@@ -686,12 +812,13 @@ impl PrecomputedCursorTimeline {
             return timeline;
         }
 
-        let timeline = Arc::new(Self::new_with_anchors(
+        let timeline = Arc::new(Self::new_with_anchors_until(
             cursor,
             Some(smoothing),
             Some(click_spring),
             anchors,
             &self.hover_changes_ms,
+            self.until_secs,
         ));
         if variants.len() == CURSOR_VARIANT_CACHE_CAPACITY {
             variants.remove(0);
@@ -739,6 +866,105 @@ impl PrecomputedCursorTimeline {
     }
 }
 
+fn cursor_prefix(cursor: &CursorEvents, end_ms: f64) -> CursorEvents {
+    let moves_end = cursor
+        .moves
+        .partition_point(|event| event.time_ms <= end_ms);
+    let clicks_end = cursor
+        .clicks
+        .partition_point(|event| event.time_ms <= end_ms);
+    CursorEvents {
+        moves: cursor.moves[..moves_end].to_vec(),
+        clicks: cursor.clicks[..clicks_end].to_vec(),
+    }
+}
+
+fn max_smoothing_lag_ms(
+    smoothing: SpringMassDamperSimulationConfig,
+    click_spring: Option<ClickSpringConfig>,
+) -> f64 {
+    let snappy = click_spring
+        .map(|config| SpringMassDamperSimulationConfig {
+            tension: config.tension,
+            mass: config.mass,
+            friction: config.friction,
+        })
+        .unwrap_or(DEFAULT_CLICK_SPRING);
+    spring_lag_ms(&smoothing)
+        .max(spring_lag_ms(&snappy))
+        .max(0.0)
+}
+
+fn window_group_needs_more(
+    cursor: &CursorEvents,
+    hover_changes_ms: &[f64],
+    smoothing: SpringMassDamperSimulationConfig,
+    anchors: CursorAnchors,
+    until_ms: f64,
+    window_end_ms: f64,
+) -> bool {
+    if !anchors.interaction {
+        return false;
+    }
+    let Some(first) = cursor.moves.first() else {
+        return false;
+    };
+    let start_ms = first.time_ms;
+    let end_time_ms = if anchors.follow == cap_project::CursorFollow::Trailing {
+        cursor
+            .moves
+            .last()
+            .map_or(start_ms, |event| event.time_ms)
+            .max(
+                cursor
+                    .clicks
+                    .iter()
+                    .map(|click| click.time_ms)
+                    .filter(|time| time.is_finite())
+                    .fold(f64::NEG_INFINITY, f64::max),
+            )
+    } else {
+        cursor.moves.last().map_or(start_ms, |event| event.time_ms)
+    };
+    if !start_ms.is_finite() || !end_time_ms.is_finite() {
+        return true;
+    }
+    let mut points: Vec<f64> = interaction_anchors(cursor, start_ms, end_time_ms)
+        .into_iter()
+        .map(|anchor| anchor.time_ms)
+        .collect();
+    if anchors.hover {
+        points.extend(
+            hover_changes_ms
+                .iter()
+                .copied()
+                .filter(|&time| time >= start_ms && time <= end_time_ms),
+        );
+    }
+    if points.is_empty() {
+        return false;
+    }
+    points.sort_by(f64::total_cmp);
+    let edge_ms = window_end_ms - ANCHOR_GROUP_GAP_MS - 1.0;
+    if points[points.len() - 1] <= edge_ms {
+        return false;
+    }
+    let mut group_start = points.len() - 1;
+    while group_start > 0 && points[group_start] - points[group_start - 1] <= ANCHOR_GROUP_GAP_MS {
+        group_start -= 1;
+    }
+    let cutoff_ms = if anchors.follow == cap_project::CursorFollow::Trailing {
+        trailing::plan_cutoff_ms(until_ms)
+    } else {
+        let base_lead_ms = spring_lag_ms(&smoothing);
+        let longest_ramp_in_ms = base_lead_ms
+            * (1.0 - 1.0 / ANCHOR_SPEED_LEVELS[ANCHOR_SPEED_LEVELS.len() - 1])
+            / ANCHOR_LEAD_DECAY_PER_MS;
+        until_ms + longest_ramp_in_ms.max(0.0)
+    };
+    points[group_start] <= cutoff_ms
+}
+
 struct VisibleCursorSpan {
     start_ms: f64,
     end_ms: f64,
@@ -750,7 +976,8 @@ struct VisibleCursorSpan {
 fn build_visible_spans(
     cursor: &CursorEvents,
     hover_changes_ms: &[f64],
-    prepare: impl Fn(&CursorEvents, &[f64]) -> SmoothedTimeline,
+    until_ms: Option<f64>,
+    prepare: impl Fn(&CursorEvents, &[f64], Option<f64>) -> SmoothedTimeline,
 ) -> Vec<VisibleCursorSpan> {
     let mut moves: Vec<_> = cursor.moves.iter().collect();
     let mut clicks: Vec<_> = cursor.clicks.iter().collect();
@@ -773,6 +1000,11 @@ fn build_visible_spans(
         } else {
             first.time_ms
         };
+        if let Some(until_ms) = until_ms
+            && start_ms > until_ms
+        {
+            break;
+        }
         let clicks = &clicks[clicks.partition_point(|event| event.time_ms < start_ms)
             ..clicks.partition_point(|event| event.time_ms < end_ms)];
         let hover = &hover[hover.partition_point(|&time| time < start_ms)
@@ -794,7 +1026,15 @@ fn build_visible_spans(
                 .collect(),
         };
         let local_hover: Vec<_> = hover.iter().map(|time| time - start_ms).collect();
-        let mut timeline = prepare(&events, &local_hover);
+        let local_until = until_ms.map(|until_ms| {
+            let horizon = (until_ms - start_ms).max(0.0);
+            if end_ms.is_finite() {
+                horizon.min((end_ms - start_ms).max(0.0) + 2.0 * SIMULATION_STEP_MS + 1.0)
+            } else {
+                horizon
+            }
+        });
+        let mut timeline = prepare(&events, &local_hover, local_until);
         if index != 0
             && let Some(initial) = timeline.events.first_mut()
         {
@@ -863,6 +1103,7 @@ fn build_smoothed_timeline(
     moves: &[CursorMoveEvent],
     smoothing_config: SpringMassDamperSimulationConfig,
     click_spring: Option<ClickSpringConfig>,
+    until_ms: Option<f64>,
 ) -> SmoothedTimeline {
     if moves.is_empty() {
         return SmoothedTimeline {
@@ -884,8 +1125,9 @@ fn build_smoothed_timeline(
 
     let end_time_ms = moves.last().unwrap().time_ms;
     let settle_deadline = end_time_ms + SPRING_SETTLE_TIMEOUT_MS;
+    let sim_deadline = until_ms.map_or(settle_deadline, |until| settle_deadline.min(until));
 
-    let capacity = ((settle_deadline / SIMULATION_STEP_MS).ceil() as usize) + 2;
+    let capacity = ((sim_deadline / SIMULATION_STEP_MS).ceil().max(0.0) as usize) + 2;
     let mut events = Vec::with_capacity(capacity);
     let mut target_hint: usize = 0;
     let mut cid_hint: usize = 0;
@@ -901,7 +1143,7 @@ fn build_smoothed_timeline(
     let mut t_ms = SIMULATION_STEP_MS;
     let mut lead_ms = spring_lag_ms(&smoothing_config);
 
-    while t_ms <= settle_deadline {
+    while t_ms <= settle_deadline && until_ms.is_none_or(|until| t_ms <= until) {
         let clamped_t = t_ms.min(end_time_ms);
 
         context.advance_to(t_ms);
@@ -1481,6 +1723,7 @@ fn build_anchored_timeline(
     smoothing_config: SpringMassDamperSimulationConfig,
     click_spring: Option<ClickSpringConfig>,
     hover_changes_ms: &[f64],
+    until_ms: Option<f64>,
 ) -> SmoothedTimeline {
     if moves.is_empty() {
         return SmoothedTimeline {
@@ -1537,7 +1780,8 @@ fn build_anchored_timeline(
     };
 
     let settle_deadline = end_time_ms + SPRING_SETTLE_TIMEOUT_MS;
-    let capacity = ((settle_deadline / SIMULATION_STEP_MS).ceil() as usize) + 2;
+    let sim_deadline = until_ms.map_or(settle_deadline, |until| settle_deadline.min(until));
+    let capacity = ((sim_deadline / SIMULATION_STEP_MS).ceil().max(0.0) as usize) + 2;
     let mut events = Vec::with_capacity(capacity);
     let mut cursor_ids = CursorIdIndex::new();
     let mut cid_hint: usize = 0;
@@ -1552,8 +1796,12 @@ fn build_anchored_timeline(
     let mut next_group = 0;
 
     loop {
+        let t_ms = AnchoredPlanner::step_time(state.step + 1);
+        if t_ms > settle_deadline || until_ms.is_some_and(|until| t_ms > until) {
+            break;
+        }
         while let Some(group) = groups.get(next_group)
-            && AnchoredPlanner::step_time(state.step + 1) > group.start_ms - longest_ramp_in_ms
+            && t_ms > group.start_ms - longest_ramp_in_ms
         {
             if let Some(bump) =
                 planner.choose_speed(&state, &schedule, group, &anchors, base_lead_ms)
@@ -1561,11 +1809,6 @@ fn build_anchored_timeline(
                 schedule.push(bump);
             }
             next_group += 1;
-        }
-
-        let t_ms = AnchoredPlanner::step_time(state.step + 1);
-        if t_ms > settle_deadline {
-            break;
         }
         planner.advance(&mut state, schedule.scale_at(t_ms, None));
 
@@ -3085,7 +3328,8 @@ mod tests {
                 for click_spring in [None, Some(ClickSpringConfig::default())] {
                     let expected =
                         linear_build_smoothed_timeline(&cursor, &moves, config, click_spring);
-                    let actual = build_smoothed_timeline(&cursor, &moves, config, click_spring);
+                    let actual =
+                        build_smoothed_timeline(&cursor, &moves, config, click_spring, None);
                     assert_timeline_bits(&expected, &actual.events, &actual.cursor_ids);
                     for index in 0..=500 {
                         let query = index as f64 * 17.137;
@@ -3174,7 +3418,7 @@ mod tests {
                 linear_build_smoothed_timeline(&cursor, &moves, DEFAULT_CLICK_SPRING, None);
             let baseline_time = started.elapsed();
             let started = Instant::now();
-            let actual = build_smoothed_timeline(&cursor, &moves, DEFAULT_CLICK_SPRING, None);
+            let actual = build_smoothed_timeline(&cursor, &moves, DEFAULT_CLICK_SPRING, None, None);
             let optimized_time = started.elapsed();
             assert_timeline_bits(
                 black_box(&expected),
@@ -3896,5 +4140,358 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(interpolate_cursor(&absurd, 1.0, smoothing).is_some());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    fn assert_timeline_matches(
+        full: &PrecomputedCursorTimeline,
+        windowed: &PrecomputedCursorTimeline,
+        until_secs: f32,
+        label: &str,
+    ) {
+        let mut times = vec![0.0f32, 0.001, 1.0 / 60.0, 1.0 / 30.0, until_secs * 0.5];
+        if until_secs > 0.0 {
+            times.push((until_secs - 0.0001).max(0.0));
+        }
+        times.push(until_secs);
+        for time in times {
+            if time > until_secs || time < 0.0 {
+                continue;
+            }
+            let expected = full.interpolate(time);
+            let actual = windowed.interpolate(time);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some(expected), Some(actual)) => {
+                    assert_eq!(
+                        expected.position.coord.x.to_bits(),
+                        actual.position.coord.x.to_bits(),
+                        "{label} x at {time}"
+                    );
+                    assert_eq!(
+                        expected.position.coord.y.to_bits(),
+                        actual.position.coord.y.to_bits(),
+                        "{label} y at {time}"
+                    );
+                    assert_eq!(
+                        expected.velocity.x.to_bits(),
+                        actual.velocity.x.to_bits(),
+                        "{label} vx at {time}"
+                    );
+                    assert_eq!(
+                        expected.velocity.y.to_bits(),
+                        actual.velocity.y.to_bits(),
+                        "{label} vy at {time}"
+                    );
+                    assert_eq!(expected.cursor_id, actual.cursor_id, "{label} id at {time}");
+                }
+                (expected, actual) => panic!(
+                    "{label} option mismatch at {time}: expected {expected:?} actual {actual:?}"
+                ),
+            }
+        }
+    }
+
+    fn synthetic_cursor_events(
+        seconds: f64,
+        step_ms: f64,
+        click_period_ms: Option<f64>,
+    ) -> CursorEvents {
+        let count = (seconds * 1000.0 / step_ms) as usize;
+        let moves = (0..count)
+            .map(|index| {
+                let time_ms = index as f64 * step_ms;
+                let phase = time_ms / 1000.0;
+                CursorMoveEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_id: if (3.2..3.6).contains(&phase) {
+                        "text".to_string()
+                    } else {
+                        "primary".to_string()
+                    },
+                    time_ms,
+                    x: 0.5 + 0.32 * (phase * 1.7).sin(),
+                    y: 0.5 + 0.27 * (phase * 2.3).cos(),
+                }
+            })
+            .collect();
+        let mut clicks = Vec::new();
+        if let Some(period) = click_period_ms {
+            let mut time_ms = period * 0.45;
+            while time_ms < seconds * 1000.0 {
+                clicks.push(click_event(time_ms, true));
+                clicks.push(click_event(time_ms + 70.0, false));
+                time_ms += period;
+            }
+        }
+        CursorEvents { moves, clicks }
+    }
+
+    #[test]
+    fn windowed_timeline_matches_full_for_supported_cursor_modes() {
+        let cursor = synthetic_cursor_events(4.0, 1000.0 / 60.0, Some(420.0));
+        let drag = CursorEvents {
+            moves: cursor.moves.clone(),
+            clicks: {
+                let mut clicks = cursor.clicks.clone();
+                clicks.extend([click_event(1700.0, true), click_event(2300.0, false)]);
+                clicks.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+                clicks
+            },
+        };
+        let hover = [90.0, 210.0, 330.0, 450.0, 1550.0, 1700.0, 2900.0, 3950.0];
+        let smoothing = Some(SpringMassDamperSimulationConfig {
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        });
+        let click_spring = Some(cap_project::ClickSpringConfig::default());
+        let variants = [
+            (
+                "trailing anchored",
+                CursorAnchors {
+                    interaction: true,
+                    hover: true,
+                    follow: cap_project::CursorFollow::Trailing,
+                },
+                smoothing,
+            ),
+            (
+                "trailing plain",
+                CursorAnchors {
+                    interaction: false,
+                    hover: false,
+                    follow: cap_project::CursorFollow::Trailing,
+                },
+                smoothing,
+            ),
+            (
+                "on-pointer anchored",
+                CursorAnchors {
+                    interaction: true,
+                    hover: true,
+                    follow: cap_project::CursorFollow::OnPointer,
+                },
+                smoothing,
+            ),
+            (
+                "on-pointer hover only",
+                CursorAnchors {
+                    interaction: true,
+                    hover: false,
+                    follow: cap_project::CursorFollow::OnPointer,
+                },
+                smoothing,
+            ),
+            (
+                "on-pointer plain",
+                CursorAnchors {
+                    interaction: false,
+                    hover: false,
+                    follow: cap_project::CursorFollow::OnPointer,
+                },
+                smoothing,
+            ),
+            (
+                "raw",
+                CursorAnchors {
+                    interaction: true,
+                    hover: true,
+                    follow: cap_project::CursorFollow::OnPointer,
+                },
+                None,
+            ),
+        ];
+        for (label, anchors, smoothing) in variants {
+            for hover_changes in [hover.as_slice(), &[]] {
+                let full = PrecomputedCursorTimeline::new_with_anchors(
+                    &drag,
+                    smoothing,
+                    click_spring,
+                    anchors,
+                    hover_changes,
+                );
+                for until in [0.0, 1.0 / 30.0, 0.25, 1.0, 2.5, 3.9] {
+                    let windowed = PrecomputedCursorTimeline::new_with_anchors_until(
+                        &drag,
+                        smoothing,
+                        click_spring,
+                        anchors,
+                        hover_changes,
+                        until,
+                    );
+                    assert_timeline_matches(
+                        &full,
+                        &windowed,
+                        until,
+                        &format!("{label} until {until}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_timeline_handles_visibility_breaks_and_unordered_events() {
+        let mut cursor = synthetic_cursor_events(2.0, 1000.0 / 60.0, Some(350.0));
+        cursor.moves.extend([
+            cursor_move(500.0, -1.0, -1.0),
+            cursor_move(1100.0, -1.0, -1.0),
+            cursor_move(1500.0, -1.0, -1.0),
+        ]);
+        cursor.moves.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        let hover = [250.0, 700.0, 1750.0];
+        let smoothing = Some(SpringMassDamperSimulationConfig {
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        });
+        for follow in [
+            cap_project::CursorFollow::OnPointer,
+            cap_project::CursorFollow::Trailing,
+        ] {
+            let anchors = CursorAnchors {
+                interaction: true,
+                hover: true,
+                follow,
+            };
+            let full = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                smoothing,
+                Some(cap_project::ClickSpringConfig::default()),
+                anchors,
+                &hover,
+            );
+            for until in [0.0, 0.4, 1.3, 1.9] {
+                let windowed = PrecomputedCursorTimeline::new_with_anchors_until(
+                    &cursor,
+                    smoothing,
+                    Some(cap_project::ClickSpringConfig::default()),
+                    anchors,
+                    &hover,
+                    until,
+                );
+                assert_timeline_matches(
+                    &full,
+                    &windowed,
+                    until,
+                    &format!("{follow:?} until {until}"),
+                );
+            }
+        }
+
+        let mut unordered = cursor.clone();
+        unordered.moves.swap(20, 21);
+        let anchors = CursorAnchors {
+            interaction: true,
+            hover: true,
+            follow: cap_project::CursorFollow::Trailing,
+        };
+        let full = PrecomputedCursorTimeline::new_with_anchors(
+            &unordered,
+            smoothing,
+            Some(cap_project::ClickSpringConfig::default()),
+            anchors,
+            &hover,
+        );
+        let windowed = PrecomputedCursorTimeline::new_with_anchors_until(
+            &unordered,
+            smoothing,
+            Some(cap_project::ClickSpringConfig::default()),
+            anchors,
+            &hover,
+            1.0,
+        );
+        assert_timeline_matches(&full, &windowed, 1.0, "unordered");
+    }
+
+    #[test]
+    fn windowed_timeline_matches_full_on_a_long_recording() {
+        let cursor = synthetic_cursor_events(3600.0, 1000.0 / 60.0, Some(2000.0));
+        let hover = [500.0, 2500.0, 3599_000.0];
+        let smoothing = Some(SpringMassDamperSimulationConfig {
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        });
+        for follow in [
+            cap_project::CursorFollow::OnPointer,
+            cap_project::CursorFollow::Trailing,
+        ] {
+            let anchors = CursorAnchors {
+                interaction: true,
+                hover: true,
+                follow,
+            };
+            let full = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                smoothing,
+                Some(cap_project::ClickSpringConfig::default()),
+                anchors,
+                &hover,
+            );
+            for until in [0.0, 1.0 / 30.0, 2.0] {
+                let windowed = PrecomputedCursorTimeline::new_with_anchors_until(
+                    &cursor,
+                    smoothing,
+                    Some(cap_project::ClickSpringConfig::default()),
+                    anchors,
+                    &hover,
+                    until,
+                );
+                assert_timeline_matches(
+                    &full,
+                    &windowed,
+                    until,
+                    &format!("long {follow:?} until {until}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_trailing_plan_matches_full_after_stopping_with_committed_groups() {
+        let cursor = synthetic_cursor_events(4.0, 1000.0 / 60.0, Some(1000.0));
+        let hover = [300.0, 1200.0, 1500.0, 3900.0];
+        let smoothing = Some(SpringMassDamperSimulationConfig {
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        });
+        for anchors in [
+            CursorAnchors {
+                interaction: true,
+                hover: true,
+                follow: cap_project::CursorFollow::Trailing,
+            },
+            CursorAnchors {
+                interaction: true,
+                hover: true,
+                follow: cap_project::CursorFollow::OnPointer,
+            },
+        ] {
+            let full = PrecomputedCursorTimeline::new_with_anchors(
+                &cursor,
+                smoothing,
+                Some(cap_project::ClickSpringConfig::default()),
+                anchors,
+                &hover,
+            );
+            for until in [1.5, 2.6, 3.5] {
+                let windowed = PrecomputedCursorTimeline::new_with_anchors_until(
+                    &cursor,
+                    smoothing,
+                    Some(cap_project::ClickSpringConfig::default()),
+                    anchors,
+                    &hover,
+                    until,
+                );
+                assert_timeline_matches(
+                    &full,
+                    &windowed,
+                    until,
+                    &format!("early stop {anchors:?} until {until}"),
+                );
+            }
+        }
     }
 }

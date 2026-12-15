@@ -153,6 +153,26 @@ impl CursorTimelineMemo {
         timeline
     }
 
+    pub fn cached(
+        &self,
+        hover_changes: &HoverChanges,
+        config: &cap_project::CursorConfiguration,
+    ) -> Option<Arc<PrecomputedCursorTimeline>> {
+        let settings = cursor_timeline_settings(config);
+        let (hover_generation, _) = hover_changes.snapshot();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = entries.iter().position(|entry| {
+            entry.settings == settings && entry.hover_generation == hover_generation
+        })?;
+        let entry = entries.remove(index);
+        let timeline = Arc::clone(&entry.timeline);
+        entries.push(entry);
+        Some(timeline)
+    }
+
     /// Holds the memo as a build in progress does.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> impl Drop + '_ {
@@ -2759,6 +2779,30 @@ mod tests {
         assert!(Arc::ptr_eq(
             &rehovered,
             &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+    }
+
+    #[test]
+    fn cursor_timeline_memo_cached_reads_without_building() {
+        let cursor = preview_cursor_events();
+        let hover_changes = HoverChanges::default();
+        let mut project = ProjectConfiguration::default();
+        let memo = CursorTimelineMemo::default();
+        assert!(memo.cached(&hover_changes, &project.cursor).is_none());
+        let built = memo.get(&cursor, &hover_changes, &project.cursor);
+        assert!(Arc::ptr_eq(
+            &built,
+            &memo.cached(&hover_changes, &project.cursor).unwrap()
+        ));
+        project.cursor.tension += 10.0;
+        assert!(memo.cached(&hover_changes, &project.cursor).is_none());
+        project.cursor.tension -= 10.0;
+        hover_changes.replace(vec![250.0]);
+        assert!(memo.cached(&hover_changes, &project.cursor).is_none());
+        let rehovered = memo.get(&cursor, &hover_changes, &project.cursor);
+        assert!(Arc::ptr_eq(
+            &rehovered,
+            &memo.cached(&hover_changes, &project.cursor).unwrap()
         ));
     }
 

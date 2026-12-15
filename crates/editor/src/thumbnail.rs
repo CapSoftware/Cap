@@ -24,19 +24,23 @@ impl EditorInstance {
         )
         .await
         .map_err(|_| "Recording thumbnail render timed out".to_string())??;
-        let Some((signature, frame)) = pending else {
+        let Some((signature, source, frame)) = pending else {
             return Ok(false);
         };
         let project_path = self.project_path.clone();
-        tokio::task::spawn_blocking(move || save_thumbnail(&project_path, &signature, &frame))
-            .await
-            .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || {
+            save_thumbnail_with_source(&project_path, &signature, &source, &frame)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
-    async fn render_pending_thumbnail(&self) -> Result<Option<(Vec<u8>, RenderedFrame)>, String> {
+    async fn render_pending_thumbnail(
+        &self,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>, RenderedFrame)>, String> {
         let project_path = self.project_path.clone();
         let pending = tokio::task::spawn_blocking(move || {
-            let mut project = ProjectConfiguration::load(&project_path)?;
+            let (mut project, source) = ProjectConfiguration::load_with_source(&project_path)?;
             let signature = thumbnail_signature(&mut project)?;
             let screenshots = project_path.join("screenshots");
             if screenshots.join("preview.jpg").is_file()
@@ -47,12 +51,12 @@ impl EditorInstance {
             {
                 return Ok::<_, std::io::Error>(None);
             }
-            Ok(Some((project, signature)))
+            Ok(Some((project, signature, source)))
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-        let Some((project, signature)) = pending else {
+        let Some((project, signature, source)) = pending else {
             return Ok(None);
         };
         let project = Arc::new(project);
@@ -91,11 +95,17 @@ impl EditorInstance {
             segment.recording_clip,
         );
         zoom.ensure_precomputed_until(1.0 / THUMBNAIL_FPS as f32);
-        let cursor_timeline = PrecomputedCursorTimeline::from_project(
-            &media.cursor,
-            &media.hover_changes.times_ms(),
-            &project,
-        );
+        let cursor_timeline = media
+            .cursor_timelines
+            .cached(&media.hover_changes, &project.cursor)
+            .unwrap_or_else(|| {
+                Arc::new(PrecomputedCursorTimeline::from_project_until(
+                    &media.cursor,
+                    &media.hover_changes.times_ms(),
+                    &project,
+                    frames.recording_time.max(0.0),
+                ))
+            });
         let uniforms = ProjectUniforms::new_with_precomputed_cursor(
             &self.render_constants,
             &project,
@@ -116,7 +126,7 @@ impl EditorInstance {
                 cursor: media.cursor.clone(),
             })
             .await?;
-        Ok(Some((signature, frame)))
+        Ok(Some((signature, source, frame)))
     }
 }
 
@@ -131,13 +141,36 @@ fn thumbnail_signature(project: &mut ProjectConfiguration) -> serde_json::Result
     signature
 }
 
+fn project_matches(project_path: &Path, signature: &[u8], source: &[u8]) -> Result<bool, String> {
+    let config_path = project_path.join("project-config.json");
+    if std::fs::read(&config_path).ok().as_deref() == Some(source) {
+        return Ok(true);
+    }
+    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
+    Ok(thumbnail_signature(&mut current).map_err(|e| e.to_string())? == signature)
+}
+
+#[cfg(test)]
 fn save_thumbnail(
     project_path: &Path,
     signature: &[u8],
     frame: &RenderedFrame,
 ) -> Result<bool, String> {
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
+    let (mut current, source) =
+        ProjectConfiguration::load_with_source(project_path).map_err(|e| e.to_string())?;
     if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+        return Ok(false);
+    }
+    save_thumbnail_with_source(project_path, signature, &source, frame)
+}
+
+fn save_thumbnail_with_source(
+    project_path: &Path,
+    signature: &[u8],
+    source: &[u8],
+    frame: &RenderedFrame,
+) -> Result<bool, String> {
+    if !project_matches(project_path, signature, source)? {
         return Ok(false);
     }
     let width = frame.width as usize;
@@ -154,7 +187,7 @@ fn save_thumbnail(
     }
     let mut rgb = Vec::with_capacity(width * height * 3);
     for row in frame.data.chunks_exact(stride).take(height) {
-        for pixel in row[..width * 4].chunks_exact(4) {
+        for pixel in row[..width * 4].chunks(4) {
             rgb.extend_from_slice(&pixel[..3]);
         }
     }
@@ -173,8 +206,7 @@ fn save_thumbnail(
         .map_err(|e| e.to_string())?;
     let mut config = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
     config.write_all(signature).map_err(|e| e.to_string())?;
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
-    if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+    if !project_matches(project_path, signature, source)? {
         return Ok(false);
     }
     image
@@ -280,6 +312,54 @@ mod tests {
         project.markers.clear();
         let unmarked = serde_json::to_vec(&project).unwrap();
         assert_eq!(thumbnail_signature(&mut project).unwrap(), unmarked);
+    }
+
+    #[test]
+    fn snapshot_validation_skips_reparse_until_the_project_changes() {
+        let (root, signature) = project();
+        let (mut loaded, source) = ProjectConfiguration::load_with_source(root.path()).unwrap();
+        assert_eq!(thumbnail_signature(&mut loaded).unwrap(), signature);
+        assert!(project_matches(root.path(), &signature, &source).unwrap());
+        assert!(save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+        assert_eq!(
+            std::fs::read(root.path().join("screenshots/preview-config.json")).unwrap(),
+            signature
+        );
+
+        let mut changed = ProjectConfiguration::load(root.path()).unwrap();
+        changed.background.padding = 42.0;
+        changed.write(root.path()).unwrap();
+        assert!(!project_matches(root.path(), &signature, &source).unwrap());
+        assert!(!save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+    }
+
+    #[test]
+    fn marker_only_edits_after_the_snapshot_still_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = ProjectConfiguration {
+            markers: vec![cap_project::TimelineMarker::new(0, 1.5)],
+            ..ProjectConfiguration::default()
+        };
+        project.write(root.path()).unwrap();
+        let (mut loaded, source) = ProjectConfiguration::load_with_source(root.path()).unwrap();
+        let signature = thumbnail_signature(&mut loaded).unwrap();
+        project
+            .markers
+            .push(cap_project::TimelineMarker::new(0, 3.0));
+        project.write(root.path()).unwrap();
+        assert!(save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+        assert_eq!(
+            std::fs::read(root.path().join("screenshots/preview-config.json")).unwrap(),
+            signature
+        );
+    }
+
+    #[test]
+    fn snapshot_validation_does_not_recreate_deleted_projects() {
+        let (root, signature) = project();
+        let missing = root.path().join("deleted.cap");
+        assert!(project_matches(&missing, &signature, &signature).is_err());
+        assert!(!missing.exists());
     }
 
     #[test]
