@@ -87,11 +87,13 @@ pub(crate) fn normalize(source: &Path) -> Result<RgbImage, String> {
 }
 
 fn encode(picture: &RgbImage) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
-        .encode_image(picture)
-        .map_err(|error| error.to_string())?;
-    Ok(bytes)
+    cap_gpui_kernels::codec::encode_jpeg_rgb(
+        picture.as_raw(),
+        picture.width(),
+        picture.height(),
+        JPEG_QUALITY,
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn unique_name() -> String {

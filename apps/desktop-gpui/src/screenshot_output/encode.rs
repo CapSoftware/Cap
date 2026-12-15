@@ -85,10 +85,14 @@ pub fn encode(
     match format {
         FileFormat::Png => clipboard_png(image, meta),
         FileFormat::Jpeg => {
-            let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(image.as_raw());
-            cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, jpeg_quality)
-                .map(|jpeg| image_meta::tag_jpeg(jpeg, meta))
-                .map_err(|error| error.to_string())
+            cap_gpui_kernels::codec::encode_jpeg_rgba_over_white(
+                image.as_raw(),
+                width,
+                height,
+                jpeg_quality,
+            )
+            .map(|jpeg| image_meta::tag_jpeg(jpeg, meta))
+            .map_err(|error| error.to_string())
         }
         FileFormat::WebP => {
             let mut bytes = Vec::new();

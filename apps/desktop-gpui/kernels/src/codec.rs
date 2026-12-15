@@ -95,7 +95,7 @@ pub fn write_png<W: std::io::Write>(
     encoder.write_image(data, width, height, color)
 }
 
-pub fn encode_jpeg_rgb(
+fn encode_jpeg_rgb_fallback(
     rgb: &[u8],
     width: u32,
     height: u32,
@@ -111,15 +111,74 @@ pub fn encode_jpeg_rgb(
     Ok(buffer)
 }
 
+pub fn encode_jpeg_rgb(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> image::ImageResult<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    if let Some(encoded) = crate::jpeg_macos::encode_rgb(rgb, width, height, quality) {
+        return Ok(encoded);
+    }
+    encode_jpeg_rgb_fallback(rgb, width, height, quality)
+}
+
 pub fn encode_jpeg_rgba_as_rgb(
     rgba: &image::RgbaImage,
     quality: u8,
 ) -> image::ImageResult<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    if let Some(encoded) = crate::jpeg_macos::encode_rgba_skip_alpha(
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+        quality,
+    ) {
+        return Ok(encoded);
+    }
     use image::buffer::ConvertBuffer as _;
     let rgb: image::RgbImage = rgba.convert();
     let mut encoded = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality).encode_image(&rgb)?;
     Ok(encoded)
+}
+
+pub fn encode_jpeg_rgba_over_white(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> image::ImageResult<Vec<u8>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    if expected != Some(rgba.len()) {
+        return Err(image::ImageError::Parameter(
+            image::error::ParameterError::from_kind(
+                image::error::ParameterErrorKind::DimensionMismatch,
+            ),
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if crate::screenshot::is_opaque(rgba) {
+            if let Some(encoded) =
+                crate::jpeg_macos::encode_rgba_skip_alpha(rgba, width, height, quality)
+            {
+                return Ok(encoded);
+            }
+        } else {
+            let flattened = crate::screenshot::flatten_onto_white(rgba);
+            if let Some(encoded) =
+                crate::jpeg_macos::encode_rgba_skip_alpha(&flattened, width, height, quality)
+            {
+                return Ok(encoded);
+            }
+        }
+    }
+    let rgb = flatten_rgba_to_rgb_over_white(rgba);
+    encode_jpeg_rgb_fallback(&rgb, width, height, quality)
 }
 
 pub fn save_rgb_image(
@@ -360,6 +419,35 @@ mod tests {
         assert_eq!(from_slice, from_image);
         let bgra = decode_jpeg_to_bgra(&from_slice).unwrap();
         assert_eq!(bgra.dimensions(), (9, 7));
+    }
+
+    #[test]
+    fn encode_jpeg_rgba_over_white_flattens_and_handles_opaque() {
+        let opaque = image::RgbaImage::from_pixel(16, 16, image::Rgba([40, 120, 200, 255]));
+        let opaque_jpeg = encode_jpeg_rgba_over_white(opaque.as_raw(), 16, 16, 92).unwrap();
+        let opaque_rgb =
+            image::load_from_memory_with_format(&opaque_jpeg, image::ImageFormat::Jpeg)
+                .unwrap()
+                .into_rgb8();
+        let p = opaque_rgb.get_pixel(8, 8).0;
+        assert!(p[0].abs_diff(40) <= 4 && p[1].abs_diff(120) <= 4 && p[2].abs_diff(200) <= 4);
+
+        let transparent = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 0]));
+        let flat_jpeg = encode_jpeg_rgba_over_white(transparent.as_raw(), 16, 16, 92).unwrap();
+        let flat_rgb = image::load_from_memory_with_format(&flat_jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .into_rgb8();
+        assert!(flat_rgb.get_pixel(8, 8).0.iter().all(|&c| c > 245));
+
+        let semi = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 128]));
+        let semi_jpeg = encode_jpeg_rgba_over_white(semi.as_raw(), 16, 16, 92).unwrap();
+        let semi_rgb = image::load_from_memory_with_format(&semi_jpeg, image::ImageFormat::Jpeg)
+            .unwrap()
+            .into_rgb8();
+        let sp = semi_rgb.get_pixel(8, 8).0;
+        assert!(sp[0].abs_diff(127) <= 6 && sp[1].abs_diff(127) <= 6 && sp[2] > 245);
+
+        assert!(encode_jpeg_rgba_over_white(&[0u8; 4], 2, 2, 90).is_err());
     }
 
     #[test]
