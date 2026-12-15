@@ -894,7 +894,7 @@ pub fn spawn_cursor_recorder(
         let flush_interval = Duration::from_secs(CURSOR_FLUSH_INTERVAL_SECS);
         let mut last_cursor_id: Option<String> = None;
         let mut last_cursor_image = None;
-        let mut known_shapes: Vec<(CursorFingerprint, String)> = Vec::new();
+        let mut known_shapes = RecentCursorShapes::default();
         let mut last_shape_check = Instant::now();
         let mut last_cursor_activity = Instant::now();
         let mut boundary = target.limit_to_target.then(CursorBoundary::default);
@@ -1020,9 +1020,9 @@ pub fn spawn_cursor_recorder(
                 let cursor_id = if !sample_image {
                     last_cursor_id.clone()
                 } else {
-                    // Compare the raw bitmap against every registered shape and
-                    // build and hash the TIFF only for a shape not seen yet.
-                    match sample_cursor(&known_shapes) {
+                    // Compare the raw bitmap against recently registered shapes
+                    // and build and hash the TIFF only for a shape not among them.
+                    match sample_cursor(&mut known_shapes) {
                         CursorSample::Known(cursor_id) => {
                             last_cursor_id = Some(cursor_id.clone());
                             Some(cursor_id)
@@ -1044,7 +1044,7 @@ pub fn spawn_cursor_recorder(
                             if last_cursor_image.is_some()
                                 && let Some(fingerprint) = fingerprint
                             {
-                                known_shapes.push((fingerprint, cursor_id.clone()));
+                                known_shapes.insert(fingerprint, cursor_id.clone());
                             }
                             Some(cursor_id)
                         }
@@ -1327,6 +1327,27 @@ struct CursorFingerprint {
 #[derive(PartialEq)]
 struct CursorFingerprint;
 
+const RECENT_CURSOR_SHAPES: usize = 16;
+
+/// Registered shapes with their ids, most recently seen first. A shape that
+/// falls off the end is hashed again on its next appearance and keeps its id.
+#[derive(Default)]
+struct RecentCursorShapes(Vec<(CursorFingerprint, String)>);
+
+impl RecentCursorShapes {
+    #[cfg(target_os = "macos")]
+    fn find(&mut self, fingerprint: &CursorFingerprint) -> Option<String> {
+        let index = self.0.iter().position(|(shape, _)| shape == fingerprint)?;
+        self.0[..=index].rotate_right(1);
+        Some(self.0[0].1.clone())
+    }
+
+    fn insert(&mut self, fingerprint: CursorFingerprint, cursor_id: String) {
+        self.0.insert(0, (fingerprint, cursor_id));
+        self.0.truncate(RECENT_CURSOR_SHAPES);
+    }
+}
+
 enum CursorSample {
     /// The cursor matches the fingerprint of a registered image with this id.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1338,7 +1359,7 @@ enum CursorSample {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn sample_cursor(_known: &[(CursorFingerprint, String)]) -> CursorSample {
+fn sample_cursor(_known: &mut RecentCursorShapes) -> CursorSample {
     CursorSample::Read {
         fingerprint: None,
         data: get_cursor_data(),
@@ -1349,7 +1370,7 @@ fn sample_cursor(_known: &[(CursorFingerprint, String)]) -> CursorSample {
 /// image only when that fingerprint matches no `known` shape, both from the
 /// same `NSCursor` so a shape change between two reads can't pair them wrongly.
 #[cfg(target_os = "macos")]
-fn sample_cursor(known: &[(CursorFingerprint, String)]) -> CursorSample {
+fn sample_cursor(known: &mut RecentCursorShapes) -> CursorSample {
     use objc::rc::autoreleasepool;
     use objc2::{ClassType, msg_send, rc::Retained};
     use objc2_app_kit::NSCursor;
@@ -1372,13 +1393,13 @@ fn sample_cursor(known: &[(CursorFingerprint, String)]) -> CursorSample {
 #[cfg(target_os = "macos")]
 fn sample_cursor_shape(
     cursor: &objc2_app_kit::NSCursor,
-    known: &[(CursorFingerprint, String)],
+    known: &mut RecentCursorShapes,
 ) -> CursorSample {
     let fingerprint = macos_cursor_fingerprint(cursor);
     if let Some(fingerprint) = &fingerprint
-        && let Some((_, cursor_id)) = known.iter().find(|(shape, _)| shape == fingerprint)
+        && let Some(cursor_id) = known.find(fingerprint)
     {
-        return CursorSample::Known(cursor_id.clone());
+        return CursorSample::Known(cursor_id);
     }
     CursorSample::Read {
         data: macos_cursor_data(cursor),
@@ -1460,8 +1481,8 @@ fn macos_cursor_data(cursor: &objc2_app_kit::NSCursor) -> Option<CursorData> {
 #[cfg(all(test, target_os = "macos"))]
 mod macos_cursor_tests {
     use super::{
-        CursorActorResponse, CursorSample, Cursors, cursor_id_for_image, macos_cursor_data,
-        macos_cursor_fingerprint, sample_cursor_shape,
+        CursorActorResponse, CursorSample, Cursors, RECENT_CURSOR_SHAPES, RecentCursorShapes,
+        cursor_id_for_image, macos_cursor_data, macos_cursor_fingerprint, sample_cursor_shape,
     };
     use objc2::{AllocAnyThread, class, msg_send, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::{NSCursor, NSImage};
@@ -1502,41 +1523,87 @@ mod macos_cursor_tests {
         assert!(!arrow.pixels.is_empty());
     }
 
-    #[test]
-    fn a_shape_seen_before_gets_its_id_without_encoding_the_image_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut response = CursorActorResponse {
-            cursors: Cursors::default(),
-            next_cursor_id: 0,
-            moves: vec![],
-            clicks: vec![],
-            keyboard_presses: vec![],
-        };
-        let mut known = Vec::new();
-        let mut last_image = None;
-        let red = cursor_with([255, 0, 0, 255]);
-        let blue = cursor_with([0, 0, 255, 255]);
+    struct Recorder {
+        dir: tempfile::TempDir,
+        response: CursorActorResponse,
+        known: RecentCursorShapes,
+        last_image: Option<(Vec<u8>, [u64; 2], String)>,
+        encoded: usize,
+    }
 
-        let mut encoded = 0;
-        for (cursor, expected) in [(&red, "0"), (&blue, "1"), (&red, "0"), (&blue, "1")] {
-            let cursor_id = match sample_cursor_shape(cursor, &known) {
+    impl Recorder {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+                response: CursorActorResponse {
+                    cursors: Cursors::default(),
+                    next_cursor_id: 0,
+                    moves: vec![],
+                    clicks: vec![],
+                    keyboard_presses: vec![],
+                },
+                known: RecentCursorShapes::default(),
+                last_image: None,
+                encoded: 0,
+            }
+        }
+
+        fn sample(&mut self, cursor: &NSCursor) -> String {
+            match sample_cursor_shape(cursor, &mut self.known) {
                 CursorSample::Known(cursor_id) => cursor_id,
                 CursorSample::Read {
                     fingerprint: Some(fingerprint),
                     data: Some(data),
                 } => {
-                    encoded += 1;
-                    let cursor_id =
-                        cursor_id_for_image(data, &mut response, dir.path(), None, &mut last_image);
-                    known.push((fingerprint, cursor_id.clone()));
+                    self.encoded += 1;
+                    let cursor_id = cursor_id_for_image(
+                        data,
+                        &mut self.response,
+                        self.dir.path(),
+                        None,
+                        &mut self.last_image,
+                    );
+                    self.known.insert(fingerprint, cursor_id.clone());
                     cursor_id
                 }
                 CursorSample::Read { .. } => panic!("the test cursors have images"),
-            };
-            assert_eq!(cursor_id, expected);
+            }
         }
-        assert_eq!(encoded, 2);
-        assert_eq!(response.cursors.len(), 2);
+    }
+
+    #[test]
+    fn a_shape_seen_before_gets_its_id_without_encoding_the_image_again() {
+        let mut recorder = Recorder::new();
+        let red = cursor_with([255, 0, 0, 255]);
+        let blue = cursor_with([0, 0, 255, 255]);
+
+        for (cursor, expected) in [(&red, "0"), (&blue, "1"), (&red, "0"), (&blue, "1")] {
+            assert_eq!(recorder.sample(cursor), expected);
+        }
+        assert_eq!(recorder.encoded, 2);
+        assert_eq!(recorder.response.cursors.len(), 2);
+    }
+
+    #[test]
+    fn a_shape_that_left_the_recent_list_keeps_its_id() {
+        let mut recorder = Recorder::new();
+        let shapes: Vec<_> = (0..=RECENT_CURSOR_SHAPES as u8)
+            .map(|shade| cursor_with([shade * 15, 0, 0, 255]))
+            .collect();
+
+        for (index, cursor) in shapes.iter().enumerate() {
+            assert_eq!(recorder.sample(cursor), index.to_string());
+        }
+        assert_eq!(recorder.known.0.len(), RECENT_CURSOR_SHAPES);
+
+        let latest = shapes.last().unwrap();
+        assert_eq!(recorder.sample(latest), RECENT_CURSOR_SHAPES.to_string());
+        assert_eq!(recorder.encoded, shapes.len());
+
+        assert_eq!(recorder.sample(&shapes[0]), "0");
+        assert_eq!(recorder.encoded, shapes.len() + 1);
+        assert_eq!(recorder.response.cursors.len(), shapes.len());
+        assert_eq!(recorder.known.0.len(), RECENT_CURSOR_SHAPES);
     }
 
     #[test]
