@@ -25,22 +25,6 @@ export const STRIP_H_MOBILE = 44;
 export const stripHeight = (compact: boolean): number =>
 	compact ? STRIP_H_MOBILE : STRIP_H;
 
-/**
- * Height of the docked controls row under the strip, in px (`h-14`). Sized to
- * the player's own control bar (size-8 buttons plus its py-3), which renders
- * here through a portal while the timeline owns seeking.
- */
-export const CONTROLS_H = 56;
-export const CONTROLS_H_MOBILE = 56;
-
-/**
- * Height of the comments surface at the bottom of the band, in px. Branches
- * hang *down* from its top edge (the anchor line the ruler draws), so it has to
- * clear a lane-1 node: `LANE_STEM` plus half a node, plus a little air.
- */
-export const COMMENTS_H = 88;
-export const COMMENTS_H_MOBILE = 80;
-
 /** Diameter of a branch node, in px. */
 export const NODE_SIZE = 30;
 

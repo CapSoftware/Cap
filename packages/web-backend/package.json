@@ -24,7 +24,6 @@
 		"@smithy/types": "^4.3.1",
 		"@vercel/functions": "^3.1.0",
 		"drizzle-orm": "0.45.2",
-		"effect": "^3.22.2",
-		"next": "16.4.5"
+		"effect": "^3.22.2"
 	}
 }

@@ -8,14 +8,6 @@ export function classNames(...inputs: ClassValue[]) {
 export const CAP_LOGO_URL =
 	"https://raw.githubusercontent.com/CapSoftware/cap/main/apps/desktop-gpui/icons/Square310x310Logo.png";
 
-export const isUserPro = async () => {
-	if (typeof navigator !== "undefined" && typeof window !== "undefined") {
-		return window.localStorage.getItem("pro") || false;
-	}
-
-	return false;
-};
-
 export const getProgressCircleConfig = () => {
 	const radius = 8;
 	const circumference = 2 * Math.PI * radius;

@@ -17,8 +17,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMediaRecorderSetup } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/useMediaRecorderSetup";
 import { useRecordingTimer } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/useRecordingTimer";
 
-export type CommentRecorderMode = "camera" | "screen";
-
 export type CommentRecorderPhase =
 	| "idle"
 	| "requesting"

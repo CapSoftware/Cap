@@ -226,8 +226,6 @@ export function serializeTranscript(
 	};
 }
 
-export type SerializedTranscript = ReturnType<typeof serializeTranscript>;
-
 export function toAgentDeveloperTranscript(row: TranscriptSummaryRow) {
 	return {
 		id: row.id,
