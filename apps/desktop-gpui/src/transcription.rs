@@ -2401,15 +2401,16 @@ fn caption_segments_from_groups(
         };
         for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
             segments.push(CaptionSegment {
-                id: if single {
+                id: (if single {
                     format!("segment-{chunk_idx}")
                 } else {
                     format!("segment-{group_index}-{chunk_idx}")
-                },
+                })
+                .into(),
                 start: chunk.first().map_or(0.0, |word| word.start),
                 end: chunk.last().map_or(0.0, |word| word.end),
-                text: caption_text_from_words(chunk),
-                words: chunk.to_vec(),
+                text: caption_text_from_words(chunk).into(),
+                words: chunk.to_vec().into(),
                 recording_clip: None,
             });
         }
@@ -2550,7 +2551,7 @@ fn restore_source_timestamps(
                 })
                 .collect();
             if word_count != segment.words.len() {
-                segment.text = caption_text_from_words(&segment.words);
+                segment.text = caption_text_from_words(&segment.words).into();
             }
             (segment.start, segment.end) = match (segment.words.first(), segment.words.last()) {
                 (Some(first), Some(last)) => (first.start, last.end),
@@ -2561,7 +2562,7 @@ fn restore_source_timestamps(
         })
         .enumerate()
         .map(|(index, mut segment)| {
-            segment.id = format!("segment-{index}");
+            segment.id = format!("segment-{index}").into();
             segment
         })
         .collect()
@@ -3458,7 +3459,8 @@ pub fn write_caption_edit_to_source(
             &source.words,
             f64::from(source.start),
             f64::from(source.end),
-        );
+        )
+        .into();
     }
 }
 
@@ -4033,11 +4035,11 @@ mod tests {
             })
             .collect();
         CaptionSegment {
-            id: id.to_string(),
+            id: id.into(),
             start,
             end,
-            text: caption_text_from_words(&words),
-            words,
+            text: caption_text_from_words(&words).into(),
+            words: words.into(),
             recording_clip: None,
         }
     }
@@ -4778,7 +4780,11 @@ mod tests {
                 .iter()
                 .map(|segment| {
                     let near = |time: f64| (time * 1000.0).round() / 1000.0;
-                    (segment.text.clone(), near(segment.start), near(segment.end))
+                    (
+                        segment.text.to_string(),
+                        near(segment.start),
+                        near(segment.end),
+                    )
                 })
                 .collect::<Vec<_>>()
         };
@@ -4798,7 +4804,7 @@ mod tests {
                 .iter()
                 .position(|item| source_caption_id(&item.id) == id)
                 .unwrap();
-            timeline.caption_segments[index].text = text.to_string();
+            timeline.caption_segments[index].text = text.to_string().into();
             write_caption_edit_to_source(project, index, &durations);
             let source = project
                 .captions
@@ -4847,7 +4853,13 @@ mod tests {
             .unwrap()
             .caption_segments
             .iter()
-            .map(|segment| (segment.text.clone(), near(segment.start), near(segment.end)))
+            .map(|segment| {
+                (
+                    segment.text.to_string(),
+                    near(segment.start),
+                    near(segment.end),
+                )
+            })
             .collect()
     }
 
@@ -5197,7 +5209,13 @@ mod tests {
             .unwrap()
             .caption_segments
             .iter()
-            .map(|segment| (segment.text.clone(), near(segment.start), near(segment.end)))
+            .map(|segment| {
+                (
+                    segment.text.to_string(),
+                    near(segment.start),
+                    near(segment.end),
+                )
+            })
             .collect();
         assert_eq!(track, shown);
         assert_eq!(resize_caption(&mut project, 0, 5.0, 6.5, &durations), shown);
@@ -5394,7 +5412,7 @@ mod tests {
             caption("spoken", start, end, &words)
         };
         tied.recording_clip = Some(recording as u32);
-        let id = tied.id.clone();
+        let id = tied.id.to_string();
 
         let mut project = held_tail_project(
             serde_json::json!({
@@ -5420,7 +5438,9 @@ mod tests {
             .enumerate()
             // Long enough to grab: f32 rounding can leave a sliver where a
             // caption's end peeks past a piece's edge.
-            .filter(|(_, item)| source_caption_id(&item.id) == id && item.end - item.start > 0.01)
+            .filter(|(_, item)| {
+                source_caption_id(&item.id) == id.as_str() && item.end - item.start > 0.01
+            })
             .map(|(index, _)| index)
             .collect();
         if shown.is_empty() {
@@ -5782,7 +5802,7 @@ mod tests {
         let durations = [10.0];
         cap_project::synchronize_captions(&mut project, &durations);
 
-        project.timeline.as_mut().unwrap().caption_segments[0].text = String::new();
+        project.timeline.as_mut().unwrap().caption_segments[0].text = String::new().into();
         write_caption_edit_to_source(&mut project, 0, &durations);
         assert!(
             project.captions.as_ref().unwrap().segments[0]

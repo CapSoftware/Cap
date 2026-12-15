@@ -20,7 +20,7 @@ fn main() {
             source_timed: true,
             segments: (0..count)
                 .map(|index| CaptionSegment {
-                    id: format!("source-{index}"),
+                    id: format!("source-{index}").into(),
                     start: index as f32 * 4.0,
                     end: index as f32 * 4.0 + 4.0,
                     text: "A caption with café and Unicode 字 to preserve".into(),

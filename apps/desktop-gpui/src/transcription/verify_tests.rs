@@ -159,11 +159,11 @@ fn reference_segments(tokens: &[CaptionWord]) -> Vec<CaptionSegment> {
         .into_iter()
         .enumerate()
         .map(|(i, group)| CaptionSegment {
-            id: format!("segment-{i}"),
+            id: format!("segment-{i}").into(),
             start: group[0].start,
             end: group[group.len() - 1].end,
-            text: reference_text(group),
-            words: group.to_vec(),
+            text: reference_text(group).into(),
+            words: group.to_vec().into(),
             recording_clip: None,
         })
         .collect()
@@ -742,7 +742,8 @@ fn trimmed_transcription_extracts_only_used_audio_and_restores_source_times() {
                             text: "word".into(),
                             start,
                             end,
-                        }],
+                        }]
+                        .into(),
                         recording_clip: None,
                     }
                 })

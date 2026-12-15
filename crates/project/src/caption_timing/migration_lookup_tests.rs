@@ -23,11 +23,11 @@ fn fixture(clips: usize, words_per_clip: usize) -> (ProjectConfiguration, Vec<f6
         .chunks(6)
         .enumerate()
         .map(|(index, words)| CaptionSegment {
-            id: format!("caption-{index}"),
+            id: format!("caption-{index}").into(),
             start: words[0].start,
             end: words.last().unwrap().end,
-            text: caption_text_from_words(words),
-            words: words.to_vec(),
+            text: caption_text_from_words(words).into(),
+            words: words.to_vec().into(),
             recording_clip: None,
         })
         .collect::<Vec<_>>()

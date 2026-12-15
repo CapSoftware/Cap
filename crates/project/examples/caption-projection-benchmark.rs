@@ -15,7 +15,7 @@ fn fixture(seconds: usize, clips: usize, spacing: usize) -> ProjectConfiguration
         .map(|index| {
             let start = 5.0 + (index * 4) as f32;
             CaptionSegment {
-                id: format!("caption-{index}"),
+                id: format!("caption-{index}").into(),
                 start,
                 end: start + 4.0,
                 text: "spoken words".into(),

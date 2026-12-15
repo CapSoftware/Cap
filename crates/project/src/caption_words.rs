@@ -256,8 +256,8 @@ pub fn caption_display_segment(
     Some(Cow::Owned(CaptionTrackSegment {
         start,
         end,
-        text,
-        words,
+        text: text.into(),
+        words: words.into(),
         ..segment.clone()
     }))
 }

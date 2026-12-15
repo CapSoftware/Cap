@@ -98,15 +98,8 @@ pub fn captions_signature(captions: Option<&CaptionsData>) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     if let Some(captions) = captions {
         captions.source_timed.hash(&mut hasher);
+        captions.segments.revision().hash(&mut hasher);
         captions.segments.len().hash(&mut hasher);
-        for segment in &captions.segments {
-            segment.words.len().hash(&mut hasher);
-            for word in &segment.words {
-                word.text.hash(&mut hasher);
-                word.start.to_bits().hash(&mut hasher);
-                word.end.to_bits().hash(&mut hasher);
-            }
-        }
     }
     hasher.finish()
 }

@@ -3271,10 +3271,10 @@ mod gpu_tests {
             });
         let words = ["Now", "open", "the", "command", "palette", "and", "search"];
         let caption = cap_project::CaptionSegment {
-            id: "c".to_string(),
+            id: "c".into(),
             start: 0.0,
             end: 3.0,
-            text: words.join(" "),
+            text: words.join(" ").into(),
             words: words
                 .iter()
                 .enumerate()

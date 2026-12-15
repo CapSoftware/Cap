@@ -37,7 +37,7 @@ fn fixture(
         .map(|index| {
             let start = index as f32 * 4.0;
             CaptionSegment {
-                id: format!("caption-{index}"),
+                id: format!("caption-{index}").into(),
                 start,
                 end: start + 3.9,
                 text: "spoken words".into(),
@@ -331,8 +331,8 @@ fn baseline_projection(
                     id: caption.id.clone(),
                     start,
                     end,
-                    text: caption_text_from_words(&mapped_words),
-                    words: mapped_words,
+                    text: caption_text_from_words(&mapped_words).into(),
+                    words: mapped_words.into(),
                 });
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
@@ -348,14 +348,14 @@ fn baseline_projection(
                     start,
                     end,
                     text: caption.text.clone(),
-                    words: Vec::new(),
+                    words: Vec::new().into(),
                 });
             }
         }
 
         let total = mapped_caption_segments.len();
         for (index, mut segment) in mapped_caption_segments.into_iter().enumerate() {
-            segment.id = mapped_caption_segment_id(&caption.id, index, total);
+            segment.id = mapped_caption_segment_id(&caption.id, index, total).into();
             result.push(segment);
         }
     }

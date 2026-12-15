@@ -2143,11 +2143,11 @@ fn camera_blur_and_captions(config: &mut ProjectConfiguration) {
             segments: segments
                 .iter()
                 .map(|segment| cap_project::CaptionSegment {
-                    id: segment.id.clone(),
+                    id: segment.id.clone().into(),
                     start: segment.start as f32,
                     end: segment.end as f32,
-                    text: segment.text.clone(),
-                    words: Vec::new(),
+                    text: segment.text.clone().into(),
+                    words: Vec::new().into(),
                     recording_clip: None,
                 })
                 .collect::<Vec<_>>()

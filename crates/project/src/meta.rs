@@ -1215,7 +1215,8 @@ mod metadata_save_tests {
                     text: "Café".into(),
                     start: 1.25,
                     end: 2.0,
-                }],
+                }]
+                .into(),
                 recording_clip: None,
             }]
             .into(),
@@ -1289,7 +1290,7 @@ mod metadata_save_tests {
                 start: 1.0,
                 end: 2.0,
                 text: text.into(),
-                words: Vec::new(),
+                words: Vec::new().into(),
                 recording_clip: None,
             }]
             .into(),

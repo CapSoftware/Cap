@@ -301,14 +301,14 @@ fn remap_captions(
             let text = if words.len() == caption.words.len() {
                 caption.text.clone()
             } else {
-                cap_project::caption_text_from_words(&words)
+                cap_project::caption_text_from_words(&words).into()
             };
             Some(CaptionSegment {
                 id: caption.id.clone(),
                 start: at(caption.start),
                 end: at(caption.end),
                 text,
-                words,
+                words: words.into(),
                 recording_clip: None,
             })
         })

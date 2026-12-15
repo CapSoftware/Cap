@@ -799,7 +799,7 @@ impl CaptionsLayer {
         let effective_end = caption_segment_effective_end(&active.segment);
 
         self.update_caption(
-            Some(active.segment.text.clone()),
+            Some(active.segment.text.to_string()),
             active.segment.start as f32,
             effective_end as f32,
         );
@@ -1380,7 +1380,7 @@ pub fn drawn_caption_id(
         captions.settings.fade_duration,
         captions.settings.hides_fillers(),
     )
-    .map(|active| active.segment.id.clone())
+    .map(|active| active.segment.id.to_string())
 }
 
 fn calculate_caption_fade(current_time: f64, start: f64, end: f64, fade_duration: f64) -> f32 {
@@ -1518,11 +1518,11 @@ mod tests {
 
     fn segment(start: f64, end: f64, words: Vec<CaptionWord>) -> CaptionTrackSegment {
         CaptionTrackSegment {
-            id: "seg".to_string(),
+            id: "seg".into(),
             start,
             end,
-            text: "text".to_string(),
-            words,
+            text: "text".into(),
+            words: words.into(),
             fade_duration_override: None,
             linger_duration_override: None,
             position_override: None,
@@ -1713,7 +1713,7 @@ mod tests {
         for (word, text) in seg.words.iter_mut().zip(["Um,", "we", "ship", "uh."]) {
             word.text = text.to_string();
         }
-        seg.text = "Um, we ship uh.".to_string();
+        seg.text = "Um, we ship uh.".into();
         let segments = vec![seg];
 
         assert!(find_active_caption_segment(1.2, &segments, 0.0, true).is_none());
@@ -2227,11 +2227,11 @@ mod gpu_tests {
                     .collect::<Vec<_>>();
                 let end = f64::from(words.last().map_or(start as f32, |word| word.end));
                 let segment = CaptionTrackSegment {
-                    id: format!("caption-{index}"),
+                    id: format!("caption-{index}").into(),
                     start,
                     end,
-                    text: sentence.to_string(),
-                    words,
+                    text: sentence.to_string().into(),
+                    words: words.into(),
                     fade_duration_override: None,
                     linger_duration_override: None,
                     position_override: None,

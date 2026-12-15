@@ -58,7 +58,7 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
     touched.dedup();
     for &segment in &touched {
         let segment = &mut captions.segments[segment];
-        segment.text = caption_text_from_words(&segment.words);
+        segment.text = caption_text_from_words(&segment.words).into();
     }
     for &segment in touched.iter().rev() {
         if captions.segments[segment].words.is_empty() {

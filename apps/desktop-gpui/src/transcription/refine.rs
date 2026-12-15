@@ -474,7 +474,7 @@ fn keep_caption_identities(
     offsets: &[TranscriptionAudioOffset],
 ) -> Vec<CaptionSegment> {
     let mut used: std::collections::HashSet<String> =
-        input.iter().map(|segment| segment.id.clone()).collect();
+        input.iter().map(|segment| segment.id.to_string()).collect();
     let mut groups = groups.into_iter();
     let mut refined = Vec::with_capacity(input.len());
     for segment in input {
@@ -498,7 +498,7 @@ fn keep_caption_identities(
                         .find(|id| !used.contains(id))
                         .unwrap_or_default();
                     used.insert(id.clone());
-                    id
+                    id.into()
                 };
                 refined.push(restored);
             }
@@ -548,11 +548,11 @@ mod tests {
     #[test]
     fn captions_keep_their_ids_when_recovered_words_split_them() {
         let caption = |id: &str, words: Vec<CaptionWord>| CaptionSegment {
-            id: id.to_string(),
+            id: id.into(),
             start: words[0].start,
             end: words[words.len() - 1].end,
-            text: String::new(),
-            words,
+            text: String::new().into(),
+            words: words.into(),
             recording_clip: None,
         };
         let input = vec![
@@ -583,11 +583,11 @@ mod tests {
     #[test]
     fn refining_split_captions_again_mints_no_duplicate_ids() {
         let caption = |id: &str, words: Vec<CaptionWord>| CaptionSegment {
-            id: id.to_string(),
+            id: id.into(),
             start: words[0].start,
             end: words[words.len() - 1].end,
-            text: String::new(),
-            words,
+            text: String::new().into(),
+            words: words.into(),
             recording_clip: None,
         };
         let input = vec![
@@ -639,11 +639,11 @@ mod tests {
     #[test]
     fn retimes_follow_input_words_past_recovered_ones() {
         let segment = |words: Vec<CaptionWord>| CaptionSegment {
-            id: "segment-0".to_string(),
+            id: "segment-0".into(),
             start: words.first().map_or(0.0, |word| word.start),
             end: words.last().map_or(0.0, |word| word.end),
-            text: String::new(),
-            words,
+            text: String::new().into(),
+            words: words.into(),
             recording_clip: None,
         };
         let input = vec![segment(vec![word("the", 1.0, 1.4), word("the", 1.4, 1.9)])];

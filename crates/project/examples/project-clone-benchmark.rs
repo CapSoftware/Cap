@@ -25,11 +25,11 @@ pub fn heavy_project(
                 })
                 .collect();
             CaptionSegment {
-                id: format!("caption-{index}"),
+                id: format!("caption-{index}").into(),
                 start,
                 end: start + 0.06,
-                text: format!("caption text number {index} with several spoken words"),
-                words,
+                text: format!("caption text number {index} with several spoken words").into(),
+                words: words.into(),
                 recording_clip: None,
             }
         })
@@ -37,7 +37,7 @@ pub fn heavy_project(
     let timeline_caption_segments: Vec<CaptionTrackSegment> = caption_segments
         .iter()
         .map(|segment| CaptionTrackSegment {
-            id: format!("{}::edl0", segment.id),
+            id: format!("{}::edl0", segment.id).into(),
             start: f64::from(segment.start),
             end: f64::from(segment.end),
             text: segment.text.clone(),

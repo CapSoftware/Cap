@@ -63,15 +63,16 @@ fn seeded_captions(words: usize, duration: f64) -> cap_project::CaptionsData {
             .chunks(6)
             .enumerate()
             .map(|(index, chunk)| cap_project::CaptionSegment {
-                id: format!("segment-{index}"),
+                id: format!("segment-{index}").into(),
                 start: chunk[0].start,
                 end: chunk[chunk.len() - 1].end,
                 text: chunk
                     .iter()
                     .map(|word| word.text.as_str())
                     .collect::<Vec<_>>()
-                    .join(" "),
-                words: chunk.to_vec(),
+                    .join(" ")
+                    .into(),
+                words: chunk.to_vec().into(),
                 recording_clip: None,
             })
             .collect::<Vec<_>>()

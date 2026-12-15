@@ -58,11 +58,11 @@ fn borrowed_caption_projection_matches_sanitized_copy() {
         .flat_map(|(index, start)| {
             times.iter().enumerate().flat_map(move |(other, end)| {
                 [false, true].map(|with_words| CaptionSegment {
-                    id: format!("caption-{index}-{other}-{with_words}"),
+                    id: format!("caption-{index}-{other}-{with_words}").into(),
                     start: *start,
                     end: *end,
                     text: "parent".into(),
-                    words: if with_words {
+                    words: (if with_words {
                         vec![
                             CaptionWord {
                                 text: "late".into(),
@@ -82,7 +82,8 @@ fn borrowed_caption_projection_matches_sanitized_copy() {
                         ]
                     } else {
                         Vec::new()
-                    },
+                    })
+                    .into(),
                     recording_clip: None,
                 })
             })
@@ -109,7 +110,7 @@ fn borrowed_projection_preserves_take_offsets_and_nonfinite_timestamps() {
         .map(|index| {
             let start = index as f32 * 0.5;
             CaptionSegment {
-                id: format!("caption-{index}"),
+                id: format!("caption-{index}").into(),
                 start,
                 end: start + 0.75,
                 text: "word".into(),
@@ -117,7 +118,8 @@ fn borrowed_projection_preserves_take_offsets_and_nonfinite_timestamps() {
                     text: "word".into(),
                     start,
                     end: start + 0.75,
-                }],
+                }]
+                .into(),
                 recording_clip: None,
             }
         })
@@ -145,7 +147,7 @@ fn benchmark_caption_projection_allocations() {
         .map(|index| {
             let start = index as f32 * 4.0;
             CaptionSegment {
-                id: format!("caption-{index}"),
+                id: format!("caption-{index}").into(),
                 start,
                 end: start + 4.0,
                 text: "spoken words".into(),
@@ -320,8 +322,8 @@ fn baseline_projection(
                     id: caption.id.clone(),
                     start,
                     end,
-                    text: caption_text_from_words(&mapped_words),
-                    words: mapped_words,
+                    text: caption_text_from_words(&mapped_words).into(),
+                    words: mapped_words.into(),
                 });
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
@@ -337,14 +339,14 @@ fn baseline_projection(
                     start,
                     end,
                     text: caption.text.clone(),
-                    words: Vec::new(),
+                    words: Vec::new().into(),
                 });
             }
         }
 
         let total = mapped_caption_segments.len();
         for (index, mut segment) in mapped_caption_segments.into_iter().enumerate() {
-            segment.id = mapped_caption_segment_id(&caption.id, index, total);
+            segment.id = mapped_caption_segment_id(&caption.id, index, total).into();
             result.push(segment);
         }
     }
@@ -410,7 +412,7 @@ fn a_single_override_on_the_last_caption_survives_repeated_cuts() {
     let mut timeline = timeline(&[(0.0, 4.0), (0.0, 4.0)]);
     let captions: Vec<_> = (0..4)
         .map(|index| CaptionSegment {
-            id: format!("spoken-{index}"),
+            id: format!("spoken-{index}").into(),
             start: index as f32,
             end: index as f32 + 0.5,
             text: "spoken".into(),
@@ -450,7 +452,7 @@ fn caption_overrides_match_owned_map_for_repeated_source_ids() {
             start: 0.0,
             end: 8.0,
             text: "spoken text".into(),
-            words: Vec::new(),
+            words: Vec::new().into(),
             recording_clip: None,
         })
         .collect();
@@ -508,7 +510,7 @@ fn caption_overrides_preserve_nonfinite_float_bits() {
         start: 0.0,
         end: 4.0,
         text: "hello".into(),
-        words: Vec::new(),
+        words: Vec::new().into(),
         recording_clip: None,
     }];
     let mut timeline = timeline(&[(0.0, 4.0)]);
@@ -567,11 +569,11 @@ fn mapping_bounds_preserve_shared_edges_overlaps_duplicates_and_fallbacks() {
         .into_iter()
         .enumerate()
         .map(|(index, start)| CaptionSegment {
-            id: format!("edge-{index}"),
+            id: format!("edge-{index}").into(),
             start: if with_words { -100.0 } else { start },
             end: if with_words { -99.0 } else { start + 2.5 },
             text: "parent".into(),
-            words: if with_words {
+            words: (if with_words {
                 vec![
                     CaptionWord {
                         text: "later".into(),
@@ -586,7 +588,8 @@ fn mapping_bounds_preserve_shared_edges_overlaps_duplicates_and_fallbacks() {
                 ]
             } else {
                 Vec::new()
-            },
+            })
+            .into(),
             recording_clip: None,
         })
         .collect();

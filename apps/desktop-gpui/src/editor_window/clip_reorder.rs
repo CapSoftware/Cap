@@ -626,7 +626,8 @@ mod tests {
                         text: "Hello".into(),
                         start: 8.,
                         end: 9.,
-                    }],
+                    }]
+                    .into(),
                     recording_clip: None,
                 }]
                 .into(),

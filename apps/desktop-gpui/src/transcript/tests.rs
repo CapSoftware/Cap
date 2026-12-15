@@ -34,14 +34,15 @@ fn captions(words: &[(&str, f64, f64)]) -> CaptionsData {
         .chunks(6)
         .enumerate()
         .map(|(index, chunk)| CaptionSegment {
-            id: format!("segment-{index}"),
+            id: format!("segment-{index}").into(),
             start: chunk[0].1 as f32,
             end: chunk[chunk.len() - 1].2 as f32,
             text: chunk
                 .iter()
                 .map(|(text, ..)| *text)
                 .collect::<Vec<_>>()
-                .join(" "),
+                .join(" ")
+                .into(),
             words: chunk
                 .iter()
                 .map(|(text, start, end)| CaptionWord {
@@ -2185,7 +2186,7 @@ fn caption_texts(project: &ProjectConfiguration) -> Vec<String> {
         .unwrap()
         .segments
         .iter()
-        .map(|segment| segment.text.clone())
+        .map(|segment| segment.text.to_string())
         .collect()
 }
 
@@ -2345,7 +2346,7 @@ fn clearing_a_word_drops_it_from_the_captions_but_not_the_video() {
 fn punctuation_in_the_next_caption_is_replaced_with_its_word() {
     let mut data = captions(&[("hello", 1.0, 1.3)]);
     let mut tail = captions(&[(",", 1.3, 1.3), ("world", 1.5, 1.8)]).segments;
-    tail[0].id = "segment-1".to_string();
+    tail[0].id = "segment-1".into();
     data.segments.extend(tail);
     let mut project = project(&[], &[5.0]);
     project.captions = Some(data.into());

@@ -190,7 +190,7 @@ fn model_project(
             if words.is_empty() {
                 let end = f64::from(caption.end);
                 if let Some((a, b)) = place(f64::from(caption.start), end) {
-                    pieces.push((a, b, caption.text.clone(), Vec::new()));
+                    pieces.push((a, b, caption.text.to_string(), Vec::new()));
                 }
                 continue;
             }
@@ -212,7 +212,7 @@ fn model_project(
         for (i, (start, end, text, words)) in pieces.into_iter().enumerate() {
             out.push(Piece {
                 id: if count == 1 {
-                    caption.id.clone()
+                    caption.id.to_string()
                 } else {
                     format!("{}::edl{i}", caption.id)
                 },
@@ -364,11 +364,11 @@ fn random_captions(rng: &mut Rng, total: f64) -> Vec<CaptionSegment> {
         if rng.range(0, 9) == 0 {
             let end = t + 0.2 + rng.f64() * 2.0;
             captions.push(CaptionSegment {
-                id,
+                id: id.into(),
                 start: t as f32,
                 end: end as f32,
-                text: format!("plain text {}", captions.len()),
-                words: Vec::new(),
+                text: format!("plain text {}", captions.len()).into(),
+                words: Vec::new().into(),
                 recording_clip: None,
             });
             t = end + rng.f64() * 0.5;
@@ -407,11 +407,11 @@ fn random_captions(rng: &mut Rng, total: f64) -> Vec<CaptionSegment> {
             end += (rng.f64() * 1.0) as f32;
         }
         captions.push(CaptionSegment {
-            id,
+            id: id.into(),
             start,
             end,
-            text: join_words(words.iter().map(|w| w.text.as_str())),
-            words,
+            text: join_words(words.iter().map(|w| w.text.as_str())).into(),
+            words: words.into(),
             recording_clip: None,
         });
         t += rng.f64() * 1.2;
@@ -622,7 +622,7 @@ fn projection_hold_boundaries() {
             start: 1.0,
             end: 2.0,
             text: "apple river".into(),
-            words: vec![word("apple", 1.0, 1.5), word("river", 1.5, 2.0)],
+            words: vec![word("apple", 1.0, 1.5), word("river", 1.5, 2.0)].into(),
             recording_clip: None,
         },
         CaptionSegment {
@@ -630,7 +630,7 @@ fn projection_hold_boundaries() {
             start: 2.0,
             end: 3.0,
             text: "cloud stone".into(),
-            words: vec![word("cloud", 2.0, 2.5), word("stone", 2.5, 3.0)],
+            words: vec![word("cloud", 2.0, 2.5), word("stone", 2.5, 3.0)].into(),
             recording_clip: None,
         },
         CaptionSegment {
@@ -638,7 +638,7 @@ fn projection_hold_boundaries() {
             start: 3.5,
             end: 4.0,
             text: "maple tiger".into(),
-            words: Vec::new(),
+            words: Vec::new().into(),
             recording_clip: None,
         },
     ];
@@ -808,7 +808,8 @@ fn legacy_migration_caption_at_timeline_end() {
                 start: end - 1.0,
                 end,
             },
-        ],
+        ]
+        .into(),
         recording_clip: None,
     }];
     let expected = model_migrate(&legacy, &config, &durations);
@@ -1303,11 +1304,11 @@ fn transcription_audio_words() {
         .chunks(3)
         .enumerate()
         .map(|(i, chunk)| CaptionSegment {
-            id: format!("segment-{i}"),
+            id: format!("segment-{i}").into(),
             start: chunk[0].start,
             end: chunk[chunk.len() - 1].end,
-            text: join_words(chunk.iter().map(|w| w.text.as_str())),
-            words: chunk.to_vec(),
+            text: join_words(chunk.iter().map(|w| w.text.as_str())).into(),
+            words: chunk.to_vec().into(),
             recording_clip: None,
         })
         .collect();
@@ -1384,11 +1385,11 @@ fn scripted_captions(total: f64) -> Vec<CaptionSegment> {
             word += 1;
         }
         captions.push(CaptionSegment {
-            id: format!("segment-{}", captions.len()),
+            id: format!("segment-{}", captions.len()).into(),
             start: words[0].start,
             end: words[2].end,
-            text: join_words(words.iter().map(|w| w.text.as_str())),
-            words,
+            text: join_words(words.iter().map(|w| w.text.as_str())).into(),
+            words: words.into(),
             recording_clip: None,
         });
         t += 1.35;
@@ -1494,11 +1495,11 @@ fn templates(
         .iter()
         .enumerate()
         .map(|(i, text)| CaptionSegment {
-            id: format!("t{i}"),
+            id: format!("t{i}").into(),
             start: (i as f64 * slot) as f32,
             end: (i as f64 * slot + slot - 0.05) as f32,
-            text: text.clone(),
-            words: Vec::new(),
+            text: text.clone().into(),
+            words: Vec::new().into(),
             recording_clip: None,
         })
         .collect();
@@ -1751,11 +1752,11 @@ fn back_to_back_captions(total: f64) -> Vec<CaptionSegment> {
             })
             .collect();
         captions.push(CaptionSegment {
-            id: format!("segment-{}", captions.len()),
+            id: format!("segment-{}", captions.len()).into(),
             start: words[0].start,
             end: words[1].end,
-            text: join_words(words.iter().map(|w| w.text.as_str())),
-            words,
+            text: join_words(words.iter().map(|w| w.text.as_str())).into(),
+            words: words.into(),
             recording_clip: None,
         });
         start += 1.0;

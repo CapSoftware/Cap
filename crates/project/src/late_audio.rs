@@ -314,7 +314,7 @@ fn shift_captions(
     // the caption's style. Words move with their own clip, so a transcribed
     // caption across an untouched late clip needs no cut.
     let mut ids: std::collections::HashSet<String> =
-        captions.segments.iter().map(|c| c.id.clone()).collect();
+        captions.segments.iter().map(|c| c.id.to_string()).collect();
     let mut split_ids = Vec::new();
     // Each caption with the clip it was cut for, when it was cut: a part's
     // start on a clip boundary need not read back as that clip.
@@ -343,9 +343,9 @@ fn shift_captions(
                 while ids.contains(&format!("{}-{suffix}", segment.id)) {
                     suffix += 1;
                 }
-                part.id = format!("{}-{suffix}", segment.id);
-                ids.insert(part.id.clone());
-                split_ids.push((segment.id.clone(), part.id.clone()));
+                part.id = format!("{}-{suffix}", segment.id).into();
+                ids.insert(part.id.to_string());
+                split_ids.push((segment.id.to_string(), part.id.to_string()));
             }
             part.recording_clip = clip.map(|clip| clip as u32);
             segments.push((clip, part));
@@ -403,10 +403,10 @@ fn shift_captions(
             if let Some(style) = timeline
                 .caption_segments
                 .iter()
-                .find(|item| crate::source_caption_id(&item.id) == source)
+                .find(|item| crate::source_caption_id(&item.id) == source.as_str())
             {
                 let mut style = style.clone();
-                style.id = part;
+                style.id = part.into();
                 timeline.caption_segments.push(style);
             }
         }
@@ -473,7 +473,7 @@ fn split_words_at_clips(
     {
         segment.start = new.start;
     }
-    segment.words = words;
+    segment.words = words.into();
     segment
 }
 
@@ -493,9 +493,9 @@ fn split_at_clips(
         text: if words.is_empty() {
             segment.text.clone()
         } else {
-            crate::caption_words::caption_text_from_words(&words)
+            crate::caption_words::caption_text_from_words(&words).into()
         },
-        words,
+        words: words.into(),
         recording_clip: segment.recording_clip,
     };
     if segment.words.is_empty() {
@@ -754,7 +754,8 @@ mod tests {
                 text: "hi".into(),
                 start,
                 end: start + 1.0,
-            }],
+            }]
+            .into(),
             recording_clip: None,
         };
         project.captions = Some(
@@ -786,7 +787,7 @@ mod tests {
         inner.segments[0].mic.as_mut().unwrap().start_time = Some(4.05);
         let meta = StudioRecordingMeta::MultipleSegments { inner };
         let caption = |start: f32| CaptionSegment {
-            id: format!("c{start}"),
+            id: format!("c{start}").into(),
             start,
             end: start + 1.0,
             text: "hi".into(),
@@ -794,7 +795,8 @@ mod tests {
                 text: "hi".into(),
                 start,
                 end: start + 1.0,
-            }],
+            }]
+            .into(),
             recording_clip: None,
         };
         project.captions = Some(
@@ -828,7 +830,7 @@ mod tests {
             start: 5.0,
             end: 10.8,
             text: "w w".into(),
-            words: vec![word(5.0, 5.5), word(10.2, 10.8)],
+            words: vec![word(5.0, 5.5), word(10.2, 10.8)].into(),
             recording_clip: None,
         }
     }
@@ -1004,7 +1006,8 @@ mod tests {
                             start: 12.0,
                             end: 12.5,
                         },
-                    ],
+                    ]
+                    .into(),
                     recording_clip: None,
                 }]
                 .into(),
@@ -1358,7 +1361,12 @@ mod tests {
             id: id.into(),
             start: words.first().unwrap().1,
             end: words.last().unwrap().2,
-            text: words.iter().map(|w| w.0).collect::<Vec<_>>().join(" "),
+            text: words
+                .iter()
+                .map(|w| w.0)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
             words: words
                 .iter()
                 .map(|&(text, start, end)| CaptionWord {
@@ -1402,7 +1410,7 @@ mod tests {
                 (
                     c.start,
                     c.end,
-                    c.text.clone(),
+                    c.text.to_string(),
                     c.words
                         .iter()
                         .map(|w| (w.text.clone(), w.start, w.end))
@@ -1687,7 +1695,7 @@ mod tests {
             start,
             end,
             text: id.into(),
-            words: Vec::new(),
+            words: Vec::new().into(),
             recording_clip: None,
         };
         project.captions = Some(
@@ -1933,7 +1941,8 @@ mod tests {
                         text: "hi".into(),
                         start: 11.0,
                         end: 11.5,
-                    }],
+                    }]
+                    .into(),
                     recording_clip: None,
                 }]
                 .into(),

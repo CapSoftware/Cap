@@ -18,6 +18,8 @@ mod shared;
 
 pub use animated_gradient::*;
 pub use audio_visuals::*;
+#[doc(hidden)]
+pub use caption_timing::CaptionProjectionCache;
 pub use caption_timing::{
     derive_caption_track_segments, held_tail_clip, source_caption_id, synchronize_captions,
     transcription_ranges_cover, transcription_source_ranges,

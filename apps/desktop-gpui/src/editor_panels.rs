@@ -3306,7 +3306,7 @@ impl EditorWindow {
                     if segment.text == text {
                         return false;
                     }
-                    segment.text = text;
+                    segment.text = text.into();
                     true
                 });
             }

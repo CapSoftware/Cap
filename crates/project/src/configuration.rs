@@ -2610,12 +2610,12 @@ pub enum TimelineFrameMapping<'a> {
 #[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
-    pub id: String,
+    pub id: Shared<String>,
     pub start: f64,
     pub end: f64,
-    pub text: String,
+    pub text: Shared<String>,
     #[serde(default)]
-    pub words: Vec<CaptionWord>,
+    pub words: Shared<Vec<CaptionWord>>,
     #[serde(default)]
     pub fade_duration_override: Option<f32>,
     #[serde(default)]
@@ -3135,12 +3135,12 @@ pub struct CaptionWord {
 #[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
-    pub id: String,
+    pub id: Shared<String>,
     pub start: f32,
     pub end: f32,
-    pub text: String,
+    pub text: Shared<String>,
     #[serde(default)]
-    pub words: Vec<CaptionWord>,
+    pub words: Shared<Vec<CaptionWord>>,
     /// The recording clip this caption belongs to, set only when its times
     /// cannot say: a caption in a clip's held tail (an edited late-audio clip
     /// trimmed past its media end, see `migrate_late_audio_alignment`) sits
@@ -3918,6 +3918,8 @@ pub struct ProjectConfiguration {
     /// one project's picture into another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_picture: Option<String>,
+    #[serde(skip)]
+    pub caption_projection_cache: crate::CaptionProjectionCache,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -3985,6 +3987,7 @@ impl Default for ProjectConfiguration {
             markers: Vec::new(),
             audio_visuals: None,
             camera_picture: None,
+            caption_projection_cache: Default::default(),
         }
     }
 }

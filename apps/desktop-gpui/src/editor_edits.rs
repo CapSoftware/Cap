@@ -638,7 +638,7 @@ impl TrackSegmentOps for CaptionTrackSegment {
     fn split_tail(&self, at: f64) -> Self {
         let mut tail = self.clone();
         tail.start = self.start + at;
-        tail.id = split_id("cap");
+        tail.id = split_id("cap").into();
         tail
     }
 }
@@ -2294,11 +2294,11 @@ pub fn add_caption_segment(
     captions.segments.insert(
         index,
         cap_project::CaptionSegment {
-            id,
+            id: id.into(),
             start: source_start,
             end: source_end,
-            text: text.to_string(),
-            words: Vec::new(),
+            text: text.to_string().into(),
+            words: Vec::new().into(),
             recording_clip,
         },
     );
@@ -3727,7 +3727,7 @@ mod tests {
             .map(|index| {
                 let start = index as f32 * 3.0;
                 cap_project::CaptionSegment {
-                    id: format!("caption-{index}"),
+                    id: format!("caption-{index}").into(),
                     start,
                     end: start + 2.8,
                     text: "the quick brown fox jumps over the dog".into(),
@@ -6633,7 +6633,7 @@ mod add_caption_tests {
             .unwrap()
             .segments
             .iter()
-            .map(|segment| (segment.text.clone(), segment.start, segment.end))
+            .map(|segment| (segment.text.to_string(), segment.start, segment.end))
             .collect()
     }
 
@@ -6645,7 +6645,7 @@ mod add_caption_tests {
             .unwrap()
             .caption_segments
             .iter()
-            .map(|segment| (segment.text.clone(), segment.start, segment.end))
+            .map(|segment| (segment.text.to_string(), segment.start, segment.end))
             .collect()
     }
 

@@ -1706,7 +1706,7 @@ impl TimelineModel {
                     text: if segment.text.is_empty() {
                         SharedString::new_static(tr::editor::timeline::segment::caption())
                     } else {
-                        SharedString::from(segment.text.clone())
+                        SharedString::from(segment.text.to_string())
                     },
                 },
             })
