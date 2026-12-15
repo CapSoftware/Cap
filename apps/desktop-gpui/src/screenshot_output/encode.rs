@@ -299,31 +299,30 @@ mod mac {
     use image::RgbaImage;
 
     type CFTypeRef = *const c_void;
+    type VImageConverterRef = *mut c_void;
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGSize {
-        width: f64,
-        height: f64,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
-    }
-
-    const ALPHA_PREMULTIPLIED_LAST: u32 = 1;
     const ALPHA_LAST: u32 = 3;
-    const ALPHA_NONE_SKIP_LAST: u32 = 5;
+    const KV_IMAGE_NO_ERROR: isize = 0;
+    const KV_IMAGE_NO_FLAGS: u32 = 0;
+
+    #[repr(C)]
+    struct VImageCGImageFormat {
+        bits_per_component: u32,
+        bits_per_pixel: u32,
+        color_space: CFTypeRef,
+        bitmap_info: u32,
+        version: u32,
+        decode: *const f64,
+        rendering_intent: i32,
+    }
+
+    #[repr(C)]
+    struct VImageBuffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
+    }
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -333,35 +332,27 @@ mod mac {
         fn CGColorSpaceCreateWithICCData(data: CFTypeRef) -> CFTypeRef;
         fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
         static kCGColorSpaceSRGB: CFTypeRef;
-        fn CGDataProviderCreateWithData(
-            info: *mut c_void,
-            data: *const c_void,
-            size: usize,
-            release: Option<unsafe extern "C" fn(*mut c_void, *const c_void, usize)>,
-        ) -> CFTypeRef;
-        fn CGImageCreate(
-            width: usize,
-            height: usize,
-            bits_per_component: usize,
-            bits_per_pixel: usize,
-            bytes_per_row: usize,
-            space: CFTypeRef,
-            bitmap_info: u32,
-            provider: CFTypeRef,
-            decode: *const f64,
-            should_interpolate: bool,
-            intent: i32,
-        ) -> CFTypeRef;
-        fn CGBitmapContextCreate(
-            data: *mut c_void,
-            width: usize,
-            height: usize,
-            bits_per_component: usize,
-            bytes_per_row: usize,
-            space: CFTypeRef,
-            bitmap_info: u32,
-        ) -> CFTypeRef;
-        fn CGContextDrawImage(context: CFTypeRef, rect: CGRect, image: CFTypeRef);
+        #[cfg(test)]
+        static kCGColorSpaceDisplayP3: CFTypeRef;
+    }
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageConverter_CreateWithCGImageFormat(
+            src_format: *const VImageCGImageFormat,
+            dest_format: *const VImageCGImageFormat,
+            background_color: *const f64,
+            flags: u32,
+            error: *mut isize,
+        ) -> VImageConverterRef;
+        fn vImageConverter_Release(converter: VImageConverterRef);
+        fn vImageConvert_AnyToAny(
+            converter: VImageConverterRef,
+            srcs: *const VImageBuffer,
+            dests: *const VImageBuffer,
+            temp_buffer: *mut c_void,
+            flags: u32,
+        ) -> isize;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -386,43 +377,59 @@ mod mac {
         }
     }
 
-    /// A CGImage over `image`'s bytes. The bytes must outlive the image; every
-    /// caller here releases it before returning.
-    fn cg_image(image: &RgbaImage, space: CFTypeRef) -> Option<Owned> {
-        let (width, height) = image.dimensions();
-        let bytes = image.as_raw();
-        let opaque = super::is_opaque(image);
-        unsafe {
-            let provider = Owned::new(CGDataProviderCreateWithData(
-                std::ptr::null_mut(),
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                None,
-            ))?;
-            Owned::new(CGImageCreate(
-                width as usize,
-                height as usize,
-                8,
-                32,
-                width as usize * 4,
-                space,
-                if opaque { ALPHA_NONE_SKIP_LAST } else { ALPHA_LAST },
-                provider.0,
-                std::ptr::null(),
-                false,
-                0,
-            ))
+    struct Converter(VImageConverterRef);
+
+    impl Converter {
+        fn new(value: VImageConverterRef) -> Option<Self> {
+            (!value.is_null()).then(|| Self(value))
+        }
+    }
+
+    impl Drop for Converter {
+        fn drop(&mut self) {
+            unsafe { vImageConverter_Release(self.0) };
+        }
+    }
+
+    fn rgba_format(color_space: CFTypeRef) -> VImageCGImageFormat {
+        VImageCGImageFormat {
+            bits_per_component: 8,
+            bits_per_pixel: 32,
+            color_space,
+            bitmap_info: ALPHA_LAST,
+            version: 0,
+            decode: std::ptr::null(),
+            rendering_intent: 0,
         }
     }
 
     pub fn display_profile(display: u32) -> Option<Vec<u8>> {
         unsafe {
             let space = Owned::new(CGDisplayCopyColorSpace(display))?;
-            let data = Owned::new(CGColorSpaceCopyICCData(space.0))?;
+            copy_icc_data(space.0)
+        }
+    }
+
+    unsafe fn copy_icc_data(space: CFTypeRef) -> Option<Vec<u8>> {
+        unsafe {
+            let data = Owned::new(CGColorSpaceCopyICCData(space))?;
             let length = usize::try_from(CFDataGetLength(data.0)).ok()?;
             let bytes = CFDataGetBytePtr(data.0);
             (length > 0 && !bytes.is_null())
                 .then(|| std::slice::from_raw_parts(bytes, length).to_vec())
+        }
+    }
+
+    #[cfg(test)]
+    pub fn named_profile(display_p3: bool) -> Option<Vec<u8>> {
+        unsafe {
+            let name = if display_p3 {
+                kCGColorSpaceDisplayP3
+            } else {
+                kCGColorSpaceSRGB
+            };
+            let space = Owned::new(CGColorSpaceCreateWithName(name))?;
+            copy_icc_data(space.0)
         }
     }
 
@@ -432,7 +439,14 @@ mod mac {
         profile: Option<&[u8]>,
     ) -> Option<RgbaImage> {
         let (width, height) = image.dimensions();
-        let opaque = super::is_opaque(image);
+        if width == 0 || height == 0 {
+            return Some(image.clone());
+        }
+        let width_usize = usize::try_from(width).ok()?;
+        let height_usize = usize::try_from(height).ok()?;
+        let row_bytes = width_usize.checked_mul(4)?;
+        let total_bytes = row_bytes.checked_mul(height_usize)?;
+
         unsafe {
             let source_space = if let Some(bytes) = profile {
                 let data = Owned::new(CFDataCreate(
@@ -446,52 +460,48 @@ mod mac {
                 Owned::new(CGDisplayCopyColorSpace(display))?
             };
             let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))?;
-            let source = cg_image(image, source_space.0)?;
+            let src_format = rgba_format(source_space.0);
+            let dst_format = rgba_format(srgb.0);
 
-            let mut out = vec![0u8; width as usize * height as usize * 4];
-            let context = Owned::new(CGBitmapContextCreate(
-                out.as_mut_ptr().cast(),
-                width as usize,
-                height as usize,
-                8,
-                width as usize * 4,
-                srgb.0,
-                if opaque {
-                    ALPHA_NONE_SKIP_LAST
-                } else {
-                    ALPHA_PREMULTIPLIED_LAST
-                },
+            let mut create_err = KV_IMAGE_NO_ERROR;
+            let converter = Converter::new(vImageConverter_CreateWithCGImageFormat(
+                &src_format,
+                &dst_format,
+                std::ptr::null(),
+                KV_IMAGE_NO_FLAGS,
+                &mut create_err,
             ))?;
-            let rect = CGRect {
-                origin: CGPoint { x: 0., y: 0. },
-                size: CGSize {
-                    width: f64::from(width),
-                    height: f64::from(height),
-                },
+            if create_err != KV_IMAGE_NO_ERROR {
+                return None;
+            }
+
+            let mut out = vec![0u8; total_bytes];
+            let src_buffer = VImageBuffer {
+                data: image.as_raw().as_ptr() as *mut c_void,
+                height: height_usize,
+                width: width_usize,
+                row_bytes,
             };
-            CGContextDrawImage(context.0, rect, source.0);
-            drop(context);
+            let dst_buffer = VImageBuffer {
+                data: out.as_mut_ptr().cast(),
+                height: height_usize,
+                width: width_usize,
+                row_bytes,
+            };
 
-            if opaque {
-                for pixel in out.chunks_exact_mut(4) {
-                    pixel[3] = 255;
-                }
-            } else {
-                unpremultiply(&mut out);
+            let convert_err = vImageConvert_AnyToAny(
+                converter.0,
+                &src_buffer,
+                &dst_buffer,
+                std::ptr::null_mut(),
+                KV_IMAGE_NO_FLAGS,
+            );
+            drop(converter);
+            if convert_err != KV_IMAGE_NO_ERROR {
+                return None;
             }
+
             RgbaImage::from_raw(width, height, out)
-        }
-    }
-
-    fn unpremultiply(rgba: &mut [u8]) {
-        for pixel in rgba.chunks_exact_mut(4) {
-            let alpha = u32::from(pixel[3]);
-            if alpha == 0 || alpha == 255 {
-                continue;
-            }
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
         }
     }
 }
@@ -630,6 +640,48 @@ mod tests {
         let translucent = checker(5, 4, 128);
         let converted = convert_to_srgb(translucent, None);
         assert!(converted.pixels().all(|p| p.0[3] == 128));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_display_p3_capture_converts_to_srgb_with_straight_alpha() {
+        let p3 = mac::named_profile(true).unwrap();
+        let alphas = [255, 128, 5, 1, 0];
+        let image = RgbaImage::from_fn(alphas.len() as u32, 1, |x, _| {
+            image::Rgba([200, 100, 50, alphas[x as usize]])
+        });
+        let converted = convert_from_profile(image, None, Some(&p3)).unwrap();
+        for (x, &alpha) in alphas.iter().enumerate() {
+            assert_eq!(converted.get_pixel(x as u32, 0).0, [215, 93, 31, alpha]);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_srgb_profile_leaves_pixels_unchanged() {
+        let srgb = mac::named_profile(false).unwrap();
+        let image = RgbaImage::from_fn(256, 4, |x, y| {
+            image::Rgba([
+                x as u8,
+                (x as u8).wrapping_mul(7) ^ y as u8,
+                255 - x as u8,
+                if y == 0 { 255 } else { (y * 64) as u8 },
+            ])
+        });
+        assert_eq!(
+            convert_from_profile(image.clone(), None, Some(&srgb)).unwrap(),
+            image
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_invalid_profile_returns_original_image() {
+        let image = checker(3, 3, 255);
+        assert_eq!(
+            convert_from_profile(image.clone(), None, Some(b"not a profile")).unwrap_err(),
+            image
+        );
     }
 
     #[cfg(target_os = "linux")]
