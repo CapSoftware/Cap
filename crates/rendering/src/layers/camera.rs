@@ -1075,6 +1075,128 @@ mod tests {
             }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn read_segmentation_planes(
+        buffer: &cidre::cv::PixelBuf,
+        width: usize,
+        height: usize,
+    ) -> (Vec<u8>, Vec<u8>) {
+        use cidre::cv;
+
+        assert_eq!(buffer.pixel_format(), cv::PixelFormat::_420V);
+        assert_eq!((buffer.width(), buffer.height()), (width, height));
+        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+        let mut y = Vec::with_capacity(width * height);
+        let mut uv = Vec::with_capacity(chroma_width * 2 * chroma_height);
+        unsafe {
+            let buffer = buffer as *const cv::PixelBuf as *mut cv::PixelBuf;
+            (*buffer)
+                .lock_base_addr(cv::pixel_buffer::LockFlags::READ_ONLY)
+                .result()
+                .unwrap();
+            let y_stride = (*buffer).plane_bytes_per_row(0);
+            let uv_stride = (*buffer).plane_bytes_per_row(1);
+            let y_base = (*buffer).plane_base_address(0);
+            let uv_base = (*buffer).plane_base_address(1);
+            for row in 0..height {
+                y.extend_from_slice(std::slice::from_raw_parts(
+                    y_base.add(row * y_stride),
+                    width,
+                ));
+            }
+            for row in 0..chroma_height {
+                uv.extend_from_slice(std::slice::from_raw_parts(
+                    uv_base.add(row * uv_stride),
+                    chroma_width * 2,
+                ));
+            }
+            (*buffer).unlock_lock_base_addr(cv::pixel_buffer::LockFlags::READ_ONLY);
+        }
+        (y, uv)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn segmentation_buffer_copies_software_frames_exactly() {
+        let (width, height) = (7usize, 5usize);
+        let (chroma_width, chroma_height) = (4usize, 3usize);
+        let (y_stride, uv_stride) = (16usize, 16usize);
+        let luma = |row: usize, col: usize| (row * width + col + 1) as u8;
+        let cb = |row: usize, col: usize| (100 + row * chroma_width + col) as u8;
+        let cr = |row: usize, col: usize| (200 + row * chroma_width + col) as u8;
+
+        let mut y_plane = vec![0xEE; y_stride * height];
+        for row in 0..height {
+            for col in 0..width {
+                y_plane[row * y_stride + col] = luma(row, col);
+            }
+        }
+        let expected_y: Vec<u8> = (0..height)
+            .flat_map(|row| (0..width).map(move |col| luma(row, col)))
+            .collect();
+        let expected_uv: Vec<u8> = (0..chroma_height)
+            .flat_map(|row| (0..chroma_width).flat_map(move |col| [cb(row, col), cr(row, col)]))
+            .collect();
+
+        let mut nv12 = y_plane.clone();
+        let mut uv_plane = vec![0xEE; uv_stride * chroma_height];
+        for row in 0..chroma_height {
+            for col in 0..chroma_width {
+                uv_plane[row * uv_stride + col * 2] = cb(row, col);
+                uv_plane[row * uv_stride + col * 2 + 1] = cr(row, col);
+            }
+        }
+        nv12.extend_from_slice(&uv_plane);
+        let nv12 = DecodedFrame::new_nv12(
+            nv12,
+            width as u32,
+            height as u32,
+            y_stride as u32,
+            uv_stride as u32,
+        );
+
+        let mut yuv420p = y_plane;
+        let mut u_plane = vec![0xEE; uv_stride * chroma_height];
+        let mut v_plane = vec![0xEE; uv_stride * chroma_height];
+        for row in 0..chroma_height {
+            for col in 0..chroma_width {
+                u_plane[row * uv_stride + col] = cb(row, col);
+                v_plane[row * uv_stride + col] = cr(row, col);
+            }
+        }
+        yuv420p.extend_from_slice(&u_plane);
+        yuv420p.extend_from_slice(&v_plane);
+        let yuv420p = DecodedFrame::new_yuv420p(
+            yuv420p,
+            width as u32,
+            height as u32,
+            y_stride as u32,
+            uv_stride as u32,
+        );
+
+        for frame in [&nv12, &yuv420p] {
+            let buffer =
+                segmentation_pixel_buffer(frame, XY::new(width as u32, height as u32)).unwrap();
+            let (y, uv) = read_segmentation_planes(&buffer, width, height);
+            assert_eq!(y, expected_y);
+            assert_eq!(uv, expected_uv);
+        }
+
+        let rgba = DecodedFrame::new(vec![0; width * height * 4], width as u32, height as u32);
+        assert!(segmentation_pixel_buffer(&rgba, XY::new(width as u32, height as u32)).is_none());
+
+        let truncated = DecodedFrame::new_nv12(
+            vec![0; y_stride * height],
+            width as u32,
+            height as u32,
+            y_stride as u32,
+            uv_stride as u32,
+        );
+        assert!(
+            segmentation_pixel_buffer(&truncated, XY::new(width as u32, height as u32)).is_none()
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]
