@@ -34,6 +34,7 @@ pub(crate) struct WorkQueue {
 }
 
 impl WorkQueue {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         chunks: Vec<ChunkWork>,
         settings: EncoderSettings,
