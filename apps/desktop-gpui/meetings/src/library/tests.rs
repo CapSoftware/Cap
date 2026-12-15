@@ -735,6 +735,29 @@ fn caller_supplied_names_are_single_safe_components() {
 }
 
 #[test]
+fn older_title_prefix_outranks_newer_substring_at_the_limit() {
+    let (_dir, library) = lib();
+    let mut older = library.create(DocKind::Meeting, t(1, 9), 1).unwrap();
+    older.title = "Budget kickoff".into();
+    library.save(&older).unwrap();
+    let mut newer = library.create(DocKind::Meeting, t(2, 9), 2).unwrap();
+    newer.title = "Weekly budget review".into();
+    library.save(&newer).unwrap();
+
+    let hits = library
+        .search(
+            "budget",
+            &SearchOptions {
+                limit: 1,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, older.id);
+}
+
+#[test]
 fn search_ranks_every_hit_before_truncating() {
     let (_dir, library) = lib();
     let mut titled = library.create(DocKind::Note, t(1, 9), 1).unwrap();
