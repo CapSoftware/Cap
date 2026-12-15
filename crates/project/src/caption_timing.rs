@@ -1,8 +1,4 @@
-#[cfg(test)]
-use crate::caption_words::caption_text_from_words;
-use crate::caption_words::{
-    MAX_CAPTION_WORD_DURATION, MAX_CAPTION_WORDS_PER_SEGMENT, write_caption_text,
-};
+use crate::caption_words::{MAX_CAPTION_WORD_DURATION, caption_text_from_words};
 use crate::{
     CaptionSegment, CaptionTrackSegment, CaptionWord, ProjectConfiguration, TimelineConfiguration,
 };
@@ -428,15 +424,10 @@ fn project_captions(
                     continue;
                 }
 
-                // Positions can change after a cut. Only the storage carries over, never the content.
-                let (mut mapped_words, mut text) = previous
+                let mut mapped_words = previous
                     .get_mut(result.len())
-                    .map(|segment| {
-                        (
-                            std::mem::take(&mut segment.words),
-                            std::mem::take(&mut segment.text),
-                        )
-                    })
+                    .filter(|old| old.id == caption.id)
+                    .map(|old| std::mem::take(&mut old.words))
                     .unwrap_or_default();
                 let mut written = 0;
                 for word in &caption.words {
@@ -453,10 +444,6 @@ fn project_captions(
                         mapped.start = start as f32;
                         mapped.end = end as f32;
                     } else {
-                        if written == 0 {
-                            mapped_words
-                                .reserve(caption.words.len().min(MAX_CAPTION_WORDS_PER_SEGMENT));
-                        }
                         mapped_words.push(CaptionWord {
                             text: word.text.clone(),
                             start: start as f32,
@@ -477,15 +464,11 @@ fn project_captions(
                 let end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
-                if text.capacity() == 0 {
-                    text.reserve(mapped_words.iter().map(|word| word.text.len() + 1).sum());
-                }
-                write_caption_text(&mut text, &mapped_words);
                 result.push(MappedCaption {
                     id: String::new(),
                     start,
                     end,
-                    text,
+                    text: caption_text_from_words(&mapped_words),
                     words: mapped_words,
                 });
             } else {
@@ -790,7 +773,6 @@ mod tests {
         synchronize_captions(&mut project, &[10.0]);
         let track = &mut project.timeline.as_mut().unwrap().caption_segments;
         track[0].color_override = Some("#123456".into());
-        let caption_text = track[0].text.as_ptr();
         let words = &mut track[0].words;
         words.push(CaptionWord::default());
         let buffer = words.as_ptr();
@@ -807,13 +789,12 @@ mod tests {
         assert_eq!(caption.words.len(), 1);
         assert_eq!(caption.words[0].text, "new");
         assert_eq!(caption.words[0].start, 7.5);
-        assert_eq!(caption.text.as_ptr(), caption_text);
         assert_eq!(caption.words.as_ptr(), buffer);
         assert_eq!(caption.words[0].text.as_ptr(), text);
     }
 
     #[test]
-    fn resync_after_a_cut_reuses_storage_but_not_the_removed_caption_style() {
+    fn resync_after_a_cut_does_not_take_the_removed_captions_words_or_style() {
         let mut project = project(true, 1.0, 2.0);
         let source = &mut project.captions.as_mut().unwrap().segments;
         source.push(CaptionSegment {
@@ -833,6 +814,7 @@ mod tests {
         timeline.caption_segments[0].color_override = Some("#123456".into());
         timeline.caption_segments[1].color_override = Some("#abcdef".into());
         let first_buffer = timeline.caption_segments[0].words.as_ptr();
+        let second_buffer = timeline.caption_segments[1].words.as_ptr();
         timeline.segments.remove(0);
         let source = &project.captions.as_ref().unwrap().segments;
         let expected = derive_caption_track_segments(source, timeline, &[10.0]);
@@ -841,7 +823,8 @@ mod tests {
 
         let track = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(track.len(), 1);
-        assert_eq!(track[0].words.as_ptr(), first_buffer);
+        assert_ne!(track[0].words.as_ptr(), first_buffer);
+        assert_ne!(track[0].words.as_ptr(), second_buffer);
         assert_eq!(track[0].id, "second");
         assert_eq!(track[0].color_override.as_deref(), Some("#abcdef"));
         assert_eq!(
