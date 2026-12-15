@@ -132,6 +132,13 @@ fn in_document_ids(
     (segments, pass)
 }
 
+struct PendingPush {
+    track: Track,
+    start_sample: u64,
+    late: bool,
+    deferred: cap_diarize::DeferredLabels,
+}
+
 enum State {
     Unloaded(LoadEmbedder),
     Ready(Box<MeetingDiarizer>),
@@ -150,6 +157,8 @@ pub struct Voices {
     pushed: [Option<u64>; 2],
     /// Every segment already labelled: pushed once, whatever its order.
     seen: HashSet<(Track, u64)>,
+    /// A closed segment whose speaker model work may still be running.
+    pending: Option<PendingPush>,
     last: [Option<u32>; 2],
     /// Who the open segment on each track starts with, from `peek`.
     open: [Option<(u64, u32)>; 2],
@@ -198,6 +207,7 @@ impl Voices {
             emitted: Vec::new(),
             pushed: [None, None],
             seen: HashSet::new(),
+            pending: None,
             last: [None, None],
             open: [None, None],
             published: Vec::new(),
@@ -364,43 +374,82 @@ impl Voices {
         }
     }
 
-    /// Runs the speaker model on one closed segment. Returns the live voices
-    /// when they changed, for the transcript's names. A segment transcribed
-    /// again from the saved audio (out of time order) is labelled like the
-    /// rest, so its lines get voices and go through the final passes.
-    pub fn push(
-        &mut self,
-        source: Source,
-        start_sample: u64,
-        samples: &[f32],
-    ) -> Option<Vec<SpeakerInfo>> {
+    /// Starts the speaker model on one closed segment without waiting for
+    /// its windows. `finish_push` applies the labels; callers resolve before
+    /// splitting words, peeking or pushing another segment.
+    pub fn push_async(&mut self, source: Source, start_sample: u64, samples: &[f32]) {
+        if self.pending.is_some() {
+            let _ = self.finish_push();
+        }
         let track = track(source);
         if !self.seen.insert((track, start_sample)) {
-            return None;
+            return;
         }
         let slot = index(track);
         let late = self.pushed[slot].is_some_and(|at| at > start_sample);
         if !late {
             self.pushed[slot] = Some(start_sample);
         }
-        let diarizer = self.diarizer()?;
-        let result = diarizer.push(Segment {
+        let Some(diarizer) = self.diarizer() else {
+            return;
+        };
+        let result = diarizer.push_deferred(Segment {
             track,
             key: start_sample,
             start_ms: timeline::samples_to_ms(start_sample),
             samples,
         });
-        let labels = match result {
-            Ok(labels) => labels,
-            Err(cap_diarize::Error::TooShort) => return None,
+        let deferred = match result {
+            Ok(deferred) => deferred,
+            Err(cap_diarize::Error::TooShort) => return,
             Err(error) => {
                 tracing::warn!(%error, "speaker model failed, voices stay together from here");
                 self.state = State::Off;
-                return None;
+                return;
             }
+        };
+        self.pending = Some(PendingPush {
+            track,
+            start_sample,
+            late,
+            deferred,
+        });
+    }
+
+    /// Applies the pending closed segment's labels and returns the live
+    /// voices when they changed, for the transcript's names.
+    pub fn finish_push(&mut self) -> Option<Vec<SpeakerInfo>> {
+        let pending = self.pending.take()?;
+        let State::Ready(diarizer) = &mut self.state else {
+            return None;
+        };
+        let resolved = diarizer.resolve_deferred(pending.deferred);
+        match resolved {
+            Ok(labels) => {
+                self.apply_labels(pending.track, pending.start_sample, pending.late, labels)
+            }
+            Err(cap_diarize::Error::TooShort) => None,
+            Err(error) => {
+                tracing::warn!(%error, "speaker model failed, voices stay together from here");
+                self.state = State::Off;
+                None
+            }
+        }
+    }
+
+    fn apply_labels(
+        &mut self,
+        track: Track,
+        start_sample: u64,
+        late: bool,
+        labels: SegmentLabels,
+    ) -> Option<Vec<SpeakerInfo>> {
+        let State::Ready(diarizer) = &self.state else {
+            return None;
         };
         let user = diarizer.user();
         let speakers = diarizer.speakers();
+        let slot = index(track);
         // A late segment is not who spoke last: live captions keep theirs.
         if !late && let Some(span) = labels.spans.iter().rev().find(|s| !s.echo) {
             self.last[slot] = Some(self.map(span.speaker, user));
@@ -427,10 +476,52 @@ impl Voices {
         })
     }
 
+    /// Runs the speaker model on one closed segment. Returns the live voices
+    /// when they changed, for the transcript's names. A segment transcribed
+    /// again from the saved audio (out of time order) is labelled like the
+    /// rest, so its lines get voices and go through the final passes.
+    pub fn push(
+        &mut self,
+        source: Source,
+        start_sample: u64,
+        samples: &[f32],
+    ) -> Option<Vec<SpeakerInfo>> {
+        if self.pending.is_some() {
+            let _ = self.finish_push();
+        }
+        let track = track(source);
+        if !self.seen.insert((track, start_sample)) {
+            return None;
+        }
+        let slot = index(track);
+        let late = self.pushed[slot].is_some_and(|at| at > start_sample);
+        if !late {
+            self.pushed[slot] = Some(start_sample);
+        }
+        let diarizer = self.diarizer()?;
+        let result = diarizer.push(Segment {
+            track,
+            key: start_sample,
+            start_ms: timeline::samples_to_ms(start_sample),
+            samples,
+        });
+        let labels = match result {
+            Ok(labels) => labels,
+            Err(cap_diarize::Error::TooShort) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "speaker model failed, voices stay together from here");
+                self.state = State::Off;
+                return None;
+            }
+        };
+        self.apply_labels(track, start_sample, late, labels)
+    }
+
     /// Listens to a segment that is still open, so its partial words show
     /// who is speaking now rather than who spoke last. The segment's labels
     /// when it closes are unchanged (and come sooner: the work is reused).
     pub fn peek(&mut self, source: Source, start_sample: u64, samples: &[f32]) {
+        let _ = self.finish_push();
         let track = track(source);
         let slot = index(track);
         if self.pushed[slot].is_some_and(|at| at >= start_sample) {
@@ -503,6 +594,7 @@ impl Voices {
         is_final: bool,
         commit: bool,
     ) -> Vec<Utterance> {
+        let _ = self.finish_push();
         let track = track(source);
         let taken = if commit {
             self.labels.remove(&(track, start_sample))
@@ -578,6 +670,7 @@ impl Voices {
     /// The end-of-meeting pass: which stored utterances move to another
     /// voice, and the final voices.
     pub fn finish(&mut self) -> Option<FinalVoices> {
+        let _ = self.finish_push();
         let State::Ready(diarizer) = &mut self.state else {
             return None;
         };

@@ -67,7 +67,11 @@ enum Event<'a> {
 /// Feeds both tracks through the app's segmenter in 100 ms chunks, side by
 /// side, and hands each closed segment over in the order the app would see
 /// them, so nothing but the open segments is held in memory.
-fn stream(tracks: &[(Track, &[i16])], seg: &[SegmenterConfig; 2], mut on_event: impl FnMut(Event<'_>)) {
+fn stream(
+    tracks: &[(Track, &[i16])],
+    seg: &[SegmenterConfig; 2],
+    mut on_event: impl FnMut(Event<'_>),
+) {
     let mut segmenters: Vec<Segmenter> = tracks
         .iter()
         .map(|(track, _)| Segmenter::new(seg[usize::from(*track == Track::Mic)].clone()))
@@ -247,7 +251,10 @@ fn main() {
     let mut mic = None;
     let mut config = Config::default();
     let mut threads = 1;
+    let mut workers = 1;
     let mut optimize = false;
+    let mut deferred = false;
+    let mut transcribe_ms = 0u64;
     let mut profile = None;
     let mut save_profile = None;
     let mut peek = false;
@@ -260,6 +267,9 @@ fn main() {
     for arg in &args[3..] {
         match arg.split_once('=') {
             Some(("threads", v)) => threads = v.parse().unwrap(),
+            Some(("workers", v)) => workers = v.parse().unwrap(),
+            Some(("deferred", v)) => deferred = v == "1",
+            Some(("transcribe_ms", v)) => transcribe_ms = v.parse().unwrap(),
             Some(("optimize", v)) => optimize = v == "1",
             Some(("profile", v)) => profile = VoiceProfile::load(Path::new(v)).ok(),
             Some(("save_profile", v)) => save_profile = Some(v.to_string()),
@@ -267,10 +277,14 @@ fn main() {
             Some(("nemo", v)) => nemo = Some(v.to_string()),
             Some(("nemo_threads", v)) => nemo_threads = v.parse().unwrap(),
             Some(("nemo_after", v)) => nemo_after = v == "1",
-            Some(("seg_min_db", v)) => seg_config.iter_mut().for_each(|c| c.min_level_db = v.parse().unwrap()),
+            Some(("seg_min_db", v)) => seg_config
+                .iter_mut()
+                .for_each(|c| c.min_level_db = v.parse().unwrap()),
             Some(("seg_min_db_mic", v)) => seg_config[1].min_level_db = v.parse().unwrap(),
             Some(("seg_max_ms_mic", v)) => seg_config[1].max_segment_ms = v.parse().unwrap(),
-            Some(("seg_enter_db", v)) => seg_config.iter_mut().for_each(|c| c.enter_db = v.parse().unwrap()),
+            Some(("seg_enter_db", v)) => seg_config
+                .iter_mut()
+                .for_each(|c| c.enter_db = v.parse().unwrap()),
             Some(("words", v)) => {
                 let w: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(v).expect("words file")).unwrap();
@@ -290,7 +304,8 @@ fn main() {
     }
 
     let load_started = Instant::now();
-    let embedder = OnnxEmbedder::load(model, threads, optimize).expect("load model");
+    let embedder =
+        OnnxEmbedder::load_with_workers(model, threads, workers, optimize).expect("load model");
     let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     let model_id = embedder.info().id.clone();
     let embedder: Box<dyn Embed> = if std::env::var_os("DIARIZE_DUMMY").is_some() {
@@ -309,10 +324,15 @@ fn main() {
     let mut nemo_load_ms = 0.0;
     if let Some(path) = &nemo {
         let t = Instant::now();
-        let model = cap_diarize::nemotron::OnnxNemotron::load(Path::new(path), nemo_threads).expect("load nemotron");
+        let model = cap_diarize::nemotron::OnnxNemotron::load(Path::new(path), nemo_threads)
+            .expect("load nemotron");
         nemo_load_ms = t.elapsed().as_secs_f64() * 1000.0;
         if nemo_after {
-            diarizer.set_nemotron_with(Box::new(model), cap_diarize::nemotron::Schedule::AfterStop, || {});
+            diarizer.set_nemotron_with(
+                Box::new(model),
+                cap_diarize::nemotron::Schedule::AfterStop,
+                || {},
+            );
         } else {
             diarizer.set_nemotron(Box::new(model));
         }
@@ -376,14 +396,19 @@ fn main() {
             return;
         }
         let t = Instant::now();
-        let labels = diarizer
-            .push(Segment {
-                track,
-                key: start,
-                start_ms: start / 16,
-                samples: &samples,
-            })
-            .expect("push");
+        let segment = Segment {
+            track,
+            key: start,
+            start_ms: start / 16,
+            samples: &samples,
+        };
+        let labels = if deferred {
+            let pending = diarizer.push_deferred(segment).expect("push");
+            std::thread::sleep(std::time::Duration::from_millis(transcribe_ms));
+            diarizer.resolve_deferred(pending).expect("resolve")
+        } else {
+            diarizer.push(segment).expect("push")
+        };
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         push_times.push(ms);
         if let Some((mic_words, system_words)) = &words {
@@ -480,6 +505,9 @@ fn main() {
         "model": model_id,
         "config": format!("{config:?}"),
         "threads": threads,
+        "workers": workers,
+        "deferred": deferred,
+        "transcribeMs": transcribe_ms,
         "optimize": optimize,
         "audioSecs": audio_secs,
         "speechSecs": speech_secs,
@@ -511,11 +539,18 @@ fn main() {
     });
     std::fs::write(out, serde_json::to_vec(&report).unwrap()).expect("write report");
     // DIARIZE_NEMO_DUMP=<dir>: the Nemotron voices of both tracks, to try final-pass rules offline
-    if let (Ok(dir), Some(v)) = (std::env::var("DIARIZE_NEMO_DUMP"), diarizer.nemotron_voices()) {
+    if let (Ok(dir), Some(v)) = (
+        std::env::var("DIARIZE_NEMO_DUMP"),
+        diarizer.nemotron_voices(),
+    ) {
         let stem = out.file_stem().unwrap().to_string_lossy().to_string();
         for (name, tv) in [("mic", &v[0]), ("system", &v[1])] {
             std::fs::write(format!("{dir}/{stem}.{name}.u8"), tv.raw()).expect("dump");
-            std::fs::write(format!("{dir}/{stem}.{name}.parts.json"), serde_json::to_vec(&tv.parts()).unwrap()).expect("dump");
+            std::fs::write(
+                format!("{dir}/{stem}.{name}.parts.json"),
+                serde_json::to_vec(&tv.parts()).unwrap(),
+            )
+            .expect("dump");
         }
     }
 }

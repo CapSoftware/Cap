@@ -18,7 +18,7 @@ mod profile;
 
 use serde::{Deserialize, Serialize};
 
-pub use diarizer::{Config, LateNemotron, MeetingDiarizer, Segment, Stats};
+pub use diarizer::{Config, DeferredLabels, LateNemotron, MeetingDiarizer, Segment, Stats};
 pub use embed::{Embed, ModelInfo};
 #[cfg(feature = "onnx")]
 pub use embed::OnnxEmbedder;

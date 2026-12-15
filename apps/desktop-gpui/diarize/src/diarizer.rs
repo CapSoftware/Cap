@@ -242,6 +242,42 @@ impl Early {
     }
 }
 
+fn extend_early_samples(early: &mut Early, key: u64, samples: &[f32]) {
+    let extends = early.key == key
+        && early.samples.len() <= samples.len()
+        && samples[..early.samples.len()] == early.samples[..];
+    if extends {
+        early
+            .samples
+            .extend_from_slice(&samples[early.samples.len()..]);
+    } else {
+        early.samples.clear();
+        early.samples.extend_from_slice(samples);
+    }
+}
+
+/// A closed segment whose embeddings were submitted and may still be
+/// running; `resolve_deferred` applies its labels in meeting order.
+pub struct DeferredLabels {
+    inner: Deferred,
+}
+
+enum Deferred {
+    Ready(SegmentLabels),
+    Pending(PendingPush),
+}
+
+struct PendingPush {
+    track: Track,
+    key: u64,
+    start_ms: u64,
+    samples: Vec<f32>,
+    windows: Vec<(usize, usize)>,
+    early: Vec<Option<Vec<f32>>>,
+    task: crate::embed::EmbedTask,
+    started: Instant,
+}
+
 struct Cluster {
     id: SpeakerId,
     track: Track,
@@ -698,6 +734,14 @@ impl MeetingDiarizer {
     /// from the saved audio) is labelled the same way, against the levels
     /// and voices around its own time.
     pub fn push(&mut self, segment: Segment<'_>) -> Result<SegmentLabels, Error> {
+        let deferred = self.push_deferred(segment)?;
+        self.resolve_deferred(deferred)
+    }
+
+    /// Starts labelling a closed segment and returns without waiting for the
+    /// speaker model's windows when they are not cached by `peek`. Callers
+    /// must resolve the result before pushing, peeking or finishing again.
+    pub fn push_deferred(&mut self, segment: Segment<'_>) -> Result<DeferredLabels, Error> {
         let started = Instant::now();
         self.stats.segments += 1;
         self.ensure_live_index();
@@ -705,7 +749,106 @@ impl MeetingDiarizer {
             n.push(segment.track, segment.start_ms, segment.samples);
         }
         let early = self.early[track_index(segment.track)].take();
-        let result = self.label(segment, early.as_ref());
+        let len = segment.samples.len() as u64;
+        if len / SAMPLES_PER_MS < self.config.min_embed_ms {
+            let result = self.label(segment, early.as_ref());
+            self.stats.total_time += started.elapsed();
+            return result.map(|labels| DeferredLabels {
+                inner: Deferred::Ready(labels),
+            });
+        }
+        let windows = self.windows(segment.samples.len());
+        let early_vec: Vec<Option<Vec<f32>>> = windows
+            .iter()
+            .map(|&w| {
+                early
+                    .as_ref()
+                    .and_then(|e| e.get(segment.key, segment.samples, w))
+                    .cloned()
+            })
+            .collect();
+        let missing: Vec<(usize, usize)> = windows
+            .iter()
+            .copied()
+            .zip(&early_vec)
+            .filter(|(_, e)| e.is_none())
+            .map(|(w, _)| w)
+            .collect();
+        if missing.is_empty() {
+            let result = self.label(segment, early.as_ref());
+            self.stats.total_time += started.elapsed();
+            return result.map(|labels| DeferredLabels {
+                inner: Deferred::Ready(labels),
+            });
+        }
+        let task = match self.embedder.submit_windows(
+            segment.track,
+            segment.key,
+            segment.samples,
+            &missing,
+        ) {
+            Ok(task) => task,
+            Err(error) => {
+                self.stats.total_time += started.elapsed();
+                return Err(error);
+            }
+        };
+        Ok(DeferredLabels {
+            inner: Deferred::Pending(PendingPush {
+                track: segment.track,
+                key: segment.key,
+                start_ms: segment.start_ms,
+                samples: segment.samples.to_vec(),
+                windows,
+                early: early_vec,
+                task,
+                started,
+            }),
+        })
+    }
+
+    pub fn resolve_deferred(&mut self, deferred: DeferredLabels) -> Result<SegmentLabels, Error> {
+        let pending = match deferred.inner {
+            Deferred::Ready(labels) => return Ok(labels),
+            Deferred::Pending(pending) => pending,
+        };
+        let PendingPush {
+            track,
+            key,
+            start_ms,
+            samples,
+            windows,
+            early,
+            task,
+            started,
+        } = pending;
+        let (fresh, elapsed) = task.wait()?;
+        self.stats.embed_time += elapsed;
+        self.stats.embed_calls += 1;
+        let mut fresh = fresh.into_iter();
+        let mut embeddings = Vec::with_capacity(windows.len());
+        for e in early {
+            match e {
+                Some(e) => {
+                    self.stats.reused_windows += 1;
+                    embeddings.push(e);
+                }
+                None => embeddings.push(
+                    fresh
+                        .next()
+                        .ok_or_else(|| Error::Model("fewer embeddings than windows".into()))?,
+                ),
+            }
+        }
+        self.stats.windows += windows.len() as u64;
+        self.keep_levels(track, start_ms, &samples, true);
+        let segment = Segment {
+            track,
+            key,
+            start_ms,
+            samples: &samples,
+        };
+        let result = self.apply_label(segment, windows, embeddings);
         self.stats.total_time += started.elapsed();
         result
     }
@@ -736,41 +879,70 @@ impl MeetingDiarizer {
             .map(|k| (k * hop, k * hop + window))
             .take_while(|&(_, b)| b <= len)
             .collect();
+        let first = wanted[0];
+        let first_missing: Vec<(usize, usize)> =
+            if early.get(segment.key, segment.samples, first).is_none() {
+                vec![first]
+            } else {
+                Vec::new()
+            };
+        if !first_missing.is_empty() {
+            let task = self.embedder.submit_windows(
+                track,
+                segment.key,
+                segment.samples,
+                &first_missing,
+            )?;
+            let (embeddings, elapsed) = task.wait()?;
+            self.stats.embed_time += elapsed;
+            self.stats.embed_calls += 1;
+            self.stats.early_windows += first_missing.len() as u64;
+            early
+                .windows
+                .retain(|&(w, _)| w.1 <= len && !first_missing.contains(&w));
+            early
+                .windows
+                .extend(first_missing.into_iter().zip(embeddings));
+            extend_early_samples(&mut early, segment.key, segment.samples);
+        }
+        let at = |sample: usize| segment.start_ms + sample as u64 / SAMPLES_PER_MS;
+        self.keep_levels(track, segment.start_ms, segment.samples, false);
+        let label = |this: &Self, early: &Early, w: (usize, usize)| {
+            let e = early.get(segment.key, segment.samples, w)?;
+            match this.decide(track, e, at(w.0), at(w.1)) {
+                Decision::Join(id, _) => this.shown(id, e).map(|id| (id, false)),
+                Decision::Echo(id) => Some((id, true)),
+                Decision::Unknown => this.nearest_confirmed(track, e).map(|id| (id, false)),
+            }
+        };
+        // The first window's label is never changed by smoothing, so a
+        // direct answer there needs no other window of the open segment.
+        if let Some((id, false)) = label(self, &early, first) {
+            self.forget_levels(track, segment.start_ms);
+            self.early[slot] = Some(early);
+            return Ok(Some(id));
+        }
         let missing: Vec<(usize, usize)> = wanted
             .iter()
             .copied()
             .filter(|&w| early.get(segment.key, segment.samples, w).is_none())
             .collect();
         if !missing.is_empty() {
-            let slices: Vec<&[f32]> = missing
-                .iter()
-                .map(|&(a, b)| &segment.samples[a..b])
-                .collect();
-            let started = Instant::now();
-            let embeddings = self.embedder.embed(&slices)?;
-            self.stats.embed_time += started.elapsed();
+            let task =
+                self.embedder
+                    .submit_windows(track, segment.key, segment.samples, &missing)?;
+            let (embeddings, elapsed) = task.wait()?;
+            self.stats.embed_time += elapsed;
             self.stats.embed_calls += 1;
             self.stats.early_windows += missing.len() as u64;
             early
                 .windows
                 .retain(|&(w, _)| w.1 <= len && !missing.contains(&w));
             early.windows.extend(missing.into_iter().zip(embeddings));
-            early.samples.clear();
-            early.samples.extend_from_slice(segment.samples);
+            extend_early_samples(&mut early, segment.key, segment.samples);
         }
-        let at = |sample: usize| segment.start_ms + sample as u64 / SAMPLES_PER_MS;
-        self.keep_levels(track, segment.start_ms, segment.samples, false);
-        let mut labels: Vec<Option<(SpeakerId, bool)>> = wanted
-            .iter()
-            .map(|&(a, b)| {
-                let e = early.get(segment.key, segment.samples, (a, b))?;
-                match self.decide(track, e, at(a), at(b)) {
-                    Decision::Join(id, _) => self.shown(id, e).map(|id| (id, false)),
-                    Decision::Echo(id) => Some((id, true)),
-                    Decision::Unknown => self.nearest_confirmed(track, e).map(|id| (id, false)),
-                }
-            })
-            .collect();
+        let mut labels: Vec<Option<(SpeakerId, bool)>> =
+            wanted.iter().map(|&w| label(self, &early, w)).collect();
         self.forget_levels(track, segment.start_ms);
         self.early[slot] = Some(early);
         smooth(&mut labels);
@@ -908,6 +1080,18 @@ impl MeetingDiarizer {
         }
         self.stats.windows += windows.len() as u64;
 
+        self.apply_label(segment, windows, embeddings)
+    }
+
+    fn apply_label(
+        &mut self,
+        segment: Segment<'_>,
+        windows: Vec<(usize, usize)>,
+        embeddings: Vec<Vec<f32>>,
+    ) -> Result<SegmentLabels, Error> {
+        let track = segment.track;
+        let len = segment.samples.len() as u64;
+        let end_ms = segment.start_ms + len / SAMPLES_PER_MS;
         let at = |sample: usize| segment.start_ms + sample as u64 / SAMPLES_PER_MS;
         let mut labels: Vec<Option<(SpeakerId, bool)>> = vec![None; windows.len()];
         let mut pending: Vec<usize> = Vec::new();
