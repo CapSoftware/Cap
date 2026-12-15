@@ -6640,7 +6640,7 @@ fn cleanup_progressive_temps(
 
 fn rollback_progressive_stage(
     retired_dirs: &mut Vec<(PathBuf, PathBuf)>,
-    audio_stages: &mut Vec<ProgressiveAudioStage>,
+    audio_stages: &mut [ProgressiveAudioStage],
     config_path: &Path,
     old_config: Option<&[u8]>,
 ) -> Result<(), RecoveryError> {
