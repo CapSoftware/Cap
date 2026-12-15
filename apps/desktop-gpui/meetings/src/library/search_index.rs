@@ -1457,8 +1457,39 @@ fn ensure_root_synced(shared: &Arc<Shared>) -> Result<(), LibraryError> {
     Ok(())
 }
 
+fn reconcile_all(shared: &Arc<Shared>) -> Result<(), LibraryError> {
+    let root = shared.root.clone();
+    let mut need_build = false;
+    let mut changed = false;
+    let mut persist = false;
+    {
+        let mut state = shared.state.write().unwrap_or_else(PoisonError::into_inner);
+        if !state.catalog_loaded {
+            return Ok(());
+        }
+        let before = state.generation;
+        reconcile_locked(shared, &root, &mut state, &mut persist, &mut need_build);
+        changed = before != state.generation;
+        if state.index.is_none() && !state.catalog.entries.is_empty() {
+            need_build = true;
+        }
+        if persist {
+            let State { catalog, .. } = &*state;
+            persist_catalog(&root, catalog);
+        }
+    }
+    if changed {
+        bump_epoch(shared);
+    }
+    if need_build {
+        spawn_build(Arc::clone(shared));
+    }
+    Ok(())
+}
+
 pub(super) fn list(library: &Library, filter: &ListFilter) -> Result<Listing, LibraryError> {
     ensure_root_synced(&library.shared)?;
+    reconcile_all(&library.shared)?;
     let shared = &library.shared;
     let state = shared.state.read().unwrap_or_else(PoisonError::into_inner);
     let mut docs = Vec::new();
