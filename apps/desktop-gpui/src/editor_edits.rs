@@ -2393,12 +2393,12 @@ fn cut_keyboard_at_hold(
         left.end = hold_start;
         let mut continuation = segment;
         continuation.keys.clear();
-        (Some(left), continuation)
+        (left, continuation)
     } else if typed_before == 0 {
-        (None, segment)
+        return (None, segment);
     } else {
         match segment.split_at(hold_start) {
-            Some((left, right)) => (Some(left), right),
+            Some(halves) => halves,
             None => return (None, segment),
         }
     };
@@ -2408,10 +2408,8 @@ fn cut_keyboard_at_hold(
         .map(|key| right.start + key.time_offset / 1000.0)
         .fold(hold_end, f64::min);
     right.trim_start_to(resume);
-    if let Some(left) = &left {
-        right.id = format!("{}{KEYBOARD_CONTINUATION}", left.id);
-    }
-    (left, right)
+    right.id = format!("{}{KEYBOARD_CONTINUATION}", left.id);
+    (Some(left), right)
 }
 
 /// The seven plain splits. 3D is **not** among them: `splitCamera3DSegment`
@@ -6471,6 +6469,31 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), timeline.keyboard_segments.len());
         assert!(ids.contains("kb-edit-0-kb-2-continued"));
+    }
+
+    #[test]
+    fn a_card_inside_a_segments_lead_keeps_the_lead() {
+        let mut project = hold_project(serde_json::json!([]));
+        let timeline = project.timeline.as_mut().unwrap();
+        let lead = &mut timeline.keyboard_segments[1];
+        lead.start = 4.0;
+        lead.keys[0].time_offset = 2000.0;
+        lead.keys[1].time_offset = 2500.0;
+        let original = keyboard_json(timeline);
+
+        assert!(place_cards(timeline, &[(5.0, 7.0)]));
+        assert_spans(
+            timeline,
+            &[
+                ("a", 2.0, 3.0, &[2.0]),
+                ("xy", 4.0, 9.0, &[8.0, 8.5]),
+                ("b", 10.0, 11.0, &[10.0]),
+            ],
+        );
+
+        assert!(place_cards(timeline, &[(4.5, 5.5)]));
+        assert!(place_cards(timeline, &[]));
+        assert_eq!(keyboard_json(timeline), original);
     }
 
     #[test]
