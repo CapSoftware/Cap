@@ -1,6 +1,5 @@
 use std::{
     ffi::CString,
-    io::Write,
     path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicI32, AtomicU64, Ordering},
@@ -566,9 +565,13 @@ pub fn probe_media_valid(path: &Path) -> bool {
 pub fn open_input_without_rate_analysis(
     path: &Path,
 ) -> Result<avformat::context::Input, ffmpeg::Error> {
+    avformat::input_with_dictionary(path, without_rate_analysis())
+}
+
+fn without_rate_analysis() -> ffmpeg::Dictionary<'static> {
     let mut options = ffmpeg::Dictionary::new();
     options.set("fpsprobesize", "0");
-    avformat::input_with_dictionary(path, options)
+    options
 }
 
 pub fn probe_video_can_decode(path: &Path) -> Result<bool, String> {
@@ -588,7 +591,10 @@ pub fn probe_video_seek_points(path: &Path, sample_count: usize) -> Result<(), S
 fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
     let mut input =
         open_input_without_rate_analysis(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    probe_input_can_decode(&mut input)
+}
 
+fn probe_input_can_decode(input: &mut avformat::context::Input) -> Result<bool, String> {
     let input_stream = input
         .streams()
         .best(ffmpeg::media::Type::Video)
@@ -1141,33 +1147,20 @@ pub fn probe_m4s_can_decode_with_init(
     init_path: &Path,
     segment_path: &Path,
 ) -> Result<bool, String> {
-    let temp_path = segment_path.with_extension("probe_temp.mp4");
-
-    let init_data = std::fs::read(init_path)
-        .map_err(|e| format!("Failed to read init segment {}: {e}", init_path.display()))?;
-    let segment_data = std::fs::read(segment_path)
-        .map_err(|e| format!("Failed to read segment {}: {e}", segment_path.display()))?;
-
-    {
-        let mut temp_file = std::fs::File::create(&temp_path)
-            .map_err(|e| format!("Failed to create temp file: {e}"))?;
-        temp_file
-            .write_all(&init_data)
-            .map_err(|e| format!("Failed to write init data: {e}"))?;
-        temp_file
-            .write_all(&segment_data)
-            .map_err(|e| format!("Failed to write segment data: {e}"))?;
-        temp_file
-            .sync_all()
-            .map_err(|e| format!("Failed to sync temp file: {e}"))?;
+    for (label, path) in [("init segment", init_path), ("segment", segment_path)] {
+        if let Err(e) = std::fs::metadata(path) {
+            return Err(format!("Failed to read {label} {}: {e}", path.display()));
+        }
     }
 
-    let result = probe_video_can_decode(&temp_path);
-
-    if let Err(e) = std::fs::remove_file(&temp_path) {
-        tracing::warn!("failed to remove temp file {}: {}", temp_path.display(), e);
-    }
-
+    suppress_ffmpeg_logs();
+    let result = crate::segmented_input::with_input_options(
+        [init_path, segment_path],
+        Some(without_rate_analysis()),
+        |input| Ok(probe_input_can_decode(input)),
+    )
+    .unwrap_or_else(|e| Err(format!("Failed to open file: {e}")));
+    restore_ffmpeg_logs();
     result
 }
 
@@ -1179,32 +1172,29 @@ pub fn concatenate_m4s_segments_with_init(
     if segments.is_empty() {
         return Err(RemuxError::NoFragments);
     }
-
-    if !init_path.exists() {
-        return Err(RemuxError::FragmentNotFound(init_path.to_path_buf()));
+    let inputs = || std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path));
+    for path in inputs() {
+        if !path.exists() {
+            return Err(RemuxError::FragmentNotFound(path.to_path_buf()));
+        }
     }
 
-    for segment in segments {
-        if !segment.exists() {
-            return Err(RemuxError::FragmentNotFound(segment.clone()));
-        }
+    // Existing destinations can alias an input, which must be copied before opening the output.
+    if !output.try_exists()? {
+        return crate::segmented_input::with_input(inputs(), |input| {
+            remux_input_to_regular_mp4(input, output)
+        });
     }
 
     let combined_path = output.with_extension("combined_fmp4.mp4");
-
-    {
-        let init_data = std::fs::read(init_path)?;
+    let result = (|| {
         let mut combined_file = std::fs::File::create(&combined_path)?;
-        combined_file.write_all(&init_data)?;
-
-        for segment in segments {
-            let segment_data = std::fs::read(segment)?;
-            combined_file.write_all(&segment_data)?;
+        for path in inputs() {
+            std::io::copy(&mut std::fs::File::open(path)?, &mut combined_file)?;
         }
-        combined_file.sync_all()?;
-    }
-
-    let result = remux_to_regular_mp4(&combined_path, output);
+        drop(combined_file);
+        remux_to_regular_mp4(&combined_path, output)
+    })();
 
     if let Err(e) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1312,9 +1302,15 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
 
 fn remux_to_regular_mp4(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
     let mut ictx = avformat::input(input_path)?;
-    let mut octx = avformat::output(output_path)?;
+    remux_input_to_regular_mp4(&mut ictx, output_path)
+}
 
-    remux_streams(&mut ictx, &mut octx)
+fn remux_input_to_regular_mp4(
+    ictx: &mut avformat::context::Input,
+    output_path: &Path,
+) -> Result<(), RemuxError> {
+    let mut octx = avformat::output(output_path)?;
+    remux_streams(ictx, &mut octx)
 }
 
 pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
@@ -1770,6 +1766,136 @@ mod tests {
         );
         assert_eq!(packets[0].duration, 24 * frame);
         assert_eq!(decoded_video_frame_count(&output), 3);
+    }
+
+    fn file_remux_reference(init: &Path, segments: &[PathBuf], directory: &Path) -> PathBuf {
+        let combined = directory.join("reference-combined.mp4");
+        let mut file = std::fs::File::create(&combined).unwrap();
+        for path in std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)) {
+            std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
+        }
+        drop(file);
+        let reference = directory.join("reference.mp4");
+        super::remux_file(&combined, &reference).unwrap();
+        reference
+    }
+
+    fn assert_no_entry_containing(directory: &Path, needle: &str) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            assert!(
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(needle)
+            );
+        }
+    }
+
+    #[test]
+    fn m4s_concat_streams_segments_without_a_combined_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(&directory.path().join("source"));
+        let reference_directory = directory.path().join("reference");
+        std::fs::create_dir(&reference_directory).unwrap();
+        let reference = file_remux_reference(&init, &segments, &reference_directory);
+        let output_directory = directory.path().join("output");
+        std::fs::create_dir(&output_directory).unwrap();
+        let output = output_directory.join("display.mp4");
+        let blocked_temp = output.with_extension("combined_fmp4.mp4");
+        std::fs::create_dir(&blocked_temp).unwrap();
+
+        concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
+
+        assert!(blocked_temp.is_dir());
+        assert_eq!(
+            video_packet_contents(&output),
+            video_packet_contents(&reference)
+        );
+        assert_eq!(decoded_video_frame_count(&output), 320);
+        assert!(super::probe_video_can_decode(&output).unwrap());
+    }
+
+    #[test]
+    fn m4s_concat_overwrites_existing_destination_and_input_alias() {
+        for aliases_input in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (init, segments) = encode_test_segments(&directory.path().join("source"));
+            let reference_directory = directory.path().join("reference");
+            std::fs::create_dir(&reference_directory).unwrap();
+            let reference = file_remux_reference(&init, &segments, &reference_directory);
+            let output = directory.path().join("existing.mp4");
+            if aliases_input {
+                std::fs::hard_link(&segments[0], &output).unwrap();
+            } else {
+                std::fs::write(&output, b"previous output").unwrap();
+            }
+            concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
+            assert_eq!(
+                video_packet_contents(&output),
+                video_packet_contents(&reference)
+            );
+            assert_eq!(decoded_video_frame_count(&output), 320);
+            assert_no_entry_containing(directory.path(), "combined_fmp4");
+        }
+    }
+
+    #[test]
+    fn m4s_concat_reports_missing_inputs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, mut segments) = encode_test_segments(&directory.path().join("source"));
+        let output = directory.path().join("missing.mp4");
+        let missing = directory.path().join("source").join("absent.m4s");
+        segments.push(missing.clone());
+        assert!(matches!(
+            concatenate_m4s_segments_with_init(&init, &segments, &output),
+            Err(super::RemuxError::FragmentNotFound(path)) if path == missing
+        ));
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn m4s_probe_streams_init_and_segment_without_a_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(&directory.path().join("source"));
+        for segment in &segments {
+            let blocked_temp = segment.with_extension("probe_temp.mp4");
+            std::fs::create_dir(&blocked_temp).unwrap();
+            assert_eq!(
+                super::probe_m4s_can_decode_with_init(&init, segment),
+                Ok(true)
+            );
+            assert!(blocked_temp.is_dir());
+        }
+    }
+
+    #[test]
+    fn m4s_probe_rejects_missing_and_corrupt_inputs_without_a_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let (init, segments) = encode_test_segments(&source);
+        let missing = source.join("absent.m4s");
+
+        let missing_init = super::probe_m4s_can_decode_with_init(&missing, &segments[0]);
+        assert!(
+            missing_init
+                .unwrap_err()
+                .starts_with("Failed to read init segment")
+        );
+        let missing_segment = super::probe_m4s_can_decode_with_init(&init, &missing);
+        assert!(
+            missing_segment
+                .unwrap_err()
+                .starts_with("Failed to read segment")
+        );
+
+        let corrupt = source.join("corrupt.m4s");
+        std::fs::write(&corrupt, vec![0xA5; 64 * 1024]).unwrap();
+        assert_ne!(
+            super::probe_m4s_can_decode_with_init(&init, &corrupt),
+            Ok(true)
+        );
+        assert_no_entry_containing(&source, "probe_temp");
     }
 
     #[test]

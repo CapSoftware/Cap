@@ -364,14 +364,17 @@ pub struct SegmentedInput {
 
 impl SegmentedInput {
     pub fn open<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<Self, RemuxError> {
-        Self::open_reader(ConcatenatedFiles::new(paths)?)
+        Self::open_reader(ConcatenatedFiles::new(paths)?, None)
     }
 
     pub fn open_relocatable<'a>(
         source: &RelocatableSource,
         paths: impl IntoIterator<Item = &'a Path>,
     ) -> Result<Self, RemuxError> {
-        Self::open_reader(ConcatenatedFiles::new_relocatable(source, paths, None)?)
+        Self::open_reader(
+            ConcatenatedFiles::new_relocatable(source, paths, None)?,
+            None,
+        )
     }
 
     pub fn open_relocatable_interruptible<'a>(
@@ -383,14 +386,16 @@ impl SegmentedInput {
             callback: interrupt,
             cancelled: AtomicBool::new(false),
         });
-        Self::open_reader(ConcatenatedFiles::new_relocatable(
-            source,
-            paths,
-            Some(interrupt),
-        )?)
+        Self::open_reader(
+            ConcatenatedFiles::new_relocatable(source, paths, Some(interrupt))?,
+            None,
+        )
     }
 
-    fn open_reader(reader: ConcatenatedFiles) -> Result<Self, RemuxError> {
+    fn open_reader(
+        reader: ConcatenatedFiles,
+        options: Option<ffmpeg::Dictionary>,
+    ) -> Result<Self, RemuxError> {
         let mut io = IoContext::new(reader)?;
         if io.reader.check_interrupt() {
             return Err(io.reader.failure.take().unwrap().into());
@@ -408,12 +413,15 @@ impl SegmentedInput {
             }
             (*context).pb = io.context.as_ptr();
             (*context).flags |= ffmpeg::ffi::AVFMT_FLAG_CUSTOM_IO;
-            ffmpeg::ffi::avformat_open_input(
+            let mut options = options.map_or(ptr::null_mut(), |options| options.disown());
+            let opened = ffmpeg::ffi::avformat_open_input(
                 &mut context,
                 ptr::null(),
                 ptr::null(),
-                ptr::null_mut(),
-            )
+                &mut options,
+            );
+            ffmpeg::Dictionary::own(options);
+            opened
         };
         let interrupted = io.reader.check_interrupt();
         if opened < 0 || interrupted {
@@ -491,7 +499,15 @@ pub(crate) fn with_input<'a, T>(
     paths: impl IntoIterator<Item = &'a Path>,
     operation: impl FnOnce(&mut ffmpeg::format::context::Input) -> Result<T, RemuxError>,
 ) -> Result<T, RemuxError> {
-    let mut input = SegmentedInput::open(paths)?;
+    with_input_options(paths, None, operation)
+}
+
+pub(crate) fn with_input_options<'a, T>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    options: Option<ffmpeg::Dictionary>,
+    operation: impl FnOnce(&mut ffmpeg::format::context::Input) -> Result<T, RemuxError>,
+) -> Result<T, RemuxError> {
+    let mut input = SegmentedInput::open_reader(ConcatenatedFiles::new(paths)?, options)?;
     let result = operation(&mut input.input);
     match input.io.reader.failure.take() {
         Some(error) => Err(error.into()),
