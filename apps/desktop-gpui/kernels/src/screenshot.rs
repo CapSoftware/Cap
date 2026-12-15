@@ -1034,11 +1034,11 @@ mod tests {
                     [color, color, color, alpha],
                 );
                 let source = (f32::from(color) * a).round();
-                for (d, pixel) in actual.chunks_exact(4).enumerate() {
+                for (d, pixel) in actual.as_chunks::<4>().0.iter().enumerate() {
                     let background = d as f32 * (1. - a);
                     let rgb = (source + background).round() as u8;
                     let out_alpha = (f32::from(alpha) + background).round() as u8;
-                    assert_eq!(pixel, [rgb, rgb, rgb, out_alpha], "{color} {alpha} {d}");
+                    assert_eq!(*pixel, [rgb, rgb, rgb, out_alpha], "{color} {alpha} {d}");
                 }
             }
         }
