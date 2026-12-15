@@ -399,6 +399,32 @@ impl FlushedEvents {
         self.keyboard_presses = response.keyboard_presses.len();
         delta
     }
+
+    /// Moves the events `take` just handed over out of the response, so a
+    /// long recording keeps only the unflushed tail in RAM instead of every
+    /// event (#109). Caller must flush the delta first; this only runs on
+    /// the recorder thread, right after the periodic flush.
+    ///
+    /// Only event kinds with an incremental output are drained: a kind with
+    /// no output file is still returned whole in the final response, so
+    /// draining it here would lose it. `FlushedEvents` counts are rebased
+    /// for the drained prefix.
+    fn drain_flushed(
+        &mut self,
+        outputs: &IncrementalCaptureOutputs,
+        response: &mut CursorActorResponse,
+    ) {
+        if outputs.cursor.is_some() {
+            response.moves.drain(..self.moves);
+            response.clicks.drain(..self.clicks);
+            self.moves = 0;
+            self.clicks = 0;
+        }
+        if outputs.keyboard.is_some() {
+            response.keyboard_presses.drain(..self.keyboard_presses);
+            self.keyboard_presses = 0;
+        }
+    }
 }
 
 /// The incremental cursor and keyboard files, built up from deltas. Moves and
@@ -1128,6 +1154,7 @@ pub fn spawn_cursor_recorder(
                     Some(writer) => writer.flush(delta),
                     None => inline_files.flush(delta),
                 }
+                flushed.drain_flushed(&incremental_outputs, &mut response);
                 last_flush = Instant::now();
             }
         }
@@ -2364,6 +2391,67 @@ mod incremental_writer_tests {
         );
         assert_eq!(taken.moves.len(), 95);
         assert!(taken.keyboard_presses.is_empty());
+    }
+
+    #[test]
+    fn drain_flushed_drops_streamed_events_and_rebases_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = outputs(dir.path(), "drain");
+        let mut response = CursorActorResponse {
+            cursors: Cursors::default(),
+            next_cursor_id: 0,
+            moves: vec![],
+            clicks: vec![],
+            keyboard_presses: vec![],
+        };
+        let mut flushed = FlushedEvents::default();
+        let mut handed_over = IncrementalDelta::default();
+
+        // Two flushed batches with a drain after each, like the recorder loop.
+        for range in [0..30, 30..95] {
+            let new = delta(range);
+            response.moves.extend(new.moves);
+            response.clicks.extend(new.clicks);
+            response.keyboard_presses.extend(new.keyboard_presses);
+            let taken = flushed.take(&outputs, &response);
+            handed_over.moves.extend(taken.moves);
+            handed_over.clicks.extend(taken.clicks);
+            handed_over.keyboard_presses.extend(taken.keyboard_presses);
+            flushed.drain_flushed(&outputs, &mut response);
+            assert!(response.moves.is_empty());
+            assert!(response.clicks.is_empty());
+            assert!(response.keyboard_presses.is_empty());
+        }
+        // Draining only drops what was already handed to the incremental
+        // files: every event still arrives exactly once.
+        let expected = delta(0..95);
+        assert_eq!(handed_over.moves, expected.moves);
+        assert_eq!(handed_over.clicks, expected.clicks);
+        assert_eq!(handed_over.keyboard_presses, expected.keyboard_presses);
+
+        // Events recorded after the last drain stay in the response, and the
+        // rebased counts slice only those.
+        let new = delta(95..110);
+        response.moves.extend(new.moves);
+        response.clicks.extend(new.clicks);
+        response.keyboard_presses.extend(new.keyboard_presses);
+        let taken = flushed.take(&outputs, &response);
+        assert_eq!(taken.moves, delta(95..110).moves);
+        assert_eq!(taken.clicks, delta(95..110).clicks);
+        assert_eq!(taken.keyboard_presses, delta(95..110).keyboard_presses);
+
+        // A kind without an incremental output is never drained: it is
+        // returned whole in the final response.
+        let cursor_only = IncrementalCaptureOutputs {
+            cursor: outputs.cursor.clone(),
+            keyboard: None,
+        };
+        let mut cursor_only_flushed = FlushedEvents::default();
+        cursor_only_flushed.take(&cursor_only, &response);
+        cursor_only_flushed.drain_flushed(&cursor_only, &mut response);
+        assert!(response.moves.is_empty());
+        // delta(95..110) keyboard presses: events 95 and 105 (i % 10 == 5).
+        assert_eq!(response.keyboard_presses.len(), 2);
     }
 
     #[test]

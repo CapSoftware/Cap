@@ -318,6 +318,7 @@ pub fn spawn_wayland_cursor_recorder(
                     Some(writer) => writer.flush(delta),
                     None => inline_files.flush(delta),
                 }
+                flushed.drain_flushed(&incremental_outputs, &mut response);
                 last_flush = Instant::now();
             }
         }
