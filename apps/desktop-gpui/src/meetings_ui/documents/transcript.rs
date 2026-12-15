@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use cap_diarize::SpeakerId;
+use cap_diarize::{SpeakerId, SpeakerNames};
 use cap_meetings::{
     library::DocMeta,
     transcript::{
-        Change, Source, SpeakerLabel, TURN_GAP_MS, Transcript, Turn, Utterance, UtteranceState,
-        filled_pauses_at, format_timestamp,
+        Change, Source, SpeakerLabel, TURN_GAP_MS, Transcript, Turn, TurnRef, Utterance,
+        UtteranceState, Voice, filled_pauses_at, format_timestamp,
     },
 };
 use chrono::{DateTime, Utc};
@@ -39,6 +39,45 @@ use crate::{
     ui::{TextInput, TextInputEvent, TextInputState},
 };
 
+
+#[cfg(test)]
+pub(super) mod perf_stats {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static ROWS_BUILT: AtomicUsize = AtomicUsize::new(0);
+    pub static RENDERED_ROWS: AtomicUsize = AtomicUsize::new(0);
+    pub static FIND_SCANNED_ROWS: AtomicUsize = AtomicUsize::new(0);
+    pub static FIND_MATCH_CHECKS: AtomicUsize = AtomicUsize::new(0);
+    pub static FIND_QUERY_READS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Stats {
+        pub rows_built: usize,
+        pub rendered_rows: usize,
+        pub find_scanned_rows: usize,
+        pub find_match_checks: usize,
+        pub find_query_reads: usize,
+    }
+
+    pub fn reset() {
+        ROWS_BUILT.store(0, Ordering::Relaxed);
+        RENDERED_ROWS.store(0, Ordering::Relaxed);
+        FIND_SCANNED_ROWS.store(0, Ordering::Relaxed);
+        FIND_MATCH_CHECKS.store(0, Ordering::Relaxed);
+        FIND_QUERY_READS.store(0, Ordering::Relaxed);
+    }
+
+    pub fn snapshot() -> Stats {
+        Stats {
+            rows_built: ROWS_BUILT.load(Ordering::Relaxed),
+            rendered_rows: RENDERED_ROWS.load(Ordering::Relaxed),
+            find_scanned_rows: FIND_SCANNED_ROWS.load(Ordering::Relaxed),
+            find_match_checks: FIND_MATCH_CHECKS.load(Ordering::Relaxed),
+            find_query_reads: FIND_QUERY_READS.load(Ordering::Relaxed),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnRow {
     pub source: Source,
@@ -50,7 +89,8 @@ pub struct TurnRow {
     pub placeholder: bool,
     pub color: Option<usize>,
     pub start_ms: u64,
-    pub text: String,
+    pub stamp: SharedString,
+    pub text: SharedString,
     pub partial: bool,
     pub ids: Vec<String>,
     /// The voice is shown as the user's, so "That's not me" can be offered.
@@ -69,6 +109,14 @@ impl TurnRow {
             self.label.clone()
         } else {
             crate::streaming_mode::person(&self.label).into_owned()
+        }
+    }
+
+    fn shown_label_shared(&self) -> SharedString {
+        if self.placeholder {
+            SharedString::from(self.label.as_str())
+        } else {
+            SharedString::from(crate::streaming_mode::person(&self.label).as_ref())
         }
     }
 }
@@ -95,77 +143,91 @@ pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
 }
 
 #[cfg(test)]
+fn filtered_transcript(transcript: &Transcript, hidden: &HashSet<String>) -> Option<Transcript> {
+    if hidden.is_empty() || !hidden.iter().any(|id| transcript.get(id).is_some()) {
+        return None;
+    }
+    let mut copy = transcript.clone();
+    let ids: Vec<&String> = hidden.iter().collect();
+    copy.remove(&ids);
+    Some(copy)
+}
+
+#[cfg(test)]
+fn build_turn_row(
+    turn: &TurnRef<'_>,
+    colours: &SpeakerColours,
+    transcript: &Transcript,
+    self_name: Option<&str>,
+) -> TurnRow {
+    let who = transcript.speaker(turn.source, turn.speaker, turn.speaker_id);
+    let label = export::word_speaker(&who, self_name);
+    let placeholder = match &who {
+        SpeakerLabel::Named(_) => false,
+        SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
+        SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
+    };
+    let color = colours.of_parts(turn.source, turn.speaker, turn.speaker_id, &who);
+    let voice = turn
+        .speaker
+        .is_none_or(|n| n.trim().is_empty())
+        .then_some(turn.speaker_id)
+        .flatten()
+        .map(SpeakerId);
+    let names = transcript.names();
+    let you =
+        voice.is_some_and(|id| names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User));
+    let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
+    let left_out = transcript.is_left_out(turn.source, turn.speaker, turn.speaker_id);
+    TurnRow {
+        source: turn.source,
+        speaker: turn.speaker.map(str::to_string),
+        speaker_id: turn.speaker_id,
+        label,
+        placeholder,
+        color,
+        start_ms: turn.start_ms,
+        stamp: SharedString::from(format_timestamp(turn.start_ms)),
+        text: SharedString::from(turn.text),
+        partial: turn.partial,
+        ids: turn
+            .utterance_ids
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect(),
+        you,
+        disowned,
+        left_out,
+    }
+}
+
+#[cfg(test)]
 pub fn build_rows(
     transcript: &Transcript,
     started_at: Option<DateTime<Utc>>,
     self_name: Option<&str>,
     hidden: &HashSet<String>,
 ) -> Vec<TRow> {
+    let filtered = filtered_transcript(transcript, hidden);
+    let transcript = filtered.as_ref().unwrap_or(transcript);
     let colours = SpeakerColours::new(transcript, self_name);
-    let filtered;
-    let transcript = if hidden.is_empty() {
-        transcript
-    } else {
-        let mut copy = transcript.clone();
-        let ids: Vec<&String> = hidden.iter().collect();
-        copy.remove(&ids);
-        filtered = copy;
-        &filtered
-    };
-    let partial: HashSet<&str> = transcript
-        .utterances()
-        .iter()
-        .filter(|u| !u.is_final)
-        .map(|u| u.id.as_str())
-        .collect();
     let mut rows = Vec::new();
-    for group in transcript.minute_groups() {
-        rows.push(TRow::Minute {
-            minute: group.minute,
-            label: minute_label(started_at, group.minute),
-        });
-        for turn in group.turns {
-            let who = transcript.turn_speaker(&turn);
-            let label = export::word_speaker(&who, self_name);
-            let placeholder = match &who {
-                SpeakerLabel::Named(_) => false,
-                SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
-                SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
-            };
-            let color = colours.of(&turn, &who);
-            let voice = turn
-                .speaker
-                .as_deref()
-                .is_none_or(|n| n.trim().is_empty())
-                .then_some(turn.speaker_id)
-                .flatten()
-                .map(SpeakerId);
-            let names = transcript.names();
-            let you = voice.is_some_and(|id| {
-                names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User)
+    let mut last_minute = None;
+    transcript.visit_turns(|turn| {
+        let minute = turn.start_ms / 60_000;
+        if last_minute != Some(minute) {
+            last_minute = Some(minute);
+            rows.push(TRow::Minute {
+                minute,
+                label: minute_label(started_at, minute),
             });
-            let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
-            let left_out = transcript.turn_left_out(&turn);
-            rows.push(TRow::Turn(TurnRow {
-                source: turn.source,
-                speaker: turn.speaker.clone(),
-                speaker_id: turn.speaker_id,
-                label,
-                placeholder,
-                color,
-                start_ms: turn.start_ms,
-                partial: turn
-                    .utterance_ids
-                    .iter()
-                    .any(|id| partial.contains(id.as_str())),
-                text: turn.text,
-                ids: turn.utterance_ids,
-                you,
-                disowned,
-                left_out,
-            }));
         }
-    }
+        rows.push(TRow::Turn(build_turn_row(
+            &turn, &colours, transcript, self_name,
+        )));
+    });
+    #[cfg(test)]
+    perf_stats::ROWS_BUILT.fetch_add(rows.len(), Ordering::Relaxed);
     rows
 }
 
@@ -184,7 +246,7 @@ pub fn build_rows(
 pub struct SpeakerColours {
     voices: HashMap<u32, Option<usize>>,
     names: HashMap<String, Option<usize>>,
-    raw: HashMap<String, Option<usize>>,
+    raw_names: HashMap<String, Option<usize>>,
 }
 
 impl SpeakerColours {
@@ -192,7 +254,7 @@ impl SpeakerColours {
         Self {
             voices: HashMap::new(),
             names: HashMap::new(),
-            raw: HashMap::new(),
+            raw_names: HashMap::new(),
         }
     }
 
@@ -230,53 +292,61 @@ impl SpeakerColours {
                 }
             }
         }
-        let mut raw: HashMap<String, Option<usize>> = HashMap::new();
-        let mut seen_keys: HashMap<String, String> = HashMap::new();
         let mut alone = 0;
+        let mut raw_names: HashMap<String, Option<usize>> = HashMap::new();
         for utterance in transcript.utterances() {
             let Some(name) = utterance
                 .speaker
                 .as_deref()
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
+                .filter(|n| !n.trim().is_empty())
             else {
                 continue;
             };
-            if raw.contains_key(name) {
+            let name = name.trim();
+            if raw_names.contains_key(name) {
                 continue;
             }
-            let lower = seen_keys
-                .entry(name.to_string())
-                .or_insert_with(|| name.to_lowercase())
-                .clone();
-            let slot = *names.entry(lower).or_insert_with(|| {
+            let slot = *names.entry(key(name)).or_insert_with(|| {
                 let slot = style::SPEAKER_COLOURS - 1 - alone % style::SPEAKER_COLOURS;
                 alone += 1;
                 Some(slot)
             });
-            raw.insert(name.to_string(), slot);
+            raw_names.insert(name.to_string(), slot);
         }
-        Self { voices, names, raw }
+        Self {
+            voices,
+            names,
+            raw_names,
+        }
     }
 
     pub fn of(&self, turn: &cap_meetings::transcript::Turn, who: &SpeakerLabel) -> Option<usize> {
+        self.of_parts(turn.source, turn.speaker.as_deref(), turn.speaker_id, who)
+    }
+
+    pub fn of_parts(
+        &self,
+        source: Source,
+        speaker: Option<&str>,
+        speaker_id: Option<u32>,
+        who: &SpeakerLabel,
+    ) -> Option<usize> {
         if *who == SpeakerLabel::User {
             return None;
         }
-        if let Some(name) = turn.speaker.as_deref().filter(|n| !n.trim().is_empty()) {
-            let trimmed = name.trim();
-            if let Some(slot) = self.raw.get(trimmed) {
+        if let Some(name) = speaker.map(str::trim).filter(|name| !name.is_empty()) {
+            if let Some(slot) = self.raw_names.get(name) {
                 return *slot;
             }
             return self
                 .names
-                .get(&trimmed.to_lowercase())
+                .get(&name.to_lowercase())
                 .copied()
                 .unwrap_or(Some(0));
         }
-        match turn.speaker_id {
+        match speaker_id {
             Some(id) => self.voices.get(&id).copied().unwrap_or(Some(0)),
-            None if turn.source == Source::Mic => None,
+            None if source == Source::Mic => None,
             None => Some(0),
         }
     }
@@ -416,8 +486,9 @@ fn turn_row(
         placeholder,
         color,
         start_ms: turn.start_ms,
+        stamp: SharedString::from(format_timestamp(turn.start_ms)),
+        text: SharedString::from(turn.text.as_str()),
         partial,
-        text: turn.text.clone(),
         ids: turn.utterance_ids.clone(),
         you,
         disowned,
@@ -748,6 +819,8 @@ impl RowProjection {
         self.apply_counts(delta);
         self.revision = transcript.revision();
         self.rows_built_total = self.rows_built_total.saturating_add(new_rows.len() as u64);
+        #[cfg(test)]
+        perf_stats::ROWS_BUILT.fetch_add(new_rows.len(), Ordering::Relaxed);
         self.incremental_updates = self.incremental_updates.saturating_add(1);
         if rows_equal {
             return Some(RowSplice::default());
@@ -866,6 +939,8 @@ impl RowProjection {
         self.turn_rows = turn_rows;
         self.prefix_max_end = prefix_max_end;
         self.rows_built_total = self.rows_built_total.saturating_add(rows.len() as u64);
+        #[cfg(test)]
+        perf_stats::ROWS_BUILT.fetch_add(rows.len(), Ordering::Relaxed);
         self.full_rebuilds = self.full_rebuilds.saturating_add(1);
         if !changed {
             return RowSplice::default();
@@ -940,6 +1015,7 @@ struct Find {
     query: String,
     folded_query: String,
     matches: Vec<usize>,
+    matched: Vec<bool>,
     current: usize,
     _subscription: Subscription,
 }
@@ -1622,7 +1698,7 @@ impl TranscriptView {
                         None => self.palette.accent,
                         Some(i) => self.palette.speaker(i),
                     },
-                    turn.text.clone(),
+                    turn.text.to_string(),
                     turn.partial,
                     turn.ids.first().cloned().unwrap_or_default(),
                 )),
@@ -1647,6 +1723,49 @@ impl TranscriptView {
         );
         self.loaded = true;
         self.apply_splice(splice, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_live_for_test(&mut self, cx: &mut Context<Self>) {
+        self.live = true;
+        self.list.set_follow_mode(gpui::FollowMode::Tail);
+        self.changed(cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn stream_for_test(&mut self, transcript: &Transcript, cx: &mut Context<Self>) {
+        let started_at = self.started_at();
+        let splice = self.projection.sync(
+            transcript,
+            started_at,
+            None,
+            &self.hidden,
+            self.hidden_revision,
+        );
+        self.loaded = true;
+        self.apply_splice(splice, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_for_test(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.selection = Some((from, to));
+        self.changed(cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn find_for_test(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find(window, cx);
+        if let Some(find) = self.find.as_ref() {
+            let input = find.input.clone();
+            let query = query.to_string();
+            input.update(cx, |i, cx| i.set_text(query, cx));
+        }
+        self.refresh_find(cx);
     }
 
     /// Tests: the first line of each turn left out of the notes, and of
@@ -1753,7 +1872,7 @@ impl TranscriptView {
             .iter()
             .filter_map(|row| match row {
                 TRow::Turn(turn) if !turn.partial && !turn.left_out => Some((
-                    turn.text.clone(),
+                    turn.text.to_string(),
                     turn.label.clone(),
                     turn.start_ms,
                     turn.ids.first().cloned().unwrap_or_default(),
@@ -2889,6 +3008,7 @@ impl TranscriptView {
             query: String::new(),
             folded_query: String::new(),
             matches: Vec::new(),
+            matched: Vec::new(),
             current: 0,
             _subscription: subscription,
         });
@@ -2912,12 +3032,19 @@ impl TranscriptView {
         let query = self.find_query(cx);
         let folded = query.to_lowercase();
         let matches = matched_rows(&self.projection.folded, &folded);
+        #[cfg(test)]
+        perf_stats::FIND_SCANNED_ROWS.fetch_add(self.projection.rows.len(), Ordering::Relaxed);
+        let mut matched = vec![false; self.projection.rows.len()];
+        for &index in &matches {
+            matched[index] = true;
+        }
         let Some(find) = self.find.as_mut() else {
             return;
         };
         find.query = query;
         find.folded_query = folded;
         find.matches = matches;
+        find.matched = matched;
         find.current = find.current.min(find.matches.len().saturating_sub(1));
         if let Some(index) = find.matches.get(find.current).copied() {
             self.list.scroll_to_reveal_item(self.lead_count() + index);
@@ -2932,22 +3059,38 @@ impl TranscriptView {
         new_len: usize,
         _cx: &mut Context<Self>,
     ) {
+        let folded = &self.projection.folded;
         let Some(find) = self.find.as_mut() else {
             return;
         };
         if find.folded_query.is_empty() {
             find.matches.clear();
+            find.matched.clear();
             find.current = 0;
             return;
         }
         let updated = splice_matches(
             std::mem::take(&mut find.matches),
-            &self.projection.folded,
+            folded,
             &find.folded_query,
             start,
             old_end,
             new_len,
         );
+        let tail: Vec<bool> = if old_end < find.matched.len() {
+            find.matched.drain(old_end..).collect()
+        } else {
+            Vec::new()
+        };
+        find.matched.truncate(start);
+        find.matched.extend(
+            folded[start..start + new_len]
+                .iter()
+                .map(|text| text.contains(&find.folded_query)),
+        );
+        find.matched.extend(tail);
+        #[cfg(test)]
+        perf_stats::FIND_SCANNED_ROWS.fetch_add(new_len, Ordering::Relaxed);
         find.matches = updated;
         find.current = find.current.min(find.matches.len().saturating_sub(1));
         let scroll = find.matches.get(find.current).copied();
@@ -2999,7 +3142,7 @@ impl TranscriptView {
         };
         player.play_excerpt(excerpt);
         self.ensure_player_tick(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     fn play_from(&mut self, ms: u64, cx: &mut Context<Self>) {
@@ -3008,7 +3151,7 @@ impl TranscriptView {
         };
         player.play_from(ms.saturating_sub(300));
         self.ensure_player_tick(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
@@ -3023,7 +3166,7 @@ impl TranscriptView {
             player.resume();
         }
         self.ensure_player_tick(cx);
-        self.changed(cx);
+        cx.notify();
     }
 
     fn ensure_player_tick(&mut self, cx: &mut Context<Self>) {
@@ -3037,7 +3180,7 @@ impl TranscriptView {
             loop {
                 let keep = this
                     .update(cx, |this, cx| {
-                        this.changed(cx);
+                        cx.notify();
                         this.player.as_ref().is_some_and(Player::is_playing)
                     })
                     .unwrap_or(false);
@@ -3063,7 +3206,7 @@ impl TranscriptView {
         let fraction = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
         player.play_from((player.duration_ms as f32 * fraction) as u64);
         self.ensure_player_tick(cx);
-        self.changed(cx);
+        cx.notify();
     }
 }
 
@@ -3075,6 +3218,8 @@ impl Focusable for TranscriptView {
 
 impl TranscriptView {
     fn render_row(&self, index: usize, entity: &Entity<Self>, _cx: &App) -> AnyElement {
+        #[cfg(test)]
+        perf_stats::RENDERED_ROWS.fetch_add(1, Ordering::Relaxed);
         let palette = self.palette;
         let pad = column_padding(self.width);
         let column = |child: AnyElement| {
@@ -3105,10 +3250,19 @@ impl TranscriptView {
                 let current_match = find
                     .and_then(|f| f.matches.get(f.current))
                     .is_some_and(|m| *m == index);
-                let query = find
-                    .filter(|f| f.matches.binary_search(&index).is_ok())
-                    .map(|f| f.query.as_str())
-                    .unwrap_or("");
+                let query = if let Some(find) = find {
+                    #[cfg(test)]
+                    perf_stats::FIND_MATCH_CHECKS.fetch_add(1, Ordering::Relaxed);
+                    if find.matched.get(index).copied().unwrap_or(false) {
+                        #[cfg(test)]
+                        perf_stats::FIND_QUERY_READS.fetch_add(1, Ordering::Relaxed);
+                        find.query.as_str()
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                };
                 let color = match turn.color {
                     None => palette.accent,
                     Some(i) => palette.speaker(i),
@@ -3121,7 +3275,6 @@ impl TranscriptView {
                 let click_entity = entity.clone();
                 let rename_entity = entity.clone();
                 let play_entity = entity.clone();
-                let rename_turn = turn.clone();
                 let start_ms = turn.start_ms;
                 // A gentle hint, never applied by itself: the name the
                 // meeting suggests for this voice, inside its badge.
@@ -3134,25 +3287,30 @@ impl TranscriptView {
                         tr::documents::transcript::maybe(&crate::streaming_mode::person(name))
                     });
                 let label = speaker_badge(
-                    SharedString::from(format!("speaker-{index}")),
-                    turn.shown_label(),
+                    ("speaker", index),
+                    turn.shown_label_shared(),
                     hint,
                     color,
                     editing,
                     &palette,
                 )
                 .on_click(move |event, window, cx| {
-                    let turn = rename_turn.clone();
                     let at = event.position();
-                    rename_entity.update(cx, |this, cx| this.start_rename(turn, at, window, cx));
+                    rename_entity.update(cx, |this, cx| {
+                        let Some(TRow::Turn(turn)) = this.projection.rows.get(index) else {
+                            return;
+                        };
+                        let turn = turn.clone();
+                        this.start_rename(turn, at, window, cx);
+                    });
                     cx.stop_propagation();
                 })
                 .into_any_element();
                 let stamp = div()
-                    .id(SharedString::from(format!("stamp-{index}")))
+                    .id(("stamp", index))
                     .text_size(px(11.5))
                     .text_color(palette.faint)
-                    .child(format_timestamp(turn.start_ms))
+                    .child(turn.stamp.clone())
                     .when(has_audio, |el| {
                         el.cursor_pointer()
                             .hover(move |s| s.text_color(palette.accent))
@@ -3164,7 +3322,7 @@ impl TranscriptView {
                 let text: AnyElement = if query.is_empty() && !turn.partial {
                     let hover = self.hover.clone();
                     gpui::InteractiveText::new(
-                        SharedString::from(format!("turn-text-{index}")),
+                        ("turn-text", index),
                         gpui::StyledText::new(turn.text.clone()),
                     )
                     .on_hover(move |at, _, _, _| hover.set(at.map(|at| (index, at))))
@@ -3173,7 +3331,7 @@ impl TranscriptView {
                     div().child(turn.text.clone()).into_any_element()
                 } else {
                     div()
-                        .child(emphasised(turn.text.clone().into(), query, &palette))
+                        .child(emphasised(turn.text.clone(), query, &palette))
                         .into_any_element()
                 };
                 let lit = self
@@ -3182,58 +3340,57 @@ impl TranscriptView {
                     .filter(|lit| turn.ids.iter().any(|id| lit.ids.contains(id)))
                     .map(|lit| lit.serial);
                 let row = div()
-                        .id(SharedString::from(format!("turn-{index}")))
-                        .mx(px(-10.))
-                        .my(px(2.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .when(selected, |el| el.bg(palette.accent_soft))
-                        .when(current_match && !selected, |el| el.bg(palette.hover))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .on_click(move |event, window, cx| {
-                            click_entity
-                                .update(cx, |this, cx| this.click_turn(index, event, window, cx));
-                        })
-                        .on_mouse_down(MouseButton::Right, {
-                            let entity = entity.clone();
-                            move |event, window, cx| {
-                                let at = event.position;
-                                entity
-                                    .update(cx, |this, cx| this.open_spell(index, at, window, cx));
-                            }
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(label)
-                                .child(stamp)
-                                .when(turn.left_out, |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(palette.faint)
-                                            .child(tr::documents::transcript::left_out()),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(22.))
-                                .text_color(if turn.left_out {
-                                    palette.muted
-                                } else {
-                                    palette.text
-                                })
-                                .when(turn.partial, |el| el.opacity(0.5))
-                                .when(turn.left_out && !turn.partial, |el| el.opacity(0.7))
-                                .child(text),
-                        );
+                    .id(("turn", index))
+                    .mx(px(-10.))
+                    .my(px(2.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .when(selected, |el| el.bg(palette.accent_soft))
+                    .when(current_match && !selected, |el| el.bg(palette.hover))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .on_click(move |event, window, cx| {
+                        click_entity
+                            .update(cx, |this, cx| this.click_turn(index, event, window, cx));
+                    })
+                    .on_mouse_down(MouseButton::Right, {
+                        let entity = entity.clone();
+                        move |event, window, cx| {
+                            let at = event.position;
+                            entity.update(cx, |this, cx| this.open_spell(index, at, window, cx));
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(label)
+                            .child(stamp)
+                            .when(turn.left_out, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.faint)
+                                        .child(tr::documents::transcript::left_out()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(22.))
+                            .text_color(if turn.left_out {
+                                palette.muted
+                            } else {
+                                palette.text
+                            })
+                            .when(turn.partial, |el| el.opacity(0.5))
+                            .when(turn.left_out && !turn.partial, |el| el.opacity(0.7))
+                            .child(text),
+                    );
                 let row = match lit {
                     Some(serial) if !selected => {
                         let wash = palette.accent_soft;
@@ -3390,7 +3547,7 @@ impl TranscriptView {
         let find = self.find.as_ref()?;
         let palette = self.palette;
         let count = if find.matches.is_empty() {
-            if self.find_query(cx).is_empty() {
+            if find.query.is_empty() {
                 String::new()
             } else {
                 tr::documents::transcript::no_matches().to_string()

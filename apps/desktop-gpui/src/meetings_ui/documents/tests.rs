@@ -5528,11 +5528,12 @@ fn bench_transcript_delta_scaling() {
                     placeholder,
                     color,
                     start_ms: turn.start_ms,
+                    stamp: cap_meetings::transcript::format_timestamp(turn.start_ms).into(),
                     partial: turn
                         .utterance_ids
                         .iter()
                         .any(|id| partial.contains(id.as_str())),
-                    text: turn.text,
+                    text: turn.text.into(),
                     ids: turn.utterance_ids,
                     you,
                     disowned,
