@@ -270,12 +270,15 @@ pub fn downsample_nearest(
 ) -> Vec<u8> {
     let target_width = target_width as usize;
     let target_height = target_height as usize;
-    let mut pixels = Vec::with_capacity(target_width * target_height * 4);
+    let mut pixels = vec![0u8; target_width * target_height * 4];
+    let columns: Vec<usize> = (0..target_width)
+        .map(|x| x * width / target_width * 4)
+        .collect();
     for y in 0..target_height {
         let row = &data[y * height / target_height * stride..];
-        for x in 0..target_width {
-            let offset = x * width / target_width * 4;
-            pixels.extend_from_slice(&row[offset..offset + 4]);
+        let row_out = &mut pixels[y * target_width * 4..(y + 1) * target_width * 4];
+        for (pixel, &offset) in row_out.chunks_exact_mut(4).zip(&columns) {
+            pixel.copy_from_slice(&row[offset..offset + 4]);
         }
     }
     pixels
