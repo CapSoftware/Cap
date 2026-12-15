@@ -860,6 +860,7 @@ impl Muxer for WindowsCameraMuxer {
                         bitrate_multiplier,
                     ) {
                         Ok(encoder) => {
+                            let encoder = encoder.without_input_view_cache();
                             if let Err(e) = encoder.validate() {
                                 return fallback(Some(format!(
                                     "Camera hardware encoder validation failed: {e}"
