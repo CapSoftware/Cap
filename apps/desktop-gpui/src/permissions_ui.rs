@@ -39,6 +39,7 @@ pub struct PermissionsState {
     /// A required permission has been routed through System Settings; from
     /// then on the relaunch hint stays up until both required grants land.
     sent_to_settings: bool,
+    pub screen_validation_failed: bool,
     settings_only: bool,
     check: OSPermissionsCheck,
 }
@@ -63,6 +64,34 @@ impl PermissionsState {
         this
     }
 
+    pub fn for_onboarding() -> Self {
+        let state = Self::initial();
+        #[cfg(target_os = "macos")]
+        if fake_spec().is_none()
+            && let Some(mut raw) = state.raw
+            && raw.screen_granted
+            && !permissions::screen_capture::confirmed()
+        {
+            raw.screen_granted = false;
+            return Self::from_raw(Some(raw));
+        }
+        state
+    }
+
+    fn screen_validation_failed(raw: Option<RawPermissions>) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            raw.is_some_and(|raw| !raw.screen_granted)
+                && permissions::screen_capture::failed()
+                && fake_spec().is_none()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = raw;
+            false
+        }
+    }
+
     pub fn from_raw(raw: Option<RawPermissions>) -> Self {
         Self::from_raw_when(raw, permissions::grants_are_settings_only())
     }
@@ -73,6 +102,7 @@ impl PermissionsState {
             raw,
             attempted,
             sent_to_settings: false,
+            screen_validation_failed: Self::screen_validation_failed(raw),
             settings_only,
             check: permissions::classify_when(raw, attempted, settings_only),
         }
@@ -85,9 +115,11 @@ impl PermissionsState {
     /// Fold in a fresh preflight sweep. Returns true when anything the UI
     /// renders changed.
     pub fn apply_raw(&mut self, raw: Option<RawPermissions>) -> bool {
-        if self.raw == raw {
+        let screen_validation_failed = Self::screen_validation_failed(raw);
+        if self.raw == raw && self.screen_validation_failed == screen_validation_failed {
             return false;
         }
+        self.screen_validation_failed = screen_validation_failed;
         self.raw = raw;
         self.reclassify();
         true
@@ -131,6 +163,9 @@ impl PermissionsState {
     /// goes straight to System Settings instead of waiting out a request that
     /// shows nothing.
     pub fn action(&self, permission: OSPermission) -> Option<RowAction> {
+        if permission == OSPermission::ScreenRecording && self.screen_validation_failed {
+            return Some(RowAction::OpenSettings);
+        }
         match self.check.get(permission) {
             OSPermissionStatus::NotDetermined if !self.can_prompt(permission) => {
                 Some(RowAction::OpenSettings)
@@ -400,6 +435,25 @@ mod tests {
         assert!(!state.all_shown_granted());
         assert!(!state.necessary_granted());
         assert!(!state.relaunch_hint());
+    }
+
+    #[test]
+    fn failed_validation_keeps_settings_available_without_prompting_again() {
+        let mut state = fresh_ungranted();
+        state.screen_validation_failed = true;
+        assert_eq!(
+            state.action(OSPermission::ScreenRecording),
+            Some(RowAction::OpenSettings)
+        );
+        assert!(!state.necessary_granted());
+        assert!(state.apply_raw(raw(
+            true,
+            true,
+            MediaAuthorization::Denied,
+            MediaAuthorization::Denied
+        )));
+        assert!(!state.screen_validation_failed);
+        assert!(state.necessary_granted());
     }
 
     #[test]

@@ -568,7 +568,7 @@ fn spawn_relaunch(
 }
 
 #[cfg(target_os = "macos")]
-mod screen_capture;
+pub(crate) mod screen_capture;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos {
@@ -723,7 +723,9 @@ pub(crate) mod macos {
 
     pub fn check_raw_preflight() -> RawPermissions {
         objc2::rc::autoreleasepool(|_| RawPermissions {
-            screen_granted: unsafe { CGPreflightScreenCaptureAccess() },
+            screen_granted: super::screen_capture::observe_preflight(unsafe {
+                CGPreflightScreenCaptureAccess()
+            }),
             accessibility_granted: unsafe { AXIsProcessTrusted() },
             input_monitoring: input_monitoring(),
             microphone: media_authorization(false),

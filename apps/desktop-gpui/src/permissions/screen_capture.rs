@@ -9,9 +9,8 @@
 //! (`macos_screen_recording_available` in `src-tauri/src/permissions.rs`).
 //!
 //! `SCShareableContent` materialises the whole window/display graph, so it is
-//! never polled: a success is cached for the life of the process (a later
-//! revocation is caught by the preflight, and macOS relaunches the app when
-//! the grant changes), a failure is retried at most once per
+//! never polled: a success is cached until preflight observes a revocation,
+//! a failure is retried at most once per
 //! [`RETRY_INTERVAL`], and each query runs bounded by [`TIMEOUT`] inside an
 //! autorelease pool on a thread of its own.
 
@@ -27,35 +26,87 @@ use std::{
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(4);
 
-const UNKNOWN: u8 = 0;
-const OK: u8 = 1;
-const FAILED: u8 = 2;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Outcome {
+    #[default]
+    Unknown,
+    Available,
+    Failed,
+}
 
-static VALIDATED: AtomicBool = AtomicBool::new(false);
-static LAST_OUTCOME: AtomicU8 = AtomicU8::new(UNKNOWN);
+#[derive(Default)]
+struct Validation {
+    generation: u64,
+    outcome: Outcome,
+    last_attempt: Option<Instant>,
+}
+
+impl Validation {
+    fn revoke(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.outcome = Outcome::Unknown;
+        self.last_attempt = None;
+    }
+
+    fn finish(&mut self, generation: u64, available: bool) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        if available {
+            self.outcome = Outcome::Available;
+        } else if self.outcome != Outcome::Available {
+            self.outcome = Outcome::Failed;
+        }
+        self.last_attempt = Some(Instant::now());
+        self.outcome == Outcome::Available
+    }
+}
+
+fn validation() -> std::sync::MutexGuard<'static, Validation> {
+    static STATE: std::sync::LazyLock<Mutex<Validation>> = std::sync::LazyLock::new(Mutex::default);
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static QUERIES_ALIVE: AtomicU8 = AtomicU8::new(0);
 const MAX_QUERIES_ALIVE: u8 = 3;
-static LAST_ATTEMPT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn observe_preflight(granted: bool) -> bool {
+    if !granted {
+        validation().revoke();
+    }
+    granted
+}
+
+pub(crate) fn confirmed() -> bool {
+    validation().outcome == Outcome::Available
+}
+
+pub(crate) fn failed() -> bool {
+    validation().outcome == Outcome::Failed
+}
 
 pub(super) fn available(preflight_granted: bool) -> bool {
+    let state = validation();
+    let generation = state.generation;
+    let outcome = state.outcome;
+    drop(state);
     available_with(
         preflight_granted,
-        VALIDATED.load(Ordering::Acquire),
-        LAST_OUTCOME.load(Ordering::Acquire),
+        outcome,
         objc2_foundation::MainThreadMarker::new().is_some(),
-        spawn_validation,
-        validate,
+        || spawn_validation(generation),
+        || validate(generation),
     )
 }
 
 /// SCShareableContent's completion needs the main run loop, so the main
-/// thread never waits on it: it gets the last strict answer, optimistic until
-/// one has failed, and a validation is started in the background.
+/// thread never waits on it. Onboarding also requires a confirmed answer.
 fn available_with(
     preflight_granted: bool,
-    validated: bool,
-    last_outcome: u8,
+    outcome: Outcome,
     on_main_thread: bool,
     spawn_validation: impl FnOnce(),
     validate: impl FnOnce() -> bool,
@@ -63,12 +114,12 @@ fn available_with(
     if !preflight_granted {
         return false;
     }
-    if validated {
+    if outcome == Outcome::Available {
         return true;
     }
     if on_main_thread {
         spawn_validation();
-        return last_outcome != FAILED;
+        return outcome != Outcome::Failed;
     }
     validate()
 }
@@ -81,47 +132,49 @@ impl Drop for InFlightReset {
     }
 }
 
-fn spawn_validation() {
+fn spawn_validation(generation: u64) {
     if IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("cap-screen-capture-check".into())
-        .spawn(|| {
+        .spawn(move || {
             let _reset = InFlightReset;
-            validate();
+            validate(generation);
         });
     if spawned.is_err() {
         IN_FLIGHT.store(false, Ordering::Release);
     }
 }
 
-fn validate() -> bool {
-    // Concurrent callers wait for the attempt in flight instead of tripping
-    // the backoff and reading a grant as a denial.
-    let mut last_attempt = LAST_ATTEMPT
+fn validate(generation: u64) -> bool {
+    static QUERY: Mutex<()> = Mutex::new(());
+    let _query = QUERY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if VALIDATED.load(Ordering::Acquire) {
-        return true;
+    {
+        let state = validation();
+        if generation != state.generation {
+            return false;
+        }
+        if state.outcome == Outcome::Available {
+            return true;
+        }
+        if state
+            .last_attempt
+            .is_some_and(|attempted| attempted.elapsed() < RETRY_INTERVAL)
+        {
+            return false;
+        }
     }
-    if last_attempt.is_some_and(|attempted| attempted.elapsed() < RETRY_INTERVAL) {
-        return false;
-    }
-    *last_attempt = Some(Instant::now());
 
-    let validated = query_displays(TIMEOUT).is_some_and(|displays| displays > 0);
-    if validated {
-        VALIDATED.store(true, Ordering::Release);
-    } else {
+    let available = query_displays(TIMEOUT, generation).is_some_and(|displays| displays > 0);
+    if !available {
         tracing::warn!(
             "screen recording is granted, but ScreenCaptureKit has no displays to capture"
         );
     }
-    LAST_OUTCOME.store(if validated { OK } else { FAILED }, Ordering::Release);
-    // An attempt can take the whole timeout, so the backoff starts at its end.
-    *last_attempt = Some(Instant::now());
-    validated
+    validation().finish(generation, available)
 }
 
 /// Display count, or `None` on an error or timeout. A wedged `replayd` can
@@ -129,7 +182,7 @@ fn validate() -> bool {
 /// is abandoned at the timeout. An abandoned query that answers later still
 /// records the grant, and at most [`MAX_QUERIES_ALIVE`] are left waiting, so a
 /// replayd that never recovers strands a bounded number of threads.
-fn query_displays(timeout: Duration) -> Option<usize> {
+fn query_displays(timeout: Duration, generation: u64) -> Option<usize> {
     if QUERIES_ALIVE
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |alive| {
             (alive < MAX_QUERIES_ALIVE).then_some(alive + 1)
@@ -166,8 +219,7 @@ fn query_displays(timeout: Duration) -> Option<usize> {
                 })
             });
             if displays.is_some_and(|displays| displays > 0) {
-                VALIDATED.store(true, Ordering::Release);
-                LAST_OUTCOME.store(OK, Ordering::Release);
+                validation().finish(generation, true);
             }
             let _ = sender.send(displays);
         });
@@ -193,18 +245,11 @@ mod tests {
 
     use super::*;
 
-    fn decide(
-        preflight: bool,
-        validated: bool,
-        last: u8,
-        main: bool,
-        validation: bool,
-    ) -> (bool, bool, bool) {
+    fn decide(preflight: bool, last: Outcome, main: bool, validation: bool) -> (bool, bool, bool) {
         let spawned = Cell::new(false);
         let validated_inline = Cell::new(false);
         let available = available_with(
             preflight,
-            validated,
             last,
             main,
             || spawned.set(true),
@@ -220,7 +265,7 @@ mod tests {
     fn a_denied_preflight_never_queries_screen_capture_kit() {
         for main in [false, true] {
             assert_eq!(
-                decide(false, false, UNKNOWN, main, true),
+                decide(false, Outcome::Unknown, main, true),
                 (false, false, false)
             );
         }
@@ -230,7 +275,7 @@ mod tests {
     fn a_cached_validation_short_circuits() {
         for main in [false, true] {
             assert_eq!(
-                decide(true, true, FAILED, main, false),
+                decide(true, Outcome::Available, main, false),
                 (true, false, false)
             );
         }
@@ -239,12 +284,15 @@ mod tests {
     #[test]
     fn the_main_thread_never_validates_inline_and_reports_the_last_strict_outcome() {
         assert_eq!(
-            decide(true, false, UNKNOWN, true, false),
+            decide(true, Outcome::Unknown, true, false),
             (true, true, false)
         );
-        assert_eq!(decide(true, false, OK, true, false), (true, true, false));
         assert_eq!(
-            decide(true, false, FAILED, true, true),
+            decide(true, Outcome::Available, true, false),
+            (true, false, false)
+        );
+        assert_eq!(
+            decide(true, Outcome::Failed, true, true),
             (false, true, false)
         );
     }
@@ -252,10 +300,29 @@ mod tests {
     #[test]
     fn other_threads_take_the_strict_answer() {
         assert_eq!(
-            decide(true, false, UNKNOWN, false, true),
+            decide(true, Outcome::Unknown, false, true),
             (true, false, true)
         );
-        assert_eq!(decide(true, false, OK, false, false), (false, false, true));
+        assert_eq!(
+            decide(true, Outcome::Failed, false, false),
+            (false, false, true)
+        );
+    }
+
+    #[test]
+    fn revocation_discards_cached_success_and_late_replies_from_the_prior_grant() {
+        let mut state = Validation::default();
+        let old = state.generation;
+        assert!(state.finish(old, true));
+        state.revoke();
+        assert!(!state.finish(old, true));
+        assert!(state.outcome == Outcome::Unknown);
+        assert!(state.last_attempt.is_none());
+        assert!(!state.finish(state.generation, false));
+        assert!(state.outcome == Outcome::Failed);
+        assert!(state.finish(state.generation, true));
+        assert!(state.finish(state.generation, false));
+        assert!(state.outcome == Outcome::Available);
     }
 
     #[test]
