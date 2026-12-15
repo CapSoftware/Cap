@@ -2604,6 +2604,7 @@ mod tests {
 
         let frame = pool.copy_planes(1000, &source, 4000).unwrap();
 
+        assert!(frame.data(0).len() > 4000);
         assert_eq!(frame.samples(), 1000);
         assert!(plane_values(&frame, 0).iter().all(|&v| v == 0.75));
         assert!(plane_values(&frame, 1).iter().all(|&v| v == 0.125));
