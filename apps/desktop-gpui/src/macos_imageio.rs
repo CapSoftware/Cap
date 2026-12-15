@@ -445,8 +445,12 @@ mod tests {
     #[test]
     fn heic_round_trips_opaque_and_translucent_with_dpi() {
         let dir = tempfile::tempdir().unwrap();
-        let opaque = RgbaImage::from_fn(64, 48, |x, y| {
-            image::Rgba([(x * 4) as u8, (y * 5) as u8, 128, 255])
+        let opaque = RgbaImage::from_fn(64, 48, |x, _| {
+            if x < 32 {
+                image::Rgba([220, 40, 20, 255])
+            } else {
+                image::Rgba([30, 60, 230, 255])
+            }
         });
         let meta = ImageMeta {
             dpi: Some(144.0),
@@ -458,6 +462,25 @@ mod tests {
         std::fs::write(&heic_path, &bytes).unwrap();
         let decoded = decode_rgb(&heic_path).unwrap();
         assert_eq!(decoded.dimensions(), (64, 48));
+
+        let left = decoded.get_pixel(16, 24).0;
+        assert!(left[0].abs_diff(220) <= 16, "unexpected left pixel {left:?}");
+        assert!(left[1].abs_diff(40) <= 16, "unexpected left pixel {left:?}");
+        assert!(left[2].abs_diff(20) <= 16, "unexpected left pixel {left:?}");
+
+        let right = decoded.get_pixel(48, 24).0;
+        assert!(
+            right[0].abs_diff(30) <= 16,
+            "unexpected right pixel {right:?}"
+        );
+        assert!(
+            right[1].abs_diff(60) <= 16,
+            "unexpected right pixel {right:?}"
+        );
+        assert!(
+            right[2].abs_diff(230) <= 16,
+            "unexpected right pixel {right:?}"
+        );
 
         let (source, no_cache) = open_source(&heic_path).unwrap();
         let props_ref = unsafe {
@@ -475,14 +498,34 @@ mod tests {
             Some(144)
         );
 
-        let translucent = RgbaImage::from_fn(32, 32, |x, _| {
-            image::Rgba([200, 100, 50, if x < 16 { 255 } else { 0 }])
+        let translucent = RgbaImage::from_fn(96, 32, |x, _| {
+            let alpha = if x < 32 {
+                255
+            } else if x < 64 {
+                128
+            } else {
+                0
+            };
+            image::Rgba([220, 80, 40, alpha])
         });
         let heic_alpha = encode_heic(&translucent, &ImageMeta::default()).unwrap();
         let decoded_alpha = crate::image_open::decode(&heic_alpha).unwrap();
-        assert_eq!(decoded_alpha.dimensions(), (32, 32));
-        assert!(decoded_alpha.get_pixel(4, 16)[3] > 240);
-        assert!(decoded_alpha.get_pixel(24, 16)[3] < 15);
+        assert_eq!(decoded_alpha.dimensions(), (96, 32));
+
+        let solid = decoded_alpha.get_pixel(16, 16).0;
+        assert!(solid[0].abs_diff(220) <= 20, "solid pixel {solid:?}");
+        assert!(solid[1].abs_diff(80) <= 20, "solid pixel {solid:?}");
+        assert!(solid[2].abs_diff(40) <= 20, "solid pixel {solid:?}");
+        assert!(solid[3] > 240, "solid pixel {solid:?}");
+
+        let half = decoded_alpha.get_pixel(48, 16).0;
+        assert!(half[0].abs_diff(220) <= 24, "half-alpha pixel {half:?}");
+        assert!(half[1].abs_diff(80) <= 24, "half-alpha pixel {half:?}");
+        assert!(half[2].abs_diff(40) <= 24, "half-alpha pixel {half:?}");
+        assert!(half[3].abs_diff(128) <= 16, "half-alpha pixel {half:?}");
+
+        let clear = decoded_alpha.get_pixel(80, 16).0;
+        assert!(clear[3] < 15, "transparent pixel {clear:?}");
     }
 
     #[test]
