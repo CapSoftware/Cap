@@ -372,8 +372,7 @@ static STATS: Stats = Stats {
     checksum_validations: AtomicU64::new(0),
 };
 
-type ValidatedStemKey = ([u8; 32], u64, u128);
-type ValidatedStemSet = HashMap<ValidatedStemKey, ()>;
+type ValidatedStemSet = HashMap<[u8; 32], (u64, u128)>;
 
 static VALIDATED_STEMS: OnceLock<Mutex<ValidatedStemSet>> = OnceLock::new();
 
@@ -518,13 +517,15 @@ impl StemFile {
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |duration| duration.as_nanos());
-        let validation_key = (header.key, file_len, modified_nanos);
         let cacheable = expected_key.is_some();
         let already_validated = cacheable
             && validated_stems()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(&validation_key);
+                .get(&header.key)
+                .is_some_and(|&(validated_len, validated_modified)| {
+                    validated_len == file_len && validated_modified == modified_nanos
+                });
         let map = unsafe { MmapOptions::new().map(&file)? };
         let file = Self { map, header };
         if !already_validated {
@@ -533,7 +534,7 @@ impl StemFile {
                 validated_stems()
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(validation_key, ());
+                    .insert(header.key, (file_len, modified_nanos));
             }
         }
         Ok(file)
@@ -1208,7 +1209,7 @@ impl StemStore {
                     validated_stems()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert((recipe.key, metadata.len(), duration.as_nanos()), ());
+                        .insert(recipe.key, (metadata.len(), duration.as_nanos()));
                 }
                 Some(Arc::new(file))
             }
@@ -1216,6 +1217,10 @@ impl StemStore {
             Err(error) => {
                 STATS.corrupt_entries.fetch_add(1, Ordering::Relaxed);
                 warn!(?error, path = %path.display(), "Discarding invalid cached audio stem");
+                validated_stems()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&recipe.key);
                 let _ = fs::remove_file(&path);
                 None
             }
@@ -2542,11 +2547,19 @@ mod tests {
         drop(first);
         let path_on_disk = store.entry_path(&recipe.key);
         assert!(path_on_disk.exists());
+        let mut stamp = 1_700_000_000u64;
+        let mut write_corrupt = |bytes: &[u8]| {
+            stamp += 1;
+            fs::write(&path_on_disk, bytes).unwrap();
+            let file = OpenOptions::new().write(true).open(&path_on_disk).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(stamp))
+                .unwrap();
+        };
 
         let mut bytes = fs::read(&path_on_disk).unwrap();
         let last = bytes.len() - 1;
         bytes[last - 8] ^= 0xff;
-        fs::write(&path_on_disk, &bytes).unwrap();
+        write_corrupt(&bytes);
         assert!(matches!(store.open(&recipe), None));
         assert!(!path_on_disk.exists());
         let rebuilt = build_in_store(&store, &recipe);
@@ -2555,7 +2568,7 @@ mod tests {
 
         let mut bytes = fs::read(&path_on_disk).unwrap();
         bytes.truncate(bytes.len() / 2);
-        fs::write(&path_on_disk, &bytes).unwrap();
+        write_corrupt(&bytes);
         assert!(store.open(&recipe).is_none());
         let rebuilt = build_in_store(&store, &recipe);
         assert_eq!(rebuilt.data(), expected.as_slice());
@@ -2563,7 +2576,7 @@ mod tests {
 
         let mut stale_bytes = fs::read(&path_on_disk).unwrap();
         stale_bytes[12..16].copy_from_slice(&0u32.to_le_bytes());
-        fs::write(&path_on_disk, &stale_bytes).unwrap();
+        write_corrupt(&stale_bytes);
         assert!(store.open(&recipe).is_none());
         assert!(!path_on_disk.exists());
     }
