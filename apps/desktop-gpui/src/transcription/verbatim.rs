@@ -39,6 +39,7 @@ pub(super) fn words_from_subword_tokens(
 
 const HOP_SECONDS: f64 = 0.005;
 const STATS_BLOCK_SECONDS: f64 = 1.0;
+const STATS_BLOCK_FRAMES: usize = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
 const STATS_SPAN_BLOCKS: usize = 5;
 const SILENCE_ABOVE_FLOOR_DB: f32 = 8.0;
 const SILENCE_BELOW_PEAK_DB: f32 = 45.0;
@@ -72,7 +73,7 @@ impl Loudness {
                 10.0 * (power + 1e-12).log10()
             })
             .collect();
-        let per_block = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
+        let per_block = STATS_BLOCK_FRAMES;
         let blocks = levels.len().div_ceil(per_block).max(1);
         let silence_below = (0..blocks)
             .map(|block| {
@@ -107,7 +108,7 @@ impl Loudness {
     }
 
     fn silent(&self, frame: usize) -> bool {
-        let block = (frame as f64 / (STATS_BLOCK_SECONDS * self.rate)) as usize;
+        let block = frame / STATS_BLOCK_FRAMES;
         let threshold = self
             .silence_below
             .get(block.min(self.silence_below.len().saturating_sub(1)))
@@ -494,14 +495,29 @@ mod tests {
     #[test]
     fn pause_search_extends_both_edges_and_skips_short_runs() {
         let loudness = Loudness {
-            rate: 100.0,
+            rate: 1.0 / HOP_SECONDS,
             levels: vec![1.0, -1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0, -1.0, -1.0, 1.0],
             silence_below: vec![0.0],
         };
-        let mut runs = loudness.silent_runs(0.02, 0.08, 0.03);
-        assert_eq!(runs.next(), Some((0.01, 0.04)));
-        assert_eq!(runs.next(), Some((0.07, 0.1)));
+        let mut runs = loudness.silent_runs(0.01, 0.04, 0.015);
+        assert_eq!(runs.next(), Some((0.005, 0.02)));
+        assert_eq!(runs.next(), Some((0.035, 0.05)));
         assert_eq!(runs.next(), None);
+    }
+
+    #[test]
+    fn pause_search_switches_thresholds_at_exact_second_boundaries() {
+        let loudness = Loudness {
+            rate: 1.0 / HOP_SECONDS,
+            levels: vec![0.0; 401],
+            silence_below: vec![-1.0, 1.0, -1.0],
+        };
+        assert_eq!(
+            loudness
+                .silent_runs(0.0, loudness.duration(), 0.03)
+                .collect::<Vec<_>>(),
+            vec![(1.0, 2.0)]
+        );
     }
 
     #[test]
