@@ -112,6 +112,7 @@ export type StorageUploadTarget =
 			type: "put";
 			url: string;
 			ifNoneMatch?: "*";
+			recordingAttempt?: RecordingUploadAttempt;
 	  }
 	| {
 			type: "multipart";
@@ -1062,16 +1063,31 @@ async function readStreamWithLimit(
 		.join("");
 }
 
+async function readStorageResponseBody(response: Response): Promise<string> {
+	return response.body
+		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
+		: "";
+}
+
+function storageResponseErrorFromBody(
+	prefix: string,
+	response: Response,
+	body: string,
+): Error {
+	const details = body.trim();
+	return new Error(
+		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	);
+}
+
 async function storageResponseError(
 	prefix: string,
 	response: Response,
 ): Promise<Error> {
-	const body = response.body
-		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
-		: "";
-	const details = body.trim();
-	return new Error(
-		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	return storageResponseErrorFromBody(
+		prefix,
+		response,
+		await readStorageResponseBody(response),
 	);
 }
 
@@ -2894,6 +2910,42 @@ export async function generatePreviewGif(
 		: new Error("Preview GIF generation failed");
 }
 
+type RecordingUploadAttempt = {
+	userId: string;
+	videoId: string;
+	generation: string;
+	attemptId: string;
+	outputKey: string;
+};
+
+function isAttemptOutput(
+	url: string,
+	attempt: RecordingUploadAttempt,
+): boolean {
+	const { userId, videoId, generation, attemptId, outputKey } = attempt;
+	if (
+		![userId, videoId, generation, attemptId].every((id) =>
+			/^[a-zA-Z0-9_-]{1,64}$/.test(id),
+		)
+	)
+		return false;
+	const expected = `${userId}/${videoId}/.recording/outputs/${generation}/${attemptId}.mp4`;
+	return (
+		outputKey === expected && new URL(url).pathname.endsWith(`/${expected}`)
+	);
+}
+
+function isUnsupportedIfNoneMatchResponse(
+	status: number,
+	body: string,
+): boolean {
+	return (
+		status === 501 &&
+		/<Code>\s*NotImplemented\s*<\/Code>/i.test(body) &&
+		/<Header>\s*If-None-Match\s*<\/Header>/i.test(body)
+	);
+}
+
 function isRetryableUploadStatus(status: number): boolean {
 	return (
 		status === 408 ||
@@ -2981,6 +3033,7 @@ async function uploadWithRetry(
 	bodyFactory: () => Blob | BunFile,
 	ifNoneMatch?: "*",
 	abortSignal?: AbortSignal,
+	recordingAttempt?: RecordingUploadAttempt,
 ): Promise<StorageUploadReceipt> {
 	if (isGoogleDriveResumableUrl(presignedUrl) && contentLength > 0) {
 		const response = await uploadDriveResumable(
@@ -2998,6 +3051,7 @@ async function uploadWithRetry(
 		abortSignal?.throwIfAborted();
 		return receipt;
 	}
+	let unconditionalRetry = false;
 	let lastError: Error | undefined;
 
 	for (let attempt = 0; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
@@ -3021,7 +3075,7 @@ async function uploadWithRetry(
 			abortSignal?.throwIfAborted();
 			const uploadError = err instanceof Error ? err : new Error(String(err));
 
-			if (attempt === UPLOAD_MAX_RETRIES) {
+			if (unconditionalRetry || attempt === UPLOAD_MAX_RETRIES) {
 				throw uploadError;
 			}
 
@@ -3042,12 +3096,30 @@ async function uploadWithRetry(
 			return receipt;
 		}
 
-		const responseError = await storageResponseError(
+		const body = await readStorageResponseBody(response);
+		if (
+			attempt === 0 &&
+			ifNoneMatch &&
+			recordingAttempt &&
+			isUnsupportedIfNoneMatchResponse(response.status, body) &&
+			isAttemptOutput(presignedUrl, recordingAttempt)
+		) {
+			console.warn(
+				"[media-video] Storage does not support If-None-Match; retrying PUT without it",
+			);
+			ifNoneMatch = undefined;
+			unconditionalRetry = true;
+			continue;
+		}
+
+		const responseError = storageResponseErrorFromBody(
 			"Storage upload failed",
 			response,
+			body,
 		);
 
 		if (
+			unconditionalRetry ||
 			!isRetryableUploadStatus(response.status) ||
 			attempt === UPLOAD_MAX_RETRIES
 		) {
@@ -3452,6 +3524,7 @@ export async function uploadFileToStorage(
 			() => file(filePath),
 			target.ifNoneMatch,
 			abortSignal,
+			target.recordingAttempt,
 		);
 	}
 

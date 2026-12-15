@@ -33,6 +33,97 @@ describe("uploadFileToStorage", () => {
 		globalThis.fetch = originalFetch;
 	});
 
+	const attempt = {
+		userId: "owner",
+		videoId: "video",
+		generation: "generation",
+		attemptId: "attempt",
+		outputKey: "owner/video/.recording/outputs/generation/attempt.mp4",
+	};
+
+	test.each([
+		{ name: "retries a B2 conditional PUT once", status: 200 },
+		{ name: "stops after a second 501", status: 501 },
+		{
+			name: "never repeats an unconditional write on a transient failure",
+			status: 503,
+		},
+		{ name: "requires an explicit header", header: "", status: 0 },
+		{
+			name: "keeps the condition for other headers",
+			header: "<Header>If-Match</Header>",
+			status: 0,
+		},
+		{ name: "requires a recording attempt", legacy: true, status: 0 },
+		{
+			name: "rejects a shared destination",
+			path: "owner/video/result.mp4",
+			status: 0,
+		},
+		{
+			name: "rejects another attempt",
+			path: "owner/video/.recording/outputs/generation/other.mp4",
+			status: 0,
+		},
+		{
+			name: "keeps the condition on a precondition failure",
+			first: 412,
+			status: 0,
+		},
+	])(
+		"$name",
+		async ({
+			header = "<Header>if-none-match</Header>",
+			status,
+			first = 501,
+			path = attempt.outputKey,
+			legacy = false,
+		}) => {
+			const uploadFile = await createTempUploadFile(2);
+			const requests: Array<{ condition: string | null; bytes: number[] }> = [];
+			const errorBody = `<Error><Code>NotImplemented</Code>${header}</Error>`;
+			globalThis.fetch = (async (_url, init) => {
+				requests.push({
+					condition: new Headers(init?.headers).get("If-None-Match"),
+					bytes: Array.from(
+						new Uint8Array(await new Response(init?.body).arrayBuffer()),
+					),
+				});
+				if (requests.length === 2 && status === 200) {
+					return new Response(null, { headers: { ETag: '"written-version"' } });
+				}
+				return new Response(errorBody, {
+					status: requests.length === 1 ? first : status || 501,
+				});
+			}) as typeof fetch;
+			try {
+				const upload = uploadFileToStorage(
+					uploadFile.path,
+					{
+						type: "put",
+						url: `https://storage.example/bucket/${path}?signed=1`,
+						ifNoneMatch: "*",
+						recordingAttempt: legacy ? undefined : attempt,
+					},
+					"video/mp4",
+				);
+				if (status === 200) {
+					expect(await upload).toEqual({ objectIdentity: '"written-version"' });
+				} else {
+					await expect(upload).rejects.toThrow(
+						`Storage upload failed: ${status || first}`,
+					);
+				}
+				expect(requests).toEqual([
+					{ condition: "*", bytes: [1, 2] },
+					...(status ? [{ condition: null, bytes: [1, 2] }] : []),
+				]);
+			} finally {
+				await uploadFile.cleanup();
+			}
+		},
+	);
+
 	test("uploads a 10 GB sparse file as 160 bounded parts with its Loom attempt", async () => {
 		const uploadFile = await createTempUploadFile(1);
 		const handle = await open(uploadFile.path, "r+");
