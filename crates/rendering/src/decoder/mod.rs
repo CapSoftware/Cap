@@ -1,9 +1,12 @@
-use crate::cpu_yuv::YuvMatrix;
+use crate::{
+    cpu_yuv::YuvMatrix,
+    frame_spans::{Fingerprint, FingerprintHasher},
+};
 use ::ffmpeg::Rational;
 use std::{
     fmt,
     path::PathBuf,
-    sync::{Arc, Weak, mpsc},
+    sync::{Arc, OnceLock, Weak, mpsc},
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -13,7 +16,7 @@ use tracing::info;
 use cidre::{arc::R, cv};
 #[cfg(target_os = "macos")]
 use std::sync::{
-    Mutex, OnceLock,
+    Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -167,6 +170,9 @@ pub struct DecodedFrame {
     d3d11_texture_backing: Option<Arc<SendableD3D11Texture>>,
     #[cfg(target_os = "linux")]
     cuda_nv12: Option<Arc<crate::linux_gpu::CudaNv12Frame>>,
+    // Frame buffers are recycled only after the last frame handle drops, so a
+    // handle's pixels and cached digest cannot change while it is alive.
+    content_digest: Arc<OnceLock<Fingerprint>>,
     presentation: Option<SamplePresentation>,
 }
 
@@ -312,6 +318,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -332,6 +339,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -354,6 +362,7 @@ impl DecodedFrame {
             uv_stride: frame.uv_pitch as u32,
             ffmpeg_backing: None,
             cuda_nv12: Some(frame),
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -379,6 +388,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -405,6 +415,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -432,6 +443,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -482,6 +494,7 @@ impl DecodedFrame {
             uv_stride,
             ffmpeg_backing: None,
             image_buf_backing: Some(Arc::new(SendableImageBuf::new(image_buf, imports))),
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -508,6 +521,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -534,6 +548,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -552,6 +567,7 @@ impl DecodedFrame {
             #[cfg(target_os = "macos")]
             image_buf_backing: None,
             d3d11_texture_backing: Some(Arc::new(SendableD3D11Texture::new(texture))),
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -578,6 +594,7 @@ impl DecodedFrame {
                 texture,
                 shared_handle,
             ))),
+            content_digest: Arc::new(OnceLock::new()),
             presentation: None,
         }
     }
@@ -835,36 +852,63 @@ impl DecodedFrame {
         self.uv_stride
     }
 
-    pub fn pixel_content_eq(&self, other: &Self) -> bool {
-        if self.width != other.width
-            || self.height != other.height
-            || self.format != other.format
-            || self.matrix != other.matrix
-            || self.y_stride != other.y_stride
-            || self.uv_stride != other.uv_stride
-        {
-            return false;
+    fn content_digest(&self) -> Option<Fingerprint> {
+        if let Some(digest) = self.content_digest.get() {
+            return Some(*digest);
         }
+        let digest = self.compute_content_digest()?;
+        let _ = self.content_digest.set(digest);
+        Some(digest)
+    }
 
-        if self.storage_identity().matches(&other.storage_identity()) {
-            return true;
+    fn content_sample_matches(&self, other: &Self) -> bool {
+        const SAMPLE_BYTES: usize = 128;
+        fn sample_matches(left: &[u8], right: &[u8]) -> bool {
+            if left.len() != right.len() {
+                return false;
+            }
+            if left.is_empty() {
+                return true;
+            }
+            let head = SAMPLE_BYTES.min(left.len());
+            if left[..head] != right[..head] {
+                return false;
+            }
+            let tail_start = left.len().saturating_sub(SAMPLE_BYTES);
+            left[tail_start..] == right[tail_start..]
         }
+        match self.format {
+            PixelFormat::Rgba => sample_matches(self.data(), other.data()),
+            PixelFormat::Nv12 => match (
+                self.y_plane(),
+                other.y_plane(),
+                self.uv_plane(),
+                other.uv_plane(),
+            ) {
+                (Some(y), Some(other_y), Some(uv), Some(other_uv)) => {
+                    sample_matches(y, other_y) && sample_matches(uv, other_uv)
+                }
+                _ => false,
+            },
+            PixelFormat::Yuv420p => match (
+                self.y_plane(),
+                other.y_plane(),
+                self.u_plane(),
+                other.u_plane(),
+                self.v_plane(),
+                other.v_plane(),
+            ) {
+                (Some(y), Some(other_y), Some(u), Some(other_u), Some(v), Some(other_v)) => {
+                    sample_matches(y, other_y)
+                        && sample_matches(u, other_u)
+                        && sample_matches(v, other_v)
+                }
+                _ => false,
+            },
+        }
+    }
 
-        #[cfg(target_os = "macos")]
-        if self.image_buf_backing.is_some() || other.image_buf_backing.is_some() {
-            return self.image_buf_backing.is_some()
-                && other.image_buf_backing.is_some()
-                && self.data() == other.data();
-        }
-        #[cfg(target_os = "windows")]
-        if self.d3d11_texture_backing.is_some() || other.d3d11_texture_backing.is_some() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        if self.cuda_nv12.is_some() || other.cuda_nv12.is_some() {
-            return false;
-        }
-
+    fn content_exact_eq(&self, other: &Self) -> bool {
         match self.format {
             PixelFormat::Rgba => self.data() == other.data(),
             PixelFormat::Nv12 => match (
@@ -893,6 +937,234 @@ impl DecodedFrame {
             },
         }
     }
+
+    fn digest_pixel_eq(&self, other: &Self) -> bool {
+        const CONTENT_DIGEST_MIN_BYTES: usize = 4096;
+        if !self.content_sample_matches(other) {
+            return false;
+        }
+        if self.byte_len() <= CONTENT_DIGEST_MIN_BYTES {
+            return self.content_exact_eq(other);
+        }
+        match (self.content_digest(), other.content_digest()) {
+            (Some(left), Some(right)) => {
+                crate::frame_spans::note_content_digest_compare();
+                left == right
+            }
+            _ => false,
+        }
+    }
+
+    fn compute_content_digest(&self) -> Option<Fingerprint> {
+        #[cfg(target_os = "windows")]
+        if self.d3d11_texture_backing.is_some() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        if self.cuda_nv12.is_some() {
+            return None;
+        }
+        let digest = match self.format {
+            PixelFormat::Rgba => content_fingerprint(&[self.data()]),
+            PixelFormat::Nv12 => content_fingerprint(&[self.y_plane()?, self.uv_plane()?]),
+            PixelFormat::Yuv420p => {
+                content_fingerprint(&[self.y_plane()?, self.u_plane()?, self.v_plane()?])
+            }
+        };
+        crate::frame_spans::note_content_digest_computed(self.byte_len() as u64);
+        Some(digest)
+    }
+
+    pub fn pixel_content_eq(&self, other: &Self) -> bool {
+        if self.width != other.width
+            || self.height != other.height
+            || self.format != other.format
+            || self.matrix != other.matrix
+            || self.y_stride != other.y_stride
+            || self.uv_stride != other.uv_stride
+        {
+            return false;
+        }
+
+        crate::frame_spans::note_content_compare();
+        if self.storage_identity().matches(&other.storage_identity()) {
+            crate::frame_spans::note_storage_identity_match();
+            return true;
+        }
+
+        #[cfg(target_os = "macos")]
+        if self.image_buf_backing.is_some() || other.image_buf_backing.is_some() {
+            if self.image_buf_backing.is_none() || other.image_buf_backing.is_none() {
+                return false;
+            }
+            return self.digest_pixel_eq(other);
+        }
+        #[cfg(target_os = "windows")]
+        if self.d3d11_texture_backing.is_some() || other.d3d11_texture_backing.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if self.cuda_nv12.is_some() || other.cuda_nv12.is_some() {
+            return false;
+        }
+
+        self.digest_pixel_eq(other)
+    }
+}
+
+pub(crate) fn content_fingerprint(parts: &[&[u8]]) -> Fingerprint {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { content_fingerprint_neon(parts) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        content_fingerprint_portable(parts)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn content_fingerprint_neon(parts: &[&[u8]]) -> Fingerprint {
+    use std::arch::aarch64::*;
+
+    unsafe {
+        let mut acc0 = vld1q_u32([0x9e37_79b9u32, 0x85eb_ca6b, 0xc2b2_ae35, 0x27d4_eb2f].as_ptr());
+        let mut acc1 = vld1q_u32([0x1656_67b1u32, 0xd3a2_6453, 0xfd70_4dd7, 0x94d0_49bb].as_ptr());
+        let mut acc2 = vld1q_u32([0xbf58_476du32, 0x1ce4_e5b9, 0x94d0_49bb, 0x1331_11eb].as_ptr());
+        let mut acc3 = vld1q_u32([0x243f_6a88u32, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344].as_ptr());
+        let mul0 = vdupq_n_u32(0x9e37_79b9);
+        let mul1 = vdupq_n_u32(0x85eb_ca77);
+        let mul2 = vdupq_n_u32(0xc2b2_ae3d);
+        let mul3 = vdupq_n_u32(0x27d4_eb2f);
+        let mut total_bytes = 0u64;
+        let mut slice_count = 0u64;
+
+        for bytes in parts {
+            total_bytes = total_bytes.wrapping_add(bytes.len() as u64);
+            slice_count = slice_count.wrapping_add(1);
+            let mut offset = 0usize;
+            while offset + 64 <= bytes.len() {
+                let ptr = bytes.as_ptr().add(offset);
+                let v0 = vld1q_u32(ptr.cast());
+                let v1 = vld1q_u32(ptr.add(16).cast());
+                let v2 = vld1q_u32(ptr.add(32).cast());
+                let v3 = vld1q_u32(ptr.add(48).cast());
+                acc0 = vmulq_u32(veorq_u32(acc0, v0), mul0);
+                acc1 = vmulq_u32(veorq_u32(acc1, v1), mul1);
+                acc2 = vmulq_u32(veorq_u32(acc2, v2), mul2);
+                acc3 = vmulq_u32(veorq_u32(acc3, v3), mul3);
+                acc0 = veorq_u32(acc0, vorrq_u32(vshlq_n_u32(acc0, 7), vshrq_n_u32(acc0, 25)));
+                acc1 = veorq_u32(
+                    acc1,
+                    vorrq_u32(vshlq_n_u32(acc1, 11), vshrq_n_u32(acc1, 21)),
+                );
+                acc2 = veorq_u32(
+                    acc2,
+                    vorrq_u32(vshlq_n_u32(acc2, 19), vshrq_n_u32(acc2, 13)),
+                );
+                acc3 = veorq_u32(acc3, vorrq_u32(vshlq_n_u32(acc3, 29), vshrq_n_u32(acc3, 3)));
+                offset += 64;
+            }
+            let remaining = bytes.len() - offset;
+            if remaining > 0 {
+                let mut tail = [0u8; 64];
+                tail[..remaining].copy_from_slice(&bytes[offset..]);
+                let rem_vec = vdupq_n_u32(remaining as u32 ^ 0x5bd1_e995);
+                acc0 = veorq_u32(acc0, rem_vec);
+                let ptr = tail.as_ptr();
+                let v0 = vld1q_u32(ptr.cast());
+                let v1 = vld1q_u32(ptr.add(16).cast());
+                let v2 = vld1q_u32(ptr.add(32).cast());
+                let v3 = vld1q_u32(ptr.add(48).cast());
+                acc0 = vmulq_u32(veorq_u32(acc0, v0), mul0);
+                acc1 = vmulq_u32(veorq_u32(acc1, v1), mul1);
+                acc2 = vmulq_u32(veorq_u32(acc2, v2), mul2);
+                acc3 = vmulq_u32(veorq_u32(acc3, v3), mul3);
+                acc0 = veorq_u32(acc0, vorrq_u32(vshlq_n_u32(acc0, 7), vshrq_n_u32(acc0, 25)));
+                acc1 = veorq_u32(
+                    acc1,
+                    vorrq_u32(vshlq_n_u32(acc1, 11), vshrq_n_u32(acc1, 21)),
+                );
+                acc2 = veorq_u32(
+                    acc2,
+                    vorrq_u32(vshlq_n_u32(acc2, 19), vshrq_n_u32(acc2, 13)),
+                );
+                acc3 = veorq_u32(acc3, vorrq_u32(vshlq_n_u32(acc3, 29), vshrq_n_u32(acc3, 3)));
+            }
+        }
+
+        let mut lanes = [0u32; 16];
+        vst1q_u32(lanes.as_mut_ptr(), acc0);
+        vst1q_u32(lanes.as_mut_ptr().add(4), acc1);
+        vst1q_u32(lanes.as_mut_ptr().add(8), acc2);
+        vst1q_u32(lanes.as_mut_ptr().add(12), acc3);
+        let mut hasher = FingerprintHasher::new();
+        for lane in lanes {
+            hasher.write_u32(lane);
+        }
+        hasher.write_u64(total_bytes);
+        hasher.write_u64(slice_count);
+        hasher.finish()
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn content_fingerprint_portable(parts: &[&[u8]]) -> Fingerprint {
+    const ROT: [u32; 4] = [7, 11, 19, 31];
+    let mut acc = [
+        0x9e37_79b9_7f4a_7c15u64,
+        0xc2b2_ae3d_27d4_eb4f,
+        0x1656_67b1_9e37_79f9,
+        0x85eb_ca77_c2b2_ae63,
+    ];
+    let mut total_bytes = 0u64;
+    let mut slice_count = 0u64;
+    for bytes in parts {
+        total_bytes = total_bytes.wrapping_add(bytes.len() as u64);
+        slice_count = slice_count.wrapping_add(1);
+        let mut chunks = bytes.chunks_exact(64);
+        for chunk in &mut chunks {
+            for lane in 0..4 {
+                let offset = lane * 16;
+                let v0 =
+                    u64::from_le_bytes(chunk[offset..offset + 8].try_into().expect("eight bytes"));
+                let v1 = u64::from_le_bytes(
+                    chunk[offset + 8..offset + 16]
+                        .try_into()
+                        .expect("eight bytes"),
+                );
+                let value = v0 ^ acc[lane].rotate_left(3) ^ v1.rotate_left(ROT[lane]);
+                acc[lane] = acc[lane].rotate_left(ROT[lane]) ^ value;
+            }
+        }
+        let remainder = chunks.remainder();
+        if !remainder.is_empty() {
+            let mut tail = [0u8; 64];
+            tail[..remainder.len()].copy_from_slice(remainder);
+            let rem = (remainder.len() as u64) ^ 0x5bd1_e995;
+            acc[0] = acc[0].rotate_left(ROT[0]) ^ rem;
+            for lane in 0..4 {
+                let offset = lane * 16;
+                let v0 =
+                    u64::from_le_bytes(tail[offset..offset + 8].try_into().expect("eight bytes"));
+                let v1 = u64::from_le_bytes(
+                    tail[offset + 8..offset + 16]
+                        .try_into()
+                        .expect("eight bytes"),
+                );
+                let value = v0 ^ acc[lane].rotate_left(3) ^ v1.rotate_left(ROT[lane]);
+                acc[lane] = acc[lane].rotate_left(ROT[lane]) ^ value;
+            }
+        }
+    }
+    let mut hasher = FingerprintHasher::new();
+    for lane in acc {
+        hasher.write_u64(lane);
+    }
+    hasher.write_u64(total_bytes);
+    hasher.write_u64(slice_count);
+    hasher.finish()
 }
 
 pub enum VideoDecoderMessage {
@@ -2656,6 +2928,104 @@ mod tests {
                 .storage_identity()
                 .matches(&distinct.storage_identity())
         );
+    }
+
+    #[test]
+    fn decoded_frame_content_digest_invalidates_content_and_preserves_storage_identity() {
+        let width = 128u32;
+        let height = 32u32;
+        let data: Vec<u8> = (0..(width * height * 4) as usize)
+            .map(|index| (index * 31 % 251) as u8)
+            .collect();
+        let frame = DecodedFrame::new(data.clone(), width, height);
+        let clone = frame.clone();
+        assert!(frame.content_digest.get().is_none());
+
+        let same_content = DecodedFrame::new(data.clone(), width, height);
+        assert!(frame.pixel_content_eq(&same_content));
+        assert!(frame.content_digest.get().is_some());
+        assert!(clone.content_digest.get().is_some());
+
+        let mut changed_last = data.clone();
+        *changed_last.last_mut().unwrap() ^= 1;
+        let changed_last = DecodedFrame::new(changed_last, width, height);
+        assert!(!frame.pixel_content_eq(&changed_last));
+
+        let mut changed_first = data.clone();
+        changed_first[0] ^= 1;
+        let changed_first = DecodedFrame::new(changed_first, width, height);
+        assert!(!frame.pixel_content_eq(&changed_first));
+
+        let shared = Arc::new(data.clone());
+        let original = DecodedFrame::new_with_arc(Arc::clone(&shared), width, height);
+        let repeated = DecodedFrame::new_with_arc(Arc::clone(&shared), width, height);
+        let reinterpreted = DecodedFrame::new_with_arc(shared, height, width);
+        assert!(original.pixel_content_eq(&repeated));
+        assert!(!original.pixel_content_eq(&reinterpreted));
+
+        let nv12_len = (width * height + width * height / 2) as usize;
+        let nv12: Vec<u8> = (0..nv12_len).map(|index| (index % 239) as u8).collect();
+        let nv12_frame = DecodedFrame::new_nv12(nv12.clone(), width, height, width, width);
+        let nv12_same = DecodedFrame::new_nv12(nv12.clone(), width, height, width, width);
+        let mut nv12_changed = nv12;
+        *nv12_changed.last_mut().unwrap() ^= 1;
+        let nv12_changed = DecodedFrame::new_nv12(nv12_changed, width, height, width, width);
+        assert!(nv12_frame.pixel_content_eq(&nv12_same));
+        assert!(!nv12_frame.pixel_content_eq(&nv12_changed));
+
+        let yuv_len = (width * height * 3) as usize / 2;
+        let yuv: Vec<u8> = (0..yuv_len).map(|index| (index % 233) as u8).collect();
+        let yuv_frame = DecodedFrame::new_yuv420p(yuv.clone(), width, height, width, width / 2);
+        let yuv_same = DecodedFrame::new_yuv420p(yuv.clone(), width, height, width, width / 2);
+        let mut yuv_changed = yuv;
+        *yuv_changed.last_mut().unwrap() ^= 1;
+        let yuv_changed = DecodedFrame::new_yuv420p(yuv_changed, width, height, width, width / 2);
+        assert!(yuv_frame.pixel_content_eq(&yuv_same));
+        assert!(!yuv_frame.pixel_content_eq(&yuv_changed));
+    }
+
+    #[test]
+    fn ffmpeg_backed_content_digest_compares_planes_and_ignores_borrowed_storage() {
+        let width = 64u32;
+        let height = 64u32;
+        let make_video = |fill: u8, change_uv: bool| {
+            let mut video =
+                ::ffmpeg::frame::Video::new(::ffmpeg::format::Pixel::NV12, width, height);
+            for index in 0..(width * height) as usize {
+                video.data_mut(0)[index] = fill.wrapping_add((index * 13) as u8);
+            }
+            for index in 0..(width * height / 2) as usize {
+                video.data_mut(1)[index] = fill.wrapping_add((index * 7) as u8);
+            }
+            if change_uv {
+                video.data_mut(1)[(width * height / 2) as usize - 1] ^= 1;
+            }
+            video
+        };
+        let build = |video: ::ffmpeg::frame::Video| {
+            let y_stride = video.stride(0) as u32;
+            let uv_stride = video.stride(1) as u32;
+            DecodedFrame::new_nv12_with_ffmpeg_frame(
+                Arc::new(video),
+                width,
+                height,
+                y_stride,
+                uv_stride,
+            )
+        };
+        let first = build(make_video(7, false));
+        let same = build(make_video(7, false));
+        let changed = build(make_video(7, true));
+        assert!(first.pixel_content_eq(&same));
+        assert!(!first.pixel_content_eq(&changed));
+
+        let changed_y = {
+            let mut video = make_video(7, false);
+            let last = (width * height) as usize - 1;
+            video.data_mut(0)[last] ^= 1;
+            build(video)
+        };
+        assert!(!first.pixel_content_eq(&changed_y));
     }
 
     #[test]

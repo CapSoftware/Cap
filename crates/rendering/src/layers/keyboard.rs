@@ -9,7 +9,11 @@ use wgpu::{Device, Queue, include_wgsl, util::DeviceExt};
 
 use super::captions::{CaptionOverlayLayout, CaptionPosition};
 use super::keycaps::{self, Keycap, KeycapKind, KeycapStyle, KeycapTheme};
-use crate::{DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants, parse_color_component};
+use crate::{
+    DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants,
+    frame_spans::{Fingerprint, FingerprintHasher},
+    parse_color_component,
+};
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
@@ -235,6 +239,33 @@ struct ShapedKeyboardText {
     weight: Weight,
 }
 
+impl ShapedKeyboardText {
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        hasher.write_str(&self.text);
+        hasher.write_u32(self.font_size);
+        hasher.write_u32(self.wrap_width);
+        super::captions::hash_family(self.family, hasher);
+        hasher.write_u32(self.weight.0 as u32);
+    }
+}
+
+fn hash_text_area_geometry(area: &TextArea<'_>, hasher: &mut FingerprintHasher) {
+    hasher.write_f32(area.left);
+    hasher.write_f32(area.top);
+    hasher.write_f32(area.scale);
+    hasher.write_u32(area.bounds.left as u32);
+    hasher.write_u32(area.bounds.top as u32);
+    hasher.write_u32(area.bounds.right as u32);
+    hasher.write_u32(area.bounds.bottom as u32);
+    hasher.write_u32(area.default_color.0);
+}
+
+fn empty_state_fingerprint() -> Fingerprint {
+    let mut hasher = FingerprintHasher::new();
+    hasher.write_u8(0);
+    hasher.finish()
+}
+
 pub struct KeyboardLayer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -256,6 +287,7 @@ pub struct KeyboardLayer {
     keycap_buffers: Vec<Option<(ShapedKeyboardText, Buffer)>>,
     keycap_labels: Vec<PlacedLabel>,
     keycap_mode: bool,
+    state_fingerprint: Fingerprint,
 }
 
 impl KeyboardLayer {
@@ -378,7 +410,12 @@ impl KeyboardLayer {
             keycap_buffers: Vec::new(),
             keycap_labels: Vec::new(),
             keycap_mode: false,
+            state_fingerprint: empty_state_fingerprint(),
         }
+    }
+
+    pub(crate) fn state_fingerprint(&self) -> Fingerprint {
+        self.state_fingerprint
     }
 
     pub fn prepare(
@@ -394,6 +431,7 @@ impl KeyboardLayer {
         self.background_scissor = None;
         self.text_atlas.trim();
         self.output_size = (output_size.x, output_size.y);
+        self.state_fingerprint = empty_state_fingerprint();
 
         let Some(keyboard_data) = &uniforms.project.keyboard else {
             return;
@@ -746,6 +784,16 @@ impl KeyboardLayer {
             default_color: color,
             custom_glyphs: &[],
         }];
+        let mut hasher = FingerprintHasher::new();
+        hasher.write_u8(2);
+        hasher.write_u32(output_size.x);
+        hasher.write_u32(output_size.y);
+        if let Some(shaped) = &self.shaped {
+            shaped.pixel_hash(&mut hasher);
+        }
+        for area in &text_areas {
+            hash_text_area_geometry(area, &mut hasher);
+        }
 
         match self.text_renderer.prepare(
             device,
@@ -777,6 +825,7 @@ impl KeyboardLayer {
             _padding: [0.0; 3],
             _padding2: [0.0; 4],
         };
+        hasher.write_bytes(bytemuck::bytes_of(&rect));
 
         queue.write_buffer(
             &self.background_uniform_buffer,
@@ -811,6 +860,7 @@ impl KeyboardLayer {
 
         self.background_scissor = Some([scissor_x, scissor_y, scissor_width, scissor_height]);
         self.has_content = true;
+        self.state_fingerprint = hasher.finish();
     }
 
     pub fn has_content(&self) -> bool {
@@ -1713,6 +1763,28 @@ impl KeyboardLayer {
             })
             .flatten()
             .collect();
+        let mut hasher = FingerprintHasher::new();
+        hasher.write_u8(1);
+        hasher.write_u32(width);
+        hasher.write_u32(height);
+        hasher.write_bytes(bytemuck::bytes_of(&uniforms));
+        for label in &self.keycap_labels {
+            hasher.write_u64(label.slot as u64);
+            hasher.write_f32(label.left);
+            hasher.write_f32(label.top);
+            hasher.write_f32(label.width);
+            hasher.write_f32(label.height);
+            hasher.write_u32(label.color.0);
+            hasher.write_f32(label.travel[0]);
+            hasher.write_f32(label.travel[1]);
+            if let Some(Some((shaped, _))) = self.keycap_buffers.get(label.slot) {
+                shaped.pixel_hash(&mut hasher);
+            }
+        }
+        for area in &text_areas {
+            hash_text_area_geometry(area, &mut hasher);
+        }
+        let keycap_state = hasher.finish();
         if let Err(e) = self.text_renderer.prepare(
             device,
             queue,
@@ -1739,6 +1811,7 @@ impl KeyboardLayer {
         self.background_scissor = Some([scissor_x, scissor_y, scissor_w, scissor_h]);
         self.keycap_mode = true;
         self.has_content = true;
+        self.state_fingerprint = keycap_state;
     }
 }
 

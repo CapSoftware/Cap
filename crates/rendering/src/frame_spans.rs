@@ -19,8 +19,15 @@ use crate::{
     zoom::{InterpolatedZoom, SegmentBounds},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fingerprint(pub u128);
+
+impl Fingerprint {
+    pub(crate) fn write_to(&self, hasher: &mut FingerprintHasher) {
+        hasher.write_u64(self.0 as u64);
+        hasher.write_u64((self.0 >> 64) as u64);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct FingerprintHasher {
@@ -644,18 +651,30 @@ static FRAMES_FULL_COMPOSITED: AtomicU64 = AtomicU64::new(0);
 static FRAMES_DYNAMIC_COMPOSITED: AtomicU64 = AtomicU64::new(0);
 static FRAMES_CONVERTED_NV12: AtomicU64 = AtomicU64::new(0);
 static FULL_FRAME_SPANS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static PREPARED_FRAME_SPANS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static CONTENT_COMPARES: AtomicU64 = AtomicU64::new(0);
+static STORAGE_IDENTITY_MATCHES: AtomicU64 = AtomicU64::new(0);
+static CONTENT_DIGEST_COMPUTES: AtomicU64 = AtomicU64::new(0);
+static CONTENT_DIGEST_BYTES: AtomicU64 = AtomicU64::new(0);
+static CONTENT_DIGEST_COMPARES: AtomicU64 = AtomicU64::new(0);
 static BASE_TEXTURE_REUSED: AtomicU64 = AtomicU64::new(0);
 static BASE_TEXTURE_STORED: AtomicU64 = AtomicU64::new(0);
 static FRAMES_RENDERED: AtomicU64 = AtomicU64::new(0);
 static FRAMES_READ_BACK: AtomicU64 = AtomicU64::new(0);
 
-static STAT_COUNTERS: [&AtomicU64; 10] = [
+static STAT_COUNTERS: [&AtomicU64; 16] = [
     &FRAMES_FULL_PREPARED,
     &FRAMES_DYNAMIC_PREPARED,
     &FRAMES_FULL_COMPOSITED,
     &FRAMES_DYNAMIC_COMPOSITED,
     &FRAMES_CONVERTED_NV12,
     &FULL_FRAME_SPANS_SKIPPED,
+    &PREPARED_FRAME_SPANS_SKIPPED,
+    &CONTENT_COMPARES,
+    &STORAGE_IDENTITY_MATCHES,
+    &CONTENT_DIGEST_COMPUTES,
+    &CONTENT_DIGEST_BYTES,
+    &CONTENT_DIGEST_COMPARES,
     &BASE_TEXTURE_REUSED,
     &BASE_TEXTURE_STORED,
     &FRAMES_RENDERED,
@@ -670,6 +689,12 @@ pub struct FrameSpanStatsSnapshot {
     pub frames_dynamic_composited: u64,
     pub frames_converted_nv12: u64,
     pub full_frame_spans_skipped: u64,
+    pub prepared_frame_spans_skipped: u64,
+    pub content_compares: u64,
+    pub storage_identity_matches: u64,
+    pub content_digest_computes: u64,
+    pub content_digest_bytes: u64,
+    pub content_digest_compares: u64,
     pub base_texture_reused: u64,
     pub base_texture_stored: u64,
     pub frames_rendered: u64,
@@ -684,6 +709,12 @@ pub fn stats_snapshot() -> FrameSpanStatsSnapshot {
         frames_dynamic_composited: FRAMES_DYNAMIC_COMPOSITED.load(Ordering::Relaxed),
         frames_converted_nv12: FRAMES_CONVERTED_NV12.load(Ordering::Relaxed),
         full_frame_spans_skipped: FULL_FRAME_SPANS_SKIPPED.load(Ordering::Relaxed),
+        prepared_frame_spans_skipped: PREPARED_FRAME_SPANS_SKIPPED.load(Ordering::Relaxed),
+        content_compares: CONTENT_COMPARES.load(Ordering::Relaxed),
+        storage_identity_matches: STORAGE_IDENTITY_MATCHES.load(Ordering::Relaxed),
+        content_digest_computes: CONTENT_DIGEST_COMPUTES.load(Ordering::Relaxed),
+        content_digest_bytes: CONTENT_DIGEST_BYTES.load(Ordering::Relaxed),
+        content_digest_compares: CONTENT_DIGEST_COMPARES.load(Ordering::Relaxed),
         base_texture_reused: BASE_TEXTURE_REUSED.load(Ordering::Relaxed),
         base_texture_stored: BASE_TEXTURE_STORED.load(Ordering::Relaxed),
         frames_rendered: FRAMES_RENDERED.load(Ordering::Relaxed),
@@ -713,6 +744,27 @@ pub(crate) fn note_nv12_converted() {
 
 pub(crate) fn note_full_frame_skip() {
     FULL_FRAME_SPANS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn note_prepared_frame_skip() {
+    PREPARED_FRAME_SPANS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn note_content_compare() {
+    CONTENT_COMPARES.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn note_storage_identity_match() {
+    STORAGE_IDENTITY_MATCHES.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn note_content_digest_computed(bytes: u64) {
+    CONTENT_DIGEST_COMPUTES.fetch_add(1, Ordering::Relaxed);
+    CONTENT_DIGEST_BYTES.fetch_add(bytes, Ordering::Relaxed);
+}
+
+pub(crate) fn note_content_digest_compare() {
+    CONTENT_DIGEST_COMPARES.fetch_add(1, Ordering::Relaxed);
 }
 
 pub(crate) fn note_base_texture_reused() {

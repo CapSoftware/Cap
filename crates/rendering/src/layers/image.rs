@@ -14,6 +14,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     ProjectUniforms, RenderVideoConstants,
+    frame_spans::{Fingerprint, FingerprintHasher},
     overlay_index::{CacheCell, IntervalIndex, QueryScratch},
 };
 
@@ -91,6 +92,54 @@ impl FileVersion {
             Err(error) => Self::Unavailable(error.kind()),
         }
     }
+
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        match self {
+            Self::File {
+                length,
+                modified,
+                created,
+                #[cfg(unix)]
+                identity,
+            } => {
+                hasher.write_u8(0);
+                hasher.write_u64(*length);
+                hash_system_time(*modified, hasher);
+                hash_system_time(*created, hasher);
+                #[cfg(unix)]
+                {
+                    let (dev, ino, ctime, ctime_nsec) = *identity;
+                    hasher.write_u64(dev);
+                    hasher.write_u64(ino);
+                    hasher.write_u64(ctime as u64);
+                    hasher.write_u64(ctime_nsec as u64);
+                }
+            }
+            Self::Unavailable(kind) => {
+                hasher.write_u8(1);
+                hasher.write_bytes(format!("{kind:?}").as_bytes());
+            }
+            Self::NotFile => hasher.write_u8(2),
+        }
+    }
+}
+
+fn hash_system_time(time: Option<SystemTime>, hasher: &mut FingerprintHasher) {
+    match time.map(|value| value.duration_since(SystemTime::UNIX_EPOCH)) {
+        Some(Ok(duration)) => {
+            hasher.write_u8(1);
+            hasher.write_u64(duration.as_secs());
+            hasher.write_u32(duration.subsec_nanos());
+        }
+        Some(Err(_)) => hasher.write_u8(2),
+        None => hasher.write_u8(0),
+    }
+}
+
+fn empty_state_fingerprint() -> Fingerprint {
+    let mut hasher = FingerprintHasher::new();
+    hasher.write_u8(0);
+    hasher.finish()
 }
 
 struct CachedTexture {
@@ -521,6 +570,7 @@ pub struct ImageLayer {
     prepared_generation: u64,
     last_images: Option<Arc<[PreparedImage]>>,
     counter: u64,
+    state_fingerprint: Fingerprint,
     #[cfg(test)]
     metadata_tasks_run: u64,
     #[cfg(test)]
@@ -583,6 +633,7 @@ impl ImageLayer {
             prepared_generation: 0,
             last_images: None,
             counter: 0,
+            state_fingerprint: empty_state_fingerprint(),
             #[cfg(test)]
             metadata_tasks_run: 0,
             #[cfg(test)]
@@ -763,6 +814,10 @@ impl ImageLayer {
         self.draw_tracks.push(track);
     }
 
+    pub(crate) fn state_fingerprint(&self) -> Fingerprint {
+        self.state_fingerprint
+    }
+
     pub fn refresh_metadata(&mut self) {
         self.metadata_generation = self.metadata_generation.wrapping_add(1);
     }
@@ -773,6 +828,7 @@ impl ImageLayer {
     }
 
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
+        self.state_fingerprint = empty_state_fingerprint();
         let Some(_timeline) = &uniforms.project.timeline else {
             self.draws.clear();
             self.draw_tracks.clear();
@@ -873,7 +929,11 @@ impl ImageLayer {
                 );
             }
         }
+        let mut hasher = FingerprintHasher::new();
+        hasher.write_u8(1);
+        hasher.write_u64(self.draws.len() as u64);
         for image in images.iter() {
+            let path_key = image.path.to_string_lossy().into_owned();
             let Some(cached) = self.versions.get(&image.path) else {
                 continue;
             };
@@ -908,11 +968,16 @@ impl ImageLayer {
                     },
                 );
                 self.push_draw_with_track(&constants.device, &texture, image.uniforms, image.track);
+                hasher.write_bytes(path_key.as_bytes());
+                version.pixel_hash(&mut hasher);
+                hasher.write_bytes(bytemuck::bytes_of(&image.uniforms));
+                hasher.write_u32(image.track);
             }
         }
         self.cached_draws.truncate(self.draws.len());
         self.last_images = Some(Arc::clone(images));
         self.prepared_generation = generation;
+        self.state_fingerprint = hasher.finish();
     }
 
     pub fn has_content(&self) -> bool {

@@ -1716,6 +1716,7 @@ pub async fn render_video_to_channel(
             };
 
             let spans_enabled = frame_spans::enabled();
+            let defer_prepared_layers = spans_enabled && uniforms.has_prepared_dynamic_layers();
             let span_key = spans_enabled.then(|| frame_spans::FrameSpanKey {
                 fingerprint: uniforms.frame_span_fingerprint(
                     &segment_frames,
@@ -1726,13 +1727,14 @@ pub async fn render_video_to_channel(
                 screen_frame: segment_frames.screen_frame.clone(),
                 camera_frame: segment_frames.camera_frame.clone(),
             });
-            if spans_enabled
+            let span_static = spans_enabled
                 && transition_mapping.is_none()
                 && (last_successful_frame.is_some() || in_flight.has_pending())
                 && span_key
                     .as_ref()
-                    .is_some_and(|key| span_tracker.is_identical(key))
-            {
+                    .is_some_and(|key| span_tracker.is_identical(key));
+            let allow_prepared_span_skip = span_static && defer_prepared_layers;
+            if span_static && !defer_prepared_layers {
                 if let Some(prefetch) = prefetch_future {
                     let decoded = prefetch.await;
                     if let Some((next_frame_number, next_seg_time, next_clip_index)) =
@@ -1794,18 +1796,19 @@ pub async fn render_video_to_channel(
                         prefetched_decode =
                             Some((next_frame_number, next_seg_time, next_clip_index, decoded));
                     }
-                    render
+                    render.map(SpanRenderOutcome::Frame)
                 } else {
-                    render_future.await
+                    render_future.await.map(SpanRenderOutcome::Frame)
                 }
             } else if let Some(prefetch) = prefetch_future {
                 let (render, decoded) = tokio::join!(
-                    frame_renderer.render(
+                    frame_renderer.render_span(
                         segment_frames,
                         uniforms,
                         &render_segment.cursor,
                         render_segment.render_display,
                         &mut layers,
+                        allow_prepared_span_skip,
                     ),
                     prefetch
                 );
@@ -1820,12 +1823,13 @@ pub async fn render_video_to_channel(
                 render
             } else {
                 frame_renderer
-                    .render(
+                    .render_span(
                         segment_frames,
                         uniforms,
                         &render_segment.cursor,
                         render_segment.render_display,
                         &mut layers,
+                        allow_prepared_span_skip,
                     )
                     .await
             };
@@ -1834,24 +1838,46 @@ pub async fn render_video_to_channel(
                 return Err(RenderingError::CameraBlurUnavailable);
             }
 
-            if render_result.is_ok()
+            if matches!(render_result, Ok(SpanRenderOutcome::Frame(_)))
                 && let Some(key) = span_key
             {
                 span_tracker.record_rendered(key);
             }
 
             match render_result {
-                Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
+                Ok(SpanRenderOutcome::Skipped) => {
+                    if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
+                        && frame.width > 0
+                        && frame.height > 0
+                    {
+                        last_successful_frame = Some(frame.clone());
+                        sender.send((frame, current_frame_number)).await?;
+                    }
+                    if let Some(ref last_frame) = last_successful_frame {
+                        let held = held_rgba_frame(last_frame, current_frame_number, fps);
+                        last_successful_frame = Some(held.clone());
+                        span_tracker.note_identical_skip();
+                        frame_spans::note_full_frame_skip();
+                        frame_spans::note_prepared_frame_skip();
+                        sender.send((held, current_frame_number)).await?;
+                    }
+                    continue;
+                }
+                Ok(SpanRenderOutcome::Frame(Some(frame)))
+                    if frame.width > 0 && frame.height > 0 =>
+                {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     last_successful_frame = Some(frame.clone());
                     sender.send((frame, current_frame_number)).await?;
                 }
-                Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
+                Ok(SpanRenderOutcome::Frame(Some(frame)))
+                    if matches!(selection, FrameSelection::Exact(_)) =>
+                {
                     return Err(RenderingError::ExportFrameLost {
                         frame_number: frame.frame_number,
                     });
                 }
-                Ok(Some(frame)) => {
+                Ok(SpanRenderOutcome::Frame(Some(frame))) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     tracing::warn!(
                         frame_number = frame.frame_number,
@@ -1862,7 +1888,9 @@ pub async fn render_video_to_channel(
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(SpanRenderOutcome::Frame(None)) => {
+                    in_flight.rendered(current_frame_number, None)?
+                }
                 Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
@@ -2444,6 +2472,8 @@ async fn render_video_to_channel_nv12_impl(
                 None
             };
 
+            let defer_prepared_layers =
+                span_optimizations && uniforms.has_prepared_dynamic_layers();
             let span_key = span_optimizations.then(|| frame_spans::FrameSpanKey {
                 fingerprint: uniforms.frame_span_fingerprint(
                     &segment_frames,
@@ -2454,13 +2484,14 @@ async fn render_video_to_channel_nv12_impl(
                 screen_frame: segment_frames.screen_frame.clone(),
                 camera_frame: segment_frames.camera_frame.clone(),
             });
-            if span_optimizations
+            let span_static = span_optimizations
                 && transition_mapping.is_none()
                 && (last_successful_frame.is_some() || in_flight.has_pending())
                 && span_key
                     .as_ref()
-                    .is_some_and(|key| span_tracker.is_identical(key))
-            {
+                    .is_some_and(|key| span_tracker.is_identical(key));
+            let allow_prepared_span_skip = span_static && defer_prepared_layers;
+            if span_static && !defer_prepared_layers {
                 if let Some(prefetch) = prefetch_future {
                     let decoded = prefetch.await;
                     if let Some((next_frame_number, next_seg_time, next_clip_index)) =
@@ -2503,32 +2534,36 @@ async fn render_video_to_channel_nv12_impl(
                 first_phase_prefetch_ms,
                 first_phase_join_wall_ms,
             ) = if let Some((outgoing, kind, progress)) = transition_mapping {
-                let render_future = render_transition_nv12_export(
-                    TransitionExportContext {
-                        constants,
-                        project,
-                        render_segments: &render_segments,
-                        outgoing_zoom_timelines: outgoing_zoom_timelines
-                            .as_mut()
-                            .expect("transition zoom timelines are initialized"),
-                        precomputed_cursor_timelines: &precomputed_cursor_timelines,
-                        current_frame_number,
-                        fps,
-                        resolution_base,
-                        duration,
-                    },
-                    &mut frame_renderer,
-                    &mut layers,
-                    (outgoing, outgoing_frames),
-                    kind,
-                    progress,
-                    TransitionRenderInput {
-                        segment_frames,
-                        uniforms,
-                        cursor: &render_segment.cursor,
-                        render_display: render_segment.render_display,
-                    },
-                );
+                let render_future = async {
+                    render_transition_nv12_export(
+                        TransitionExportContext {
+                            constants,
+                            project,
+                            render_segments: &render_segments,
+                            outgoing_zoom_timelines: outgoing_zoom_timelines
+                                .as_mut()
+                                .expect("transition zoom timelines are initialized"),
+                            precomputed_cursor_timelines: &precomputed_cursor_timelines,
+                            current_frame_number,
+                            fps,
+                            resolution_base,
+                            duration,
+                        },
+                        &mut frame_renderer,
+                        &mut layers,
+                        (outgoing, outgoing_frames),
+                        kind,
+                        progress,
+                        TransitionRenderInput {
+                            segment_frames,
+                            uniforms,
+                            cursor: &render_segment.cursor,
+                            render_display: render_segment.render_display,
+                        },
+                    )
+                    .await
+                    .map(SpanRenderOutcome::Frame)
+                };
                 if let Some(prefetch) = prefetch_future {
                     if record_first_frame_nv12_phases {
                         let join_wall_start = Instant::now();
@@ -2582,12 +2617,13 @@ async fn render_video_to_channel_nv12_impl(
                     let render_fut = async {
                         let t0 = Instant::now();
                         let r = frame_renderer
-                            .render_nv12(
+                            .render_nv12_span(
                                 segment_frames,
                                 uniforms,
                                 &render_segment.cursor,
                                 render_segment.render_display,
                                 &mut layers,
+                                allow_prepared_span_skip,
                             )
                             .await;
                         (t0.elapsed(), r)
@@ -2616,12 +2652,13 @@ async fn render_video_to_channel_nv12_impl(
                     )
                 } else {
                     let (render, decoded) = tokio::join!(
-                        frame_renderer.render_nv12(
+                        frame_renderer.render_nv12_span(
                             segment_frames,
                             uniforms,
                             &render_segment.cursor,
                             render_segment.render_display,
                             &mut layers,
+                            allow_prepared_span_skip,
                         ),
                         prefetch
                     );
@@ -2638,12 +2675,13 @@ async fn render_video_to_channel_nv12_impl(
             } else if record_first_frame_nv12_phases || loop_stats::enabled() {
                 let render_start = Instant::now();
                 let render = frame_renderer
-                    .render_nv12(
+                    .render_nv12_span(
                         segment_frames,
                         uniforms,
                         &render_segment.cursor,
                         render_segment.render_display,
                         &mut layers,
+                        allow_prepared_span_skip,
                     )
                     .await;
                 loop_stats::add(&loop_stats::RENDER, render_start.elapsed());
@@ -2656,12 +2694,13 @@ async fn render_video_to_channel_nv12_impl(
                 )
             } else {
                 let render = frame_renderer
-                    .render_nv12(
+                    .render_nv12_span(
                         segment_frames,
                         uniforms,
                         &render_segment.cursor,
                         render_segment.render_display,
                         &mut layers,
+                        allow_prepared_span_skip,
                     )
                     .await;
                 (render, None, None, None)
@@ -2687,14 +2726,45 @@ async fn render_video_to_channel_nv12_impl(
                 return Err(RenderingError::CameraBlurUnavailable);
             }
 
-            if render_result.is_ok()
+            if matches!(render_result, Ok(SpanRenderOutcome::Frame(_)))
                 && let Some(key) = span_key
             {
                 span_tracker.record_rendered(key);
             }
 
             match render_result {
-                Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
+                Ok(SpanRenderOutcome::Skipped) => {
+                    if let Some(frame) =
+                        in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                        && frame.width > 0
+                        && frame.height > 0
+                    {
+                        last_successful_frame = Some(frame.clone_metadata_with_data());
+                        sender.send((frame, current_frame_number)).await?;
+                        channel_frames_sent += 1;
+                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                            stopped_after_frame_limit = true;
+                            break;
+                        }
+                    }
+                    if let Some(ref last_frame) = last_successful_frame {
+                        let held = last_frame.held_as(current_frame_number, fps);
+                        last_successful_frame = Some(held.clone_metadata_with_data());
+                        span_tracker.note_identical_skip();
+                        frame_spans::note_full_frame_skip();
+                        frame_spans::note_prepared_frame_skip();
+                        sender.send((held, current_frame_number)).await?;
+                        channel_frames_sent += 1;
+                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                            stopped_after_frame_limit = true;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Ok(SpanRenderOutcome::Frame(Some(frame)))
+                    if frame.width > 0 && frame.height > 0 =>
+                {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     if record_first_frame_nv12_phases {
                         if let Some(ref slot) = startup_breakdown_ms
@@ -2726,7 +2796,7 @@ async fn render_video_to_channel_nv12_impl(
                         break;
                     }
                 }
-                Ok(Some(frame)) => {
+                Ok(SpanRenderOutcome::Frame(Some(frame))) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     tracing::warn!(
                         frame_number = frame.frame_number,
@@ -2742,7 +2812,9 @@ async fn render_video_to_channel_nv12_impl(
                         }
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(SpanRenderOutcome::Frame(None)) => {
+                    in_flight.rendered(current_frame_number, None)?
+                }
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
                     tracing::error!(
@@ -4052,11 +4124,7 @@ impl ProjectUniforms {
         }
     }
 
-    pub(crate) fn full_frame_time_variant(
-        &self,
-        segment_frames: &DecodedSegmentFrames,
-        cursor_events: &CursorEvents,
-    ) -> bool {
+    pub(crate) fn has_prepared_dynamic_layers(&self) -> bool {
         let project = &self.project;
         let timeline = project.timeline.as_ref();
         let captions_active = project
@@ -4064,20 +4132,26 @@ impl ProjectUniforms {
             .as_ref()
             .is_some_and(|captions| captions.settings.enabled)
             && timeline.is_some_and(|timeline| !timeline.caption_segments.is_empty());
-        if captions_active {
-            return true;
-        }
         let keyboard_active = project
             .keyboard
             .as_ref()
             .is_some_and(|keyboard| keyboard.settings.enabled)
             && timeline.is_some_and(|timeline| !timeline.keyboard_segments.is_empty());
-        if keyboard_active {
-            return true;
-        }
-        if timeline.is_some_and(|timeline| !timeline.image_segments.is_empty()) {
-            return true;
-        }
+        let images_active = timeline.is_some_and(|timeline| {
+            timeline
+                .image_segments
+                .iter()
+                .any(|segment| segment.enabled)
+        });
+        captions_active || keyboard_active || images_active
+    }
+
+    pub(crate) fn full_frame_time_variant(
+        &self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor_events: &CursorEvents,
+    ) -> bool {
+        let project = &self.project;
         if matches!(
             project.background.source,
             cap_project::BackgroundSource::AnimatedGradient { .. }
@@ -9573,6 +9647,11 @@ enum BaseFramePlan {
     Reuse,
 }
 
+pub(crate) enum SpanRenderOutcome<T> {
+    Frame(Option<T>),
+    Skipped,
+}
+
 pub struct FrameRenderer<'a> {
     constants: &'a RenderVideoConstants,
     readiness_first_render: bool,
@@ -9585,6 +9664,7 @@ pub struct FrameRenderer<'a> {
     nv12_buffer_pool: NV12BufferPool,
     transition_compositor: Option<TransitionCompositor>,
     base_cache: Option<BaseFrameCache>,
+    last_overlay_state: Option<frame_spans::Fingerprint>,
     base_reuse_enabled: bool,
     export_deadlines: bool,
     owned_frames: bool,
@@ -9606,6 +9686,7 @@ impl<'a> FrameRenderer<'a> {
             nv12_buffer_pool: NV12BufferPool::new(6),
             transition_compositor: None,
             base_cache: None,
+            last_overlay_state: None,
             base_reuse_enabled: frame_spans::enabled(),
             export_deadlines: false,
             owned_frames: false,
@@ -9695,6 +9776,7 @@ impl<'a> FrameRenderer<'a> {
 
     fn invalidate_base_cache(&mut self) {
         self.base_cache = None;
+        self.last_overlay_state = None;
     }
 
     /// Offline export: a slow GPU readback is waited for up to the export
@@ -9797,6 +9879,52 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<(Option<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
+        let (outcome, timings) = self
+            .render_with_timings_inner(
+                segment_frames,
+                uniforms,
+                cursor,
+                render_display,
+                layers,
+                false,
+            )
+            .await?;
+        match outcome {
+            SpanRenderOutcome::Frame(frame) => Ok((frame, timings)),
+            SpanRenderOutcome::Skipped => unreachable!("prepared span skip was not requested"),
+        }
+    }
+
+    pub(crate) async fn render_span(
+        &mut self,
+        segment_frames: DecodedSegmentFrames,
+        uniforms: ProjectUniforms,
+        cursor: &CursorEvents,
+        render_display: bool,
+        layers: &mut RendererLayers,
+        allow_prepared_span_skip: bool,
+    ) -> Result<SpanRenderOutcome<RenderedFrame>, RenderingError> {
+        self.render_with_timings_inner(
+            segment_frames,
+            uniforms,
+            cursor,
+            render_display,
+            layers,
+            allow_prepared_span_skip,
+        )
+        .await
+        .map(|(outcome, _)| outcome)
+    }
+
+    async fn render_with_timings_inner(
+        &mut self,
+        segment_frames: DecodedSegmentFrames,
+        uniforms: ProjectUniforms,
+        cursor: &CursorEvents,
+        render_display: bool,
+        layers: &mut RendererLayers,
+        allow_prepared_span_skip: bool,
+    ) -> Result<(SpanRenderOutcome<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
         let phase = std::mem::take(&mut self.readiness_first_render)
             .then(|| readiness::Phase::start("frame.rgba_first_render"));
         let mut last_error = None;
@@ -9841,19 +9969,24 @@ impl<'a> FrameRenderer<'a> {
                 session,
                 base_plan,
                 base_texture.as_ref(),
+                allow_prepared_span_skip && matches!(base_plan, BaseFramePlan::Reuse),
+                self.last_overlay_state,
             )
             .await;
             match result {
-                Ok(result) => {
-                    self.commit_base_cache(base_plan, &segment_frames);
-                    frame_spans::note_frame_rendered();
-                    if result.0.is_some() {
-                        frame_spans::note_frame_read_back();
+                Ok((outcome, result_timings, overlay_state)) => {
+                    if matches!(outcome, SpanRenderOutcome::Frame(_)) {
+                        self.commit_base_cache(base_plan, &segment_frames);
+                        self.last_overlay_state = Some(overlay_state);
+                        frame_spans::note_frame_rendered();
+                        if matches!(outcome, SpanRenderOutcome::Frame(Some(_))) {
+                            frame_spans::note_frame_read_back();
+                        }
                     }
                     if let Some(phase) = phase {
                         phase.finish("submitted");
                     }
-                    return Ok(result);
+                    return Ok((outcome, result_timings));
                 }
                 Err(RenderingError::BufferMapWaitingFailed) => {
                     tracing::warn!(
@@ -10184,14 +10317,47 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
+        match self
+            .render_nv12_span(
+                segment_frames,
+                uniforms,
+                cursor,
+                render_display,
+                layers,
+                false,
+            )
+            .await?
+        {
+            SpanRenderOutcome::Frame(frame) => Ok(frame),
+            SpanRenderOutcome::Skipped => unreachable!("prepared span skip was not requested"),
+        }
+    }
+
+    pub(crate) async fn render_nv12_span(
+        &mut self,
+        segment_frames: DecodedSegmentFrames,
+        uniforms: ProjectUniforms,
+        cursor: &CursorEvents,
+        render_display: bool,
+        layers: &mut RendererLayers,
+        allow_prepared_span_skip: bool,
+    ) -> Result<SpanRenderOutcome<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
         if self.constants.is_software_adapter {
             return self
                 .render_nv12_software_path(segment_frames, uniforms, cursor, render_display, layers)
-                .await;
+                .await
+                .map(SpanRenderOutcome::Frame);
         }
 
-        self.render_nv12_gpu_path(segment_frames, uniforms, cursor, render_display, layers)
-            .await
+        self.render_nv12_gpu_path(
+            segment_frames,
+            uniforms,
+            cursor,
+            render_display,
+            layers,
+            allow_prepared_span_skip,
+        )
+        .await
     }
 
     pub async fn render_transition_nv12(
@@ -10452,7 +10618,8 @@ impl<'a> FrameRenderer<'a> {
         cursor: &CursorEvents,
         render_display: bool,
         layers: &mut RendererLayers,
-    ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
+        allow_prepared_span_skip: bool,
+    ) -> Result<SpanRenderOutcome<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
         let mut last_error = None;
 
         for attempt in 0..Self::MAX_RENDER_RETRIES {
@@ -10537,6 +10704,14 @@ impl<'a> FrameRenderer<'a> {
                 }
             }
 
+            let overlay_state = layers.prepared_state_fingerprint();
+            if allow_prepared_span_skip
+                && reuse_base
+                && self.last_overlay_state == Some(overlay_state)
+            {
+                return Ok(SpanRenderOutcome::Skipped);
+            }
+
             let render_result = if reuse_base {
                 frame_spans::note_dynamic_composited();
                 frame_spans::note_base_texture_reused();
@@ -10592,12 +10767,13 @@ impl<'a> FrameRenderer<'a> {
             {
                 Ok(opt_frame) => {
                     self.commit_base_cache(base_plan, &segment_frames);
+                    self.last_overlay_state = Some(overlay_state);
                     frame_spans::note_frame_rendered();
                     frame_spans::note_nv12_converted();
                     if opt_frame.is_some() {
                         frame_spans::note_frame_read_back();
                     }
-                    return Ok(opt_frame);
+                    return Ok(SpanRenderOutcome::Frame(opt_frame));
                 }
                 Err(RenderingError::BufferMapWaitingFailed) => {
                     self.invalidate_base_cache();
@@ -11499,6 +11675,26 @@ impl RendererLayers {
         }
     }
 
+    pub(crate) fn prepared_state_fingerprint(&self) -> Fingerprint {
+        let mut hasher = FingerprintHasher::new();
+        match &self.overlays {
+            Some(overlays) => {
+                hasher.write_u8(1);
+                overlays.captions.state_fingerprint().write_to(&mut hasher);
+                overlays.images.state_fingerprint().write_to(&mut hasher);
+                match &overlays.keyboard {
+                    Some(keyboard) => {
+                        hasher.write_u8(1);
+                        keyboard.state_fingerprint().write_to(&mut hasher);
+                    }
+                    None => hasher.write_u8(0),
+                }
+            }
+            None => hasher.write_u8(0),
+        }
+        hasher.finish()
+    }
+
     pub(crate) fn render_full_with_cached_base(
         &mut self,
         device: &wgpu::Device,
@@ -12391,7 +12587,16 @@ async fn produce_frame_with_timings(
     session: &mut RenderSession,
     base_plan: BaseFramePlan,
     base_texture: Option<&wgpu::Texture>,
-) -> Result<(Option<RenderedFrame>, FrameRenderStageTimings), RenderingError> {
+    allow_prepared_span_skip: bool,
+    last_overlay_state: Option<Fingerprint>,
+) -> Result<
+    (
+        SpanRenderOutcome<RenderedFrame>,
+        FrameRenderStageTimings,
+        Fingerprint,
+    ),
+    RenderingError,
+> {
     let mut encoder = constants.device.create_command_encoder(
         &(wgpu::CommandEncoderDescriptor {
             label: Some("Render Encoder"),
@@ -12426,6 +12631,10 @@ async fn produce_frame_with_timings(
             .await?
     };
     timings.prepare_duration = prepare_start.elapsed();
+    let overlay_state = layers.prepared_state_fingerprint();
+    if allow_prepared_span_skip && last_overlay_state == Some(overlay_state) {
+        return Ok((SpanRenderOutcome::Skipped, timings, overlay_state));
+    }
 
     let layer_render_start = Instant::now();
     {
@@ -12484,7 +12693,7 @@ async fn produce_frame_with_timings(
     timings.finish_resize_duration = finish_timings.resize_duration;
     timings.finish_submit_readback_duration = finish_timings.submit_readback_duration;
 
-    Ok((frame, timings))
+    Ok((SpanRenderOutcome::Frame(frame), timings, overlay_state))
 }
 
 async fn produce_transition_texture(
@@ -16094,7 +16303,19 @@ mod frame_span_tests {
         let captions = Arc::new(captioned_project("hello", 0.0, 5.0, true));
         let caption_frame3 = fp_at(&captions, &CursorEvents::default(), &frames, 3);
         let caption_frame4 = fp_at(&captions, &CursorEvents::default(), &frames, 4);
-        assert_ne!(caption_frame3, caption_frame4);
+        assert_eq!(caption_frame3, caption_frame4);
+        assert!(
+            build_uniforms(
+                &constants,
+                &captions,
+                &CursorEvents::default(),
+                &frames,
+                3,
+                FPS,
+                resolution
+            )
+            .has_prepared_dynamic_layers()
+        );
 
         let disabled_captions = Arc::new(captioned_project("hello", 0.0, 5.0, false));
         let disabled_frame3 = fp_at(&disabled_captions, &CursorEvents::default(), &frames, 3);
@@ -16120,18 +16341,17 @@ mod frame_span_tests {
             }))
             .unwrap(),
         );
-        assert!(
-            build_uniforms(
-                &constants,
-                &image_project,
-                &CursorEvents::default(),
-                &frames,
-                3,
-                FPS,
-                resolution
-            )
-            .full_frame_time_variant(&frames, &CursorEvents::default())
+        let image_uniforms = build_uniforms(
+            &constants,
+            &image_project,
+            &CursorEvents::default(),
+            &frames,
+            3,
+            FPS,
+            resolution,
         );
+        assert!(!image_uniforms.full_frame_time_variant(&frames, &CursorEvents::default()));
+        assert!(image_uniforms.has_prepared_dynamic_layers());
 
         let mut grain = base_project();
         grain.color_correction.screen.grain = 1.0;
@@ -16333,6 +16553,167 @@ mod frame_span_tests {
             resolution,
         );
         assert!(!animated_uniforms.base_reuse_eligible(&frames, true));
+    }
+
+    fn keyboard_project(
+        style: &str,
+        display_text: &str,
+        keys: Vec<serde_json::Value>,
+        show_typing: bool,
+    ) -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": 5.0,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "keyboardSegments": [{
+                    "id": "kb-manual-0",
+                    "start": 0.0,
+                    "end": 5.0,
+                    "displayText": display_text,
+                    "keys": keys,
+                }],
+            },
+            "keyboard": {
+                "settings": {
+                    "enabled": true,
+                    "style": style,
+                    "fadeDuration": 0.0,
+                    "showTyping": show_typing,
+                },
+            },
+        }))
+        .expect("keyboard project")
+    }
+
+    #[tokio::test]
+    async fn overlay_layer_state_fingerprints_track_static_and_changing_states() {
+        use crate::layers::{CaptionsLayer, KeyboardLayer};
+
+        let constants = constants(false).await;
+        let resolution = XY::new(SIZE, SIZE);
+        let frames = decoders_frames(Some(screen_frame(1)), None, 0.0, false);
+
+        let captions_project = Arc::new(captioned_project("hello", 0.0, 5.0, true));
+        let mut captions = CaptionsLayer::new(&constants.device, &constants.queue);
+        let caption_state = |layer: &mut CaptionsLayer, frame_number: u32| {
+            let uniforms = build_uniforms(
+                &constants,
+                &captions_project,
+                &CursorEvents::default(),
+                &frames,
+                frame_number,
+                FPS,
+                resolution,
+            );
+            layer.prepare(&uniforms, &frames, resolution, &constants);
+            layer.state_fingerprint()
+        };
+        let animated_early = caption_state(&mut captions, 3);
+        let animated_later = caption_state(&mut captions, 4);
+        assert_ne!(animated_early, animated_later);
+        let held_early = caption_state(&mut captions, 10);
+        let held_later = caption_state(&mut captions, 11);
+        assert_eq!(held_early, held_later);
+
+        let mut keyboard = KeyboardLayer::new(&constants.device, &constants.queue);
+        let keyboard_state =
+            |layer: &mut KeyboardLayer, project: &Arc<ProjectConfiguration>, frame_number: u32| {
+                let uniforms = build_uniforms(
+                    &constants,
+                    project,
+                    &CursorEvents::default(),
+                    &frames,
+                    frame_number,
+                    FPS,
+                    resolution,
+                );
+                layer.prepare(&uniforms, &frames, resolution, &constants, None);
+                layer.state_fingerprint()
+            };
+        for style in ["classic", "macos"] {
+            let static_project = Arc::new(keyboard_project(style, "C", vec![], false));
+            let held_early = keyboard_state(&mut keyboard, &static_project, 3);
+            let held_later = keyboard_state(&mut keyboard, &static_project, 4);
+            assert_eq!(
+                held_early, held_later,
+                "static keyboard style {style} state changed"
+            );
+        }
+        let typing_project = Arc::new(keyboard_project(
+            "classic",
+            "abc",
+            vec![
+                serde_json::json!({"key": "a", "timeOffset": 0.0}),
+                serde_json::json!({"key": "b", "timeOffset": 100.0}),
+                serde_json::json!({"key": "c", "timeOffset": 200.0}),
+            ],
+            true,
+        ));
+        let typing_early = keyboard_state(&mut keyboard, &typing_project, 1);
+        let typing_later = keyboard_state(&mut keyboard, &typing_project, 4);
+        assert_ne!(typing_early, typing_later);
+        let keycaps_project = Arc::new(keyboard_project(
+            "macos",
+            "abc",
+            vec![
+                serde_json::json!({"key": "a", "timeOffset": 0.0}),
+                serde_json::json!({"key": "b", "timeOffset": 100.0}),
+                serde_json::json!({"key": "c", "timeOffset": 200.0}),
+            ],
+            true,
+        ));
+        let keycaps_early = keyboard_state(&mut keyboard, &keycaps_project, 1);
+        let keycaps_later = keyboard_state(&mut keyboard, &keycaps_project, 4);
+        assert_ne!(keycaps_early, keycaps_later);
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let image_path = directory.path().join("overlay.png");
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([10, 20, 30, 255]))
+            .save(&image_path)
+            .expect("write image");
+        let image_project = Arc::new(
+            serde_json::from_value::<ProjectConfiguration>(serde_json::json!({
+                "timeline": {
+                    "segments": [{
+                        "recordingClip": 0,
+                        "start": 0.0,
+                        "end": 5.0,
+                        "timescale": 1.0
+                    }],
+                    "zoomSegments": [],
+                    "imageSegments": [{
+                        "start": 0.0,
+                        "end": 5.0,
+                        "path": image_path.to_string_lossy(),
+                    }],
+                }
+            }))
+            .expect("image project"),
+        );
+        let image_uniforms = build_uniforms(
+            &constants,
+            &image_project,
+            &CursorEvents::default(),
+            &frames,
+            3,
+            FPS,
+            resolution,
+        );
+        let mut images = crate::layers::ImageLayer::new(&constants.device);
+        images.prepare(&constants, &image_uniforms).await;
+        let first_state = images.state_fingerprint();
+        images.prepare(&constants, &image_uniforms).await;
+        assert_eq!(first_state, images.state_fingerprint());
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 50, 60, 255]))
+            .save(&image_path)
+            .expect("rewrite image");
+        images.prepare(&constants, &image_uniforms).await;
+        assert_ne!(first_state, images.state_fingerprint());
     }
 }
 
@@ -16983,15 +17364,631 @@ mod frame_span_gpu_tests {
         );
     }
 
+    fn static_test_decoder(width: u32, height: u32, bytes: Vec<u8>) -> AsyncVideoDecoderHandle {
+        let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        std::thread::spawn(move || {
+            while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) = receiver.recv() {
+                let _ = reply.send(
+                    DecodedFrame::new(bytes.clone(), width, height)
+                        .with_presentation_secs(f64::from(time)),
+                );
+            }
+        });
+        AsyncVideoDecoderHandle::for_test(sender, width, height)
+    }
+
+    fn simple_timeline(end: f64, extra: serde_json::Value) -> ProjectConfiguration {
+        let mut timeline = serde_json::json!({
+            "segments": [{
+                "recordingClip": 0,
+                "start": 0.0,
+                "end": end,
+                "timescale": 1.0
+            }],
+            "zoomSegments": [],
+        });
+        if let Some(map) = extra.as_object() {
+            for (key, value) in map {
+                timeline[key] = value.clone();
+            }
+        }
+        serde_json::from_value(serde_json::json!({ "timeline": timeline })).expect("timeline")
+    }
+
+    fn static_caption_project(frame_count: u32) -> ProjectConfiguration {
+        let end = f64::from(frame_count) / f64::from(FPS);
+        let segments = serde_json::json!([{"id": "caption-0", "start": 0.0, "end": end, "text": "hello", "words": []}]);
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": end,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "captionSegments": segments,
+            },
+            "captions": {
+                "segments": segments,
+                "settings": {
+                    "enabled": true,
+                    "fadeDuration": 0.0,
+                    "animation": "none",
+                    "activeWordHighlight": false,
+                },
+            },
+        }))
+        .expect("static caption project")
+    }
+
+    fn static_keyboard_project(frame_count: u32, style: &str) -> ProjectConfiguration {
+        let end = f64::from(frame_count) / f64::from(FPS);
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": end,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "keyboardSegments": [{
+                    "id": "keys-0",
+                    "start": 0.0,
+                    "end": end,
+                    "displayText": "C",
+                    "keys": [],
+                }],
+            },
+            "keyboard": {
+                "settings": {
+                    "enabled": true,
+                    "style": style,
+                    "fadeDuration": 0.0,
+                    "showTyping": false,
+                },
+            },
+        }))
+        .expect("static keyboard project")
+    }
+
+    fn export_fixture(
+        constants: &RenderVideoConstants,
+        project: &ProjectConfiguration,
+        width: u32,
+        height: u32,
+        frame_count: u32,
+        cursor: CursorEvents,
+        span_optimizations: bool,
+    ) -> impl std::future::Future<Output = Vec<(u32, u64, u32, u32, Vec<u8>)>> {
+        let screen_bytes = pixels(width, height, 7);
+        let decoders = RecordingSegmentDecoders {
+            screen: static_test_decoder(width, height, screen_bytes),
+            display_placeholder: false,
+            camera: None,
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+        let project = project.clone();
+        async move {
+            export_nv12_frames(
+                constants,
+                &project,
+                decoders,
+                Arc::new(cursor),
+                XY::new(width, height),
+                frame_count,
+                span_optimizations,
+                true,
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn export_static_caption_keyboard_and_image_spans_skip_and_match_baseline() {
+        let width = 64;
+        let height = 48;
+        let frame_count = 8;
+        let constants = gpu_constants(width, height, false).await;
+
+        let caption_project = static_caption_project(frame_count);
+        for style in ["classic", "macos"] {
+            let project = static_keyboard_project(frame_count, style);
+            let baseline = export_fixture(
+                &constants,
+                &project,
+                width,
+                height,
+                frame_count,
+                CursorEvents::default(),
+                false,
+            )
+            .await;
+            let before = stats_snapshot();
+            let optimized = export_fixture(
+                &constants,
+                &project,
+                width,
+                height,
+                frame_count,
+                CursorEvents::default(),
+                true,
+            )
+            .await;
+            let after = stats_snapshot();
+            assert_eq!(optimized, baseline, "keyboard style {style} diverged");
+            if crate::frame_spans::enabled() {
+                assert!(
+                    after
+                        .prepared_frame_spans_skipped
+                        .saturating_sub(before.prepared_frame_spans_skipped)
+                        >= u64::from(frame_count - 2),
+                    "static keyboard style {style} did not skip prepared spans: {:?}",
+                    after
+                );
+            }
+        }
+
+        let baseline = export_fixture(
+            &constants,
+            &caption_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let before = stats_snapshot();
+        let optimized = export_fixture(
+            &constants,
+            &caption_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        let after = stats_snapshot();
+        assert_eq!(optimized, baseline, "static caption span diverged");
+        if crate::frame_spans::enabled() {
+            assert!(
+                after
+                    .prepared_frame_spans_skipped
+                    .saturating_sub(before.prepared_frame_spans_skipped)
+                    >= u64::from(frame_count - 2),
+                "static caption did not skip prepared spans: {:?}",
+                after
+            );
+        }
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let image_path = directory.path().join("overlay.png");
+        image::RgbaImage::from_pixel(24, 24, image::Rgba([200, 40, 20, 255]))
+            .save(&image_path)
+            .expect("write image");
+        let end = f64::from(frame_count) / f64::from(FPS);
+        let image_project = simple_timeline(
+            end,
+            serde_json::json!({
+                "imageSegments": [{
+                    "start": 0.0,
+                    "end": end,
+                    "path": image_path.to_string_lossy(),
+                }],
+            }),
+        );
+        let baseline = export_fixture(
+            &constants,
+            &image_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let before = stats_snapshot();
+        let optimized = export_fixture(
+            &constants,
+            &image_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        let after = stats_snapshot();
+        assert_eq!(optimized, baseline, "static image span diverged");
+        if crate::frame_spans::enabled() {
+            assert!(
+                after
+                    .prepared_frame_spans_skipped
+                    .saturating_sub(before.prepared_frame_spans_skipped)
+                    >= u64::from(frame_count - 2),
+                "static image did not skip prepared spans: {:?}",
+                after
+            );
+        }
+
+        let missing_project = simple_timeline(
+            end,
+            serde_json::json!({
+                "imageSegments": [{
+                    "start": 0.0,
+                    "end": end,
+                    "path": "definitely-missing-overlay.png",
+                }],
+            }),
+        );
+        let baseline = export_fixture(
+            &constants,
+            &missing_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let before = stats_snapshot();
+        let optimized = export_fixture(
+            &constants,
+            &missing_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        let after = stats_snapshot();
+        assert_eq!(optimized, baseline, "missing image fallback diverged");
+        if crate::frame_spans::enabled() {
+            assert!(
+                after
+                    .prepared_frame_spans_skipped
+                    .saturating_sub(before.prepared_frame_spans_skipped)
+                    >= u64::from(frame_count - 2),
+                "missing image fallback did not skip prepared spans: {:?}",
+                after
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prepared_span_skip_invalidates_on_resolution_change_and_reset() {
+        let width = 64;
+        let height = 48;
+        let constants = gpu_constants(width, height, false).await;
+        let project = Arc::new(static_caption_project(30));
+        let cursor = CursorEvents::default();
+        let screen_bytes = pixels(width, height, 3);
+        let frames_for = |time: f32| DecodedSegmentFrames {
+            screen_size: XY::new(width, height),
+            screen_frame: Some(DecodedFrame::new(screen_bytes.clone(), width, height)),
+            camera_frame: None,
+            segment_time: time,
+            recording_time: time,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let uniforms_for =
+            |frames: &DecodedSegmentFrames, frame_number: u32, resolution: XY<u32>| {
+                build_uniforms(
+                    &constants,
+                    &project,
+                    &cursor,
+                    frames,
+                    frame_number,
+                    resolution,
+                )
+            };
+
+        let mut optimized = FrameRenderer::new(&constants);
+        let mut baseline = FrameRenderer::new(&constants);
+        baseline.set_base_reuse_enabled(false);
+        let mut layers_opt =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+        let mut layers_base =
+            RendererLayers::new_with_options(&constants.device, &constants.queue, false);
+
+        let resolution = XY::new(width, height);
+        let frames0 = frames_for(0.0);
+        let uniforms0 = uniforms_for(&frames0, 0, resolution);
+        let frame0 = baseline
+            .render_immediate_nv12(
+                frames0.clone(),
+                uniforms0.clone(),
+                &cursor,
+                true,
+                &mut layers_base,
+            )
+            .await
+            .expect("baseline frame 0");
+        let outcome0 = optimized
+            .render_nv12_span(
+                frames0.clone(),
+                uniforms0.clone(),
+                &cursor,
+                true,
+                &mut layers_opt,
+                true,
+            )
+            .await
+            .expect("optimized frame 0");
+        assert!(matches!(outcome0, SpanRenderOutcome::Frame(_)));
+
+        let frames1 = frames_for(1.0 / f32::from(FPS as u16));
+        let uniforms1 = uniforms_for(&frames1, 1, resolution);
+        let outcome1 = optimized
+            .render_nv12_span(
+                frames1.clone(),
+                uniforms1.clone(),
+                &cursor,
+                true,
+                &mut layers_opt,
+                true,
+            )
+            .await
+            .expect("optimized frame 1");
+        assert!(
+            matches!(outcome1, SpanRenderOutcome::Skipped),
+            "unchanged prepared span did not skip"
+        );
+        let rendered0 = optimized
+            .flush_pipeline_nv12()
+            .await
+            .expect("pending frame")
+            .expect("readback frame 0");
+        assert_eq!(rendered0.data.as_ref(), frame0.data.as_ref());
+        assert_eq!(rendered0.frame_number, frame0.frame_number);
+        assert_eq!(rendered0.target_time_ns, frame0.target_time_ns);
+
+        let new_resolution = XY::new(width + width / 2, height);
+        let frames2 = frames_for(2.0 / f32::from(FPS as u16));
+        let uniforms2 = uniforms_for(&frames2, 2, new_resolution);
+        let baseline2 = baseline
+            .render_immediate_nv12(
+                frames2.clone(),
+                uniforms2.clone(),
+                &cursor,
+                true,
+                &mut layers_base,
+            )
+            .await
+            .expect("baseline frame 2");
+        let outcome2 = optimized
+            .render_nv12_span(
+                frames2.clone(),
+                uniforms2.clone(),
+                &cursor,
+                true,
+                &mut layers_opt,
+                true,
+            )
+            .await
+            .expect("optimized frame 2");
+        assert!(matches!(outcome2, SpanRenderOutcome::Frame(_)));
+        let rendered2 = optimized
+            .flush_pipeline_nv12()
+            .await
+            .expect("pending frame")
+            .expect("readback frame 2");
+        assert_eq!(rendered2.width, baseline2.width);
+        assert_eq!(rendered2.height, baseline2.height);
+        assert_eq!(rendered2.data.as_ref(), baseline2.data.as_ref());
+
+        let frames3 = frames_for(3.0 / f32::from(FPS as u16));
+        let uniforms3 = uniforms_for(&frames3, 3, new_resolution);
+        let outcome3 = optimized
+            .render_nv12_span(
+                frames3.clone(),
+                uniforms3.clone(),
+                &cursor,
+                true,
+                &mut layers_opt,
+                true,
+            )
+            .await
+            .expect("optimized frame 3");
+        assert!(matches!(outcome3, SpanRenderOutcome::Skipped));
+        optimized.reset_session();
+        let outcome4 = optimized
+            .render_nv12_span(
+                frames3.clone(),
+                uniforms3.clone(),
+                &cursor,
+                true,
+                &mut layers_opt,
+                true,
+            )
+            .await
+            .expect("optimized frame after reset");
+        assert!(matches!(outcome4, SpanRenderOutcome::Frame(_)));
+    }
+
+    #[tokio::test]
+    async fn animated_captions_words_and_typing_never_false_skip_and_match_baseline() {
+        let width = 48;
+        let height = 32;
+        let frame_count = 8;
+        let constants = gpu_constants(width, height, false).await;
+
+        let animated_frames = 4;
+        let animated_end = f64::from(animated_frames) / f64::from(FPS);
+        let animated_segments = serde_json::json!([{
+            "id": "caption-0",
+            "start": 0.0,
+            "end": animated_end,
+            "text": "hello world",
+            "words": [],
+        }]);
+        let animated: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": animated_end,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "captionSegments": animated_segments,
+            },
+            "captions": {
+                "segments": animated_segments,
+                "settings": { "enabled": true },
+            },
+        }))
+        .expect("animated captions");
+        let baseline = export_fixture(
+            &constants,
+            &animated,
+            width,
+            height,
+            animated_frames,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let before = stats_snapshot();
+        let optimized = export_fixture(
+            &constants,
+            &animated,
+            width,
+            height,
+            animated_frames,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        let after = stats_snapshot();
+        assert_eq!(optimized, baseline, "animated caption span diverged");
+        assert_eq!(
+            after.prepared_frame_spans_skipped, before.prepared_frame_spans_skipped,
+            "animated caption skipped a changing frame: {:?}",
+            after
+        );
+
+        let words = serde_json::to_value(vec![
+            serde_json::json!({"text": "hello", "start": 0.0, "end": 0.12}),
+            serde_json::json!({"text": "world", "start": 0.12, "end": 0.24}),
+        ])
+        .unwrap();
+        let end = f64::from(frame_count) / f64::from(FPS);
+        let word_captions = serde_json::json!([{
+            "id": "caption-0",
+            "start": 0.0,
+            "end": end,
+            "text": "hello world",
+            "words": words,
+        }]);
+        let word_project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingClip": 0,
+                    "start": 0.0,
+                    "end": end,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": [],
+                "captionSegments": word_captions,
+            },
+            "captions": {
+                "segments": word_captions,
+                "settings": {
+                    "enabled": true,
+                    "fadeDuration": 0.0,
+                    "animation": "none",
+                    "activeWordHighlight": true,
+                    "wordTransitionDuration": 0.08,
+                },
+            },
+        }))
+        .expect("word captions");
+        let baseline = export_fixture(
+            &constants,
+            &word_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let before = stats_snapshot();
+        let optimized = export_fixture(
+            &constants,
+            &word_project,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        let after = stats_snapshot();
+        assert_eq!(optimized, baseline, "word-highlight caption span diverged");
+        assert!(
+            after
+                .prepared_frame_spans_skipped
+                .saturating_sub(before.prepared_frame_spans_skipped)
+                <= 1,
+            "word-highlight caption skipped a changing frame: {:?}",
+            after
+        );
+
+        let typing = typing_project(frame_count, width, height);
+        let baseline = export_fixture(
+            &constants,
+            &typing,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            false,
+        )
+        .await;
+        let optimized = export_fixture(
+            &constants,
+            &typing,
+            width,
+            height,
+            frame_count,
+            CursorEvents::default(),
+            true,
+        )
+        .await;
+        assert_eq!(optimized, baseline, "typing span diverged");
+    }
+
     #[tokio::test]
     #[ignore = "performance benchmark; run filtered with --test-threads=1 --nocapture"]
     async fn benchmark_frame_spans() {
+        let directory = tempfile::tempdir().expect("benchmark image dir");
+        let image_path = directory.path().join("overlay.png");
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([200, 40, 20, 255]))
+            .save(&image_path)
+            .expect("benchmark image");
+
         for (label, width, height, fixture) in [
             ("1080p-static", 1920u32, 1080u32, "static"),
             ("1080p-cursor", 1920, 1080, "cursor"),
             ("1080p-typing", 1920, 1080, "typing"),
+            ("1080p-captions-hold", 1920, 1080, "captions-hold"),
+            ("1080p-captions-animated", 1920, 1080, "captions-animated"),
+            ("1080p-keyboard-hold", 1920, 1080, "keyboard-hold"),
+            ("1080p-keycaps-hold", 1920, 1080, "keycaps-hold"),
+            ("1080p-image-hold", 1920, 1080, "image-hold"),
             ("4k-static", 3840, 2160, "static"),
             ("4k-cursor", 3840, 2160, "cursor"),
+            ("4k-captions-hold", 3840, 2160, "captions-hold"),
+            ("4k-keyboard-hold", 3840, 2160, "keyboard-hold"),
         ] {
             let constants = gpu_constants(width, height, false).await;
             let frame_count = if width >= 3840 { 6 } else { 12 };
@@ -17019,14 +18016,59 @@ mod frame_span_gpu_tests {
                 segment_offset: 0.0,
                 transition_readers: None,
             };
+            let end = f64::from(frame_count) / f64::from(FPS);
             let project = match fixture {
                 "typing" => typing_project(frame_count, width, height),
+                "captions-hold" => static_caption_project(frame_count),
+                "captions-animated" => {
+                    let segments = serde_json::json!([{
+                        "id": "caption-0",
+                        "start": 0.0,
+                        "end": end,
+                        "text": "hello world",
+                        "words": [],
+                    }]);
+                    serde_json::from_value(serde_json::json!({
+                        "timeline": {
+                            "segments": [{
+                                "recordingClip": 0,
+                                "start": 0.0,
+                                "end": end,
+                                "timescale": 1.0
+                            }],
+                            "zoomSegments": [],
+                            "captionSegments": segments,
+                        },
+                        "captions": {
+                            "segments": segments,
+                            "settings": {
+                                "enabled": true,
+                                "fadeDuration": 1.0,
+                                "animation": "pop",
+                                "activeWordHighlight": false,
+                            },
+                        },
+                    }))
+                    .expect("animated captions")
+                }
+                "keyboard-hold" => static_keyboard_project(frame_count, "classic"),
+                "keycaps-hold" => static_keyboard_project(frame_count, "macos"),
+                "image-hold" => simple_timeline(
+                    end,
+                    serde_json::json!({
+                        "imageSegments": [{
+                            "start": 0.0,
+                            "end": end,
+                            "path": image_path.to_string_lossy(),
+                        }],
+                    }),
+                ),
                 _ => serde_json::from_value(serde_json::json!({
                     "timeline": {
                         "segments": [{
                             "recordingClip": 0,
                             "start": 0.0,
-                            "end": f64::from(frame_count) / f64::from(FPS),
+                            "end": end,
                             "timescale": 1.0
                         }],
                         "zoomSegments": [],
@@ -17068,8 +18110,14 @@ mod frame_span_gpu_tests {
                 "nv12_converted": after.frames_converted_nv12 - before.frames_converted_nv12,
                 "read_back": after.frames_read_back - before.frames_read_back,
                 "full_frame_skipped": after.full_frame_spans_skipped - before.full_frame_spans_skipped,
+                "prepared_frame_skipped": after.prepared_frame_spans_skipped - before.prepared_frame_spans_skipped,
                 "base_reused": after.base_texture_reused - before.base_texture_reused,
                 "base_stored": after.base_texture_stored - before.base_texture_stored,
+                "content_compares": after.content_compares - before.content_compares,
+                "storage_identity_matches": after.storage_identity_matches - before.storage_identity_matches,
+                "content_digest_computes": after.content_digest_computes - before.content_digest_computes,
+                "content_digest_bytes": after.content_digest_bytes - before.content_digest_bytes,
+                "content_digest_compares": after.content_digest_compares - before.content_digest_compares,
             });
             println!("{delta}");
         }
