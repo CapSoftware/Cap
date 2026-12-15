@@ -3,10 +3,15 @@ use relative_path::RelativePathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     error::Error,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tracing::{debug, info, warn};
 
@@ -189,7 +194,28 @@ impl RecordingMeta {
 
     pub fn load_for_project(project_path: &Path) -> Result<Self, Box<dyn Error>> {
         let meta_path = project_path.join("recording-meta.json");
-        let mut meta: Self = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+        let bytes = std::fs::read(&meta_path)?;
+        COLLECTED_UNKNOWN_SHAPES.with(|cell| {
+            *cell.borrow_mut() = Some(Vec::new());
+        });
+        let parsed = serde_json::from_slice::<Self>(&bytes);
+        let unknown = COLLECTED_UNKNOWN_SHAPES
+            .with(|cell| cell.borrow_mut().take())
+            .unwrap_or_default();
+        let mut meta = parsed?;
+        if unknown.is_empty() {
+            if HAS_UNKNOWN_CURSOR_SHAPES.load(Ordering::Relaxed)
+                && let Ok(mut map) = UNKNOWN_CURSOR_SHAPES_BY_PROJECT.lock()
+            {
+                map.remove(project_path);
+                if map.is_empty() {
+                    HAS_UNKNOWN_CURSOR_SHAPES.store(false, Ordering::Relaxed);
+                }
+            }
+        } else if let Ok(mut map) = UNKNOWN_CURSOR_SHAPES_BY_PROJECT.lock() {
+            map.insert(project_path.to_path_buf(), unknown);
+            HAS_UNKNOWN_CURSOR_SHAPES.store(true, Ordering::Relaxed);
+        }
         meta.project_path = project_path.to_path_buf();
         meta.normalize_paths();
 
@@ -237,18 +263,41 @@ impl RecordingMeta {
     /// The metadata as it is written. A cursor shape a newer version wrote
     /// reads as none here; saved back as none it would be lost to that
     /// version, so it stays in the file as it was.
-    fn saved_json(&self, meta_path: &Path) -> Result<String, serde_json::Error> {
-        let kept = std::fs::read(meta_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|on_disk| {
-                let mut saved = serde_json::to_value(self).ok()?;
-                keep_unknown_cursor_shapes(&mut saved, &on_disk).then_some(saved)
+    fn saved_json(&self) -> Result<String, serde_json::Error> {
+        if HAS_UNKNOWN_CURSOR_SHAPES.load(Ordering::Relaxed)
+            && let Ok(map) = UNKNOWN_CURSOR_SHAPES_BY_PROJECT.lock()
+            && let Some(unknown) = map.get(&self.project_path)
+            && let RecordingMetaInner::Studio(studio) = &self.inner
+            && let StudioRecordingMeta::MultipleSegments { inner } = studio.as_ref()
+            && let Cursors::Correct(cursors) = &inner.cursors
+        {
+            let has_match = unknown.iter().any(|(path, _)| {
+                cursors
+                    .values()
+                    .any(|cursor| cursor.shape.is_none() && cursor.image_path == *path)
             });
-        match kept {
-            Some(saved) => serde_json::to_string_pretty(&saved),
-            None => serde_json::to_string_pretty(self),
+            if has_match {
+                let mut saved = serde_json::to_value(self)?;
+                if let Some(cursors_obj) = saved.get_mut("cursors").and_then(|v| v.as_object_mut())
+                {
+                    for value in cursors_obj.values_mut() {
+                        if let Some(obj) = value.as_object_mut()
+                            && obj.get("shape").is_some_and(serde_json::Value::is_null)
+                            && let Some(image) = loaded_image_path(obj.get("imagePath"))
+                            && let Some((_, shape)) =
+                                unknown.iter().find(|(path, _)| *path == image)
+                        {
+                            obj.insert(
+                                "shape".to_string(),
+                                serde_json::Value::String(shape.clone()),
+                            );
+                        }
+                    }
+                }
+                return serde_json::to_string_pretty(&saved);
+            }
         }
+        serde_json::to_string_pretty(self)
     }
 
     fn save_for_project_with(
@@ -274,7 +323,7 @@ impl RecordingMeta {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(Either::Right(error)),
         };
-        let meta = self.saved_json(&meta_path).map_err(Either::Left)?;
+        let meta = self.saved_json().map_err(Either::Left)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix(".recording-meta-").suffix(".json.tmp");
         // tempfile marks its Windows files FILE_ATTRIBUTE_TEMPORARY and clears
@@ -829,23 +878,66 @@ impl Default for Cursors {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorMeta {
     #[specta(type = String)]
     pub image_path: RelativePathBuf,
     pub hotspot: XY<f64>,
-    #[serde(default, deserialize_with = "known_cursor_shape")]
+    #[serde(default)]
     pub shape: Option<cap_cursor_info::CursorShape>,
 }
 
-// A shape a newer version knows reads as none here, instead of failing the
-// whole recording-meta.json and hiding the recording from the library.
-fn known_cursor_shape<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<cap_cursor_info::CursorShape>, D::Error> {
-    let shape = Option::<String>::deserialize(deserializer)?;
-    Ok(shape.and_then(|shape| serde_json::from_value(serde_json::Value::String(shape)).ok()))
+type UnknownCursorShapes = Vec<(RelativePathBuf, String)>;
+
+static HAS_UNKNOWN_CURSOR_SHAPES: AtomicBool = AtomicBool::new(false);
+
+static UNKNOWN_CURSOR_SHAPES_BY_PROJECT: LazyLock<Mutex<HashMap<PathBuf, UnknownCursorShapes>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+thread_local! {
+    static COLLECTED_UNKNOWN_SHAPES: RefCell<Option<UnknownCursorShapes>> = const { RefCell::new(None) };
+}
+
+impl<'de> Deserialize<'de> for CursorMeta {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawCursorMeta {
+            image_path: RelativePathBuf,
+            hotspot: XY<f64>,
+            #[serde(default)]
+            shape: Option<String>,
+        }
+
+        let raw = RawCursorMeta::deserialize(deserializer)?;
+        let shape = match raw.shape {
+            Some(shape_str) => match cap_cursor_info::CursorShape::deserialize(
+                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&shape_str),
+            ) {
+                Ok(known) => Some(known),
+                Err(_) => {
+                    COLLECTED_UNKNOWN_SHAPES.with(|cell| {
+                        if let Some(list) = cell.borrow_mut().as_mut() {
+                            let mut normalized = raw.image_path.clone();
+                            normalize_relative_path(&mut normalized);
+                            list.push((normalized, shape_str));
+                        }
+                    });
+                    None
+                }
+            },
+            None => None,
+        };
+        Ok(Self {
+            image_path: raw.image_path,
+            hotspot: raw.hotspot,
+            shape,
+        })
+    }
 }
 
 /// A cursor image path from the file, as it reads once loaded.
@@ -855,6 +947,7 @@ fn loaded_image_path(path: Option<&serde_json::Value>) -> Option<RelativePathBuf
     Some(path)
 }
 
+#[cfg(test)]
 /// Puts back, in `saved`, each cursor shape that `on_disk` holds for the same
 /// cursor image and that this version cannot read. Whether any was put back.
 fn keep_unknown_cursor_shapes(saved: &mut serde_json::Value, on_disk: &serde_json::Value) -> bool {
@@ -2346,5 +2439,23 @@ mod cursor_shape_version_tests {
         let (_dir, current) = project(Some(CURSOR_SHAPE_VERSION));
         let current = serde_json::to_value(&current).unwrap();
         assert_eq!(current["cursorShapeVersion"], CURSOR_SHAPE_VERSION);
+    }
+
+    #[test]
+    fn benchmark_recording_meta_save_and_load() {
+        let (_dir, meta) = project(Some(CURSOR_SHAPE_VERSION));
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            meta.save_for_project().unwrap();
+        }
+        let save_elapsed = start.elapsed();
+
+        let load_start = std::time::Instant::now();
+        for _ in 0..50 {
+            let loaded = RecordingMeta::load_for_project(&meta.project_path).unwrap();
+            assert_eq!(loaded.pretty_name, meta.pretty_name);
+        }
+        let load_elapsed = load_start.elapsed();
+        eprintln!("RecordingMeta bench (50x): save={save_elapsed:?}, load={load_elapsed:?}");
     }
 }

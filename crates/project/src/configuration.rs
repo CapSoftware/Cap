@@ -22,7 +22,7 @@ mod style_resolution_tests;
 
 pub use markers::{PlacedMarker, TimelineMarker};
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum AspectRatio {
     #[default]
@@ -38,10 +38,6 @@ pub enum AspectRatio {
     /// 4 : 5
     FourByFive,
 }
-
-/// Where a project file keeps a ratio an older Cap does not know: `aspectRatio`
-/// holds the nearest one it does, so that version still opens the project.
-const EXACT_ASPECT_RATIO_KEY: &str = "aspectRatioExact";
 
 impl AspectRatio {
     /// One of the five ratios every Cap version can read.
@@ -64,7 +60,7 @@ impl AspectRatio {
 
 pub type Color = [u16; 3];
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum BackgroundSource {
     Wallpaper {
@@ -265,7 +261,7 @@ impl PaddingMode {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Crop {
     pub position: XY<u32>,
@@ -278,7 +274,7 @@ impl Crop {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct ShadowConfiguration {
     pub size: f32,
@@ -402,7 +398,7 @@ impl NotchConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackgroundConfiguration {
     pub source: BackgroundSource,
@@ -465,7 +461,7 @@ impl Default for BackgroundConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraXPosition {
     Left,
@@ -474,7 +470,7 @@ pub enum CameraXPosition {
     Right,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraYPosition {
     Top,
@@ -482,7 +478,7 @@ pub enum CameraYPosition {
     Bottom,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CameraPosition {
     pub x: CameraXPosition,
@@ -499,7 +495,7 @@ pub enum BackgroundBlurMode {
     Remove,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackgroundBlurConfig {
     pub mode: BackgroundBlurMode,
@@ -602,7 +598,7 @@ impl Default for ColorCorrectionConfiguration {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Camera {
     pub hide: bool,
@@ -627,7 +623,7 @@ pub struct Camera {
     pub background_blur: BackgroundBlurConfig,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum CameraShape {
     #[default]
@@ -1071,14 +1067,14 @@ pub enum CursorPressAnimation {
     Held,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct CursorSmoothingPreset {
     pub tension: f32,
     pub mass: f32,
     pub friction: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClickSpringConfig {
     pub tension: f32,
@@ -1197,7 +1193,7 @@ impl CursorAnimationStyle {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CursorConfiguration {
     pub hide: bool,
@@ -1355,13 +1351,13 @@ impl CursorConfiguration {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HotkeysConfiguration {
     show: bool,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineSegment {
     #[serde(default, rename = "recordingSegment")]
@@ -1649,7 +1645,7 @@ pub enum ZoomMode {
     Manual { x: f32, y: f32 },
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskKind {
     Sensitive,
@@ -1675,14 +1671,14 @@ pub fn mask_effect_contract() -> &'static MaskEffectContract {
     &MASK_EFFECT_CONTRACT
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskScalarKeyframe {
     pub time: f64,
     pub value: f64,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskVectorKeyframe {
     pub time: f64,
@@ -1690,7 +1686,7 @@ pub struct MaskVectorKeyframe {
     pub y: f64,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskKeyframes {
     #[serde(default)]
@@ -1701,7 +1697,7 @@ pub struct MaskKeyframes {
     pub intensity: Vec<MaskScalarKeyframe>,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskSegment {
     pub start: f64,
@@ -1803,7 +1799,7 @@ pub enum TextLayout {
     SplitRight,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TextSegment {
     pub start: f64,
@@ -1931,7 +1927,7 @@ impl TextSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum SceneMode {
     #[default]
@@ -1945,7 +1941,7 @@ pub enum SceneMode {
     Floating,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SplitLayout {
     pub screen_zoom: f64,
@@ -1969,7 +1965,7 @@ fn default_scene_transition() -> f64 {
     0.3
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSegment {
     pub start: f64,
@@ -2153,7 +2149,7 @@ pub struct Camera3DKeyframe {
 /// Per-property keyframe tracks. A property with an empty track holds the
 /// segment's base value; each track holds independently before its first and
 /// after its last keyframe.
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera3DTracks {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2214,7 +2210,7 @@ impl Camera3DTracks {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Camera3DSegment {
     pub start: f64,
@@ -2248,7 +2244,7 @@ impl Camera3DSegment {
 /// these segments live in output/timeline time exactly like zoom/text/mask
 /// segments. `path` is resolved relative to the project directory so projects
 /// stay portable when moved.
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackSegment {
     pub start: f64,
@@ -2281,7 +2277,7 @@ impl AudioTrackSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StyleOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2294,7 +2290,7 @@ pub struct StyleOverrides {
     pub camera_only_padding: Option<f64>,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StyleSegment {
     pub start: f64,
@@ -2324,7 +2320,7 @@ impl StyleSegment {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageSegment {
     pub start: f64,
@@ -2541,7 +2537,7 @@ where
     Ok(segments)
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineConfiguration {
     pub segments: Vec<TimelineSegment>,
@@ -2607,7 +2603,7 @@ pub enum TimelineFrameMapping<'a> {
     },
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     pub id: String,
@@ -3124,7 +3120,7 @@ fn effective_to_output(windows: &[(f64, f64)], effective: f64) -> f64 {
 
 pub const WALLPAPERS_PATH: &str = "assets/backgrounds/macOS";
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionWord {
     pub text: String,
@@ -3132,7 +3128,7 @@ pub struct CaptionWord {
     pub end: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
     pub id: String,
@@ -3168,7 +3164,7 @@ pub enum CaptionPosition {
     BottomRight,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CaptionSettings {
     pub enabled: bool,
@@ -3324,7 +3320,7 @@ impl Default for CaptionSettings {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionsData {
     pub segments: Vec<CaptionSegment>,
@@ -3339,7 +3335,7 @@ pub struct CaptionsData {
     pub source_timed: bool,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeyboardSettings {
     pub enabled: bool,
@@ -3511,13 +3507,13 @@ impl Default for KeyboardSettings {
     }
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardData {
     pub settings: KeyboardSettings,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipOffsets {
     #[serde(default)]
     pub camera: f32,
@@ -3527,7 +3523,7 @@ pub struct ClipOffsets {
     pub system_audio: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipConfiguration {
     pub index: u32,
@@ -3600,7 +3596,7 @@ impl fmt::Display for AnnotationValidationError {
 
 impl std::error::Error for AnnotationValidationError {}
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Annotation {
     pub id: String,
@@ -3822,7 +3818,7 @@ pub struct OverlayTrack {
     pub track: u32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfiguration {
     pub aspect_ratio: Option<AspectRatio>,
@@ -4462,20 +4458,82 @@ impl ProjectConfiguration {
         Ok(config)
     }
 
+    fn file_view<'a>(&'a self, exact_ratio: &'a AspectRatio) -> ProjectConfigurationFile<'a> {
+        let Self {
+            aspect_ratio: _,
+            background,
+            camera,
+            audio,
+            cursor,
+            hotkeys,
+            timeline,
+            overlay_order,
+            overlay_order_with_shapes,
+            captions,
+            keyboard,
+            clips,
+            annotations,
+            hidden_text_segments: _,
+            screen_motion_blur,
+            screen_movement_spring,
+            screen_enhancement: _,
+            color_correction,
+            clip_alignment_version,
+            text_size_version,
+            text_anim_version,
+            auto_zoom_version,
+            auto_zoom_pending,
+            screen_motion_version,
+            markers,
+            audio_visuals,
+            camera_picture,
+        } = self;
+
+        ProjectConfigurationFile {
+            aspect_ratio: exact_ratio.legacy(),
+            aspect_ratio_exact: exact_ratio,
+            background,
+            camera,
+            audio,
+            cursor,
+            hotkeys,
+            timeline,
+            overlay_order,
+            overlay_order_with_shapes,
+            captions,
+            keyboard,
+            clips,
+            annotations,
+            screen_motion_blur: *screen_motion_blur,
+            screen_movement_spring,
+            color_correction,
+            clip_alignment_version: *clip_alignment_version,
+            text_size_version: *text_size_version,
+            text_anim_version: *text_anim_version,
+            auto_zoom_version: *auto_zoom_version,
+            auto_zoom_pending: *auto_zoom_pending,
+            screen_motion_version: *screen_motion_version,
+            markers,
+            audio_visuals,
+            camera_picture,
+        }
+    }
+
+    fn write_file_json(&self, writer: &mut impl Write) -> Result<(), serde_json::Error> {
+        match &self.aspect_ratio {
+            Some(ratio) if !ratio.is_legacy() => {
+                serde_json::to_writer_pretty(writer, &self.file_view(ratio))
+            }
+            _ => serde_json::to_writer_pretty(writer, self),
+        }
+    }
+
     /// The project file's JSON. A ratio older versions do not know goes in
     /// `aspectRatioExact`, with its nearest known ratio in `aspectRatio`.
     pub fn to_file_json(&self) -> Result<String, serde_json::Error> {
-        match &self.aspect_ratio {
-            Some(ratio) if !ratio.is_legacy() => {
-                let mut value = serde_json::to_value(self)?;
-                if let Some(object) = value.as_object_mut() {
-                    object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
-                    object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
-                }
-                serde_json::to_string_pretty(&value)
-            }
-            _ => serde_json::to_string_pretty(self),
-        }
+        let mut buf = Vec::with_capacity(4096);
+        self.write_file_json(&mut buf)?;
+        String::from_utf8(buf).map_err(serde::ser::Error::custom)
     }
 
     pub fn write(&self, project_path: impl AsRef<Path>) -> Result<(), std::io::Error> {
@@ -4487,11 +4545,11 @@ impl ProjectConfiguration {
         let temp_path = tempfile::TempPath::from_path(
             project_path.join(format!(".project-config-{}.json.tmp", uuid::Uuid::new_v4())),
         );
-        let config = self.to_file_json()?;
-        let mut file = std::fs::File::create(&temp_path)?;
-        file.write_all(config.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
+        let file = std::fs::File::create(&temp_path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        self.write_file_json(&mut writer)?;
+        writer.flush()?;
+        drop(writer);
 
         std::fs::rename(&temp_path, &config_path)
     }
@@ -4507,6 +4565,67 @@ impl ProjectConfiguration {
             .as_ref()
             .map_or(1.0, |timeline| timeline.cursor_visibility_at(output_time))
     }
+}
+
+impl PartialEq for crate::KeyPressDisplay {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.time_offset == other.time_offset
+    }
+}
+
+impl PartialEq for crate::KeyboardTrackSegment {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.start == other.start
+            && self.end == other.end
+            && self.display_text == other.display_text
+            && self.keys == other.keys
+            && self.fade_duration_override == other.fade_duration_override
+            && self.position_override == other.position_override
+            && self.color_override == other.color_override
+            && self.background_color_override == other.background_color_override
+            && self.font_size_override == other.font_size_override
+            && self.uppercase_override == other.uppercase_override
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectConfigurationFile<'a> {
+    aspect_ratio: AspectRatio,
+    aspect_ratio_exact: &'a AspectRatio,
+    background: &'a BackgroundConfiguration,
+    camera: &'a Camera,
+    audio: &'a AudioConfiguration,
+    cursor: &'a CursorConfiguration,
+    hotkeys: &'a HotkeysConfiguration,
+    timeline: &'a Option<TimelineConfiguration>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    overlay_order: &'a Vec<OverlayTrack>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    overlay_order_with_shapes: &'a Vec<OverlayTrack>,
+    captions: &'a Option<CaptionsData>,
+    keyboard: &'a Option<KeyboardData>,
+    clips: &'a Vec<ClipConfiguration>,
+    annotations: &'a Vec<Annotation>,
+    screen_motion_blur: f32,
+    screen_movement_spring: &'a ScreenMovementSpring,
+    color_correction: &'a ColorCorrectionConfiguration,
+    clip_alignment_version: u32,
+    text_size_version: u32,
+    text_anim_version: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    auto_zoom_version: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_zoom_pending: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    screen_motion_version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    markers: &'a Vec<TimelineMarker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_visuals: &'a Option<Box<AudioVisualsConfiguration>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    camera_picture: &'a Option<String>,
 }
 
 pub const SLOW_SMOOTHING_SAMPLES: usize = 24;
@@ -7754,5 +7873,54 @@ mod timeline_repair_tests {
             .map(|s| s.timescale)
             .collect();
         assert_eq!(speeds, vec![1.0, 1.0, 1.0, 0.25]);
+    }
+
+    #[test]
+    fn project_configuration_partial_eq_and_write_round_trip() {
+        let a = ProjectConfiguration {
+            aspect_ratio: Some(AspectRatio::FiveByFour),
+            captions: Some(CaptionsData::default()),
+            timeline: Some(TimelineConfiguration {
+                segments: vec![],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: vec![],
+                keyboard_segments: vec![crate::KeyboardTrackSegment {
+                    id: "kb-1".into(),
+                    start: 1.0,
+                    end: 2.0,
+                    display_text: "⌘K".into(),
+                    keys: vec![],
+                    fade_duration_override: None,
+                    position_override: None,
+                    color_override: None,
+                    background_color_override: None,
+                    font_size_override: None,
+                    uppercase_override: None,
+                }],
+                audio_segments: vec![],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: vec![],
+                camera3d_segments: vec![],
+            }),
+            ..Default::default()
+        };
+        let b = a.clone();
+        assert_eq!(a, b);
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            a.write(dir.path()).unwrap();
+        }
+        let write_elapsed = start.elapsed();
+        let loaded = ProjectConfiguration::load(dir.path()).unwrap();
+        assert_eq!(loaded.aspect_ratio, Some(AspectRatio::FiveByFour));
+        assert_eq!(loaded.timeline, a.timeline);
+        eprintln!("ProjectConfiguration 50x write={write_elapsed:?}");
     }
 }

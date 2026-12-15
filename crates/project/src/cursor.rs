@@ -6,7 +6,7 @@ use std::ops::Range;
 pub const SHORT_CURSOR_SHAPE_DEBOUNCE_MS: f64 = 1000.0;
 pub const MIN_VISIBLE_CURSOR_SHAPE_MS: f64 = 150.0;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::XY;
@@ -93,6 +93,16 @@ impl CursorEvents {
         deserialize_cursor_file::<Clicks>(file)
             .map(|events| events.clicks)
             .map_err(|e| format!("Failed to parse cursor clicks: {e}"))
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> Result<(), String> {
+        let file = File::create(path).map_err(|e| format!("Failed to create cursor file: {e}"))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, self)
+            .map_err(|e| format!("Failed to serialize cursor data: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush cursor file: {e}"))
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -263,65 +273,32 @@ impl CursorEvents {
     }
 
     pub fn cursor_position_at(&self, time: f64) -> Option<XY<f64>> {
-        // Debug print to understand what we're looking for
-        println!("Looking for cursor position at time: {time}");
-        println!("Total cursor events: {}", self.moves.len());
-
-        // Check if we have any move events at all
         if self.moves.is_empty() {
-            println!("No cursor move events available");
             return None;
         }
 
-        // Find the move event closest to the given time, preferring events that happened before
-        let filtered_events = self
+        let target_ms = time * 1000.0;
+        let selected = if self
             .moves
-            .iter()
-            .filter(|event| event.time_ms <= time * 1000.0)
-            .collect::<Vec<_>>();
-
-        println!(
-            "Found {} events before or at time {}",
-            filtered_events.len(),
-            time
-        );
-
-        if !filtered_events.is_empty() {
-            // Take the most recent one before the given time
-            let closest = filtered_events
+            .first()
+            .zip(self.moves.last())
+            .is_some_and(|(first, last)| first.time_ms > last.time_ms)
+        {
+            let by_time =
+                |a: &&CursorMoveEvent, b: &&CursorMoveEvent| a.time_ms.total_cmp(&b.time_ms);
+            self.moves
                 .iter()
-                .max_by(|a, b| {
-                    a.time_ms
-                        .partial_cmp(&b.time_ms)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .unwrap();
+                .filter(|event| event.time_ms <= target_ms)
+                .max_by(by_time)
+                .or_else(|| self.moves.iter().min_by(by_time))?
+        } else {
+            let idx = self
+                .moves
+                .partition_point(|event| event.time_ms <= target_ms);
+            &self.moves[idx.saturating_sub(1)]
+        };
 
-            println!(
-                "Selected event at time {} with pos ({}, {})",
-                closest.time_ms, closest.x, closest.y
-            );
-
-            return (!closest.is_visibility_break()).then(|| XY::new(closest.x, closest.y));
-        }
-
-        // If no events happened before, find the earliest one
-        let earliest = self.moves.iter().min_by(|a, b| {
-            a.time_ms
-                .partial_cmp(&b.time_ms)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        if let Some(event) = earliest {
-            println!(
-                "No events before requested time, using earliest at {} with pos ({}, {})",
-                event.time_ms, event.x, event.y
-            );
-            return (!event.is_visibility_break()).then(|| XY::new(event.x, event.y));
-        }
-
-        println!("Could not find any usable cursor position");
-        None
+        (!selected.is_visibility_break()).then(|| XY::new(selected.x, selected.y))
     }
 }
 
@@ -1016,5 +993,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cursor_position_at_handles_sorted_unsorted_and_hidden() {
+        let events = CursorEvents {
+            moves: vec![
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".into(),
+                    time_ms: 100.0,
+                    x: 10.0,
+                    y: 20.0,
+                },
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".into(),
+                    time_ms: 200.0,
+                    x: -1.0,
+                    y: -1.0,
+                },
+                CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".into(),
+                    time_ms: 300.0,
+                    x: 30.0,
+                    y: 40.0,
+                },
+            ],
+            clicks: vec![],
+        };
+
+        assert_eq!(events.cursor_position_at(0.05), Some(XY::new(10.0, 20.0)));
+        assert_eq!(events.cursor_position_at(0.1), Some(XY::new(10.0, 20.0)));
+        assert_eq!(events.cursor_position_at(0.25), None);
+        assert_eq!(events.cursor_position_at(0.3), Some(XY::new(30.0, 40.0)));
+        assert_eq!(events.cursor_position_at(1.0), Some(XY::new(30.0, 40.0)));
+        assert_eq!(CursorEvents::default().cursor_position_at(0.1), None);
+
+        let unsorted = CursorEvents {
+            moves: vec![
+                events.moves[2].clone(),
+                events.moves[0].clone(),
+                events.moves[1].clone(),
+            ],
+            clicks: vec![],
+        };
+        assert_eq!(unsorted.cursor_position_at(0.05), Some(XY::new(10.0, 20.0)));
+        assert_eq!(unsorted.cursor_position_at(0.25), None);
+        assert_eq!(unsorted.cursor_position_at(0.3), Some(XY::new(30.0, 40.0)));
+    }
+
+    #[test]
+    fn save_to_file_round_trips_compact_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cursor.json");
+        let events = CursorEvents {
+            clicks: vec![click_event(10.0, "0")],
+            moves: vec![move_event(0.0, "0"), move_event(16.6, "0")],
+        };
+        events.save_to_file(&path).unwrap();
+        let loaded = CursorEvents::load_from_file(&path).unwrap();
+        assert_eq!(loaded.clicks, events.clicks);
+        assert_eq!(loaded.moves, events.moves);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains('\n'));
+    }
+
+    #[test]
+    fn benchmark_cursor_position_at_and_clicks_load() {
+        let count = 100_000;
+        let events = CursorEvents {
+            moves: (0..count)
+                .map(|i| CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".into(),
+                    time_ms: i as f64 * 16.67,
+                    x: (i % 1920) as f64,
+                    y: (i % 1080) as f64,
+                })
+                .collect(),
+            clicks: (0..500)
+                .map(|i| click_event(i as f64 * 3333.0, "0"))
+                .collect(),
+        };
+
+        let start = std::time::Instant::now();
+        let mut checksum = 0.0_f64;
+        for step in 0..1_000 {
+            if let Some(pos) = events.cursor_position_at(step as f64 * 1.667) {
+                checksum += pos.x + pos.y;
+            }
+        }
+        let lookup_elapsed = start.elapsed();
+        assert!(checksum > 0.0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cursor-bench.json");
+        let save_start = std::time::Instant::now();
+        events.save_to_file(&path).unwrap();
+        let save_elapsed = save_start.elapsed();
+
+        let load_start = std::time::Instant::now();
+        let clicks = CursorEvents::load_clicks_from_file(&path).unwrap();
+        let clicks_elapsed = load_start.elapsed();
+        assert_eq!(clicks.len(), 500);
+
+        eprintln!(
+            "cursor bench (100k moves): 1000x cursor_position_at={lookup_elapsed:?}, save_to_file={save_elapsed:?}, load_clicks_from_file={clicks_elapsed:?}"
+        );
     }
 }
