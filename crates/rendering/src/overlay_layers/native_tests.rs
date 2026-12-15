@@ -759,7 +759,8 @@ async fn bounded_composites_match_full_draws_and_restore_the_shared_pass() {
 
         let display = |pass: &mut wgpu::RenderPass<'_>| layers.display.render(pass);
         let full = |pass: &mut wgpu::RenderPass<'_>| layers.camera.render(pass);
-        let bounded = |pass: &mut wgpu::RenderPass<'_>| camera.draw_in_bounds(pass, target, full);
+        // Exercise the actual scissor on every test adapter, including Windows WARP.
+        let bounded = |pass: &mut wgpu::RenderPass<'_>| camera.draw_scissored(pass, target, full);
         let screen = draw_in_one_pass(&constants, &uniforms, &[&display]).await;
         let expected = draw_in_one_pass(&constants, &uniforms, &[&display, &full]).await;
         let actual = draw_in_one_pass(&constants, &uniforms, &[&display, &bounded]).await;
@@ -767,7 +768,25 @@ async fn bounded_composites_match_full_draws_and_restore_the_shared_pass() {
             expected != screen,
             "camera or shadow must be visible at {left},{top}"
         );
-        assert!(actual == expected, "clipped pixels at {left},{top}");
+        // Distinguish clipped content from a change inside the scissor.
+        let [x, y, width, height] = camera.scissor(target).expect("partial camera draw");
+        assert_eq!(screen.len(), expected.len());
+        assert_eq!(actual.len(), expected.len());
+        for (i, ((base, full), bounded)) in screen
+            .chunks_exact(4)
+            .zip(expected.chunks_exact(4))
+            .zip(actual.chunks_exact(4))
+            .enumerate()
+        {
+            let (px, py) = (i as u32 % target.width, i as u32 / target.width);
+            if full != base {
+                assert!(
+                    (x..x + width).contains(&px) && (y..y + height).contains(&py),
+                    "camera at {left},{top} changed {px},{py} outside its scissor: {base:?} -> {full:?}"
+                );
+            }
+            assert_eq!(bounded, full, "camera at {left},{top} differs at {px},{py}");
+        }
         let next = draw_in_one_pass(&constants, &uniforms, &[&bounded, &display]).await;
         let reference = draw_in_one_pass(&constants, &uniforms, &[&full, &display]).await;
         assert!(

@@ -170,17 +170,30 @@ mod scissor_tests {
     #[test]
     fn composite_bounds_include_the_border_and_shadow_and_clip_to_the_attachment() {
         let mut card = card();
-        assert_eq!(card.scissor(TARGET), Some([98, 23, 85, 45]));
+        assert_eq!(card.scissor(TARGET), Some([98, 22, 86, 46]));
         card.border_width = 5.0;
-        assert_eq!(card.scissor(TARGET), Some([93, 18, 95, 55]));
+        assert_eq!(card.scissor(TARGET), Some([92, 18, 96, 56]));
         card.shadow = 50.0;
         card.shadow_size = 75.0;
         card.shadow_blur = 25.0;
-        assert_eq!(card.scissor(TARGET), Some([88, 13, 105, 65]));
+        assert_eq!(card.scissor(TARGET), Some([88, 12, 106, 66]));
         card.target_bounds = [-30.0, 160.0, 50.0, 200.0];
         assert_eq!(card.scissor(TARGET), Some([0, 148, 62, 32]));
         card.target_bounds = [400.0, 160.0, 480.0, 200.0];
         assert_eq!(card.scissor(TARGET), Some([320, 148, 0, 32]));
+    }
+
+    #[test]
+    fn whole_pixel_quads_stop_at_odd_attachment_edges() {
+        let target = wgpu::Extent3d {
+            width: 181,
+            height: 65,
+            ..TARGET
+        };
+        let mut card = card();
+        assert_eq!(card.scissor(target), Some([98, 22, 83, 43]));
+        card.target_bounds = [200.0, 25.75, 280.0, 65.75];
+        assert_eq!(card.scissor(target), Some([181, 22, 0, 43]));
     }
 
     #[test]
@@ -885,7 +898,7 @@ impl ColorGradeUniformParams {
 }
 
 impl CompositeVideoFrameUniforms {
-    fn scissor(&self, target: wgpu::Extent3d) -> Option<[u32; 4]> {
+    pub(crate) fn scissor(&self, target: wgpu::Extent3d) -> Option<[u32; 4]> {
         let [left, top, right, bottom] = self.target_bounds;
         let [width, height] = self.target_size;
         if self.motion_blur_params[0] != 0.0
@@ -923,10 +936,15 @@ impl CompositeVideoFrameUniforms {
             return None;
         }
         let pad = self.border_width.max(shadow) + 2.0;
-        let x = ((left - pad).floor() as u32).min(target.width);
-        let y = ((top - pad).floor() as u32).min(target.height);
-        let end_x = ((right.max(left + width) + pad).ceil() as u32).min(target.width);
-        let end_y = ((bottom.max(top + height) + pad).ceil() as u32).min(target.height);
+        // WARP on Server 2022 can change pixels just inside an odd scissor edge.
+        // Round out to whole 2x2 pixel quads before clipping to the attachment.
+        let axis = |start: f32, end: f32, limit: u32| {
+            let min = (2.0 * ((start - pad) / 2.0).floor()) as u32;
+            let max = (2.0 * ((end + pad) / 2.0).ceil()) as u32;
+            (min.min(limit), max.min(limit))
+        };
+        let (x, end_x) = axis(left, right.max(left + width), target.width);
+        let (y, end_y) = axis(top, bottom.max(top + height), target.height);
         (x != 0 || y != 0 || end_x != target.width || end_y != target.height).then_some([
             x,
             y,
@@ -941,12 +959,20 @@ impl CompositeVideoFrameUniforms {
         target: wgpu::Extent3d,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
-        // The DX12 software adapter produced different pixels with a scissor.
-        // Limit this optimization to the byte-checked macOS path for now.
-        if !cfg!(target_os = "macos") {
+        // Keep rollout limited to the profiled Metal path.
+        if cfg!(target_os = "macos") {
+            self.draw_scissored(pass, target, draw);
+        } else {
             draw(pass);
-            return;
         }
+    }
+
+    pub(crate) fn draw_scissored(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: wgpu::Extent3d,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
         let Some([x, y, width, height]) = self.scissor(target) else {
             draw(pass);
             return;
