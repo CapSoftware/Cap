@@ -412,6 +412,9 @@ struct FrameRequests<T, R> {
     // The stream's first sample, which is on screen for any time before it.
     opening: Option<u64>,
     opening_pending: bool,
+    // A failed read can drop a sample, so the cache may no longer hold every sample between
+    // two entries. Clip answers stay unverified until a seek starts a new run.
+    gap: bool,
     retired: Vec<T>,
     waiting: Vec<Waiting<R>>,
     seeked_to: Option<u32>,
@@ -428,6 +431,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
             next_sequence: 0,
             opening: None,
             opening_pending: false,
+            gap: false,
             retired: Vec::new(),
             waiting: Vec::new(),
             seeked_to: None,
@@ -461,6 +465,18 @@ impl<T: Clone, R> FrameRequests<T, R> {
     // `pending` is a sample past the clip time that is not in the cache yet. Without a sample
     // past the time, the newest one is only known to be the answer once the stream `ended`.
     fn clip_answer(
+        &self,
+        clip: ClipTime,
+        pending: Option<(f64, &T, bool)>,
+        ended: bool,
+    ) -> ClipAnswer<T> {
+        match self.clip_pick(clip, pending, ended) {
+            ClipAnswer::Verified(_) if self.gap => ClipAnswer::Unproven,
+            answer => answer,
+        }
+    }
+
+    fn clip_pick(
         &self,
         clip: ClipTime,
         pending: Option<(f64, &T, bool)>,
@@ -513,6 +529,9 @@ impl<T: Clone, R> FrameRequests<T, R> {
     }
 
     fn request_clip(&mut self, frame: u32, clip: ClipTime, reply: R) -> Option<Answer<T, R>> {
+        if self.gap && self.newest().is_some_and(|newest| newest > frame) {
+            return self.request(frame, reply);
+        }
         self.latest_request = Some(frame);
         let reach = match self.clip_answer(clip, None, false) {
             ClipAnswer::Verified(sample) => {
@@ -580,6 +599,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
         self.seeked_to = Some(frame);
         self.opening = None;
         self.opening_pending = frame == 0;
+        self.gap = false;
     }
 
     fn take_retired(&mut self) -> Vec<T> {
@@ -645,6 +665,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
     // next request.
     fn stopped(&mut self, ended: bool) -> Vec<Answer<T, R>> {
         self.latest_request = None;
+        self.gap |= !ended;
         std::mem::take(&mut self.waiting)
             .into_iter()
             .map(|request| {
@@ -1032,6 +1053,35 @@ mod tests {
         assert!(requests.request_clip(frame, clip, 1).is_none());
         stream.fail_next_read = true;
         assert_eq!(stream.run(&mut requests), [(1, Some(1))]);
+    }
+
+    #[test]
+    fn clip_requests_after_a_read_error_stay_unverified_until_a_seek() {
+        let secs: Vec<f64> = (0..400).map(|index| f64::from(index) / 60.0).collect();
+        let mut requests = clip_requests(0);
+        let mut stream = FakeStream::timed(&secs, 60);
+        stream.keyframe_every = 30;
+        let (frame, clip) = clip_at(0.0, 60);
+        requests.request_clip(frame, clip, 0);
+        assert_eq!(stream.run(&mut requests), [(0, Some(VERIFIED))]);
+
+        let (frame, clip) = clip_at(2.0, 60);
+        requests.request_clip(frame, clip, 1);
+        stream.fail_next_read = true;
+        assert_eq!(stream.run(&mut requests), [(1, Some(1))]);
+        stream.next += 1;
+
+        let (frame, clip) = clip_at(4.0, 60);
+        assert!(requests.request_clip(frame, clip, 2).is_none());
+        assert_eq!(stream.run(&mut requests), [(2, Some(4))]);
+        let (frame, clip) = clip_at(2.0, 60);
+        assert_eq!(requests.request_clip(frame, clip, 3), Some((3, Some(1))));
+        assert_eq!(stream.seeks, 1);
+
+        let (frame, clip) = clip_at(300.0, 60);
+        assert!(requests.request_clip(frame, clip, 4).is_none());
+        assert_eq!(stream.run(&mut requests), [(4, Some(VERIFIED + 300))]);
+        assert_eq!(stream.seeks, 2);
     }
 
     #[test]
