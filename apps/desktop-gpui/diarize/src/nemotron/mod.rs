@@ -330,17 +330,33 @@ impl TrackVoices {
         (!rejected).then_some(clear)
     }
 
+    // p / 255 > 0.5 iff the high bit is set. Each u64 holds one frame,
+    // with speaker 0 in the low byte. Ignore incomplete frames as frames() does.
+    const HIGH_BITS: u64 = u64::from_le_bytes([0x80; SPEAKERS]);
+
+    fn probability_frames(&self) -> &[[u8; SPEAKERS]] {
+        const { assert!(ACTIVE == 0.5) };
+        self.probs.as_chunks().0
+    }
+
+    fn add_active_ms(frames: &[[u8; SPEAKERS]], out: &mut [u64; SPEAKERS]) {
+        // Each byte gains at most one per frame. Flush after 255 frames
+        // (or the final short batch) before a carry can reach the next voice.
+        for batch in frames.chunks(u8::MAX as usize) {
+            let counts = batch.iter().fold(0u64, |sum, &frame| {
+                sum + ((u64::from_le_bytes(frame) & Self::HIGH_BITS) >> 7)
+            });
+            for (ms, count) in out.iter_mut().zip(counts.to_le_bytes()) {
+                *ms += u64::from(count) * 10;
+            }
+        }
+    }
+
     /// Active speech of each voice over source time `[start_ms, end_ms)`, in ms.
     pub fn cover(&self, start_ms: u64, end_ms: u64) -> [u64; SPEAKERS] {
         let mut out = [0u64; SPEAKERS];
         self.for_each_part_range(start_ms, end_ms, |_, fa, fb| {
-            for f in fa..fb {
-                for (v, o) in out.iter_mut().enumerate() {
-                    if self.prob(f, v) > ACTIVE {
-                        *o += 10;
-                    }
-                }
-            }
+            Self::add_active_ms(&self.probability_frames()[fa..fb], &mut out);
         });
         out
     }
@@ -361,23 +377,18 @@ impl TrackVoices {
     /// Active speech of each voice over the whole track, in ms.
     pub fn sizes(&self) -> [u64; SPEAKERS] {
         let mut out = [0u64; SPEAKERS];
-        for f in 0..self.frames() {
-            for (v, o) in out.iter_mut().enumerate() {
-                if self.prob(f, v) > ACTIVE {
-                    *o += 10;
-                }
-            }
-        }
+        Self::add_active_ms(self.probability_frames(), &mut out);
         out
     }
 
     /// Active seconds of each voice (diagnostics).
     pub fn active_secs(&self) -> [f32; SPEAKERS] {
         let mut out = [0f32; SPEAKERS];
-        for f in 0..self.frames() {
-            for (v, o) in out.iter_mut().enumerate() {
-                if self.prob(f, v) > ACTIVE {
-                    *o += 0.01;
+        // Preserve the rounding of one f32 addition per active frame.
+        for frame in self.probability_frames() {
+            for (seconds, &p) in out.iter_mut().zip(frame) {
+                if p >= 128 {
+                    *seconds += 0.01;
                 }
             }
         }
@@ -386,9 +397,29 @@ impl TrackVoices {
 
     /// Voices with any speech on this track.
     pub fn voices(&self) -> usize {
-        (0..SPEAKERS)
-            .filter(|&v| (0..self.frames()).any(|f| self.prob(f, v) > ACTIVE))
-            .count()
+        let mut seen = 0u64;
+        // Dense tracks can fill all voices immediately. Check the first
+        // few frames individually, then OR whole blocks on sparse tracks.
+        let frames = self.probability_frames();
+        if frames.is_empty() {
+            return 0;
+        }
+        let (first, rest) = frames.split_at(frames.len().min(8));
+        for &frame in first {
+            seen |= u64::from_le_bytes(frame);
+            if seen & Self::HIGH_BITS == Self::HIGH_BITS {
+                return SPEAKERS;
+            }
+        }
+        for batch in rest.chunks(256) {
+            seen = batch
+                .iter()
+                .fold(seen, |bits, &frame| bits | u64::from_le_bytes(frame));
+            if seen & Self::HIGH_BITS == Self::HIGH_BITS {
+                return SPEAKERS;
+            }
+        }
+        (seen & Self::HIGH_BITS).count_ones() as usize
     }
 }
 
@@ -873,3 +904,108 @@ pub fn track_slot(track: Track) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    fn check(track: &TrackVoices, ranges: &[(u64, u64)]) {
+        let mut sizes = [0u64; SPEAKERS];
+        let mut seconds = [0f32; SPEAKERS];
+        for f in 0..track.frames() {
+            for v in 0..SPEAKERS {
+                if track.prob(f, v) > ACTIVE {
+                    sizes[v] += 10;
+                    seconds[v] += 0.01;
+                }
+            }
+        }
+        assert_eq!(track.sizes(), sizes);
+        assert_eq!(track.voices(), sizes.iter().filter(|&&ms| ms > 0).count());
+        assert_eq!(
+            track.active_secs().map(f32::to_bits),
+            seconds.map(f32::to_bits)
+        );
+
+        for &(start, end) in ranges {
+            let mut cover = [0u64; SPEAKERS];
+            track.for_each_part_range(start, end, |_, a, b| {
+                for f in a..b {
+                    for (v, ms) in cover.iter_mut().enumerate() {
+                        if track.prob(f, v) > ACTIVE {
+                            *ms += 10;
+                        }
+                    }
+                }
+            });
+            assert_eq!(track.cover(start, end), cover, "{start}..{end}");
+        }
+    }
+
+    #[test]
+    fn activity_matches_scalar_across_byte_carries_and_tails() {
+        for n in 0..=522 {
+            for frame in [
+                [0; SPEAKERS],
+                [255; SPEAKERS],
+                [127, 128, 0, 255, 129, 126, 128, 127],
+            ] {
+                let mut bytes = frame.repeat(n);
+                // A truncated dump must not activate additional voices.
+                bytes.extend_from_slice(&[255; SPEAKERS][..n % SPEAKERS]);
+                let track = TrackVoices::from_raw(bytes, &[(0, 0, n * 160)]);
+                check(
+                    &track,
+                    &[(0, u64::MAX), (0, 10), (10, 79), (20, 20), (50, 0)],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn activity_matches_scalar_for_every_probability_byte() {
+        for p in u8::MIN..=u8::MAX {
+            let track = TrackVoices::from_raw(vec![p; SPEAKERS], &[(0, 0, 160)]);
+            check(&track, &[(0, 10)]);
+        }
+    }
+
+    #[test]
+    fn eighth_voice_first_appears_in_the_ninth_frame() {
+        let mut bytes = vec![0; 9 * SPEAKERS];
+        bytes[..7].fill(128);
+        bytes[8 * SPEAKERS + 7] = 128;
+        let track = TrackVoices::from_raw(bytes, &[(0, 0, 9 * 160)]);
+        assert_eq!(track.voices(), 8);
+        check(&track, &[(0, 80), (80, 90), (0, 90)]);
+    }
+
+    #[test]
+    fn voices_accumulate_across_blocks_and_the_last_frame() {
+        let mut bytes = vec![0; 522 * SPEAKERS];
+        for (voice, frame) in [0, 7, 8, 263, 264, 519, 520, 521].into_iter().enumerate() {
+            bytes[frame * SPEAKERS + voice] = 128;
+            let track = TrackVoices::from_raw(bytes.clone(), &[]);
+            assert_eq!(track.voices(), voice + 1);
+            check(&track, &[(0, u64::MAX)]);
+        }
+    }
+
+    #[test]
+    fn activity_matches_scalar_on_overlapping_and_unsorted_parts() {
+        let mut seed = 42u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 8
+        };
+        for _ in 0..32 {
+            let n = (next() % 5000) as usize;
+            let bytes = (0..n * SPEAKERS).map(|_| next() as u8).collect();
+            let parts = [(0, 500, n * 80), (160, 0, n * 160), (0, 0, 320)];
+            let track = TrackVoices::from_raw(bytes, &parts);
+            let mut ranges = vec![(0, u64::MAX), (500, 530), (60000, 70000)];
+            ranges.extend((0..32).map(|_| (u64::from(next() % 50000), u64::from(next() % 50000))));
+            check(&track, &ranges);
+        }
+    }
+}
