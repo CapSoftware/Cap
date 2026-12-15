@@ -163,6 +163,7 @@ struct Session {
 struct RepeatedFrame {
     pixels: Vec<u8>,
     dimensions: (u32, u32),
+    buffer: Option<SharedPixelBuffer>,
     mask: Vec<f32>,
     mask_dimensions: Option<(u32, u32)>,
 }
@@ -210,8 +211,9 @@ impl Session {
 
     fn segment(&mut self, job: &mut VisionJob) -> Result<(), String> {
         let cached = self.repeat.mask_dimensions.take();
-        let mut repeated = None;
+        let repeated;
         let mut from_pixels = false;
+        let mut from_buffer = None;
         let input = match std::mem::replace(&mut job.input, VisionInput::None) {
             VisionInput::PixelBuffer(buffer) => {
                 let (width, height) =
@@ -232,9 +234,18 @@ impl Session {
                     Some(input) if input.width() == width && input.height() == height => input,
                     slot => slot.insert(create_input(width, height)?),
                 };
-                transfer
-                    .transfer(&buffer.0, input)
-                    .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
+                repeated = cached.filter(|_| {
+                    self.repeat
+                        .buffer
+                        .as_ref()
+                        .is_some_and(|last| std::ptr::eq(last.0.as_ref(), buffer.0.as_ref()))
+                });
+                if repeated.is_none() {
+                    transfer
+                        .transfer(&buffer.0, input)
+                        .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
+                }
+                from_buffer = Some(buffer);
                 input.clone()
             }
             VisionInput::Pixels => {
@@ -264,10 +275,17 @@ impl Session {
             repeated
         } else {
             self.analyse(&input, job)?;
-            (from_pixels && matches!(self.request, Request::Instances(_))).then(|| {
+            ((from_pixels || from_buffer.is_some())
+                && matches!(self.request, Request::Instances(_)))
+            .then(|| {
                 self.repeat.mask.clone_from(&self.cleanup.mask);
-                std::mem::swap(&mut self.repeat.pixels, &mut job.bgra);
-                self.repeat.dimensions = job.dimensions;
+                if from_pixels {
+                    std::mem::swap(&mut self.repeat.pixels, &mut job.bgra);
+                    self.repeat.dimensions = job.dimensions;
+                } else {
+                    self.repeat.dimensions = (0, 0);
+                }
+                self.repeat.buffer = from_buffer.take();
                 job.mask_dimensions
             })
         };

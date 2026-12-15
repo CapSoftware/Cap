@@ -24,6 +24,8 @@ pub struct CameraLayer {
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
+    #[cfg(target_os = "macos")]
+    segmentation_source: Option<SegmentationSource>,
     blur_bind_group: Option<wgpu::BindGroup>,
     blur_active: bool,
     blur_cache: Option<BlurCacheEntry>,
@@ -44,6 +46,10 @@ impl CameraLayer {
         self.last_recording_time = None;
         self.last_frame_storage = None;
         self.blur_cache = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.segmentation_source = None;
+        }
     }
 
     #[allow(dead_code)]
@@ -93,6 +99,8 @@ impl CameraLayer {
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
+            #[cfg(target_os = "macos")]
+            segmentation_source: None,
             blur_bind_group: None,
             blur_active: false,
             blur_cache: None,
@@ -542,6 +550,11 @@ impl CameraLayer {
 
             #[cfg(target_os = "macos")]
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
+            #[cfg(target_os = "macos")]
+            {
+                self.segmentation_source =
+                    segmentation_pixel_buffer(camera_frame, frame_size).map(SegmentationSource);
+            }
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
@@ -552,6 +565,16 @@ impl CameraLayer {
 
     pub fn source_time_for_blur(&self) -> Option<f32> {
         self.last_recording_time.filter(|_| !self.hidden)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn segmentation_source_for_blur(&self) -> Option<cidre::arc::R<cidre::cv::PixelBuf>> {
+        if self.hidden || self.last_recording_time.is_none() {
+            return None;
+        }
+        self.segmentation_source
+            .as_ref()
+            .map(|source| source.0.clone())
     }
 
     pub fn source_texture_for_blur(&self) -> Option<&wgpu::Texture> {
@@ -1052,4 +1075,108 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn segmentation_pixel_buffer(
+    frame: &DecodedFrame,
+    size: XY<u32>,
+) -> Option<cidre::arc::R<cidre::cv::PixelBuf>> {
+    use cidre::{cf, cv};
+
+    if let Some(buffer) = frame.with_image_buf(|buffer| buffer.retained()) {
+        return Some(buffer);
+    }
+    let (width, height) = (size.x as usize, size.y as usize);
+    let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+    let y_stride = frame.y_stride() as usize;
+    let uv_stride = frame.uv_stride() as usize;
+    let y = frame.y_plane()?;
+    let chroma = match frame.format() {
+        PixelFormat::Nv12 => Chroma::Interleaved(frame.uv_plane()?),
+        PixelFormat::Yuv420p => Chroma::Planar(frame.u_plane()?, frame.v_plane()?),
+        PixelFormat::Rgba => return None,
+    };
+    let fits = |plane: &[u8], stride: usize, row: usize, rows: usize| {
+        rows == 0 || (stride >= row && plane.len() >= stride * (rows - 1) + row)
+    };
+    let chroma_fits = match chroma {
+        Chroma::Interleaved(uv) => fits(uv, uv_stride, chroma_width * 2, chroma_height),
+        Chroma::Planar(u, v) => {
+            fits(u, uv_stride, chroma_width, chroma_height)
+                && fits(v, uv_stride, chroma_width, chroma_height)
+        }
+    };
+    if width == 0 || height == 0 || !fits(y, y_stride, width, height) || !chroma_fits {
+        return None;
+    }
+
+    let surface = cf::Dictionary::new();
+    let attributes = cf::Dictionary::with_keys_values(
+        &[cv::pixel_buffer::keys::io_surf_props().as_ref()],
+        &[surface.as_ref()],
+    )?;
+    let mut buffer =
+        cv::PixelBuf::new(width, height, cv::PixelFormat::_420V, Some(&attributes)).ok()?;
+    let matrix = match frame.matrix() {
+        crate::cpu_yuv::YuvMatrix::Bt709 => cv::image_buf_attachment::ycbcr_matrix::itu_r_709_2(),
+        crate::cpu_yuv::YuvMatrix::Bt601 => cv::image_buf_attachment::ycbcr_matrix::itu_r_601_4(),
+    };
+    buffer.set_attach(
+        cv::image_buf_attachment::keys::ycbcr_matrix(),
+        matrix.as_ref(),
+        cv::AttachMode::ShouldPropagate,
+    );
+    unsafe {
+        buffer
+            .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+            .result()
+            .ok()?;
+        let dst_y_stride = buffer.plane_bytes_per_row(0);
+        let dst_uv_stride = buffer.plane_bytes_per_row(1);
+        let dst_y = buffer.plane_base_address(0).cast_mut();
+        let dst_uv = buffer.plane_base_address(1).cast_mut();
+        for row in 0..height {
+            std::ptr::copy_nonoverlapping(
+                y.as_ptr().add(row * y_stride),
+                dst_y.add(row * dst_y_stride),
+                width,
+            );
+        }
+        for row in 0..chroma_height {
+            let dst =
+                std::slice::from_raw_parts_mut(dst_uv.add(row * dst_uv_stride), chroma_width * 2);
+            match chroma {
+                Chroma::Interleaved(uv) => {
+                    dst.copy_from_slice(&uv[row * uv_stride..row * uv_stride + chroma_width * 2]);
+                }
+                Chroma::Planar(u, v) => {
+                    let u = &u[row * uv_stride..row * uv_stride + chroma_width];
+                    let v = &v[row * uv_stride..row * uv_stride + chroma_width];
+                    for ((pair, &u), &v) in dst.chunks_exact_mut(2).zip(u).zip(v) {
+                        pair[0] = u;
+                        pair[1] = v;
+                    }
+                }
+            }
+        }
+        buffer.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+    }
+    Some(buffer)
+}
+
+#[cfg(target_os = "macos")]
+struct SegmentationSource(cidre::arc::R<cidre::cv::PixelBuf>);
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for SegmentationSource {}
+
+#[cfg(target_os = "macos")]
+unsafe impl Sync for SegmentationSource {}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum Chroma<'a> {
+    Interleaved(&'a [u8]),
+    Planar(&'a [u8], &'a [u8]),
 }
