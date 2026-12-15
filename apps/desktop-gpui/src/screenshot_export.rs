@@ -73,14 +73,21 @@ pub struct ExportBounds {
 pub fn scale_annotations(list: &[Annotation], scale_x: f64, scale_y: f64) -> Vec<Annotation> {
     let scalar = (scale_x + scale_y) / 2.;
     list.iter()
-        .map(|annotation| Annotation {
-            x: annotation.x * scale_x,
-            y: annotation.y * scale_y,
-            width: annotation.width * scale_x,
-            height: annotation.height * scale_y,
-            stroke_width: annotation.stroke_width * scalar,
-            mask_level: annotation.mask_level.map(|level| level * scalar),
-            ..annotation.clone()
+        .map(|annotation| {
+            let mut annotation = annotation.clone();
+            if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut()) {
+                lens.x *= scale_x;
+                lens.y *= scale_y;
+            }
+            Annotation {
+                x: annotation.x * scale_x,
+                y: annotation.y * scale_y,
+                width: annotation.width * scale_x,
+                height: annotation.height * scale_y,
+                stroke_width: annotation.stroke_width * scalar,
+                mask_level: annotation.mask_level.map(|level| level * scalar),
+                ..annotation
+            }
         })
         .collect()
 }
@@ -231,6 +238,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
     let mut scaled = scale_annotations(&config.annotations, scale_x, scale_y);
 
     let mut canvas = raw.rgba.clone();
+    annotations::lens::composite(&mut canvas, &raw.rgba, (width, height), &scaled);
 
     // `applyMaskAnnotations(ctx, sourceCanvas, .., {x:0,y:0,w,h})` -- every
     // mask samples the untouched `raw.rgba`, so overlapping masks never

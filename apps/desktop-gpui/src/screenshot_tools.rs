@@ -1817,8 +1817,8 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
 }
 
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
-    annotation.style.as_ref()?;
-    let outline_only = kind_of(annotation).is_none()
+    let outline_only = annotation.style.as_ref()?.magnifier.is_none()
+        && kind_of(annotation).is_none()
         && matches!(
             annotation.annotation_type,
             AnnotationType::Rectangle | AnnotationType::Circle

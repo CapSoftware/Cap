@@ -493,6 +493,10 @@ pub fn rescale_annotations(
     let scale_y = current.size.1 / previous.size.1;
 
     for annotation in annotations {
+        if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut()) {
+            lens.x = current.offset.0 + (lens.x - previous.offset.0) * scale_x;
+            lens.y = current.offset.1 + (lens.y - previous.offset.1) * scale_y;
+        }
         let relative_x = annotation.x - previous.offset.0;
         let relative_y = annotation.y - previous.offset.1;
         annotation.x = current.offset.0 + relative_x * scale_x;
@@ -1434,6 +1438,7 @@ struct HoverText {
 /// themselves. One field on the window rather than fifteen.
 #[derive(Default)]
 pub struct AnnotationState {
+    lens: lens::State,
     /// The layer's own window-space rect -- the preview's content wrapper,
     /// which is what maps a pointer into frame space.
     layer: BoundsCell,
@@ -1503,6 +1508,7 @@ pub struct AnnotationState {
 #[cfg(target_os = "linux")]
 #[path = "screenshot_annotations/emoji_picker.rs"]
 mod emoji_picker;
+pub(crate) mod lens;
 #[path = "screenshot_annotations/tool_bar.rs"]
 mod tool_bar;
 pub(crate) use tool_bar::PROPERTIES_ROW_HEIGHT;
@@ -1510,7 +1516,7 @@ pub(crate) use tool_bar::PROPERTIES_ROW_HEIGHT;
 impl AnnotationState {
     /// A draw, move or resize is in progress.
     pub(crate) fn gesture_active(&self) -> bool {
-        self.gesture.is_some()
+        self.gesture.is_some() || self.lens.dragging()
     }
 }
 
@@ -1839,6 +1845,10 @@ impl ScreenshotEditorWindow {
             return false;
         };
 
+        if self.lens_press(point, event.modifiers.alt) {
+            cx.notify();
+            return true;
+        }
         if self.annotation_state.picking {
             self.pick_canvas_color(point, window, cx);
             return true;
@@ -2076,6 +2086,9 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.lens_move(position, cx) {
+            return true;
+        }
         if self.annotation_state.gesture.is_none() {
             return false;
         }
@@ -2416,7 +2429,7 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.finish_annotation_gesture(true, window, cx)
+        self.lens_release(window, cx) || self.finish_annotation_gesture(true, window, cx)
     }
 
     pub(crate) fn finish_annotation_history_edit(
@@ -2687,7 +2700,7 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.annotation_state.gesture.is_some() {
+        if self.annotation_state.gesture_active() {
             return;
         }
         let Some(point) = self.frame_point(event.position) else {
@@ -3058,6 +3071,7 @@ impl ScreenshotEditorWindow {
     /// stale overlay keeps painting until the new one lands, so a drag never
     /// blocks on a resample.
     pub(crate) fn refresh_mask_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_lenses(window);
         // The shown frame was drawn for another layout than the project's
         // (its frame is still on its way): the overlays it has keep painting
         // over it until a frame drawn for this layout can be sampled
@@ -3236,7 +3250,12 @@ impl ScreenshotEditorWindow {
         let paint = LayerPaint {
             annotations: self.project.annotations.clone(),
             temp,
-            masks: self.shown_mask_overlays(),
+            masks: self
+                .annotation_state
+                .lens
+                .images()
+                .chain(self.shown_mask_overlays())
+                .collect(),
             selected: self.selected_annotation.clone(),
             editing: self
                 .annotation_state
@@ -3251,12 +3270,20 @@ impl ScreenshotEditorWindow {
             spotlight_cache: self.annotation_state.spotlight_cache.clone(),
         };
         let cell = self.annotation_state.layer.clone();
-        let drawing = !matches!(self.tool, Tool::Select | Tool::Counter);
+        let drawing =
+            self.annotation_state.lens.armed || !matches!(self.tool, Tool::Select | Tool::Counter);
         let cursor = self.annotation_state.hover_cursor;
 
         Some(
             div()
                 .id("screenshot-annotation-layer")
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.lens_move(event.position, cx);
+                        this.lens_release(window, cx);
+                    }),
+                )
                 .absolute()
                 .top_0()
                 .left_0()
@@ -3291,6 +3318,7 @@ impl ScreenshotEditorWindow {
                     .absolute()
                     .size_full(),
                 )
+                .children(self.lens_guides(scale))
                 .children(self.render_text_editor(scale, cx))
                 .into_any_element(),
         )
@@ -3429,14 +3457,15 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut layers = Vec::new();
-        if self.annotation_state.gesture.is_some() {
+        if self.annotation_state.gesture_active() {
             layers.push(
                 ui::Slider::drag_layer(
                     "screenshot-annotation-drag",
                     cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.annotation_mouse_move(event.position, window, cx);
                     }),
-                    cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.lens_move(event.position, cx);
                         this.annotation_mouse_up(window, cx);
                     }),
                 )

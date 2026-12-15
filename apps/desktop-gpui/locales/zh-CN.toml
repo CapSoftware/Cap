@@ -2037,6 +2037,10 @@ loading_preview = "正在加载预览..."
 zoom_in = "放大"
 zoom_out = "缩小"
 project_lost = "Cap 无法读取这张截图的编辑内容。遮盖不会显示，请在分享前重新添加。"
+lens = "放大镜"
+lens_hint = "从细节拖到放大镜位置 · Esc 取消"
+lens_shadow = "阴影"
+lens_source = "Alt 拖动源位置"
 
 [screenshot_editor.annotation]
 done = "完成"

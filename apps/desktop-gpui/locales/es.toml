@@ -2037,6 +2037,10 @@ loading_preview = "Cargando vista previa..."
 zoom_in = "Acercar"
 zoom_out = "Alejar"
 project_lost = "Cap no pudo leer las ediciones de esta captura. Sus censuras no se muestran, así que añádelas de nuevo antes de compartirla."
+lens = "Lupa"
+lens_hint = "Arrastra del detalle a la lupa · Esc para cancelar"
+lens_shadow = "Sombra"
+lens_source = "Alt+arrastrar origen"
 
 [screenshot_editor.annotation]
 done = "Listo"

@@ -2037,6 +2037,10 @@ loading_preview = "प्रीव्यू लोड हो रहा है...
 zoom_in = "ज़ूम इन"
 zoom_out = "ज़ूम आउट"
 project_lost = "Cap इस स्क्रीनशॉट के बदलाव नहीं पढ़ सका। छिपाए गए हिस्से नहीं दिख रहे हैं, इसलिए शेयर करने से पहले उन्हें फिर से जोड़ें।"
+lens = "लेंस"
+lens_hint = "विवरण से लेंस तक खींचें · Esc रद्द करें"
+lens_shadow = "छाया"
+lens_source = "Alt से स्रोत खींचें"
 
 [screenshot_editor.annotation]
 done = "हो गया"
