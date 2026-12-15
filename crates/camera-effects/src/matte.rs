@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 /// Longest side of the guided filter's working resolution. Coefficients are
 /// smooth by construction, so solving them at up to 480px and applying them
 /// to the full frame costs a fraction of a full resolution solve.
@@ -27,6 +29,12 @@ pub struct MattePipeline {
     sampler: wgpu::Sampler,
 }
 
+struct MatteBindGroups {
+    coefficients: wgpu::BindGroup,
+    smooth_horizontal: wgpu::BindGroup,
+    smooth_vertical: wgpu::BindGroup,
+}
+
 pub struct MatteTextures {
     _guide: wgpu::Texture,
     guide_view: wgpu::TextureView,
@@ -36,10 +44,17 @@ pub struct MatteTextures {
     intermediate_view: wgpu::TextureView,
     _coefficients: wgpu::Texture,
     pub coefficients_view: wgpu::TextureView,
+    mask_view: wgpu::TextureView,
+    bind_groups: OnceLock<MatteBindGroups>,
 }
 
 impl MatteTextures {
-    pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        mask_view: &wgpu::TextureView,
+    ) -> Self {
         let (width, height) = working_dimensions(width, height);
         let create = |label, format| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -71,6 +86,8 @@ impl MatteTextures {
             _intermediate: intermediate,
             coefficients_view: coefficients.create_view(&Default::default()),
             _coefficients: coefficients,
+            mask_view: mask_view.clone(),
+            bind_groups: OnceLock::new(),
         }
     }
 }
@@ -177,6 +194,63 @@ impl MattePipeline {
         }
     }
 
+    fn sampled_bind_group(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        mask: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Guided Filter BG"),
+            layout: &self.sampled_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    fn unfiltered_bind_group(
+        &self,
+        device: &wgpu::Device,
+        texture: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Guided Filter Smooth BG"),
+            layout: &self.unfiltered_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(texture),
+            }],
+        })
+    }
+
+    fn internal_bind_groups(
+        &self,
+        device: &wgpu::Device,
+        textures: &MatteTextures,
+    ) -> MatteBindGroups {
+        MatteBindGroups {
+            coefficients: self.sampled_bind_group(
+                device,
+                &textures.guide_view,
+                &textures.mask_view,
+            ),
+            smooth_horizontal: self.unfiltered_bind_group(device, &textures.raw_view),
+            smooth_vertical: self.unfiltered_bind_group(device, &textures.intermediate_view),
+        }
+    }
+
     pub fn refine(
         &self,
         device: &wgpu::Device,
@@ -185,61 +259,35 @@ impl MattePipeline {
         mask: &wgpu::TextureView,
         textures: &MatteTextures,
     ) {
-        let sampled = |texture| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Guided Filter BG"),
-                layout: &self.sampled_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(mask),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        };
-        let unfiltered = |texture| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Guided Filter Smooth BG"),
-                layout: &self.unfiltered_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(texture),
-                }],
-            })
-        };
+        let guide_bind_group = self.sampled_bind_group(device, source, mask);
+        let bind_groups = textures
+            .bind_groups
+            .get_or_init(|| self.internal_bind_groups(device, textures));
         draw(
             encoder,
             &self.guide,
-            &sampled(source),
+            &guide_bind_group,
             &textures.guide_view,
             "Matte Guide",
         );
         draw(
             encoder,
             &self.coefficients,
-            &sampled(&textures.guide_view),
+            &bind_groups.coefficients,
             &textures.raw_view,
             "Matte Coefficients",
         );
         draw(
             encoder,
             &self.smooth_horizontal,
-            &unfiltered(&textures.raw_view),
+            &bind_groups.smooth_horizontal,
             &textures.intermediate_view,
             "Matte Smooth Horizontal",
         );
         draw(
             encoder,
             &self.smooth_vertical,
-            &unfiltered(&textures.intermediate_view),
+            &bind_groups.smooth_vertical,
             &textures.coefficients_view,
             "Matte Smooth Vertical",
         );

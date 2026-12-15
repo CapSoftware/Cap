@@ -154,16 +154,15 @@ struct Session {
     repeat: RepeatedFrame,
 }
 
-/// The pixels and raw mask of the last frame Vision analysed. A camera
-/// frame held across several output frames arrives again byte for byte;
-/// person instance masks keep no state between frames, so the mask is
-/// reused instead of running Vision again. The cleanup still runs, so the
-/// temporal smoothing advances exactly as it did.
+/// The pixels, raw mask, and finished output of the last frame Vision
+/// analysed. Person instance masks keep no state between frames, so a
+/// repeated frame reuses the finished mask without touching its pixels.
 #[derive(Default)]
 struct RepeatedFrame {
     pixels: Vec<u8>,
     dimensions: (u32, u32),
     mask: Vec<f32>,
+    output: Vec<u8>,
     mask_dimensions: Option<(u32, u32)>,
 }
 
@@ -242,14 +241,23 @@ impl Session {
                 if job.bgra.len() < width * height * 4 || width == 0 || height == 0 {
                     return Err("invalid segmentation input".into());
                 }
+                if let Some(dimensions) = cached.filter(|_| {
+                    self.repeat.dimensions == job.dimensions && self.repeat.pixels == job.bgra
+                }) {
+                    if self.repeat.output.len() == (dimensions.0 as usize * dimensions.1 as usize) {
+                        job.mask.clear();
+                        job.mask.extend_from_slice(&self.repeat.output);
+                        job.mask_dimensions = dimensions;
+                        self.repeat.mask_dimensions = Some(dimensions);
+                        return Ok(());
+                    }
+                    repeated = Some(dimensions);
+                }
                 let input = match &mut self.input {
                     Some(input) if input.width() == width && input.height() == height => input,
                     slot => slot.insert(create_input(width, height)?),
                 };
                 from_pixels = true;
-                repeated = cached.filter(|_| {
-                    self.repeat.dimensions == job.dimensions && self.repeat.pixels == job.bgra
-                });
                 if repeated.is_none() {
                     write_bgra(input, &job.bgra, width, height)?;
                 }
@@ -261,7 +269,7 @@ impl Session {
         let reusable = if let Some(dimensions) = repeated {
             self.cleanup.mask.clone_from(&self.repeat.mask);
             job.mask_dimensions = dimensions;
-            repeated
+            Some(dimensions)
         } else {
             self.analyse(&input, job)?;
             (from_pixels && matches!(self.request, Request::Instances(_))).then(|| {
@@ -273,6 +281,9 @@ impl Session {
         };
         self.cleanup.motion_frame(&input, job.mask_dimensions)?;
         self.cleanup.finish(job.mask_dimensions, &mut job.mask);
+        if reusable.is_some() {
+            self.repeat.output.clone_from(&job.mask);
+        }
         self.repeat.mask_dimensions = reusable;
         Ok(())
     }
@@ -776,5 +787,119 @@ mod tests {
         segmenter.reset();
         assert!(segmenter.collect(true).is_none());
         assert!(!segmenter.is_busy());
+    }
+
+    #[test]
+    #[ignore = "manual repeated-frame CPU benchmark"]
+    fn benchmark_repeated_frame_cleanup() {
+        let result = objc::ar_pool(|| -> Result<(), String> {
+            let (width, height) = (960usize, 540usize);
+            let mut bgra = Vec::with_capacity(width * height * 4);
+            for y in 0..height {
+                for x in 0..width {
+                    let r = ((x * 3 + y) % 256) as u8;
+                    let g = ((x + y * 5) % 256) as u8;
+                    let b = (((x ^ y) << 2) % 256) as u8;
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                }
+            }
+            let mask_dimensions = (512u32, 384u32);
+            let mut mask = Vec::with_capacity((mask_dimensions.0 * mask_dimensions.1) as usize);
+            for y in 0..mask_dimensions.1 {
+                for x in 0..mask_dimensions.0 {
+                    let dx = (x as f32 - 256.0) / 170.0;
+                    let dy = (y as f32 - 185.0) / 295.0;
+                    let body = dx * dx + dy * dy < 1.0;
+                    let hole = (x as i32 - 256).pow(2) + (y as i32 - 200).pow(2) < 140;
+                    let head = (x as i32 - 256).pow(2) + (y as i32 - 62).pow(2) < 900;
+                    let value = if hole {
+                        0.45
+                    } else if body || head {
+                        0.98
+                    } else if x > 360 && x < 405 && y > 110 && y < 155 {
+                        0.7
+                    } else {
+                        ((x + y) % 29) as f32 / 255.0 * 0.2
+                    };
+                    mask.push(value);
+                }
+            }
+            let mut session = Session::new();
+            let mut input = create_input(width, height)?;
+            write_bgra(&mut input, &bgra, width, height)?;
+            session.input = Some(input);
+            session.repeat.pixels.clone_from(&bgra);
+            session.repeat.dimensions = (width as u32, height as u32);
+            session.repeat.mask.clone_from(&mask);
+            session.repeat.mask_dimensions = Some(mask_dimensions);
+            session.cleanup.previous.clone_from(&mask);
+            session.cleanup.mask.clone_from(&mask);
+            let mut job = VisionJob::new();
+            job.bgra.clone_from(&bgra);
+            job.dimensions = (width as u32, height as u32);
+            job.input = VisionInput::Pixels;
+            session.segment(&mut job)?;
+            job.input = VisionInput::Pixels;
+            let mut timings = Vec::with_capacity(60);
+            for _ in 0..60 {
+                job.input = VisionInput::Pixels;
+                let start = std::time::Instant::now();
+                session.segment(&mut job)?;
+                timings.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            timings.sort_by(f64::total_cmp);
+            let mean = timings.iter().sum::<f64>() / timings.len() as f64;
+            println!(
+                "vision_repeated_960x540: mean={mean:.3}ms p50={:.3}ms p95={:.3}ms max={:.3}ms (n={})",
+                timings[timings.len() / 2],
+                timings[timings.len() * 95 / 100],
+                timings[timings.len() - 1],
+                timings.len()
+            );
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for &byte in &job.mask {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+            println!(
+                "vision_repeated_mask fnv1a={hash:016x} bytes={} dims={:?}",
+                job.mask.len(),
+                job.mask_dimensions
+            );
+            if let Ok(path) = std::env::var("CAP_VISION_BENCH_OUT") {
+                std::fs::write(path, &job.mask).map_err(|error| error.to_string())?;
+            }
+            if let Ok(path) = std::env::var("CAP_VISION_BENCH_BASELINE") {
+                let baseline = std::fs::read(path).map_err(|error| error.to_string())?;
+                if baseline.len() != job.mask.len() {
+                    println!(
+                        "vs_baseline length mismatch {} vs {}",
+                        baseline.len(),
+                        job.mask.len()
+                    );
+                } else {
+                    let max_diff = baseline
+                        .iter()
+                        .zip(&job.mask)
+                        .map(|(&a, &b)| a.abs_diff(b))
+                        .max()
+                        .unwrap_or(0);
+                    let squared: f64 = baseline
+                        .iter()
+                        .zip(&job.mask)
+                        .map(|(&a, &b)| f64::from(a.abs_diff(b)).powi(2))
+                        .sum();
+                    let mse = squared / job.mask.len() as f64;
+                    let psnr = if mse == 0.0 {
+                        f64::INFINITY
+                    } else {
+                        10.0 * (255.0_f64 * 255.0 / mse).log10()
+                    };
+                    println!("vs_baseline max_diff={max_diff} psnr_db={psnr:.3}");
+                }
+            }
+            Ok(())
+        });
+        result.unwrap();
     }
 }

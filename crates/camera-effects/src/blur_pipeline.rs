@@ -15,6 +15,8 @@ pub struct BlurPipeline {
     blur_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniforms: Option<BlurUniformBuffers>,
+    horizontal_bind_groups: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
+    vertical_bind_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 struct BlurUniformBuffers {
@@ -119,6 +121,8 @@ impl BlurPipeline {
             blur_bind_group_layout,
             sampler,
             uniforms: None,
+            horizontal_bind_groups: Vec::new(),
+            vertical_bind_group: None,
         }
     }
 
@@ -159,26 +163,35 @@ impl BlurPipeline {
                 horizontal: create_uniform("Blur H Uniform", [1.0, 0.0]),
                 vertical: create_uniform("Blur V Uniform", [0.0, 1.0]),
             });
+            self.horizontal_bind_groups.clear();
+            self.vertical_bind_group = None;
         }
         let uniforms = self.uniforms.as_ref().expect("uniforms initialized above");
-        let h_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur H Bind Group"),
-            layout: &self.blur_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniforms.horizontal.as_entire_binding(),
-                },
-            ],
-        });
+        if !self
+            .horizontal_bind_groups
+            .iter()
+            .any(|(view, _)| view == source)
+        {
+            if self.horizontal_bind_groups.len() >= 2 {
+                self.horizontal_bind_groups.clear();
+            }
+            let bind_group = create_blur_bind_group(
+                device,
+                &self.blur_bind_group_layout,
+                &self.sampler,
+                source,
+                &uniforms.horizontal,
+                "Blur H Bind Group",
+            );
+            self.horizontal_bind_groups
+                .push((source.clone(), bind_group));
+        }
+        let h_bind_group = &self
+            .horizontal_bind_groups
+            .iter()
+            .find(|(view, _)| view == source)
+            .expect("horizontal bind group inserted above")
+            .1;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -196,28 +209,30 @@ impl BlurPipeline {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.blur_pipeline);
-            pass.set_bind_group(0, &h_bind_group, &[]);
+            pass.set_bind_group(0, h_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
 
-        let v_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur V Bind Group"),
-            layout: &self.blur_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(intermediate),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniforms.vertical.as_entire_binding(),
-                },
-            ],
-        });
+        if self
+            .vertical_bind_group
+            .as_ref()
+            .is_none_or(|(view, _)| view != intermediate)
+        {
+            let bind_group = create_blur_bind_group(
+                device,
+                &self.blur_bind_group_layout,
+                &self.sampler,
+                intermediate,
+                &uniforms.vertical,
+                "Blur V Bind Group",
+            );
+            self.vertical_bind_group = Some((intermediate.clone(), bind_group));
+        }
+        let v_bind_group = &self
+            .vertical_bind_group
+            .as_ref()
+            .expect("vertical bind group inserted above")
+            .1;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -235,10 +250,38 @@ impl BlurPipeline {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.blur_pipeline);
-            pass.set_bind_group(0, &v_bind_group, &[]);
+            pass.set_bind_group(0, v_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+fn create_blur_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    texture: &wgpu::TextureView,
+    uniform: &wgpu::Buffer,
+    label: &str,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(texture),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 pub struct CompositePipeline {

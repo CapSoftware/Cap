@@ -243,3 +243,263 @@ async fn effects_preserve_foreground_alpha_and_suppress_background_detail() {
     assert_eq!(processor.mask_status.status, BlurMaskStatus::Pending);
     assert!(processor.inference_requested);
 }
+
+fn format_timings(label: &str, mut timings: Vec<f64>) {
+    timings.sort_by(f64::total_cmp);
+    let mean = timings.iter().sum::<f64>() / timings.len() as f64;
+    println!(
+        "{label}: mean={mean:.3}ms p50={:.3}ms p95={:.3}ms max={:.3}ms (n={})",
+        timings[timings.len() / 2],
+        timings[timings.len() * 95 / 100],
+        timings[timings.len() - 1],
+        timings.len()
+    );
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+fn benchmark_frame(width: u32, height: u32, shift: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let sx = x + shift;
+            let person = {
+                let dx = (x as i64 * 2 - width as i64) as f32 / (width as f32 * 0.35);
+                let dy = (y as i64 * 2 - height as i64) as f32 / (height as f32 * 0.75);
+                dx * dx + dy * dy < 1.0
+            };
+            let checker = ((sx / 27) + (y / 19)) % 2 == 0;
+            let pixel = if person {
+                let r = 180 + ((sx * 3 + y) % 50) as u8;
+                let g = 120 + ((sx + y * 2) % 60) as u8;
+                let b = 80 + ((sx * 5 / 3 + y) % 70) as u8;
+                [r, g, b, 255]
+            } else if checker {
+                let value = 40 + ((sx * 7 + y * 3) % 150) as u8;
+                [value / 2, value, value.saturating_add(30), 255]
+            } else {
+                let value = 10 + ((sx + y * 5) % 80) as u8;
+                [value, value / 2, value * 2, 255]
+            };
+            pixels.extend_from_slice(&pixel);
+        }
+    }
+    pixels
+}
+
+fn benchmark_mask() -> Vec<u8> {
+    let size = SEGMENTATION_SIZE;
+    let mut mask = Vec::with_capacity((size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - size as f32 * 0.5) / (size as f32 * 0.34);
+            let dy = (y as f32 - size as f32 * 0.48) / (size as f32 * 0.78);
+            let body = dx * dx + dy * dy < 1.0;
+            let hole = ((x as i32 - 128).pow(2) + (y as i32 - 100).pow(2)) < 90;
+            let head = (x as i32 - 128).pow(2) + (y as i32 - 36).pow(2) < 350;
+            let value = if hole {
+                70
+            } else if body || head {
+                255
+            } else if x > 180 && x < 205 && y > 60 && y < 85 {
+                160
+            } else {
+                ((x + y) % 17) as u8
+            };
+            mask.push(value);
+        }
+    }
+    mask
+}
+
+#[tokio::test]
+#[ignore = "requires a GPU; run with --release --ignored --nocapture"]
+async fn benchmark_camera_effects_1080p() {
+    let instance = wgpu::Instance::default();
+    let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+    let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+    let width = 1920;
+    let height = 1080;
+    let create_input = |pixels: &[u8]| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Benchmark Input"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            texture.size(),
+        );
+        texture
+    };
+    let frame_a = benchmark_frame(width, height, 0);
+    let frame_b = benchmark_frame(width, height, 37);
+    let input_a = create_input(&frame_a);
+    let input_b = create_input(&frame_b);
+    let source_views = [
+        input_a.create_view(&Default::default()),
+        input_b.create_view(&Default::default()),
+    ];
+
+    let mut processor = BlurProcessor::new(&device, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+    processor.ensure_textures(&device, width, height);
+    processor.set_frame_synchronous(true);
+    processor.inference_requested = false;
+    processor.mask_initialized = true;
+    processor.mask_dimensions = (SEGMENTATION_SIZE, SEGMENTATION_SIZE);
+    processor.mask_bytes = benchmark_mask();
+    processor.mask_dirty = true;
+
+    {
+        let textures = processor.textures.as_ref().unwrap();
+        let mask_view = &textures.mask_view;
+        let matte_textures = &textures.matte;
+        for index in 0..10 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            processor.matte_pipeline.refine(
+                &device,
+                &mut encoder,
+                &source_views[index % 2],
+                mask_view,
+                matte_textures,
+            );
+            queue.submit(std::iter::once(encoder.finish()));
+            device.poll(wgpu::PollType::Wait).unwrap();
+        }
+        let mut timings = Vec::with_capacity(120);
+        let mut encode_timings = Vec::with_capacity(120);
+        let mut wait_timings = Vec::with_capacity(120);
+        for index in 0..120 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let encode_start = Instant::now();
+            processor.matte_pipeline.refine(
+                &device,
+                &mut encoder,
+                &source_views[index % 2],
+                mask_view,
+                matte_textures,
+            );
+            let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
+            let wait_start = Instant::now();
+            queue.submit(std::iter::once(encoder.finish()));
+            device.poll(wgpu::PollType::Wait).unwrap();
+            let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0;
+            timings.push(encode_ms + wait_ms);
+            encode_timings.push(encode_ms);
+            wait_timings.push(wait_ms);
+        }
+        format_timings("matte_refine_1080p", timings);
+        format_timings("matte_refine_1080p_encode", encode_timings);
+        format_timings("matte_refine_1080p_gpu_wait", wait_timings);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let encode_start = Instant::now();
+        for index in 0..100 {
+            processor.matte_pipeline.refine(
+                &device,
+                &mut encoder,
+                &source_views[index % 2],
+                mask_view,
+                matte_textures,
+            );
+        }
+        let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0 / 100.0;
+        let wait_start = Instant::now();
+        queue.submit(std::iter::once(encoder.finish()));
+        device.poll(wgpu::PollType::Wait).unwrap();
+        let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0 / 100.0;
+        println!(
+            "matte_refine_1080p_batched: encode={encode_ms:.3}ms gpu_wait={wait_ms:.3}ms mean={:.3}ms (n=100)",
+            encode_ms + wait_ms
+        );
+    }
+
+    for index in 0..8 {
+        let input = if index % 2 == 0 { &input_a } else { &input_b };
+        let _ = processor.process(&device, &queue, input, BlurMode::Heavy);
+        device.poll(wgpu::PollType::Wait).unwrap();
+    }
+    let mut timings = Vec::with_capacity(80);
+    let mut encode_timings = Vec::with_capacity(80);
+    let mut wait_timings = Vec::with_capacity(80);
+    for index in 0..80 {
+        let input = if index % 2 == 0 { &input_a } else { &input_b };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let encode_start = Instant::now();
+        processor.process_into_encoder(&device, &queue, input, &mut encoder, BlurMode::Heavy);
+        let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
+        let wait_start = Instant::now();
+        queue.submit(std::iter::once(encoder.finish()));
+        device.poll(wgpu::PollType::Wait).unwrap();
+        let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0;
+        timings.push(encode_ms + wait_ms);
+        encode_timings.push(encode_ms);
+        wait_timings.push(wait_ms);
+    }
+    format_timings("full_pipeline_1080p_heavy_moving", timings);
+    format_timings("full_pipeline_1080p_heavy_encode", encode_timings);
+    format_timings("full_pipeline_1080p_heavy_gpu_wait", wait_timings);
+    {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let encode_start = Instant::now();
+        for index in 0..100 {
+            let input = if index % 2 == 0 { &input_a } else { &input_b };
+            processor.process_into_encoder(&device, &queue, input, &mut encoder, BlurMode::Heavy);
+        }
+        let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0 / 100.0;
+        let wait_start = Instant::now();
+        queue.submit(std::iter::once(encoder.finish()));
+        device.poll(wgpu::PollType::Wait).unwrap();
+        let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0 / 100.0;
+        println!(
+            "full_pipeline_1080p_heavy_batched: encode={encode_ms:.3}ms gpu_wait={wait_ms:.3}ms mean={:.3}ms (n=100)",
+            encode_ms + wait_ms
+        );
+    }
+
+    let output = processor.process(&device, &queue, &input_a, BlurMode::Heavy);
+    let bytes = read_output(&device, &queue, output).await;
+    println!("output_fnv1a={:016x} bytes={}", fnv1a(&bytes), bytes.len());
+    if let Ok(path) = std::env::var("CAP_EFFECTS_BENCH_OUT") {
+        std::fs::write(path, &bytes).unwrap();
+    }
+    if let Ok(path) = std::env::var("CAP_EFFECTS_BENCH_BASELINE") {
+        let baseline = std::fs::read(path).unwrap();
+        assert_eq!(baseline.len(), bytes.len());
+        let mut max_diff = 0u8;
+        let mut squared = 0.0_f64;
+        for (&a, &b) in baseline.iter().zip(&bytes) {
+            let diff = a.abs_diff(b);
+            max_diff = max_diff.max(diff);
+            squared += f64::from(diff).powi(2);
+        }
+        let mse = squared / bytes.len() as f64;
+        let psnr = if mse == 0.0 {
+            f64::INFINITY
+        } else {
+            10.0 * (255.0_f64 * 255.0 / mse).log10()
+        };
+        println!("vs_baseline max_diff={max_diff} psnr_db={psnr:.3}");
+    }
+}
