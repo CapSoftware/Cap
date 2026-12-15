@@ -1,22 +1,40 @@
 pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image::RgbaImage {
-    let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let value = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 0);
-        let alpha = fractal_noise(x as f32 * base_frequency, y as f32 * base_frequency, 7);
-        let level = (value.clamp(0., 1.) * 255.) as u8;
-        *pixel = image::Rgba([level, level, level, (alpha.clamp(0., 1.) * 255.) as u8]);
+    let (width, height) = (width.max(1), height.max(1));
+    let mut rgba = image::RgbaImage::new(width, height);
+    let octaves = [1., 2., 4., 8.].map(|frequency| {
+        let columns: Vec<_> = (0..width)
+            .map(|x| noise_axis(x as f32 * base_frequency * frequency))
+            .collect();
+        (frequency, columns)
+    });
+    let mut samples = vec![[0., 0.]; width as usize];
+    for (y, row) in rgba.rows_mut().enumerate() {
+        samples.fill([0., 0.]);
+        let mut total = 0.;
+        for (octave, (frequency, columns)) in octaves.iter().enumerate() {
+            let amplitude = 1. / frequency;
+            let y = noise_axis(y as f32 * base_frequency * frequency);
+            for ([value, alpha], &x) in samples.iter_mut().zip(columns) {
+                *value += amplitude * value_noise(x, y, octave as u32);
+                *alpha += amplitude * value_noise(x, y, 7 + octave as u32);
+            }
+            total += amplitude;
+        }
+        let byte = |v: f32| ((v / total).clamp(0., 1.) * 255.) as u8;
+        for (pixel, &[value, alpha]) in row.zip(&samples) {
+            let level = byte(value);
+            *pixel = image::Rgba([level, level, level, byte(alpha)]);
+        }
     }
     rgba
-}
-
-fn fractal_noise(x: f32, y: f32, seed: u32) -> f32 {
-    fractal_noise_octaves(x, y, seed, 4)
 }
 
 pub fn fractal_noise_octaves(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
     let (mut value, mut amplitude, mut total, mut frequency) = (0., 1., 0., 1.);
     for octave in 0..octaves {
-        value += amplitude * value_noise(x * frequency, y * frequency, seed + octave);
+        let horizontal = noise_axis(x * frequency);
+        let vertical = noise_axis(y * frequency);
+        value += amplitude * value_noise(horizontal, vertical, seed + octave);
         total += amplitude;
         amplitude *= 0.5;
         frequency *= 2.;
@@ -24,11 +42,13 @@ pub fn fractal_noise_octaves(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
     value / total
 }
 
-fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let (sx, sy) = (fx * fx * (3. - 2. * fx), fy * fy * (3. - 2. * fy));
-    let (x0, y0) = (x0 as i32, y0 as i32);
+fn noise_axis(position: f32) -> (i32, f32) {
+    let cell = position.floor();
+    let t = position - cell;
+    (cell as i32, t * t * (3. - 2. * t))
+}
+
+fn value_noise((x0, sx): (i32, f32), (y0, sy): (i32, f32), seed: u32) -> f32 {
     let corner = |dx: i32, dy: i32| lattice(x0 + dx, y0 + dy, seed);
     let top = corner(0, 0) + sx * (corner(1, 0) - corner(0, 0));
     let bottom = corner(0, 1) + sx * (corner(1, 1) - corner(0, 1));
@@ -253,6 +273,73 @@ pub fn preset_preview_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scalar_texture(width: u32, height: u32, base_frequency: f32) -> image::RgbaImage {
+        let mut rgba = image::RgbaImage::new(width.max(1), height.max(1));
+        for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+            let x = x as f32 * base_frequency;
+            let y = y as f32 * base_frequency;
+            let channel = |seed| (fractal_noise_octaves(x, y, seed, 4).clamp(0., 1.) * 255.) as u8;
+            let level = channel(0);
+            *pixel = image::Rgba([level, level, level, channel(7)]);
+        }
+        rgba
+    }
+
+    fn grain_frequency(scale: u32) -> f32 {
+        ((0.3 + ((100. - scale as f32) / 100.) * 1.2) * 1000.).round() / 1000.
+    }
+
+    #[test]
+    fn grain_matches_scalar_noise_at_every_slider_step() {
+        for scale in 1..=100 {
+            let frequency = grain_frequency(scale);
+            for (width, height) in [(0, 0), (1, 7), (17, 9), (32, 11)] {
+                assert_eq!(
+                    noise_texture_bgra(width, height, frequency),
+                    scalar_texture(width, height, frequency),
+                    "{width}x{height} at {scale}%"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_gradient_grain() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for sweep in 0..=6 {
+            for scale in 1..=100 {
+                let frequency = grain_frequency(scale);
+                let time = |render: fn(u32, u32, f32) -> image::RgbaImage| {
+                    let start = Instant::now();
+                    let image = render(black_box(374), black_box(112), black_box(frequency));
+                    (image, start.elapsed())
+                };
+                let (old, new) = if (scale + sweep).is_multiple_of(2) {
+                    (time(scalar_texture), time(noise_texture_bgra))
+                } else {
+                    let new = time(noise_texture_bgra);
+                    (time(scalar_texture), new)
+                };
+                assert_eq!(old.0, new.0, "scale {scale}%");
+                if sweep > 0 {
+                    before.push(old.1);
+                    after.push(new.1);
+                }
+            }
+        }
+        for (name, mut times) in [("scalar", before), ("row", after)] {
+            times.sort_unstable();
+            let middle = times.len() / 2;
+            let median = (times[middle - 1] + times[middle]) / 2;
+            let p95 = times[(times.len() * 95).div_ceil(100) - 1];
+            println!("{name} 374x112, median {median:?}, p95 {p95:?}");
+        }
+    }
 
     #[test]
     fn noise_texture_has_the_requested_size_and_grey_channels() {
