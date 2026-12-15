@@ -563,6 +563,7 @@ impl EditorInstance {
             EditorStartupInputs {
                 recordings: Some(recordings),
                 completed_audio: None,
+                project_config: None,
             },
         )
         .await
@@ -601,6 +602,7 @@ impl EditorInstance {
         let EditorStartupInputs {
             recordings: preloaded_recordings,
             completed_audio,
+            project_config: preloaded_project_config,
         } = inputs;
         if !project_path.exists() {
             return Err(format!("Video path {} not found!", project_path.display()));
@@ -626,7 +628,8 @@ impl EditorInstance {
             );
         }
 
-        let mut project = recording_meta.project_config();
+        let mut project =
+            preloaded_project_config.unwrap_or_else(|| recording_meta.project_config());
 
         if project.timeline.is_none() {
             warn!("Project config has no timeline, creating one from recording segments");
@@ -2100,6 +2103,7 @@ pub type AudioLoader = cap_audio::ProgressiveAudio;
 pub struct EditorStartupInputs {
     pub recordings: Option<Arc<ProjectRecordingsMeta>>,
     pub completed_audio: Option<CompletedAudioHandoff>,
+    pub project_config: Option<ProjectConfiguration>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

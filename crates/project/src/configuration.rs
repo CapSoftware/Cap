@@ -1,10 +1,12 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::BTreeMap,
     fmt,
     io::Write,
     ops::{Add, Div, Mul, Sub, SubAssign},
     path::Path,
+    rc::Rc,
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
@@ -1361,7 +1363,7 @@ pub struct HotkeysConfiguration {
     show: bool,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineSegment {
     #[serde(default, rename = "recordingSegment")]
@@ -2248,7 +2250,7 @@ impl Camera3DSegment {
 /// these segments live in output/timeline time exactly like zoom/text/mask
 /// segments. `path` is resolved relative to the project directory so projects
 /// stay portable when moved.
-#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackSegment {
     pub start: f64,
@@ -3517,7 +3519,7 @@ pub struct KeyboardData {
     pub settings: KeyboardSettings,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipOffsets {
     #[serde(default)]
     pub camera: f32,
@@ -3527,7 +3529,7 @@ pub struct ClipOffsets {
     pub system_audio: f32,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipConfiguration {
     pub index: u32,
@@ -3928,31 +3930,313 @@ pub const TEXT_SIZE_VERSION: u32 = 1;
 pub const TEXT_ANIM_VERSION: u32 = 1;
 pub const CLIP_ALIGNMENT_VERSION: u32 = 1;
 
-/// The keys [`ProjectConfiguration::load`] migrates on presence, read in a pass
-/// that skips every value instead of building a JSON tree of a file that can
-/// hold a whole transcript. A key counts as present even when it is null.
-#[derive(Deserialize)]
-struct MigrationKeys {
-    #[serde(rename = "screenMotionBlur", default, deserialize_with = "key_present")]
+#[derive(Default)]
+struct MigrationProbe {
     screen_motion_blur: bool,
-    #[serde(default)]
-    camera: Option<LegacyCameraKeys>,
-    #[serde(rename = "aspectRatioExact", default)]
+    camera_zoom_size: bool,
+    camera_advanced_shadow: bool,
+    camera_rounding_type: bool,
     aspect_ratio_exact: Option<serde_json::Value>,
+    saw_aspect_ratio_exact: bool,
+    invalid: bool,
 }
 
-#[derive(Deserialize)]
-struct LegacyCameraKeys {
-    #[serde(default, deserialize_with = "key_present")]
-    zoom_size: bool,
-    #[serde(default, deserialize_with = "key_present")]
-    advanced_shadow: bool,
-    #[serde(default, deserialize_with = "key_present")]
-    rounding_type: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    None,
+    Root,
+    Camera,
+    CaptureAspect,
 }
 
-fn key_present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+#[derive(Default)]
+enum PendingValue {
+    #[default]
+    None,
+    Camera,
+    CaptureAspect,
+}
+
+struct SpyDeserializer<D> {
+    inner: D,
+    state: Rc<RefCell<MigrationProbe>>,
+    mode: ProbeMode,
+}
+
+macro_rules! forward_spy_deserialize {
+    ($($method:ident $(($($arg:ident: $ty:ty),+))?),+ $(,)?) => {
+        $(
+            fn $method<V>(
+                self,
+                $($($arg: $ty,)+)?
+                visitor: V,
+            ) -> Result<V::Value, Self::Error>
+            where
+                V: serde::de::Visitor<'de>,
+            {
+                self.inner.$method($($($arg,)+)? visitor)
+            }
+        )+
+    };
+}
+
+impl<'de, D> serde::Deserializer<'de> for SpyDeserializer<D>
+where
+    D: serde::Deserializer<'de>,
+{
+    type Error = D::Error;
+
+    forward_spy_deserialize!(
+        deserialize_any,
+        deserialize_bool,
+        deserialize_i8,
+        deserialize_i16,
+        deserialize_i32,
+        deserialize_i64,
+        deserialize_i128,
+        deserialize_u8,
+        deserialize_u16,
+        deserialize_u32,
+        deserialize_u64,
+        deserialize_u128,
+        deserialize_f32,
+        deserialize_f64,
+        deserialize_char,
+        deserialize_str,
+        deserialize_string,
+        deserialize_bytes,
+        deserialize_byte_buf,
+        deserialize_option,
+        deserialize_unit,
+        deserialize_seq,
+        deserialize_map,
+        deserialize_identifier,
+    );
+
+    fn deserialize_unit_struct<V>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_unit_struct(name, visitor)
+    }
+
+    fn deserialize_newtype_struct<V>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_newtype_struct(name, visitor)
+    }
+
+    fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_tuple(len, visitor)
+    }
+
+    fn deserialize_tuple_struct<V>(
+        self,
+        name: &'static str,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_tuple_struct(name, len, visitor)
+    }
+
+    fn deserialize_struct<V>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        match self.mode {
+            ProbeMode::Root | ProbeMode::Camera => self.inner.deserialize_map(SpyVisitor {
+                visitor,
+                state: self.state,
+                mode: self.mode,
+            }),
+            _ => self.inner.deserialize_struct(name, fields, visitor),
+        }
+    }
+
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_enum(name, variants, visitor)
+    }
+
+    fn deserialize_ignored_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        if self.mode == ProbeMode::CaptureAspect {
+            let value = serde_json::Value::deserialize(self.inner)?;
+            self.state.borrow_mut().aspect_ratio_exact = Some(value);
+            visitor.visit_unit()
+        } else {
+            self.inner.deserialize_ignored_any(visitor)
+        }
+    }
+
+    fn is_human_readable(&self) -> bool {
+        self.inner.is_human_readable()
+    }
+}
+
+struct SpyVisitor<V> {
+    visitor: V,
+    state: Rc<RefCell<MigrationProbe>>,
+    mode: ProbeMode,
+}
+
+impl<'de, V> serde::de::Visitor<'de> for SpyVisitor<V>
+where
+    V: serde::de::Visitor<'de>,
+{
+    type Value = V::Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.visitor.expecting(formatter)
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        self.visitor.visit_map(SpyMapAccess {
+            inner: map,
+            state: self.state,
+            mode: self.mode,
+            pending: PendingValue::None,
+        })
+    }
+}
+
+struct SpyMapAccess<M> {
+    inner: M,
+    state: Rc<RefCell<MigrationProbe>>,
+    mode: ProbeMode,
+    pending: PendingValue,
+}
+
+impl<'de, M> serde::de::MapAccess<'de> for SpyMapAccess<M>
+where
+    M: serde::de::MapAccess<'de>,
+{
+    type Error = M::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        let Some(key) = self.inner.next_key::<String>()? else {
+            self.pending = PendingValue::None;
+            return Ok(None);
+        };
+        let mut state = self.state.borrow_mut();
+        match self.mode {
+            ProbeMode::Root => match key.as_str() {
+                "screenMotionBlur" => {
+                    state.screen_motion_blur = true;
+                    self.pending = PendingValue::None;
+                }
+                "camera" => {
+                    self.pending = PendingValue::Camera;
+                }
+                EXACT_ASPECT_RATIO_KEY => {
+                    state.invalid |= state.saw_aspect_ratio_exact;
+                    state.saw_aspect_ratio_exact = true;
+                    self.pending = PendingValue::CaptureAspect;
+                }
+                _ => {
+                    self.pending = PendingValue::None;
+                }
+            },
+            ProbeMode::Camera => {
+                match key.as_str() {
+                    "zoom_size" => state.camera_zoom_size = true,
+                    "advanced_shadow" => state.camera_advanced_shadow = true,
+                    "rounding_type" => state.camera_rounding_type = true,
+                    _ => {}
+                }
+                self.pending = PendingValue::None;
+            }
+            _ => {
+                self.pending = PendingValue::None;
+            }
+        }
+        drop(state);
+        Ok(Some(seed.deserialize(
+            serde::de::value::StringDeserializer::<M::Error>::new(key),
+        )?))
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        let mode = match std::mem::take(&mut self.pending) {
+            PendingValue::Camera => ProbeMode::Camera,
+            PendingValue::CaptureAspect => ProbeMode::CaptureAspect,
+            PendingValue::None => ProbeMode::None,
+        };
+        self.inner.next_value_seed(WrappedSeed {
+            seed,
+            state: Rc::clone(&self.state),
+            mode,
+        })
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.inner.size_hint()
+    }
+}
+
+struct WrappedSeed<S> {
+    seed: S,
+    state: Rc<RefCell<MigrationProbe>>,
+    mode: ProbeMode,
+}
+
+impl<'de, S> serde::de::DeserializeSeed<'de> for WrappedSeed<S>
+where
+    S: serde::de::DeserializeSeed<'de>,
+{
+    type Value = S::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match self.mode {
+            ProbeMode::None => self.seed.deserialize(deserializer),
+            mode => self.seed.deserialize(SpyDeserializer {
+                inner: deserializer,
+                state: self.state,
+                mode,
+            }),
+        }
+    }
 }
 
 impl Default for ProjectConfiguration {
@@ -4354,7 +4638,9 @@ impl ProjectConfiguration {
     }
 
     pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
-        Self::read_file_with_source(project_path, allow_writes).map(|(config, _)| config)
+        let config_path = project_path.join("project-config.json");
+        let bytes = std::fs::read(&config_path)?;
+        Self::read_file_bytes(project_path, &bytes, allow_writes).map(|(config, _)| config)
     }
 
     pub(crate) fn read_file_with_source(
@@ -4362,36 +4648,79 @@ impl ProjectConfiguration {
         allow_writes: bool,
     ) -> std::io::Result<(Self, Vec<u8>)> {
         let config_path = project_path.join("project-config.json");
+        let bytes = std::fs::read(&config_path)?;
+        let (config, migrated) = Self::read_file_bytes(project_path, &bytes, allow_writes)?;
+        let source = if migrated {
+            std::fs::read(&config_path)?
+        } else {
+            bytes
+        };
+        Ok((config, source))
+    }
+
+    pub fn load_from_bytes(project_path: &Path, bytes: &[u8]) -> std::io::Result<Self> {
+        Self::read_file_bytes(project_path, bytes, true).map(|(config, _)| config)
+    }
+
+    pub fn load_from_bytes_with_source(
+        project_path: &Path,
+        bytes: Vec<u8>,
+    ) -> std::io::Result<(Self, Vec<u8>)> {
+        let (config, migrated) = Self::read_file_bytes(project_path, &bytes, true)?;
+        let source = if migrated {
+            std::fs::read(project_path.join("project-config.json"))?
+        } else {
+            bytes
+        };
+        Ok((config, source))
+    }
+
+    fn read_file_bytes(
+        project_path: &Path,
+        bytes: &[u8],
+        allow_writes: bool,
+    ) -> std::io::Result<(Self, bool)> {
+        let config_path = project_path.join("project-config.json");
         let keep_unreadable = |bytes: &[u8]| {
             if allow_writes {
                 keep_unreadable_config(&config_path, bytes);
             }
         };
-        let config_str = String::from_utf8(std::fs::read(&config_path)?).map_err(|error| {
-            keep_unreadable(error.as_bytes());
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())
-        })?;
-        let migration_keys = serde_json::from_str::<MigrationKeys>(&config_str).ok();
-        let missing_screen_motion_blur = migration_keys
-            .as_ref()
-            .is_some_and(|keys| !keys.screen_motion_blur);
-        let needs_camera_migration = migration_keys
-            .as_ref()
-            .and_then(|keys| keys.camera.as_ref())
-            .is_some_and(|camera| {
-                camera.zoom_size || camera.advanced_shadow || camera.rounding_type
-            });
-        let mut config: Self = serde_json::from_str(&config_str).map_err(|error| {
-            keep_unreadable(config_str.as_bytes());
+        if let Err(error) = std::str::from_utf8(bytes) {
+            keep_unreadable(bytes);
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+        }
+        let state = Rc::new(RefCell::new(MigrationProbe::default()));
+        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+        let mut config = <Self as Deserialize>::deserialize(SpyDeserializer {
+            inner: &mut deserializer,
+            state: Rc::clone(&state),
+            mode: ProbeMode::Root,
+        })
+        .map_err(|error| {
+            keep_unreadable(bytes);
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
-        if let Some(exact) = migration_keys
-            .as_ref()
-            .and_then(|keys| keys.aspect_ratio_exact.clone())
-            .and_then(|value| serde_json::from_value::<AspectRatio>(value).ok())
+        deserializer.end().map_err(|error| {
+            keep_unreadable(bytes);
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+        })?;
+        let probe = state.borrow();
+        let valid = !probe.invalid;
+        let missing_screen_motion_blur = valid && !probe.screen_motion_blur;
+        let needs_camera_migration = valid
+            && (probe.camera_zoom_size
+                || probe.camera_advanced_shadow
+                || probe.camera_rounding_type);
+        if valid
+            && let Some(exact) = probe
+                .aspect_ratio_exact
+                .clone()
+                .and_then(|value| serde_json::from_value::<AspectRatio>(value).ok())
         {
             config.aspect_ratio = Some(exact);
         }
+        drop(probe);
         let cursor_motion_blur = config.cursor.motion_blur.clamp(0.0, 1.0);
         let screen_motion_blur = config.screen_motion_blur.clamp(0.0, 1.0);
         let needs_motion_blur_clamp = (config.cursor.motion_blur - cursor_motion_blur).abs()
@@ -4451,7 +4780,7 @@ impl ProjectConfiguration {
         }
 
         config.validate().map_err(|error| {
-            keep_unreadable(config_str.as_bytes());
+            keep_unreadable(bytes);
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
 
@@ -4474,12 +4803,7 @@ impl ProjectConfiguration {
             }
         }
 
-        let source = if migrated {
-            std::fs::read(&config_path)?
-        } else {
-            config_str.into_bytes()
-        };
-        Ok((config, source))
+        Ok((config, migrated))
     }
 
     /// The project file's JSON. A ratio older versions do not know goes in
@@ -4498,6 +4822,20 @@ impl ProjectConfiguration {
         }
     }
 
+    fn write_file_json<W: std::io::Write>(&self, writer: W) -> Result<(), serde_json::Error> {
+        match &self.aspect_ratio {
+            Some(ratio) if !ratio.is_legacy() => {
+                let mut value = serde_json::to_value(self)?;
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
+                    object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
+                }
+                serde_json::to_writer_pretty(writer, &value)
+            }
+            _ => serde_json::to_writer_pretty(writer, self),
+        }
+    }
+
     pub fn write(&self, project_path: impl AsRef<Path>) -> Result<(), std::io::Error> {
         self.validate()
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -4507,9 +4845,11 @@ impl ProjectConfiguration {
         let temp_path = tempfile::TempPath::from_path(
             project_path.join(format!(".project-config-{}.json.tmp", uuid::Uuid::new_v4())),
         );
-        let config = self.to_file_json()?;
         let mut file = std::fs::File::create(&temp_path)?;
-        file.write_all(config.as_bytes())?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut file);
+        self.write_file_json(&mut writer)?;
+        writer.flush()?;
+        drop(writer);
         file.sync_all()?;
         drop(file);
 
@@ -4738,6 +5078,80 @@ mod tests {
             "known ratios write exactly as before"
         );
         assert!(!classic.to_file_json().unwrap().contains("aspectRatioExact"));
+    }
+
+    #[test]
+    fn single_pass_load_matches_duplicate_aspect_ratio_key_handling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project-config.json");
+        std::fs::write(
+            &path,
+            r#"{"aspectRatio":"wide","aspectRatioExact":"threeByTwo","screenMotionBlur":1.0}"#,
+        )
+        .unwrap();
+        let config = ProjectConfiguration::load(dir.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&config.aspect_ratio).unwrap(),
+            serde_json::json!("threeByTwo")
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"aspectRatio":"wide","aspectRatioExact":"threeByTwo","aspectRatioExact":"fourByFive","screenMotionBlur":1.0}"#,
+        )
+        .unwrap();
+        let config = ProjectConfiguration::load(dir.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&config.aspect_ratio).unwrap(),
+            serde_json::json!("wide")
+        );
+
+        let bytes = br#"{"aspectRatio":"tall","screenMotionBlur":0.25}"#;
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = ProjectConfiguration::load_from_bytes(dir.path(), bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(ProjectConfiguration::load(dir.path()).unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn exact_aspect_ratio_file_json_keeps_every_serialized_field() {
+        let mut config = ProjectConfiguration::for_new_project();
+        config.aspect_ratio = Some(AspectRatio::ThreeByTwo);
+        config.background.padding = 18.0;
+        config.markers = vec![TimelineMarker::new(0, 2.5)];
+        config.set_overlay_order(vec![
+            OverlayTrack {
+                kind: OverlayTrackKind::Shape,
+                track: 1,
+            },
+            OverlayTrack {
+                kind: OverlayTrackKind::Text,
+                track: 0,
+            },
+        ]);
+        config.audio_visuals = Some(Box::new(AudioVisualsConfiguration::default()));
+        config.camera_picture = Some("content/camera.png".into());
+        let json = config.to_file_json().unwrap();
+        let actual: Value = serde_json::from_str(&json).unwrap();
+        let mut expected = serde_json::to_value(&config).unwrap();
+        expected["aspectRatio"] = serde_json::json!("classic");
+        expected["aspectRatioExact"] = serde_json::json!("threeByTwo");
+        assert_eq!(actual, expected);
+        assert_eq!(json, serde_json::to_string_pretty(&expected).unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        config.write(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("project-config.json")).unwrap(),
+            json
+        );
+        let reloaded = ProjectConfiguration::load(dir.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reloaded).unwrap(),
+            serde_json::to_value(&config).unwrap()
+        );
     }
 
     #[test]
