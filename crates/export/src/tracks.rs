@@ -1140,6 +1140,7 @@ pub(crate) fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
 
 struct WavWriter {
     file: BufWriter<File>,
+    pcm: Vec<[u8; 3]>,
     frames: u64,
 }
 
@@ -1153,6 +1154,7 @@ impl WavWriter {
             .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
         let mut writer = Self {
             file: BufWriter::with_capacity(1 << 20, file),
+            pcm: Vec::new(),
             frames: 0,
         };
         writer.header(0)?;
@@ -1165,11 +1167,11 @@ impl WavWriter {
     }
 
     fn write(&mut self, interleaved: &[f32]) -> Result<(), String> {
-        let mut bytes = Vec::with_capacity(interleaved.len() * 3);
-        for sample in interleaved {
-            bytes.extend_from_slice(&pcm24(*sample));
-        }
-        self.file.write_all(&bytes).map_err(io_error)?;
+        self.pcm.clear();
+        self.pcm.extend(interleaved.iter().copied().map(pcm24));
+        self.file
+            .write_all(self.pcm.as_flattened())
+            .map_err(io_error)?;
         self.frames += (interleaved.len() / usize::from(WAV_CHANNELS)) as u64;
         Ok(())
     }
@@ -1178,8 +1180,11 @@ impl WavWriter {
         if frames == 0 {
             return Ok(());
         }
-        let bytes = vec![0u8; frames * usize::from(WAV_CHANNELS * WAV_BYTES_PER_SAMPLE)];
-        self.file.write_all(&bytes).map_err(io_error)?;
+        self.pcm.clear();
+        self.pcm.resize(frames * usize::from(WAV_CHANNELS), [0; 3]);
+        self.file
+            .write_all(self.pcm.as_flattened())
+            .map_err(io_error)?;
         self.frames += frames as u64;
         Ok(())
     }
@@ -1420,14 +1425,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.wav");
         let mut wav = WavWriter::create(&path).unwrap();
-        wav.write(&[0.5, -0.5, 0.25, -0.25]).unwrap();
+        let samples = [0.5, -0.5, 0.25, -0.25];
+        wav.write(&samples).unwrap();
         wav.write_silence(3).unwrap();
+        wav.write(&[-1.5, 1.5]).unwrap();
         wav.finish().unwrap();
+
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(bytes.len(), 44 + 5 * 6);
-        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 30);
-        assert_eq!(&bytes[44..47], &pcm24(0.5));
-        assert!(bytes[44 + 12..].iter().all(|byte| *byte == 0));
+        let expected = samples
+            .into_iter()
+            .chain([0.0; 6])
+            .chain([-1.5, 1.5])
+            .flat_map(pcm24)
+            .collect::<Vec<_>>();
+        assert_eq!(&bytes[..44], &wav_header(48_000, 36));
+        assert_eq!(&bytes[44..], expected);
     }
 
     #[test]
