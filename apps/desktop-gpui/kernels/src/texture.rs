@@ -1,6 +1,5 @@
 const NOISE_OCTAVES: usize = 4;
 
-/// Per-octave x terms, one entry per texture column.
 struct NoiseColumns {
     left: Vec<u32>,
     right: Vec<u32>,
