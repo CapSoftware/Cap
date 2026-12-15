@@ -396,6 +396,7 @@ describe("runLoomImport", () => {
 		for (const [copy, removed] of [
 			["loom-lost-hole", `${LOOM_ID}-video-bitrate4000-1.ts`],
 			["loom-lost-audio", `${LOOM_ID}-audio-1.ts`],
+			["loom-lost-audio-hole", `${LOOM_ID}-audio-1.ts`],
 		] as const) {
 			const target = join(root, copy, LOOM_RESOURCE);
 			await cp(lostHls, target, { recursive: true });
@@ -853,7 +854,11 @@ describe("runLoomImport", () => {
 	});
 
 	test("keeps the playlist error when rebuilt Loom segments have a hole", async () => {
-		for (const copy of ["loom-lost-hole", "loom-lost-audio"]) {
+		for (const copy of [
+			"loom-lost-hole",
+			"loom-lost-audio",
+			"loom-lost-audio-hole",
+		]) {
 			const job = await run(
 				request(
 					copy,
