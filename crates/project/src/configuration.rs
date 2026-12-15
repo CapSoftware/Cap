@@ -3046,21 +3046,52 @@ impl TimelineConfiguration {
     /// end rather than at every boundary. A window opens where its clip's
     /// incoming transition starts and closes where the next transition
     /// starts, matching the frame mapping above.
-    fn hidden_cursor_windows(&self) -> (Vec<(f64, f64)>, f64) {
-        let mut windows: Vec<(f64, f64)> = Vec::new();
+    /// The one walk over the clips that hide the cursor. Runs that touch are
+    /// merged, and each finished run goes to `visit`, which returns whether to
+    /// keep walking. Returns the gapless end of the clips, or `None` when
+    /// `visit` stopped the walk early. The visibility lookup and the window
+    /// list both read runs from here so they cannot disagree about where a run
+    /// starts and ends.
+    fn walk_hidden_cursor_runs(&self, mut visit: impl FnMut((f64, f64)) -> bool) -> Option<f64> {
         let mut segment_start = 0.0;
+        let mut run: Option<(f64, f64)> = None;
         for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
             let next_duration = transition.map_or(0.0, |transition| transition.duration);
             let end = segment_start + segment.duration() - next_duration;
             if segment.hides_cursor() {
-                match windows.last_mut() {
-                    Some(last) if (last.1 - segment_start).abs() < 1e-9 => last.1 = end,
-                    _ => windows.push((segment_start, end)),
-                }
+                run = match run {
+                    Some((start, run_end)) if (run_end - segment_start).abs() < 1e-9 => {
+                        Some((start, end))
+                    }
+                    previous => {
+                        if let Some(previous) = previous
+                            && !visit(previous)
+                        {
+                            return None;
+                        }
+                        Some((segment_start, end))
+                    }
+                };
             }
             segment_start = end;
         }
-        (windows, segment_start)
+        if let Some(run) = run
+            && !visit(run)
+        {
+            return None;
+        }
+        Some(segment_start)
+    }
+
+    fn hidden_cursor_windows(&self) -> (Vec<(f64, f64)>, f64) {
+        let mut windows: Vec<(f64, f64)> = Vec::new();
+        let total = self
+            .walk_hidden_cursor_runs(|run| {
+                windows.push(run);
+                true
+            })
+            .unwrap_or_else(|| self.clips_duration());
+        (windows, total)
     }
 
     /// 0..1 multiplier for the cursor (and its click ripples) at an output
@@ -3074,37 +3105,17 @@ impl TimelineConfiguration {
         }
         let holds = self.hold_windows_inline();
         let time = output_time - held_time_before(holds.as_slice(), output_time);
-        let mut segment_start = 0.0;
-        let mut run: Option<(f64, f64)> = None;
-        for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
-            let next_duration = transition.map_or(0.0, |transition| transition.duration);
-            let end = segment_start + segment.duration() - next_duration;
-            if segment.hides_cursor() {
-                run = match run {
-                    Some((start, run_end)) if (run_end - segment_start).abs() < 1e-9 => {
-                        Some((start, end))
-                    }
-                    previous => {
-                        if let Some(window) =
-                            previous.filter(|(start, end)| time >= *start && time < *end)
-                        {
-                            return cursor_fade(time, window, self.clips_duration());
-                        }
-                        if segment_start > time {
-                            return 1.0;
-                        }
-                        Some((segment_start, end))
-                    }
-                };
-            } else if run.is_none() && segment_start > time {
-                return 1.0;
+        let mut hidden: Option<(f64, f64)> = None;
+        self.walk_hidden_cursor_runs(|(start, end)| {
+            if time >= start && time < end {
+                hidden = Some((start, end));
+                return false;
             }
-            segment_start = end;
-        }
-        run.filter(|(start, end)| time >= *start && time < *end)
-            .map_or(1.0, |window| {
-                cursor_fade(time, window, self.clips_duration())
-            })
+            start <= time
+        });
+        hidden.map_or(1.0, |window| {
+            cursor_fade(time, window, self.clips_duration())
+        })
     }
 
     pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
