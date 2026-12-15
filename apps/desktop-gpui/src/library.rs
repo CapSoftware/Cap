@@ -2102,6 +2102,39 @@ fn is_bundle_display(path: &Path) -> bool {
             .is_some_and(|name| name == "screenshots")
 }
 
+type FlatThumbnails = std::collections::HashMap<u64, Vec<u128>>;
+
+fn flat_thumbnails(root: &Path) -> FlatThumbnails {
+    let mut old = FlatThumbnails::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return old;
+    };
+    let size = format!("-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((hash, version)) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".jpg"))
+            .and_then(|name| name.split_once(&size))
+        else {
+            continue;
+        };
+        let Ok(key) = u64::from_str_radix(hash, 16) else {
+            continue;
+        };
+        let Ok(value) = u128::from_str_radix(version, 16) else {
+            continue;
+        };
+        if hash == format!("{key:016x}")
+            && version == format!("{value:x}")
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            old.entry(key).or_default().push(value);
+        }
+    }
+    old
+}
+
 /// One cache entry for a downscaled thumbnail: `<dir>/<prefix>-<version>.jpg`.
 ///
 /// The source's version (mtime plus length) is baked into the file name, so
@@ -2133,14 +2166,52 @@ impl CacheSlot {
                 version,
             });
         }
-        Some(Self {
-            dir: thumbnail_cache_dir(),
-            prefix: format!(
-                "{:016x}-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}",
-                fnv1a64(source.to_string_lossy().as_bytes())
-            ),
+        // Index the old flat cache once, but only move a key when it's used.
+        // Moving thousands of files at startup would stall the first cards.
+        static FLAT: std::sync::OnceLock<std::sync::Mutex<FlatThumbnails>> =
+            std::sync::OnceLock::new();
+        let root = thumbnail_cache_dir();
+        let flat = FLAT.get_or_init(|| std::sync::Mutex::new(flat_thumbnails(&root)));
+        let hash = fnv1a64(source.to_string_lossy().as_bytes());
+        Self::shared(&root, flat, hash, version)
+    }
+
+    fn shared(
+        root: &Path,
+        flat: &std::sync::Mutex<FlatThumbnails>,
+        hash: u64,
+        version: u128,
+    ) -> Option<Self> {
+        let dir = root.join(format!("{:02x}", hash & 0xff));
+        if dir
+            .symlink_metadata()
+            .is_ok_and(|metadata| !metadata.is_dir())
+        {
+            return None;
+        }
+        let slot = Self {
+            dir,
+            prefix: format!("{hash:016x}-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}"),
             version,
-        })
+        };
+        // A concurrent redaction sweep must see all versions, including
+        // any that another decode worker is still moving out of the root.
+        let mut flat = flat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(versions) = flat.remove(&hash) {
+            for old in versions {
+                let name = format!("{}-{old:x}.jpg", slot.prefix);
+                let source = root.join(&name);
+                let target = slot.dir.join(name);
+                if target.is_file() {
+                    let _ = std::fs::remove_file(source);
+                } else if std::fs::create_dir_all(&slot.dir).is_ok() {
+                    let _ = std::fs::rename(source, target);
+                }
+            }
+        }
+        Some(slot)
     }
 
     /// A shared-dir slot under an explicit key -- the wallpaper tiles use
@@ -2175,6 +2246,17 @@ impl CacheSlot {
     /// half-written file a parallel reader sees fails its JPEG decode and
     /// falls through to a fresh decode-and-store.
     pub fn store(&self, rgba: &image::RgbaImage) {
+        self.store_if_current(rgba, None);
+    }
+
+    fn publish_lock(&self) -> std::sync::MutexGuard<'static, ()> {
+        static LOCKS: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+        LOCKS[fnv1a64(self.prefix.as_bytes()) as usize % LOCKS.len()]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn store_if_current(&self, rgba: &image::RgbaImage, source: Option<&Path>) {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
@@ -2183,6 +2265,12 @@ impl CacheSlot {
         else {
             return;
         };
+        // An older decode can finish after a redaction. Recheck the source
+        // under the same lock as invalidation, before publishing any pixels.
+        let _guard = source.map(|_| self.publish_lock());
+        if source.is_some_and(|path| source_version(path) != Some(self.version)) {
+            return;
+        }
         let file = self.file();
         // The prefix keeps two same-version slots (wallpapers installed in one
         // copy) from interleaving writes into one tmp file.
@@ -2231,7 +2319,10 @@ impl CacheSlot {
 /// version: an image rewritten in place leaves none of its old pixels behind.
 pub(crate) fn drop_cached_thumbnails(source: &Path) {
     if let Some(slot) = CacheSlot::for_source(source) {
-        slot.remove_stale_variants(&slot.file());
+        let _guard = slot.publish_lock();
+        if source_version(source) == Some(slot.version) {
+            slot.remove_stale_variants(&slot.file());
+        }
     }
 }
 
@@ -2321,7 +2412,7 @@ pub fn thumbnail_rgba(path: &Path) -> Option<image::RgbaImage> {
     };
 
     if let Some(cache) = &cache {
-        cache.store(&rgba);
+        cache.store_if_current(&rgba, Some(path));
     }
     Some(rgba)
 }
@@ -5892,6 +5983,64 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn shared_thumbnails_move_only_the_requested_key_and_sweep_older_edits() {
+        let root = temp_dir("flat-shared");
+        let name = |key: u64, version: u128| {
+            format!("{key:016x}-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}-{version:x}.jpg")
+        };
+        let old = root.join(name(7, 1));
+        let current = root.join(name(7, 2));
+        let neighbor = root.join(name(263, 1));
+        let other = root.join(name(8, 1));
+        let unrelated = root.join("wallpaper-a-128-a.jpg");
+        let lookalike = root.join(format!("{}a.jpg", name(7, 1)));
+        for path in [&old, &current, &neighbor, &other, &unrelated, &lookalike] {
+            std::fs::write(path, b"legacy").unwrap();
+        }
+        let flat = std::sync::Mutex::new(flat_thumbnails(&root));
+        let slot = CacheSlot::shared(&root, &flat, 7, 2).unwrap();
+        assert_eq!(std::fs::read(slot.file()).unwrap(), b"legacy");
+        assert!(!old.exists() && !current.exists());
+        assert!(neighbor.exists() && other.exists());
+        let same = CacheSlot::shared(&root, &flat, 263, 1).unwrap();
+        let different = CacheSlot::shared(&root, &flat, 8, 1).unwrap();
+        assert_eq!(same.dir, slot.dir);
+        assert_ne!(different.dir, slot.dir);
+        slot.remove_stale_variants(&slot.file());
+        assert!(!slot.dir.join(name(7, 1)).exists());
+        for path in [
+            slot.file(),
+            same.file(),
+            different.file(),
+            unrelated,
+            lookalike,
+        ] {
+            assert!(path.is_file());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_thumbnails_reject_a_late_decode_after_redaction() {
+        let root = temp_dir("late-decode");
+        let path = root.join("edited.png");
+        std::fs::write(&path, b"original").unwrap();
+        let flat = std::sync::Mutex::new(FlatThumbnails::new());
+        let slot = || CacheSlot::shared(&root, &flat, 42, source_version(&path).unwrap()).unwrap();
+        let first = slot();
+        let image = image::RgbaImage::new(8, 8);
+        first.store_if_current(&image, Some(&path));
+        assert!(first.file().is_file());
+        std::fs::write(&path, b"redacted pixels").unwrap();
+        let fresh = slot();
+        fresh.store_if_current(&image, Some(&path));
+        first.store_if_current(&image, Some(&path));
+        assert!(!first.file().exists());
+        assert!(fresh.file().is_file());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
