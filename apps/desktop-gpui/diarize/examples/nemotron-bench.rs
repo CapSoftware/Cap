@@ -7,12 +7,18 @@ use std::time::{Duration, Instant};
 use cap_diarize::Track;
 use cap_diarize::nemotron::{NemoRunner, OnnxNemotron, Schedule};
 
+#[cfg(unix)]
 fn process_cpu() -> Duration {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
     assert_eq!(result, 0);
     let time = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
     time(usage.ru_utime) + time(usage.ru_stime)
+}
+
+#[cfg(not(unix))]
+fn process_cpu() -> Duration {
+    Duration::ZERO
 }
 
 fn segment(start_ms: u64, samples: usize, track: u64) -> Vec<f32> {
