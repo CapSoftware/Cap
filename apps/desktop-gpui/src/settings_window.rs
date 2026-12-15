@@ -5486,7 +5486,15 @@ impl SettingsWindow {
         )
     }
 
-    /// `UpdatesSection` -- `updateChannel`.
+    fn set_update_policy(&mut self, value: UpdateDownloadPolicy, cx: &mut Context<Self>) {
+        if self.settings.update_download_policy == value {
+            return;
+        }
+        self.settings.update_download_policy = value;
+        self.write_enum("updateDownloadPolicy", value, cx);
+        crate::updates::update_download_policy_changed(self.settings.update_download_policy, cx);
+    }
+
     fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let current = self.settings.update_channel;
@@ -5502,7 +5510,7 @@ impl SettingsWindow {
             vec![
                 ui::SegmentOption::new(
                     tr::settings::general::updates::download_policy::auto(),
-                    current_policy == UpdateDownloadPolicy::Auto,
+                    current_policy.downloads_automatically(),
                 ),
                 ui::SegmentOption::new(
                     tr::settings::general::updates::download_policy::manual(),
@@ -5514,18 +5522,14 @@ impl SettingsWindow {
                 ),
             ],
             cx,
-            |this, index, cx| {
+            move |this, index, cx| {
                 let value = match index {
+                    0 if current_policy.downloads_automatically() => return,
                     0 => UpdateDownloadPolicy::Auto,
                     1 => UpdateDownloadPolicy::Manual,
                     _ => UpdateDownloadPolicy::Never,
                 };
-                if this.settings.update_download_policy == value {
-                    return;
-                }
-                this.settings.update_download_policy = value;
-                this.write_enum("updateDownloadPolicy", value, cx);
-                crate::updates::update_download_policy_changed(value, cx);
+                this.set_update_policy(value, cx);
             },
         );
         let channel =
@@ -5545,6 +5549,34 @@ impl SettingsWindow {
                 Some(tr::settings::general::updates::download_policy::description()),
                 policy.into_any_element(),
             ))
+            .when(crate::updates::supports_auto_install(), |body| {
+                let enabled = current_policy == UpdateDownloadPolicy::AutoInstall;
+                let label = tr::settings::general::updates::auto_install::label();
+                body.child(ui::Card::settings_divider(&theme)).child(
+                    self.setting_row(
+                        label,
+                        Some(tr::settings::general::updates::auto_install::description()),
+                        tag_debug(
+                            "auto-install-updates",
+                            self.toggle(
+                                "auto-install-updates",
+                                label,
+                                enabled,
+                                cx,
+                                move |this, cx| {
+                                    let policy = if enabled {
+                                        UpdateDownloadPolicy::Auto
+                                    } else {
+                                        UpdateDownloadPolicy::AutoInstall
+                                    };
+                                    this.set_update_policy(policy, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                    ),
+                )
+            })
             .child(ui::Card::settings_divider(&theme))
             .child(self.setting_row(
                 tr::settings::general::updates::channel::label(),
@@ -6999,3 +7031,5 @@ fn schedule_settings_scroll_y(page: Page, page_scroll: &ScrollHandle, y: f32, wi
 pub(crate) mod recording_action_tests;
 #[cfg(test)]
 mod screenshot_settings_tests;
+#[cfg(all(test, not(target_os = "linux")))]
+mod update_tests;

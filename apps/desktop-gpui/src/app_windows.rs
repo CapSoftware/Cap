@@ -801,6 +801,47 @@ pub(crate) fn remove_popup_window_chrome(native: Option<platform::NativeWindow>,
         .detach();
 }
 
+pub(crate) fn capture_in_flight(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    if STOP_RELEASE_WAIT.load(std::sync::atomic::Ordering::Acquire)
+        || cx
+            .try_global::<AppWindows>()
+            .is_some_and(|windows| windows.visible_capture.is_some())
+    {
+        return true;
+    }
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows.main_hidden_for_picker
+            || windows.editor_hidden_for_picker.is_some()
+            || !windows.overlays.is_empty()
+            || windows.controls.is_some()
+            || windows.mode_select.is_some()
+            || preparing_recording(cx)
+            || clean_capture_owned(cx)
+    }) || crate::target_overlay::TargetSelect::armed(cx)
+        || crate::all_in_one::active(cx)
+        || crate::capture_overlay::countdown(cx).is_some()
+        || crate::scrolling_capture::capture_pending(cx)
+        || crate::text_capture::is_pending()
+}
+
+pub(crate) fn only_hidden_main(cx: &mut App) -> bool {
+    let Some(windows) = cx.try_global::<AppWindows>() else {
+        return false;
+    };
+    let main = windows.main;
+    windows.deleting_editors.is_empty()
+        && !crate::pinned_screenshots::has_pins(cx)
+        && matches!(cx.windows().as_slice(), [window] if window.window_id() == main.window_id())
+        && main
+            .update(cx, |_, window, _| {
+                !window.has_active_prompt()
+                    && !main_window_on_screen(window)
+                    && !platform::window_is_minimized(window)
+            })
+            .unwrap_or(false)
+}
+
 pub(crate) fn export_in_flight(cx: &App) -> bool {
     if !cx.has_global::<AppWindows>() {
         return false;

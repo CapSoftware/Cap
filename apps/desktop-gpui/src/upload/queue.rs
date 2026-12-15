@@ -763,6 +763,7 @@ struct Job {
 struct Manager<B> {
     backend: B,
     jobs: tokio::sync::Mutex<HashMap<PathBuf, Job>>,
+    activity: Arc<tokio::sync::RwLock<()>>,
     stopping: AtomicBool,
     wake: tokio::sync::Notify,
     confirmation_timeout: Duration,
@@ -775,6 +776,7 @@ impl<B: UploadBackend> Manager<B> {
         Self {
             backend,
             jobs: tokio::sync::Mutex::new(HashMap::new()),
+            activity: Arc::default(),
             stopping: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
             confirmation_timeout,
@@ -909,7 +911,9 @@ impl<B: UploadBackend> Manager<B> {
         };
         let manager = self.clone();
         let path = canonical.clone();
+        let activity = self.activity.clone().read_owned().await;
         let task = tokio::spawn(async move {
+            let _activity = activity;
             manager.run_job(path, owned, state, cancelled).await;
         });
         jobs.insert(
@@ -1155,11 +1159,16 @@ fn manager() -> &'static Arc<Manager<LiveBackend>> {
     MANAGER.get_or_init(|| Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT)))
 }
 
+pub(crate) fn pause_if_idle() -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+    manager().activity.clone().try_write_owned().ok()
+}
+
 pub(crate) async fn enqueue(
     project: PathBuf,
     upload: InstantUpload,
     preserve_local: bool,
 ) -> Result<(), String> {
+    let _activity = manager().activity.read().await;
     manager().admit(project, upload, preserve_local).await
 }
 
@@ -1297,6 +1306,9 @@ impl Manager<LiveBackend> {
                 if !state.pending(now(), auth_changed) {
                     continue;
                 }
+                let Ok(_activity) = self.activity.try_read() else {
+                    return;
+                };
                 let result = self.resume(project.clone(), state.clone(), ownership).await;
                 if let Err(error) = result {
                     tracing::warn!(%error, "Upload resume deferred");
@@ -1450,6 +1462,7 @@ pub(crate) fn status(
 }
 
 pub(crate) async fn retry(project: PathBuf) -> Result<(), String> {
+    let _activity = manager().activity.read().await;
     let canonical = project.canonicalize().map_err(|error| error.to_string())?;
     cap_recording::instant_video::ensure_finished(&canonical.join("content"))?;
     manager().cancel(&canonical).await;
@@ -1915,12 +1928,14 @@ mod tests {
         .unwrap()
         .unwrap();
         manager.backend.started.notified().await;
+        assert!(manager.activity.try_write().is_err());
         fixture.assert_retained();
         assert!(matches!(
             UploadLock::acquire(&fixture.project()),
             Err(UploadLockError::Busy)
         ));
         manager.shutdown().await;
+        assert!(manager.activity.try_write().is_ok());
         fixture.assert_retained();
         let state = fixture.state();
         assert_eq!(state.phase, UploadPhase::Uploading);

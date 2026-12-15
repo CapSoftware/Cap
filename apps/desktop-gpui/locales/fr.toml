@@ -1672,6 +1672,10 @@ checking = "Recherche de mises à jour…"
 downloading = "Téléchargement de la mise à jour…"
 restart = "Redémarrer pour mettre à jour…"
 
+[settings.general.updates.auto_install]
+description = "Cap télécharge les mises à jour et redémarre en arrière-plan une fois toutes les fenêtres fermées et les tâches terminées."
+label = "Installer les mises à jour automatiquement"
+
 [settings.general.updates.download_policy]
 auto = "Automatique"
 description = "Choisissez si Cap télécharge les mises à jour automatiquement."

@@ -1672,6 +1672,10 @@ checking = "Suche nach Updates…"
 downloading = "Update wird geladen…"
 restart = "Zum Aktualisieren neu starten…"
 
+[settings.general.updates.auto_install]
+description = "Cap lädt Updates herunter und startet im Hintergrund neu, sobald alle Fenster geschlossen und alle Aufgaben erledigt sind."
+label = "Updates automatisch installieren"
+
 [settings.general.updates.download_policy]
 auto = "Automatisch"
 description = "Wählen Sie, ob Cap Updates automatisch herunterlädt."

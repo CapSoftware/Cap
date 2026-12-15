@@ -583,6 +583,14 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (tr::settings::general::updates::title(), "Updates".into()),
         (
+            tr::settings::general::updates::auto_install::label(),
+            "Install updates automatically".into(),
+        ),
+        (
+            tr::settings::general::updates::auto_install::description(),
+            "Cap downloads updates and restarts in the background once all windows are closed and work is finished.".into(),
+        ),
+        (
             tr::settings::general::updates::download_policy::label(),
             "Update downloads".into(),
         ),

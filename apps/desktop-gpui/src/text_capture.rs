@@ -582,7 +582,9 @@ fn recognise(
     let read = begin_read(anchor, Some(started_receiver), cx);
     #[cfg(target_os = "macos")]
     let pending = PendingCopy::begin();
+    let activity = crate::screenshot::CaptureActivity::begin(cx);
     cx.spawn(async move |cx| {
+        let _activity = activity;
         let image = grab.await;
         let current = cx.update(|cx| {
             crate::controls_window::show_after_capture(bar_hold, cx);
@@ -907,7 +909,9 @@ fn read_file(path: std::path::PathBuf, cx: &mut App) {
     let task = cx
         .background_executor()
         .spawn(async move { found_from_file(&path) });
+    let activity = crate::screenshot::CaptureActivity::begin(cx);
     cx.spawn(async move |cx| {
+        let _activity = activity;
         let result = task.await.map_err(anyhow::Error::msg);
         cx.update(|cx| {
             if finish_current_read(&READS, read) {

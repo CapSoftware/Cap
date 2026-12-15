@@ -1672,6 +1672,10 @@ checking = "正在检查更新…"
 downloading = "正在下载更新…"
 restart = "重新启动以更新…"
 
+[settings.general.updates.auto_install]
+description = "Cap 会下载更新，并在所有窗口关闭且任务完成后在后台重启。"
+label = "自动安装更新"
+
 [settings.general.updates.download_policy]
 auto = "自动"
 description = "选择 Cap 是否自动下载更新。"

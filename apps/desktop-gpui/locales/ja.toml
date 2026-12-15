@@ -1672,6 +1672,10 @@ checking = "アップデートを確認中…"
 downloading = "アップデートをダウンロード中…"
 restart = "再起動してアップデート…"
 
+[settings.general.updates.auto_install]
+description = "Cap はアップデートをダウンロードし、すべてのウィンドウを閉じて作業が完了すると、バックグラウンドで再起動します。"
+label = "アップデートを自動でインストール"
+
 [settings.general.updates.download_policy]
 auto = "自動"
 description = "Capがアップデートを自動でダウンロードするか選択します。"

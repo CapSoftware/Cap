@@ -1,0 +1,385 @@
+use std::path::PathBuf;
+
+use gpui::App;
+use semver::Version;
+
+use super::{
+    IDLE_RETRY_DELAY, RestartPrompt, StagedUpdate, UpdateDownloadPolicy, UpdateScheduler,
+    UpdateStatus, installer, set_status, work_in_flight,
+};
+
+pub(crate) const BACKGROUND_ARG: &str = "--cap-background-update";
+
+pub(crate) fn supports_auto_install() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            installer::update_platform()
+                .and_then(|platform| installer::ArtifactKind::for_platform(&platform))
+                == Ok(installer::ArtifactKind::AppImage)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+fn eligible(scheduler: &UpdateScheduler, version: &Version, epoch: u64) -> bool {
+    scheduler.download_policy == UpdateDownloadPolicy::AutoInstall
+        && scheduler.download_epoch == epoch
+        && scheduler.restart_prompt.prompt == RestartPrompt::None
+        && scheduler.pending.channel.is_none()
+        && scheduler.staged.is_some()
+        && matches!(&scheduler.status, UpdateStatus::Ready { version: ready } if ready == version)
+}
+
+fn idle(cx: &mut App) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::tray::menu_open() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if crate::tray::host_shown(cx) != Some(true) {
+        return false;
+    }
+    crate::menus::recording_start_allowed(cx)
+        && crate::app_windows::only_hidden_main(cx)
+        && !work_in_flight(cx)
+        && !crate::permissions::media_request_pending()
+        && !crate::sign_in::SignIn::try_global(cx)
+            .is_some_and(|sign_in| sign_in.read(cx).is_pending())
+}
+
+pub(super) fn schedule(cx: &mut App) {
+    let scheduler = cx.global::<UpdateScheduler>();
+    let UpdateStatus::Ready { version } = &scheduler.status else {
+        return;
+    };
+    let epoch = scheduler.download_epoch;
+    if !supports_auto_install() || !eligible(scheduler, version, epoch) {
+        return;
+    }
+    let version = version.clone();
+    let task = cx.spawn(async move |cx| {
+        loop {
+            if !cx.update(|cx| eligible(cx.global::<UpdateScheduler>(), &version, epoch)) {
+                return;
+            }
+            if !cx.update(idle) {
+                cx.background_executor().timer(IDLE_RETRY_DELAY).await;
+                continue;
+            }
+            #[cfg(windows)]
+            if cx.background_executor().spawn(async { command_line_tools_running() }).await {
+                cx.background_executor().timer(IDLE_RETRY_DELAY).await;
+                continue;
+            }
+            let Some(staged) = cx.update(|cx| cx.global::<UpdateScheduler>().staged.clone()) else {
+                return;
+            };
+            let prepared = cx.background_executor().spawn(async move { prepare(staged) }).await;
+            let update = match prepared {
+                Ok(update) => update,
+                Err(error) => {
+                    tracing::warn!(%version, %error, "automatic install unavailable; keeping the manual restart option");
+                    return;
+                }
+            };
+            let finished = cx.update(|cx| {
+                if !eligible(cx.global::<UpdateScheduler>(), &version, epoch) {
+                    return true;
+                }
+                if !idle(cx) {
+                    return false;
+                }
+                let Some(pause) = crate::upload::queue::pause_if_idle() else {
+                    return false;
+                };
+                if let Err(error) = crate::app_windows::flush_pending_editor_saves(cx) {
+                    tracing::warn!(%version, %error, "automatic update deferred; unsaved edits");
+                    return true;
+                }
+                install(update, version.clone(), pause, cx);
+                true
+            });
+            if finished {
+                return;
+            }
+            cx.background_executor().timer(IDLE_RETRY_DELAY).await;
+        }
+    });
+    cx.global_mut::<UpdateScheduler>().automatic_install = Some(task);
+}
+
+fn install(
+    update: PreparedUpdate,
+    version: Version,
+    pause: tokio::sync::OwnedRwLockWriteGuard<()>,
+    cx: &mut App,
+) {
+    let executable = match update.install() {
+        Ok(executable) => executable,
+        Err(error) => {
+            tracing::warn!(%version, %error, "automatic install failed; keeping the manual restart option");
+            return;
+        }
+    };
+    tracing::info!(%version, "applying idle update");
+    cx.global_mut::<UpdateScheduler>().upload_pause = Some(pause);
+    set_status(
+        UpdateStatus::Installing {
+            version: version.clone(),
+        },
+        cx,
+    );
+    let Some(executable) = executable else {
+        crate::menus::quit(crate::menus::QuitSource::UpdateInstaller, cx);
+        return;
+    };
+    if let Err(error) = crate::permissions::relaunch_executable(&executable, true, cx) {
+        tracing::error!(%version, %error, "could not relaunch Cap in the background");
+        cx.global_mut::<UpdateScheduler>().upload_pause = None;
+        set_status(
+            UpdateStatus::Installed {
+                version,
+                executable,
+            },
+            cx,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn command_line_tools_running() -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system.processes().values().any(|process| {
+        let name = process.name();
+        name.eq_ignore_ascii_case("cap-cli.exe") || name.eq_ignore_ascii_case("cap-muxer.exe")
+    })
+}
+
+fn prepare(staged: StagedUpdate) -> Result<PreparedUpdate, String> {
+    installer::verify_package(&staged.package, &staged.signature, staged.kind)?;
+    PreparedUpdate::prepare(staged.package)
+}
+
+#[cfg(unix)]
+struct PreparedUpdate {
+    _staging: tempfile::TempDir,
+    original: same_file::Handle,
+    replacement: PathBuf,
+    destination: PathBuf,
+    executable: PathBuf,
+}
+
+#[cfg(unix)]
+impl PreparedUpdate {
+    fn staging(destination: &std::path::Path) -> Result<tempfile::TempDir, String> {
+        let parent = destination.parent().ok_or("The app has no parent folder")?;
+        tempfile::Builder::new()
+            .prefix(".cap-update-")
+            .tempdir_in(parent)
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare(package: PathBuf) -> Result<Self, String> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let bundle = executable
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .ok_or("This copy of Cap isn't running from an app bundle")?;
+        let original = same_file::Handle::from_path(bundle).map_err(|error| error.to_string())?;
+        let staging = Self::staging(bundle)?;
+        let replacement = installer::extract_app_archive(&package, staging.path())?;
+        let relative = executable
+            .strip_prefix(bundle)
+            .map_err(|error| error.to_string())?;
+        if !replacement.join(relative).is_file() {
+            return Err("The update is missing the Cap executable".into());
+        }
+        Ok(Self {
+            _staging: staging,
+            replacement,
+            original,
+            destination: bundle.to_path_buf(),
+            executable,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare(package: PathBuf) -> Result<Self, String> {
+        let destination = std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Cap is not running from an AppImage")?;
+        let original =
+            same_file::Handle::from_path(&destination).map_err(|error| error.to_string())?;
+        let staging = Self::staging(&destination)?;
+        let replacement = staging.path().join("Cap.AppImage");
+        installer::install_appimage(&package, &replacement)?;
+        Ok(Self {
+            _staging: staging,
+            replacement,
+            original,
+            executable: destination.clone(),
+            destination,
+        })
+    }
+
+    fn install(self) -> Result<Option<PathBuf>, String> {
+        let current =
+            same_file::Handle::from_path(&self.destination).map_err(|error| error.to_string())?;
+        if current != self.original {
+            return Err("Cap was replaced while the update was being prepared".into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
+            let from = CString::new(self.replacement.as_os_str().as_bytes())
+                .map_err(|error| error.to_string())?;
+            let to = CString::new(self.destination.as_os_str().as_bytes())
+                .map_err(|error| error.to_string())?;
+            if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        std::fs::rename(&self.replacement, &self.destination).map_err(|error| error.to_string())?;
+        Ok(Some(self.executable))
+    }
+}
+
+#[cfg(windows)]
+struct PreparedUpdate(PathBuf);
+
+#[cfg(windows)]
+impl PreparedUpdate {
+    fn prepare(package: PathBuf) -> Result<Self, String> {
+        Ok(Self(package))
+    }
+
+    fn install(self) -> Result<Option<PathBuf>, String> {
+        installer::launch_installer(&self.0, &["/S", "/R", "/UPDATE", "/ARGS", BACKGROUND_ARG])?;
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::installer::ArtifactKind;
+    use crate::store::UpdateChannel;
+
+    #[gpui::test]
+    fn opting_out_or_changing_channels_invalidates_a_ready_update(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            super::super::schedule_startup_check(cx);
+            let version = Version::new(8, 0, 1);
+            let scheduler = cx.global_mut::<UpdateScheduler>();
+            scheduler.status = UpdateStatus::Ready {
+                version: version.clone(),
+            };
+            let epoch = scheduler.download_epoch;
+            scheduler.download_policy = UpdateDownloadPolicy::AutoInstall;
+            assert!(!eligible(scheduler, &version, epoch));
+            scheduler.staged = Some(StagedUpdate {
+                kind: ArtifactKind::AppArchive,
+                package: directory.path().join("no-package"),
+                signature: String::new(),
+            });
+            assert!(eligible(scheduler, &version, epoch));
+            assert!(!eligible(scheduler, &Version::new(8, 0, 2), epoch));
+            scheduler.restart_prompt.request(false);
+            assert!(!eligible(scheduler, &version, epoch));
+            scheduler.restart_prompt.dialog_closed();
+            for policy in [
+                UpdateDownloadPolicy::Auto,
+                UpdateDownloadPolicy::Manual,
+                UpdateDownloadPolicy::Never,
+            ] {
+                super::super::update_download_policy_changed(policy, cx);
+                assert!(!eligible(cx.global::<UpdateScheduler>(), &version, epoch));
+            }
+            super::super::update_download_policy_changed(UpdateDownloadPolicy::AutoInstall, cx);
+            assert!(eligible(cx.global::<UpdateScheduler>(), &version, epoch));
+            super::super::update_channel_changed(UpdateChannel::Nightly, cx);
+            let scheduler = cx.global::<UpdateScheduler>();
+            assert!(scheduler.automatic_install.is_none());
+            assert!(scheduler.staged.is_none());
+            assert!(!eligible(scheduler, &version, epoch));
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn background_install_waits_for_every_other_window_to_close(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            app_windows, feeds::Feeds, main_window::MainWindow, media_access::MediaAccess,
+            session::RecordingSession, sign_in::SignIn,
+        };
+        use gpui::{px, size};
+
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        let session = cx.update(|cx| {
+            SignIn::init(cx);
+            Feeds::init(cx);
+            MediaAccess::init(cx);
+            RecordingSession::init(cx)
+        });
+        let main = cx.open_window(size(px(420.), px(500.)), |window, cx| {
+            MainWindow::new(session, window, cx)
+        });
+        cx.update(|cx| {
+            app_windows::register_windows(main, cx);
+            assert!(app_windows::only_hidden_main(cx));
+        });
+        let other = cx.open_window(size(px(200.), px(200.)), |_, _| gpui::Empty);
+        assert!(!cx.update(app_windows::only_hidden_main));
+        other
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        assert!(cx.update(app_windows::only_hidden_main));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prepared_bundle_is_discardable_until_the_atomic_swap() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("Cap.app");
+        let executable = destination.join("Contents/MacOS/Cap");
+        let stage = || {
+            let staging = PreparedUpdate::staging(&destination).unwrap();
+            let replacement = staging.path().join("Cap.app");
+            std::fs::create_dir_all(replacement.join("Contents/MacOS")).unwrap();
+            std::fs::write(replacement.join("Contents/MacOS/Cap"), "new").unwrap();
+            PreparedUpdate {
+                _staging: staging,
+                replacement,
+                original: same_file::Handle::from_path(&destination).unwrap(),
+                destination: destination.clone(),
+                executable: executable.clone(),
+            }
+        };
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, "old").unwrap();
+        let cancelled = stage();
+        let replacement = cancelled.replacement.clone();
+        drop(cancelled);
+        assert!(!replacement.exists());
+        let stale = stage();
+        let ready = stage();
+        assert_eq!(std::fs::read_to_string(&executable).unwrap(), "old");
+        assert_eq!(ready.install().unwrap().as_ref(), Some(&executable));
+        assert!(stale.install().is_err());
+        assert_eq!(std::fs::read_to_string(executable).unwrap(), "new");
+    }
+}

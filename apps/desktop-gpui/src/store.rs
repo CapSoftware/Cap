@@ -1055,9 +1055,16 @@ settings_enum! {
     UpdateDownloadPolicy {
         Manual = "manual", "Manual";
         Auto = "auto", "Auto";
+        AutoInstall = "autoInstall", tr::settings::general::updates::auto_install::label();
         Never = "never", "Never";
     }
     default = Manual
+}
+
+impl UpdateDownloadPolicy {
+    pub fn downloads_automatically(self) -> bool {
+        matches!(self, Self::Auto | Self::AutoInstall)
+    }
 }
 
 settings_enum! {

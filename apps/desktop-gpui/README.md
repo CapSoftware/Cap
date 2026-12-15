@@ -130,25 +130,33 @@ detached recording, is never ended.
 
 ### The native updater
 
-`src/updates.rs` checks the CrabNebula endpoint on the same cadence the
-Tauri app used, and `src/installer.rs` does the rest without Tauri:
+In **Settings → General → Updates**, **Ask first** is the default. **Auto**
+downloads updates and asks before restarting. **Never** leaves checks to you.
 
-1. **Download** streams the artifact to
-   `<cache>/so.cap.desktop/updates/cap/<version>/` and verifies its minisign
-   signature *while* it downloads (`minisign_verify::StreamVerifier`), so a
-   200 MB update never sits in memory. A verified file is reused on the next
-   attempt instead of being fetched again; anything that fails verification is
-   deleted.
-2. **Install** checks the file's format, then: on macOS unpacks the
-   `.app.tar.gz` beside the running bundle and swaps it in with two renames
-   (asking for an administrator password only when the folder is not
-   writable); on Windows starts the NSIS installer with `/P /R /UPDATE` and
-   quits; on Linux installs the deb through `pkexec dpkg -i` or replaces the
-   AppImage in place.
-3. **Relaunch** waits for this process to exit and reopens the new build.
+Turn on **Install updates automatically** to let Cap download and install
+updates. Cap checks at startup and every 15 minutes while it stays open.
+It waits for you to close the windows and finish work, including choosing a
+display, taking a screenshot, recording a meeting, uploading, exporting,
+importing and transcribing. Cap then restarts in the background. The new
+native code takes effect in the new process.
 
-Progress shows in the settings sidebar footer, and the update never installs
-while a recording, export, upload, import or transcription is running.
+Turning the switch off leaves downloads on **Auto**. Choosing **Ask first**
+or **Never** also turns the switch off. You can still check for updates or
+restart from the settings sidebar.
+
+Cap checks the CrabNebula feed and verifies the signed download as it arrives.
+It caches verified files under
+`<cache>/so.cap.desktop/updates/cap/<version>/`. Before an automatic install,
+Cap checks the signature again and checks that it is still idle.
+
+- On macOS, Cap unpacks the update beside the running app and swaps the
+  bundles in one step. If this needs administrator approval, use the manual
+  restart button in Settings.
+- On Windows, Cap starts the NSIS installer silently and asks it to reopen
+  Cap in the background.
+- On Linux, the switch is available for AppImages. Debian packages need
+  approval through `pkexec dpkg -i`. Use the system package manager for RPM
+  and Arch packages.
 
 ### The Tauri app
 

@@ -1720,6 +1720,21 @@ impl Meetings {
         self.recording.is_some()
     }
 
+    pub(crate) fn work_in_flight(&self) -> bool {
+        self.is_recording()
+            || self.starting_doc.is_some()
+            || self.pending_start.is_some()
+            || !self.finishing.is_empty()
+            || !self.repair_queue.is_empty()
+            || !self.auto_notes.is_empty()
+            || self
+                .notes
+                .values()
+                .any(|state| state.running || state.waiting)
+            || self.calendar_connect_task.is_some()
+            || speakers::downloading()
+    }
+
     /// A note records or is starting, so the app's microphone feed is its.
     pub fn holds_microphone(cx: &App) -> bool {
         Self::try_global(cx).is_some_and(|meetings| {

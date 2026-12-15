@@ -1641,12 +1641,16 @@ mod mac {
         symbol_image(symbol).or_else(|| symbol_image(fallback_symbol(symbol)?))
     }
 
+    pub(crate) fn menu_open() -> bool {
+        MENU_OPEN.with(Cell::get)
+    }
+
     /// Rebuild the menu from the current mode and Previous cache, and attach it
     /// (unless a recording is running, in which case the *button* owns the
     /// click -- see [`set_recording`]). While the menu is open the rows are
     /// retargeted in place instead; the menu is only rebuilt once it closes.
     pub fn rebuild(cx: &mut App) {
-        if MENU_OPEN.with(Cell::get) {
+        if menu_open() {
             REBUILD_PENDING.with(|p| p.set(true));
             return;
         }

@@ -11,6 +11,11 @@ use crate::{
     store::{GeneralSettings, UpdateChannel, UpdateDownloadPolicy},
 };
 
+mod automatic;
+pub(crate) use automatic::{BACKGROUND_ARG, supports_auto_install};
+
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const IDLE_RETRY_DELAY: Duration = Duration::from_secs(3);
 const STABLE_FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const NIGHTLY_FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const NIGHTLY_CHECK_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
@@ -66,9 +71,11 @@ impl PendingUpdateRequests {
     }
 }
 
+#[derive(Clone)]
 struct StagedUpdate {
     kind: ArtifactKind,
     package: PathBuf,
+    signature: String,
 }
 
 struct UpdateScheduler {
@@ -81,6 +88,8 @@ struct UpdateScheduler {
     download: Option<gpui::Task<()>>,
     download_epoch: u64,
     restart_prompt: RestartPromptState,
+    automatic_install: Option<gpui::Task<()>>,
+    upload_pause: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
 }
 
 impl Global for UpdateScheduler {}
@@ -216,12 +225,21 @@ fn select_available_release(
 
 pub(crate) fn work_in_flight(cx: &mut App) -> bool {
     RecordingSession::recording_in_flight(cx)
+        || crate::library::RecordingInProgress::any()
+        || crate::app_windows::capture_in_flight(cx)
+        || crate::screenshot::CaptureActivity::in_flight(cx)
+        || crate::deeplink::action_queued()
+        || crate::recording::studio_thumbnails_pending()
+        || crate::upload::queue::pause_if_idle().is_none()
+        || crate::automation::work_in_flight()
         || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
         || crate::transcription::work_in_flight()
         || crate::recordings_overlay::work_in_flight(cx)
         || crate::screenshot_card::work_in_flight(cx)
-        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).is_recording())
+        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).work_in_flight())
+        || crate::meetings::share::Sharing::try_global(cx)
+            .is_some_and(|s| s.read(cx).work_in_flight())
 }
 
 pub(crate) fn status(cx: &App) -> UpdateStatus {
@@ -284,6 +302,7 @@ pub(crate) fn update_channel_changed(channel: UpdateChannel, cx: &mut App) {
         return;
     }
 
+    cx.global_mut::<UpdateScheduler>().automatic_install = None;
     drop_pending_update_from_previous_channel(cx);
     let scheduler = cx.global_mut::<UpdateScheduler>();
     scheduler.pending.request_channel(channel);
@@ -308,6 +327,9 @@ fn drop_pending_update_from_previous_channel(cx: &mut App) {
     scheduler.download_epoch = scheduler.download_epoch.wrapping_add(1);
     scheduler.download = None;
     scheduler.staged = None;
+    if matches!(scheduler.restart_prompt.prompt, RestartPrompt::Waiting(_)) {
+        scheduler.restart_prompt.dialog_closed();
+    }
     set_status(UpdateStatus::Idle, cx);
 }
 
@@ -318,8 +340,12 @@ fn first_check_delay(channel: UpdateChannel) -> Duration {
     }
 }
 
-fn next_check_delay(channel: UpdateChannel) -> Option<Duration> {
-    (channel == UpdateChannel::Nightly).then_some(NIGHTLY_CHECK_INTERVAL)
+fn next_check_delay(channel: UpdateChannel, policy: UpdateDownloadPolicy) -> Option<Duration> {
+    match policy {
+        UpdateDownloadPolicy::Never => None,
+        UpdateDownloadPolicy::AutoInstall => Some(AUTO_CHECK_INTERVAL),
+        _ => (channel == UpdateChannel::Nightly).then_some(NIGHTLY_CHECK_INTERVAL),
+    }
 }
 
 fn finish_manual_check(cx: &mut App, manual: bool) {
@@ -375,7 +401,10 @@ fn simulate_update(version: Version, cx: &mut App) {
     })
     .detach();
 
-    if GeneralSettings::load().update_download_policy != UpdateDownloadPolicy::Auto {
+    if !GeneralSettings::load()
+        .update_download_policy
+        .downloads_automatically()
+    {
         tracing::info!("CAP_GPUI_UPDATE_SIMULATION_VERSION: manual policy, waiting");
         return;
     }
@@ -432,11 +461,18 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         pending: PendingUpdateRequests::default(),
         manual_in_flight: false,
         status: UpdateStatus::Idle,
-        download_policy: GeneralSettings::load().update_download_policy,
+        download_policy: match GeneralSettings::load().update_download_policy {
+            UpdateDownloadPolicy::AutoInstall if !supports_auto_install() => {
+                UpdateDownloadPolicy::Auto
+            }
+            policy => policy,
+        },
         staged: None,
         download: None,
         download_epoch: 0,
         restart_prompt: RestartPromptState::default(),
+        automatic_install: None,
+        upload_pause: None,
     });
 
     #[cfg(debug_assertions)]
@@ -489,15 +525,17 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
 
             let policy_now = cx.update(|cx| cx.global::<UpdateScheduler>().download_policy);
             if policy_now != policy {
-                let was_never = policy == UpdateDownloadPolicy::Never;
+                delay = match (policy, policy_now) {
+                    (_, UpdateDownloadPolicy::Never) => None,
+                    (_, UpdateDownloadPolicy::AutoInstall) => {
+                        ignored_version = None;
+                        Some(Duration::ZERO)
+                    }
+                    (UpdateDownloadPolicy::AutoInstall, _) => next_check_delay(channel, policy_now),
+                    (UpdateDownloadPolicy::Never, _) => Some(first_check_delay(channel)),
+                    _ => delay,
+                };
                 policy = policy_now;
-                // Moving between Ask first and Auto keeps the schedule, so a
-                // switch before the first check does not cancel it.
-                if policy == UpdateDownloadPolicy::Never {
-                    delay = None;
-                } else if was_never {
-                    delay = Some(first_check_delay(channel));
-                }
             }
 
             if signaled && request == PendingUpdateRequests::default() {
@@ -524,7 +562,7 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 cx.update(|cx| cx.global_mut::<UpdateScheduler>().manual_in_flight = true);
             }
 
-            delay = next_check_delay(channel);
+            delay = next_check_delay(channel, policy);
 
             if cx.update(|cx| status(cx) != UpdateStatus::Idle) {
                 cx.update(|cx| finish_manual_check(cx, manual));
@@ -601,7 +639,16 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 cx.update(|cx| set_status(UpdateStatus::Idle, cx));
             }
             while holds_scheduled_prompt(manual, cx.update(work_in_flight)) {
-                let timer = cx.background_executor().timer(BUSY_RETRY_DELAY);
+                let policy = cx.update(|cx| cx.global::<UpdateScheduler>().download_policy);
+                if policy == UpdateDownloadPolicy::Never {
+                    break;
+                }
+                let retry = if policy == UpdateDownloadPolicy::AutoInstall {
+                    IDLE_RETRY_DELAY
+                } else {
+                    BUSY_RETRY_DELAY
+                };
+                let timer = cx.background_executor().timer(retry);
                 let request = requests.recv_async();
                 futures_util::pin_mut!(timer, request);
                 if let Either::Right((Err(_), _)) = select(timer, request).await {
@@ -620,15 +667,15 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 continue;
             }
 
-            let policy = cx.update(|cx| cx.global::<UpdateScheduler>().download_policy);
+            policy = cx.update(|cx| cx.global::<UpdateScheduler>().download_policy);
+            delay = next_check_delay(channel, policy);
             if policy == UpdateDownloadPolicy::Never && !manual {
                 cx.update(|cx| set_status(UpdateStatus::Idle, cx));
-                delay = next_check_delay(channel);
                 continue;
             }
-            if policy == UpdateDownloadPolicy::Auto {
+            if policy.downloads_automatically() {
                 cx.update(|cx| finish_manual_check(cx, manual));
-                cx.update(|cx| start_download(release, cx));
+                cx.update(|cx| start_download(release, manual, cx));
                 continue;
             }
 
@@ -644,8 +691,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
             )
             .await;
             cx.update(|cx| finish_manual_check(cx, manual));
+            if cx.update(|cx| cx.global::<UpdateScheduler>().pending.channel.is_some()) {
+                continue;
+            }
             if accepted {
-                cx.update(|cx| start_download(release, cx));
+                cx.update(|cx| start_download(release, manual, cx));
             } else {
                 ignored_version = Some(release.version);
             }
@@ -658,8 +708,16 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
     if !cx.has_global::<UpdateScheduler>() {
         return;
     }
-    cx.global_mut::<UpdateScheduler>().download_policy = policy;
-    let _ = cx.global::<UpdateScheduler>().wake.try_send(());
+    let scheduler = cx.global_mut::<UpdateScheduler>();
+    if scheduler.download_policy == policy {
+        return;
+    }
+    scheduler.download_policy = policy;
+    scheduler.automatic_install = None;
+    let _ = scheduler.wake.try_send(());
+    if policy == UpdateDownloadPolicy::AutoInstall {
+        automatic::schedule(cx);
+    }
 }
 
 /// Linux explains why a package cannot update itself in English where the
@@ -672,13 +730,15 @@ fn shown_reason(reason: String) -> String {
     }
 }
 
-fn start_download(release: Release, cx: &mut App) {
+fn start_download(release: Release, manual: bool, cx: &mut App) {
+    let quiet = !manual
+        && cx.global::<UpdateScheduler>().download_policy == UpdateDownloadPolicy::AutoInstall;
     let kind = match installer::update_platform()
         .and_then(|platform| ArtifactKind::for_platform(&platform))
     {
         Ok(kind) => kind,
         Err(error) => {
-            update_failed(&shown_reason(error), cx);
+            update_failed(&shown_reason(error), quiet, cx);
             return;
         }
     };
@@ -693,6 +753,7 @@ fn start_download(release: Release, cx: &mut App) {
     );
     let download_epoch = cx.global::<UpdateScheduler>().download_epoch;
 
+    let signature = release.signature.clone();
     let (progress_sender, progress) = flume::bounded::<Option<f32>>(1);
     let download = gpui_tokio::Tokio::spawn(cx, async move {
         let mut reported = None::<u16>;
@@ -744,13 +805,18 @@ fn start_download(release: Release, cx: &mut App) {
                 Ok(package) => {
                     tracing::info!(%version, path = %package.display(), "update downloaded and verified");
                     cx.global_mut::<UpdateScheduler>().staged =
-                        Some(StagedUpdate { kind, package });
+                        Some(StagedUpdate { kind, package, signature });
                     set_status(UpdateStatus::Ready { version }, cx);
-                    prompt_restart(cx);
+                    let policy = cx.global::<UpdateScheduler>().download_policy;
+                    if !manual && policy == UpdateDownloadPolicy::AutoInstall {
+                        automatic::schedule(cx);
+                    } else if manual || (!quiet && policy != UpdateDownloadPolicy::Never) {
+                        prompt_restart(cx);
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(%version, "update download failed: {error}");
-                    update_failed(&tr::dialog::update::download_failed(&version, error), cx);
+                    update_failed(&tr::dialog::update::download_failed(&version, error), quiet, cx);
                 }
             }
         });
@@ -758,8 +824,12 @@ fn start_download(release: Release, cx: &mut App) {
     cx.global_mut::<UpdateScheduler>().download = Some(task);
 }
 
-fn update_failed(message: &str, cx: &mut App) {
+fn update_failed(message: &str, quiet: bool, cx: &mut App) {
     set_status(UpdateStatus::Idle, cx);
+    if quiet {
+        tracing::warn!("automatic update failed: {message}");
+        return;
+    }
     // The alert is modal and brings Cap forward, so it never interrupts a
     // recording or a meeting; the next scheduled check tries again.
     if work_in_flight(cx) {
@@ -803,6 +873,7 @@ fn prompt_restart(cx: &mut App) {
             .detach();
         }
         RestartStep::Show => {
+            cx.global_mut::<UpdateScheduler>().automatic_install = None;
             cx.spawn(async move |cx| {
                 crate::platform::activate_app();
                 let accepted = crate::platform::confirm_dialog_async(
@@ -863,6 +934,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
         .detach();
         return;
     }
+    cx.global_mut::<UpdateScheduler>().automatic_install = None;
     let version = match status {
         UpdateStatus::Installed {
             version,
@@ -874,12 +946,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
         UpdateStatus::Ready { version } => version,
         _ => return,
     };
-    let Some((package, kind)) = cx
-        .global::<UpdateScheduler>()
-        .staged
-        .as_ref()
-        .map(|staged| (staged.package.clone(), staged.kind))
-    else {
+    let Some(staged) = cx.global::<UpdateScheduler>().staged.clone() else {
         return;
     };
 
@@ -892,7 +959,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
     cx.spawn(async move |cx| {
         let applied = cx
             .background_executor()
-            .spawn(async move { apply(&package, kind) })
+            .spawn(async move { apply(staged) })
             .await;
         cx.update(|cx| match applied {
             Ok(Some(executable)) => restart_after_install(version, executable, cx),
@@ -905,6 +972,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
                 cx.global_mut::<UpdateScheduler>().staged = None;
                 update_failed(
                     &tr::dialog::update::install_failed(&version, shown_reason(error)),
+                    false,
                     cx,
                 );
             }
@@ -942,15 +1010,15 @@ fn restart_after_install(version: Version, executable: PathBuf, cx: &mut App) {
 
 fn relaunch_into(version: &Version, executable: &std::path::Path, cx: &mut App) {
     tracing::info!(%version, "update installed; relaunching");
-    if let Err(error) = crate::permissions::relaunch_executable(executable, cx) {
+    if let Err(error) = crate::permissions::relaunch_executable(executable, false, cx) {
         tracing::error!(%error, "could not relaunch after updating");
         crate::menus::quit(crate::menus::QuitSource::UpdateRelaunchFailed, cx);
     }
 }
 
-fn apply(package: &std::path::Path, kind: ArtifactKind) -> Result<Option<PathBuf>, String> {
-    installer::check_artifact_kind(package, kind)?;
-    apply_package(package, kind)
+fn apply(staged: StagedUpdate) -> Result<Option<PathBuf>, String> {
+    installer::verify_package(&staged.package, &staged.signature, staged.kind)?;
+    apply_package(&staged.package, staged.kind)
 }
 
 #[cfg(target_os = "macos")]
@@ -1184,11 +1252,86 @@ mod tests {
             first_check_delay(UpdateChannel::Nightly),
             Duration::from_secs(60)
         );
-        assert_eq!(next_check_delay(UpdateChannel::Stable), None);
         assert_eq!(
-            next_check_delay(UpdateChannel::Nightly),
+            next_check_delay(UpdateChannel::Stable, UpdateDownloadPolicy::Manual),
+            None
+        );
+        assert_eq!(
+            next_check_delay(UpdateChannel::Nightly, UpdateDownloadPolicy::Auto),
             Some(Duration::from_secs(2 * 60 * 60))
         );
+    }
+
+    #[test]
+    fn only_opted_in_stable_installs_check_again_without_reopening_cap() {
+        for policy in [
+            UpdateDownloadPolicy::Auto,
+            UpdateDownloadPolicy::Manual,
+            UpdateDownloadPolicy::Never,
+        ] {
+            assert_eq!(next_check_delay(UpdateChannel::Stable, policy), None);
+        }
+        for channel in [UpdateChannel::Stable, UpdateChannel::Nightly] {
+            assert_eq!(
+                next_check_delay(channel, UpdateDownloadPolicy::AutoInstall),
+                Some(AUTO_CHECK_INTERVAL)
+            );
+            assert_eq!(next_check_delay(channel, UpdateDownloadPolicy::Never), None);
+        }
+    }
+
+    #[gpui::test]
+    fn paused_recordings_and_overlapping_screenshots_block_updates(cx: &mut gpui::TestAppContext) {
+        use crate::{screenshot::CaptureActivity, session::Phase};
+        cx.update(|cx| {
+            let session = RecordingSession::init(cx);
+            for phase in [
+                Phase::Starting,
+                Phase::Recording { paused: false },
+                Phase::Recording { paused: true },
+                Phase::Stopping,
+            ] {
+                session.update(cx, |session, _| session.phase = phase);
+                assert!(work_in_flight(cx));
+            }
+            session.update(cx, |session, _| session.phase = Phase::Idle);
+            let first = CaptureActivity::begin(cx);
+            let second = CaptureActivity::begin(cx);
+            assert!(work_in_flight(cx));
+            drop(second);
+            assert!(work_in_flight(cx));
+            drop(first);
+            assert!(!CaptureActivity::in_flight(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_recording_still_saving_after_stop_blocks_updates(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            RecordingSession::init(cx);
+            let recording =
+                crate::library::RecordingInProgress::begin(&directory.path().join("saving.cap"));
+            assert!(!RecordingSession::recording_in_flight(cx));
+            assert!(work_in_flight(cx));
+            drop(recording);
+        });
+    }
+
+    #[gpui::test]
+    fn selecting_a_display_blocks_updates_before_the_overlay_opens(cx: &mut gpui::TestAppContext) {
+        use crate::{main_window::TargetType, target_overlay::TargetSelect};
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            let picker = TargetSelect::init(cx);
+            assert!(!crate::app_windows::capture_in_flight(cx));
+            picker.update(cx, |picker, _| picker.mode = Some(TargetType::Display));
+            assert!(work_in_flight(cx));
+            picker.update(cx, |picker, _| picker.mode = None);
+            assert!(!crate::app_windows::capture_in_flight(cx));
+        });
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]

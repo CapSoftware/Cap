@@ -1674,6 +1674,10 @@ checking = "Checking for Update…"
 downloading = "Downloading update…"
 restart = "Restart to update…"
 
+[settings.general.updates.auto_install]
+description = "Cap downloads updates and restarts in the background once all windows are closed and work is finished."
+label = "Install updates automatically"
+
 [settings.general.updates.download_policy]
 auto = "Auto"
 description = "Choose whether Cap downloads updates automatically."
