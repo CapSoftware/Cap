@@ -8,9 +8,9 @@ use cap_audio::{
 use cap_media::MediaError;
 use cap_media_info::AudioInfo;
 use cap_project::{
-    AudioConfiguration, ClipOffsets, ClipSpeedAudioMode, ClipTransitionType, ProjectConfiguration,
-    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick,
-    VoiceIsolation,
+    AudioConfiguration, AudioTrackSegment, ClipConfiguration, ClipOffsets, ClipSpeedAudioMode,
+    ClipTransition, ClipTransitionType, ProjectConfiguration, TimelineConfiguration,
+    TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick, VoiceIsolation,
 };
 use ffmpeg::{
     ChannelLayout, filter, format as avformat, frame::Audio as FFAudio, software::resampling,
@@ -22,7 +22,7 @@ use ringbuf::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
+        Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -2121,7 +2121,7 @@ struct ProgressiveRenderKey {
     segments: Vec<AudioSegment>,
     music: Vec<(String, Arc<AudioData>)>,
     input_sounds: Option<u64>,
-    project: Vec<u8>,
+    project: Arc<[u8]>,
     duration_bits: u64,
     sample_rate: u32,
     channels: usize,
@@ -2177,12 +2177,91 @@ impl PartialEq for ProgressiveRenderKey {
     }
 }
 
+struct AudioProjectKeySource {
+    audio: AudioConfiguration,
+    clips: Vec<ClipConfiguration>,
+    timeline: Option<AudioProjectKeyTimeline>,
+}
+
+struct AudioProjectKeyTimeline {
+    segments: Vec<TimelineSegment>,
+    transitions: Vec<ClipTransition>,
+    audio_segments: Vec<AudioTrackSegment>,
+    holds: Vec<(f64, f64)>,
+}
+
+struct CachedAudioProjectKey {
+    source: AudioProjectKeySource,
+    key: Arc<[u8]>,
+}
+
+static AUDIO_PROJECT_KEY_CACHE: LazyLock<Mutex<Option<CachedAudioProjectKey>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+impl AudioProjectKeySource {
+    fn matches(&self, project: &ProjectConfiguration, holds: Option<&[(f64, f64)]>) -> bool {
+        if self.audio != project.audio || self.clips != project.clips {
+            return false;
+        }
+        match (&self.timeline, project.timeline.as_ref()) {
+            (None, None) => true,
+            (Some(cached), Some(timeline)) => {
+                cached.segments == timeline.segments
+                    && cached.transitions == timeline.transitions
+                    && cached.audio_segments == timeline.audio_segments
+                    && holds.is_some_and(|holds| cached.holds == holds)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Serializes everything the audio renderer reads from a project. Both
 /// structs are destructured without `..`, so a new field fails to compile
 /// here until someone decides whether it changes playback audio. Fields
 /// below `segments`, `clips` and `audio` are kept whole, so new nested
 /// fields change the key on their own.
-fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
+pub fn audio_project_key(project: &ProjectConfiguration) -> Option<Arc<[u8]>> {
+    let holds = project
+        .timeline
+        .as_ref()
+        .map(TimelineConfiguration::hold_windows);
+    {
+        let cache = AUDIO_PROJECT_KEY_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache
+            .as_ref()
+            .filter(|cached| cached.source.matches(project, holds.as_deref()))
+        {
+            return Some(Arc::clone(&cached.key));
+        }
+    }
+    let key: Arc<[u8]> = audio_project_key_uncached(project)?.into();
+    let source = AudioProjectKeySource {
+        audio: project.audio.clone(),
+        clips: project.clips.clone(),
+        timeline: project
+            .timeline
+            .as_ref()
+            .map(|timeline| AudioProjectKeyTimeline {
+                segments: timeline.segments.clone(),
+                transitions: timeline.transitions.clone(),
+                audio_segments: timeline.audio_segments.clone(),
+                holds: timeline.hold_windows(),
+            }),
+    };
+    let mut cache = AUDIO_PROJECT_KEY_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *cache = Some(CachedAudioProjectKey {
+        source,
+        key: Arc::clone(&key),
+    });
+    Some(key)
+}
+
+fn audio_project_key_uncached(project: &ProjectConfiguration) -> Option<Vec<u8>> {
     let ProjectConfiguration {
         aspect_ratio: _,
         background: _,
@@ -6848,6 +6927,42 @@ mod tests {
     }
 
     #[test]
+    fn cached_audio_project_key_matches_uncached_and_reuses_equal_configs() {
+        let fixture = ProgressiveFixture::new();
+        let first = audio_project_key(&fixture.project).unwrap();
+        let fresh = audio_project_key_uncached(&fixture.project).unwrap();
+        assert_eq!(first.as_ref(), fresh.as_slice());
+        let repeated = audio_project_key(&fixture.project).unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let cloned = fixture.project.clone();
+        let cloned_key = audio_project_key(&cloned).unwrap();
+        assert!(Arc::ptr_eq(&first, &cloned_key));
+
+        let mut edited = fixture.project.clone();
+        edited.audio.mic_volume_db = -6.0;
+        let changed = audio_project_key(&edited).unwrap();
+        assert_ne!(first, changed);
+        let changed_fresh = audio_project_key_uncached(&edited).unwrap();
+        assert_eq!(changed.as_ref(), changed_fresh.as_slice());
+
+        let mut quiet_visual = fixture.project.clone();
+        quiet_visual
+            .timeline
+            .as_mut()
+            .unwrap()
+            .zoom_segments
+            .clear();
+        let ignored = audio_project_key(&quiet_visual).unwrap();
+        assert_eq!(first, ignored);
+        assert_eq!(
+            ignored.as_ref(),
+            audio_project_key_uncached(&quiet_visual)
+                .unwrap()
+                .as_slice()
+        );
+    }
+
+    #[test]
     fn cache_key_changes_with_every_audio_input_and_ignores_visual_fields() {
         let fixture = ProgressiveFixture::new();
         let original = audio_project_key(&fixture.project).unwrap();
@@ -7240,5 +7355,187 @@ mod tests {
             total.abs_diff(expected) <= 2,
             "{rate} Hz: resampled {total} frames, expected {expected}"
         );
+    }
+
+    fn project_io_bench_process_cpu_time() -> Option<f64> {
+        #[cfg(target_os = "macos")]
+        {
+            #[repr(C)]
+            struct Timespec {
+                seconds: i64,
+                nanoseconds: i64,
+            }
+            unsafe extern "C" {
+                fn clock_gettime(clock_id: i32, time: *mut Timespec) -> i32;
+            }
+            let mut time = Timespec {
+                seconds: 0,
+                nanoseconds: 0,
+            };
+            let result = unsafe { clock_gettime(12, &mut time) };
+            (result == 0).then(|| time.seconds as f64 + time.nanoseconds as f64 / 1e9)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn project_io_bench(name: &str, mut run: impl FnMut()) {
+        for _ in 0..2 {
+            run();
+        }
+        let mut walls = Vec::new();
+        let mut cpus = Vec::new();
+        for _ in 0..5 {
+            let cpu_start = project_io_bench_process_cpu_time();
+            let start = std::time::Instant::now();
+            run();
+            let wall = start.elapsed();
+            let cpu = cpu_start
+                .zip(project_io_bench_process_cpu_time())
+                .map(|(a, b)| std::time::Duration::from_secs_f64((b - a).max(0.0)));
+            walls.push(wall);
+            if let Some(cpu) = cpu {
+                cpus.push(cpu);
+            }
+        }
+        walls.sort();
+        cpus.sort();
+        let wall_ms = walls[walls.len() / 2].as_secs_f64() * 1000.0;
+        let cpu_ms = (!cpus.is_empty()).then(|| cpus[cpus.len() / 2].as_secs_f64() * 1000.0);
+        println!(
+            "EDITOR_BENCH {}",
+            serde_json::json!({
+                "name": name,
+                "wall_median_ms": wall_ms,
+                "wall_min_ms": walls[0].as_secs_f64() * 1000.0,
+                "cpu_median_ms": cpu_ms,
+            })
+        );
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark on a synthetic 10k-caption project"]
+    fn project_io_cache_benchmark() {
+        use cap_project::{
+            CaptionSegment, CaptionWord, CaptionsData, ProjectConfiguration, TimelineConfiguration,
+            derive_caption_track_segments,
+        };
+
+        let captions = CaptionsData {
+            source_timed: true,
+            segments: (0..10_000)
+                .map(|index| {
+                    let start = index as f32 * 0.12;
+                    CaptionSegment {
+                        id: format!("caption-{index}"),
+                        start,
+                        end: start + 0.12,
+                        text: format!("Caption {index} with café and 字"),
+                        words: (0..8)
+                            .map(|word| CaptionWord {
+                                text: format!("word{word}"),
+                                start: start + word as f32 * 0.015,
+                                end: start + (word + 1) as f32 * 0.015,
+                            })
+                            .collect(),
+                        recording_clip: None,
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{"recordingSegment": 0, "start": 0.0, "end": 1200.0, "timescale": 1.0}],
+            "zoomSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "amount": 1.5, "mode": "auto"
+            })).collect::<Vec<_>>(),
+            "textSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "content": format!("Overlay text number {i}"),
+                "fontSize": 42.0
+            })).collect::<Vec<_>>(),
+            "shapeSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "kind": "arrow", "number": (i % 10) as u32
+            })).collect::<Vec<_>>(),
+            "keyboardSegments": (0..10_000).map(|i| serde_json::json!({
+                "id": format!("key-{i}"),
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "displayText": format!("K{i}"),
+                "keys": [{"key": "K", "timeOffset": 0.0}]
+            })).collect::<Vec<_>>(),
+            "sceneSegments": [], "maskSegments": [], "audioSegments": []
+        }))
+        .unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(&captions.segments, &timeline, &[1200.0]);
+        let mut project = ProjectConfiguration {
+            captions: Some(captions),
+            timeline: Some(timeline),
+            ..Default::default()
+        };
+        project.clips = vec![cap_project::ClipConfiguration {
+            index: 0,
+            ..Default::default()
+        }];
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .audio_segments
+            .push(cap_project::AudioTrackSegment {
+                start: 0.0,
+                end: 10.0,
+                track: 0,
+                path: "content/music.wav".into(),
+                name: None,
+                enabled: true,
+                trim_start: 0.0,
+                volume_db: 0.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                duration: None,
+            });
+        let directory = tempfile::tempdir().unwrap();
+        project.write(directory.path()).unwrap();
+        let file_bytes = std::fs::metadata(directory.path().join("project-config.json"))
+            .unwrap()
+            .len();
+        println!(
+            "EDITOR_FIXTURE {}",
+            serde_json::json!({"file_bytes": file_bytes})
+        );
+
+        let mut signature_project = project.clone();
+        project_io_bench("thumbnail_signature_serialize_only", || {
+            let markers = std::mem::take(&mut signature_project.markers);
+            let signature = crate::thumbnail::thumbnail_signature(&mut signature_project).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+            signature_project.markers = markers;
+        });
+        let path = directory.path().to_path_buf();
+        crate::thumbnail::clear_signature_cache();
+        project_io_bench("thumbnail_cached_signature_miss", || {
+            crate::thumbnail::clear_signature_cache();
+            let signature = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+        });
+        let _ = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+        project_io_bench("thumbnail_cached_signature_hit", || {
+            let signature = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+        });
+        let _ = audio_project_key(&project).unwrap();
+        project_io_bench("audio_project_key_cached_hit", || {
+            let key = audio_project_key(&project).unwrap();
+            assert!(std::hint::black_box(key.len()) > 0);
+        });
+        project_io_bench("audio_project_key_uncached_serialize", || {
+            let key = audio_project_key_uncached(&project).unwrap();
+            assert!(std::hint::black_box(key.len()) > 0);
+        });
     }
 }

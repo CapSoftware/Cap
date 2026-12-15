@@ -3,11 +3,176 @@ use cap_project::{ProjectConfiguration, XY};
 use cap_rendering::{
     PrecomputedCursorTimeline, ProjectUniforms, RenderedFrame, ZoomTransformTimeline,
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 const THUMBNAIL_SIZE: XY<u32> = XY { x: 640, y: 640 };
 const THUMBNAIL_FPS: u32 = 30;
 static THUMBNAIL_RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static THUMBNAIL_SIGNATURE_CACHE: LazyLock<Mutex<Vec<CachedThumbnailSignature>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+const THUMBNAIL_SIGNATURE_CACHE_CAPACITY: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConfigFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed_seconds: i64,
+    #[cfg(unix)]
+    changed_nanoseconds: i64,
+}
+
+fn config_file_stamp(metadata: &std::fs::Metadata) -> ConfigFileStamp {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    ConfigFileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+        #[cfg(unix)]
+        changed_seconds: metadata.ctime(),
+        #[cfg(unix)]
+        changed_nanoseconds: metadata.ctime_nsec(),
+    }
+}
+
+struct CachedThumbnailSignature {
+    config_path: PathBuf,
+    stamp: ConfigFileStamp,
+    fingerprint: u128,
+    signature: Arc<[u8]>,
+}
+
+fn config_fingerprint(bytes: &[u8]) -> u128 {
+    let mut first = DefaultHasher::new();
+    let mut second = DefaultHasher::new();
+    0x9e37_79b9_7f4a_7c15_u64.hash(&mut second);
+    bytes.len().hash(&mut first);
+    bytes.len().hash(&mut second);
+    for chunk in bytes.chunks(64 * 1024) {
+        first.write(chunk);
+        second.write(chunk);
+    }
+    (u128::from(first.finish()) << 64) | u128::from(second.finish())
+}
+
+fn cached_signature_by_stamp(config_path: &Path, stamp: ConfigFileStamp) -> Option<Arc<[u8]>> {
+    let cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .iter()
+        .find(|entry| entry.config_path == config_path && entry.stamp == stamp)
+        .map(|entry| Arc::clone(&entry.signature))
+}
+
+fn cached_signature_by_fingerprint(config_path: &Path, fingerprint: u128) -> Option<Arc<[u8]>> {
+    let cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .iter()
+        .find(|entry| entry.config_path == config_path && entry.fingerprint == fingerprint)
+        .map(|entry| Arc::clone(&entry.signature))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_signature_cache() {
+    THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn store_signature(
+    config_path: PathBuf,
+    stamp: ConfigFileStamp,
+    fingerprint: u128,
+    signature: Arc<[u8]>,
+) {
+    let mut cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|entry| entry.config_path != config_path);
+    if cache.len() >= THUMBNAIL_SIGNATURE_CACHE_CAPACITY {
+        cache.remove(0);
+    }
+    cache.push(CachedThumbnailSignature {
+        config_path,
+        stamp,
+        fingerprint,
+        signature,
+    });
+}
+
+struct RawConfigRead {
+    bytes: Vec<u8>,
+    fingerprint: u128,
+    stable_stamp: Option<ConfigFileStamp>,
+}
+
+fn read_config_with_stamp(
+    config_path: &Path,
+    stamp_before: ConfigFileStamp,
+) -> Result<RawConfigRead, String> {
+    let bytes = std::fs::read(config_path).map_err(|e| e.to_string())?;
+    let metadata_after = std::fs::metadata(config_path).map_err(|e| e.to_string())?;
+    let stamp_after = config_file_stamp(&metadata_after);
+    Ok(RawConfigRead {
+        fingerprint: config_fingerprint(&bytes),
+        stable_stamp: (stamp_after == stamp_before).then_some(stamp_before),
+        bytes,
+    })
+}
+
+fn read_thumbnail_signature(project_path: &Path) -> Result<Arc<[u8]>, String> {
+    let config_path = project_path.join("project-config.json");
+    let metadata = std::fs::metadata(&config_path).map_err(|e| e.to_string())?;
+    let stamp = config_file_stamp(&metadata);
+    if let Some(signature) = cached_signature_by_stamp(&config_path, stamp) {
+        return Ok(signature);
+    }
+    let raw = read_config_with_stamp(&config_path, stamp)?;
+    if let Some(signature) = cached_signature_by_fingerprint(&config_path, raw.fingerprint) {
+        if let Some(stable_stamp) = raw.stable_stamp {
+            store_signature(
+                config_path,
+                stable_stamp,
+                raw.fingerprint,
+                Arc::clone(&signature),
+            );
+        }
+        return Ok(signature);
+    }
+    let mut project = ProjectConfiguration::load_from_bytes(project_path, &raw.bytes)
+        .map_err(|e| e.to_string())?;
+    let signature: Arc<[u8]> = thumbnail_signature(&mut project)
+        .map_err(|e| e.to_string())?
+        .into();
+    if let Some(stable_stamp) = raw.stable_stamp {
+        store_signature(
+            config_path,
+            stable_stamp,
+            raw.fingerprint,
+            Arc::clone(&signature),
+        );
+    }
+    Ok(signature)
+}
 
 impl EditorInstance {
     pub(super) async fn refresh_thumbnail(&self) -> Result<bool, String> {
@@ -33,25 +198,75 @@ impl EditorInstance {
             .map_err(|e| e.to_string())?
     }
 
-    async fn render_pending_thumbnail(&self) -> Result<Option<(Vec<u8>, RenderedFrame)>, String> {
+    async fn render_pending_thumbnail(&self) -> Result<Option<(Arc<[u8]>, RenderedFrame)>, String> {
         let project_path = self.project_path.clone();
         let pending = tokio::task::spawn_blocking(move || {
-            let mut project = ProjectConfiguration::load(&project_path)?;
-            let signature = thumbnail_signature(&mut project)?;
+            let config_path = project_path.join("project-config.json");
+            let metadata = std::fs::metadata(&config_path).map_err(|e| e.to_string())?;
+            let stamp = config_file_stamp(&metadata);
+            let mut cached = cached_signature_by_stamp(&config_path, stamp);
+            let mut cached_by_content = false;
+            let mut raw = None;
+            if cached.is_none() {
+                let read = read_config_with_stamp(&config_path, stamp)?;
+                if let Some(signature) =
+                    cached_signature_by_fingerprint(&config_path, read.fingerprint)
+                {
+                    if let Some(stable_stamp) = read.stable_stamp {
+                        store_signature(
+                            config_path.clone(),
+                            stable_stamp,
+                            read.fingerprint,
+                            Arc::clone(&signature),
+                        );
+                    }
+                    cached = Some(signature);
+                    cached_by_content = true;
+                }
+                raw = Some(read);
+            }
             let screenshots = project_path.join("screenshots");
-            if screenshots.join("preview.jpg").is_file()
-                && std::fs::read(screenshots.join("preview-config.json"))
-                    .ok()
-                    .as_ref()
-                    == Some(&signature)
+            let thumbnail_current = |signature: &[u8]| {
+                screenshots.join("preview.jpg").is_file()
+                    && std::fs::read(screenshots.join("preview-config.json"))
+                        .ok()
+                        .as_ref()
+                        .is_some_and(|saved| saved.as_slice() == signature)
+            };
+            if let Some(signature) = &cached
+                && thumbnail_current(signature)
             {
-                return Ok::<_, std::io::Error>(None);
+                return Ok::<_, String>(None);
+            }
+            let raw = match raw {
+                Some(raw) => raw,
+                None => read_config_with_stamp(&config_path, stamp)?,
+            };
+            let mut project = ProjectConfiguration::load_from_bytes(&project_path, &raw.bytes)
+                .map_err(|e| e.to_string())?;
+            let signature = if cached_by_content && let Some(signature) = cached {
+                signature
+            } else {
+                let signature: Arc<[u8]> = thumbnail_signature(&mut project)
+                    .map_err(|e| e.to_string())?
+                    .into();
+                if let Some(stable_stamp) = raw.stable_stamp {
+                    store_signature(
+                        config_path,
+                        stable_stamp,
+                        raw.fingerprint,
+                        Arc::clone(&signature),
+                    );
+                }
+                signature
+            };
+            if thumbnail_current(&signature) {
+                return Ok(None);
             }
             Ok(Some((project, signature)))
         })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
         let Some((project, signature)) = pending else {
             return Ok(None);
         };
@@ -124,11 +339,15 @@ impl EditorInstance {
 /// they are left out and editing them keeps the saved thumbnail. A project
 /// without markers serializes exactly as it did before markers existed, so
 /// saved signatures stay valid.
-fn thumbnail_signature(project: &mut ProjectConfiguration) -> serde_json::Result<Vec<u8>> {
+pub fn thumbnail_signature(project: &mut ProjectConfiguration) -> serde_json::Result<Vec<u8>> {
     let markers = std::mem::take(&mut project.markers);
     let signature = serde_json::to_vec(project);
     project.markers = markers;
     signature
+}
+
+pub fn thumbnail_signature_for_project(project_path: &Path) -> Result<Arc<[u8]>, String> {
+    read_thumbnail_signature(project_path)
 }
 
 fn save_thumbnail(
@@ -136,8 +355,7 @@ fn save_thumbnail(
     signature: &[u8],
     frame: &RenderedFrame,
 ) -> Result<bool, String> {
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
-    if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+    if &*read_thumbnail_signature(project_path)? != signature {
         return Ok(false);
     }
     let width = frame.width as usize;
@@ -173,8 +391,7 @@ fn save_thumbnail(
         .map_err(|e| e.to_string())?;
     let mut config = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
     config.write_all(signature).map_err(|e| e.to_string())?;
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
-    if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+    if &*read_thumbnail_signature(project_path)? != signature {
         return Ok(false);
     }
     image
@@ -280,6 +497,36 @@ mod tests {
         project.markers.clear();
         let unmarked = serde_json::to_vec(&project).unwrap();
         assert_eq!(thumbnail_signature(&mut project).unwrap(), unmarked);
+    }
+
+    #[test]
+    fn cached_signatures_match_direct_serialization_and_track_external_edits() {
+        let (root, _) = project();
+        let direct = |mut loaded: ProjectConfiguration| thumbnail_signature(&mut loaded).unwrap();
+        let first = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_eq!(
+            first.as_ref(),
+            direct(ProjectConfiguration::load(root.path()).unwrap()).as_slice()
+        );
+
+        let mut edited = ProjectConfiguration::load(root.path()).unwrap();
+        edited.background.padding = 42.0;
+        std::fs::write(
+            root.path().join("project-config.json"),
+            serde_json::to_vec(&edited).unwrap(),
+        )
+        .unwrap();
+        let second = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            second.as_ref(),
+            direct(ProjectConfiguration::load(root.path()).unwrap()).as_slice()
+        );
+
+        edited.markers = vec![cap_project::TimelineMarker::new(0, 3.0)];
+        edited.write(root.path()).unwrap();
+        let with_markers = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_eq!(second, with_markers);
     }
 
     #[test]

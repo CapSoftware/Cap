@@ -743,6 +743,7 @@ pub struct ProjectSummary {
     /// A recording in the project captured key presses (one imported into a
     /// blank project counts), so its keys can be generated.
     pub has_keyboard_capture: bool,
+    pub loaded_config: Option<ProjectConfiguration>,
 }
 
 /// Validate a `.cap` before handing it to `EditorInstance::new`.
@@ -818,7 +819,8 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
     // writes it back. Synthesise the same shape here so the strip is not empty
     // for the second or two before the instance exists -- the timeline the
     // instance hands over then replaces it wholesale.
-    if config.timeline.is_none() {
+    let synthesized_timeline = config.timeline.is_none();
+    if synthesized_timeline {
         config.timeline = Some(cap_project::TimelineConfiguration {
             segments: recordings
                 .segments
@@ -860,11 +862,15 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
         meta.platform.as_ref(),
     );
     let duration = timeline.total_duration;
+    if synthesized_timeline {
+        config.timeline = None;
+    }
 
     Ok(ProjectSummary {
         platform: meta.platform.clone(),
         blank: studio.is_blank(),
         has_keyboard_capture: cap_project::project_has_keyboard_capture(&meta),
+        loaded_config: Some(config),
         recordings: recordings.clone(),
         pretty_name: meta.pretty_name.clone(),
         timeline,
@@ -18785,6 +18791,7 @@ mod tests {
                             platform: None,
                             blank: false,
                             has_keyboard_capture: false,
+                            loaded_config: None,
                             recordings: Arc::new(ProjectRecordingsMeta {
                                 segments: Vec::new(),
                             }),
@@ -18946,6 +18953,7 @@ mod tests {
                             platform: None,
                             blank: false,
                             has_keyboard_capture: false,
+                            loaded_config: None,
                             recordings: Arc::new(ProjectRecordingsMeta {
                                 segments: Vec::new(),
                             }),

@@ -9021,7 +9021,7 @@ fn load_editor_project_candidate(
             .spawn(async move { editor_window::preflight(&preflight_path) })
             .await;
 
-        let summary = match summary {
+        let mut summary = match summary {
             Ok(summary) => summary,
             Err(message) => {
                 handle
@@ -9039,6 +9039,7 @@ fn load_editor_project_candidate(
             "editor project validated"
         );
         log_timeline_model(&summary.timeline);
+        let preloaded_project_config = summary.loaded_config.take();
         let recordings = summary.recordings.clone();
         if handle.update(cx, |_, _, _| ()).is_err() {
             return;
@@ -9091,6 +9092,7 @@ fn load_editor_project_candidate(
                     cap_editor::EditorStartupInputs {
                         recordings: Some(recordings),
                         completed_audio,
+                        project_config: preloaded_project_config,
                     },
                 )
                 .await?;
@@ -9128,17 +9130,6 @@ fn load_editor_project_candidate(
                 .map_or(0.0, |timeline| timeline.duration());
             (total, config)
         };
-        let has_camera = instance
-            .recordings
-            .segments
-            .iter()
-            .any(|segment| segment.camera.is_some());
-        let multiple_clips = instance.recordings.segments.len() > 1;
-        log_timeline_model(&editor_timeline::TimelineModel::build(
-            &config,
-            has_camera,
-            multiple_clips,
-        ));
         if handle
             .update(cx, |view, window, cx| {
                 // Loading controls can queue a save before the engine is ready.
@@ -9147,6 +9138,7 @@ fn load_editor_project_candidate(
                 view.pending_save().borrow_mut().discard();
                 view.set_summary(summary, window, cx);
                 view.set_project(config, window, cx);
+                log_timeline_model(&view.timeline);
                 view.set_instance(instance.clone());
                 view.apply_pending_auto_zoom(window, cx);
                 view.refine_caption_timings(window, cx);
