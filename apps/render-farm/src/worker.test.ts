@@ -127,12 +127,11 @@ function harness(
 			const body = init?.body;
 			fetched.push({
 				url: String(url),
-				body:
-					body instanceof Uint8Array
-						? body.slice()
-						: body instanceof ArrayBuffer
-							? new Uint8Array(body.slice(0))
-							: undefined,
+				body: (body instanceof Uint8Array
+					? body.slice()
+					: body instanceof ArrayBuffer
+						? new Uint8Array(body.slice(0))
+						: undefined) as Uint8Array | undefined,
 			});
 			return new Response("ok");
 		},
