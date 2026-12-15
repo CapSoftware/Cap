@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Property {
     pub name: String,
@@ -43,28 +45,29 @@ pub(crate) struct Lexed {
 
 const MAX_DEPTH: usize = 16;
 
-pub(crate) fn unfold(text: &str) -> Vec<String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some(rest) = line.strip_prefix([' ', '\t']) {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(rest);
-                continue;
+fn unfold(text: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let mut lines = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .split('\n')
+        .map(|raw| raw.strip_suffix('\r').unwrap_or(raw))
+        .filter(|line| !line.is_empty())
+        .peekable();
+    std::iter::from_fn(move || {
+        let first = loop {
+            let line = lines.next()?;
+            match line.strip_prefix([' ', '\t']) {
+                Some(rest) if rest.trim().is_empty() => continue,
+                Some(rest) => break rest,
+                None => break line,
             }
-            if rest.trim().is_empty() {
-                continue;
-            }
-            lines.push(rest.to_string());
-            continue;
+        };
+        let mut line = Cow::Borrowed(first);
+        while let Some(next) = lines.next_if(|s| s.starts_with([' ', '\t'])) {
+            line.to_mut().push_str(&next[1..]);
         }
-        if line.is_empty() {
-            continue;
-        }
-        lines.push(line.to_string());
-    }
-    lines
+        Some(line)
+    })
 }
 
 pub(crate) fn parse_content_line(line: &str) -> Option<Property> {
@@ -187,6 +190,9 @@ fn truncate(line: &str) -> String {
 }
 
 pub(crate) fn unescape_text(value: &str) -> String {
+    if !value.contains('\\') {
+        return value.to_owned();
+    }
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
     while let Some(c) = chars.next() {
@@ -218,7 +224,7 @@ mod tests {
     fn unfolds_crlf_lf_space_and_tab() {
         let text =
             "BEGIN:VEVENT\r\nSUMMARY:Quarterly \r\n planning\r\nDESCRIPTION:a\n\tb\nEND:VEVENT\r\n";
-        let lines = unfold(text);
+        let lines: Vec<_> = unfold(text).collect();
         assert_eq!(
             lines,
             vec![
@@ -228,6 +234,14 @@ mod tests {
                 "END:VEVENT"
             ]
         );
+    }
+
+    #[test]
+    fn blank_lines_do_not_break_continuations() {
+        let mut lines = unfold("\u{feff} \t\n SUMMARY:one\r\n\r\n two\n\t three\nEND:VEVENT");
+        assert_eq!(lines.next().as_deref(), Some("SUMMARY:onetwo three"));
+        assert!(matches!(lines.next(), Some(Cow::Borrowed("END:VEVENT"))));
+        assert!(lines.next().is_none());
     }
 
     #[test]
