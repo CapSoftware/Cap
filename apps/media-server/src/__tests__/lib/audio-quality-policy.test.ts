@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	type AudioQualityMeasurements,
+	peakLimiterCorrectionDb,
 	planAudioQuality,
 	validateAudioQualityMeasurements,
 } from "../../lib/audio-quality-policy";
@@ -125,6 +126,30 @@ describe("audio quality policy", () => {
 				input,
 				{ ...input, lufs: -23, truePeak: -4 },
 				"levels",
+			),
+		).toEqual([]);
+	});
+
+	test("accounts for 0.1 dB ebur128 true-peak rounding in limiter and headroom gates", () => {
+		const roundedBoundary = { ...input, lufs: -23, truePeak: -1.0 };
+		expect(peakLimiterCorrectionDb(-1.0)).toBeNull();
+		expect(peakLimiterCorrectionDb(-1.0, 0.05)).toBeCloseTo(-1.05, 6);
+		expect(peakLimiterCorrectionDb(-1.1, 0.05)).toBeNull();
+		expect(peakLimiterCorrectionDb(4.0, 0.05)).toBeNull();
+		expect(
+			validateAudioQualityMeasurements(input, roundedBoundary, "levels"),
+		).toEqual([]);
+		expect(
+			validateAudioQualityMeasurements(input, roundedBoundary, "levels", {
+				truePeakRoundingMarginDb: 0.05,
+			}),
+		).toEqual(["insufficient-peak-headroom"]);
+		expect(
+			validateAudioQualityMeasurements(
+				input,
+				{ ...input, lufs: -23, truePeak: -1.1 },
+				"levels",
+				{ truePeakRoundingMarginDb: 0.05 },
 			),
 		).toEqual([]);
 	});

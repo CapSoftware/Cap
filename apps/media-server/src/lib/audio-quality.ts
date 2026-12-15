@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
 	type AudioQualityMeasurements,
 	type AudioQualityProfile,
+	peakLimiterCorrectionDb,
 	planAudioQuality,
 	validateAudioQualityMeasurements,
 } from "./audio-quality-policy";
@@ -32,6 +33,8 @@ const loudnessSchema = z.object({
 
 // FFmpeg's ebur128 LRA histogram clamps LRA low to the -20 LU relative gate when fewer than 5 short-term blocks exist (<3.4s).
 const EBUR128_MIN_DURATION_SECONDS = 4;
+// ebur128 prints true peak rounded to 0.1 dB (up to 0.05 dB half-ULP below the true value).
+const EBUR128_TRUE_PEAK_ROUNDING_DB = 0.05;
 
 const localInputOptions = [
 	"-protocol_whitelist",
@@ -477,31 +480,33 @@ export async function createAudioQualityCandidate(
 			useEbur128,
 			strictDecode: true,
 		});
+		const truePeakRoundingMarginDb = useEbur128
+			? EBUR128_TRUE_PEAK_ROUNDING_DB
+			: 0;
 		let peakCorrectionDb = 0;
-		if (
-			Number.isFinite(measuredOutput.measurements.truePeak) &&
-			measuredOutput.measurements.truePeak > -1
-		) {
-			const correction = -2 - measuredOutput.measurements.truePeak;
-			if (correction >= -6) {
-				peakCorrectionDb = correction;
-				path = join(directory, "candidate-limited.mp4");
-				const args = [...renderArgs];
-				const filterIndex = args.indexOf("-af") + 1;
-				args[filterIndex] += `,volume=${correction.toFixed(6)}dB`;
-				args[args.length - 1] = path;
-				await run(args, signal);
-				measuredOutput = await probeAndMeasureAudio(path, signal, {
-					useEbur128,
-					strictDecode: true,
-				});
-			}
+		const correction = peakLimiterCorrectionDb(
+			measuredOutput.measurements.truePeak,
+			truePeakRoundingMarginDb,
+		);
+		if (correction !== null) {
+			peakCorrectionDb = correction;
+			path = join(directory, "candidate-limited.mp4");
+			const args = [...renderArgs];
+			const filterIndex = args.indexOf("-af") + 1;
+			args[filterIndex] += `,volume=${correction.toFixed(6)}dB`;
+			args[args.length - 1] = path;
+			await run(args, signal);
+			measuredOutput = await probeAndMeasureAudio(path, signal, {
+				useEbur128,
+				strictDecode: true,
+			});
 		}
 		const output = measuredOutput.measurements;
 		const validationFailures = validateAudioQualityMeasurements(
 			input,
 			output,
 			plan.profile,
+			{ truePeakRoundingMarginDb },
 		);
 		const inputStart = Number(audioStream.start_time);
 		const outputStart = Number(measuredOutput.audioStream.start_time);

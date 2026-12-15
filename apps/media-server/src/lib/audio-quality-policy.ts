@@ -89,10 +89,22 @@ export function planAudioQuality(
 	};
 }
 
+export function peakLimiterCorrectionDb(
+	truePeak: number,
+	truePeakRoundingMarginDb = 0,
+): number | null {
+	if (!Number.isFinite(truePeak)) return null;
+	const margin = Math.max(0, truePeakRoundingMarginDb);
+	if (truePeak + margin <= -1) return null;
+	const correction = -2 - (truePeak + margin);
+	return correction >= -6 ? correction : null;
+}
+
 export function validateAudioQualityMeasurements(
 	input: AudioQualityMeasurements,
 	output: AudioQualityMeasurements,
 	profile: AudioQualityProfile,
+	options: { truePeakRoundingMarginDb?: number } = {},
 ): string[] {
 	const failures: string[] = [];
 	if (!Object.values(output).every(Number.isFinite))
@@ -108,7 +120,9 @@ export function validateAudioQualityMeasurements(
 		output.sampleCount - input.sampleCount >= 1024
 	)
 		failures.push("decoded-sample-count-changed");
-	if (output.truePeak > -1) failures.push("insufficient-peak-headroom");
+	const truePeakMarginDb = Math.max(0, options.truePeakRoundingMarginDb ?? 0);
+	if (output.truePeak + truePeakMarginDb > -1)
+		failures.push("insufficient-peak-headroom");
 	if (output.lufs < input.lufs - 0.5 || output.lufs > -14)
 		failures.push("unexpected-loudness");
 	const maximumGain = profile === "levels" ? levelGainDb(input) : 18;
