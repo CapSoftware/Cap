@@ -29,6 +29,7 @@ import {
 	type OrganizationRole,
 	type SpaceRole,
 } from "@/lib/permissions/roles";
+import { resolveImageUrlMap } from "@/lib/resolve-image-urls";
 import { runPromise } from "@/lib/server";
 import { selectProSeatProvider } from "@/utils/organization";
 
@@ -183,7 +184,6 @@ function loadSpaces(
 ): Promise<Spaces[]> {
 	return Effect.gen(function* () {
 		const db = yield* Database;
-		const imageUploads = yield* ImageUploads;
 
 		return yield* db
 			.use((db) =>
@@ -238,9 +238,13 @@ function loadSpaces(
 						})),
 					),
 				),
-				Effect.map(({ rows, currentOrganizationRole }) =>
-					rows.map(
-						Effect.fn(function* (row) {
+				Effect.flatMap(({ rows, currentOrganizationRole }) =>
+					Effect.gen(function* () {
+						const resolvedIconMap = yield* resolveImageUrlMap(
+							rows.map((row) => row.iconUrl),
+						);
+
+						return rows.map((row) => {
 							const { currentUserSpaceRole, ...spaceRow } = row;
 							const currentUserRole = getEffectiveSpaceRole({
 								userId: user.id,
@@ -250,7 +254,7 @@ function loadSpaces(
 							return {
 								...spaceRow,
 								iconUrl: row.iconUrl
-									? yield* imageUploads.resolveImageUrl(row.iconUrl)
+									? (resolvedIconMap.get(row.iconUrl) ?? null)
 									: null,
 								currentUserRole,
 								currentUserCanManage: canManageSpace({
@@ -258,10 +262,9 @@ function loadSpaces(
 									spaceRole: currentUserRole,
 								}),
 							};
-						}),
-					),
+						});
+					}),
 				),
-				Effect.flatMap(Effect.all),
 			);
 	}).pipe(runPromise);
 }
@@ -424,7 +427,6 @@ export async function getDashboardData(
 			userOrganizations.map(
 				Effect.fn(function* (organization) {
 					const db = yield* Database;
-					const iconImages = yield* ImageUploads;
 					const isActiveOrganization = organization.id === activeOrganizationId;
 
 					const managerIds = Array.from(
@@ -569,38 +571,40 @@ export async function getDashboardData(
 						(memberCountResult[0]?.value || 0) +
 						(inviteCountResult[0]?.value || 0);
 
+					const resolvedImagesMap = yield* resolveImageUrlMap([
+						organization.iconUrl,
+						organization.shareableLinkIconUrl,
+						...(isActiveOrganization
+							? allMembers.map((m) => m.user?.image)
+							: []),
+					]);
+
 					return {
 						organization: {
 							...organization,
 							iconUrl: organization.iconUrl
-								? yield* iconImages.resolveImageUrl(organization.iconUrl)
+								? (resolvedImagesMap.get(organization.iconUrl) ?? null)
 								: null,
 							shareableLinkIconUrl: organization.shareableLinkIconUrl
-								? yield* iconImages.resolveImageUrl(
-										organization.shareableLinkIconUrl,
-									)
+								? (resolvedImagesMap.get(organization.shareableLinkIconUrl) ??
+									null)
 								: null,
 						},
 						members: isActiveOrganization
-							? yield* Effect.all(
-									allMembers.map(
-										Effect.fn(function* (m) {
-											const imageUploads = yield* ImageUploads;
-											if (!m.user) {
-												throw new Error("Organization member user not found");
-											}
-											return {
-												...m.member,
-												user: {
-													...m.user,
-													image: m.user.image
-														? yield* imageUploads.resolveImageUrl(m.user.image)
-														: null,
-												},
-											};
-										}),
-									),
-								)
+							? allMembers.map((m) => {
+									if (!m.user) {
+										throw new Error("Organization member user not found");
+									}
+									return {
+										...m.member,
+										user: {
+											...m.user,
+											image: m.user.image
+												? (resolvedImagesMap.get(m.user.image) ?? null)
+												: null,
+										},
+									};
+								})
 							: [],
 						memberCount,
 						invites: (yield* Effect.promise(

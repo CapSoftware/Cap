@@ -35,7 +35,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
-import { cache, type JSX } from "react";
+import { cache } from "react";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -63,6 +63,7 @@ import {
 import { resolveDefaultPlaybackSpeed } from "@/lib/playback-speed";
 import { getPlayerBrand, playerBrandAttributes } from "@/lib/player-brand";
 import { getPublicShareVideo } from "@/lib/public-share-video";
+import { resolveImageUrlMap } from "@/lib/resolve-image-urls";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
 import { getSharePageBranding } from "@/lib/share-branding";
@@ -258,186 +259,10 @@ function PolicyDeniedView({
 	return <PrivateVideoState videoId={videoId} />;
 }
 
-const renderPolicyDenied = (videoId: Video.VideoId, reason?: string) =>
-	Effect.succeed(
-		<PolicyDeniedView key={videoId} videoId={videoId} reason={reason} />,
-	);
-
-const renderNoSuchElement = (awaitRecording: boolean) =>
-	awaitRecording
-		? Effect.succeed(<PendingRecordingShare />)
-		: Effect.sync(() => notFound());
-
-type RestrictedShareRedirect = { redirectTo: string };
-
-const getShareVideoPageCatchers = (
-	videoId: Video.VideoId,
-	awaitRecording: boolean,
-	searchParams: ShareVideoSearchParams,
-) => ({
-	PolicyDenied: (e: Policy.PolicyDeniedError) =>
-		Effect.promise(async () =>
-			resolveRestrictedShareRedirect(await headers(), videoId, searchParams),
-		).pipe(
-			Effect.flatMap(
-				(redirectTo): Effect.Effect<JSX.Element | RestrictedShareRedirect> =>
-					redirectTo
-						? Effect.succeed({ redirectTo })
-						: renderPolicyDenied(videoId, e.reason),
-			),
-		),
-	NoSuchElementException: () => renderNoSuchElement(awaitRecording),
-});
-
-export async function generateMetadata(
-	props: PageProps<"/s/[videoId]">,
-): Promise<Metadata> {
-	const params = await props.params;
-	const searchParams = await props.searchParams;
-	const videoId = params.videoId as Video.VideoId;
-	const awaitRecording =
-		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
-	const isScreenshotPromise = db()
-		.select({ isScreenshot: videos.isScreenshot })
-		.from(videos)
-		.where(eq(videos.id, videoId))
-		.limit(1)
-		.then(([row]) => row?.isScreenshot === true)
-		.catch(() => false);
-
-	const headersList = await headers();
-	const referrer =
-		headersList.get("x-referrer") || headersList.get("referer") || "";
-	const requestUserAgent = headersList.get("user-agent") || "";
-	const isAllowedReferrer = SOCIAL_REFERRER_DOMAINS.some((domain) =>
-		referrer.includes(domain),
-	);
-	const canRenderSocialPreview =
-		isAllowedReferrer || isSocialCrawlerUserAgent(requestUserAgent);
-	const iframelyVideo = isIframelyCrawlerUserAgent(requestUserAgent)
-		? await getPublicShareVideo(videoId).catch(() => null)
-		: null;
-	const shouldAdvertiseIframelyPlayer =
-		iframelyVideo !== null && !iframelyVideo.isScreenshot;
-	// Share pages also serve verified custom domains. Metadata has to point at
-	// the host the visitor used, or Slack drops the preview image.
-	const webUrl = await resolveShareWebUrl(headersList);
-	const ogImageUrl = new URL(
-		`/api/video/og?videoId=${videoId}`,
-		webUrl,
-	).toString();
-
-	return Effect.flatMap(Videos, (v) => v.getByIdForViewing(videoId)).pipe(
-		Effect.flatMap((maybeVideo) =>
-			Effect.promise(() => isScreenshotPromise).pipe(
-				Effect.map((isScreenshot) => ({ maybeVideo, isScreenshot })),
-			),
-		),
-		Effect.map(({ maybeVideo, isScreenshot }) =>
-			Option.match(maybeVideo, {
-				onNone: () =>
-					awaitRecording
-						? {
-								title: "Cap: Preparing Video",
-								description: "This recording is being made available.",
-								robots: "noindex, nofollow",
-							}
-						: notFound(),
-				onSome: ([video]) => {
-					const robots = canRenderSocialPreview
-						? "index, follow"
-						: "noindex, nofollow";
-					if (isScreenshot) {
-						return {
-							...buildShareScreenshotMetadata({
-								videoId,
-								name: video.name,
-								webUrl,
-								thumbnailVersion: getCustomThumbnailVersion(
-									Option.getOrNull(video.metadata),
-								),
-							}),
-							robots,
-						};
-					}
-					return {
-						...buildShareVideoMetadata({
-							videoId,
-							name: video.name,
-							sourceType: video.source.type,
-							width: Option.getOrNull(video.width),
-							height: Option.getOrNull(video.height),
-							webUrl,
-							canonicalWebUrl: buildEnv.NEXT_PUBLIC_WEB_URL,
-							advertiseIframelyPlayer: shouldAdvertiseIframelyPlayer,
-							thumbnailVersion: getCustomThumbnailVersion(
-								Option.getOrNull(video.metadata),
-							),
-						}),
-						robots,
-					};
-				},
-			}),
-		),
-		Effect.catchTags({
-			PolicyDenied: () =>
-				Effect.succeed({
-					title: "Cap: This video is restricted",
-					description: "This video has restricted access.",
-					openGraph: {
-						images: [{ url: ogImageUrl, width: 1200, height: 630 }],
-					},
-					robots: "noindex, nofollow",
-				}),
-			VerifyVideoPasswordError: () =>
-				Effect.succeed({
-					title: "Cap: Password Protected Video",
-					description: "This video is password protected.",
-					openGraph: {
-						images: [{ url: ogImageUrl, width: 1200, height: 630 }],
-					},
-					twitter: {
-						card: "summary_large_image",
-						title: "Cap: Password Protected Video",
-						description: "This video is password protected.",
-						images: [ogImageUrl],
-					},
-					robots: "noindex, nofollow",
-				}),
-		}),
-		provideOptionalAuth,
-		EffectRuntime.runPromise,
-	);
-}
-
-export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
-	const params = await props.params;
-	const searchParams = await props.searchParams;
-	const videoId = params.videoId as Video.VideoId;
-	const awaitRecording =
-		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
-
-	const headersList = await headers();
-	// The desktop app opens the copied link with `recordingStopped` for the
-	// person who just recorded, and that link is on the organization's custom
-	// domain when it has one. The session cookie only exists on the main origin,
-	// so landing there would show the owner a signed-out page without transcript
-	// editing or any other owner control.
-	const recordingStoppedRedirect = awaitRecording
-		? await resolveRestrictedShareRedirect(headersList, videoId, searchParams)
-		: null;
-	if (recordingStoppedRedirect) redirect(recordingStoppedRedirect);
-
-	const foreignShareRedirect = await resolveForeignShareRedirect(
-		headersList,
-		videoId,
-		searchParams,
-	);
-	if (foreignShareRedirect) redirect(foreignShareRedirect);
-
-	const page = await Effect.gen(function* () {
+const getAuthorizedShareVideo = cache(async (videoId: Video.VideoId) =>
+	Effect.gen(function* () {
 		const videosPolicy = yield* VideosPolicy;
-		const loadVideo = () =>
+		const [row] = yield* Effect.promise(() =>
 			db()
 				.select({
 					id: videos.id,
@@ -489,58 +314,201 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 				.innerJoin(users, eq(videos.ownerId, users.id))
 				.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 				.leftJoin(organizations, eq(videos.orgId, organizations.id))
-				.where(eq(videos.id, videoId));
-		const [row] = yield* Effect.promise(loadVideo);
+				.where(eq(videos.id, videoId)),
+		);
 
 		if (row) {
 			yield* videosPolicy.canViewLoaded(row, Option.fromNullable(row.password));
 		}
 
-		return Option.fromNullable(
-			row && row.organizationTombstoneAt === null
-				? withoutCreatorClient(toShareVideo(row))
-				: null,
-		);
+		if (!row || row.organizationTombstoneAt !== null) {
+			return { status: "not_found" } as const;
+		}
+
+		return {
+			status: "ok",
+			video: withoutCreatorClient(toShareVideo(row)),
+		} as const;
 	}).pipe(
-		Effect.flatten,
-		Effect.map((video) => ({ needsPassword: false, video }) as const),
 		Effect.catchTag("VerifyVideoPasswordError", () =>
-			Effect.succeed({ needsPassword: true } as const),
+			Effect.succeed({ status: "needs_password" } as const),
 		),
-		Effect.map((data) =>
-			data.needsPassword ? (
-				<PasswordGate key={videoId} videoId={videoId} />
-			) : (
-				// overflow-x-clip: the timeline view's theater strip breaks out to
-				// 100vw, which overshoots by the scrollbar width on OSes with classic
-				// scrollbars; clipping here keeps the page from gaining a horizontal
-				// scroll without creating a new scroll container.
-				// Desktop pins the page to the viewport so the comments rail can run
-				// full height and the video column scrolls on its own; phones keep
-				// ordinary document flow.
-				<div
-					key={videoId}
-					className="flex overflow-x-clip flex-col min-h-screen bg-gray-2 lg:h-screen lg:min-h-0 lg:overflow-hidden"
-					{...playerBrandAttributes(
-						getPlayerBrand({
-							ownerIsPro: userIsPro(data.video.owner),
-							organizationMetadata: data.video.organizationMetadata,
-						}),
-					)}
-				>
-					<AuthorizedContent video={data.video} searchParams={searchParams} />
-				</div>
-			),
-		),
-		Effect.catchTags(
-			getShareVideoPageCatchers(videoId, awaitRecording, searchParams),
+		Effect.catchTag("PolicyDenied", (e: Policy.PolicyDeniedError) =>
+			Effect.succeed({ status: "policy_denied", reason: e.reason } as const),
 		),
 		provideOptionalAuth,
 		EffectRuntime.runPromise,
-	);
+	),
+);
 
-	if ("redirectTo" in page) redirect(page.redirectTo);
-	return page;
+export async function generateMetadata(
+	props: PageProps<"/s/[videoId]">,
+): Promise<Metadata> {
+	const params = await props.params;
+	const searchParams = await props.searchParams;
+	const videoId = params.videoId as Video.VideoId;
+	const awaitRecording =
+		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
+
+	const headersList = await headers();
+	const referrer =
+		headersList.get("x-referrer") || headersList.get("referer") || "";
+	const requestUserAgent = headersList.get("user-agent") || "";
+	const isAllowedReferrer = SOCIAL_REFERRER_DOMAINS.some((domain) =>
+		referrer.includes(domain),
+	);
+	const canRenderSocialPreview =
+		isAllowedReferrer || isSocialCrawlerUserAgent(requestUserAgent);
+	const iframelyVideo = isIframelyCrawlerUserAgent(requestUserAgent)
+		? await getPublicShareVideo(videoId).catch(() => null)
+		: null;
+	const shouldAdvertiseIframelyPlayer =
+		iframelyVideo !== null && !iframelyVideo.isScreenshot;
+	// Share pages also serve verified custom domains. Metadata has to point at
+	// the host the visitor used, or Slack drops the preview image.
+	const webUrl = await resolveShareWebUrl(headersList);
+	const ogImageUrl = new URL(
+		`/api/video/og?videoId=${videoId}`,
+		webUrl,
+	).toString();
+
+	const result = await getAuthorizedShareVideo(videoId);
+
+	if (result.status === "policy_denied") {
+		return {
+			title: "Cap: This video is restricted",
+			description: "This video has restricted access.",
+			openGraph: {
+				images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+			},
+			robots: "noindex, nofollow",
+		};
+	}
+
+	if (result.status === "needs_password") {
+		return {
+			title: "Cap: Password Protected Video",
+			description: "This video is password protected.",
+			openGraph: {
+				images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+			},
+			twitter: {
+				card: "summary_large_image",
+				title: "Cap: Password Protected Video",
+				description: "This video is password protected.",
+				images: [ogImageUrl],
+			},
+			robots: "noindex, nofollow",
+		};
+	}
+
+	if (result.status === "not_found") {
+		return awaitRecording
+			? {
+					title: "Cap: Preparing Video",
+					description: "This recording is being made available.",
+					robots: "noindex, nofollow",
+				}
+			: notFound();
+	}
+
+	const { video } = result;
+	const robots = canRenderSocialPreview ? "index, follow" : "noindex, nofollow";
+	if (video.isScreenshot) {
+		return {
+			...buildShareScreenshotMetadata({
+				videoId,
+				name: video.name,
+				webUrl,
+				thumbnailVersion: getCustomThumbnailVersion(video.metadata),
+			}),
+			robots,
+		};
+	}
+	return {
+		...buildShareVideoMetadata({
+			videoId,
+			name: video.name,
+			sourceType: video.source.type,
+			width: video.width,
+			height: video.height,
+			webUrl,
+			canonicalWebUrl: buildEnv.NEXT_PUBLIC_WEB_URL,
+			advertiseIframelyPlayer: shouldAdvertiseIframelyPlayer,
+			thumbnailVersion: getCustomThumbnailVersion(video.metadata),
+		}),
+		robots,
+	};
+}
+
+export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
+	const params = await props.params;
+	const searchParams = await props.searchParams;
+	const videoId = params.videoId as Video.VideoId;
+	const awaitRecording =
+		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
+
+	const headersList = await headers();
+	// The desktop app opens the copied link with `recordingStopped` for the
+	// person who just recorded, and that link is on the organization's custom
+	// domain when it has one. The session cookie only exists on the main origin,
+	// so landing there would show the owner a signed-out page without transcript
+	// editing or any other owner control.
+	const recordingStoppedRedirect = awaitRecording
+		? await resolveRestrictedShareRedirect(headersList, videoId, searchParams)
+		: null;
+	if (recordingStoppedRedirect) redirect(recordingStoppedRedirect);
+
+	const foreignShareRedirect = await resolveForeignShareRedirect(
+		headersList,
+		videoId,
+		searchParams,
+	);
+	if (foreignShareRedirect) redirect(foreignShareRedirect);
+
+	const result = await getAuthorizedShareVideo(videoId);
+
+	if (result.status === "policy_denied") {
+		const redirectTo = await resolveRestrictedShareRedirect(
+			headersList,
+			videoId,
+			searchParams,
+		);
+		if (redirectTo) redirect(redirectTo);
+		return <PolicyDeniedView key={videoId} videoId={videoId} reason={result.reason} />;
+	}
+
+	if (result.status === "not_found") {
+		return awaitRecording ? <PendingRecordingShare /> : notFound();
+	}
+
+	if (result.status === "needs_password") {
+		return <PasswordGate key={videoId} videoId={videoId} />;
+	}
+
+	const { video } = result;
+
+	// overflow-x-clip: the timeline view's theater strip breaks out to
+	// 100vw, which overshoots by the scrollbar width on OSes with classic
+	// scrollbars; clipping here keeps the page from gaining a horizontal
+	// scroll without creating a new scroll container.
+	// Desktop pins the page to the viewport so the comments rail can run
+	// full height and the video column scrolls on its own; phones keep
+	// ordinary document flow.
+	return (
+		<div
+			key={videoId}
+			className="flex overflow-x-clip flex-col min-h-screen bg-gray-2 lg:h-screen lg:min-h-0 lg:overflow-hidden"
+			{...playerBrandAttributes(
+				getPlayerBrand({
+					ownerIsPro: userIsPro(video.owner),
+					organizationMetadata: video.organizationMetadata,
+				}),
+			)}
+		>
+			<AuthorizedContent video={video} searchParams={searchParams} />
+		</div>
+	);
 }
 
 async function AuthorizedContent({
@@ -825,7 +793,6 @@ async function AuthorizedContent({
 
 	const commentsPromise = Effect.gen(function* () {
 		const db = yield* Database;
-		const imageUploads = yield* ImageUploads;
 
 		let toplLevelCommentId = Option.none<Comment.CommentId>();
 
@@ -876,20 +843,21 @@ async function AuthorizedContent({
 					),
 			)
 			.pipe(
-				Effect.map((comments) =>
-					comments.map(
-						Effect.fn(function* (c) {
-							return Object.assign(c, {
-								authorImage: yield* Option.fromNullable(c.authorImage).pipe(
-									Option.map(imageUploads.resolveImageUrl),
-									Effect.transposeOption,
-									Effect.map(Option.getOrNull),
-								),
-							});
-						}),
-					),
+				Effect.flatMap((commentRows) =>
+					Effect.gen(function* () {
+						const resolvedAuthorImages = yield* resolveImageUrlMap(
+							commentRows.map((c) => c.authorImage),
+						);
+
+						return commentRows.map((c) =>
+							Object.assign(c, {
+								authorImage: c.authorImage
+									? (resolvedAuthorImages.get(c.authorImage) ?? null)
+									: null,
+							}),
+						);
+					}),
 				),
-				Effect.flatMap(Effect.all),
 			);
 	}).pipe(EffectRuntime.runPromise);
 
