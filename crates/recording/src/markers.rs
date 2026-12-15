@@ -1,6 +1,12 @@
 use std::{
+    fs::File,
+    io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
+    thread::JoinHandle,
     time::Instant,
 };
 
@@ -15,6 +21,11 @@ use crate::RecordingStartGate;
 /// recovery keeps the markers a normal stop would have saved into the
 /// project. Lives under `content/` because recovery stages that directory.
 pub const RECORDING_MARKERS_FILE: &str = "content/markers.json";
+
+/// One record per marker update, appended while recording and folded into
+/// [`RECORDING_MARKERS_FILE`] when the last handle drops. Readers prefer it
+/// so a crash keeps every complete record, ignoring a torn trailing one.
+const RECORDING_MARKERS_JOURNAL: &str = "content/markers.journal";
 
 /// A runaway key repeat must not grow the sidecar without bound.
 const MAX_RECORDING_MARKERS: usize = 10_000;
@@ -33,6 +44,18 @@ struct MarkerFile {
     markers: Vec<RecordedMarker>,
 }
 
+#[derive(Serialize)]
+struct MarkerFileRef<'a> {
+    markers: &'a [RecordedMarker],
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum MarkerUpdate {
+    Append { marker: RecordedMarker },
+    Replace { markers: Vec<RecordedMarker> },
+}
+
 struct SegmentClock {
     segment: u32,
     start_time: Timestamps,
@@ -44,7 +67,7 @@ struct State {
     segments: Vec<SegmentClock>,
     stopped_at: Option<Instant>,
     markers: Vec<RecordedMarker>,
-    revision: u64,
+    updates: Option<Sender<MarkerUpdate>>,
 }
 
 impl State {
@@ -82,8 +105,29 @@ impl State {
 
 struct Inner {
     state: Mutex<State>,
-    path: Option<PathBuf>,
-    written: Mutex<u64>,
+    writer: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let updates = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .updates
+            .take();
+        drop(updates);
+        let handle = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle
+            && handle.join().is_err()
+        {
+            warn!("Recording marker writer stopped unexpectedly");
+        }
+    }
 }
 
 /// The marker log of one Studio recording. The actor moves its clock as
@@ -95,15 +139,24 @@ pub struct RecordingMarkers(Arc<Inner>);
 
 impl RecordingMarkers {
     pub(crate) fn new(recording_dir: Option<&Path>) -> Self {
+        let (updates, writer) = match recording_dir {
+            Some(dir) => match spawn_marker_writer(dir.to_path_buf()) {
+                Ok((updates, handle)) => (Some(updates), Some(handle)),
+                Err(error) => {
+                    warn!(%error, "Could not start saving recording markers");
+                    (None, None)
+                }
+            },
+            None => (None, None),
+        };
         Self(Arc::new(Inner {
             state: Mutex::new(State {
                 segments: Vec::new(),
                 stopped_at: None,
                 markers: Vec::new(),
-                revision: 0,
+                updates,
             }),
-            path: recording_dir.map(|dir| dir.join(RECORDING_MARKERS_FILE)),
-            written: Mutex::new(0),
+            writer: Mutex::new(writer),
         }))
     }
 
@@ -135,29 +188,32 @@ impl RecordingMarkers {
     /// frame) and the next segment takes its index. Markers pressed in it
     /// move to the end of the segment before, or go when it was the first.
     pub(crate) fn segment_dropped(&self, segment: u32) {
-        let revision = {
-            let mut state = self.lock();
-            state.segments.retain(|clock| clock.segment != segment);
-            if !state.markers.iter().any(|marker| marker.segment == segment) {
-                return;
-            }
-            let before = segment.checked_sub(1);
-            state.markers = std::mem::take(&mut state.markers)
-                .into_iter()
-                .filter_map(|marker| {
-                    if marker.segment != segment {
-                        return Some(marker);
-                    }
-                    before.map(|segment| RecordedMarker {
-                        segment,
-                        offset: None,
-                    })
+        let mut state = self.lock();
+        state.segments.retain(|clock| clock.segment != segment);
+        if !state.markers.iter().any(|marker| marker.segment == segment) {
+            return;
+        }
+        let before = segment.checked_sub(1);
+        state.markers = std::mem::take(&mut state.markers)
+            .into_iter()
+            .filter_map(|marker| {
+                if marker.segment != segment {
+                    return Some(marker);
+                }
+                before.map(|segment| RecordedMarker {
+                    segment,
+                    offset: None,
                 })
-                .collect();
-            state.revision += 1;
-            state.revision
-        };
-        self.persist(revision);
+            })
+            .collect();
+        if let Some(updates) = &state.updates {
+            let update = MarkerUpdate::Replace {
+                markers: state.markers.clone(),
+            };
+            if let Err(error) = updates.send(update) {
+                warn!(%error, "Could not queue recording markers for saving");
+            }
+        }
     }
 
     pub(crate) fn stopped(&self) {
@@ -173,17 +229,18 @@ impl RecordingMarkers {
     }
 
     pub fn add(&self, at: Instant) -> Option<usize> {
-        let (count, revision) = {
-            let mut state = self.lock();
-            if state.markers.len() >= MAX_RECORDING_MARKERS {
-                return None;
-            }
-            let marker = state.locate(at)?;
-            state.markers.push(marker);
-            state.revision += 1;
-            (state.markers.len(), state.revision)
-        };
-        self.persist(revision);
+        let mut state = self.lock();
+        if state.markers.len() >= MAX_RECORDING_MARKERS {
+            return None;
+        }
+        let marker = state.locate(at)?;
+        state.markers.push(marker);
+        let count = state.markers.len();
+        if let Some(updates) = &state.updates
+            && let Err(error) = updates.send(MarkerUpdate::Append { marker })
+        {
+            warn!(%error, "Could not queue recording marker for saving");
+        }
         Some(count)
     }
 
@@ -193,52 +250,117 @@ impl RecordingMarkers {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
 
-    /// Rewrites the sidecar off the caller's thread. Each write takes the
-    /// newest list, and an older write never lands over a newer one.
-    fn persist(&self, revision: u64) {
-        if self.0.path.is_none() {
-            return;
+fn spawn_marker_writer(
+    recording_dir: PathBuf,
+) -> std::io::Result<(Sender<MarkerUpdate>, JoinHandle<()>)> {
+    let (updates, receiver) = mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name("recording-markers".into())
+        .spawn(move || run_marker_writer(recording_dir, receiver))?;
+    #[cfg(test)]
+    test_stats::THREADS_SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok((updates, handle))
+}
+
+fn run_marker_writer(recording_dir: PathBuf, receiver: Receiver<MarkerUpdate>) {
+    let markers_path = recording_dir.join(RECORDING_MARKERS_FILE);
+    let journal_path = recording_dir.join(RECORDING_MARKERS_JOURNAL);
+    let mut markers = Vec::new();
+    let mut journal: Option<File> = None;
+    let mut updated = false;
+
+    while let Ok(first) = receiver.recv() {
+        let mut batch = vec![first];
+        let mut disconnected = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(update) => batch.push(update),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
         }
-        let markers = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("recording-markers".into())
-            .spawn(move || {
-                let mut written = markers
-                    .0
-                    .written
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *written >= revision {
-                    return;
-                }
-                let (list, latest) = {
-                    let state = markers.lock();
-                    (state.markers.clone(), state.revision)
+
+        let mut bytes = Vec::new();
+        #[cfg(test)]
+        let mut entries = 0usize;
+        for update in batch {
+            let Ok(encoded) = serde_json::to_vec(&update) else {
+                warn!("Could not serialize recording marker update");
+                continue;
+            };
+            #[cfg(test)]
+            {
+                entries += match &update {
+                    MarkerUpdate::Append { .. } => 1,
+                    MarkerUpdate::Replace { markers } => markers.len(),
                 };
-                if let Some(path) = &markers.0.path
-                    && let Err(error) = write_marker_file(path, &list)
-                {
-                    warn!(%error, "Could not save recording markers");
-                    return;
-                }
-                *written = latest;
-            });
-        if let Err(error) = spawned {
-            warn!(%error, "Could not start saving recording markers");
+            }
+            bytes.extend_from_slice(&encoded);
+            bytes.push(b'\n');
+            match update {
+                MarkerUpdate::Append { marker } => markers.push(marker),
+                MarkerUpdate::Replace {
+                    markers: replacement,
+                } => markers = replacement,
+            }
+        }
+
+        if !bytes.is_empty() {
+            updated = true;
+            #[cfg(test)]
+            test_stats::record(entries, bytes.len());
+            write_marker_journal(&journal_path, &mut journal, &bytes);
+        }
+        if disconnected {
+            break;
+        }
+    }
+
+    if updated {
+        drop(journal.take());
+        if let Err(error) = write_marker_file(&markers_path, &markers) {
+            warn!(%error, "Could not save recording markers");
+        } else if let Err(error) = std::fs::remove_file(&journal_path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(%error, "Could not clear recording marker journal");
         }
     }
 }
 
+fn write_marker_journal(path: &Path, journal: &mut Option<File>, bytes: &[u8]) {
+    if journal.is_none() {
+        match File::create(path) {
+            Ok(file) => *journal = Some(file),
+            Err(error) => {
+                warn!(%error, "Could not open recording marker journal");
+            }
+        }
+    }
+    let Some(file) = journal.as_mut() else {
+        return;
+    };
+    if let Err(error) = file.write_all(bytes) {
+        warn!(%error, "Could not append recording marker journal");
+    }
+}
+
 fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(&MarkerFile {
-        markers: markers.to_vec(),
-    })
-    .map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec(&MarkerFileRef { markers }).map_err(std::io::Error::other)?;
+    #[cfg(test)]
+    test_stats::record(markers.len(), bytes.len());
     crate::cursor::write_atomically(path, &[&bytes])
 }
 
 pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {
+    if let Some(markers) = read_marker_journal(&project_path.join(RECORDING_MARKERS_JOURNAL)) {
+        return markers;
+    }
     let Ok(raw) = std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) else {
         return Vec::new();
     };
@@ -246,6 +368,37 @@ pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {
         .map(|file| file.markers)
         .inspect_err(|error| warn!(%error, "Ignoring unreadable recording markers"))
         .unwrap_or_default()
+}
+
+fn read_marker_journal(path: &Path) -> Option<Vec<RecordedMarker>> {
+    let raw = std::fs::read(path).ok()?;
+    let mut markers = Vec::new();
+    let mut records = 0usize;
+    for line in raw.split_inclusive(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<MarkerUpdate>(line) {
+            Ok(MarkerUpdate::Append { marker }) => {
+                markers.push(marker);
+                records += 1;
+            }
+            Ok(MarkerUpdate::Replace {
+                markers: replacement,
+            }) => {
+                markers = replacement;
+                records += 1;
+            }
+            Err(error) => {
+                if raw.ends_with(b"\n") {
+                    warn!(%error, "Ignoring unreadable recording marker journal");
+                }
+                break;
+            }
+        }
+    }
+    (records > 0).then_some(markers)
 }
 
 /// Where a recorded segment sits in the editor's source clock: its latest
@@ -286,6 +439,34 @@ pub fn place_recorded_markers(
             Some(TimelineMarker::new(position, time))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod test_stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub static THREADS_SPAWNED: AtomicU64 = AtomicU64::new(0);
+    static SERIALIZED_BYTES: AtomicU64 = AtomicU64::new(0);
+    static SERIALIZED_ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn reset() {
+        THREADS_SPAWNED.store(0, Ordering::Relaxed);
+        SERIALIZED_BYTES.store(0, Ordering::Relaxed);
+        SERIALIZED_ENTRIES.store(0, Ordering::Relaxed);
+    }
+
+    pub fn record(entries: usize, bytes: usize) {
+        SERIALIZED_ENTRIES.fetch_add(entries as u64, Ordering::Relaxed);
+        SERIALIZED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub fn snapshot() -> (u64, u64, u64) {
+        (
+            THREADS_SPAWNED.load(Ordering::Relaxed),
+            SERIALIZED_ENTRIES.load(Ordering::Relaxed),
+            SERIALIZED_BYTES.load(Ordering::Relaxed),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -515,11 +696,156 @@ mod tests {
     }
 
     #[test]
+    fn finalizing_writes_the_sidecar_and_clears_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        let markers = RecordingMarkers::new(Some(dir.path()));
+        let start = Timestamps::now();
+        markers.segment_started(0, start, None);
+        for index in 0..64 {
+            markers.add(start.instant() + Duration::from_millis(index));
+        }
+        let expected = markers.snapshot();
+        drop(markers);
+
+        let raw = std::fs::read(dir.path().join(RECORDING_MARKERS_FILE)).unwrap();
+        let file: MarkerFile = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(file.markers, expected);
+        assert_eq!(read_recorded_markers(dir.path()), expected);
+        assert!(!dir.path().join(RECORDING_MARKERS_JOURNAL).exists());
+    }
+
+    #[test]
+    fn a_dropped_segment_replaces_the_persisted_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        let markers = RecordingMarkers::new(Some(dir.path()));
+        let start = Timestamps::now();
+        markers.segment_started(0, start, None);
+        markers.add(start.instant() + Duration::from_millis(10));
+        markers.segment_paused(0);
+        let next = Timestamps::now();
+        markers.segment_started(1, next, None);
+        markers.add(next.instant() + Duration::from_millis(10));
+        markers.segment_paused(1);
+        markers.segment_dropped(1);
+        let expected = markers.snapshot();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read_recorded_markers(dir.path()) != expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(read_recorded_markers(dir.path()), expected);
+        drop(markers);
+        assert_eq!(read_recorded_markers(dir.path()), expected);
+        assert_eq!(expected.len(), 2);
+        assert!(expected.iter().all(|marker| marker.segment == 0));
+    }
+
+    #[test]
+    fn concurrent_adds_flush_in_snapshot_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        let markers = RecordingMarkers::new(Some(dir.path()));
+        let start = Timestamps::now();
+        markers.segment_started(0, start, None);
+        let workers: Vec<_> = (0..4)
+            .map(|worker| {
+                let markers = markers.clone();
+                let base = start.instant();
+                std::thread::spawn(move || {
+                    for index in 0..50 {
+                        markers.add(base + Duration::from_micros(worker * 1000 + index));
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let expected = markers.snapshot();
+        drop(markers);
+        assert_eq!(expected.len(), 200);
+        assert_eq!(read_recorded_markers(dir.path()), expected);
+    }
+
+    #[test]
+    fn a_torn_journal_tail_keeps_earlier_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        let journal = dir.path().join(RECORDING_MARKERS_JOURNAL);
+        let first = serde_json::to_vec(&MarkerUpdate::Append {
+            marker: RecordedMarker {
+                segment: 0,
+                offset: Some(1.0),
+            },
+        })
+        .unwrap();
+        let second = serde_json::to_vec(&MarkerUpdate::Append {
+            marker: RecordedMarker {
+                segment: 0,
+                offset: Some(2.0),
+            },
+        })
+        .unwrap();
+        let mut raw = first;
+        raw.push(b'\n');
+        raw.extend_from_slice(&second[..second.len() / 2]);
+        std::fs::write(&journal, raw).unwrap();
+        assert_eq!(
+            read_recorded_markers(dir.path()),
+            vec![RecordedMarker {
+                segment: 0,
+                offset: Some(1.0),
+            }]
+        );
+    }
+
+    #[test]
     fn a_damaged_sidecar_reads_as_no_markers() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
         std::fs::write(dir.path().join(RECORDING_MARKERS_FILE), b"{oops").unwrap();
         assert!(read_recorded_markers(dir.path()).is_empty());
         assert!(read_recorded_markers(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_marker_burst_persistence() {
+        for count in [1_000usize, 3_000] {
+            test_stats::reset();
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("content")).unwrap();
+            let markers = RecordingMarkers::new(Some(dir.path()));
+            let start_time = Timestamps::now();
+            markers.segment_started(0, start_time, None);
+            let started = Instant::now();
+            for index in 0..count {
+                let at = start_time.instant() + Duration::from_micros((index as u64 + 1) * 10);
+                assert_eq!(markers.add(at), Some(index + 1));
+            }
+            let add_elapsed = started.elapsed();
+            let expected = markers.snapshot();
+            let drop_started = Instant::now();
+            drop(markers);
+            let drop_elapsed = drop_started.elapsed();
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while read_recorded_markers(dir.path()) != expected && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let total_elapsed = started.elapsed();
+            assert_eq!(read_recorded_markers(dir.path()), expected);
+            let final_raw = std::fs::read(dir.path().join(RECORDING_MARKERS_FILE)).unwrap();
+            let expected_raw = serde_json::to_vec(&MarkerFile {
+                markers: expected.clone(),
+            })
+            .unwrap();
+            assert_eq!(final_raw, expected_raw);
+            let (threads, entries, bytes) = test_stats::snapshot();
+            println!(
+                "M={count} add={add_elapsed:?} drop={drop_elapsed:?} total={total_elapsed:?} threads={threads} entries={entries} bytes={bytes} file_bytes={}",
+                final_raw.len()
+            );
+        }
     }
 }
