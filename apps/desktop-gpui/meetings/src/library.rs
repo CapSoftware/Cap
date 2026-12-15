@@ -900,7 +900,7 @@ impl Library {
         if needle.is_empty() || options.limit == 0 {
             return Ok(Vec::new());
         }
-        let ascii_needle = ascii_prefilter_needle(&needle);
+        let prefilter = TranscriptPrefilter::new(&needle);
         let listing = self.list(&ListFilter {
             kind: options.kind.clone(),
             trash: if options.include_trashed {
@@ -919,13 +919,7 @@ impl Library {
             if floor.is_some_and(|floor| floor >= BEST_SCORE) {
                 break;
             }
-            if let Some(hit) = self.search_doc(
-                &meta,
-                &needle,
-                ascii_needle.as_deref(),
-                floor,
-                &mut line_buf,
-            ) {
+            if let Some(hit) = self.search_doc(&meta, &needle, &prefilter, floor, &mut line_buf) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
@@ -941,7 +935,7 @@ impl Library {
         &self,
         meta: &DocMeta,
         needle: &[char],
-        ascii_needle: Option<&[u8]>,
+        prefilter: &TranscriptPrefilter,
         floor: Option<u32>,
         line_buf: &mut Vec<u8>,
     ) -> Option<SearchHit> {
@@ -989,35 +983,28 @@ impl Library {
             let mut file = File::open(path).ok()?;
             line_buf.clear();
             let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-            if len <= 64 * 1024 * 1024 {
+            if len <= WHOLE_TRANSCRIPT_LIMIT {
                 if file.read_to_end(line_buf).is_err() {
                     return None;
                 }
-                let start_offset = match ascii_needle {
-                    Some(ascii) => {
-                        let pos = find_ascii_trigger(line_buf, ascii)?;
-                        line_buf[..pos]
-                            .iter()
-                            .rposition(|&b| b == b'\n')
-                            .map_or(0, |nl| nl + 1)
-                    }
-                    None => 0,
-                };
-                for chunk in line_buf[start_offset..].split(|&b| b == b'\n') {
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    if let Some(ascii) = ascii_needle
-                        && find_ascii_trigger(chunk, ascii).is_none()
-                    {
-                        continue;
-                    }
-                    let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(chunk) else {
-                        continue;
+                let start_offset = prefilter.transcript_start_offset(line_buf)?;
+                let mut rest = &line_buf[start_offset..];
+                while !rest.is_empty() {
+                    let (chunk, next) = match find_newline(rest) {
+                        Some(index) => (&rest[..index], &rest[index + 1..]),
+                        None => (rest, &rest[rest.len()..]),
                     };
-                    let text = extracted.text();
-                    if let Some(range) = find_ci(text, needle) {
-                        return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                    rest = next;
+                    if let Some(extracted) = candidate_transcript_line(chunk, needle, prefilter) {
+                        let text = extracted.text();
+                        if let Some(range) = find_ci(text, needle) {
+                            return Some(hit(
+                                SearchField::Transcript,
+                                TRANSCRIPT_SCORE,
+                                text,
+                                range,
+                            ));
+                        }
                     }
                 }
             } else {
@@ -1031,17 +1018,16 @@ impl Library {
                         break;
                     }
                     let chunk = line_buf.strip_suffix(b"\n").unwrap_or(line_buf.as_slice());
-                    if let Some(ascii) = ascii_needle
-                        && find_ascii_trigger(chunk, ascii).is_none()
-                    {
-                        continue;
-                    }
-                    let Ok(extracted) = serde_json::from_slice::<TranscriptLineText>(chunk) else {
-                        continue;
-                    };
-                    let text = extracted.text();
-                    if let Some(range) = find_ci(text, needle) {
-                        return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                    if let Some(extracted) = candidate_transcript_line(chunk, needle, prefilter) {
+                        let text = extracted.text();
+                        if let Some(range) = find_ci(text, needle) {
+                            return Some(hit(
+                                SearchField::Transcript,
+                                TRANSCRIPT_SCORE,
+                                text,
+                                range,
+                            ));
+                        }
                     }
                 }
             }
@@ -1111,6 +1097,10 @@ const TITLE_SCORE: u32 = 300;
 const TAG_SCORE: u32 = 250;
 const NOTES_SCORE: u32 = 200;
 const TRANSCRIPT_SCORE: u32 = 100;
+const WHOLE_TRANSCRIPT_LIMIT: u64 = 4 * 1024 * 1024;
+
+#[cfg(test)]
+static TRANSCRIPT_LINE_PARSES: AtomicU64 = AtomicU64::new(0);
 
 fn rank(a: &SearchHit, b: &SearchHit) -> CmpOrdering {
     a.score
@@ -1431,14 +1421,106 @@ fn collect_text<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 }
 
 fn ascii_prefilter_needle(needle: &[char]) -> Option<Vec<u8>> {
-    if needle
-        .iter()
-        .all(|&c| c.is_ascii() && c >= ' ' && c != '"' && c != '\\' && c != '/')
-    {
+    if needle.iter().all(|&c| c.is_ascii() && c >= ' ') {
         Some(needle.iter().map(|&c| c as u8).collect())
     } else {
         None
     }
+}
+
+fn anchor_index(needle: &[u8]) -> usize {
+    needle
+        .iter()
+        .enumerate()
+        .min_by_key(|&(index, &byte)| (anchor_weight(byte), index))
+        .map_or(0, |(index, _)| index)
+}
+
+fn anchor_weight(byte: u8) -> u8 {
+    match byte.to_ascii_lowercase() {
+        b'e' | b't' | b'a' | b'o' | b'i' | b'n' | b's' | b'r' | b'h' | b'l' | b'd' | b'u'
+        | b' ' | b'"' => 12,
+        b'c' | b'm' | b'f' | b'w' | b'y' | b'g' | b'p' | b'b' => 8,
+        b'0'..=b'9' | b'{' | b'}' | b':' | b',' => 6,
+        b'v' | b'k' | b'x' | b'j' | b'q' | b'z' => 2,
+        _ => 4,
+    }
+}
+
+fn kmp_prefix(needle: &[char]) -> Vec<usize> {
+    let mut prefix = vec![0; needle.len()];
+    let mut matched = 0;
+    for index in 1..needle.len() {
+        while matched > 0 && needle[index] != needle[matched] {
+            matched = prefix[matched - 1];
+        }
+        if needle[index] == needle[matched] {
+            matched += 1;
+            prefix[index] = matched;
+        }
+    }
+    prefix
+}
+
+struct TranscriptPrefilter {
+    ascii: Option<Vec<u8>>,
+    anchor: usize,
+    escapes_hide: bool,
+    kmp: Vec<usize>,
+}
+
+impl TranscriptPrefilter {
+    fn new(needle: &[char]) -> Self {
+        let ascii = ascii_prefilter_needle(needle);
+        let anchor = ascii.as_deref().map_or(0, anchor_index);
+        let escapes_hide = ascii
+            .as_deref()
+            .is_some_and(|bytes| bytes.iter().any(|&b| matches!(b, b'"' | b'\\' | b'/')));
+        Self {
+            ascii,
+            anchor,
+            escapes_hide,
+            kmp: kmp_prefix(needle),
+        }
+    }
+
+    fn transcript_start_offset(&self, buffer: &[u8]) -> Option<usize> {
+        let position = match self.ascii.as_deref() {
+            Some(ascii) => match raw_scan(buffer, ascii, self.anchor, self.escapes_hide) {
+                RawScan::Match(position) | RawScan::Ambiguous(position) => position,
+                RawScan::None => return None,
+            },
+            None => return Some(0),
+        };
+        Some(rfind_newline(&buffer[..position]).map_or(0, |index| index + 1))
+    }
+
+    fn line_may_match(&self, chunk: &[u8], needle: &[char]) -> bool {
+        match self.ascii.as_deref() {
+            Some(ascii) => match raw_scan(chunk, ascii, self.anchor, self.escapes_hide) {
+                RawScan::Match(_) => true,
+                RawScan::Ambiguous(position) => {
+                    let start = position.saturating_sub(needle.len());
+                    decoded_may_match(&chunk[start..], needle, &self.kmp)
+                }
+                RawScan::None => false,
+            },
+            None => decoded_may_match(chunk, needle, &self.kmp),
+        }
+    }
+}
+
+fn candidate_transcript_line(
+    chunk: &[u8],
+    needle: &[char],
+    prefilter: &TranscriptPrefilter,
+) -> Option<TranscriptLineText> {
+    if chunk.is_empty() || !prefilter.line_may_match(chunk, needle) {
+        return None;
+    }
+    #[cfg(test)]
+    TRANSCRIPT_LINE_PARSES.fetch_add(1, Ordering::Relaxed);
+    serde_json::from_slice::<TranscriptLineText>(chunk).ok()
 }
 
 #[inline]
@@ -1446,65 +1528,405 @@ fn swar_has_zero(x: u64) -> bool {
     (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0
 }
 
-fn find_ascii_trigger(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let nlen = needle.len();
-    if haystack.len() < nlen {
-        return None;
-    }
-    let first = needle[0];
-    let first_upper = first.to_ascii_uppercase();
-    let max_start = haystack.len() - nlen;
-
-    let splat_lo = u64::from_ne_bytes([first; 8]);
-    let splat_hi = u64::from_ne_bytes([first_upper; 8]);
-    let splat_bs = u64::from_ne_bytes([b'\\'; 8]);
-
-    let mut i = 0;
-    while i + 8 <= haystack.len() {
-        let word = u64::from_ne_bytes(haystack[i..i + 8].try_into().unwrap());
-        let has_non_ascii = (word & 0x8080_8080_8080_8080) != 0;
-        if has_non_ascii {
-            return Some(i);
+fn find_newline(haystack: &[u8]) -> Option<usize> {
+    let splat = u64::from_ne_bytes([b'\n'; 8]);
+    let mut index = 0;
+    while index + 8 <= haystack.len() {
+        let word = u64::from_ne_bytes(haystack[index..index + 8].try_into().unwrap());
+        if swar_has_zero(word ^ splat) {
+            return (index..index + 8).find(|&position| haystack[position] == b'\n');
         }
-        let has_trigger = swar_has_zero(word ^ splat_lo)
-            || (first != first_upper && swar_has_zero(word ^ splat_hi))
-            || swar_has_zero(word ^ splat_bs);
+        index += 8;
+    }
+    (index..haystack.len()).find(|&position| haystack[position] == b'\n')
+}
+
+fn rfind_newline(haystack: &[u8]) -> Option<usize> {
+    let splat = u64::from_ne_bytes([b'\n'; 8]);
+    let mut end = haystack.len();
+    while end >= 8 {
+        let start = end - 8;
+        let word = u64::from_ne_bytes(haystack[start..end].try_into().unwrap());
+        if swar_has_zero(word ^ splat) {
+            return (start..end).rev().find(|&index| haystack[index] == b'\n');
+        }
+        end = start;
+    }
+    (0..end).rev().find(|&index| haystack[index] == b'\n')
+}
+
+enum RawScan {
+    Match(usize),
+    Ambiguous(usize),
+    None,
+}
+
+fn raw_scan(haystack: &[u8], needle: &[u8], anchor_index: usize, escapes_hide: bool) -> RawScan {
+    if escapes_hide {
+        raw_scan_ascii::<true>(haystack, needle, anchor_index)
+    } else {
+        raw_scan_ascii::<false>(haystack, needle, anchor_index)
+    }
+}
+
+fn raw_scan_ascii<const ESCAPES_HIDE: bool>(
+    haystack: &[u8],
+    needle: &[u8],
+    anchor_index: usize,
+) -> RawScan {
+    let needle_len = needle.len();
+    if needle_len == 0 {
+        return RawScan::None;
+    }
+    if haystack.len() < needle_len {
+        for (position, &byte) in haystack.iter().enumerate() {
+            if byte >= 0x80 || byte == b'\\' {
+                return RawScan::Ambiguous(position);
+            }
+        }
+        return RawScan::None;
+    }
+    let max_start = haystack.len() - needle_len;
+    let anchor = needle[anchor_index].to_ascii_lowercase();
+    let anchor_upper = anchor.to_ascii_uppercase();
+    let splat_anchor = u64::from_ne_bytes([anchor; 8]);
+    let letter_mask = if anchor.is_ascii_lowercase() {
+        0x2020_2020_2020_2020
+    } else {
+        0
+    };
+    let splat_backslash = u64::from_ne_bytes([b'\\'; 8]);
+    let mut index = 0;
+    while index + 8 <= haystack.len() {
+        let word = u64::from_ne_bytes(haystack[index..index + 8].try_into().unwrap());
+        if (word & 0x8080_8080_8080_8080) != 0 {
+            return RawScan::Ambiguous(index);
+        }
+        let has_trigger = swar_has_zero((word | letter_mask) ^ splat_anchor)
+            || swar_has_zero(word ^ splat_backslash);
         if has_trigger {
-            for j in i..i + 8 {
-                let b = haystack[j];
-                if b == b'\\' && haystack.get(j + 1) == Some(&b'u') {
-                    return Some(j);
+            for (offset, &byte) in haystack[index..index + 8].iter().enumerate() {
+                let position = index + offset;
+                if byte == b'\\' {
+                    if ESCAPES_HIDE {
+                        return RawScan::Ambiguous(position);
+                    }
+                    if haystack.get(position + 1) == Some(&b'u') {
+                        return RawScan::Ambiguous(position);
+                    }
                 }
-                if j <= max_start
-                    && (b == first || b == first_upper)
-                    && haystack[j + 1..j + nlen]
-                        .iter()
-                        .zip(&needle[1..])
-                        .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
-                {
-                    return Some(j);
+                if (byte == anchor || byte == anchor_upper) && position >= anchor_index {
+                    let start = position - anchor_index;
+                    if start <= max_start && slice_matches_ci(haystack, start, needle, anchor_index)
+                    {
+                        return RawScan::Match(start);
+                    }
                 }
             }
         }
-        i += 8;
+        index += 8;
     }
-    while i < haystack.len() {
-        let b = haystack[i];
-        if b >= 0x80 || (b == b'\\' && haystack.get(i + 1) == Some(&b'u')) {
-            return Some(i);
+    while index < haystack.len() {
+        let byte = haystack[index];
+        if byte >= 0x80 {
+            return RawScan::Ambiguous(index);
         }
-        if i <= max_start
-            && (b == first || b == first_upper)
-            && haystack[i + 1..i + nlen]
-                .iter()
-                .zip(&needle[1..])
-                .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
-        {
-            return Some(i);
+        if byte == b'\\' {
+            if ESCAPES_HIDE {
+                return RawScan::Ambiguous(index);
+            }
+            if haystack.get(index + 1) == Some(&b'u') {
+                return RawScan::Ambiguous(index);
+            }
         }
-        i += 1;
+        if (byte == anchor || byte == anchor_upper) && index >= anchor_index {
+            let start = index - anchor_index;
+            if start <= max_start && slice_matches_ci(haystack, start, needle, anchor_index) {
+                return RawScan::Match(start);
+            }
+        }
+        index += 1;
+    }
+    RawScan::None
+}
+
+#[inline]
+fn slice_matches_ci(haystack: &[u8], start: usize, needle: &[u8], anchor_index: usize) -> bool {
+    let anchor = start + anchor_index;
+    haystack[start..anchor]
+        .iter()
+        .zip(&needle[..anchor_index])
+        .all(|(haystack_byte, needle_byte)| haystack_byte.to_ascii_lowercase() == *needle_byte)
+        && haystack[anchor + 1..start + needle.len()]
+            .iter()
+            .zip(&needle[anchor_index + 1..])
+            .all(|(haystack_byte, needle_byte)| haystack_byte.to_ascii_lowercase() == *needle_byte)
+}
+
+struct FoldMatcher<'a> {
+    needle: &'a [char],
+    prefix: &'a [usize],
+    matched: usize,
+    hit: bool,
+}
+
+impl FoldMatcher<'_> {
+    #[inline]
+    fn unit(&mut self, c: char) {
+        if self.hit {
+            return;
+        }
+        while self.matched > 0 && self.needle[self.matched] != c {
+            self.matched = self.prefix[self.matched - 1];
+        }
+        if self.needle[self.matched] == c {
+            self.matched += 1;
+            if self.matched == self.needle.len() {
+                self.hit = true;
+            }
+        }
+    }
+
+    #[inline]
+    fn folded_char(&mut self, c: char) {
+        if self.hit || is_combining_mark(c) {
+            return;
+        }
+        if c == '\u{df}' || c == '\u{1e9e}' {
+            self.unit('s');
+            self.unit('s');
+            return;
+        }
+        let mut lower = c.to_lowercase();
+        let first = lower.next().unwrap_or(c);
+        self.unit(strip_accent(first));
+        for rest in lower.filter(|rest| !is_combining_mark(*rest)) {
+            self.unit(rest);
+        }
+    }
+}
+
+fn find_decoded_trigger(haystack: &[u8], from: usize, needle_first: char) -> Option<usize> {
+    let first_byte = needle_first.is_ascii().then_some(needle_first as u8);
+    let splat_backslash = u64::from_ne_bytes([b'\\'; 8]);
+    let anchor_splat = first_byte.map(|byte| {
+        let lower = byte.to_ascii_lowercase();
+        let mask = if lower.is_ascii_lowercase() {
+            0x2020_2020_2020_2020
+        } else {
+            0
+        };
+        (u64::from_ne_bytes([lower; 8]), mask)
+    });
+    let mut index = from;
+    while index + 8 <= haystack.len() {
+        let word = u64::from_ne_bytes(haystack[index..index + 8].try_into().unwrap());
+        let mut hit = (word & 0x8080_8080_8080_8080) != 0 || swar_has_zero(word ^ splat_backslash);
+        if let Some((splat, mask)) = anchor_splat {
+            hit = hit || swar_has_zero((word | mask) ^ splat);
+        }
+        if hit {
+            for (offset, &byte) in haystack[index..index + 8].iter().enumerate() {
+                let matches_first =
+                    first_byte.is_some_and(|first| byte.eq_ignore_ascii_case(&first));
+                if byte >= 0x80 || byte == b'\\' || matches_first {
+                    return Some(index + offset);
+                }
+            }
+        }
+        index += 8;
+    }
+    while index < haystack.len() {
+        let byte = haystack[index];
+        let matches_first = first_byte.is_some_and(|first| byte.eq_ignore_ascii_case(&first));
+        if byte >= 0x80 || byte == b'\\' || matches_first {
+            return Some(index);
+        }
+        index += 1;
     }
     None
+}
+
+fn decoded_may_match(haystack: &[u8], needle: &[char], prefix: &[usize]) -> bool {
+    let mut matcher = FoldMatcher {
+        needle,
+        prefix,
+        matched: 0,
+        hit: false,
+    };
+    let mut index = 0;
+    while index < haystack.len() {
+        if matcher.matched == 0 {
+            let Some(next) = find_decoded_trigger(haystack, index, needle[0]) else {
+                return false;
+            };
+            index = next;
+        }
+        let byte = haystack[index];
+        if byte < 0x80 {
+            if byte == b'\\' {
+                let Some(&escape) = haystack.get(index + 1) else {
+                    return true;
+                };
+                match escape {
+                    b'"' | b'\\' | b'/' => {
+                        matcher.unit(char::from(escape));
+                        index += 2;
+                    }
+                    b'b' => {
+                        matcher.unit('\u{8}');
+                        index += 2;
+                    }
+                    b'f' => {
+                        matcher.unit('\u{c}');
+                        index += 2;
+                    }
+                    b'n' => {
+                        matcher.unit('\n');
+                        index += 2;
+                    }
+                    b'r' => {
+                        matcher.unit('\r');
+                        index += 2;
+                    }
+                    b't' => {
+                        matcher.unit('\t');
+                        index += 2;
+                    }
+                    b'u' => {
+                        let Some((c, consumed)) = decode_unicode_escape(haystack, index) else {
+                            return true;
+                        };
+                        if c.is_ascii() {
+                            let folded = if c.is_ascii_uppercase() {
+                                c as u8 + 32
+                            } else {
+                                c as u8
+                            };
+                            matcher.unit(char::from(folded));
+                        } else {
+                            matcher.folded_char(c);
+                        }
+                        index += consumed;
+                    }
+                    _ => return true,
+                }
+            } else {
+                let folded = if byte.is_ascii_uppercase() {
+                    byte + 32
+                } else {
+                    byte
+                };
+                matcher.unit(char::from(folded));
+                index += 1;
+            }
+        } else {
+            let width = utf8_width(byte);
+            if width == 0 {
+                return true;
+            }
+            let Some(slice) = haystack.get(index..index + width) else {
+                return true;
+            };
+            let Ok(text) = std::str::from_utf8(slice) else {
+                return true;
+            };
+            let Some(c) = text.chars().next() else {
+                return true;
+            };
+            matcher.folded_char(c);
+            index += width;
+        }
+        if matcher.hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn decode_unicode_escape(haystack: &[u8], backslash: usize) -> Option<(char, usize)> {
+    let unit = hex4(haystack.get(backslash + 2..backslash + 6)?)?;
+    let (scalar, consumed) = if (0xD800..=0xDBFF).contains(&unit) {
+        let low_slice = haystack.get(backslash + 6..backslash + 12)?;
+        if low_slice[0] != b'\\' || low_slice[1] != b'u' {
+            return None;
+        }
+        let low = hex4(&low_slice[2..6])?;
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            return None;
+        }
+        let scalar = 0x10000 + ((u32::from(unit - 0xD800) << 10) | u32::from(low - 0xDC00));
+        (scalar, 12)
+    } else if (0xDC00..=0xDFFF).contains(&unit) {
+        return None;
+    } else {
+        (u32::from(unit), 6)
+    };
+    Some((char::from_u32(scalar)?, consumed))
+}
+
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() != 4 {
+        return None;
+    }
+    let mut value = 0u16;
+    for &byte in bytes {
+        let digit = match byte {
+            b'0'..=b'9' => u16::from(byte - b'0'),
+            b'a'..=b'f' => u16::from(byte - b'a' + 10),
+            b'A'..=b'F' => u16::from(byte - b'A' + 10),
+            _ => return None,
+        };
+        value = (value << 4) | digit;
+    }
+    Some(value)
+}
+
+fn utf8_width(byte: u8) -> usize {
+    match byte {
+        0x00..=0x7f => 1,
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => 0,
+    }
+}
+
+// Mirrors search_units in text.rs so the decoded prefilter never drops a match find_ci would make.
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036f
+            | 0x1ab0..=0x1aff
+            | 0x1dc0..=0x1dff
+            | 0x20d0..=0x20ff
+            | 0xfe20..=0xfe2f
+    )
+}
+
+fn strip_accent(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        other => other,
+    }
 }
 
 #[derive(Default)]
