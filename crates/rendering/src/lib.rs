@@ -3085,7 +3085,7 @@ impl ExportFrameReuseKey {
         let project = &uniforms.project;
         if matches!(
             project.background.source,
-            BackgroundSource::Gradient {
+            cap_project::BackgroundSource::Gradient {
                 animated: Some(true),
                 ..
             }
