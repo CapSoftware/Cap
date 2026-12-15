@@ -83,11 +83,7 @@ pub fn render_audio<T: AudioSampleSource>(
             && let Some(input) = track.data.sample_slice(first..end)
             && input.len() == out.len()
         {
-            let mut index = 0;
-            while index < out.len() {
-                out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
-                index += 1;
-            }
+            copy_scaled_clamped(input, out, gain);
             return samples;
         }
     }
@@ -158,11 +154,111 @@ pub fn render_audio<T: AudioSampleSource>(
             _ => {}
         }
     }
-    for sample in out {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
+    clamp_samples(out);
 
     samples
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn clamp_lane(value: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
+    use std::arch::aarch64::*;
+    unsafe {
+        let max = vdupq_n_f32(1.0);
+        let min = vdupq_n_f32(-1.0);
+        let above = vcgtq_f32(value, max);
+        let below = vcltq_f32(value, min);
+        vbslq_f32(above, max, vbslq_f32(below, min, value))
+    }
+}
+
+fn copy_scaled_clamped(input: &[f32], out: &mut [f32], gain: f32) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let len = out.len().min(input.len());
+        unsafe {
+            let gain_vec = vdupq_n_f32(gain);
+            let zero = vdupq_n_f32(0.0);
+            let mut index = 0;
+            while index + 4 <= len {
+                let samples = vld1q_f32(input.as_ptr().add(index));
+                let scaled = vaddq_f32(zero, vmulq_f32(samples, gain_vec));
+                vst1q_f32(out.as_mut_ptr().add(index), clamp_lane(scaled));
+                index += 4;
+            }
+            while index < len {
+                out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
+                index += 1;
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (output, input) in out.iter_mut().zip(input) {
+        *output = (0.0 + *input * gain).clamp(-1.0, 1.0);
+    }
+}
+
+fn mono_scaled_clamped(input: &[f32], out: &mut [f32], gain: f32) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let frames = input.len().min(out.len() / 2);
+        unsafe {
+            let gain_vec = vdupq_n_f32(gain);
+            let pan = vdupq_n_f32(0.707);
+            let zero = vdupq_n_f32(0.0);
+            let mut index = 0;
+            while index + 4 <= frames {
+                let samples = vld1q_f32(input.as_ptr().add(index));
+                let scaled = vaddq_f32(zero, vmulq_f32(vmulq_f32(samples, pan), gain_vec));
+                let clamped = clamp_lane(scaled);
+                let low = vzip1q_f32(clamped, clamped);
+                let high = vzip2q_f32(clamped, clamped);
+                vst1q_f32(out.as_mut_ptr().add(index * 2), low);
+                vst1q_f32(out.as_mut_ptr().add(index * 2 + 4), high);
+                index += 4;
+            }
+            while index < frames {
+                let sample = (0.0 + input[index] * 0.707 * gain).clamp(-1.0, 1.0);
+                out[index * 2] = sample;
+                out[index * 2 + 1] = sample;
+                index += 1;
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (sample, frame) in input.iter().zip(out.chunks_exact_mut(2)) {
+        let sample = (0.0 + sample * 0.707 * gain).clamp(-1.0, 1.0);
+        frame.fill(sample);
+    }
+}
+
+fn clamp_samples(samples: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let len = samples.len();
+        unsafe {
+            let mut index = 0;
+            while index + 4 <= len {
+                let value = vld1q_f32(samples.as_ptr().add(index));
+                vst1q_f32(samples.as_mut_ptr().add(index), clamp_lane(value));
+                index += 4;
+            }
+            while index < len {
+                samples[index] = samples[index].clamp(-1.0, 1.0);
+                index += 1;
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for sample in samples {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
 }
 
 #[inline(never)]
@@ -189,10 +285,7 @@ fn try_render_single_mono<T: AudioSampleSource>(
         return false;
     }
     let gain = gain_for_db(track.gain);
-    for (sample, frame) in input.iter().zip(out.chunks_exact_mut(2)) {
-        let sample = (0.0 + sample * 0.707 * gain).clamp(-1.0, 1.0);
-        frame.fill(sample);
-    }
+    mono_scaled_clamped(input, out, gain);
     true
 }
 
@@ -205,6 +298,76 @@ fn mix_stereo_slice(
     gain: f32,
 ) {
     let frames = frames.min(input.len() / 2).min(output.len() / 2);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let mut index = 0;
+        unsafe {
+            let gain_vec = vdupq_n_f32(gain);
+            match mode {
+                StereoMode::Stereo => {
+                    while index + 4 <= frames {
+                        let base = index * 2;
+                        let source = vld1q_f32(input.as_ptr().add(base));
+                        let source2 = vld1q_f32(input.as_ptr().add(base + 4));
+                        let dest = vld1q_f32(output.as_ptr().add(base));
+                        let dest2 = vld1q_f32(output.as_ptr().add(base + 4));
+                        vst1q_f32(
+                            output.as_mut_ptr().add(base),
+                            vaddq_f32(dest, vmulq_f32(source, gain_vec)),
+                        );
+                        vst1q_f32(
+                            output.as_mut_ptr().add(base + 4),
+                            vaddq_f32(dest2, vmulq_f32(source2, gain_vec)),
+                        );
+                        index += 4;
+                    }
+                }
+                StereoMode::MonoL | StereoMode::MonoR => {
+                    while index + 4 <= frames {
+                        let base = index * 2;
+                        let low = vld1q_f32(input.as_ptr().add(base));
+                        let high = vld1q_f32(input.as_ptr().add(base + 4));
+                        let selected = match mode {
+                            StereoMode::MonoL => vuzp1q_f32(low, high),
+                            StereoMode::MonoR => vuzp2q_f32(low, high),
+                            StereoMode::Stereo => unreachable!(),
+                        };
+                        let scaled = vmulq_f32(selected, gain_vec);
+                        let first = vzip1q_f32(scaled, scaled);
+                        let second = vzip2q_f32(scaled, scaled);
+                        let dest = vld1q_f32(output.as_ptr().add(base));
+                        let dest2 = vld1q_f32(output.as_ptr().add(base + 4));
+                        vst1q_f32(output.as_mut_ptr().add(base), vaddq_f32(dest, first));
+                        vst1q_f32(output.as_mut_ptr().add(base + 4), vaddq_f32(dest2, second));
+                        index += 4;
+                    }
+                }
+            }
+        }
+        while index < frames {
+            let base = index * 2;
+            match mode {
+                StereoMode::Stereo => {
+                    output[base] += input[base] * gain;
+                    output[base + 1] += input[base + 1] * gain;
+                }
+                StereoMode::MonoL => {
+                    let sample = input[base] * gain;
+                    output[base] += sample;
+                    output[base + 1] += sample;
+                }
+                StereoMode::MonoR => {
+                    let sample = input[base + 1] * gain;
+                    output[base] += sample;
+                    output[base + 1] += sample;
+                }
+            }
+            index += 1;
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     match mode {
         StereoMode::Stereo => {
             let mut index = 0;

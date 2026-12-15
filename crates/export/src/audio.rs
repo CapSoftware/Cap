@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{BufWriter, Seek, SeekFrom, Write},
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -392,13 +392,8 @@ impl AudioSink {
                     ffmpeg::ChannelLayout::STEREO,
                 );
                 frame.set_rate(AudioRenderer::SAMPLE_RATE);
-                for (sample, bytes) in interleaved[..frames * 2].iter().zip(
-                    frame
-                        .data_mut(0)
-                        .chunks_exact_mut(std::mem::size_of::<f32>()),
-                ) {
-                    bytes.copy_from_slice(&sample.to_ne_bytes());
-                }
+                let bytes = f32_slice_bytes(&interleaved[..frames * 2]);
+                frame.data_mut(0)[..bytes.len()].copy_from_slice(bytes);
                 frame.set_pts(Some(*written));
                 *written += frames as i64;
                 encoder
@@ -451,21 +446,24 @@ impl AudioSink {
 }
 
 struct WavWriter {
-    file: BufWriter<File>,
+    file: File,
     frames: u64,
+    bytes: Vec<u8>,
 }
 
 impl WavWriter {
     /// A RIFF file's sizes are 32-bit, which caps 48 kHz 16-bit stereo at
     /// about six hours.
     const MAX_DATA_BYTES: u64 = u32::MAX as u64 - WAV_HEADER_BYTES;
+    const BUFFER_BYTES: usize = 1 << 20;
 
     fn create(path: &Path) -> Result<Self, TrackExportError> {
         let file = File::create(path)
             .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
         let mut writer = Self {
-            file: BufWriter::with_capacity(1 << 20, file),
+            file,
             frames: 0,
+            bytes: Vec::with_capacity(Self::BUFFER_BYTES),
         };
         writer.header(0)?;
         Ok(writer)
@@ -491,31 +489,49 @@ impl WavWriter {
         Ok(())
     }
 
+    fn flush_bytes(&mut self) -> Result<(), TrackExportError> {
+        if !self.bytes.is_empty() {
+            self.file.write_all(&self.bytes).map_err(io_error)?;
+            self.bytes.clear();
+        }
+        Ok(())
+    }
+
     fn write(&mut self, interleaved: &[f32]) -> Result<(), TrackExportError> {
         let frames = interleaved.len() / usize::from(WAV_CHANNELS);
         self.reserve(frames as u64)?;
-        let mut bytes = Vec::with_capacity(frames * usize::from(WAV_CHANNELS) * 2);
-        for sample in &interleaved[..frames * usize::from(WAV_CHANNELS)] {
-            bytes.extend_from_slice(&pcm16(*sample));
+        let bytes_len = frames * usize::from(WAV_CHANNELS) * 2;
+        let start = self.bytes.len();
+        self.bytes.resize(start + bytes_len, 0);
+        encode_pcm16(
+            &interleaved[..frames * usize::from(WAV_CHANNELS)],
+            &mut self.bytes[start..start + bytes_len],
+        );
+        if self.bytes.len() >= Self::BUFFER_BYTES {
+            self.flush_bytes()?;
         }
-        self.file.write_all(&bytes).map_err(io_error)
+        Ok(())
     }
 
     fn write_silence(&mut self, frames: usize) -> Result<(), TrackExportError> {
         self.reserve(frames as u64)?;
-        let bytes = vec![0u8; frames * Self::bytes_per_frame() as usize];
-        self.file.write_all(&bytes).map_err(io_error)
+        self.flush_bytes()?;
+        let zeros = [0u8; 8_192];
+        let mut remaining = frames * Self::bytes_per_frame() as usize;
+        while remaining > 0 {
+            let count = remaining.min(zeros.len());
+            self.file.write_all(&zeros[..count]).map_err(io_error)?;
+            remaining -= count;
+        }
+        Ok(())
     }
 
     fn finish(mut self) -> Result<(), TrackExportError> {
         let data_bytes = (self.frames * Self::bytes_per_frame()) as u32;
+        self.flush_bytes()?;
         self.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         self.header(data_bytes)?;
-        let file = self
-            .file
-            .into_inner()
-            .map_err(|error| io_error(error.into_error()))?;
-        file.sync_all().map_err(io_error)
+        self.file.sync_all().map_err(io_error)
     }
 }
 
@@ -545,6 +561,53 @@ fn wav_header(sample_rate: u32, data_bytes: u32) -> [u8; WAV_HEADER_BYTES as usi
 fn pcm16(sample: f32) -> [u8; 2] {
     let sample = if sample.is_finite() { sample } else { 0.0 };
     ((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes()
+}
+
+fn encode_pcm16(samples: &[f32], out: &mut [u8]) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        use std::arch::aarch64::*;
+        let count = samples.len().min(out.len() / 2);
+        unsafe {
+            let max = vdupq_n_f32(1.0);
+            let min = vdupq_n_f32(-1.0);
+            let zero = vdupq_n_f32(0.0);
+            let max_finite = vdupq_n_f32(f32::MAX);
+            let scale = vdupq_n_f32(32_767.0);
+            let mut index = 0;
+            while index + 4 <= count {
+                let value = vld1q_f32(samples.as_ptr().add(index));
+                let finite = vcleq_f32(vabsq_f32(value), max_finite);
+                let above = vcgtq_f32(value, max);
+                let below = vcltq_f32(value, min);
+                let clamped = vbslq_f32(above, max, vbslq_f32(below, min, value));
+                let selected = vbslq_f32(finite, clamped, zero);
+                let rounded = vrndaq_f32(vmulq_f32(selected, scale));
+                let ints = vcvtq_s32_f32(rounded);
+                let narrow = vmovn_s32(ints);
+                let bits: u64 = std::mem::transmute::<int16x4_t, u64>(narrow);
+                std::ptr::write_unaligned(out.as_mut_ptr().add(index * 2).cast::<u64>(), bits);
+                index += 4;
+            }
+            while index < count {
+                out[index * 2..index * 2 + 2].copy_from_slice(&pcm16(samples[index]));
+                index += 1;
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    for (sample, bytes) in samples.iter().zip(out.chunks_exact_mut(2)) {
+        bytes.copy_from_slice(&pcm16(*sample));
+    }
+}
+
+pub(crate) fn f32_slice_bytes(samples: &[f32]) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(
+            samples.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(samples),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -597,6 +660,64 @@ mod tests {
         assert_eq!(i16::from_le_bytes(pcm16(-1.5)), -32_767);
         assert_eq!(i16::from_le_bytes(pcm16(0.5)), 16_384);
         assert_eq!(i16::from_le_bytes(pcm16(f32::NAN)), 0);
+    }
+
+    #[test]
+    fn buffered_pcm16_matches_scalar_conversion_for_every_bit_pattern_class() {
+        let mut samples = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            1.5,
+            -1.5,
+            f32::NAN,
+            -f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            f32::from_bits(0x3f7f_ffff),
+            f32::from_bits(0x3f80_0001),
+            f32::from_bits(0xbf7f_ffff),
+            f32::from_bits(0xbf80_0001),
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for index in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let value = match index % 4 {
+                0 => (state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0,
+                1 => (state >> 40) as f32 / (1u64 << 24) as f32 * 2.4 - 1.2,
+                2 => f32::from_bits(state as u32),
+                _ => ((state % 65_536) as i32 - 32_768) as f32 / 32_767.0,
+            };
+            samples.push(value);
+        }
+        let mut bytes = vec![0u8; samples.len() * 2];
+        encode_pcm16(&samples, &mut bytes);
+        for (index, sample) in samples.iter().enumerate() {
+            assert_eq!(
+                &bytes[index * 2..index * 2 + 2],
+                &pcm16(*sample),
+                "sample {index}: {sample:?}"
+            );
+        }
+        for length in 0..=samples.len().min(37) {
+            let mut partial = vec![0xAAu8; length * 2];
+            encode_pcm16(&samples[..length], &mut partial);
+            for (index, sample) in samples[..length].iter().enumerate() {
+                assert_eq!(
+                    &partial[index * 2..index * 2 + 2],
+                    &pcm16(*sample),
+                    "length {length} sample {index}"
+                );
+            }
+        }
     }
 
     #[test]

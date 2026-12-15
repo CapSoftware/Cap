@@ -1,6 +1,6 @@
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
-    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
+    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkAppend,
     StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
     VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
@@ -16,6 +16,31 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+#[cfg(test)]
+pub(crate) mod bench_counters {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub static HISTORY_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+    pub static APPEND_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn reset() {
+        HISTORY_COPY_BYTES.store(0, Ordering::Relaxed);
+        APPEND_BYTES.store(0, Ordering::Relaxed);
+    }
+
+    pub fn snapshot() -> (u64, u64) {
+        (
+            HISTORY_COPY_BYTES.load(Ordering::Relaxed),
+            APPEND_BYTES.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn add(history_copy_bytes: usize, append_bytes: usize) {
+        HISTORY_COPY_BYTES.fetch_add(history_copy_bytes as u64, Ordering::Relaxed);
+        APPEND_BYTES.fetch_add(append_bytes as u64, Ordering::Relaxed);
+    }
+}
 
 pub(crate) const EXPORT_AUDIO_BLOCK_SAMPLES: usize = 4_096;
 const MAX_PARALLEL_AUDIO_SOURCES: usize = 4;
@@ -477,6 +502,7 @@ impl ExportAudioSources {
     ) -> Result<usize, ExportAudioError> {
         self.check_cancelled()?;
         let Some(tracks) = self.tracks.get_mut(clip_index as usize) else {
+            output[..samples * 2].fill(0.0);
             return Ok(0);
         };
         let offsets = project
@@ -532,6 +558,7 @@ impl ExportAudioSources {
             .max()
             .unwrap_or(0);
         if cursor >= max_samples {
+            output[..samples * 2].fill(0.0);
             return Ok(0);
         }
         let tracks = tracks
@@ -563,13 +590,12 @@ impl ExportAudioSources {
                 }
             })
             .collect::<Vec<_>>();
-        Ok(cap_audio::render_audio(
-            &tracks,
-            cursor,
-            samples.min(max_samples - cursor),
-            0,
-            output,
-        ))
+        let requested = samples.min(max_samples - cursor);
+        let rendered = cap_audio::render_audio(&tracks, cursor, requested, 0, output);
+        if rendered < samples {
+            output[rendered * 2..samples * 2].fill(0.0);
+        }
+        Ok(rendered)
     }
 }
 
@@ -581,6 +607,7 @@ struct ExportAudioTrack {
     timing_offset_secs: f32,
     samples: Vec<f32>,
     source_start: usize,
+    valid_start: usize,
     available_end: usize,
     eof: Option<usize>,
     enhancer: Option<VoiceEnhancer>,
@@ -613,6 +640,7 @@ impl ExportAudioTrack {
             timing_offset_secs,
             samples: Vec::new(),
             source_start: 0,
+            valid_start: 0,
             available_end: 0,
             eof: None,
             enhancer: None,
@@ -708,38 +736,65 @@ impl ExportAudioTrack {
     fn prepare(&mut self, start: i128, end: i128, history: usize) -> Result<(), ExportAudioError> {
         let start = usize::try_from(start.max(0)).map_err(|_| ExportAudioError::InvalidWindow)?;
         let end = usize::try_from(end.max(0)).map_err(|_| ExportAudioError::InvalidWindow)?;
-        if end < start || end - start > MAX_ENHANCED_WINDOW_SAMPLES || start < self.source_start {
+        if end < start || end - start > MAX_ENHANCED_WINDOW_SAMPLES || start < self.valid_start {
             return Err(ExportAudioError::InvalidWindow);
         }
         let channels = self.source.channels() as usize;
-        let retained_start = start.saturating_sub(history).max(self.source_start);
-        let discard = retained_start
-            .saturating_sub(self.source_start)
-            .min(self.samples.len() / channels)
-            * channels;
-        self.samples.copy_within(discard.., 0);
-        self.samples.truncate(self.samples.len() - discard);
-        self.source_start = retained_start;
+        let retained_start = start.saturating_sub(history).max(self.valid_start);
+        self.valid_start = retained_start;
+        let buffer_frames = self.samples.len() / channels;
+        let max_frames = if history <= STUDIO_SOUND_HISTORY_SAMPLES {
+            MAX_ENHANCED_WINDOW_SAMPLES
+        } else {
+            MAX_ENHANCED_WINDOW_SAMPLES + history
+        };
+        let projected_end = end.max(self.source.position() as usize);
+        // Keeping a bounded retained prefix avoids rewriting history on every
+        // block; absolute sample indexing and valid_start stay unchanged.
+        let keep_prefix = history > 0
+            && buffer_frames > 0
+            && projected_end.saturating_sub(self.source_start) <= max_frames;
+        let discard_frames = if keep_prefix {
+            0
+        } else {
+            retained_start
+                .saturating_sub(self.source_start)
+                .min(buffer_frames)
+        };
+        if discard_frames > 0 {
+            let discard = discard_frames * channels;
+            #[cfg(test)]
+            let copied_bytes = self.samples.len().saturating_sub(discard) * size_of::<f32>();
+            self.samples.copy_within(discard.., 0);
+            self.samples.truncate(self.samples.len() - discard);
+            self.source_start = retained_start;
+            #[cfg(test)]
+            bench_counters::add(copied_bytes, 0);
+        } else if !keep_prefix && retained_start > self.source_start {
+            self.samples.clear();
+            self.source_start = retained_start;
+        }
         while self.eof.is_none() && self.source.position() < end as u64 {
-            let wanted = (end as u64 - self.source.position()).min(12_000) as usize;
+            let position = self.source.position();
+            let wanted = (end as u64 - position).min(12_000) as usize;
+            let skip = usize::try_from((self.source_start as u64).saturating_sub(position))
+                .unwrap_or(usize::MAX)
+                .min(wanted);
             match self
                 .source
-                .read_chunk(wanted)
+                .read_chunk_appending(wanted, skip, &mut self.samples)
                 .map_err(|source| ExportAudioError::Source {
                     source_index: self.source_index,
                     path: self.path.clone(),
                     source,
                 })? {
-                ChunkRead::Chunk(chunk) => {
-                    let chunk_start = usize::try_from(chunk.source_start_sample)
-                        .map_err(|_| ExportAudioError::InvalidWindow)?;
-                    let discard = retained_start
-                        .saturating_sub(chunk_start)
-                        .min(chunk.samples.len() / channels)
-                        * channels;
-                    self.samples.extend_from_slice(&chunk.samples[discard..]);
+                ChunkAppend::Chunk { frames, .. } => {
+                    #[cfg(not(test))]
+                    let _ = frames;
+                    #[cfg(test)]
+                    bench_counters::add(0, frames * channels * size_of::<f32>());
                 }
-                ChunkRead::Eof { next_sample } => {
+                ChunkAppend::Eof { next_sample } => {
                     self.eof = Some(
                         usize::try_from(next_sample)
                             .map_err(|_| ExportAudioError::InvalidWindow)?,
@@ -791,7 +846,7 @@ impl AudioSampleSource for ExportAudioView<'_> {
 mod tests {
     use super::*;
     use crate::audio::{AudioSegment, AudioSegmentTrack};
-    use cap_audio::AudioData;
+    use cap_audio::{AudioData, ChunkRead};
     use cap_project::{
         ClipConfiguration, ClipSpeedAudioMode, ClipTransition, ClipTransitionType,
         TimelineConfiguration, TimelineSegment,
@@ -955,6 +1010,10 @@ mod tests {
     }
 
     fn write_wav(path: &Path, frames: usize, channels: u16) {
+        write_wav_at_rate(path, frames, channels, 48_000);
+    }
+
+    fn write_wav_at_rate(path: &Path, frames: usize, channels: u16, rate: u32) {
         let data_size = frames as u32 * u32::from(channels) * 2;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
@@ -963,8 +1022,8 @@ mod tests {
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
         bytes.extend_from_slice(&channels.to_le_bytes());
-        bytes.extend_from_slice(&48_000u32.to_le_bytes());
-        bytes.extend_from_slice(&(48_000u32 * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
         bytes.extend_from_slice(&(channels * 2).to_le_bytes());
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
@@ -1642,6 +1701,7 @@ mod tests {
                 for request in requests {
                     let (mut reference, mut candidate) = fixture(&paths, &data);
                     reference.set_playhead(0.0, &project);
+                    let mut position = 0usize;
                     loop {
                         let expected = reference.render_frame_raw(request, &project);
                         let mut actual = Vec::new();
@@ -1658,13 +1718,36 @@ mod tests {
                         assert_eq!(written, expected.as_ref().map(|(count, _)| *count));
                         let expected = expected.as_ref().map_or(&[][..], |(_, data)| data);
                         assert_eq!(actual.len(), expected.len());
-                        assert!(
-                            actual
+                        if let Some(index) = actual
+                            .iter()
+                            .zip(expected)
+                            .position(|(a, b)| a.to_bits() != b.to_bits())
+                        {
+                            let tracks = candidate
+                                .sources
+                                .tracks
                                 .iter()
-                                .map(|sample| sample.to_bits())
-                                .eq(expected.iter().map(|sample| sample.to_bits())),
-                            "{isolation:?}, offset {offset}, request {request}"
-                        );
+                                .flatten()
+                                .map(|track| {
+                                    (
+                                        track.source_start,
+                                        track.valid_start,
+                                        track.available_end,
+                                        track.samples.len() / usize::from(track.source.channels()),
+                                        track.enhanced.as_ref().map(|audio| audio.samples().len()),
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            panic!(
+                                "{isolation:?}, offset {offset}, request {request}: absolute frame {} sample {index} differs: {} ({:08x}) vs {} ({:08x}) tracks={tracks:?}",
+                                position + index / 2,
+                                actual[index],
+                                actual[index].to_bits(),
+                                expected[index],
+                                expected[index].to_bits()
+                            );
+                        }
+                        position += written.unwrap_or(0);
                         for track in candidate.sources.tracks.iter().flatten() {
                             let limit = if track.enhancer.is_some() {
                                 MAX_ENHANCED_WINDOW_SAMPLES
@@ -2713,6 +2796,152 @@ mod tests {
         }
         track.prepare(144_013, 144_014, 0).unwrap();
         assert!(track.samples.is_empty());
+    }
+
+    #[cfg(unix)]
+    fn process_cpu_seconds() -> (f64, f64) {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0;
+        if ok {
+            let usage = unsafe { usage.assume_init() };
+            (
+                usage.ru_utime.tv_sec as f64 + usage.ru_utime.tv_usec as f64 / 1_000_000.0,
+                usage.ru_stime.tv_sec as f64 + usage.ru_stime.tv_usec as f64 / 1_000_000.0,
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn process_cpu_seconds() -> (f64, f64) {
+        (0.0, 0.0)
+    }
+
+    #[test]
+    #[ignore = "benchmark; set CAP_AUDIO_BENCH_DIR to a prepared fixture project"]
+    fn export_audio_stream_benchmark() {
+        ffmpeg::init().unwrap();
+        let directory = PathBuf::from(std::env::var_os("CAP_AUDIO_BENCH_DIR").unwrap());
+        let recording = RecordingMeta::load_for_project(&directory).unwrap();
+        let meta = recording.studio_meta().unwrap().clone();
+        let project = ProjectConfiguration::load(&directory).unwrap();
+        let duration: f64 = project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|segment| segment.end)
+            .fold(0.0, f64::max);
+        let steps = (duration * 30.0).round() as usize;
+        let started = std::time::Instant::now();
+        let prepared = ExportAudioPreparation::open(
+            &recording,
+            &meta,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let open_secs = started.elapsed().as_secs_f64();
+        let track_groups = prepared.sources.tracks.len();
+        let mut renderer = prepared
+            .finish_with_timing_repair(std::iter::repeat_with(Default::default).take(track_groups))
+            .unwrap();
+        bench_counters::reset();
+        let cpu_before = process_cpu_seconds();
+        let started = std::time::Instant::now();
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut frames = 0usize;
+        let mut peak_window_bytes = 0usize;
+        for step in 0..steps {
+            let end = ((step + 1) * 48_000) / 30;
+            let count = end - frames;
+            let written = renderer
+                .render_chunks(count, &project, |_, data| {
+                    for sample in data {
+                        hash ^= u64::from(sample.to_bits());
+                        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert!(written.is_some());
+            frames = end;
+            let window_bytes = renderer
+                .sources
+                .tracks
+                .iter()
+                .flatten()
+                .map(|track| track.samples.capacity() * size_of::<f32>())
+                .sum::<usize>();
+            peak_window_bytes = peak_window_bytes.max(window_bytes);
+        }
+        renderer.validate_to_end().unwrap();
+        let render_wall = started.elapsed().as_secs_f64();
+        let (cpu_user, cpu_sys) = process_cpu_seconds();
+        let (copy_bytes, append_bytes) = bench_counters::snapshot();
+        eprintln!(
+            "EDITOR_BENCH duration={duration:.3} open={open_secs:.4} render_wall={render_wall:.4} cpu_user={:.4} cpu_sys={:.4} frames={frames} hash={hash:016x} history_copy_bytes={copy_bytes} append_bytes={append_bytes} peak_window_bytes={peak_window_bytes}",
+            (cpu_user - cpu_before.0).max(0.0),
+            (cpu_sys - cpu_before.1).max(0.0)
+        );
+    }
+
+    #[test]
+    fn streaming_matches_preview_for_48k_and_44_1k_mono_and_stereo_inputs() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        for (rate, channels) in [(48_000u32, 1u16), (48_000, 2), (44_100, 1), (44_100, 2)] {
+            let paths =
+                ["mic.wav", "system.wav", "incoming.wav"].map(|name| directory.path().join(name));
+            for (path, frames) in paths.iter().zip([72_013, 68_007, 76_013]) {
+                write_wav_at_rate(path, frames, channels, rate);
+            }
+            let data = paths
+                .iter()
+                .map(|path| Arc::new(AudioData::from_file(path).unwrap()))
+                .collect::<Vec<_>>();
+            let mut project = project();
+            let timeline = project.timeline.as_mut().unwrap();
+            timeline.segments.push(segment(0, 0.34, 0.5));
+            timeline.transitions.push(ClipTransition {
+                segment_index: 1,
+                kind: ClipTransitionType::CrossFade,
+                duration: 0.131_234_567,
+            });
+            for request in [997, 4_096] {
+                let (mut reference, mut candidate) = fixture(&paths, &data);
+                reference.set_playhead(0.0, &project);
+                loop {
+                    let expected = reference.render_frame_raw(request, &project);
+                    let mut actual = Vec::new();
+                    let written = candidate
+                        .render_chunks(request, &project, |_, samples| {
+                            actual.extend_from_slice(samples);
+                            Ok(())
+                        })
+                        .unwrap();
+                    assert_eq!(written, expected.as_ref().map(|(count, _)| *count));
+                    let expected = expected.as_ref().map_or(&[][..], |(_, data)| data);
+                    assert_eq!(actual.len(), expected.len());
+                    if let Some(index) = actual
+                        .iter()
+                        .zip(expected)
+                        .position(|(a, b)| a.to_bits() != b.to_bits())
+                    {
+                        panic!(
+                            "rate {rate}, channels {channels}, request {request}: sample {index} differs: {} vs {}",
+                            actual[index], expected[index]
+                        );
+                    }
+                    if written.is_none() {
+                        break;
+                    }
+                }
+                candidate.validate_to_end().unwrap();
+            }
+        }
     }
 
     #[test]

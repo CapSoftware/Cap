@@ -1,4 +1,6 @@
-use crate::audio_data::ResamplerOutput;
+use crate::audio_data::{
+    DirectConversion, ResamplerOutput, append_direct_frame, direct_conversion, frame_f32_data,
+};
 use ffmpeg::{ChannelLayout, Error, codec, format, frame::Audio, software::resampling};
 use std::{
     ffi::{CString, c_int, c_void},
@@ -66,10 +68,22 @@ pub enum ChunkRead {
     Eof { next_sample: u64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChunkAppend {
+    Chunk {
+        source_start_sample: u64,
+        frames: usize,
+    },
+    Eof {
+        next_sample: u64,
+    },
+}
+
 pub struct AudioStream {
     input: StreamInput,
     decoder: codec::decoder::Audio,
-    resampler: resampling::Context,
+    resampler: Option<resampling::Context>,
+    direct: Option<DirectConversion>,
     decoded_frame: Audio,
     resampler_output: ResamplerOutput,
     stream_index: usize,
@@ -239,16 +253,29 @@ impl AudioStream {
         }
         decoder.set_packet_time_base(stream.time_base());
         let channels = if source_channels <= 1 { 1 } else { 2 };
-        let resampler = resampling::Context::get_with(
+        let direct = direct_conversion(
             decoder.format(),
-            decoder.channel_layout(),
             decoder.rate(),
-            crate::AudioData::SAMPLE_FORMAT,
-            ChannelLayout::default(channels as i32),
-            crate::AudioData::SAMPLE_RATE,
-            crate::high_quality_resampler_options(),
-        )
-        .map_err(|e| at_open("resampler-open", e.to_string()))?;
+            source_channels,
+            decoder.channel_layout(),
+            channels,
+        );
+        let resampler = if direct.is_some() {
+            None
+        } else {
+            Some(
+                resampling::Context::get_with(
+                    decoder.format(),
+                    decoder.channel_layout(),
+                    decoder.rate(),
+                    crate::AudioData::SAMPLE_FORMAT,
+                    ChannelLayout::default(channels as i32),
+                    crate::AudioData::SAMPLE_RATE,
+                    crate::high_quality_resampler_options(),
+                )
+                .map_err(|e| at_open("resampler-open", e.to_string()))?,
+            )
+        };
         if cancellation.is_cancelled() {
             return Err(cancelled_error(0));
         }
@@ -256,6 +283,7 @@ impl AudioStream {
             input,
             decoder,
             resampler,
+            direct,
             decoded_frame: Audio::empty(),
             resampler_output: ResamplerOutput::new(),
             stream_index,
@@ -280,13 +308,37 @@ impl AudioStream {
 
     fn pending_samples(&self) -> Result<&[f32], String> {
         if self.pending_frame {
-            self.resampler_output.samples()
+            if self.direct == Some(DirectConversion::PackedF32) {
+                frame_f32_data(&self.decoded_frame)
+            } else {
+                self.resampler_output.samples()
+            }
         } else {
             Ok(&self.pending)
         }
     }
 
     pub fn read_chunk(&mut self, max_frames: usize) -> Result<ChunkRead, AudioStreamError> {
+        let mut samples = Vec::new();
+        match self.read_chunk_appending(max_frames, 0, &mut samples)? {
+            ChunkAppend::Chunk {
+                source_start_sample,
+                frames: _,
+            } => Ok(ChunkRead::Chunk(AudioChunk {
+                source_start_sample,
+                channels: self.channels,
+                samples,
+            })),
+            ChunkAppend::Eof { next_sample } => Ok(ChunkRead::Eof { next_sample }),
+        }
+    }
+
+    pub fn read_chunk_appending(
+        &mut self,
+        max_frames: usize,
+        skip_frames: usize,
+        output: &mut Vec<f32>,
+    ) -> Result<ChunkAppend, AudioStreamError> {
         if !(1..=MAX_CHUNK_FRAMES).contains(&max_frames) {
             return Err(AudioStreamError {
                 stage: "request",
@@ -294,19 +346,31 @@ impl AudioStream {
                 next_sample: self.position,
             });
         }
-        let max_samples = max_frames * usize::from(self.channels);
-        let mut output = Vec::with_capacity(max_samples);
+        let channels = usize::from(self.channels);
+        let max_samples = max_frames * channels;
+        let skip_samples = skip_frames.min(max_frames) * channels;
         let source_start_sample = self.position;
-        let samples =
-            self.read_chunk_samples(max_samples, |samples| output.extend_from_slice(samples))?;
+        let mut skipped = 0usize;
+        let mut kept = 0usize;
+        let samples = self.read_chunk_samples(max_samples, |samples| {
+            let mut samples = samples;
+            if skipped < skip_samples {
+                let discard = (skip_samples - skipped).min(samples.len());
+                skipped += discard;
+                samples = &samples[discard..];
+            }
+            if !samples.is_empty() {
+                output.extend_from_slice(samples);
+                kept += samples.len();
+            }
+        })?;
         if samples > 0 {
-            Ok(ChunkRead::Chunk(AudioChunk {
+            Ok(ChunkAppend::Chunk {
                 source_start_sample,
-                channels: self.channels,
-                samples: output,
-            }))
+                frames: kept / channels,
+            })
         } else {
-            Ok(ChunkRead::Eof {
+            Ok(ChunkAppend::Eof {
                 next_sample: self.position,
             })
         }
@@ -423,22 +487,55 @@ impl AudioStream {
                 Phase::Receiving | Phase::Draining => {
                     match self.decoder.receive_frame(&mut self.decoded_frame) {
                         Ok(()) => {
-                            self.resampler_output
-                                .run(&mut self.resampler, &self.decoded_frame)
-                                .map_err(|e| Failure {
-                                    stage: "resample",
-                                    detail: e,
-                                })?;
-                            self.resampler_output.samples().map_err(|detail| Failure {
-                                stage: "resample",
-                                detail,
-                            })?;
-                            self.pending_frame = true;
+                            match self.direct {
+                                Some(DirectConversion::PackedF32) => {
+                                    frame_f32_data(&self.decoded_frame).map_err(|detail| {
+                                        Failure {
+                                            stage: "resample",
+                                            detail,
+                                        }
+                                    })?;
+                                    self.pending_frame = true;
+                                }
+                                Some(direct) => {
+                                    self.pending.clear();
+                                    append_direct_frame(
+                                        direct,
+                                        &self.decoded_frame,
+                                        self.channels,
+                                        &mut self.pending,
+                                    )
+                                    .map_err(|detail| {
+                                        Failure {
+                                            stage: "resample",
+                                            detail,
+                                        }
+                                    })?;
+                                    self.pending_frame = false;
+                                }
+                                None => {
+                                    self.resampler_output
+                                        .run(self.resampler.as_mut().unwrap(), &self.decoded_frame)
+                                        .map_err(|e| Failure {
+                                            stage: "resample",
+                                            detail: e,
+                                        })?;
+                                    self.resampler_output.samples().map_err(|detail| Failure {
+                                        stage: "resample",
+                                        detail,
+                                    })?;
+                                    self.pending_frame = true;
+                                }
+                            }
                             return Ok(());
                         }
                         Err(_) => {
                             self.phase = if self.phase == Phase::Draining {
-                                Phase::Flushing
+                                if self.direct.is_some() {
+                                    Phase::Complete
+                                } else {
+                                    Phase::Flushing
+                                }
                             } else {
                                 Phase::NeedPacket
                             };
@@ -446,11 +543,16 @@ impl AudioStream {
                     }
                 }
                 Phase::Flushing => {
+                    if self.direct.is_some() {
+                        self.phase = Phase::Complete;
+                        return Ok(());
+                    }
                     if self.flush_iterations == 64 {
                         self.phase = Phase::Complete;
                         return Ok(());
                     }
-                    let Some(delay) = self.resampler.delay() else {
+                    let resampler = self.resampler.as_mut().unwrap();
+                    let Some(delay) = resampler.delay() else {
                         self.phase = Phase::Complete;
                         return Ok(());
                     };
@@ -459,8 +561,8 @@ impl AudioStream {
                         .max(1)
                         .saturating_add(16)
                         .min(i64::from(i32::MAX)) as usize;
-                    let frame = self.resampler_output.prepare(&self.resampler, capacity);
-                    let remaining = self.resampler.flush(frame).map_err(|error| Failure {
+                    let frame = self.resampler_output.prepare(resampler, capacity);
+                    let remaining = resampler.flush(frame).map_err(|error| Failure {
                         stage: "flush",
                         detail: format!("Flush Resampler / {error}"),
                     })?;
@@ -572,6 +674,8 @@ mod tests {
         for (rate, channels, frames) in [
             (8_000, 1, 1_201),
             (44_100, 2, 1_201),
+            (48_000, 1, 96_017),
+            (48_000, 2, 96_017),
             (96_000, 6, 1_201),
             (192_000, 2, 64),
             (48_000, 1, 0),

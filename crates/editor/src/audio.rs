@@ -48,6 +48,23 @@ pub struct AudioRenderer {
     speed_audio_use_counter: u64,
     voice_enhancement: VoiceEnhancementCache,
     input_sounds: Option<Arc<InputSounds>>,
+    export_buffers: Option<Box<ExportChunkBuffers>>,
+}
+
+struct ExportChunkBuffers {
+    output: [f32; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+    outgoing: [f32; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+    incoming: [f32; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+}
+
+impl Default for ExportChunkBuffers {
+    fn default() -> Self {
+        Self {
+            output: [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+            outgoing: [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+            incoming: [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +239,7 @@ impl AudioRenderer {
             speed_audio_use_counter: 0,
             voice_enhancement: VoiceEnhancementCache::default(),
             input_sounds: None,
+            export_buffers: None,
         }
     }
 
@@ -310,19 +328,38 @@ impl AudioRenderer {
         sources: &mut ExportAudioSources,
         samples: usize,
         project: &ProjectConfiguration,
-        mut emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
+        emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
     ) -> Result<Option<usize>, ExportAudioError> {
         if samples == 0 {
             return Ok(None);
         }
-        let mut output = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
-        let mut outgoing_buffer = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
-        let mut incoming_buffer = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
+        let mut buffers = self
+            .export_buffers
+            .take()
+            .unwrap_or_else(|| Box::new(ExportChunkBuffers::default()));
+        let result =
+            self.render_export_chunks_with_buffers(sources, samples, project, &mut buffers, emit);
+        self.export_buffers = Some(buffers);
+        result
+    }
+
+    fn render_export_chunks_with_buffers(
+        &mut self,
+        sources: &mut ExportAudioSources,
+        samples: usize,
+        project: &ProjectConfiguration,
+        buffers: &mut ExportChunkBuffers,
+        mut emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
+    ) -> Result<Option<usize>, ExportAudioError> {
+        let ExportChunkBuffers {
+            output,
+            outgoing: outgoing_buffer,
+            incoming: incoming_buffer,
+        } = buffers;
         let mut written = 0;
         let Some(timeline) = &project.timeline else {
             while written < samples {
                 let count = (samples - written).min(EXPORT_AUDIO_BLOCK_SAMPLES);
-                output[..count * 2].fill(0.0);
                 let rendered = sources.render(
                     project,
                     self.cursor.clip_index,
@@ -384,7 +421,6 @@ impl AudioRenderer {
                 sources.check_cancelled()?;
                 let count = (span - span_offset).min(EXPORT_AUDIO_BLOCK_SAMPLES);
                 let output = &mut output[..count * 2];
-                output.fill(0.0);
                 match mapping {
                     TimelineFrameMapping::Single { source, .. } => {
                         if source.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
@@ -397,9 +433,11 @@ impl AudioRenderer {
                                 output,
                             )?;
                             apply_clip_volume(output, source.segment);
+                        } else {
+                            output.fill(0.0);
                         }
                     }
-                    TimelineFrameMapping::Hold { .. } => {}
+                    TimelineFrameMapping::Hold { .. } => output.fill(0.0),
                     TimelineFrameMapping::Transition {
                         outgoing,
                         incoming,
