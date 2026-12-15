@@ -11,7 +11,11 @@ use glyphon::{
 use log::warn;
 use wgpu::{Device, Queue, include_wgsl, util::DeviceExt};
 
-use crate::{DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants, parse_color_component};
+use crate::{
+    DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants,
+    frame_spans::{Fingerprint, FingerprintHasher},
+    parse_color_component,
+};
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
@@ -459,6 +463,26 @@ enum CaptionTextColors {
     Spans(Vec<(Range<usize>, Color)>),
 }
 
+impl CaptionTextColors {
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        match self {
+            Self::Uniform(color) => {
+                hasher.write_u8(0);
+                hasher.write_u32(color.0);
+            }
+            Self::Spans(spans) => {
+                hasher.write_u8(1);
+                hasher.write_u64(spans.len() as u64);
+                for (range, color) in spans {
+                    hasher.write_u64(range.start as u64);
+                    hasher.write_u64(range.end as u64);
+                    hasher.write_u32(color.0);
+                }
+            }
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct ShapedCaptionText {
     text: String,
@@ -580,6 +604,7 @@ pub struct CaptionsLayer {
     has_caption: bool,
     active_layout: Option<CaptionOverlayLayout>,
     frame_box: Option<CaptionFrameBox>,
+    state_fingerprint: Fingerprint,
 }
 
 impl CaptionsLayer {
@@ -724,6 +749,7 @@ impl CaptionsLayer {
             has_caption: false,
             active_layout: None,
             frame_box: None,
+            state_fingerprint: empty_state_fingerprint(),
         }
     }
 
@@ -736,6 +762,10 @@ impl CaptionsLayer {
         self.current_text = text;
         self.current_segment_start = start;
         self.current_segment_end = end;
+    }
+
+    pub(crate) fn state_fingerprint(&self) -> Fingerprint {
+        self.state_fingerprint
     }
 
     pub fn prepare(
@@ -753,6 +783,7 @@ impl CaptionsLayer {
         self.highlight_scissor = None;
         self.has_highlight = false;
         self.output_size = (output_size.x, output_size.y);
+        self.state_fingerprint = empty_state_fingerprint();
 
         let Some(caption_data) = &uniforms.project.captions else {
             self.current_text = None;
@@ -1171,6 +1202,7 @@ impl CaptionsLayer {
             bytemuck::bytes_of(&background_uniforms),
         );
 
+        let mut highlight_uniforms = None;
         if let Some((min_x, max_x, line_top, line_height)) = highlight_extent
             && max_x > min_x
         {
@@ -1205,6 +1237,7 @@ impl CaptionsLayer {
                 0,
                 bytemuck::bytes_of(&pill_uniforms),
             );
+            highlight_uniforms = Some(pill_uniforms);
 
             let pill_scissor_pad = 3.0;
             let pill_scissor_x = (pill_left - pill_scissor_pad).max(0.0).floor() as u32;
@@ -1268,6 +1301,46 @@ impl CaptionsLayer {
 
         self.background_scissor = Some([scissor_x, scissor_y, scissor_width, scissor_height]);
         self.has_caption = true;
+
+        let mut hasher = FingerprintHasher::new();
+        hasher.write_u8(1);
+        hasher.write_bool(self.has_caption);
+        hasher.write_bool(self.has_highlight);
+        hasher.write_u32(self.output_size.0);
+        hasher.write_u32(self.output_size.1);
+        if let Some(scissor) = self.background_scissor {
+            hasher.write_u8(1);
+            for value in scissor {
+                hasher.write_u32(value);
+            }
+        } else {
+            hasher.write_u8(0);
+        }
+        if let Some(scissor) = self.highlight_scissor {
+            hasher.write_u8(1);
+            for value in scissor {
+                hasher.write_u32(value);
+            }
+        } else {
+            hasher.write_u8(0);
+        }
+        hasher.write_bytes(bytemuck::bytes_of(&background_uniforms));
+        match highlight_uniforms {
+            Some(uniforms) => {
+                hasher.write_u8(1);
+                hasher.write_bytes(bytemuck::bytes_of(&uniforms));
+            }
+            None => hasher.write_u8(0),
+        }
+        if let Some(shaped) = &self.text.shaped {
+            hasher.write_str(&shaped.text);
+            hasher.write_u32(shaped.font_size);
+            hasher.write_u32(shaped.wrap_width);
+            hash_family(shaped.family, &mut hasher);
+            hasher.write_u32(shaped.weight.0 as u32);
+            shaped.colors.pixel_hash(&mut hasher);
+        }
+        self.state_fingerprint = hasher.finish();
     }
 
     pub fn has_content(&self) -> bool {
@@ -1315,6 +1388,26 @@ impl CaptionsLayer {
         if self.output_size.0 > 0 && self.output_size.1 > 0 {
             pass.set_scissor_rect(0, 0, self.output_size.0, self.output_size.1);
         }
+    }
+}
+
+fn empty_state_fingerprint() -> Fingerprint {
+    let mut hasher = FingerprintHasher::new();
+    hasher.write_u8(0);
+    hasher.finish()
+}
+
+pub(crate) fn hash_family(family: Family<'_>, hasher: &mut FingerprintHasher) {
+    match family {
+        Family::Name(name) => {
+            hasher.write_u8(1);
+            hasher.write_str(name);
+        }
+        Family::Serif => hasher.write_u8(2),
+        Family::SansSerif => hasher.write_u8(3),
+        Family::Cursive => hasher.write_u8(4),
+        Family::Fantasy => hasher.write_u8(5),
+        Family::Monospace => hasher.write_u8(6),
     }
 }
 

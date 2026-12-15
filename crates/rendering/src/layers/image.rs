@@ -11,7 +11,10 @@ use cap_project::ImageSegment;
 use image::{ImageDecoder, RgbaImage};
 use wgpu::util::DeviceExt;
 
-use crate::{ProjectUniforms, RenderVideoConstants};
+use crate::{
+    ProjectUniforms, RenderVideoConstants,
+    frame_spans::{Fingerprint, FingerprintHasher},
+};
 
 const MAX_TEXTURES: usize = 16;
 const MAX_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
@@ -63,6 +66,54 @@ impl FileVersion {
             Err(error) => Self::Unavailable(error.kind()),
         }
     }
+
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        match self {
+            Self::File {
+                length,
+                modified,
+                created,
+                #[cfg(unix)]
+                identity,
+            } => {
+                hasher.write_u8(0);
+                hasher.write_u64(*length);
+                hash_system_time(*modified, hasher);
+                hash_system_time(*created, hasher);
+                #[cfg(unix)]
+                {
+                    let (dev, ino, ctime, ctime_nsec) = *identity;
+                    hasher.write_u64(dev);
+                    hasher.write_u64(ino);
+                    hasher.write_u64(ctime as u64);
+                    hasher.write_u64(ctime_nsec as u64);
+                }
+            }
+            Self::Unavailable(kind) => {
+                hasher.write_u8(1);
+                hasher.write_bytes(format!("{kind:?}").as_bytes());
+            }
+            Self::NotFile => hasher.write_u8(2),
+        }
+    }
+}
+
+fn hash_system_time(time: Option<SystemTime>, hasher: &mut FingerprintHasher) {
+    match time.map(|value| value.duration_since(SystemTime::UNIX_EPOCH)) {
+        Some(Ok(duration)) => {
+            hasher.write_u8(1);
+            hasher.write_u64(duration.as_secs());
+            hasher.write_u32(duration.subsec_nanos());
+        }
+        Some(Err(_)) => hasher.write_u8(2),
+        None => hasher.write_u8(0),
+    }
+}
+
+fn empty_state_fingerprint() -> Fingerprint {
+    let mut hasher = FingerprintHasher::new();
+    hasher.write_u8(0);
+    hasher.finish()
 }
 
 struct CachedTexture {
@@ -312,6 +363,7 @@ pub struct ImageLayer {
     cache: HashMap<PathBuf, CacheEntry>,
     active_textures: HashMap<PathBuf, ActiveTexture>,
     counter: u64,
+    state_fingerprint: Fingerprint,
 }
 
 impl ImageLayer {
@@ -359,6 +411,7 @@ impl ImageLayer {
             cache: HashMap::new(),
             active_textures: HashMap::new(),
             counter: 0,
+            state_fingerprint: empty_state_fingerprint(),
         }
     }
 
@@ -535,9 +588,14 @@ impl ImageLayer {
         self.draw_tracks.push(track);
     }
 
+    pub(crate) fn state_fingerprint(&self) -> Fingerprint {
+        self.state_fingerprint
+    }
+
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
         self.draws.clear();
         self.draw_tracks.clear();
+        self.state_fingerprint = empty_state_fingerprint();
         let mut previous_textures = std::mem::take(&mut self.active_textures);
         let Some(timeline) = &uniforms.project.timeline else {
             self.cache.clear();
@@ -584,8 +642,12 @@ impl ImageLayer {
                 return;
             }
         };
+        let mut hasher = FingerprintHasher::new();
+        hasher.write_u8(1);
+        hasher.write_u64(self.draws.len() as u64);
         for (segment, image_uniforms) in images {
             let path = project_path.join(&segment.path);
+            let path_key = path.to_string_lossy().into_owned();
             let Some(version) = versions.get(&path) else {
                 continue;
             };
@@ -623,9 +685,14 @@ impl ImageLayer {
                     image_uniforms,
                     segment.track,
                 );
+                hasher.write_bytes(path_key.as_bytes());
+                version.pixel_hash(&mut hasher);
+                hasher.write_bytes(bytemuck::bytes_of(&image_uniforms));
+                hasher.write_u32(segment.track);
             }
         }
         self.cached_draws.truncate(self.draws.len());
+        self.state_fingerprint = hasher.finish();
     }
 
     pub fn has_content(&self) -> bool {
