@@ -1,5 +1,5 @@
 use std::sync::{
-    OnceLock,
+    Arc, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -200,6 +200,21 @@ impl<T: PixelHash> PixelHash for Vec<T> {
         for item in self {
             item.pixel_hash(hasher);
         }
+    }
+}
+
+impl<T: PixelHash> PixelHash for [T] {
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        hasher.write_u64(self.len() as u64);
+        for item in self {
+            item.pixel_hash(hasher);
+        }
+    }
+}
+
+impl<T: PixelHash + ?Sized> PixelHash for Arc<T> {
+    fn pixel_hash(&self, hasher: &mut FingerprintHasher) {
+        (**self).pixel_hash(hasher);
     }
 }
 

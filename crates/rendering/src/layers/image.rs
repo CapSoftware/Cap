@@ -828,7 +828,6 @@ impl ImageLayer {
     }
 
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
-        self.state_fingerprint = empty_state_fingerprint();
         let Some(_timeline) = &uniforms.project.timeline else {
             self.draws.clear();
             self.draw_tracks.clear();
@@ -839,6 +838,7 @@ impl ImageLayer {
             self.referenced = None;
             self.metadata_project = Some(Arc::clone(&uniforms.project));
             self.last_images = None;
+            self.state_fingerprint = empty_state_fingerprint();
             return;
         };
         let referenced = &uniforms.image_referenced;
@@ -866,6 +866,7 @@ impl ImageLayer {
             self.active_textures.clear();
             self.last_images = Some(Arc::clone(images));
             self.prepared_generation = self.metadata_generation;
+            self.state_fingerprint = empty_state_fingerprint();
             return;
         }
         if self
@@ -891,6 +892,7 @@ impl ImageLayer {
         }
         self.draws.clear();
         self.draw_tracks.clear();
+        self.state_fingerprint = empty_state_fingerprint();
         let mut previous_textures = std::mem::take(&mut self.active_textures);
         if let Some(paths) = needs_stat {
             let paths: Vec<PathBuf> = paths.into_iter().collect();
@@ -960,6 +962,10 @@ impl ImageLayer {
                 )
                 .await
             {
+                hasher.write_bytes(path_key.as_bytes());
+                version.pixel_hash(&mut hasher);
+                hasher.write_bytes(bytemuck::bytes_of(&image.uniforms));
+                hasher.write_u32(image.track);
                 self.active_textures.insert(
                     image.path.clone(),
                     ActiveTexture {
@@ -968,10 +974,6 @@ impl ImageLayer {
                     },
                 );
                 self.push_draw_with_track(&constants.device, &texture, image.uniforms, image.track);
-                hasher.write_bytes(path_key.as_bytes());
-                version.pixel_hash(&mut hasher);
-                hasher.write_bytes(bytemuck::bytes_of(&image.uniforms));
-                hasher.write_u32(image.track);
             }
         }
         self.cached_draws.truncate(self.draws.len());

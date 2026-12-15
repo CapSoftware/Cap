@@ -11637,28 +11637,19 @@ impl RendererLayers {
         if let Some(overlays) = &mut self.overlays {
             let start = Instant::now();
             overlays.images.prepare(constants, uniforms).await;
-            overlays.shapes.prepare(
+            overlays.shapes.prepare_shared(
                 &constants.device,
                 &constants.queue,
                 uniforms.output_size,
                 &uniforms.shapes,
             );
-
-            if !uniforms.project.has_overlay_order() {
-                overlays.text.prepare(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            } else {
-                overlays.text.prepare_mixed(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            }
+            overlays.text.prepare_shared(
+                &constants.device,
+                &constants.queue,
+                uniforms.output_size,
+                &uniforms.texts,
+                uniforms.project.has_overlay_order(),
+            );
             timings.text_prepare_duration = start.elapsed();
 
             let start = Instant::now();
@@ -15906,11 +15897,11 @@ mod frame_span_tests {
     fn sample_text() -> PreparedText {
         PreparedText {
             track: 0,
-            content: "hello".to_string(),
+            content: "hello".into(),
             bounds: [0.0; 4],
             color: [1.0; 4],
             background_color: None,
-            font_family: "Inter".to_string(),
+            font_family: "Inter".into(),
             font_size: 24.0,
             font_weight: 400.0,
             italic: false,
@@ -16098,9 +16089,21 @@ mod frame_span_tests {
             })
         });
         push("motion_blur_amount", &|u| u.motion_blur_amount = 0.5);
-        push("masks", &|u| u.masks.push(sample_mask()));
-        push("texts", &|u| u.texts.push(sample_text()));
-        push("shapes", &|u| u.shapes.push(sample_shape()));
+        push("masks", &|u| {
+            let mut masks = u.masks.to_vec();
+            masks.push(sample_mask());
+            u.masks = masks.into();
+        });
+        push("texts", &|u| {
+            let mut texts = u.texts.to_vec();
+            texts.push(sample_text());
+            u.texts = texts.into();
+        });
+        push("shapes", &|u| {
+            let mut shapes = u.shapes.to_vec();
+            shapes.push(sample_shape());
+            u.shapes = shapes.into();
+        });
         push("audio_visualizer", &|u| {
             u.audio_visualizer.push(sample_shape())
         });
@@ -16451,9 +16454,15 @@ mod frame_span_tests {
             position: Coord::new(XY::new(0.5, 0.5)),
             progress: 0.5,
         });
-        dynamic.texts.push(sample_text());
-        dynamic.shapes.push(sample_shape());
-        dynamic.masks.push(sample_mask());
+        let mut dynamic_texts = dynamic.texts.to_vec();
+        dynamic_texts.push(sample_text());
+        dynamic.texts = dynamic_texts.into();
+        let mut dynamic_shapes = dynamic.shapes.to_vec();
+        dynamic_shapes.push(sample_shape());
+        dynamic.shapes = dynamic_shapes.into();
+        let mut dynamic_masks = dynamic.masks.to_vec();
+        dynamic_masks.push(sample_mask());
+        dynamic.masks = dynamic_masks.into();
         dynamic.audio_visualizer.push(sample_shape());
         dynamic.display_motion = Some(DisplayMotionDelta {
             bounds: [0.0; 4],
@@ -16716,6 +16725,7 @@ mod frame_span_tests {
         image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 50, 60, 255]))
             .save(&image_path)
             .expect("rewrite image");
+        images.refresh_metadata();
         images.prepare(&constants, &image_uniforms).await;
         assert_ne!(first_state, images.state_fingerprint());
     }
