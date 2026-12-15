@@ -7,6 +7,7 @@ use ffmpeg::{
     frame,
 };
 
+use crate::base::normalize_input_pts;
 use crate::video::HwUpload;
 use crate::video::h264::OpenedVideoEncoder;
 
@@ -165,42 +166,6 @@ impl H264PacketEncoder {
         self.drain_packets(on_packet)
     }
 
-    pub fn encode_frame_reusable<F>(
-        &mut self,
-        frame: &mut frame::Video,
-        converted_frame: &mut Option<frame::Video>,
-        timestamp: Duration,
-        on_packet: F,
-    ) -> Result<(), EncodePacketError>
-    where
-        F: FnMut(EncodedPacket) -> Result<(), EncodePacketError>,
-    {
-        self.update_pts(frame, timestamp);
-
-        let frame_to_send = if let Some(converter) = &mut self.converter {
-            let pts = frame.pts();
-            let converted = converted_frame.get_or_insert_with(|| {
-                frame::Video::new(self.output_format, self.output_width, self.output_height)
-            });
-            super::convert_or_scale(frame, converted, converter)
-                .map_err(EncodePacketError::Converter)?;
-            converted.set_pts(pts);
-            converted as &frame::Video
-        } else {
-            frame as &frame::Video
-        };
-
-        let frame_to_send = self
-            .hw_upload
-            .frame(frame_to_send)
-            .map_err(EncodePacketError::Encode)?;
-        self.encoder
-            .send_frame(frame_to_send)
-            .map_err(EncodePacketError::Encode)?;
-
-        self.drain_packets(on_packet)
-    }
-
     pub fn flush<F>(&mut self, on_packet: F) -> Result<(), EncodePacketError>
     where
         F: FnMut(EncodedPacket) -> Result<(), EncodePacketError>,
@@ -282,44 +247,11 @@ impl H264PacketEncoder {
     }
 }
 
-fn normalize_input_pts(pts: i64, last_pts: Option<i64>) -> i64 {
-    let Some(last_pts) = last_pts else {
-        return pts;
-    };
-
-    if pts > last_pts {
-        return pts;
-    }
-
-    // A tie or backwards timestamp carries no time — advance a single tick
-    // so pts stay strictly monotonic and the real timestamps immediately
-    // take over again. Any larger bump outruns a source delivering faster
-    // than the nominal rate (each corrected frame pushes the next one into
-    // correction too), re-timing the recording to the bump cadence.
-    last_pts + 1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::video::h264::{H264EncoderBuilder, H264Preset};
     use cap_media_info::{Pixel, VideoInfo};
-
-    #[test]
-    fn normalize_input_pts_passes_monotonic_input_through() {
-        // Any strictly-forward delta passes untouched, even sub-frame ones
-        // from sources far faster than the nominal rate (1000fps = 1ms).
-        assert_eq!(normalize_input_pts(16_667, Some(0)), 16_667);
-        assert_eq!(normalize_input_pts(1_000, Some(0)), 1_000);
-    }
-
-    #[test]
-    fn normalize_input_pts_bumps_non_monotonic_input_by_one_tick() {
-        // Any larger bump outruns a fast source: each corrected frame pushes
-        // the next into correction too, re-timing the whole recording.
-        assert_eq!(normalize_input_pts(90_000, Some(100_000)), 100_001);
-        assert_eq!(normalize_input_pts(100_000, Some(100_000)), 100_001);
-    }
 
     fn test_video_info() -> VideoInfo {
         VideoInfo {

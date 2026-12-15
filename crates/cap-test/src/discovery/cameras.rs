@@ -18,20 +18,6 @@ pub struct CameraFormat {
     pub pixel_format: Option<String>,
 }
 
-#[allow(dead_code)]
-impl CameraFormat {
-    pub fn resolution_label(&self) -> String {
-        match (self.width, self.height) {
-            (320, 240) => "QVGA".to_string(),
-            (640, 480) => "VGA".to_string(),
-            (1280, 720) => "720p".to_string(),
-            (1920, 1080) => "1080p".to_string(),
-            (3840, 2160) => "4K".to_string(),
-            _ => format!("{}x{}", self.width, self.height),
-        }
-    }
-}
-
 pub fn discover_cameras() -> Result<Vec<DiscoveredCamera>> {
     use cap_camera::list_cameras;
 

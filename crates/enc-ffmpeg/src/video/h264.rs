@@ -11,6 +11,8 @@ use ffmpeg::{
 };
 use tracing::{debug, error, info, trace, warn};
 
+pub use super::ConversionRequirements;
+use super::is_420;
 use crate::base::{EncoderBase, PacketSink};
 use crate::video::HwUpload;
 use crate::video::h264_packet::H264PacketEncoder;
@@ -21,13 +23,6 @@ use crate::video::retired_encoder;
 #[cfg(target_os = "macos")]
 use crate::video::videotoolbox_hw::VideoToolboxHwFrames;
 use std::sync::Arc;
-
-fn is_420(format: ffmpeg::format::Pixel) -> bool {
-    format
-        .descriptor()
-        .map(|desc| desc.log2_chroma_w() == 1 && desc.log2_chroma_h() == 1)
-        .unwrap_or(false)
-}
 
 #[derive(Clone)]
 pub struct H264EncoderBuilder {
@@ -1214,16 +1209,6 @@ struct InjectedCodecFailure {
     posing_as: Option<&'static str>,
     #[cfg(windows)]
     retire_hold: Option<&'static retired_encoder::DropHold>,
-}
-
-pub struct ConversionRequirements {
-    pub input_format: format::Pixel,
-    pub input_width: u32,
-    pub input_height: u32,
-    pub output_format: format::Pixel,
-    pub output_width: u32,
-    pub output_height: u32,
-    pub needs_conversion: bool,
 }
 
 #[derive(thiserror::Error, Debug)]

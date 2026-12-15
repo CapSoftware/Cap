@@ -11,13 +11,8 @@ pub struct TestCase {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum TestCaseSource {
-    RealHardware {
-        display_id: Option<String>,
-        camera_id: Option<String>,
-        audio_input_id: Option<String>,
-    },
+    RealHardware,
     Synthetic,
 }
 
@@ -78,11 +73,7 @@ impl MatrixGenerator {
                         audio: None,
                         duration_secs: self.config.recording.duration_secs,
                     },
-                    source: TestCaseSource::RealHardware {
-                        display_id: Some(display.id.clone()),
-                        camera_id: None,
-                        audio_input_id: None,
-                    },
+                    source: TestCaseSource::RealHardware,
                 };
                 cases.push(case);
             }
@@ -135,11 +126,7 @@ impl MatrixGenerator {
                                 audio: None,
                                 duration_secs: self.config.recording.duration_secs,
                             },
-                            source: TestCaseSource::RealHardware {
-                                display_id: None,
-                                camera_id: Some(camera.id.clone()),
-                                audio_input_id: None,
-                            },
+                            source: TestCaseSource::RealHardware,
                         };
                         cases.push(case);
                     }
@@ -197,11 +184,7 @@ impl MatrixGenerator {
                             }),
                             duration_secs: self.config.recording.duration_secs,
                         },
-                        source: TestCaseSource::RealHardware {
-                            display_id: None,
-                            camera_id: None,
-                            audio_input_id: Some(input.id.clone()),
-                        },
+                        source: TestCaseSource::RealHardware,
                     };
                     cases.push(case);
                 }
@@ -258,11 +241,7 @@ impl MatrixGenerator {
                             }),
                             duration_secs: self.config.recording.duration_secs,
                         },
-                        source: TestCaseSource::RealHardware {
-                            display_id: Some(display.id.clone()),
-                            camera_id: Some(camera.id.clone()),
-                            audio_input_id: first_audio.map(|a| a.id.clone()),
-                        },
+                        source: TestCaseSource::RealHardware,
                     };
                     cases.push(case);
                 }

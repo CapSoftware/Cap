@@ -380,7 +380,7 @@ fn nominal_packet_duration(time_base: Rational, frame_rate: Rational) -> Option<
         .filter(|ticks| *ticks > 0)
 }
 
-fn normalize_input_pts(pts: i64, last_pts: Option<i64>) -> i64 {
+pub(crate) fn normalize_input_pts(pts: i64, last_pts: Option<i64>) -> i64 {
     let Some(last_pts) = last_pts else {
         return pts;
     };

@@ -1,6 +1,9 @@
 use ffmpeg::format::Pixel;
 use ffmpeg::frame;
 
+#[cfg(target_arch = "x86_64")]
+use super::{covers, positive_linesize};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Packed422 {
     Uyvy,
@@ -23,29 +26,6 @@ struct Job {
     uv: *mut u8,
     uv_stride: usize,
     nv12: bool,
-}
-
-#[cfg(target_arch = "x86_64")]
-fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
-    if plane >= frame.planes() {
-        return None;
-    }
-    let raw = unsafe { (*frame.as_ptr()).linesize[plane] };
-    if raw <= 0 { None } else { Some(raw as usize) }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
-    if row_bytes == 0 || height == 0 {
-        return true;
-    }
-    if stride < row_bytes {
-        return false;
-    }
-    stride
-        .checked_mul(height - 1)
-        .and_then(|last| last.checked_add(row_bytes))
-        .is_some_and(|need| need <= len)
 }
 
 /// Same-size UYVY422 or YUYV422 into `dst` when both dimensions are even,
