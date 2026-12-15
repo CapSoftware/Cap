@@ -22,13 +22,19 @@ fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
 /// file the mixer will play, keyed by the config path string. Silent, disabled
 /// and empty segments are left out because playback never reads them.
 pub fn music_track_ranges(project: &ProjectConfiguration) -> HashMap<&str, (usize, usize)> {
+    match &project.timeline {
+        Some(timeline) => music_track_ranges_for_segments(&timeline.audio_segments),
+        None => HashMap::new(),
+    }
+}
+
+fn music_track_ranges_for_segments(
+    audio_segments: &[cap_project::AudioTrackSegment],
+) -> HashMap<&str, (usize, usize)> {
     let mut ranges: HashMap<&str, (usize, usize)> = HashMap::new();
-    let Some(timeline) = &project.timeline else {
-        return ranges;
-    };
     let sample_rate = AudioData::SAMPLE_RATE as f64;
 
-    for segment in &timeline.audio_segments {
+    for segment in audio_segments {
         if !segment.enabled || segment.end <= segment.start || segment.volume_db <= MUSIC_SILENCE_DB
         {
             continue;
@@ -64,8 +70,19 @@ pub fn load_music_tracks(
     project_path: &Path,
     cache: &mut MusicTracks,
 ) -> MusicTracks {
+    let Some(timeline) = &project.timeline else {
+        return MusicTracks::new();
+    };
+    load_music_tracks_for_segments(&timeline.audio_segments, project_path, cache)
+}
+
+pub(crate) fn load_music_tracks_for_segments(
+    audio_segments: &[cap_project::AudioTrackSegment],
+    project_path: &Path,
+    cache: &mut MusicTracks,
+) -> MusicTracks {
     let mut result = MusicTracks::new();
-    let ranges = music_track_ranges(project);
+    let ranges = music_track_ranges_for_segments(audio_segments);
 
     let mut missing = Vec::new();
     for (path, (source_start, source_end)) in ranges {

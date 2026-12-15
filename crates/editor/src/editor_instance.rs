@@ -759,26 +759,22 @@ impl EditorInstance {
                 .iter()
                 .any(|s| s.mic.is_some() || s.system_audio.is_some()),
         };
-        let has_music = project
-            .timeline
-            .as_ref()
-            .map(|t| !t.audio_segments.is_empty())
-            .unwrap_or(false);
+        let music_audio_segments = Self::music_audio_segments_snapshot(&project);
+        let has_music = !music_audio_segments.is_empty();
         if has_declared_audio || has_music {
             audio_output.prewarm();
         }
 
         let music_cache = Arc::new(std::sync::Mutex::new(crate::MusicTracks::new()));
         if has_music {
-            let project = project.clone();
             let project_path = project_path.clone();
             let cache = Arc::clone(&music_cache);
             tokio::task::spawn_blocking(move || {
                 let mut cache = cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                drop(crate::load_music_tracks(
-                    &project,
+                drop(crate::segments::load_music_tracks_for_segments(
+                    &music_audio_segments,
                     &project_path,
                     &mut cache,
                 ));
@@ -1212,17 +1208,44 @@ impl EditorInstance {
         (self.on_state_change)(&state);
     }
 
+    pub(super) fn music_audio_segments_snapshot(
+        project: &ProjectConfiguration,
+    ) -> Vec<cap_project::AudioTrackSegment> {
+        project
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.audio_segments.clone())
+            .unwrap_or_default()
+    }
+
     /// Decodes (and caches) the music tracks referenced by the current project
     /// config off the async runtime so playback start isn't blocked by ffmpeg.
     async fn load_music_tracks(&self) -> crate::MusicTracks {
-        let project = self.project_config.1.borrow().clone();
-        self.load_music_tracks_for(project).await
+        let audio_segments = {
+            let project = self.project_config.1.borrow();
+            Self::music_audio_segments_snapshot(&project)
+        };
+        self.load_music_tracks_for_segments(audio_segments).await
     }
 
     /// [`Self::load_music_tracks`] for an explicit config. The timeline's
     /// imported-audio waveforms read their samples through this so they share
     /// playback's decode cache instead of decoding the files a second time.
     pub async fn load_music_tracks_for(&self, project: ProjectConfiguration) -> crate::MusicTracks {
+        let audio_segments = project
+            .timeline
+            .map(|timeline| timeline.audio_segments)
+            .unwrap_or_default();
+        self.load_music_tracks_for_segments(audio_segments).await
+    }
+
+    pub async fn load_music_tracks_for_segments(
+        &self,
+        audio_segments: Vec<cap_project::AudioTrackSegment>,
+    ) -> crate::MusicTracks {
+        if audio_segments.is_empty() {
+            return crate::MusicTracks::new();
+        }
         let project_path = self.project_path.clone();
         let cache = self.music_cache.clone();
 
@@ -1230,7 +1253,11 @@ impl EditorInstance {
             let mut cache = cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            crate::load_music_tracks(&project, &project_path, &mut cache)
+            crate::segments::load_music_tracks_for_segments(
+                &audio_segments,
+                &project_path,
+                &mut cache,
+            )
         })
         .await
         .unwrap_or_default()

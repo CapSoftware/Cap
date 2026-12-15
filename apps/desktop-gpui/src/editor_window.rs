@@ -3419,12 +3419,17 @@ impl EditorWindow {
         }
 
         self.imported_waveforms_loading = true;
-        let project = self.project.clone();
-        let load =
-            gpui_tokio::Tokio::spawn(
-                cx,
-                async move { instance.load_music_tracks_for(project).await },
-            );
+        let audio_segments = self
+            .project
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.audio_segments.clone())
+            .unwrap_or_default();
+        let load = gpui_tokio::Tokio::spawn(cx, async move {
+            instance
+                .load_music_tracks_for_segments(audio_segments)
+                .await
+        });
         cx.spawn(async move |this, cx| {
             let waveforms = match load.await {
                 Ok(tracks) => {

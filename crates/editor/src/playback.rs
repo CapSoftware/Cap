@@ -4019,6 +4019,50 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release benchmark; run with --ignored --nocapture"]
+    fn playback_music_snapshot_benchmark() {
+        use std::hint::black_box;
+
+        for seconds in [60.0, 600.0, 3600.0, 7200.0, 14400.0] {
+            let (project, _, _) = input_sounds_fixture(seconds);
+            let (tx, rx) = watch::channel(project);
+            for tracks in [0, 4] {
+                tx.send_modify(|project| {
+                    project.timeline.as_mut().unwrap().audio_segments = (0..tracks)
+                        .map(|index| cap_project::AudioTrackSegment {
+                            start: 0.0,
+                            end: seconds,
+                            track: 0,
+                            path: format!("music-{index}.wav"),
+                            name: None,
+                            enabled: true,
+                            trim_start: 0.0,
+                            volume_db: 0.0,
+                            fade_in: 0.0,
+                            fade_out: 0.0,
+                            duration: Some(seconds),
+                        })
+                        .collect();
+                });
+                let before = median_ns_per_op(9, 1, || {
+                    black_box(black_box(&rx).borrow().clone());
+                });
+                let snapshot = || {
+                    crate::EditorInstance::music_audio_segments_snapshot(&black_box(&rx).borrow())
+                };
+                assert_eq!(snapshot().len(), tracks);
+                let after = median_ns_per_op(9, 50_000, || {
+                    black_box(snapshot());
+                });
+                println!(
+                    "{seconds}s {tracks} tracks snapshot: {before:.2} ns -> {after:.2} ns ({:.0}x)",
+                    before / after
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "release benchmark; run with cargo test -p cap-editor --release --lib playback::tests::input_sounds_cache_benchmark -- --ignored --nocapture"]
     fn input_sounds_cache_benchmark() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4030,17 +4074,25 @@ mod tests {
             let (_project_tx, project_rx) = watch::channel(project.clone());
 
             let baseline_ns = median_ns_per_op(9, 1, || {
-                let sounds_project =
-                    Arc::new(ProjectConfiguration::clone(std::hint::black_box(&project)));
-                let input_sounds = InputSounds::new(
-                    std::hint::black_box(sounds_project.as_ref()),
-                    &[InputSoundTake {
-                        keyboard: std::hint::black_box(keyboard.as_ref()),
-                        keyboard_offset_secs: 0.0,
-                        clicks: std::hint::black_box(clicks.as_slice()),
-                    }],
-                );
-                std::hint::black_box((Arc::clone(&sounds_project), input_sounds));
+                let sounds_project = Arc::new(project_rx.borrow().clone());
+                let snapshot = Arc::clone(&sounds_project);
+                let keyboard = Arc::clone(&keyboard);
+                let clicks = Arc::clone(&clicks);
+                let input_sounds = runtime.block_on(async move {
+                    tokio::task::spawn_blocking(move || {
+                        InputSounds::new(
+                            &snapshot,
+                            &[InputSoundTake {
+                                keyboard: keyboard.as_ref(),
+                                keyboard_offset_secs: 0.0,
+                                clicks: clicks.as_slice(),
+                            }],
+                        )
+                    })
+                    .await
+                    .unwrap()
+                });
+                std::hint::black_box((sounds_project, input_sounds));
             });
 
             let warm_cache = InputSoundsCache::new();
