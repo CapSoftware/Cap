@@ -116,6 +116,94 @@ impl BuiltAudio {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct InputSoundsCache {
+    entry: std::sync::Mutex<Option<InputSoundsCacheEntry>>,
+}
+
+struct InputSoundsCacheEntry {
+    witness: watch::Receiver<ProjectConfiguration>,
+    project: Arc<ProjectConfiguration>,
+    input_sounds: Option<Arc<InputSounds>>,
+}
+
+impl InputSoundsCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(
+        &self,
+        project_rx: &watch::Receiver<ProjectConfiguration>,
+    ) -> Option<(Arc<ProjectConfiguration>, Option<Arc<InputSounds>>)> {
+        let entry = self
+            .entry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entry.as_ref()?;
+        if !entry.witness.same_channel(project_rx) || entry.witness.has_changed().unwrap_or(true) {
+            return None;
+        }
+        Some((Arc::clone(&entry.project), entry.input_sounds.clone()))
+    }
+
+    fn insert(
+        &self,
+        witness: watch::Receiver<ProjectConfiguration>,
+        project: Arc<ProjectConfiguration>,
+        input_sounds: Option<Arc<InputSounds>>,
+    ) {
+        let old = self
+            .entry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(InputSoundsCacheEntry {
+                witness,
+                project,
+                input_sounds,
+            });
+        drop(old);
+    }
+
+    async fn prepare(
+        &self,
+        project_rx: &watch::Receiver<ProjectConfiguration>,
+        segment_medias: &Arc<Vec<SegmentMedia>>,
+    ) -> (Arc<ProjectConfiguration>, Option<Arc<InputSounds>>) {
+        if let Some(hit) = self.get(project_rx) {
+            return hit;
+        }
+        let segment_medias = Arc::clone(segment_medias);
+        self.build(project_rx, move |project| {
+            Ok(InputSounds::for_segments(&project, &segment_medias))
+        })
+        .await
+    }
+
+    async fn build(
+        &self,
+        project_rx: &watch::Receiver<ProjectConfiguration>,
+        build: impl FnOnce(Arc<ProjectConfiguration>) -> Result<Option<Arc<InputSounds>>, &'static str>
+        + Send
+        + 'static,
+    ) -> (Arc<ProjectConfiguration>, Option<Arc<InputSounds>>) {
+        let mut witness = project_rx.clone();
+        let sounds_project = Arc::new(witness.borrow_and_update().clone());
+        let project = Arc::clone(&sounds_project);
+        let built = tokio::task::spawn_blocking(move || build(project)).await;
+        let input_sounds = match built {
+            Ok(Ok(input_sounds)) => {
+                if !witness.has_changed().unwrap_or(true) {
+                    self.insert(witness, Arc::clone(&sounds_project), input_sounds.clone());
+                }
+                input_sounds
+            }
+            Ok(Err(_)) | Err(_) => None,
+        };
+        (sounds_project, input_sounds)
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct WindowsTimerResolution;
 
@@ -832,7 +920,7 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption), true)
+        self.start_inner(fps, resolution_base, None, Some(adoption), true, None)
             .await
     }
 
@@ -842,7 +930,7 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None, true)
+        self.start_inner(fps, resolution_base, resource, None, true, None)
             .await
     }
 
@@ -853,6 +941,7 @@ impl Playback {
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
         audio_enabled: bool,
+        input_sounds_cache: Option<Arc<InputSoundsCache>>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1200,18 +1289,13 @@ impl Playback {
         };
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
-        let sounds_project = Arc::new(self.project.borrow().clone());
-        let input_sounds = if audio_enabled {
-            let project = sounds_project.clone();
-            let segment_medias = self.segment_medias.clone();
-            tokio::task::spawn_blocking(move || {
-                InputSounds::for_segments(&project, &segment_medias)
-            })
-            .await
-            .ok()
-            .flatten()
+        let (sounds_project, input_sounds) = if audio_enabled {
+            input_sounds_cache
+                .unwrap_or_default()
+                .prepare(&self.project, &self.segment_medias)
+                .await
         } else {
-            None
+            (Arc::new(self.project.borrow().clone()), None)
         };
         if let Some(telemetry) = &self.telemetry {
             telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
@@ -2544,6 +2628,10 @@ impl PlaybackHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cap_project::input_sounds::InputSoundTake;
+    use cap_project::{
+        CaptionTrackSegment, CaptionWord, CursorClickEvent, KeyPressEvent, KeyboardEvents,
+    };
 
     #[tokio::test]
     async fn audio_wait_yields_to_stop_or_a_newer_seek_without_consuming_the_seek() {
@@ -3323,5 +3411,320 @@ mod tests {
         assert_eq!(cache.cache.len(), 2);
         assert_eq!(cache.cache_bytes, 20);
         assert!(cache.get(1).is_none());
+    }
+
+    fn click_events(count: usize, interval_ms: f64) -> Vec<CursorClickEvent> {
+        (0..count)
+            .flat_map(|index| {
+                let ms = 200.0 + index as f64 * interval_ms;
+                [true, false].map(|down| CursorClickEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_num: (index % 3) as u8,
+                    cursor_id: "arrow".into(),
+                    time_ms: if down { ms } else { ms + 80.0 },
+                    down,
+                })
+            })
+            .collect()
+    }
+
+    fn key_events(duration_secs: f64) -> KeyboardEvents {
+        let keys = [
+            "A",
+            "S",
+            "Space",
+            "D",
+            "D",
+            "D",
+            "Enter",
+            "Backspace",
+            "LShift",
+            "K",
+        ];
+        let count = ((duration_secs * 1000.0) / 140.0) as usize;
+        let presses = (0..count)
+            .flat_map(|index| {
+                let key = keys[index % keys.len()];
+                let ms = 250.0 + index as f64 * 140.0;
+                [true, false].map(|down| KeyPressEvent {
+                    key: key.into(),
+                    key_code: key.into(),
+                    time_ms: if down { ms } else { ms + 70.0 },
+                    down,
+                })
+            })
+            .collect();
+        KeyboardEvents { presses }
+    }
+
+    fn input_sounds_fixture(
+        duration_secs: f64,
+    ) -> (
+        ProjectConfiguration,
+        Arc<KeyboardEvents>,
+        Arc<Vec<CursorClickEvent>>,
+    ) {
+        let mut project = silent_input_project();
+        let keyboard = key_events(duration_secs);
+        {
+            let timeline = project.timeline.as_mut().unwrap();
+            timeline.segments[0].end = duration_secs;
+            timeline.keyboard_segments =
+                cap_project::group_key_events(&keyboard, 500.0, 800.0, true, true);
+            let caption_count = (duration_secs / 2.0) as usize;
+            timeline.caption_segments = (0..caption_count)
+                .map(|index| {
+                    let start = index as f64 * 2.0;
+                    let start_f32 = start as f32;
+                    let end_f32 = (start + 1.8) as f32;
+                    CaptionTrackSegment {
+                        id: format!("caption-{index}"),
+                        start,
+                        end: start + 1.8,
+                        text: "realistic recorded caption text".into(),
+                        words: vec![
+                            CaptionWord {
+                                text: "realistic".into(),
+                                start: start_f32,
+                                end: start_f32 + 0.4,
+                            },
+                            CaptionWord {
+                                text: "recorded".into(),
+                                start: start_f32 + 0.4,
+                                end: start_f32 + 0.8,
+                            },
+                            CaptionWord {
+                                text: "caption".into(),
+                                start: start_f32 + 0.8,
+                                end: start_f32 + 1.2,
+                            },
+                            CaptionWord {
+                                text: "text".into(),
+                                start: start_f32 + 1.2,
+                                end: end_f32,
+                            },
+                        ],
+                        fade_duration_override: None,
+                        linger_duration_override: None,
+                        position_override: None,
+                        color_override: None,
+                        background_color_override: None,
+                        font_size_override: None,
+                    }
+                })
+                .collect();
+        }
+        project.keyboard.as_mut().unwrap().settings.key_sounds = true;
+        project.keyboard.as_mut().unwrap().settings.key_sound_volume = 0.6;
+        project.cursor.click_sounds = true;
+        project.cursor.click_sound_volume = 0.6;
+        project.cursor.hide = false;
+        let clicks = click_events((duration_secs * 1000.0 / 250.0) as usize, 250.0);
+        (project, Arc::new(keyboard), Arc::new(clicks))
+    }
+
+    #[tokio::test]
+    async fn input_sounds_cache_reuses_only_unchanged_publications() {
+        let mut project = silent_input_project();
+        project.cursor.click_sounds = true;
+        let (project_tx, mut project_rx) = watch::channel(project.clone());
+        let mut edited = project.clone();
+        edited.cursor.click_sound_volume = 0.3;
+        project_tx.send(edited).unwrap();
+        assert!(project_rx.has_changed().unwrap());
+
+        let cache = InputSoundsCache::new();
+        let (built_project, built_sounds) = cache
+            .build(&project_rx, move |project| {
+                let clicks = click_events(3, 300.0);
+                Ok(InputSounds::new(
+                    &project,
+                    &[InputSoundTake {
+                        keyboard: &KeyboardEvents::default(),
+                        keyboard_offset_secs: 0.0,
+                        clicks: &clicks,
+                    }],
+                ))
+            })
+            .await;
+        assert!(built_sounds.is_some());
+        assert!(
+            project_rx.has_changed().unwrap(),
+            "cache build consumed the main project receiver"
+        );
+        assert_eq!(
+            project_rx.borrow_and_update().cursor.click_sound_volume,
+            0.3
+        );
+
+        let (hit_project, hit_sounds) = cache
+            .get(&project_rx)
+            .expect("unchanged publication is a cache hit");
+        assert!(Arc::ptr_eq(&built_project, &hit_project));
+        assert!(Arc::ptr_eq(
+            built_sounds.as_ref().unwrap(),
+            hit_sounds.as_ref().unwrap()
+        ));
+
+        let (_other_tx, other_rx) = watch::channel((*built_project).clone());
+        assert!(cache.get(&other_rx).is_none());
+
+        let mut sound_edit = (*built_project).clone();
+        sound_edit.cursor.click_sound_volume = 0.1;
+        project_tx.send(sound_edit).unwrap();
+        assert!(
+            cache.get(&project_rx).is_none(),
+            "a sound edit invalidates the cached sounds"
+        );
+        project_tx.send((*built_project).clone()).unwrap();
+        assert!(
+            cache.get(&project_rx).is_none(),
+            "a publication invalidates even when edits are undone"
+        );
+
+        let (rebuilt_project, rebuilt_sounds) = cache
+            .build(&project_rx, move |project| {
+                let clicks = click_events(2, 300.0);
+                Ok(InputSounds::new(
+                    &project,
+                    &[InputSoundTake {
+                        keyboard: &KeyboardEvents::default(),
+                        keyboard_offset_secs: 0.0,
+                        clicks: &clicks,
+                    }],
+                ))
+            })
+            .await;
+        assert!(rebuilt_sounds.is_some());
+        let (hit_project, hit_sounds) = cache.get(&project_rx).unwrap();
+        assert!(Arc::ptr_eq(&rebuilt_project, &hit_project));
+        assert!(Arc::ptr_eq(
+            rebuilt_sounds.as_ref().unwrap(),
+            hit_sounds.as_ref().unwrap()
+        ));
+
+        let empty_cache = InputSoundsCache::new();
+        let (_, empty_sounds) = empty_cache.build(&project_rx, |_| Ok(None)).await;
+        assert!(empty_sounds.is_none());
+        let (_, cached_empty) = empty_cache
+            .get(&project_rx)
+            .expect("a successful empty schedule is cached");
+        assert!(cached_empty.is_none());
+
+        let failed_cache = InputSoundsCache::new();
+        let (_, failed_sounds) = failed_cache.build(&project_rx, |_| Err("failed")).await;
+        assert!(failed_sounds.is_none());
+        assert!(failed_cache.get(&project_rx).is_none());
+    }
+
+    fn median_ns_per_op(samples: usize, ops_per_sample: usize, mut op: impl FnMut()) -> f64 {
+        let mut times = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let start = Instant::now();
+            for _ in 0..ops_per_sample {
+                op();
+            }
+            times.push(start.elapsed().as_nanos() as f64 / ops_per_sample as f64);
+        }
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+
+    #[test]
+    #[ignore = "release benchmark; run with cargo test -p cap-editor --release --lib playback::tests::input_sounds_cache_benchmark -- --ignored --nocapture"]
+    fn input_sounds_cache_benchmark() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for duration_secs in [60.0_f64, 600.0, 3600.0, 7200.0] {
+            let (project, keyboard, clicks) = input_sounds_fixture(duration_secs);
+            let (_project_tx, project_rx) = watch::channel(project.clone());
+
+            let baseline_ns = median_ns_per_op(9, 1, || {
+                let sounds_project =
+                    Arc::new(ProjectConfiguration::clone(std::hint::black_box(&project)));
+                let input_sounds = InputSounds::new(
+                    std::hint::black_box(sounds_project.as_ref()),
+                    &[InputSoundTake {
+                        keyboard: std::hint::black_box(keyboard.as_ref()),
+                        keyboard_offset_secs: 0.0,
+                        clicks: std::hint::black_box(clicks.as_slice()),
+                    }],
+                );
+                std::hint::black_box((Arc::clone(&sounds_project), input_sounds));
+            });
+
+            let warm_cache = InputSoundsCache::new();
+            let warm_keyboard = Arc::clone(&keyboard);
+            let warm_clicks = Arc::clone(&clicks);
+            let (cached_project, cached_sounds) =
+                runtime.block_on(warm_cache.build(&project_rx, move |project| {
+                    Ok(InputSounds::new(
+                        &project,
+                        &[InputSoundTake {
+                            keyboard: warm_keyboard.as_ref(),
+                            keyboard_offset_secs: 0.0,
+                            clicks: warm_clicks.as_slice(),
+                        }],
+                    ))
+                }));
+            let cached_sounds = cached_sounds.expect("fixture schedules input sounds");
+            let fresh_sounds = InputSounds::new(
+                cached_project.as_ref(),
+                &[InputSoundTake {
+                    keyboard: keyboard.as_ref(),
+                    keyboard_offset_secs: 0.0,
+                    clicks: clicks.as_slice(),
+                }],
+            )
+            .expect("fresh schedule");
+            assert_eq!(cached_sounds.len(), fresh_sounds.len());
+            assert_eq!(cached_sounds.fingerprint(), fresh_sounds.fingerprint());
+            assert!(!cached_sounds.is_empty());
+            let mut mixer = vec![0.0_f32; 48_000 * 2];
+            cached_sounds.mix(&mut mixer, 0);
+            assert!(mixer.iter().any(|sample| *sample != 0.0));
+            let (hit_project, hit_sounds) = warm_cache.get(&project_rx).unwrap();
+            assert!(Arc::ptr_eq(&cached_project, &hit_project));
+            assert!(Arc::ptr_eq(&cached_sounds, hit_sounds.as_ref().unwrap()));
+
+            let warm_ns = median_ns_per_op(5, 100_000, || {
+                let hit = warm_cache
+                    .get(std::hint::black_box(&project_rx))
+                    .expect("unchanged project hits");
+                std::hint::black_box(hit);
+            });
+
+            let cold_ns = median_ns_per_op(9, 1, || {
+                let cache = InputSoundsCache::new();
+                std::hint::black_box(cache.get(&project_rx).is_none());
+                let keyboard = Arc::clone(&keyboard);
+                let clicks = Arc::clone(&clicks);
+                let result = runtime.block_on(cache.build(&project_rx, move |project| {
+                    Ok(InputSounds::new(
+                        &project,
+                        &[InputSoundTake {
+                            keyboard: keyboard.as_ref(),
+                            keyboard_offset_secs: 0.0,
+                            clicks: clicks.as_slice(),
+                        }],
+                    ))
+                }));
+                std::hint::black_box(result);
+            });
+
+            println!(
+                "input sounds cache {:.0}s events={} captions={} cold={:.0}ns ({:.2}x) warm={:.0}ns ({:.0}x) baseline={:.0}ns",
+                duration_secs,
+                keyboard.presses.len() + clicks.len(),
+                project.timeline.as_ref().unwrap().caption_segments.len(),
+                cold_ns,
+                baseline_ns / cold_ns,
+                warm_ns,
+                baseline_ns / warm_ns,
+                baseline_ns,
+            );
+        }
     }
 }

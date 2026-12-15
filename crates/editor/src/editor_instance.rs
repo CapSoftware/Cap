@@ -409,6 +409,7 @@ pub struct EditorInstance {
         watch::Receiver<ProjectConfiguration>,
     ),
     pub segment_medias: Arc<Vec<SegmentMedia>>,
+    input_sounds_cache: Arc<playback::InputSoundsCache>,
     music_cache: Arc<std::sync::Mutex<crate::MusicTracks>>,
     meta: RecordingMeta,
     pub export_preview_active: Arc<AtomicBool>,
@@ -867,6 +868,7 @@ impl EditorInstance {
             preview_tx,
             project_config: watch::channel(project),
             segment_medias: Arc::new(segments),
+            input_sounds_cache: Arc::new(playback::InputSoundsCache::new()),
             music_cache,
             meta: recording_meta,
             playback_active: playback_active_tx,
@@ -1119,6 +1121,7 @@ impl EditorInstance {
             preview_tx,
             project_config: self.project_config.clone(),
             segment_medias: self.segment_medias.clone(),
+            input_sounds_cache: Arc::new(playback::InputSoundsCache::new()),
             music_cache: self.music_cache.clone(),
             meta: self.meta.clone(),
             export_preview_active: Arc::new(AtomicBool::new(false)),
@@ -1323,7 +1326,14 @@ impl EditorInstance {
             };
             let playback_handle = if let Some(adoption) = adoption {
                 playback
-                    .start_with_adopted_audio(fps, resolution_base, adoption)
+                    .start_inner(
+                        fps,
+                        resolution_base,
+                        None,
+                        Some(adoption),
+                        true,
+                        Some(Arc::clone(&self.input_sounds_cache)),
+                    )
                     .await?
             } else {
                 playback
@@ -1335,6 +1345,7 @@ impl EditorInstance {
                         )),
                         None,
                         audio_enabled,
+                        Some(Arc::clone(&self.input_sounds_cache)),
                     )
                     .await?
             };
