@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::cluster::{Centroid, dot, greedy_match, normalize};
@@ -278,6 +279,24 @@ impl Piece {
     }
 }
 
+impl LiveVoice {
+    fn add_words(&mut self, words: u32, ms: u64, add: bool) {
+        if words == 0 {
+            if add {
+                self.words_zero_ms += ms;
+            } else {
+                self.words_zero_ms -= ms;
+            }
+        } else if add {
+            self.words_nonzero_ms += ms;
+            self.words_nonzero += 1;
+        } else {
+            self.words_nonzero_ms -= ms;
+            self.words_nonzero -= 1;
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Decision {
     Join(SpeakerId, bool),
@@ -290,6 +309,39 @@ enum Decision {
 struct Levels {
     first: u64,
     q: Vec<u8>,
+    generation: u64,
+}
+
+#[derive(Default, Clone, Copy)]
+struct LiveVoice {
+    mic_ms: u64,
+    mic_call_ms: u64,
+    words_zero_ms: u64,
+    words_nonzero_ms: u64,
+    words_nonzero: u32,
+}
+
+#[derive(Default)]
+struct LeakScratch {
+    mic: Vec<f32>,
+    call: Vec<f32>,
+}
+
+#[derive(Clone, Copy)]
+enum CachedLeak {
+    None,
+    Score {
+        mic_mean: f32,
+        heard_mean: f32,
+        score: f32,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct LeakCache {
+    snapshot: u64,
+    evictions: [u64; 2],
+    cached: CachedLeak,
 }
 
 pub struct MeetingDiarizer {
@@ -325,6 +377,15 @@ pub struct MeetingDiarizer {
     /// Where a whole window of the microphone followed the call (ms), the
     /// first in each stretch: the speakers are playing the call there.
     heard_live: Vec<u64>,
+    max_piece_end_ms: u64,
+    live_indexed: usize,
+    live_voices: Vec<LiveVoice>,
+    call_spans: Vec<(u64, u64)>,
+    mic_by_end: BTreeMap<u64, Vec<usize>>,
+    leak_cache: Vec<Option<LeakCache>>,
+    level_generation: u64,
+    level_evictions: [u64; 2],
+    level_end_frames: [u64; 2],
 }
 
 /// Nemotron hearing a finished meeting after Stop (`Schedule::AfterStop`): the
@@ -374,6 +435,145 @@ impl MeetingDiarizer {
             late: None,
             echo_stretches: Vec::new(),
             heard_live: Vec::new(),
+            max_piece_end_ms: 0,
+            live_indexed: 0,
+            live_voices: Vec::new(),
+            call_spans: Vec::new(),
+            mic_by_end: BTreeMap::new(),
+            leak_cache: Vec::new(),
+            level_generation: 0,
+            level_evictions: [0, 0],
+            level_end_frames: [0, 0],
+        }
+    }
+
+    fn ensure_live_index(&mut self) {
+        if self.live_indexed == self.pieces.len() {
+            return;
+        }
+        self.rebuild_live_index();
+    }
+
+    fn rebuild_live_index(&mut self) {
+        self.max_piece_end_ms = 0;
+        self.live_voices.clear();
+        self.call_spans.clear();
+        self.mic_by_end.clear();
+        self.leak_cache.clear();
+        self.leak_cache.resize(self.pieces.len(), None);
+        self.live_indexed = 0;
+        for idx in 0..self.pieces.len() {
+            self.index_piece(idx);
+            self.live_indexed = idx + 1;
+        }
+    }
+
+    fn index_piece(&mut self, idx: usize) {
+        let p = &self.pieces[idx];
+        let (track, start_ms, end_ms, cluster, speaker, echo, words) = (
+            p.track, p.start_ms, p.end_ms, p.cluster, p.speaker, p.echo, p.words,
+        );
+        self.max_piece_end_ms = self.max_piece_end_ms.max(end_ms);
+        if self.leak_cache.len() <= idx {
+            self.leak_cache.resize(idx + 1, None);
+        }
+        if track == Track::Mic && !echo {
+            if let Some(id) = cluster {
+                let ms = end_ms.saturating_sub(start_ms);
+                let cover = self.call_coverage(start_ms, end_ms);
+                let voice = self.voice_mut(id);
+                voice.mic_ms += ms;
+                voice.mic_call_ms += cover;
+                if let Some(words) = words {
+                    voice.add_words(words, ms, true);
+                }
+                self.mic_by_end.entry(end_ms).or_default().push(idx);
+            }
+        } else if track == Track::System && !echo && speaker.is_some() {
+            let slack = self.config.echo_slack_ms;
+            self.add_call_span(start_ms.saturating_sub(slack), end_ms + slack);
+        }
+    }
+
+    fn voice_mut(&mut self, id: SpeakerId) -> &mut LiveVoice {
+        let at = id.0 as usize;
+        if self.live_voices.len() <= at {
+            self.live_voices.resize_with(at + 1, LiveVoice::default);
+        }
+        &mut self.live_voices[at]
+    }
+
+    fn voice(&self, id: SpeakerId) -> LiveVoice {
+        self.live_voices
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn call_coverage(&self, start_ms: u64, end_ms: u64) -> u64 {
+        let first = self.call_spans.partition_point(|&(_, e)| e <= start_ms);
+        let mut covered = 0u64;
+        let mut until = start_ms;
+        for &(a, b) in &self.call_spans[first..] {
+            if a >= end_ms {
+                break;
+            }
+            let from = a.max(until);
+            let to = b.min(end_ms);
+            if to > from {
+                covered += to - from;
+                until = to;
+            }
+        }
+        covered
+    }
+
+    fn add_call_span(&mut self, a: u64, b: u64) {
+        let spans = &self.call_spans;
+        let lo = spans.partition_point(|&(_, e)| e < a);
+        let hi = spans.partition_point(|&(s, _)| s <= b);
+        let new_a = if lo < hi { spans[lo].0.min(a) } else { a };
+        let mut new_b = b;
+        for &(_, e) in &spans[lo..hi] {
+            new_b = new_b.max(e);
+        }
+        let mut added: Vec<(u64, u64)> = Vec::new();
+        let mut cur = a;
+        for &(s, e) in &spans[lo..hi] {
+            if s > cur {
+                added.push((cur, s.min(b)));
+            }
+            if e > cur {
+                cur = e;
+            }
+        }
+        if cur < b {
+            added.push((cur, b));
+        }
+        self.call_spans.splice(lo..hi, [(new_a, new_b)]);
+        if added.is_empty() {
+            return;
+        }
+        let mut updates: Vec<(usize, u64)> = Vec::new();
+        for (x, y) in added {
+            if x >= y {
+                continue;
+            }
+            for (_, idxs) in self.mic_by_end.range(x..) {
+                for &idx in idxs {
+                    let p = &self.pieces[idx];
+                    let from = p.start_ms.max(x);
+                    let to = p.end_ms.min(y);
+                    if to > from {
+                        updates.push((idx, to - from));
+                    }
+                }
+            }
+        }
+        for (idx, overlap) in updates {
+            if let Some(id) = self.pieces[idx].cluster {
+                self.voice_mut(id).mic_call_ms += overlap;
+            }
         }
     }
 
@@ -493,6 +693,7 @@ impl MeetingDiarizer {
     pub fn push(&mut self, segment: Segment<'_>) -> Result<SegmentLabels, Error> {
         let started = Instant::now();
         self.stats.segments += 1;
+        self.ensure_live_index();
         if let Some(n) = &self.nemotron {
             n.push(segment.track, segment.start_ms, segment.samples);
         }
@@ -576,7 +777,9 @@ impl MeetingDiarizer {
     /// The words transcribed in a closed segment, by the middle of each
     /// word (ms from the start of the meeting), once its words are final.
     pub fn transcribed(&mut self, track: Track, key: u64, word_ms: &[u64]) {
+        self.ensure_live_index();
         let mut found = false;
+        let mut changes: Vec<(SpeakerId, Option<u32>, u32, u64)> = Vec::new();
         for piece in self.pieces.iter_mut().rev().take(TRANSCRIBED_LOOKBACK) {
             if piece.track != track || piece.key != key {
                 if found {
@@ -586,7 +789,24 @@ impl MeetingDiarizer {
             }
             found = true;
             let (a, b) = (piece.start_ms, piece.end_ms);
-            piece.words = Some(word_ms.iter().filter(|&&m| m >= a && m < b).count() as u32);
+            let words = word_ms.iter().filter(|&&m| m >= a && m < b).count() as u32;
+            let old = piece.words;
+            if old != Some(words) {
+                if piece.track == Track::Mic
+                    && !piece.echo
+                    && let Some(id) = piece.cluster
+                {
+                    changes.push((id, old, words, piece.ms()));
+                }
+                piece.words = Some(words);
+            }
+        }
+        for (id, old, words, ms) in changes {
+            let voice = self.voice_mut(id);
+            if let Some(old) = old {
+                voice.add_words(old, ms, false);
+            }
+            voice.add_words(words, ms, true);
         }
     }
 
@@ -613,6 +833,7 @@ impl MeetingDiarizer {
         self.keep_levels(track, segment.start_ms, segment.samples, true);
         if len / SAMPLES_PER_MS < self.config.min_embed_ms {
             let speaker = self.previous_speaker(track, segment.start_ms);
+            let idx = self.pieces.len();
             self.pieces.push(Piece {
                 track,
                 key: segment.key,
@@ -626,6 +847,8 @@ impl MeetingDiarizer {
                 leak: None,
                 words: None,
             });
+            self.index_piece(idx);
+            self.live_indexed = self.pieces.len();
             return Ok(SegmentLabels {
                 track,
                 key: segment.key,
@@ -808,7 +1031,10 @@ impl MeetingDiarizer {
                     }),
                 }
             }
+            let idx = self.pieces.len();
             self.pieces.push(piece);
+            self.index_piece(idx);
+            self.live_indexed = self.pieces.len();
             self.embeddings_kept += 1;
             run_start = i + 1;
         }
@@ -1182,9 +1408,11 @@ impl MeetingDiarizer {
     /// call coming out of the speakers. Such a voice is nobody: its speech
     /// is an echo of the call from then on, and it stops being the user.
     fn review_leaks(&mut self) {
-        let Some(now) = self.pieces.iter().map(|p| p.end_ms).max() else {
+        self.ensure_live_index();
+        if self.pieces.is_empty() {
             return;
-        };
+        }
+        let now = self.max_piece_end_ms;
         let since = now.saturating_sub(LEAK_REVIEW_MS);
         // The call's levels are known up to here: a stretch before it that
         // the call was not speaking through was heard with the call silent.
@@ -1192,14 +1420,43 @@ impl MeetingDiarizer {
             .last()
             .map_or(0, |r| (r.first + r.q.len() as u64) * LEVEL_MS);
         let call_runs = &self.levels[track_index(Track::System)];
+        let system_end = self.level_end_frames[track_index(Track::System)];
+        let mut scratch = LeakScratch::default();
         // (voice, tested ms, leaked ms, ms heard with the call silent, the
         // call's silences it was heard in, by the call speech ending each)
         let mut totals: Vec<(SpeakerId, u64, u64, u64, Vec<usize>)> = Vec::new();
         for i in (0..self.pieces.len()).rev() {
-            let p = &self.pieces[i];
-            if p.end_ms < since {
+            let (track, start_ms, end_ms) = {
+                let p = &self.pieces[i];
+                (p.track, p.start_ms, p.end_ms)
+            };
+            if end_ms < since {
                 break;
             }
+            if track == Track::Mic && self.leak_cache.get(i).is_none_or(|c| c.is_none()) {
+                let to = end_ms / LEVEL_MS;
+                let call_to = to + (LEAK_LAG_FRAMES.1 - LEAK_LAG_FRAMES.0) as u64;
+                if system_end >= call_to {
+                    let cached = match self.follows_call_data(start_ms, end_ms, false, &mut scratch)
+                    {
+                        Some((mic_mean, heard_mean, Some(score))) => CachedLeak::Score {
+                            mic_mean,
+                            heard_mean,
+                            score,
+                        },
+                        _ => CachedLeak::None,
+                    };
+                    if self.leak_cache.len() <= i {
+                        self.leak_cache.resize(i + 1, None);
+                    }
+                    self.leak_cache[i] = Some(LeakCache {
+                        snapshot: self.level_generation,
+                        evictions: self.level_evictions,
+                        cached,
+                    });
+                }
+            }
+            let p = &self.pieces[i];
             let Some(id) = p.cluster.filter(|_| p.track == Track::Mic && !p.echo) else {
                 continue;
             };
@@ -1306,13 +1563,25 @@ impl MeetingDiarizer {
             }
         }
         self.level_frames[t] += q.len();
+        let end_frames = first + q.len() as u64;
+        self.level_end_frames[t] = self.level_end_frames[t].max(end_frames);
+        let generation = self.level_generation;
+        self.level_generation += 1;
         // In time order, so lookups can search; a late segment goes where it
         // belongs (for one in order that is the end).
         let at = self.levels[t].partition_point(|r| r.first <= first);
-        self.levels[t].insert(at, Levels { first, q });
+        self.levels[t].insert(
+            at,
+            Levels {
+                first,
+                q,
+                generation,
+            },
+        );
         while self.level_frames[t] > LEVELS_MAX && self.levels[t].len() > 1 {
             let old = self.levels[t].remove(0);
             self.level_frames[t] -= old.q.len();
+            self.level_evictions[t] += 1;
         }
     }
 
@@ -1352,53 +1621,115 @@ impl MeetingDiarizer {
     /// through most of it. The call heard through the speakers keeps the
     /// call's rhythm syllable by syllable; someone talking over the call
     /// does not.
-    fn leak(&self, start_ms: u64, end_ms: u64) -> Option<f32> {
-        self.follows_call(start_ms, end_ms, true)
+    fn fill_level_frames(&self, track: Track, from: u64, to: u64, out: &mut Vec<f32>) {
+        let runs = &self.levels[track_index(track)];
+        out.clear();
+        out.resize(to.saturating_sub(from) as usize, f32::NAN);
+        let start = runs.partition_point(|r| r.first + r.q.len() as u64 <= from);
+        for run in &runs[start..] {
+            if run.first >= to {
+                break;
+            }
+            for (k, &q) in run.q.iter().enumerate() {
+                let f = run.first + k as u64;
+                if f >= from && f < to {
+                    out[(f - from) as usize] = f32::from(q) / 2.0 - 100.0;
+                }
+            }
+        }
     }
 
-    /// `leak`, optionally without the loudness test: a call stretch is the
-    /// original whenever the microphone follows it, however loud the copy
-    /// (a limiter or the room can keep it level while the call dips).
-    fn follows_call(&self, start_ms: u64, end_ms: u64, louder_is_a_person: bool) -> Option<f32> {
+    fn usual_level(&self, t: usize) -> Option<f32> {
+        let (sum, n) = self.level_sum[t];
+        (n > 0).then(|| (sum / n as f64) as f32 / 2.0 - 100.0)
+    }
+
+    fn follows_call_data(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        louder_is_a_person: bool,
+        scratch: &mut LeakScratch,
+    ) -> Option<(f32, f32, Option<f32>)> {
         let (from, to) = (start_ms.div_ceil(LEVEL_MS), end_ms / LEVEL_MS);
         if to < from + LEAK_MIN_FRAMES {
             return None;
         }
-        let mic: Vec<f32> = self
-            .levels(Track::Mic, from, to)
-            .into_iter()
-            .collect::<Option<Vec<f32>>>()?;
-        let (early, late) = LEAK_LAG_FRAMES;
-        let lo = from.saturating_sub(late as u64);
-        let call = self.levels(Track::System, lo, to + (late - early) as u64);
-        let at = (from - lo) as usize;
-        let covered = call[at..at + mic.len()].iter().flatten().count();
-        if (covered as f64) < mic.len() as f64 * LEAK_MIN_COVER {
+        self.fill_level_frames(Track::Mic, from, to, &mut scratch.mic);
+        if scratch.mic.iter().any(|v| v.is_nan()) {
             return None;
         }
+        let (early, late) = LEAK_LAG_FRAMES;
+        let lo = from.saturating_sub(late as u64);
+        self.fill_level_frames(
+            Track::System,
+            lo,
+            to + (late - early) as u64,
+            &mut scratch.call,
+        );
+        let at = (from - lo) as usize;
+        let mic_len = scratch.mic.len();
+        let (mut covered, mut heard_sum) = (0usize, 0.0f32);
+        for &v in &scratch.call[at..at + mic_len] {
+            if !v.is_nan() {
+                covered += 1;
+                heard_sum += v;
+            }
+        }
+        if (covered as f64) < mic_len as f64 * LEAK_MIN_COVER {
+            return None;
+        }
+        let mic_mean = scratch.mic.iter().sum::<f32>() / mic_len.max(1) as f32;
+        let heard_mean = heard_sum / covered.max(1) as f32;
         // The copy is the quieter one, each track against its usual level
         // while both are active: a stretch clearly louder than the
         // microphone's usual level over the call holds someone talking.
-        let usual = |t: usize| {
-            let (sum, n) = self.level_sum[t];
-            (n > 0).then(|| (sum / n as f64) as f32 / 2.0 - 100.0)
-        };
-        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
-        let heard: Vec<f32> = call[at..at + mic.len()].iter().flatten().copied().collect();
         if louder_is_a_person
-            && let (Some(mic_usual), Some(call_usual)) = (usual(0), usual(1))
-            && mean(&mic) - mic_usual > mean(&heard) - call_usual + LEAK_LOUDER_DB
+            && let (Some(mic_usual), Some(call_usual)) = (self.usual_level(0), self.usual_level(1))
+            && mic_mean - mic_usual > heard_mean - call_usual + LEAK_LOUDER_DB
         {
             return None;
         }
-        let floor = call.iter().flatten().copied().fold(f32::MAX, f32::min);
-        let call: Vec<f32> = call.into_iter().map(|v| v.unwrap_or(floor)).collect();
+        let floor = scratch
+            .call
+            .iter()
+            .filter(|v| !v.is_nan())
+            .copied()
+            .fold(f32::MAX, f32::min);
+        for v in &mut scratch.call {
+            if v.is_nan() {
+                *v = floor;
+            }
+        }
+        let mic = &scratch.mic;
+        let call = &scratch.call;
+        let n = mic.len() as f32;
+        if n < 2.0 {
+            return None;
+        }
+        let ma = mic.iter().sum::<f32>() / n;
+        let mut aa = 0.0f32;
+        for &x in mic {
+            let x = x - ma;
+            aa += x * x;
+        }
+        if aa.is_nan() || aa <= 1e-6 {
+            return None;
+        }
         let at_lag = |lag: i64| {
             let begin = at as i64 - lag;
             if begin < 0 || begin as usize + mic.len() > call.len() {
                 return None;
             }
-            correlation(&mic, &call[begin as usize..begin as usize + mic.len()])
+            let b = &call[begin as usize..begin as usize + mic.len()];
+            let mb = b.iter().sum::<f32>() / n;
+            let (mut ab, mut bb) = (0.0f32, 0.0f32);
+            for (&x, &y) in mic.iter().zip(b) {
+                let (x, y) = (x - ma, y - mb);
+                ab += x * y;
+                bb += y * y;
+            }
+            (bb > 1e-6).then(|| ab / (aa * bb).sqrt())
         };
         let follows = (early..=late).filter_map(at_lag).max_by(f32::total_cmp)?;
         // The call following the microphone instead (the user's voice sent
@@ -1406,7 +1737,42 @@ impl MeetingDiarizer {
         let leads = (early - late..early)
             .filter_map(at_lag)
             .max_by(f32::total_cmp);
-        (leads.is_none_or(|leads| follows >= leads)).then_some(follows)
+        let score = (leads.is_none_or(|leads| follows >= leads)).then_some(follows);
+        Some((mic_mean, heard_mean, score))
+    }
+
+    fn follows_call_with_scratch(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        louder_is_a_person: bool,
+        scratch: &mut LeakScratch,
+    ) -> Option<f32> {
+        let (_, _, score) =
+            self.follows_call_data(start_ms, end_ms, louder_is_a_person, scratch)?;
+        score
+    }
+
+    fn leak_with_scratch(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        scratch: &mut LeakScratch,
+    ) -> Option<f32> {
+        self.follows_call_with_scratch(start_ms, end_ms, true, scratch)
+    }
+
+    fn leak(&self, start_ms: u64, end_ms: u64) -> Option<f32> {
+        let mut scratch = LeakScratch::default();
+        self.leak_with_scratch(start_ms, end_ms, &mut scratch)
+    }
+
+    /// `leak`, optionally without the loudness test: a call stretch is the
+    /// original whenever the microphone follows it, however loud the copy
+    /// (a limiter or the room can keep it level while the call dips).
+    fn follows_call(&self, start_ms: u64, end_ms: u64, louder_is_a_person: bool) -> Option<f32> {
+        let mut scratch = LeakScratch::default();
+        self.follows_call_with_scratch(start_ms, end_ms, louder_is_a_person, &mut scratch)
     }
 
     /// How closely the microphone follows a call stretch over the longest
@@ -1491,18 +1857,85 @@ impl MeetingDiarizer {
         }
     }
 
+    fn levels_unchanged_since(&self, track: Track, from: u64, to: u64, snapshot: u64) -> bool {
+        let runs = &self.levels[track_index(track)];
+        if runs.is_empty() {
+            return true;
+        }
+        let start = runs.partition_point(|r| r.first + r.q.len() as u64 <= from);
+        for run in &runs[start..] {
+            if run.first >= to {
+                break;
+            }
+            let end = run.first + run.q.len() as u64;
+            if end > from && run.first < to && run.generation >= snapshot {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn cache_valid(&self, cache: LeakCache, start_ms: u64, end_ms: u64) -> bool {
+        let (from, to) = (start_ms.div_ceil(LEVEL_MS), end_ms / LEVEL_MS);
+        if to < from + LEAK_MIN_FRAMES {
+            return matches!(cache.cached, CachedLeak::None);
+        }
+        if self.level_evictions != cache.evictions {
+            return false;
+        }
+        let (early, late) = LEAK_LAG_FRAMES;
+        let lo = from.saturating_sub(late as u64);
+        let call_to = to + (late - early) as u64;
+        self.levels_unchanged_since(Track::Mic, from, to, cache.snapshot)
+            && self.levels_unchanged_since(Track::System, lo, call_to, cache.snapshot)
+    }
+
+    fn leak_at_finish(
+        &self,
+        idx: usize,
+        start_ms: u64,
+        end_ms: u64,
+        scratch: &mut LeakScratch,
+    ) -> Option<f32> {
+        if let Some(cache) = self.leak_cache.get(idx).copied().flatten()
+            && self.cache_valid(cache, start_ms, end_ms)
+        {
+            return match cache.cached {
+                CachedLeak::None => None,
+                CachedLeak::Score {
+                    mic_mean,
+                    heard_mean,
+                    score,
+                } => {
+                    if let (Some(mic_usual), Some(call_usual)) =
+                        (self.usual_level(0), self.usual_level(1))
+                        && mic_mean - mic_usual > heard_mean - call_usual + LEAK_LOUDER_DB
+                    {
+                        None
+                    } else {
+                        Some(score)
+                    }
+                }
+            };
+        }
+        self.leak_with_scratch(start_ms, end_ms, scratch)
+    }
+
     /// Revisits the whole meeting: re-assigns every stretch to the speaker it
     /// is closest to now that every voice is known, folds speakers that turn
     /// out to be one person, and re-checks echoes across the two tracks.
     pub fn finish(&mut self) -> FinalPass {
         let started = Instant::now();
+        self.ensure_live_index();
         let mut finals: Vec<FinalCluster> = Vec::new();
         let mut assignment: Vec<Option<usize>> = vec![None; self.pieces.len()];
+        let mut scratch = LeakScratch::default();
         let mut scores: Vec<Option<f32>> = self
             .pieces
             .iter()
-            .map(|p| match p.track {
-                Track::Mic => self.leak(p.start_ms, p.end_ms),
+            .enumerate()
+            .map(|(i, p)| match p.track {
+                Track::Mic => self.leak_at_finish(i, p.start_ms, p.end_ms, &mut scratch),
                 Track::System => None,
             })
             .collect();
@@ -2303,6 +2736,9 @@ impl MeetingDiarizer {
     }
 
     fn merged_call_spans(&self) -> Vec<(u64, u64)> {
+        if self.live_indexed == self.pieces.len() {
+            return self.call_spans.clone();
+        }
         let slack = self.config.echo_slack_ms;
         let mut call: Vec<(u64, u64)> = self
             .pieces
@@ -2322,6 +2758,14 @@ impl MeetingDiarizer {
             }
         }
         merged
+    }
+
+    fn heard_with_the_call_cluster(&self, id: SpeakerId) -> bool {
+        if self.live_indexed != self.pieces.len() {
+            return self.heard_with_the_call(|_, p| p.cluster == Some(id));
+        }
+        let voice = self.voice(id);
+        voice.mic_ms > 0 && voice.mic_call_ms as f64 >= voice.mic_ms as f64 * ECHO_COVERAGE
     }
 
     /// Whether a microphone voice is heard mostly while the call is talking:
@@ -2374,22 +2818,12 @@ impl MeetingDiarizer {
 
         // The first confirmed cluster can be room noise. Only count audio
         // with a final transcript, since a cloud result may still be in flight.
-        let mut quiet = 0;
-        let mut voiced = 0;
-        for p in &self.pieces {
-            let Some(words) = p.words else { continue };
-            if p.track != Track::Mic || p.echo {
-                continue;
-            }
-            if p.cluster == Some(current) {
-                if words != 0 {
-                    return None;
-                }
-                quiet += p.ms();
-            } else if p.cluster == Some(id) && words != 0 {
-                voiced += p.ms();
-            }
+        let current_voice = self.voice(current);
+        if current_voice.words_nonzero > 0 {
+            return None;
         }
+        let quiet = current_voice.words_zero_ms;
+        let voiced = self.voice(id).words_nonzero_ms;
         if quiet < WORDLESS_MIN_MS
             || (quiet as f64) < prior_ms as f64 * WORDLESS_TRANSCRIBED
             || voiced < WORDLESS_MIN_MS
@@ -2400,7 +2834,7 @@ impl MeetingDiarizer {
             .clusters
             .iter()
             .any(|c| c.id == id && c.leak == Some(false));
-        (direct || !self.heard_with_the_call(|_, p| p.cluster == Some(id))).then_some(id)
+        (direct || !self.heard_with_the_call_cluster(id)).then_some(id)
     }
 
     /// Several people can share the microphone; the user is the one it hears
@@ -2411,6 +2845,7 @@ impl MeetingDiarizer {
         if self.profile.is_some() {
             return;
         }
+        self.ensure_live_index();
         let mut voices: Vec<(SpeakerId, u64, f64)> = self
             .clusters
             .iter()
@@ -2425,8 +2860,7 @@ impl MeetingDiarizer {
             }
             return;
         }
-        let call = self.merged_call_spans();
-        voices.retain(|v| !self.heard_with_the_call_spans(&call, |_, p| p.cluster == Some(v.0)));
+        voices.retain(|v| !self.heard_with_the_call_cluster(v.0));
         let Some(id) = loudest(&voices, &self.config) else {
             return;
         };
@@ -2620,23 +3054,6 @@ fn two_means(
         std::mem::swap(&mut two, &mut next_two);
     }
     (one.weight >= min_side && two.weight >= min_side).then(|| (dot(&one.unit, &two.unit), side))
-}
-
-/// Pearson correlation; `None` when either side is flat.
-fn correlation(a: &[f32], b: &[f32]) -> Option<f32> {
-    let n = a.len().min(b.len()) as f32;
-    if n < 2.0 {
-        return None;
-    }
-    let (ma, mb) = (a.iter().sum::<f32>() / n, b.iter().sum::<f32>() / n);
-    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
-    for (x, y) in a.iter().zip(b) {
-        let (x, y) = (x - ma, y - mb);
-        ab += x * y;
-        aa += x * x;
-        bb += y * y;
-    }
-    (aa > 1e-6 && bb > 1e-6).then(|| ab / (aa * bb).sqrt())
 }
 
 /// A single window whose neighbours agree with each other is a blip.
