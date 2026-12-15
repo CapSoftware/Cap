@@ -4753,14 +4753,17 @@ impl EditorWindow {
     /// way [`Self::invalidate_playhead_chrome`] does instead of rebuilding the
     /// header, toolbar and sidebar on every move. The one sidebar reader is
     /// the 3D panel's "on the playhead" pose marker, which is only redrawn
-    /// when it changes. Playing and handoff seeks keep the full invalidation.
+    /// when it changes. A scrub while playing takes the same path: nothing
+    /// else the window renders reads the playhead then (see
+    /// [`Self::invalidate_playback_chrome`]). Handoff seeks keep the full
+    /// invalidation.
     fn scrub_to_time(&mut self, time: f64, cx: &mut Context<Self>) {
         let poses = self.camera3d_poses_at_playhead();
         if !self.apply_seek(time) {
             return;
         }
         self.transcript_sync_active(true, cx);
-        if self.playing || self.ordinary_handoff_frame.is_some() {
+        if self.ordinary_handoff_frame.is_some() {
             cx.notify();
             return;
         }
