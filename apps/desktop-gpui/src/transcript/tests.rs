@@ -682,7 +682,23 @@ fn search_matches_phrases_and_prefixes() {
     let doc = TranscriptDoc::build(&data);
     assert_eq!(super::view::find_matches(&doc, "you know"), [0..2, 4..6]);
     assert_eq!(super::view::find_matches(&doc, "KNOW"), [1..2, 3..4, 5..6]);
+    assert_eq!(
+        super::view::find_matches(&doc, "... KNO ..."),
+        [1..2, 3..4, 5..6]
+    );
     assert!(super::view::find_matches(&doc, "  ").is_empty());
+}
+
+#[test]
+fn search_preserves_unicode_and_apostrophes() {
+    let doc = TranscriptDoc::build(&captions(&[
+        ("Été,", 0.0, 0.2),
+        ("Can't", 0.3, 0.5),
+        ("Cant", 0.6, 0.8),
+    ]));
+    assert_eq!(super::view::find_matches(&doc, "ÉT"), [0..1]);
+    assert_eq!(super::view::find_matches(&doc, "CAN'T"), [1..2]);
+    assert_eq!(super::view::find_matches(&doc, "CANT"), [2..3]);
 }
 
 #[test]

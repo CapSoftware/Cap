@@ -48,6 +48,23 @@ pub(super) fn find_matches(doc: &TranscriptDoc, query: &str) -> Vec<Range<usize>
     if needle.is_empty() {
         return Vec::new();
     }
+    if let [prefix] = needle.as_slice() {
+        return doc
+            .words
+            .iter()
+            .enumerate()
+            .filter_map(|(index, word)| {
+                let text = word.text.as_str();
+                let matches = if text.as_bytes().iter().all(u8::is_ascii_alphanumeric) {
+                    text.get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                } else {
+                    normalize_word(text).starts_with(prefix.as_str())
+                };
+                matches.then_some(index..index + 1)
+            })
+            .collect();
+    }
     let normalized: Vec<String> = doc
         .words
         .iter()
