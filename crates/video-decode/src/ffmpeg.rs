@@ -267,19 +267,46 @@ fn use_vaapi_device(
     result
 }
 
-fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
-    let pixel_count = (width as u64) * (height as u64);
-    let cpu_count = num_cpus::get();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodePurpose {
+    Standard,
+    EditorPreview,
+}
 
-    // Frame threads refill their pipeline after every seek, so each extra
-    // thread adds seek latency. Measured on a 3024x1964 recording, export
-    // throughput stops improving at 4 threads while editor seeks keep slowing;
-    // only 3840x2160 and larger sources still gain random-access speed up to 8.
-    let thread_count = if pixel_count >= 3840 * 2160 {
-        cpu_count.clamp(2, 8) as i32
+// One thread saves CPU on small H.264 previews but slows seeks into
+// larger recordings. 4K sources still gain seek speed up to eight.
+fn software_threads(
+    purpose: DecodePurpose,
+    codec: avcodec::Id,
+    pixels: u64,
+    rate: ffmpeg::Rational,
+    cpu_count: usize,
+) -> usize {
+    if pixels >= 3840 * 2160 {
+        cpu_count.clamp(2, 8)
+    } else if purpose == DecodePurpose::EditorPreview
+        && codec == avcodec::Id::H264
+        && (1..=1280 * 720).contains(&pixels)
+        && rate.numerator() > 0
+        && rate.denominator() > 0
+        && f64::from(rate) <= 30.0
+    {
+        1
     } else {
-        cpu_count.clamp(2, 4) as i32
-    };
+        cpu_count.clamp(2, 4)
+    }
+}
+
+fn configure_software_threading(
+    decoder: &mut avcodec::decoder::Decoder,
+    width: u32,
+    height: u32,
+    purpose: DecodePurpose,
+    rate: ffmpeg::Rational,
+) {
+    let pixels = u64::from(width) * u64::from(height);
+    let cpu_count = num_cpus::get();
+    let thread_count = software_threads(purpose, decoder.id(), pixels, rate, cpu_count) as i32;
 
     let thread_type = ffmpeg::sys::FF_THREAD_FRAME | ffmpeg::sys::FF_THREAD_SLICE;
 
@@ -444,6 +471,14 @@ impl FFmpegDecoder {
         path: impl Into<PathBuf>,
         hw_device_type: Option<AVHWDeviceType>,
     ) -> Result<Self, String> {
+        Self::new_with_purpose(path, hw_device_type, DecodePurpose::Standard)
+    }
+
+    pub fn new_with_purpose(
+        path: impl Into<PathBuf>,
+        hw_device_type: Option<AVHWDeviceType>,
+        purpose: DecodePurpose,
+    ) -> Result<Self, String> {
         let path = path.into();
 
         #[cfg(feature = "scripted")]
@@ -470,7 +505,12 @@ impl FFmpegDecoder {
             )
         };
 
-        Self::from_input(input, hw_device_type, get_hw_decoder_capabilities())
+        Self::from_input(
+            input,
+            hw_device_type,
+            get_hw_decoder_capabilities(),
+            purpose,
+        )
     }
 
     pub fn new_relocatable<'a>(
@@ -484,6 +524,7 @@ impl FFmpegDecoder {
             DecoderInput::Segmented(input),
             hw_device_type,
             get_hw_decoder_capabilities(),
+            DecodePurpose::Standard,
         )
     }
 
@@ -501,6 +542,7 @@ impl FFmpegDecoder {
             DecoderInput::Segmented(input),
             hw_device_type,
             get_hw_decoder_capabilities(),
+            DecodePurpose::Standard,
         )
     }
 
@@ -508,6 +550,7 @@ impl FFmpegDecoder {
         input: DecoderInput,
         hw_device_type: Option<AVHWDeviceType>,
         hw_caps: &HwDecoderCapabilities,
+        purpose: DecodePurpose,
     ) -> Result<Self, String> {
         let input_stream = input
             .input()
@@ -542,7 +585,13 @@ impl FFmpegDecoder {
                 .decoder();
             cap_enc_ffmpeg::decode_limit::apply_decode_pixel_limit(&mut decoder);
             if software_threading {
-                configure_software_threading(&mut decoder, width, height);
+                configure_software_threading(
+                    &mut decoder,
+                    width,
+                    height,
+                    purpose,
+                    input_stream.avg_frame_rate(),
+                );
             }
             let mut decoder = decoder
                 .video()
@@ -1088,13 +1137,69 @@ mod tests {
         // it exercises the failed hardware fallback.
         for hw_device_type in [None, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC)] {
             let input = DecoderInput::Segmented(open_fragmented_input(&source).unwrap());
-            let decoder =
-                FFmpegDecoder::from_input(input, hw_device_type, &HwDecoderCapabilities::default())
-                    .unwrap();
+            let decoder = FFmpegDecoder::from_input(
+                input,
+                hw_device_type,
+                &HwDecoderCapabilities::default(),
+                DecodePurpose::Standard,
+            )
+            .unwrap();
             assert!(decoder.hw_device.is_none());
             let context = unsafe { &*decoder.decoder.as_ptr() };
             assert!(context.thread_count >= 2);
             assert_ne!(context.active_thread_type & ffmpeg::sys::FF_THREAD_FRAME, 0);
+        }
+    }
+
+    #[test]
+    fn preview_uses_one_thread_only_for_small_h264_sources_at_up_to_30_fps() {
+        use avcodec::Id::{H264, HEVC};
+        use ffmpeg::Rational;
+        for (codec, pixels, rate, preview, standard) in [
+            (H264, 1280 * 720, Rational(30000, 1001), 1, 4),
+            (H264, 720 * 1280, Rational(30, 1), 1, 4),
+            (H264, 1280 * 720, Rational(60, 1), 4, 4),
+            (H264, 1920 * 1080, Rational(30, 1), 4, 4),
+            (H264, 2560 * 1440, Rational(30, 1), 4, 4),
+            (H264, 3840 * 2160, Rational(30, 1), 8, 8),
+            (HEVC, 1280 * 720, Rational(30, 1), 4, 4),
+            (H264, 0, Rational(30, 1), 4, 4),
+            (H264, 1280 * 720, Rational(0, 1), 4, 4),
+            (H264, 1280 * 720, Rational(60, 0), 4, 4),
+        ] {
+            assert_eq!(
+                software_threads(DecodePurpose::EditorPreview, codec, pixels, rate, 8),
+                preview
+            );
+            assert_eq!(
+                software_threads(DecodePurpose::Standard, codec, pixels, rate, 8),
+                standard
+            );
+        }
+    }
+
+    #[test]
+    fn preview_preserves_software_frames_and_seeks() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let mut reference = FFmpegDecoder::new(&source, None).unwrap();
+        let mut preview =
+            FFmpegDecoder::new_with_purpose(&source, None, DecodePurpose::EditorPreview).unwrap();
+        assert_eq!(
+            unsafe { (*reference.decoder.as_ptr()).thread_count },
+            num_cpus::get().clamp(2, 4) as i32
+        );
+        assert_eq!(unsafe { (*preview.decoder.as_ptr()).thread_count }, 1);
+        let expected = frames(&mut reference);
+        assert_eq!(expected.len(), 120);
+        assert_eq!(frames(&mut preview), expected);
+        for time in [1.5, 0.0, 3.0, 0.5] {
+            reference.reset(time).unwrap();
+            preview.reset(time).unwrap();
+            let expected = frames(&mut reference);
+            assert!(!expected.is_empty());
+            assert_eq!(frames(&mut preview), expected);
         }
     }
 

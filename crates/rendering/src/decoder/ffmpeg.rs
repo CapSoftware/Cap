@@ -18,7 +18,7 @@ use std::{
 use tokio::sync::oneshot;
 use tracing::info;
 
-use crate::{DecodedFrame, PixelFormat};
+use crate::{DecodePurpose, DecodedFrame, PixelFormat};
 #[cfg(target_os = "windows")]
 use cap_video_decode::FrameTextures;
 
@@ -566,7 +566,7 @@ fn insert_cached_frame(
 }
 
 enum DecoderInput {
-    Ordinary(PathBuf),
+    Ordinary(PathBuf, DecodePurpose),
     Managed(ManagedVideoInput),
 }
 
@@ -577,7 +577,9 @@ impl DecoderInput {
         managed: Option<&Arc<ManagedVideoControl>>,
     ) -> Result<cap_video_decode::FFmpegDecoder, String> {
         match self {
-            Self::Ordinary(path) => cap_video_decode::FFmpegDecoder::new(path.clone(), hardware),
+            Self::Ordinary(path, purpose) => {
+                cap_video_decode::FFmpegDecoder::new_with_purpose(path, hardware, *purpose)
+            }
             Self::Managed(input) => {
                 let control = managed
                     .cloned()
@@ -620,7 +622,7 @@ pub(super) static TEST_HW_INPUTS: std::sync::Mutex<Vec<(PathBuf, ffmpeg::sys::AV
 #[cfg(all(test, target_os = "linux"))]
 fn test_forced_device(input: &DecoderInput) -> Option<ffmpeg::sys::AVHWDeviceType> {
     match input {
-        DecoderInput::Ordinary(path) => TEST_HW_INPUTS
+        DecoderInput::Ordinary(path, _) => TEST_HW_INPUTS
             .lock()
             .unwrap()
             .iter()
@@ -694,7 +696,7 @@ impl FfmpegDecoder {
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
     ) -> Result<(), String> {
-        Self::spawn_with_hw_config(name, path, fps, rx, ready_tx, true)
+        Self::spawn_with_hw_config(name, path, fps, rx, ready_tx, true, DecodePurpose::Standard)
     }
 
     pub fn spawn_with_hw_config(
@@ -704,10 +706,11 @@ impl FfmpegDecoder {
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
         use_hw_acceleration: bool,
+        purpose: DecodePurpose,
     ) -> Result<(), String> {
         Self::spawn_worker(
             name,
-            DecoderInput::Ordinary(path),
+            DecoderInput::Ordinary(path, purpose),
             fps,
             rx,
             ready_tx,
@@ -727,7 +730,7 @@ impl FfmpegDecoder {
     ) -> std::thread::JoinHandle<()> {
         Self::spawn_worker(
             "ordinary-test",
-            DecoderInput::Ordinary(path),
+            DecoderInput::Ordinary(path, DecodePurpose::Standard),
             fps,
             rx,
             ready_tx,

@@ -1,4 +1,4 @@
-use crate::cpu_yuv::YuvMatrix;
+use crate::{DecodePurpose, cpu_yuv::YuvMatrix};
 use ::ffmpeg::Rational;
 use std::{
     fmt,
@@ -2156,8 +2156,16 @@ async fn spawn_ffmpeg_decoder(
     let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
     let (tx, rx) = mpsc::channel();
 
-    ffmpeg::FfmpegDecoder::spawn_with_hw_config(name, path, fps, rx, ready_tx, use_hw_acceleration)
-        .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
+    ffmpeg::FfmpegDecoder::spawn_with_hw_config(
+        name,
+        path,
+        fps,
+        rx,
+        ready_tx,
+        use_hw_acceleration,
+        DecodePurpose::Standard,
+    )
+    .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
 
     match tokio::time::timeout(timeout_duration, ready_rx).await {
         Ok(Ok(Ok(init_result))) => {
@@ -2201,11 +2209,31 @@ pub async fn spawn_decoder(
     offset: f64,
     force_ffmpeg: bool,
 ) -> Result<AsyncVideoDecoderHandle, String> {
+    spawn_decoder_with_purpose(
+        name,
+        path,
+        fps,
+        offset,
+        force_ffmpeg,
+        DecodePurpose::Standard,
+    )
+    .await
+}
+
+pub(super) async fn spawn_decoder_with_purpose(
+    name: &'static str,
+    path: PathBuf,
+    fps: u32,
+    offset: f64,
+    force_ffmpeg: bool,
+    purpose: DecodePurpose,
+) -> Result<AsyncVideoDecoderHandle, String> {
     let path_display = path.display().to_string();
     let timeout_duration = Duration::from_secs(30);
 
     #[cfg(target_os = "macos")]
     {
+        let _ = purpose;
         if force_ffmpeg || path.is_dir() {
             info!(
                 force_ffmpeg,
@@ -2335,8 +2363,10 @@ pub async fn spawn_decoder(
             let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
             let (tx, rx) = mpsc::channel();
 
-            ffmpeg::FfmpegDecoder::spawn_with_hw_config(name, path, fps, rx, ready_tx, false)
-                .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
+            ffmpeg::FfmpegDecoder::spawn_with_hw_config(
+                name, path, fps, rx, ready_tx, false, purpose,
+            )
+            .map_err(|e| format!("'{name}' FFmpeg decoder / {e}"))?;
 
             return match tokio::time::timeout(timeout_duration, ready_rx).await {
                 Ok(Ok(Ok(init_result))) => {
@@ -2486,7 +2516,7 @@ pub async fn spawn_decoder(
         let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
         let (tx, rx) = mpsc::channel();
 
-        ffmpeg::FfmpegDecoder::spawn(name, path, fps, rx, ready_tx)
+        ffmpeg::FfmpegDecoder::spawn_with_hw_config(name, path, fps, rx, ready_tx, true, purpose)
             .map_err(|e| format!("'{name}' decoder / {e}"))?;
 
         match tokio::time::timeout(timeout_duration, ready_rx).await {

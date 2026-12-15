@@ -7,10 +7,10 @@ use cap_project::{
     TimelineFrameMapping, TimelineSegment, XY,
 };
 use cap_rendering::{
-    CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
-    ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
-    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
-    spring_mass_damper::SpringMassDamperSimulationConfig,
+    CursorEventOrder, DecodePurpose, HoverChanges, PrecomputedCursorTimeline,
+    ProjectRecordingsMeta, ProjectUniforms, RecordingSegmentDecoders, RenderQuality,
+    RenderVideoConstants, RendererLayers, SegmentVideoPaths, SharedWgpuDevice, Video,
+    ZoomTransformTimeline, get_duration, spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
     collections::HashMap,
@@ -741,6 +741,7 @@ impl EditorInstance {
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
+                    DecodePurpose::EditorPreview,
                     true,
                     completed_audio.as_deref(),
                 )
@@ -2297,7 +2298,15 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        DecodePurpose::Standard,
+        true,
+        None,
+    )
+    .await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,13 +2314,22 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        DecodePurpose::Standard,
+        false,
+        None,
+    )
+    .await
 }
 
 async fn create_segments_with_audio(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
+    purpose: DecodePurpose,
     load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
 ) -> Result<Vec<SegmentMedia>, String> {
@@ -2356,8 +2374,7 @@ async fn create_segments_with_audio(
                     .unwrap_or_default(),
             );
 
-            let decoders = RecordingSegmentDecoders::new(
-                recording_meta,
+            let decoders = RecordingSegmentDecoders::with_purpose(
                 meta,
                 SegmentVideoPaths {
                     display: recording_meta.path(&s.display.path),
@@ -2365,6 +2382,7 @@ async fn create_segments_with_audio(
                 },
                 0,
                 force_ffmpeg,
+                purpose,
             )
             .await
             .map_err(|e| format!("SingleSegment / {e}"))?;
@@ -2422,8 +2440,7 @@ async fn create_segments_with_audio(
 
                 let cursor = Arc::new(s.cursor_events(recording_meta));
 
-                let decoders = RecordingSegmentDecoders::new(
-                    recording_meta,
+                let decoders = RecordingSegmentDecoders::with_purpose(
                     meta,
                     SegmentVideoPaths {
                         display: recording_meta.path(&s.display.path),
@@ -2431,6 +2448,7 @@ async fn create_segments_with_audio(
                     },
                     i,
                     force_ffmpeg,
+                    purpose,
                 )
                 .await
                 .map_err(|e| format!("MultipleSegments {i} / {e}"))?;

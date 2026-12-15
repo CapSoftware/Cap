@@ -10,7 +10,7 @@ use core::f64;
 use cursor_interpolation::{
     InterpolatedCursorPosition, interpolate_cursor, interpolate_cursor_with_click_spring,
 };
-use decoder::{AsyncVideoDecoderHandle, spawn_decoder};
+use decoder::{AsyncVideoDecoderHandle, spawn_decoder_with_purpose};
 #[cfg(target_os = "macos")]
 use frame_pipeline::finish_encoder_bgra_surface;
 use frame_pipeline::{
@@ -82,6 +82,7 @@ mod zoom;
 mod zoom_speed_render_tests;
 mod zoom_spring;
 
+pub use cap_video_decode::ffmpeg::DecodePurpose;
 pub use coord::*;
 pub use decoder::{DecodedFrame, DecoderStatus, DecoderType, PixelFormat};
 #[cfg(target_os = "macos")]
@@ -677,6 +678,7 @@ impl SourceVideo {
             Arc::new(Self {
                 source: DecoderSource {
                     path,
+                    purpose: DecodePurpose::Standard,
                     ..display.clone()
                 },
                 force_ffmpeg,
@@ -723,6 +725,7 @@ struct TransitionSideDecoders {
 #[derive(Clone)]
 struct DecoderSource {
     path: PathBuf,
+    purpose: DecodePurpose,
     fps: u32,
     offset: f64,
 }
@@ -731,12 +734,13 @@ async fn spawn_screen_decoder(
     source: DecoderSource,
     force_ffmpeg: bool,
 ) -> Result<AsyncVideoDecoderHandle, String> {
-    spawn_decoder(
+    spawn_decoder_with_purpose(
         "screen",
         source.path,
         source.fps,
         source.offset,
         force_ffmpeg,
+        source.purpose,
     )
     .await
     .map(|decoder| decoder.with_max_fallback_distance(SCREEN_MAX_FALLBACK_DISTANCE))
@@ -747,12 +751,13 @@ async fn spawn_camera_decoder(
     source: DecoderSource,
     force_ffmpeg: bool,
 ) -> Result<AsyncVideoDecoderHandle, String> {
-    spawn_decoder(
+    spawn_decoder_with_purpose(
         "camera",
         source.path,
         source.fps,
         source.offset,
         force_ffmpeg,
+        source.purpose,
     )
     .await
     .map(|decoder| decoder.with_max_fallback_distance(CAMERA_MAX_FALLBACK_DISTANCE))
@@ -788,6 +793,23 @@ impl RecordingSegmentDecoders {
         segment_i: usize,
         force_ffmpeg: bool,
     ) -> Result<Self, String> {
+        Self::with_purpose(
+            meta,
+            segment,
+            segment_i,
+            force_ffmpeg,
+            DecodePurpose::Standard,
+        )
+        .await
+    }
+
+    pub async fn with_purpose(
+        meta: &StudioRecordingMeta,
+        segment: SegmentVideoPaths,
+        segment_i: usize,
+        force_ffmpeg: bool,
+        purpose: DecodePurpose,
+    ) -> Result<Self, String> {
         let SegmentVideoPaths {
             display: display_path,
             camera: camera_path,
@@ -806,12 +828,14 @@ impl RecordingSegmentDecoders {
         let decoder_fps = |fps: u32| if fps == 0 { 30 } else { fps };
         let screen_source = DecoderSource {
             path: display_path,
+            purpose,
             fps: decoder_fps(screen_fps),
             offset: screen_offset,
         };
         let camera_source = match camera_path {
             Some(path) => Some(DecoderSource {
                 path,
+                purpose,
                 fps: decoder_fps(camera_fps.ok_or_else(|| "Camera metadata missing".to_string())?),
                 offset: camera_offset,
             }),
@@ -14571,6 +14595,7 @@ mod source_video_tests {
                 Arc::new(SourceVideo {
                     source: DecoderSource {
                         path: PathBuf::from("display-source.mp4"),
+                        purpose: DecodePurpose::Standard,
                         fps: 30,
                         offset: 0.0,
                     },
@@ -14649,6 +14674,7 @@ mod source_video_tests {
         let directory = tempfile::tempdir().unwrap();
         let display = DecoderSource {
             path: directory.path().join("display.mp4"),
+            purpose: DecodePurpose::Standard,
             fps: 30,
             offset: 0.0,
         };
