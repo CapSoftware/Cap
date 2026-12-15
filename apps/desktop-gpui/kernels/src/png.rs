@@ -445,21 +445,25 @@ fn filter_paeth(
     if cost > limit {
         return None;
     }
-    let len = current.len();
-    for ((((out_chunk, cur_chunk), left_chunk), prev_chunk), up_left_chunk) in out[bpp..]
-        .chunks_mut(256)
-        .zip(current[bpp..].chunks(256))
-        .zip(current[..len - bpp].chunks(256))
-        .zip(previous[bpp..].chunks(256))
-        .zip(previous[..len - bpp].chunks(256))
-    {
+    const CHUNK: usize = 256;
+    for (index, out_chunk) in out[bpp..].chunks_mut(CHUNK).enumerate() {
+        let start = index * CHUNK;
+        let end = start + bpp + out_chunk.len();
+        let cur_chunk = &current[start..end];
+        let prev_chunk = &previous[start..end];
+        // Including the left pixel makes left == upper-left throughout the chunk,
+        // so Paeth predicts the byte above and every residual is zero.
+        if cur_chunk == prev_chunk {
+            out_chunk.fill(0);
+            continue;
+        }
         let mut chunk_cost = 0u16;
         for ((((dst, &cur), &a), &b), &c) in out_chunk
             .iter_mut()
+            .zip(&cur_chunk[bpp..])
             .zip(cur_chunk)
-            .zip(left_chunk)
+            .zip(&prev_chunk[bpp..])
             .zip(prev_chunk)
-            .zip(up_left_chunk)
         {
             let diff = cur.wrapping_sub(paeth(a, b, c));
             *dst = diff;
@@ -711,6 +715,26 @@ mod tests {
         let png = encode(&gray, 64, 32, image::ExtendedColorType::L8).unwrap();
         assert_eq!(decode(&png).to_luma8().into_raw(), gray);
         assert!(encode(&gray, 64, 32, image::ExtendedColorType::Rgb8).is_err());
+    }
+
+    #[test]
+    fn paeth_keeps_the_left_pixel_across_matching_chunks() {
+        for bpp in [3usize, 4] {
+            let len = (512 + bpp + 1).next_multiple_of(bpp);
+            let previous = vec![100; len];
+            for offset in [0, 256, 512] {
+                let mut current = previous.clone();
+                current[offset] += 1;
+                let mut expected = vec![0; len];
+                expected[offset] = 1;
+                expected[offset + bpp] = 255;
+
+                let mut out = vec![0xaa; len];
+                assert_eq!(filter_paeth(bpp, &previous, &current, &mut out, 2), Some(2));
+                assert_eq!(out, expected);
+                assert_eq!(filter_paeth(bpp, &previous, &current, &mut out, 1), None);
+            }
+        }
     }
 
     #[test]
