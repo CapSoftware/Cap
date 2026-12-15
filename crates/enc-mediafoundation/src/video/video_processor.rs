@@ -331,6 +331,11 @@ impl VideoProcessor {
         })
     }
 
+    pub fn disable_input_view_cache(&mut self) {
+        self.input_view_cache.capacity = 0;
+        self.input_view_cache.entries.clear();
+    }
+
     pub fn process_texture(
         &mut self,
         input_texture: &ID3D11Texture2D,
@@ -867,5 +872,20 @@ mod tests {
             assert_eq!(cache.get_or_try_insert(99, || None), None);
         }
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn input_view_cache_disabled_returns_view_without_retaining_entries() {
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+        assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
+        assert_eq!(cache.entries.len(), 1);
+
+        cache.capacity = 0;
+        cache.entries.clear();
+
+        for key in 2..16 {
+            assert_eq!(cache.get_or_try_insert(key, || Some(key + 100)), Some(key + 100));
+            assert!(cache.entries.is_empty());
+        }
     }
 }
