@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::core::PCSTR;
@@ -256,15 +256,37 @@ pub struct FramePool {
     // Retired sets something else still holds, such as a renderer waiting on the GPU work
     // that reads them. Each is pooled once the pool is its last owner.
     held: Vec<Arc<FrameTextures>>,
+    allocated: usize,
     width: u32,
     height: u32,
 }
 
-const MAX_HELD_FRAME_TEXTURES: usize = 32;
+/// How many texture sets a [`FramePool`] has made since its size last changed, and how many
+/// it holds now: `free` ready to reuse, `held` retired but still owned elsewhere. A pool that
+/// keeps up stops allocating once the frames in flight are covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramePoolStats {
+    pub allocated: usize,
+    pub free: usize,
+    pub held: usize,
+}
+
+// A held set is released once wgpu runs the renderer's work-done callback, which any queue
+// submit or device poll does, so only the few frames still in flight wait here. Past this
+// cap a set is dropped rather than held: it is freed when the renderer lets go of it.
+const MAX_HELD_FRAME_TEXTURES: usize = 8;
 
 impl FramePool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn stats(&self) -> FramePoolStats {
+        FramePoolStats {
+            allocated: self.allocated,
+            free: self.free.len(),
+            held: self.held.len(),
+        }
     }
 
     pub fn acquire(
@@ -276,6 +298,7 @@ impl FramePool {
         if self.width != width || self.height != height {
             self.free.clear();
             self.held.clear();
+            self.allocated = 0;
             self.width = width;
             self.height = height;
         }
@@ -291,7 +314,16 @@ impl FramePool {
             return Ok(textures);
         }
 
-        FrameTextures::create(device, width, height)
+        let textures = FrameTextures::create(device, width, height)?;
+        self.allocated += 1;
+        debug!(
+            allocated = self.allocated,
+            held = self.held.len(),
+            width,
+            height,
+            "Media Foundation frame pool allocated a texture set"
+        );
+        Ok(textures)
     }
 
     pub fn recycle(&mut self, textures: FrameTextures) {
@@ -302,7 +334,12 @@ impl FramePool {
         match Arc::try_unwrap(textures) {
             Ok(textures) => self.free.push(textures),
             Err(textures) if self.held.len() < MAX_HELD_FRAME_TEXTURES => self.held.push(textures),
-            Err(_) => {}
+            Err(_) => {
+                debug!(
+                    held = self.held.len(),
+                    "Media Foundation frame pool full of held sets, dropping one"
+                );
+            }
         }
     }
 }
@@ -1027,6 +1064,10 @@ impl MediaFoundationDecoder {
 
     pub fn recycle_textures(&mut self, textures: Arc<FrameTextures>) {
         self.frame_pool.recycle_shared(textures);
+    }
+
+    pub fn frame_pool_stats(&self) -> FramePoolStats {
+        self.frame_pool.stats()
     }
 
     pub fn recycle_nv12_buffer(&mut self, buffer: Arc<Vec<u8>>) {

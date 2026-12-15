@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage};
 
@@ -351,6 +351,19 @@ impl MFDecoder {
                                 for retired in requests.take_retired() {
                                     recycle(&mut decoder, retired);
                                 }
+                                if gpu_frames
+                                    && health.total_frames_decoded % POOL_LOG_EVERY_FRAMES == 0
+                                {
+                                    let pool = decoder.frame_pool_stats();
+                                    debug!(
+                                        name,
+                                        frames = health.total_frames_decoded,
+                                        allocated = pool.allocated,
+                                        free = pool.free,
+                                        held = pool.held,
+                                        "MediaFoundation frame pool"
+                                    );
+                                }
                                 answers
                             }
                             Ok(None) => requests.stopped(),
@@ -374,6 +387,8 @@ impl MFDecoder {
         Ok(())
     }
 }
+
+const POOL_LOG_EVERY_FRAMES: u64 = 300;
 
 fn frame_to_100ns(frame: u32, fps: u32) -> i64 {
     ((frame as i64) * 10_000_000) / (fps as i64)
@@ -560,6 +575,75 @@ impl<T: Clone, R> FrameRequests<T, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The renderer's retained plane sets are released by wgpu work-done callbacks. This drives
+    // the import the display and camera layers make for each frame and never polls the device,
+    // so only the queue submits the import itself makes can fire them.
+    #[test]
+    #[ignore = "requires a Windows GPU with Media Foundation hardware decode"]
+    fn imported_plane_sets_stay_pooled_without_device_polling() {
+        const FRAMES: usize = 900;
+        const IN_FLIGHT: usize = 3;
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-decoder-lifecycle.mp4");
+        let instance = crate::create_wgpu_instance_sync();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+
+        let mut decoder = cap_video_decode::MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+        let (width, height) = (decoder.width(), decoder.height());
+        let mut converter = crate::yuv_converter::YuvToRgbaConverter::new(&device);
+        let mut in_flight = std::collections::VecDeque::new();
+        let mut peak = cap_video_decode::FramePoolStats::default();
+
+        let mut rendered = 0;
+        while rendered < FRAMES {
+            let Some(sample) = decoder.read_sample().unwrap() else {
+                decoder.seek(0).unwrap();
+                continue;
+            };
+            let frame = DecodedFrame::new_nv12_with_d3d11_planes(
+                width,
+                height,
+                std::sync::Arc::clone(&sample.textures),
+            );
+            converter
+                .convert_nv12_from_d3d11_shared_handles(
+                    &device,
+                    &queue,
+                    frame.d3d11_y_handle().unwrap(),
+                    frame.d3d11_uv_handle().unwrap(),
+                    width,
+                    height,
+                )
+                .unwrap();
+            frame.retain_d3d11_planes_until_done(&queue);
+            in_flight.push_back((frame, sample.textures));
+            if in_flight.len() > IN_FLIGHT {
+                let (frame, planes) = in_flight.pop_front().unwrap();
+                drop(frame);
+                decoder.recycle_textures(planes);
+            }
+
+            let stats = decoder.frame_pool_stats();
+            peak.allocated = peak.allocated.max(stats.allocated);
+            peak.held = peak.held.max(stats.held);
+            rendered += 1;
+        }
+
+        assert!(
+            peak.allocated <= IN_FLIGHT + 3 && peak.held <= 2,
+            "pool grew without device polling: {peak:?}"
+        );
+    }
 
     #[test]
     fn sample_times_round_to_their_frame() {
