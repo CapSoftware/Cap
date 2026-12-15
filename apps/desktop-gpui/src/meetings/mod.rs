@@ -1894,6 +1894,13 @@ impl Meetings {
 
         if enabled && !self.calendar_active {
             speakers::ensure_model(&gpui_tokio::Tokio::handle(cx));
+            speakers::prewarm_in_background();
+            let language = language_code(&self.settings.transcription.language);
+            if let Some(model) =
+                installed_notes_model(&self.settings, crate::transcription::model_available)
+            {
+                crate::transcription::prewarm_in_background(model, &language);
+            }
             crate::transcription::split_installed_in_background();
             self.calendar_active = true;
             self.calendar.ensure_loaded();

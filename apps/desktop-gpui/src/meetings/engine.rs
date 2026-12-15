@@ -1512,7 +1512,7 @@ impl Worker {
             return;
         }
         if let Some(local) = self.live_model() {
-            crate::transcription::preload_live_model(&local.model, &local.language);
+            crate::transcription::preload_live_model_in_background(&local.model, &local.language);
         }
     }
 
