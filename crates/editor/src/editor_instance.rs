@@ -2938,6 +2938,7 @@ mod tests {
         let memo = Arc::new(CursorTimelineMemo::default());
         let mut cache = PreviewCursorCache::default();
 
+        let building = memo.hold_for_test();
         let stand_in = cache
             .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
             .unwrap();
@@ -2957,6 +2958,7 @@ mod tests {
             );
         }
 
+        drop(building);
         cache.built().await;
         assert!(Arc::ptr_eq(
             &cache
