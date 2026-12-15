@@ -411,3 +411,368 @@ fn thinking_asks_for_frames_until_words_arrive_or_ask_closes(cx: &mut TestAppCon
     let thought = ask.read_with(cx, |a, _| a.thread[0].thought_for);
     assert!(thought.is_some(), "the first words note the wait");
 }
+
+fn randomized_chunks(text: &str, state: &mut u64) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut chunks = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let take = (*state >> 33) as usize % 5 + 1;
+        let end = (at + take).min(chars.len());
+        chunks.push(chars[at..end].iter().collect());
+        at = end;
+    }
+    chunks
+}
+
+fn check_incremental_matches(text: &str, state: &mut u64) {
+    use super::{IncrementalDoc, answer_doc};
+    let mut built = String::new();
+    let mut incremental = IncrementalDoc::default();
+    assert_eq!(incremental.doc(), &answer_doc("", None));
+    for chunk in randomized_chunks(text, state) {
+        built.push_str(&chunk);
+        incremental.push(&chunk);
+        assert_eq!(
+            incremental.doc(),
+            &answer_doc(&built, None),
+            "streamed text {built:?} after chunk {chunk:?}"
+        );
+    }
+}
+
+#[test]
+fn incremental_doc_matches_full_parse_across_markdown_and_delta_boundaries() {
+    let corpus = [
+        "### Follow-up\n\nHi team, **thanks** for today.\n\n- Ana ships the designs. Ben checks legal.\n- Sam sends the copy.\n\nCheers,\nDev",
+        "## Action items\n\n- [ ] Ana: share the onboarding designs by Thursday\n- [ ] Ben: follow up with legal about the contract\n- You: write down the pricing decision",
+        "Intro **bold** and *not bold* trailing.\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\nAfter code. Still code?",
+        "Line one\r\nLine two\r\n\r\n- bullet with **open bold\r\n- next. Sentence? Yes! Done.",
+        "   indented\n  - nested bullet\n\t- tabbed text\n\n\nAfter blanks.",
+        "",
+        "\n\n\n",
+        "**",
+        "Hello.",
+        "Hello. ",
+        "Hello.\n",
+        "Hello.\r",
+        "Hello.\r\n",
+        "One **two **three** four** five",
+        "日本語の文。次の文！ Émoji 😀 works? Yes.",
+    ];
+    let mut state = 0x9e3779b97f4a7c15u64;
+    for text in corpus {
+        check_incremental_matches(text, &mut state);
+    }
+    let tokens = [
+        "#", "##", " ", "  ", "\t", "- ", "* ", "- [ ] ", "\n", "\r\n", "\r", "\n\n", "Ana",
+        "ships", "the", "designs", ".", "?", "!", "**", "**bold**", "legal", "café", "日本", "😀",
+        "```", "rust", "fn", "()", "{", "}", ":", "0:12",
+    ];
+    for _ in 0..160 {
+        let mut text = String::new();
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let count = (state >> 32) as usize % 40;
+        for _ in 0..count {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let token = tokens[(state >> 33) as usize % tokens.len()];
+            text.push_str(token);
+        }
+        check_incremental_matches(&text, &mut state);
+    }
+}
+
+#[test]
+fn cached_highlights_match_full_block_highlights_for_selection() {
+    use super::{ShapedBlock, block_highlights, selected_highlights, selection_tint};
+    let palette = Palette::new(&Theme::light());
+    let links = draft_links();
+    let doc = super::answer_doc(DRAFT, Some(&links));
+    let mut state = 7u64;
+    let tint = gpui::HighlightStyle {
+        background_color: Some(selection_tint(&palette)),
+        ..Default::default()
+    };
+    for block in &doc.blocks {
+        let shaped = ShapedBlock::shape(block, &palette);
+        assert_eq!(
+            shaped.base,
+            block_highlights(block, None, &palette),
+            "base highlights are the selected-none highlights"
+        );
+        let len = block.text.len();
+        for _ in 0..64 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let a = (state >> 33) as usize % (len + 1);
+            let b = (state >> 13) as usize % (len + 1);
+            let mut start = a.min(b);
+            let mut end = a.max(b);
+            while !block.text.is_char_boundary(start) {
+                start -= 1;
+            }
+            while !block.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let span = start..end;
+            assert_eq!(
+                selected_highlights(&shaped.base, span.clone(), tint),
+                block_highlights(block, Some(span.clone()), &palette),
+                "selection highlights for {:?}",
+                span
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn progress_shapes_only_the_changed_line_and_completed_exchanges_shape_zero(
+    cx: &mut TestAppContext,
+) {
+    use super::stats;
+    let (ask, cx) = ask_panel(cx);
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    ask.update(cx, |a, cx| {
+        for k in 0..5 {
+            a.answered(&format!("Earlier {k}"), DRAFT, None, cx);
+        }
+        a.waiting("What did we decide?", cx);
+    });
+    cx.run_until_parked();
+
+    stats::reset();
+    ask.update(cx, |a, cx| a.progress("Hello", cx));
+    cx.run_until_parked();
+    let first = stats::snapshot();
+    assert_eq!(
+        first.answer_doc_calls, 0,
+        "completed exchanges never re-parse while the last streams"
+    );
+    assert_eq!(
+        first.lines_parsed, 1,
+        "only the streaming line parses on its first frame"
+    );
+    assert_eq!(
+        first.lines_shaped, 1,
+        "only the streaming line shapes on its first frame"
+    );
+
+    stats::reset();
+    ask.update(cx, |a, cx| a.progress(" world", cx));
+    cx.run_until_parked();
+    let appended = stats::snapshot();
+    assert_eq!(
+        appended.answer_doc_calls, 0,
+        "no full reparse while streaming"
+    );
+    assert_eq!(
+        appended.lines_parsed, 0,
+        "appending inside a plain sentence extends its block without reparsing"
+    );
+    assert_eq!(
+        appended.lines_shaped, 1,
+        "only the changed last line reshapes"
+    );
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.thread.last().unwrap().answer.clone()),
+        "Hello world"
+    );
+
+    stats::reset();
+    ask.update(cx, |a, cx| a.progress("\n", cx));
+    cx.run_until_parked();
+    let ended = stats::snapshot();
+    assert_eq!(ended.answer_doc_calls, 0);
+    assert_eq!(
+        ended.lines_parsed, 0,
+        "finishing an unchanged line reuses its block"
+    );
+    assert_eq!(
+        ended.lines_shaped, 0,
+        "finishing an unchanged line reshapes nothing"
+    );
+
+    stats::reset();
+    ask.update(cx, |a, cx| a.progress("- next", cx));
+    cx.run_until_parked();
+    let next_line = stats::snapshot();
+    assert_eq!(next_line.answer_doc_calls, 0);
+    assert_eq!(next_line.lines_parsed, 1, "only the new open line parses");
+    assert_eq!(next_line.lines_shaped, 1, "only the new open line shapes");
+}
+
+#[gpui::test]
+fn mouse_move_selection_and_copy_reuse_the_cached_doc(cx: &mut TestAppContext) {
+    use super::{Pos, stats};
+    let (ask, cx) = draft_panel(cx);
+    let doc = super::answer_doc(DRAFT, Some(&draft_links()));
+    let bounds = cx.debug_bounds("ask-answer-0").expect("answer is drawn");
+    stats::reset();
+    cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let moved = stats::snapshot();
+    assert_eq!(moved.answer_doc_calls, 0, "hovering never re-parses");
+    assert_eq!(moved.lines_parsed, 0);
+    assert_eq!(moved.lines_shaped, 0);
+
+    let line = &doc.blocks[2].text;
+    let from = Pos::new(2, line.find("designs").unwrap());
+    let to = Pos::new(2, line.find("Ben").unwrap() + 3);
+    stats::reset();
+    ask.update(cx, |a, cx| {
+        a.press(0, press_at(from, 10.), cx);
+        for _ in 0..8 {
+            a.drag_to(to, gpui::point(gpui::px(90.), gpui::px(10.)), cx);
+        }
+        a.release(cx);
+        a.copy_answer(0, cx);
+    });
+    cx.run_until_parked();
+    let dragged = stats::snapshot();
+    assert_eq!(
+        dragged.answer_doc_calls, 0,
+        "drag and copy reuse the cached doc"
+    );
+    assert_eq!(dragged.lines_parsed, 0);
+    assert_eq!(dragged.lines_shaped, 0);
+}
+
+#[gpui::test]
+fn queued_progress_deltas_coalesce_into_one_update(cx: &mut TestAppContext) {
+    use super::stats;
+    use std::time::Duration;
+    let (ask, cx) = ask_panel(cx);
+    ask.update(cx, |a, cx| {
+        a.waiting("What did we decide?", cx);
+        a.queue_progress("Hel", cx);
+        a.queue_progress("lo, ", cx);
+        a.queue_progress("team", cx);
+    });
+    assert_eq!(ask.read_with(cx, |a, _| a.thread[0].answer.clone()), "");
+    cx.executor().advance_clock(Duration::from_millis(15));
+    cx.run_until_parked();
+    assert_eq!(ask.read_with(cx, |a, _| a.thread[0].answer.clone()), "");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.thread[0].answer.clone()),
+        "Hello, team",
+        "all deltas pending for the frame land together"
+    );
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.thread[0].answer_rev),
+        1,
+        "one revision for one flushed frame"
+    );
+    stats::reset();
+    ask.update(cx, |a, cx| {
+        a.queue_progress("\nSecond", cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.thread[0].answer.clone()),
+        "Hello, team\nSecond"
+    );
+    let snap = stats::snapshot();
+    assert_eq!(snap.answer_doc_calls, 0);
+    assert_eq!(snap.lines_parsed, 1);
+    assert_eq!(snap.lines_shaped, 1);
+}
+
+fn bench_script() -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let mut section = 1;
+    while text.len() < 8192 {
+        writeln!(text, "## Decision {section}\n").unwrap();
+        writeln!(
+            text,
+            "The team agreed that **Ana** ships the onboarding designs by Thursday and Ben follows up with legal about the contract. Sam sends the copy after review.\n"
+        )
+        .unwrap();
+        writeln!(
+            text,
+            "- Ana owns the rollout checklist and the launch note for the team.\n- Ben confirms the legal wording before Friday afternoon.\n- You write down the pricing decision for the next call.\n"
+        )
+        .unwrap();
+        writeln!(
+            text,
+            "```rust\nfn section_{section}() -> usize {{ {section} }}\n```\n"
+        )
+        .unwrap();
+        section += 1;
+    }
+    text
+}
+
+fn bench_chunks(text: &str, chars_per_chunk: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut count = 0;
+    for (idx, ch) in text.char_indices() {
+        count += 1;
+        if count == chars_per_chunk {
+            let end = idx + ch.len_utf8();
+            chunks.push(text[start..end].to_string());
+            start = end;
+            count = 0;
+        }
+    }
+    if start < text.len() {
+        chunks.push(text[start..].to_string());
+    }
+    chunks
+}
+
+#[gpui::test]
+#[ignore]
+fn bench_ask_streaming_render(cx: &mut TestAppContext) {
+    use std::{hint::black_box, time::Instant};
+    let script = bench_script();
+    let chunks = bench_chunks(&script, 4);
+    println!(
+        "bench_ask_streaming script_bytes={} chunks={}",
+        script.len(),
+        chunks.len()
+    );
+    for prior in [0usize, 5] {
+        let (ask, cx) = ask_panel(cx);
+        ask.update(cx, |a, cx| {
+            for k in 0..prior {
+                a.answered(&format!("Earlier question {k}"), &script, None, cx);
+            }
+            a.waiting("What did we decide?", cx);
+        });
+        cx.run_until_parked();
+        let chunks_len = chunks.len() as u32;
+        let wall_start = Instant::now();
+        let mut total = std::time::Duration::ZERO;
+        for chunk in &chunks {
+            let started = Instant::now();
+            ask.update(cx, |a, cx| {
+                a.progress(chunk, cx);
+                for i in 0..a.thread.len() {
+                    black_box(a.render_selectable(i, cx));
+                }
+            });
+            total += started.elapsed();
+        }
+        let wall = wall_start.elapsed();
+        println!(
+            "bench_ask_streaming exchanges={} chunks={} total_ms={:.3} per_delta_us={:.2} wall_ms={:.3}",
+            prior + 1,
+            chunks.len(),
+            total.as_secs_f64() * 1e3,
+            total.as_secs_f64() * 1e6 / f64::from(chunks_len),
+            wall.as_secs_f64() * 1e3
+        );
+        black_box(&ask);
+    }
+}

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -45,47 +45,299 @@ fn bold_spans(line: &str) -> (String, Vec<Range<usize>>) {
     (out, bold)
 }
 
-pub fn answer_doc(text: &str, links: Option<&AnswerLinks>) -> AnswerDoc {
-    let mut blocks = Vec::new();
-    let mut sentence_ix = 0;
-    for (kind, marked, gap_before) in marked_lines(text) {
-        let (line, line_bold) = bold_spans(&marked);
-        let mut shown = String::with_capacity(line.len());
-        let mut bold = Vec::new();
-        let mut stamps = Vec::new();
-        let mut targets = Vec::new();
-        for range in sentence_ranges(&line) {
-            if !shown.is_empty() {
-                shown.push(' ');
-            }
-            let at = shown.len();
-            for span in &line_bold {
-                let start = span.start.max(range.start);
-                let end = span.end.min(range.end);
-                if start < end {
-                    bold.push(at + start - range.start..at + end - range.start);
-                }
-            }
-            shown.push_str(&line[range]);
-            if let Some(Some((label, ids))) = links.and_then(|links| links.get(sentence_ix)) {
-                shown.push(STAMP_GAP);
-                let start = shown.len();
-                shown.push_str(label);
-                stamps.push(start..shown.len());
-                targets.push(ids.clone());
-            }
-            sentence_ix += 1;
+struct ParsedLine {
+    block: Block,
+    sentences: usize,
+}
+
+fn parse_marked_line(
+    kind: AnswerLine,
+    marked: &str,
+    gap_before: bool,
+    sentence_ix: &mut usize,
+    links: Option<&AnswerLinks>,
+) -> ParsedLine {
+    #[cfg(test)]
+    super::stats::line_parsed();
+    let (line, line_bold) = bold_spans(marked);
+    let mut shown = String::with_capacity(line.len());
+    let mut bold = Vec::new();
+    let mut stamps = Vec::new();
+    let mut targets = Vec::new();
+    let mut sentences = 0;
+    for range in sentence_ranges(&line) {
+        if !shown.is_empty() {
+            shown.push(' ');
         }
-        blocks.push(Block {
+        let at = shown.len();
+        for span in &line_bold {
+            let start = span.start.max(range.start);
+            let end = span.end.min(range.end);
+            if start < end {
+                bold.push(at + start - range.start..at + end - range.start);
+            }
+        }
+        shown.push_str(&line[range]);
+        if let Some(Some((label, ids))) = links.and_then(|links| links.get(*sentence_ix)) {
+            shown.push(STAMP_GAP);
+            let start = shown.len();
+            shown.push_str(label);
+            stamps.push(start..shown.len());
+            targets.push(ids.clone());
+        }
+        *sentence_ix += 1;
+        sentences += 1;
+    }
+    ParsedLine {
+        block: Block {
             kind,
             text: shown,
             bold,
             stamps,
             targets,
             gap_before,
-        });
+        },
+        sentences,
+    }
+}
+
+pub fn answer_doc(text: &str, links: Option<&AnswerLinks>) -> AnswerDoc {
+    #[cfg(test)]
+    super::stats::answer_doc_call();
+    let mut blocks = Vec::new();
+    let mut sentence_ix = 0;
+    for (kind, marked, gap_before) in marked_lines(text) {
+        let parsed = parse_marked_line(kind, &marked, gap_before, &mut sentence_ix, links);
+        blocks.push(parsed.block);
     }
     AnswerDoc { blocks }
+}
+
+pub(super) fn classify_line(line: &str) -> Option<(AnswerLine, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let indent = (line.len() - line.trim_start().len()) / 2;
+    let (kind, rest) = if let Some(rest) = trimmed
+        .strip_prefix("- [ ] ")
+        .or_else(|| trimmed.strip_prefix("- "))
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
+        (AnswerLine::Bullet(indent), rest)
+    } else if let Some(rest) = trimmed.strip_prefix('#') {
+        (AnswerLine::Heading, rest.trim_start_matches('#').trim())
+    } else {
+        (AnswerLine::Text, trimmed)
+    };
+    Some((kind, rest.to_string()))
+}
+
+/// Incrementally maintained `answer_doc` for an answer whose links have not
+/// arrived yet. Only the open last line changes while a delta appends; lines
+/// completed by a newline are kept without being parsed again.
+#[derive(Clone, Debug, Default)]
+pub struct IncrementalDoc {
+    doc: Rc<AnswerDoc>,
+    committed_len: usize,
+    gap_pending: bool,
+    sentence_ix: usize,
+    open_raw: String,
+    open_sentences: usize,
+}
+
+impl IncrementalDoc {
+    pub fn from_text(text: &str) -> Self {
+        let mut doc = Self::default();
+        if !text.is_empty() {
+            doc.push(text);
+        }
+        doc
+    }
+
+    pub fn doc(&self) -> &AnswerDoc {
+        &self.doc
+    }
+
+    pub fn doc_rc(&self) -> Rc<AnswerDoc> {
+        self.doc.clone()
+    }
+
+    pub fn push(&mut self, delta: &str) -> usize {
+        if delta.is_empty() {
+            return self.doc.blocks.len();
+        }
+        if !delta.contains('\n')
+            && let Some(changed) = self.try_extend_open(delta)
+        {
+            return if changed == usize::MAX {
+                self.doc.blocks.len()
+            } else {
+                changed.min(self.doc.blocks.len())
+            };
+        }
+        let mut changed_from = usize::MAX;
+        let mut remainder = delta;
+        let mut saw_newline = false;
+        while let Some(pos) = remainder.find('\n') {
+            saw_newline = true;
+            let before = &remainder[..pos];
+            let after = &remainder[pos + 1..];
+            changed_from = changed_from.min(self.commit_line(before));
+            remainder = after;
+        }
+        if !remainder.is_empty() || !saw_newline {
+            self.open_raw.push_str(remainder);
+            changed_from = changed_from.min(self.refresh_open());
+        }
+        if changed_from == usize::MAX {
+            self.doc.blocks.len()
+        } else {
+            changed_from.min(self.doc.blocks.len())
+        }
+    }
+
+    fn try_extend_open(&mut self, delta: &str) -> Option<usize> {
+        if delta.contains('\r')
+            || delta.contains('*')
+            || self.open_raw.contains('\r')
+            || self.open_raw.contains('*')
+            || self.committed_len + 1 != self.doc.blocks.len()
+        {
+            return None;
+        }
+        let old = &self.doc.blocks[self.committed_len];
+        if old.kind != AnswerLine::Text
+            || !old.bold.is_empty()
+            || !old.stamps.is_empty()
+            || !old.targets.is_empty()
+        {
+            return None;
+        }
+        if self.open_raw.trim().is_empty() {
+            return None;
+        }
+        let first = self.open_raw.trim_start().chars().next()?;
+        if matches!(first, '-' | '*' | '#') {
+            return None;
+        }
+        let delta_end = delta.trim_end().len();
+        if delta_end == 0 {
+            self.open_raw.push_str(delta);
+            return Some(usize::MAX);
+        }
+        let old_end = self.open_raw.trim_end().len();
+        let mut suffix = String::with_capacity(self.open_raw.len() - old_end + delta_end);
+        suffix.push_str(&self.open_raw[old_end..]);
+        suffix.push_str(&delta[..delta_end]);
+        let old_trimmed = self.open_raw.trim();
+        if old_trimmed
+            .chars()
+            .next_back()
+            .is_some_and(|c| matches!(c, '.' | '?' | '!'))
+            && let Some(first) = suffix.chars().next()
+            && first.is_whitespace()
+            && !(first == ' '
+                && suffix[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| !next.is_whitespace()))
+        {
+            return None;
+        }
+        if suffix.char_indices().any(|(i, c)| {
+            matches!(c, '.' | '?' | '!')
+                && suffix[i + c.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| {
+                        next.is_whitespace()
+                            && !(next == ' '
+                                && suffix[i + c.len_utf8() + 1..]
+                                    .chars()
+                                    .next()
+                                    .is_some_and(|after| !after.is_whitespace()))
+                    })
+        }) {
+            return None;
+        }
+        self.open_raw.push_str(delta);
+        Rc::make_mut(&mut self.doc).blocks[self.committed_len]
+            .text
+            .push_str(&suffix);
+        Some(self.committed_len)
+    }
+
+    fn commit_line(&mut self, segment: &str) -> usize {
+        let old_open = std::mem::take(&mut self.open_raw);
+        let old_had_open = self.doc.blocks.len() > self.committed_len;
+        let old_open_ended_cr = old_open.ends_with('\r');
+        let mut line = old_open;
+        line.push_str(segment);
+        if line.ends_with('\r') {
+            line.pop();
+        }
+        let old_index = self.committed_len;
+        if line.trim().is_empty() {
+            Rc::make_mut(&mut self.doc)
+                .blocks
+                .truncate(self.committed_len);
+            self.gap_pending = self.committed_len > 0;
+            self.open_sentences = 0;
+            return if old_had_open { old_index } else { usize::MAX };
+        }
+        if old_had_open && segment.is_empty() && !old_open_ended_cr {
+            self.committed_len += 1;
+            self.gap_pending = false;
+            self.sentence_ix += self.open_sentences;
+            self.open_sentences = 0;
+            return usize::MAX;
+        }
+        let Some((kind, marked)) = classify_line(&line) else {
+            Rc::make_mut(&mut self.doc)
+                .blocks
+                .truncate(self.committed_len);
+            self.gap_pending = self.committed_len > 0;
+            self.open_sentences = 0;
+            return old_index;
+        };
+        let gap_before = self.gap_pending;
+        let mut sentence_ix = self.sentence_ix;
+        let parsed = parse_marked_line(kind, &marked, gap_before, &mut sentence_ix, None);
+        let blocks = &mut Rc::make_mut(&mut self.doc).blocks;
+        blocks.truncate(old_index);
+        blocks.push(parsed.block);
+        self.committed_len += 1;
+        self.sentence_ix = sentence_ix;
+        self.gap_pending = false;
+        self.open_sentences = 0;
+        old_index
+    }
+
+    fn refresh_open(&mut self) -> usize {
+        if self.open_raw.trim().is_empty() {
+            Rc::make_mut(&mut self.doc)
+                .blocks
+                .truncate(self.committed_len);
+            self.open_sentences = 0;
+            return self.committed_len;
+        }
+        let Some((kind, marked)) = classify_line(&self.open_raw) else {
+            Rc::make_mut(&mut self.doc)
+                .blocks
+                .truncate(self.committed_len);
+            self.open_sentences = 0;
+            return self.committed_len;
+        };
+        let gap_before = self.gap_pending;
+        let mut sentence_ix = self.sentence_ix;
+        let parsed = parse_marked_line(kind, &marked, gap_before, &mut sentence_ix, None);
+        self.open_sentences = parsed.sentences;
+        let blocks = &mut Rc::make_mut(&mut self.doc).blocks;
+        blocks.truncate(self.committed_len);
+        blocks.push(parsed.block);
+        self.committed_len
+    }
 }
 
 fn floor_boundary(text: &str, offset: usize) -> usize {

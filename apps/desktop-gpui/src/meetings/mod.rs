@@ -577,7 +577,7 @@ pub enum MeetingEvent {
     },
     AskProgress {
         doc_id: String,
-        answer: String,
+        delta: Arc<str>,
     },
     /// A speaker took a new name in this meeting's transcript. `from` is the
     /// label the summary was written with ("Person 2"), `to` the new name.
@@ -7784,13 +7784,10 @@ impl Meetings {
             while let Ok(event) = rx.recv_async().await {
                 if let generate::SseEvent::Delta(text) = event {
                     answer.push_str(&text);
-                    let snapshot = answer.clone();
+                    let delta: Arc<str> = Arc::from(text);
                     let doc = doc.clone();
                     this.update(cx, |_, cx| {
-                        cx.emit(MeetingEvent::AskProgress {
-                            doc_id: doc,
-                            answer: snapshot,
-                        })
+                        cx.emit(MeetingEvent::AskProgress { doc_id: doc, delta })
                     })
                     .ok();
                 }
