@@ -661,14 +661,7 @@ impl AVAssetReaderDecoder {
     /// end of its range. A failed reader never vends again.
     pub fn failure(&self) -> Option<String> {
         match &self.source {
-            ReaderSource::Native { reader, .. } => {
-                (reader.reader.status() == av::AssetReaderStatus::Failed).then(|| {
-                    reader.reader.error().map_or_else(
-                        || "unknown error".to_string(),
-                        |error| format!("{} ({})", error.localized_description(), error.code()),
-                    )
-                })
-            }
+            ReaderSource::Native { reader, .. } => reader.failure(),
             #[cfg(feature = "scripted")]
             ReaderSource::Scripted(reader) => reader
                 .failed()
@@ -774,6 +767,7 @@ impl NativeTrack {
             window_end: seek_window.then(|| range.start.add(range.duration)),
             exhausted: false,
             leftover_at: None,
+            reset_error: None,
         })
     }
 }
@@ -796,6 +790,11 @@ fn set_supports_random_access(output: &mut av::AssetReaderTrackOutput) {
     }
 }
 
+enum ResetRangeError {
+    NotReading(av::AssetReaderStatus),
+    Exception(&'static ns::Exception),
+}
+
 struct NativeReader {
     reader: R<av::AssetReader>,
     track_output: R<av::AssetReaderTrackOutput>,
@@ -803,22 +802,37 @@ struct NativeReader {
     window_end: Option<cm::Time>,
     exhausted: bool,
     leftover_at: Option<cm::Time>,
+    reset_error: Option<String>,
 }
 
 impl NativeReader {
+    fn failure(&self) -> Option<String> {
+        if self.reader.status() == av::AssetReaderStatus::Failed {
+            return Some(self.reader.error().map_or_else(
+                || "unknown error".to_string(),
+                |error| format!("{} ({})", error.localized_description(), error.code()),
+            ));
+        }
+        self.reset_error.clone()
+    }
+
     // AVAssetReader only takes new ranges while it is still reading and after
     // the output has returned NULL for the current range.
-    fn reset_ranges(&mut self, range: cm::TimeRange) -> bool {
-        if self.reader.status() != av::AssetReaderStatus::Reading {
-            return false;
+    fn reset_ranges(&mut self, range: cm::TimeRange) -> Result<(), ResetRangeError> {
+        let status = self.reader.status();
+        if status != av::AssetReaderStatus::Reading {
+            return Err(ResetRangeError::NotReading(status));
         }
         let value = ns::Value::with_cm_time_range(&range);
         let ranges = ns::Array::from_slice(&[value.as_ref()]);
-        if ns::try_catch(|| self.track_output.reset_for_reading_time_ranges(&ranges)).is_err() {
-            return false;
+        if let Err(exception) =
+            ns::try_catch(|| self.track_output.reset_for_reading_time_ranges(&ranges))
+        {
+            return Err(ResetRangeError::Exception(exception));
         }
         self.exhausted = false;
-        true
+        self.reset_error = None;
+        Ok(())
     }
 
     fn move_to(&mut self, window: cm::TimeRange) -> bool {
@@ -837,7 +851,7 @@ impl NativeReader {
                 Err(_) => return false,
             }
         }
-        if !self.reset_ranges(window) {
+        if self.reset_ranges(window).is_err() {
             return false;
         }
         self.window_end = Some(window.start.add(window.duration));
@@ -862,11 +876,28 @@ impl NativeReader {
                         start: window_end,
                         duration: self.track_end.sub(window_end),
                     };
-                    if !self.reset_ranges(rest) {
-                        return None;
+                    match self.reset_ranges(rest) {
+                        Ok(()) => {
+                            self.window_end = None;
+                            self.leftover_at = Some(window_end);
+                        }
+                        Err(ResetRangeError::Exception(exception)) => {
+                            self.window_end = None;
+                            self.reset_error = Some(format!(
+                                "reset_for_reading_time_ranges failed: {exception:?}"
+                            ));
+                            return Some(Err(exception));
+                        }
+                        Err(ResetRangeError::NotReading(status)) => {
+                            self.window_end = None;
+                            if status != av::AssetReaderStatus::Failed {
+                                self.reset_error = Some(format!(
+                                    "reader stopped with status {status:?} before extending seek window"
+                                ));
+                            }
+                            return None;
+                        }
                     }
-                    self.window_end = None;
-                    self.leftover_at = Some(window_end);
                 }
                 Err(e) => return Some(Err(e)),
             }
@@ -1113,6 +1144,23 @@ mod tests {
         assert_eq!(read_to_end(&mut decoder), expected_from(name, 2.0));
         decoder.reset(0.7).unwrap();
         assert_eq!(read_to_end(&mut decoder), expected_from(name, 0.5));
+    }
+
+    #[test]
+    fn failing_to_extend_seek_window_reports_failure() {
+        let (_runtime, mut decoder) = open("h264-no-reordering.mp4", 0.0);
+        decoder.reset(0.6).unwrap();
+        assert!(!read_through(&mut decoder, 0.6).is_empty());
+        decoder.source.cancel_reading();
+        let remaining: Vec<_> = decoder.frames().collect();
+        assert!(remaining.is_empty());
+        let failure = decoder
+            .failure()
+            .expect("stopping before extending seek window must report a cause");
+        assert!(
+            failure.contains("Cancelled"),
+            "unexpected failure: {failure}"
+        );
     }
 
     fn both_indexes(path: &Path) -> Option<(Option<Keyframes>, Keyframes)> {
