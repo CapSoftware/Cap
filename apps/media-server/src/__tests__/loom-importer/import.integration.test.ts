@@ -850,7 +850,7 @@ describe("runLoomImport", () => {
 			audioCodec: "aac",
 		});
 		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
-	}, 60_000);
+	});
 
 	test("keeps the playlist error when rebuilt Loom segments have a hole", async () => {
 		for (const copy of ["loom-lost-hole", "loom-lost-audio"]) {
@@ -863,7 +863,7 @@ describe("runLoomImport", () => {
 			expect(job?.phase).toBe("error");
 			expect(job?.error).toContain("Failed to fetch HLS playlist: 404");
 		}
-	}, 60_000);
+	});
 
 	test("re-encodes AAC audio that cannot be stream copied", async () => {
 		const job = await run(
