@@ -1324,7 +1324,9 @@ pub fn append_jsonl(path: &Path, lines: &[LogLine]) -> io::Result<()> {
     }
     file.write_all(buf.as_bytes())?;
     file.flush()?;
-    file.sync_data()
+    file.sync_data()?;
+    crate::library::notify_transcript_appended(path);
+    Ok(())
 }
 
 pub fn format_timestamp(ms: u64) -> String {

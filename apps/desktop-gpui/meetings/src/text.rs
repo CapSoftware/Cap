@@ -46,7 +46,7 @@ pub(crate) fn find_ci(haystack: &str, needle: &[char]) -> Option<(usize, usize)>
 
 /// The text as search compares it: one folded char per unit with the bytes
 /// it came from. Combining marks are dropped, "ß" is two units of "s".
-fn search_units(text: &str) -> Vec<(usize, usize, char)> {
+pub(crate) fn search_units(text: &str) -> Vec<(usize, usize, char)> {
     let mut units = Vec::with_capacity(text.len());
     for (start, c) in text.char_indices() {
         let end = start + c.len_utf8();

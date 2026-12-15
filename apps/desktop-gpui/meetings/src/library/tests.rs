@@ -1074,3 +1074,1122 @@ fn a_missing_or_unrecoverable_doc_is_still_not_found() {
     assert_eq!(recovered.kind, DocKind::Note);
     assert!(recovered.meeting.is_none());
 }
+
+struct TestRng(u64);
+
+impl TestRng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        if bound == 0 {
+            return 0;
+        }
+        (self.next() >> 16) as usize % bound
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+
+    fn words(&mut self, base: usize, extra: usize) -> String {
+        let count = base + self.below(extra);
+        random_text(self, count)
+    }
+}
+
+const VOCAB: &[&str] = &[
+    "roadmap",
+    "Roadmap",
+    "ROADMAP",
+    "José",
+    "jose",
+    "Straße",
+    "strasse",
+    "STRASSE",
+    "Cafe\u{301}",
+    "café",
+    "Łódź",
+    "lodz",
+    "İstanbul",
+    "istanbul",
+    "budget",
+    "Q1",
+    "launch",
+    "planning",
+    "meeting",
+    "weekly",
+    "sync",
+    "東京",
+    "ミーティング",
+    "naïve",
+    "naive",
+    "über",
+    "uber",
+    "action item",
+    "\"quoted\"",
+    "under_score",
+    "hyphen-word",
+    "the",
+    "and",
+    "of",
+    "x",
+    "z",
+    "ß",
+    "ss",
+];
+
+fn random_text(rng: &mut TestRng, words: usize) -> String {
+    let mut out = String::new();
+    for index in 0..words {
+        if index > 0 {
+            out.push(if rng.below(7) == 0 { '\n' } else { ' ' });
+        }
+        out.push_str(rng.pick(VOCAB));
+    }
+    out
+}
+
+fn random_notes(rng: &mut TestRng) -> String {
+    let mut paragraphs = Vec::new();
+    for _ in 0..(2 + rng.below(6)) {
+        let mut content = Vec::new();
+        for _ in 0..(1 + rng.below(4)) {
+            match rng.below(5) {
+                0 => content.push(serde_json::json!({"type":"text","text": rng.words(2, 8)})),
+                1 => content.push(serde_json::json!({"type":"paragraph","content":[{"type":"text","text": rng.words(3, 10)}]})),
+                2 => content.push(serde_json::json!({"markdown": rng.words(2, 6), "ignore": random_text(rng, 3)})),
+                3 => content.push(serde_json::json!({"title": rng.words(1, 4), "plain": random_text(rng, 2)})),
+                _ => content.push(serde_json::json!({"nested": [random_text(rng, 2), {"content": random_text(rng, 3)}]})),
+            }
+        }
+        paragraphs.push(content);
+    }
+    if rng.below(6) == 0 {
+        serde_json::json!(random_text(rng, 4)).to_string()
+    } else {
+        serde_json::json!({"type": "doc", "content": paragraphs, "md": random_text(rng, 3)})
+            .to_string()
+    }
+}
+
+fn raw_transcript(rng: &mut TestRng) -> String {
+    let mut out = String::new();
+    for line_index in 0..(3 + rng.below(10)) {
+        let line = match rng.below(9) {
+            0 => "{ not json".to_string(),
+            1 => serde_json::json!({"op": "delete", "ids": ["u"]}).to_string(),
+            2 => serde_json::json!({"text": rng.words(2, 5)}).to_string(),
+            3 => serde_json::json!({"utterance": {"id": "u", "text": 7}}).to_string(),
+            _ => serde_json::json!({
+                "op": "upsert",
+                "utterance": {
+                    "id": format!("u{line_index}"),
+                    "text": rng.words(2, 8)
+                }
+            })
+            .to_string(),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+fn reference_search(library: &Library, query: &str, options: &SearchOptions) -> Vec<SearchHit> {
+    let needle = crate::text::fold_query(query);
+    library
+        .search_scan(&needle, options, &|| false, &mut SearchMetrics::default())
+        .unwrap()
+}
+
+fn assert_matches_reference(
+    library: &Library,
+    query: &str,
+    options: &SearchOptions,
+    context: &str,
+) -> SearchMetrics {
+    let (indexed, metrics) = library
+        .search_with_metrics(query, options)
+        .unwrap_or_else(|error| panic!("{context}: indexed search failed: {error}"));
+    let reference = reference_search(library, query, options);
+    assert_eq!(
+        indexed, reference,
+        "{context}: query={query:?} options={options:?}"
+    );
+    metrics
+}
+
+fn assert_indexed_matches_reference(
+    library: &Library,
+    query: &str,
+    options: &SearchOptions,
+    context: &str,
+) {
+    let metrics = assert_matches_reference(library, query, options, context);
+    assert!(
+        !crate::text::fold_query(query).is_empty() && options.limit > 0,
+        "unexpected empty indexed check"
+    );
+    assert!(
+        metrics.indexed,
+        "{context}: expected indexed path for query={query:?}"
+    );
+}
+
+fn random_queries(rng: &mut TestRng) -> Vec<String> {
+    let mut queries = vec![
+        String::new(),
+        "   ".to_string(),
+        "roadmap".to_string(),
+        "ROADMAP".to_string(),
+        "Road".to_string(),
+        "s".to_string(),
+        "ss".to_string(),
+        "ß".to_string(),
+        "strasse".to_string(),
+        "Straße".to_string(),
+        "jose alvarez".to_string(),
+        "josé".to_string(),
+        "Cafe".to_string(),
+        "cafe\u{301}".to_string(),
+        "istanbul".to_string(),
+        "İstanbul".to_string(),
+        "lodz".to_string(),
+        "Łódź".to_string(),
+        "\"quoted\"".to_string(),
+        "quoted".to_string(),
+        "Q1".to_string(),
+        "q1".to_string(),
+        "z".to_string(),
+        "zzzz".to_string(),
+        "東京".to_string(),
+        "ミーティング".to_string(),
+        "meeting 1".to_string(),
+        "under_score".to_string(),
+        "hyphen-word".to_string(),
+        "action item".to_string(),
+        "absent-token".to_string(),
+        "  roadmap  ".to_string(),
+    ];
+    for _ in 0..110 {
+        let kind = rng.below(8);
+        let query = match kind {
+            0 => (*rng.pick(VOCAB)).to_string(),
+            1 => {
+                let word = *rng.pick(VOCAB);
+                let chars: Vec<char> = word.chars().collect();
+                let len = 1 + rng.below(chars.len().min(5));
+                let start = rng.below(chars.len().saturating_sub(len) + 1);
+                chars[start..start + len].iter().collect()
+            }
+            2 => format!("{} {}", rng.pick(VOCAB), rng.pick(VOCAB)),
+            3 => {
+                let word = *rng.pick(VOCAB);
+                word.to_uppercase()
+            }
+            4 => {
+                let word = *rng.pick(VOCAB);
+                word.chars().take(1).collect::<String>()
+                    + &word.chars().skip(1).collect::<String>().to_lowercase()
+            }
+            5 => format!("{}:{}", rng.pick(VOCAB), rng.below(10)),
+            6 => {
+                let len = 1 + rng.below(4);
+                (0..len)
+                    .map(|_| char::from(b'a' + rng.below(26) as u8))
+                    .collect()
+            }
+            _ => {
+                let word = *rng.pick(VOCAB);
+                format!("{} {}", word, rng.below(100))
+            }
+        };
+        queries.push(query);
+    }
+    queries
+}
+
+#[test]
+fn differential_search_matches_reference_across_random_corpus() {
+    let (_dir, library) = lib();
+    let mut rng = TestRng(0x5eed_1234_abcd_9876);
+    let mut docs = Vec::new();
+    for index in 0..48u64 {
+        let kind = match rng.below(3) {
+            0 => DocKind::Meeting,
+            1 => DocKind::Note,
+            _ => DocKind::Plan,
+        };
+        let created =
+            t(1, 0) + Duration::minutes(index as i64) + Duration::seconds(rng.below(50) as i64);
+        let mut meta = library.create(kind, created, 100 + index).unwrap();
+        meta.title = match rng.below(8) {
+            0 => String::new(),
+            1 => format!("{} {}", rng.pick(VOCAB), rng.pick(VOCAB)),
+            2 => format!("{} Planning", rng.pick(VOCAB)),
+            _ => rng.words(1, 4),
+        };
+        meta.tags = (0..rng.below(4))
+            .map(|_| (*rng.pick(VOCAB)).to_string())
+            .collect();
+        meta.pinned = rng.below(5) == 0;
+        library.save(&meta).unwrap();
+        if rng.below(7) != 0 {
+            let notes = random_notes(&mut rng);
+            library.write_notes(&meta.id, &notes).unwrap();
+        }
+        if meta.kind == DocKind::Meeting && rng.below(8) != 0 {
+            std::fs::write(
+                library.transcript_path(&meta.id).unwrap(),
+                raw_transcript(&mut rng),
+            )
+            .unwrap();
+        }
+        if rng.below(9) == 0 {
+            library.trash(&meta.id, t(20, 1)).unwrap();
+        }
+        docs.push(meta);
+    }
+    library.refresh().unwrap();
+    assert!(library.wait_for_index(std::time::Duration::from_secs(30)));
+    let mut options = vec![
+        SearchOptions::default(),
+        SearchOptions {
+            kind: Some(DocKind::Meeting),
+            include_trashed: true,
+            limit: 7,
+        },
+        SearchOptions {
+            include_trashed: true,
+            limit: 2,
+            ..SearchOptions::default()
+        },
+        SearchOptions {
+            kind: Some(DocKind::Note),
+            include_trashed: false,
+            limit: 100,
+        },
+        SearchOptions {
+            include_trashed: true,
+            limit: 1,
+            ..SearchOptions::default()
+        },
+    ];
+    let queries = random_queries(&mut rng);
+    for query in &queries {
+        if rng.below(4) == 0 {
+            let kind = match rng.below(4) {
+                0 => Some(DocKind::Meeting),
+                1 => Some(DocKind::Note),
+                2 => Some(DocKind::Plan),
+                _ => None,
+            };
+            options.push(SearchOptions {
+                kind,
+                include_trashed: rng.below(2) == 0,
+                limit: 1 + rng.below(60),
+            });
+        }
+        for options in &options {
+            if crate::text::fold_query(query).is_empty() {
+                assert_matches_reference(&library, query, options, "differential");
+            } else {
+                assert_indexed_matches_reference(&library, query, options, "differential");
+            }
+        }
+    }
+    let _ = docs;
+}
+
+#[test]
+fn cached_fold_matches_find_ci_exactly() {
+    let mut texts = vec![
+        String::new(),
+        "plain text".to_string(),
+        "Straße".to_string(),
+        "STRASSE".to_string(),
+        "Treffen in der Straße".to_string(),
+        "Cafe\u{301} au lait".to_string(),
+        "Cafe\u{301}\u{302}b".to_string(),
+        "Notes from İstanbul".to_string(),
+        "Łódź office".to_string(),
+        "週次 ミーティング".to_string(),
+        "a\u{301}\u{302}b".to_string(),
+        "\u{130}x".to_string(),
+        "🚀 launch é".to_string(),
+        "ß\u{301}ss".to_string(),
+    ];
+    let mut rng = TestRng(0xface_b00c_1234_5678);
+    let alphabet = [
+        'a', 'A', 'e', 'E', 'é', '\u{301}', '\u{302}', 'ß', 'ẞ', 'İ', 'ı', 'Ł', 'ł', 'Σ', 'ς', 'ﬁ',
+        '日', ' ', '-', 'x',
+    ];
+    for _ in 0..80 {
+        let len = rng.below(18);
+        let text: String = (0..len).map(|_| *rng.pick(&alphabet)).collect();
+        texts.push(text);
+    }
+    for text in &texts {
+        let cache = cache::TextCache::from_text(text);
+        let mut needles: Vec<Vec<char>> = Vec::new();
+        for query in [
+            "", "a", "s", "ss", "strasse", "straße", "cafe", "e", "i", "l", "x", " ", "日", "Σ",
+            "ﬁ", "a\u{301}",
+        ] {
+            needles.push(crate::text::fold_query(query));
+        }
+        let chars: Vec<char> = text.chars().collect();
+        for start in 0..chars.len() {
+            for len in 1..=(chars.len() - start).min(4) {
+                let sub: String = chars[start..start + len].iter().collect();
+                needles.push(crate::text::fold_query(&sub));
+                needles.push(chars[start..start + len].to_vec());
+            }
+        }
+        for _ in 0..12 {
+            let len = rng.below(4);
+            needles.push(
+                (0..len)
+                    .map(|_| *rng.pick(&alphabet))
+                    .collect::<Vec<char>>(),
+            );
+        }
+        for needle in needles {
+            assert_eq!(
+                cache.find(&needle),
+                crate::text::find_ci(text, &needle),
+                "text={text:?} needle={needle:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incremental_updates_and_external_sweep_keep_search_exact() {
+    let (dir, library) = lib();
+    let root = library.root().to_path_buf();
+    let mut note = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    note.title = "Quarterly roadmap".into();
+    note.tags = vec!["planning".into()];
+    library.save(&note).unwrap();
+    library
+        .write_notes(
+            &note.id,
+            r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"First budget draft"}]}]}"#,
+        )
+        .unwrap();
+    let mut meeting = library.create(DocKind::Meeting, t(2, 9), 2).unwrap();
+    meeting.title = "Weekly sync".into();
+    library.save(&meeting).unwrap();
+    append_jsonl(
+        &library.transcript_path(&meeting.id).unwrap(),
+        &[LogLine::Upsert {
+            utterance: Utterance {
+                id: "u1".into(),
+                text: "we discussed the launch timeline".into(),
+                is_final: true,
+                ..Utterance::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert!(library.wait_for_index(std::time::Duration::from_secs(30)));
+    let default = SearchOptions::default();
+    assert_indexed_matches_reference(&library, "roadmap", &default, "baseline");
+    assert_indexed_matches_reference(&library, "budget", &default, "baseline notes");
+    assert_indexed_matches_reference(&library, "launch", &default, "baseline transcript");
+
+    library
+        .write_notes(
+            &note.id,
+            r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Second capital allocation"}]}]}"#,
+        )
+        .unwrap();
+    assert_indexed_matches_reference(&library, "capital", &default, "notes edit new term");
+    assert_indexed_matches_reference(&library, "budget", &default, "notes edit old term");
+    assert_indexed_matches_reference(&library, "roadmap", &default, "notes edit title");
+
+    append_jsonl(
+        &library.transcript_path(&meeting.id).unwrap(),
+        &[LogLine::Upsert {
+            utterance: Utterance {
+                id: "u2".into(),
+                text: "josé will own the Straße migration".into(),
+                is_final: true,
+                ..Utterance::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert_indexed_matches_reference(&library, "migration", &default, "transcript append");
+    assert_indexed_matches_reference(&library, "strasse", &default, "transcript append folded");
+    assert_indexed_matches_reference(&library, "launch", &default, "transcript old line");
+
+    note.title = "Capital review".into();
+    note.tags = vec!["finance".into(), "roadmap".into()];
+    library.save(&note).unwrap();
+    assert_indexed_matches_reference(&library, "capital review", &default, "rename");
+    assert_indexed_matches_reference(&library, "finance", &default, "tag change");
+
+    library.trash(&meeting.id, t(3, 9)).unwrap();
+    assert_indexed_matches_reference(&library, "weekly", &default, "trash excludes");
+    let with_trash = SearchOptions {
+        include_trashed: true,
+        ..SearchOptions::default()
+    };
+    assert_indexed_matches_reference(&library, "weekly", &with_trash, "trash includes");
+    let meetings = SearchOptions {
+        kind: Some(DocKind::Meeting),
+        include_trashed: true,
+        ..SearchOptions::default()
+    };
+    assert_indexed_matches_reference(&library, "launch", &meetings, "kind filter");
+    library.restore(&meeting.id).unwrap();
+    assert_indexed_matches_reference(&library, "weekly", &default, "restore");
+
+    std::fs::write(
+        library.doc_dir(&note.id).unwrap().join(NOTES_FILE),
+        r#"{"type":"doc","content":[{"type":"text","text":"External zebra addendum"}]}"#,
+    )
+    .unwrap();
+    library.refresh().unwrap();
+    assert_indexed_matches_reference(&library, "zebra", &default, "external notes edit");
+
+    std::fs::write(
+        library.transcript_path(&meeting.id).unwrap(),
+        "{\"utterance\":{\"text\":\"external nebula mention\"}}\n",
+    )
+    .unwrap();
+    library.refresh().unwrap();
+    assert_indexed_matches_reference(&library, "nebula", &default, "external transcript rewrite");
+    assert_indexed_matches_reference(&library, "launch", &default, "external transcript removed");
+
+    let mut meta = library.load(&note.id).unwrap();
+    meta.title = "External comet title".into();
+    std::fs::write(
+        library.doc_dir(&note.id).unwrap().join(DOC_FILE),
+        serde_json::to_vec_pretty(&meta).unwrap(),
+    )
+    .unwrap();
+    library.refresh().unwrap();
+    assert_indexed_matches_reference(&library, "comet", &default, "external doc.json edit");
+    assert_indexed_matches_reference(&library, "roadmap", &default, "external doc.json old title");
+
+    let external_id = "20261120T100000000Z-ext001";
+    let external_dir = root.join(external_id);
+    std::fs::create_dir_all(&external_dir).unwrap();
+    let external = DocMeta::new(external_id.to_string(), DocKind::Note, t(20, 10));
+    let mut external = external;
+    external.title = "External quasar document".into();
+    std::fs::write(
+        external_dir.join(DOC_FILE),
+        serde_json::to_vec_pretty(&external).unwrap(),
+    )
+    .unwrap();
+    assert_indexed_matches_reference(&library, "quasar", &default, "external new dir");
+    std::fs::remove_dir_all(&external_dir).unwrap();
+    assert_indexed_matches_reference(&library, "quasar", &default, "external deleted dir");
+
+    let cache_path = library
+        .doc_dir(&note.id)
+        .unwrap()
+        .join(".search/notes.cache");
+    assert!(cache_path.exists());
+    std::fs::write(&cache_path, b"corrupted sidecar").unwrap();
+    assert_indexed_matches_reference(&library, "external zebra", &default, "corrupt sidecar");
+    assert_ne!(std::fs::read(&cache_path).unwrap(), b"corrupted sidecar");
+
+    library.delete_permanently(&meeting.id).unwrap();
+    assert_indexed_matches_reference(&library, "weekly", &default, "delete");
+    assert_indexed_matches_reference(&library, "nebula", &default, "delete transcript");
+    assert_indexed_matches_reference(&library, "roadmap", &default, "delete keeps others");
+    let listed = library.list(&ListFilter::default()).unwrap();
+    assert_eq!(listed.docs.len(), 1);
+    assert_eq!(listed.docs[0].id, note.id);
+
+    drop(library);
+    std::fs::write(root.join(".search-index"), b"not an index at all").unwrap();
+    let reopened = Library::open(&root).unwrap();
+    let fallback_metrics =
+        assert_matches_reference(&reopened, "roadmap", &default, "corrupt index fallback");
+    assert!(!fallback_metrics.indexed || reopened.index_ready());
+    assert!(reopened.wait_for_index(std::time::Duration::from_secs(30)));
+    assert_indexed_matches_reference(&reopened, "roadmap", &default, "corrupt index rebuilt");
+    assert_indexed_matches_reference(
+        &reopened,
+        "capital",
+        &default,
+        "corrupt index rebuilt notes",
+    );
+    drop(reopened);
+
+    std::fs::write(root.join(".search-catalog"), b"corrupt catalog").unwrap();
+    let recovered = Library::open(&root).unwrap();
+    let listed = recovered.list(&ListFilter::default()).unwrap();
+    assert_eq!(listed.docs.len(), 1);
+    assert_eq!(listed.docs[0].id, note.id);
+    assert!(recovered.wait_for_index(std::time::Duration::from_secs(30)));
+    assert_indexed_matches_reference(&recovered, "capital review", &default, "rebuilt catalog");
+    let _ = dir;
+}
+
+#[test]
+fn listing_persists_broken_entries_and_reopen_matches_scan() {
+    let (dir, library) = lib();
+    let note = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    let root = library.root().to_path_buf();
+    std::fs::create_dir_all(root.join("broken-json")).unwrap();
+    std::fs::write(root.join("broken-json").join(DOC_FILE), "{ nope").unwrap();
+    std::fs::create_dir_all(root.join("empty-folder")).unwrap();
+    let listing = library.list(&ListFilter::default()).unwrap();
+    assert_eq!(listing.docs.len(), 1);
+    assert_eq!(listing.docs[0].id, note.id);
+    let broken: Vec<&str> = listing.broken.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(broken, vec!["broken-json", "empty-folder"]);
+    drop(library);
+    let reopened = Library::open(&root).unwrap();
+    let again = reopened.list(&ListFilter::default()).unwrap();
+    assert_eq!(again.docs, listing.docs);
+    assert_eq!(again.broken, listing.broken);
+    let _ = dir;
+}
+
+#[test]
+fn search_cancellation_stops_loops() {
+    let (_dir, library) = lib();
+    for i in 0..30u64 {
+        let mut meta = library
+            .create(DocKind::Note, t(1, 0) + Duration::minutes(i as i64), i)
+            .unwrap();
+        meta.title = format!("Cancellation document {i}");
+        library.save(&meta).unwrap();
+        library
+            .write_notes(&meta.id, r#"{"type":"text","text":"needle in every note"}"#)
+            .unwrap();
+    }
+    assert!(library.wait_for_index(std::time::Duration::from_secs(30)));
+    let options = SearchOptions::default();
+    assert!(
+        library
+            .search_with_cancel("needle", &options, || true)
+            .unwrap()
+            .is_empty()
+    );
+    let calls = std::cell::Cell::new(0usize);
+    let result = library
+        .search_with_cancel("needle", &options, || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next > 2
+        })
+        .unwrap();
+    assert!(result.is_empty());
+    assert!(
+        calls.get() < 10,
+        "cancellation stopped early: {}",
+        calls.get()
+    );
+    let scan_calls = std::cell::Cell::new(0usize);
+    let needle = crate::text::fold_query("needle");
+    let scan = library
+        .search_scan(
+            &needle,
+            &options,
+            &|| {
+                let next = scan_calls.get() + 1;
+                scan_calls.set(next);
+                next > 2
+            },
+            &mut SearchMetrics::default(),
+        )
+        .unwrap();
+    assert!(scan.is_empty());
+    assert!(
+        scan_calls.get() < 10,
+        "scan cancellation stopped early: {}",
+        scan_calls.get()
+    );
+    let ready = library.search("needle", &options).unwrap();
+    assert!(!ready.is_empty());
+}
+
+#[derive(Default)]
+struct LegacyMetrics {
+    doc_json_parsed: usize,
+    notes_parsed: usize,
+    transcript_lines_parsed: usize,
+    bytes_read: u64,
+}
+
+fn legacy_search_doc(
+    root: &std::path::Path,
+    meta: &DocMeta,
+    needle: &[char],
+    floor: Option<u32>,
+    metrics: &mut LegacyMetrics,
+) -> Option<SearchHit> {
+    let wanted = |score: u32| floor.is_none_or(|floor| score > floor);
+    let hit = |field, score, text: &str, (start, end): (usize, usize)| SearchHit {
+        id: meta.id.clone(),
+        kind: meta.kind.clone(),
+        title: meta.title.clone(),
+        field,
+        snippet: snippet(text, start, end, 40),
+        score,
+        sort_time: meta.sort_time(),
+    };
+    if wanted(TITLE_SCORE)
+        && let Some(range) = find_ci(&meta.title, needle)
+    {
+        let score = if range.0 == 0 {
+            BEST_SCORE
+        } else {
+            TITLE_SCORE
+        };
+        if wanted(score) {
+            return Some(hit(SearchField::Title, score, &meta.title, range));
+        }
+    }
+    if wanted(TAG_SCORE) {
+        for tag in &meta.tags {
+            if let Some(range) = find_ci(tag, needle) {
+                return Some(hit(SearchField::Title, TAG_SCORE, tag, range));
+            }
+        }
+    }
+    if wanted(NOTES_SCORE) {
+        let path = root.join(&meta.id).join(NOTES_FILE);
+        if let Ok(notes) = std::fs::read_to_string(&path) {
+            metrics.bytes_read += notes.len() as u64;
+            metrics.notes_parsed += 1;
+            let text = notes_text(&notes);
+            if let Some(range) = find_ci(&text, needle) {
+                return Some(hit(SearchField::Notes, NOTES_SCORE, &text, range));
+            }
+        }
+    }
+    if wanted(TRANSCRIPT_SCORE) && meta.kind == DocKind::Meeting {
+        let path = root.join(&meta.id).join(TRANSCRIPT_FILE);
+        let Ok(file) = std::fs::File::open(path) else {
+            return None;
+        };
+        for chunk in std::io::BufReader::new(file)
+            .split(b'\n')
+            .map_while(|chunk| chunk.ok())
+        {
+            metrics.bytes_read += chunk.len() as u64 + 1;
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&chunk) else {
+                continue;
+            };
+            metrics.transcript_lines_parsed += 1;
+            let text = value
+                .pointer("/utterance/text")
+                .or_else(|| value.get("text"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if let Some(range) = find_ci(text, needle) {
+                return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+            }
+        }
+    }
+    None
+}
+
+fn legacy_search(
+    root: &std::path::Path,
+    query: &str,
+    options: &SearchOptions,
+) -> (Vec<SearchHit>, LegacyMetrics) {
+    let needle = crate::text::fold_query(query);
+    let mut metrics = LegacyMetrics::default();
+    if needle.is_empty() || options.limit == 0 {
+        return (Vec::new(), metrics);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_valid_id(name))
+        .collect();
+    names.sort();
+    let mut docs: Vec<DocMeta> = Vec::new();
+    for name in names {
+        let Ok(bytes) = std::fs::read(root.join(&name).join(DOC_FILE)) else {
+            continue;
+        };
+        metrics.bytes_read += bytes.len() as u64;
+        metrics.doc_json_parsed += 1;
+        let Ok(mut meta) = serde_json::from_slice::<DocMeta>(&bytes) else {
+            continue;
+        };
+        meta.id = name;
+        if options.kind.as_ref().is_some_and(|kind| *kind != meta.kind) {
+            continue;
+        }
+        if !options.include_trashed && meta.is_trashed() {
+            continue;
+        }
+        docs.push(meta);
+    }
+    docs.sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
+    let mut kept: std::collections::BinaryHeap<Reverse<Ranked>> =
+        std::collections::BinaryHeap::new();
+    for meta in docs {
+        let floor = (kept.len() >= options.limit)
+            .then(|| kept.peek().map(|worst| worst.0.0.score))
+            .flatten();
+        if floor.is_some_and(|floor| floor >= BEST_SCORE) {
+            break;
+        }
+        if let Some(hit) = legacy_search_doc(root, &meta, &needle, floor, &mut metrics) {
+            kept.push(Reverse(Ranked(hit)));
+            if kept.len() > options.limit {
+                kept.pop();
+            }
+        }
+    }
+    let mut hits: Vec<SearchHit> = kept.into_iter().map(|ranked| ranked.0.0).collect();
+    hits.sort_by(|a, b| rank(b, a));
+    (hits, metrics)
+}
+
+fn bench_vocab() -> Vec<String> {
+    let mut words: Vec<String> = [
+        "the",
+        "and",
+        "of",
+        "to",
+        "in",
+        "for",
+        "with",
+        "on",
+        "that",
+        "we",
+        "roadmap",
+        "budget",
+        "launch",
+        "meeting",
+        "notes",
+        "action",
+        "item",
+        "review",
+        "weekly",
+        "status",
+        "owner",
+        "decision",
+        "deadline",
+        "customer",
+        "product",
+        "team",
+        "release",
+        "design",
+        "engineer",
+        "research",
+        "feedback",
+        "market",
+        "growth",
+        "pricing",
+        "metrics",
+        "revenue",
+        "cost",
+        "hire",
+        "schedule",
+        "demo",
+        "prototype",
+        "testing",
+        "rollout",
+        "support",
+        "incident",
+        "quality",
+        "scope",
+        "risk",
+        "draft",
+        "proposal",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let onsets = [
+        "b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "z",
+        "st", "tr", "br", "ch", "sh", "gr", "fl", "dr", "cl", "pl", "sp", "cr",
+    ];
+    let vowels = ["a", "e", "i", "o", "u", "ai", "ea", "io", "ou", "ia", "au"];
+    let codas = [
+        "", "n", "r", "t", "s", "l", "m", "d", "ck", "nt", "st", "ng", "le", "er", "al", "en",
+    ];
+    let mut rng = TestRng(0x0bad_c0de_1357_9bdf);
+    while words.len() < 1_600 {
+        let syllables = 1 + rng.below(2);
+        let mut word = String::new();
+        for _ in 0..syllables {
+            word.push_str(rng.pick(&onsets));
+            word.push_str(rng.pick(&vowels));
+        }
+        word.push_str(rng.pick(&codas));
+        if word.len() >= 4 && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    words
+}
+
+fn bench_pick_word<'a>(rng: &mut TestRng, vocab: &'a [String]) -> &'a str {
+    let bucket = rng.below(100);
+    let index = if bucket < 45 {
+        rng.below(40)
+    } else if bucket < 75 {
+        rng.below(350)
+    } else {
+        rng.below(vocab.len())
+    };
+    &vocab[index]
+}
+
+fn bench_text(
+    rng: &mut TestRng,
+    target_bytes: usize,
+    special: &[&str],
+    vocab: &[String],
+) -> String {
+    let mut out = String::with_capacity(target_bytes + 64);
+    for token in special {
+        out.push_str(token);
+        out.push(' ');
+    }
+    let mut word_index = 0usize;
+    while out.len() < target_bytes {
+        out.push_str(bench_pick_word(rng, vocab));
+        word_index += 1;
+        if word_index.is_multiple_of(17) {
+            out.push_str(". ");
+        } else {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+fn bench_transcript(
+    rng: &mut TestRng,
+    target_bytes: usize,
+    special: &[&str],
+    vocab: &[String],
+) -> String {
+    let mut out = String::with_capacity(target_bytes + 256);
+    let mut line = 0usize;
+    let mut special_index = 0usize;
+    while out.len() < target_bytes {
+        let text = if let Some(token) = special.get(special_index).filter(|_| line % 5 == 2) {
+            special_index += 1;
+            let split = rng.below(3);
+            if split == 0 && token.len() > 3 {
+                format!(
+                    "{} {} {}",
+                    token.get(..3).unwrap_or(token),
+                    token.get(3..).unwrap_or(""),
+                    bench_text(rng, 80, &[], vocab)
+                )
+            } else {
+                format!("{} {}", token, bench_text(rng, 80, &[], vocab))
+            }
+        } else {
+            let size = 70 + rng.below(90);
+            bench_text(rng, size, &[], vocab)
+        };
+        out.push_str(
+            &serde_json::json!({
+                "op": "upsert",
+                "utterance": {"id": format!("u{line}"), "text": text}
+            })
+            .to_string(),
+        );
+        out.push('\n');
+        line += 1;
+    }
+    out
+}
+
+#[test]
+#[ignore = "benchmark: 5000-doc search index"]
+fn search_index_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("documents");
+    std::fs::create_dir_all(&root).unwrap();
+    let generation_start = std::time::Instant::now();
+    let mut rng = TestRng(0x1234_5678_9abc_def0);
+    let vocab = bench_vocab();
+    let mut corpus_bytes = 0u64;
+    for i in 0..5_000u64 {
+        let is_note = i % 2 == 0;
+        let kind = if is_note {
+            DocKind::Note
+        } else {
+            DocKind::Meeting
+        };
+        let created = t(1, 0) + Duration::minutes(i as i64);
+        let mut meta = DocMeta::new(new_id(created, i), kind, created);
+        let first_word = bench_pick_word(&mut rng, &vocab).to_string();
+        let second_word = bench_pick_word(&mut rng, &vocab).to_string();
+        meta.title = if i == 4_998 {
+            "Quasar follow-up".to_string()
+        } else {
+            format!("{first_word} {second_word} {i}")
+        };
+        meta.tags = if i % 31 == 0 {
+            vec!["planning".to_string(), "roadmap".to_string()]
+        } else {
+            vec![first_word]
+        };
+        let doc_dir = root.join(&meta.id);
+        std::fs::create_dir_all(&doc_dir).unwrap();
+        let doc_bytes = serde_json::to_vec(&meta).unwrap();
+        corpus_bytes += doc_bytes.len() as u64;
+        std::fs::write(doc_dir.join(DOC_FILE), doc_bytes).unwrap();
+        if is_note {
+            let target = 10_000 + ((i as usize * 7919) % 50_001);
+            let mut specials: Vec<&str> = Vec::new();
+            if i == 18 || i == 2_400 {
+                specials.push("quasar");
+            }
+            if i == 42 || i == 1_200 || i == 3_600 {
+                specials.push("José Álvarez");
+            }
+            if i == 78 || i == 1_600 || i == 3_400 {
+                specials.push("Straße");
+            }
+            if i == 300 || i == 1_500 || i == 3_200 || i == 4_200 {
+                specials.push("quarterly planning sync");
+            }
+            if i == 500 || i == 1_100 || i == 2_200 {
+                specials.push("Q1");
+            }
+            let text = bench_text(&mut rng, target, &specials, &vocab);
+            let encoded = serde_json::to_string(&text).unwrap();
+            let notes = format!(
+                r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":{encoded}}}]}}]}}"#
+            );
+            corpus_bytes += notes.len() as u64;
+            std::fs::write(doc_dir.join(NOTES_FILE), notes).unwrap();
+        } else {
+            let target = 20_000 + ((i as usize * 6151) % 20_001);
+            let mut specials: Vec<&str> = Vec::new();
+            if i == 23 || i == 2_099 {
+                specials.push("zephyr");
+            }
+            if i == 777 || i == 1_501 || i == 3_501 {
+                specials.push("José Álvarez");
+            }
+            if i == 1_001 || i == 1_701 || i == 3_301 {
+                specials.push("Straße");
+            }
+            if i == 301 || i == 1_201 || i == 2_001 || i == 4_001 {
+                specials.push("quarterly planning sync");
+            }
+            if i == 401 || i == 901 || i == 2_501 {
+                specials.push("Q1");
+            }
+            let transcript = bench_transcript(&mut rng, target, &specials, &vocab);
+            corpus_bytes += transcript.len() as u64;
+            std::fs::write(doc_dir.join(TRANSCRIPT_FILE), transcript).unwrap();
+        }
+    }
+    let generation_ms = generation_start.elapsed().as_secs_f64() * 1000.0;
+
+    let cold_start = std::time::Instant::now();
+    let library = Library::open(&root).unwrap();
+    let open_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+    assert!(library.wait_for_index(std::time::Duration::from_secs(240)));
+    let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+    let catalog_bytes = std::fs::metadata(root.join(".search-catalog")).map_or(0, |m| m.len());
+    let index_bytes = std::fs::metadata(root.join(".search-index")).map_or(0, |m| m.len());
+    let mut sidecar_bytes = 0u64;
+    for entry in std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+    {
+        let side = entry.path().join(".search");
+        if let Ok(files) = std::fs::read_dir(&side) {
+            for file in files.filter_map(|file| file.ok()) {
+                sidecar_bytes += file.metadata().map_or(0, |meta| meta.len());
+            }
+        }
+    }
+    println!(
+        "BENCH corpus docs=5000 corpus_bytes={corpus_bytes} ({:.1} MiB) generation_ms={generation_ms:.1}",
+        corpus_bytes as f64 / (1024.0 * 1024.0)
+    );
+    println!(
+        "BENCH cold open_ms={open_ms:.1} index_ready_ms={cold_ms:.1} catalog_bytes={catalog_bytes} index_bytes={index_bytes} sidecars_bytes={sidecar_bytes}"
+    );
+
+    let queries = [
+        ("rare-note", "quasar"),
+        ("rare-transcript", "zephyr"),
+        ("accented", "jose alvarez"),
+        ("folded-sharp-s", "strasse"),
+        ("phrase", "quarterly planning sync"),
+        ("prefix", "quarterly pl"),
+        ("short-bigram", "q1"),
+        ("common-word", "the"),
+        ("single-char", "q"),
+        ("absent", "xylophoniczzz"),
+    ];
+    let options = SearchOptions {
+        limit: 50,
+        ..SearchOptions::default()
+    };
+    let mut total_before_ms = 0.0f64;
+    let mut total_after_first_us = 0.0f64;
+    let mut total_after_median_us = 0.0f64;
+    for (label, query) in queries {
+        let before_start = std::time::Instant::now();
+        let (legacy_hits, legacy_metrics) = legacy_search(&root, query, &options);
+        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+
+        let after_first_start = std::time::Instant::now();
+        let (after_hits, after_metrics) = library.search_with_metrics(query, &options).unwrap();
+        let after_first_us = after_first_start.elapsed().as_secs_f64() * 1_000_000.0;
+        assert_eq!(after_hits, legacy_hits, "mismatch for {label} {query:?}");
+        assert!(after_metrics.indexed);
+
+        let mut samples = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let start = std::time::Instant::now();
+            let (hits, metrics) = library.search_with_metrics(query, &options).unwrap();
+            samples.push(start.elapsed().as_nanos() as u64);
+            assert_eq!(hits, legacy_hits);
+            assert!(metrics.indexed);
+        }
+        samples.sort_unstable();
+        let median_ns = samples[samples.len() / 2];
+        println!(
+            "BENCH query={label:<17} q={query:<21} hits={:<3} before_ms={before_ms:8.2} after_first_us={after_first_us:10.1} after_warm_us={:7.1} first_speedup={:10.1}x warm_speedup={:12.1}x legacy_docs={} legacy_bytes={} after_docs_parsed={} after_source_bytes={} after_sidecar_bytes={} after_postings={} candidates={}",
+            after_hits.len(),
+            median_ns as f64 / 1000.0,
+            before_ms * 1000.0 / after_first_us,
+            before_ms * 1000.0 / (median_ns as f64 / 1000.0),
+            legacy_metrics.doc_json_parsed + legacy_metrics.notes_parsed,
+            legacy_metrics.bytes_read,
+            after_metrics.docs_parsed,
+            after_metrics.source_bytes_read,
+            after_metrics.sidecar_bytes_read,
+            after_metrics.postings_decoded,
+            after_metrics.candidates_verified,
+        );
+        total_before_ms += before_ms;
+        total_after_first_us += after_first_us;
+        total_after_median_us += median_ns as f64 / 1000.0;
+    }
+    println!(
+        "BENCH total before_ms={total_before_ms:.1} after_first_sum_us={total_after_first_us:.1} after_warm_sum_us={total_after_median_us:.1} aggregate_first_speedup={:.1}x aggregate_warm_speedup={:.1}x",
+        total_before_ms * 1000.0 / total_after_first_us,
+        total_before_ms * 1000.0 / total_after_median_us
+    );
+}

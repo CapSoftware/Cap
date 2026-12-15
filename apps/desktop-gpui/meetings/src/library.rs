@@ -1,10 +1,12 @@
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -12,11 +14,16 @@ use serde_json::Value;
 
 use crate::serde_util::{lenient, lenient_option};
 use crate::session::StopReason;
-use crate::text::{find_ci, fold_query, snippet};
+use crate::text::{find_ci, snippet};
 use crate::transcript::Source;
 
+mod cache;
+mod catalog;
+mod search_index;
 #[cfg(test)]
 mod tests;
+
+pub use search_index::SearchMetrics;
 
 pub const DOC_FILE: &str = "doc.json";
 pub const NOTES_FILE: &str = "notes.json";
@@ -390,9 +397,16 @@ pub struct TitleHint<'a> {
     pub local_start: Option<NaiveDateTime>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Library {
     root: PathBuf,
+    shared: Arc<search_index::Shared>,
+}
+
+impl fmt::Debug for Library {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Library").field("root", &self.root).finish()
+    }
 }
 
 static META_LOCK: Mutex<()> = Mutex::new(());
@@ -403,6 +417,10 @@ static META_LOCK: Mutex<()> = Mutex::new(());
 /// never call a [`Library`] method that saves while holding it.
 pub fn lock_meta() -> MutexGuard<'static, ()> {
     META_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn notify_transcript_appended(path: &Path) {
+    search_index::notify_transcript_appended(path);
 }
 
 impl Library {
@@ -417,7 +435,8 @@ impl Library {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700));
         }
-        Ok(Self { root })
+        let shared = search_index::open_shared(&root)?;
+        Ok(Self { root, shared })
     }
 
     pub fn root(&self) -> &Path {
@@ -486,20 +505,20 @@ impl Library {
         let dir = self.doc_dir(&meta.id)?;
         fs::create_dir_all(&dir)?;
         let path = dir.join(DOC_FILE);
-        let bytes = if meta.extra.contains_key(DAMAGED_KEY) {
+        let mut stored = meta.clone();
+        if stored.extra.contains_key(DAMAGED_KEY) {
             // The first save of a recovered doc keeps the unreadable details
             // next to it, once, so nothing that was on disk is lost.
             let kept = dir.join(DAMAGED_DOC_FILE);
             if path.exists() && !kept.exists() {
                 fs::copy(&path, &kept)?;
             }
-            let mut clean = meta.clone();
-            clean.extra.remove(DAMAGED_KEY);
-            serde_json::to_vec_pretty(&clean)?
-        } else {
-            serde_json::to_vec_pretty(meta)?
-        };
+            stored.extra.remove(DAMAGED_KEY);
+        }
+        let bytes = serde_json::to_vec_pretty(&stored)?;
         atomic_write(&path, &bytes)?;
+        let stamp = catalog::Stamp::of(&path).ok().flatten();
+        search_index::on_doc_saved(&self.shared, &stored.id, &stored, stamp);
         Ok(())
     }
 
@@ -548,24 +567,7 @@ impl Library {
     }
 
     pub fn list(&self, filter: &ListFilter) -> Result<Listing> {
-        let mut listing = Listing::default();
-        for name in self.doc_names()? {
-            match self.load(&name) {
-                Ok(meta) => {
-                    if filter.matches(&meta) {
-                        listing.docs.push(meta);
-                    }
-                }
-                Err(e) => listing.broken.push(BrokenEntry {
-                    name,
-                    error: e.to_string(),
-                }),
-            }
-        }
-        listing
-            .docs
-            .sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
-        Ok(listing)
+        search_index::list(self, filter)
     }
 
     pub fn trash(&self, id: &str, now: DateTime<Utc>) -> Result<DocMeta> {
@@ -590,8 +592,14 @@ impl Library {
     pub fn delete_permanently(&self, id: &str) -> Result<()> {
         let dir = self.doc_dir(id)?;
         match fs::remove_dir_all(&dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(()) => {
+                search_index::on_deleted(&self.shared, id);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                search_index::on_deleted(&self.shared, id);
+                Ok(())
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -896,7 +904,54 @@ impl Library {
     }
 
     pub fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<SearchHit>> {
-        let needle = fold_query(query);
+        self.search_with_cancel(query, options, || false)
+    }
+
+    pub fn search_with_cancel(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<SearchHit>> {
+        search_index::search(self, query, options, &cancelled)
+    }
+
+    pub fn search_with_metrics(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+    ) -> Result<(Vec<SearchHit>, SearchMetrics)> {
+        self.search_with_metrics_cancel(query, options, || false)
+    }
+
+    pub fn search_with_metrics_cancel(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Vec<SearchHit>, SearchMetrics)> {
+        search_index::search_with_metrics(self, query, options, &cancelled)
+    }
+
+    pub fn refresh(&self) -> Result<()> {
+        search_index::refresh(&self.shared)
+    }
+
+    pub fn wait_for_index(&self, timeout: Duration) -> bool {
+        search_index::wait_for_index(&self.shared, timeout)
+    }
+
+    pub fn index_ready(&self) -> bool {
+        search_index::index_ready(&self.shared)
+    }
+
+    fn search_scan(
+        &self,
+        needle: &[char],
+        options: &SearchOptions,
+        cancelled: &dyn Fn() -> bool,
+        metrics: &mut SearchMetrics,
+    ) -> Result<Vec<SearchHit>> {
         if needle.is_empty() || options.limit == 0 {
             return Ok(Vec::new());
         }
@@ -911,17 +966,23 @@ impl Library {
         })?;
         let mut kept: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
         for meta in listing.docs {
+            if cancelled() {
+                return Ok(Vec::new());
+            }
             let floor = (kept.len() >= options.limit)
                 .then(|| kept.peek().map(|worst| worst.0.0.score))
                 .flatten();
             if floor.is_some_and(|floor| floor >= BEST_SCORE) {
                 break;
             }
-            if let Some(hit) = self.search_doc(&meta, &needle, floor) {
+            if let Some(hit) = self.search_doc(&meta, needle, floor, cancelled, metrics) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
                 }
+            }
+            if cancelled() {
+                return Ok(Vec::new());
             }
         }
         let mut hits: Vec<SearchHit> = kept.into_iter().map(|r| r.0.0).collect();
@@ -929,7 +990,14 @@ impl Library {
         Ok(hits)
     }
 
-    fn search_doc(&self, meta: &DocMeta, needle: &[char], floor: Option<u32>) -> Option<SearchHit> {
+    fn search_doc(
+        &self,
+        meta: &DocMeta,
+        needle: &[char],
+        floor: Option<u32>,
+        cancelled: &dyn Fn() -> bool,
+        metrics: &mut SearchMetrics,
+    ) -> Option<SearchHit> {
         // Documents arrive newest first, so a hit that only ties the worst kept score loses on
         // recency and fields that cannot beat the floor are never read.
         let wanted = |score: u32| floor.is_none_or(|floor| score > floor);
@@ -962,8 +1030,11 @@ impl Library {
             }
         }
         if wanted(NOTES_SCORE)
-            && let Ok(Some(notes)) = self.read_notes(&meta.id)
+            && let Ok(dir) = self.doc_dir(&meta.id)
+            && let Ok(notes) = fs::read_to_string(dir.join(NOTES_FILE))
         {
+            metrics.source_bytes_read += notes.len() as u64;
+            metrics.docs_parsed += 1;
             let text = notes_text(&notes);
             if let Some(range) = find_ci(&text, needle) {
                 return Some(hit(SearchField::Notes, NOTES_SCORE, &text, range));
@@ -972,13 +1043,18 @@ impl Library {
         if wanted(TRANSCRIPT_SCORE) && meta.kind == DocKind::Meeting {
             let path = self.transcript_path(&meta.id).ok()?;
             let file = File::open(path).ok()?;
-            for chunk in BufReader::new(file).split(b'\n') {
+            for (line_index, chunk) in BufReader::new(file).split(b'\n').enumerate() {
+                if line_index % 64 == 0 && cancelled() {
+                    return None;
+                }
                 let Ok(chunk) = chunk else {
                     break;
                 };
+                metrics.source_bytes_read += chunk.len() as u64 + 1;
                 let Ok(value) = serde_json::from_slice::<Value>(&chunk) else {
                     continue;
                 };
+                metrics.docs_parsed += 1;
                 let text = value
                     .pointer("/utterance/text")
                     .or_else(|| value.get("text"))
@@ -990,17 +1066,6 @@ impl Library {
             }
         }
         None
-    }
-
-    fn doc_names(&self) -> Result<Vec<String>> {
-        let mut names: Vec<String> = fs::read_dir(&self.root)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| is_valid_id(n))
-            .collect();
-        names.sort();
-        Ok(names)
     }
 
     fn read_payload(&self, id: &str, file: &str) -> Result<Option<String>> {
@@ -1018,6 +1083,9 @@ impl Library {
             return Err(LibraryError::NotFound(id.to_string()));
         }
         atomic_write(&dir.join(file), json.as_bytes())?;
+        if file == NOTES_FILE {
+            search_index::on_notes_written(&self.shared, id, json);
+        }
         Ok(())
     }
 
