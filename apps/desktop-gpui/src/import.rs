@@ -2975,8 +2975,13 @@ fn keyframes_within(
     };
     let mut last_keyframe = None;
     let mut end = None;
-    for (stream, packet) in input.packets() {
-        if check_editor_import_cancelled(project_path, cancelled).is_err() {
+    for (read, (stream, packet)) in input.packets().enumerate() {
+        // Library imports have no flag; deleting the bundle is how they cancel.
+        if check_editor_import_cancelled(project_path, cancelled).is_err()
+            || (cancelled.is_none()
+                && read.is_multiple_of(64)
+                && !check_project_exists(project_path))
+        {
             return false;
         }
         if stream.index() != stream_index {
@@ -5154,7 +5159,7 @@ mod tests {
             let raw = &*stream.parameters().as_ptr();
             (raw.width as u32, raw.height as u32)
         };
-        h264_stream_copy_eligible(path, &stream, size, fps, path, None)
+        h264_stream_copy_eligible(path, &stream, size, fps, path.parent().unwrap(), None)
     }
 
     fn video_packet_data(path: &Path) -> Vec<Vec<u8>> {
@@ -5261,6 +5266,27 @@ mod tests {
         assert_eq!(video_packet_data(&strict_copy), video_packet_data(&source));
         let duration = media_duration(&copied).unwrap().as_secs_f64();
         assert!((duration - 2.0).abs() < 0.01, "{duration}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_bundle_stops_a_library_import_keyframe_scan() {
+        let root = temp_dir("scan-cancel");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let input = avformat::input(&source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base) = (stream.index(), stream.time_base());
+        drop(input);
+
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(keyframes_within(
+            &source, index, time_base, 1.1, &root, None
+        ));
+        std::fs::remove_file(root.join("recording-meta.json")).unwrap();
+        assert!(!keyframes_within(
+            &source, index, time_base, 1.1, &root, None
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
