@@ -1140,7 +1140,6 @@ dependencies = [
 name = "cap-api"
 version = "0.0.0"
 dependencies = [
- "reqwest",
  "workspace-hack",
 ]
 
@@ -1171,7 +1170,6 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
- "thiserror 1.0.69",
  "tokio",
  "tracing",
  "uuid",
@@ -1230,7 +1228,6 @@ dependencies = [
  "cidre",
  "libc",
  "libloading 0.9.0",
- "ndarray 0.16.1",
  "ort",
  "tokio",
  "tracing",
@@ -1292,7 +1289,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "specta",
  "tempfile",
  "toml_edit 0.23.10+spec-1.0.0",
  "windows-sys 0.59.0",
@@ -1416,7 +1412,6 @@ dependencies = [
  "imgref",
  "rgb",
  "thiserror 1.0.69",
- "tracing",
  "workspace-hack",
 ]
 
@@ -1427,7 +1422,6 @@ dependencies = [
  "cap-d3d-adapter",
  "cap-media-info",
  "clap",
- "futures",
  "scap-direct3d",
  "scap-targets",
  "thiserror 1.0.69",
@@ -1500,8 +1494,6 @@ dependencies = [
 name = "cap-frame-converter"
 version = "0.1.0"
 dependencies = [
- "cap-media-info",
- "crossbeam-channel",
  "ffmpeg-next",
  "flume",
  "parking_lot",
@@ -1527,10 +1519,7 @@ version = "0.1.0"
 dependencies = [
  "cap-media-info",
  "ffmpeg-next",
- "inquire",
  "thiserror 1.0.69",
- "tokio",
- "tracing-subscriber",
  "workspace-hack",
 ]
 
@@ -1548,11 +1537,8 @@ dependencies = [
 name = "cap-mediafoundation-ffmpeg"
 version = "0.1.0"
 dependencies = [
- "cap-media-info",
  "cap-mediafoundation-utils",
  "ffmpeg-next",
- "flume",
- "thiserror 1.0.69",
  "tracing",
  "windows 0.60.0",
  "windows-numerics 0.2.0",
@@ -1712,7 +1698,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tracing",
  "tracing-subscriber",
  "wgpu",
  "workspace-hack",
@@ -1803,7 +1788,6 @@ dependencies = [
  "cap-camera",
  "cap-editor",
  "cap-export",
- "cap-media-info",
  "cap-project",
  "cap-recording",
  "cap-rendering",
@@ -1817,18 +1801,15 @@ dependencies = [
  "indicatif",
  "kameo",
  "libc",
- "parking_lot",
  "scap-targets",
  "serde",
  "serde_json",
  "sysinfo 0.35.2",
  "tempfile",
- "thiserror 1.0.69",
  "tokio",
  "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
- "uuid",
  "windows 0.60.0",
  "workspace-hack",
 ]
@@ -1859,7 +1840,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-appender",
- "uuid",
  "windows 0.58.0",
  "windows-sys 0.52.0",
  "workspace-hack",
@@ -5346,21 +5326,6 @@ checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "ndarray"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "882ed72dce9365842bf196bdeedf5055305f11fc8c03dee7bb0194a6cad34841"
-dependencies = [
- "matrixmultiply",
- "num-complex",
- "num-integer",
- "num-traits",
- "portable-atomic",
- "portable-atomic-util",
- "rawpointer",
-]
-
-[[package]]
-name = "ndarray"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
@@ -6228,7 +6193,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7de3af33d24a745ffb8fab904b13478438d1cd52868e6f17735ef6e1f8bf133"
 dependencies = [
  "libloading 0.9.0",
- "ndarray 0.17.2",
+ "ndarray",
  "ort-sys",
  "smallvec",
  "tracing",
@@ -7622,12 +7587,10 @@ name = "scap-direct3d"
 version = "0.1.0"
 dependencies = [
  "cap-d3d-adapter",
- "scap-ffmpeg",
  "scap-targets",
  "thiserror 1.0.69",
  "tracing",
  "windows 0.60.0",
- "windows-numerics 0.2.0",
  "workspace-hack",
 ]
 
@@ -7639,8 +7602,6 @@ dependencies = [
  "cidre",
  "cpal",
  "ffmpeg-next",
- "futures",
- "scap-cpal",
  "scap-direct3d",
  "scap-screencapturekit",
  "scap-targets",
@@ -7654,9 +7615,6 @@ name = "scap-screencapturekit"
 version = "0.1.0"
 dependencies = [
  "cidre",
- "clap",
- "futures",
- "inquire",
  "objc2 0.6.2",
  "objc2-app-kit 0.3.1",
  "objc2-foundation 0.3.1",
@@ -11021,7 +10979,7 @@ dependencies = [
  "log",
  "memchr",
  "miniz_oxide",
- "ndarray 0.17.2",
+ "ndarray",
  "nom 7.1.3",
  "num-complex",
  "num-integer",

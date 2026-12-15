@@ -32,7 +32,6 @@ const CLI_BINARY_NAME: &str = "cap-cli.exe";
 const CLI_BINARY_NAME: &str = "cap-cli";
 
 #[derive(Clone, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CliInstallStatus {
     pub install_dir: String,
