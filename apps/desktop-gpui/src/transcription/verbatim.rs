@@ -578,9 +578,8 @@ mod tests {
         let rate = 16_000;
         for period in [rate / 400, rate / 60] {
             let mut samples = vec![0.0; rate / 25 + rate / 60];
-            for sample in samples.iter_mut().step_by(period) {
-                *sample = 1.0;
-            }
+            samples[0] = 1.0;
+            samples[period] = 1.0;
             assert_eq!(span_voicing(&samples, rate as u32, (0.0, 0.06)), Some(1.0));
         }
     }
