@@ -77,8 +77,6 @@ fn decode_background_rgba(
     }
 }
 
-/// Same rounding as `image::DynamicImage::resize`, so both scalers produce
-/// identical output dimensions.
 fn aspect_fit_dimensions(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
     let ratio = f64::min(
         f64::from(max_width) / f64::from(width),
@@ -296,8 +294,6 @@ impl BackgroundTextureCache {
         texture
     }
 
-    /// Starts decoding and uploading an image or wallpaper background in the
-    /// background so the first render finds it cached. Other sources are a no-op.
     pub fn prewarm(
         self: &Arc<Self>,
         device: wgpu::Device,
