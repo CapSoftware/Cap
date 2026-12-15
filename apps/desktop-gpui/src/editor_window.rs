@@ -14446,20 +14446,26 @@ impl EditorWindow {
         let playhead_x = timeline::playhead_offset(self.timeline_drawn, content_width);
         let ghost_x = timeline::ghost_offset(self.view, content_width);
         let (_, minimap_width) = timeline::minimap_bounds(viewport_width);
+        let minimap = timeline::render_minimap(
+            &theme,
+            &self.timeline,
+            self.view,
+            minimap_width,
+            self.total_duration(),
+        );
         layer
             // The minimap's 4px scroll indicator sits in the card's bottom
             // padding, under the last row rather than over it.
-            .child(
-                div()
-                    .id("timeline-minimap")
-                    .absolute()
-                    .bottom(px((TIMELINE_BOTTOM_PADDING - MINIMAP_HEIGHT) / 2.))
-                    .right(px(TIMELINE_PADDING))
-                    .w(px(minimap_width))
-                    .h(px(MINIMAP_HEIGHT))
-                    .when(
-                        live && self.total_duration() - self.view.transform.zoom > 0.01,
-                        |bar| {
+            .when_some(minimap, |layer, minimap| {
+                layer.child(
+                    div()
+                        .id("timeline-minimap")
+                        .absolute()
+                        .bottom(px((TIMELINE_BOTTOM_PADDING - MINIMAP_HEIGHT) / 2.))
+                        .right(px(TIMELINE_PADDING))
+                        .w(px(minimap_width))
+                        .h(px(MINIMAP_HEIGHT))
+                        .when(live, |bar| {
                             bar.cursor_pointer()
                                 .capture_any_mouse_down(cx.listener(Self::minimap_mouse_down))
                                 .on_mouse_move(cx.listener(|this, _, window, cx| {
@@ -14468,16 +14474,10 @@ impl EditorWindow {
                                         cx.stop_propagation();
                                     }
                                 }))
-                        },
-                    )
-                    .child(timeline::render_minimap(
-                        &theme,
-                        &self.timeline,
-                        self.view,
-                        minimap_width,
-                        self.total_duration(),
-                    )),
-            )
+                        })
+                        .child(minimap),
+                )
+            })
             // The hover ghost (`TL/index.tsx:1246-1278`). Drawn only
             // while paused and while the pointer is over the content
             // column.
