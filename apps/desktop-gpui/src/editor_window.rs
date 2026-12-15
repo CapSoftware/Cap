@@ -17155,7 +17155,7 @@ mod tests {
                 );
                 let mut captions = cap_project::CaptionsData::default();
                 captions.settings.enabled = true;
-                editor.project.captions = Some(captions);
+                editor.project.captions = Some(captions.into());
                 let mut keyboard = cap_project::KeyboardData::default();
                 keyboard.settings.enabled = true;
                 editor.project.keyboard = Some(keyboard);
@@ -17539,32 +17539,36 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn set_caption_timeline(editor: &mut EditorWindow, captions: &[(&str, f64, f64)]) {
-        editor.project.timeline = Some(TimelineConfiguration {
-            style_segments: Vec::new(),
-            image_segments: Vec::new(),
-            shape_segments: Vec::new(),
-            segments: Vec::new(),
-            transitions: Vec::new(),
-            zoom_segments: Vec::new(),
-            scene_segments: Vec::new(),
-            mask_segments: Vec::new(),
-            text_segments: Vec::new(),
-            caption_segments: captions
-                .iter()
-                .map(|(id, start, end)| {
-                    serde_json::from_value(serde_json::json!({
-                        "id": id,
-                        "start": start,
-                        "end": end,
-                        "text": format!("caption {id}"),
-                    }))
-                    .unwrap()
-                })
-                .collect(),
-            keyboard_segments: Vec::new(),
-            audio_segments: Vec::new(),
-            camera3d_segments: Vec::new(),
-        });
+        editor.project.timeline = Some(
+            TimelineConfiguration {
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                segments: Vec::new(),
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: captions
+                    .iter()
+                    .map(|(id, start, end)| {
+                        serde_json::from_value(serde_json::json!({
+                            "id": id,
+                            "start": start,
+                            "end": end,
+                            "text": format!("caption {id}"),
+                        }))
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+                keyboard_segments: Vec::new().into(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }
+            .into(),
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -17643,30 +17647,33 @@ mod tests {
             .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         editor.update_in(cx, |editor, _window, _cx| {
             let mut config = editor.project.clone();
-            config.timeline = Some(cap_project::TimelineConfiguration {
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                style_segments: vec![cap_project::StyleSegment {
-                    overrides: cap_project::StyleOverrides {
-                        background: Some(cap_project::BackgroundConfiguration {
-                            padding: 77.5,
+            config.timeline = Some(
+                cap_project::TimelineConfiguration {
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    style_segments: vec![cap_project::StyleSegment {
+                        overrides: cap_project::StyleOverrides {
+                            background: Some(cap_project::BackgroundConfiguration {
+                                padding: 77.5,
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }],
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            });
+                    }],
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            );
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
             let base_padding = editor.project.background.padding;
@@ -17699,30 +17706,33 @@ mod tests {
             .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         editor.update_in(cx, |editor, _window, _cx| {
             let mut config = editor.project.clone();
-            config.timeline = Some(cap_project::TimelineConfiguration {
-                segments: vec![cap_project::TimelineSegment::default(); 2_000],
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: Vec::new(),
-                keyboard_segments: Vec::new(),
-                audio_segments: Vec::new(),
-                style_segments: vec![cap_project::StyleSegment {
-                    overrides: cap_project::StyleOverrides {
-                        background: Some(cap_project::BackgroundConfiguration {
-                            padding: 77.5,
+            config.timeline = Some(
+                cap_project::TimelineConfiguration {
+                    segments: vec![cap_project::TimelineSegment::default(); 2_000],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new().into(),
+                    keyboard_segments: Vec::new().into(),
+                    audio_segments: Vec::new(),
+                    style_segments: vec![cap_project::StyleSegment {
+                        overrides: cap_project::StyleOverrides {
+                            background: Some(cap_project::BackgroundConfiguration {
+                                padding: 77.5,
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }],
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            });
+                    }],
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            );
             editor.project = config;
             editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
             editor.sidebar.tab = crate::editor_sidebar::SidebarTab::Background;
@@ -20352,37 +20362,42 @@ mod tests {
         ];
         editor.update_in(cx, |editor, window, cx| {
             editor.set_error("fields".into(), window, cx);
-            editor.project.timeline = Some(TimelineConfiguration {
-                style_segments: Vec::new(),
-                image_segments: Vec::new(),
-                shape_segments: Vec::new(),
-                segments: Vec::new(),
-                transitions: Vec::new(),
-                zoom_segments: Vec::new(),
-                scene_segments: Vec::new(),
-                mask_segments: Vec::new(),
-                text_segments: Vec::new(),
-                caption_segments: vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "caption",
-                        "start": 1.25,
-                        "end": 3.5,
-                        "text": "Hello",
-                    }))
-                    .unwrap(),
-                ],
-                keyboard_segments: vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": "keys",
-                        "start": 0.5,
-                        "end": 2.0,
-                        "displayText": "Cmd K",
-                    }))
-                    .unwrap(),
-                ],
-                audio_segments: Vec::new(),
-                camera3d_segments: Vec::new(),
-            });
+            editor.project.timeline = Some(
+                TimelineConfiguration {
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    segments: Vec::new(),
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id": "caption",
+                            "start": 1.25,
+                            "end": 3.5,
+                            "text": "Hello",
+                        }))
+                        .unwrap(),
+                    ]
+                    .into(),
+                    keyboard_segments: vec![
+                        serde_json::from_value(serde_json::json!({
+                            "id": "keys",
+                            "start": 0.5,
+                            "end": 2.0,
+                            "displayText": "Cmd K",
+                        }))
+                        .unwrap(),
+                    ]
+                    .into(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }
+                .into(),
+            );
             for key in keys {
                 editor.ensure_field(key, window, cx);
             }

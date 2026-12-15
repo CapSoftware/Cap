@@ -1227,6 +1227,7 @@ fn render_source_block_at<T: FromSampleBytes + cpal::FromSample<f32>>(
 
 /// Builds the per-playback source from a play spec and hands it to the
 /// output via `install_tx`.
+#[allow(clippy::boxed_local)]
 fn install_source<T: FromSampleBytes + cpal::FromSample<f32>>(
     spec: Box<PlaySpec>,
     generation: u64,

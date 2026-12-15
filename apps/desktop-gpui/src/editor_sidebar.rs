@@ -4695,7 +4695,7 @@ mod tests {
                 },
                 ..Default::default()
             }];
-            editor.project.timeline = Some(timeline);
+            editor.project.timeline = Some(timeline.into());
             editor.open_style_group(0, StyleGroup::Background, window, cx);
         });
         cx.run_until_parked();
