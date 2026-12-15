@@ -220,12 +220,6 @@ impl Mp4ExportSettings {
         options: turbo::TurboOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
-        if base.0.reserved_encoder_path.is_some() {
-            if options.strict {
-                return Err("Turbo export requires its own temporary output".into());
-            }
-            return self.export_prepared(base, on_progress).await;
-        }
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
         let on_progress = Arc::new(Mutex::new(on_progress));
@@ -481,6 +475,12 @@ impl Mp4ExportSettings {
             .map(|path| path.to_path_buf())
             .unwrap_or_else(|| output_path.clone());
         let meta = &base.studio_meta;
+        let total_frames = base.total_frames(fps);
+        let reserve_frames = base
+            .sample_windows
+            .as_ref()
+            .map_or(total_frames, cap_rendering::FrameWindows::len);
+        let moov_reserve = turbo::moov_reserve_bytes(reserve_frames, fps);
 
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<ExportFrame>(4);
 
@@ -541,11 +541,12 @@ impl Mp4ExportSettings {
             if let Some(path) = &reserved_encoder_path {
                 crate::check_reserved_path(path).map_err(|error| error.to_string())?;
             }
-            let mut encoder = MP4File::init_with_reserved_path(
+            let mut encoder = MP4File::init_with_reserved_path_and_moov(
                 "output",
                 encoder_output_path.clone(),
                 reserved_encoder_path.as_deref(),
                 true,
+                Some(moov_reserve),
                 |o| {
                     #[cfg(target_os = "macos")]
                     if want_hw_input {

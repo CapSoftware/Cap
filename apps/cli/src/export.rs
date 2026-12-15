@@ -225,6 +225,15 @@ impl PreparedExport {
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
         match self {
+            Self::Mp4(settings, base) if cap_export::mp4::turbo::recommended() => {
+                settings
+                    .export_prepared_turbo(
+                        base,
+                        cap_export::mp4::turbo::TurboOptions::default(),
+                        on_progress,
+                    )
+                    .await
+            }
             Self::Mp4(settings, base) => settings.export_prepared(base, on_progress).await,
             Self::Gif(settings, base) => settings.export(base, on_progress).await,
             Self::Mov(settings, base) => settings.export(base, on_progress).await,

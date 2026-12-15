@@ -58,9 +58,34 @@ impl MP4File {
 
     pub fn init_with_reserved_path(
         tag: &'static str,
+        output: PathBuf,
+        reserved_path: Option<&std::path::Path>,
+        faststart: bool,
+        video: impl FnOnce(&mut format::context::Output) -> Result<H264Encoder, H264EncoderError>,
+        audio: impl FnOnce(
+            &mut format::context::Output,
+        )
+            -> Option<Result<Box<dyn AudioEncoder + Send>, Box<dyn std::error::Error>>>,
+    ) -> Result<Self, InitError> {
+        Self::init_with_reserved_path_and_moov(
+            tag,
+            output,
+            reserved_path,
+            faststart,
+            None,
+            video,
+            audio,
+        )
+    }
+
+    /// `moov_bytes` reserves header space before mdat so movenc can write the
+    /// moov there in its trailer without the full-file faststart shift.
+    pub fn init_with_reserved_path_and_moov(
+        tag: &'static str,
         mut output: PathBuf,
         reserved_path: Option<&std::path::Path>,
         faststart: bool,
+        moov_bytes: Option<u64>,
         video: impl FnOnce(&mut format::context::Output) -> Result<H264Encoder, H264EncoderError>,
         audio: impl FnOnce(
             &mut format::context::Output,
@@ -87,7 +112,14 @@ impl MP4File {
 
         info!("Prepared encoders for mp4 file");
 
-        if faststart {
+        if let Some(bytes) = moov_bytes {
+            let mut opts = ffmpeg::Dictionary::new();
+            opts.set("moov_size", &bytes.to_string());
+            output
+                .write_header_with(opts)
+                .map(|_| ())
+                .map_err(InitError::Ffmpeg)?;
+        } else if faststart {
             let mut opts = ffmpeg::Dictionary::new();
             opts.set("movflags", "+faststart");
             output
