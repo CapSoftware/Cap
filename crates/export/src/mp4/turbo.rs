@@ -38,6 +38,7 @@ pub(crate) fn moov_reserve_bytes(total_frames: u32, fps: u32) -> u64 {
     plan::moov_reserve_bytes(total_frames, fps)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn overloaded_for_load(cores: usize, load: f64) -> bool {
     let cores = cores.max(1) as f64;
     let threshold = (cores * 2.0).max(cores + 16.0);
