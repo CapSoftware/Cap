@@ -5461,7 +5461,7 @@ impl Pane {
         }
         self.debug_stream_text = TEXT[..end].to_string();
         let text = self.debug_stream_text.clone();
-        self.append_stream(&text, cx);
+        self.append_stream_chunk(&text, cx);
         cx.notify();
     }
 
