@@ -1,5 +1,6 @@
 import { FfmpegExitError, isEncodeDeadlineError } from "./ffmpeg-errors";
 import { redactLogText } from "./log-redaction";
+import { parseBoundedInt } from "./media-common";
 
 const DEFAULT_PRESET = "p1";
 const DEFAULT_CQ_OFFSET = 8;
@@ -51,17 +52,6 @@ export function selectedVideoEncoder(env: Env = process.env): VideoEncoderName {
 	const value = env.CAP_MEDIA_VIDEO_ENCODER;
 	if (value === "capcodec" || value === "nvenc") return value;
 	return "libx264";
-}
-
-function parseBoundedInt(
-	raw: string | undefined,
-	min: number,
-	max: number,
-): number | undefined {
-	if (raw === undefined || raw.trim() === "") return undefined;
-	const value = Number(raw);
-	if (!Number.isInteger(value) || value < min || value > max) return undefined;
-	return value;
 }
 
 function parseToggle(raw: string | undefined): boolean | undefined {

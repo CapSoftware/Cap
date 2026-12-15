@@ -138,6 +138,17 @@ export function decodeThreadsFromEnv(
 	return String(value);
 }
 
+export function parseBoundedInt(
+	raw: string | undefined,
+	min: number,
+	max: number,
+): number | undefined {
+	if (raw === undefined || raw.trim() === "") return undefined;
+	const value = Number(raw);
+	if (!Number.isInteger(value) || value < min || value > max) return undefined;
+	return value;
+}
+
 export async function withTimeout<T>(
 	promise: Promise<T>,
 	timeoutMs: number,

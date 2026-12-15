@@ -11,7 +11,12 @@ import {
 	withMediaOperation,
 } from "./media-operations";
 import { spawn } from "./media-spawn";
-import { materializeStreamingInput } from "./media-video";
+import {
+	drainStream,
+	materializeStreamingInput,
+	readStreamWithLimit,
+	redactUrl,
+} from "./media-video";
 import { registerSubprocess, terminateProcess } from "./subprocess";
 import { ensureTempDir, getTempDir } from "./temp-files";
 
@@ -48,64 +53,6 @@ export { canAcceptNewAudioOperation, getActiveAudioOperationCount };
 
 export const canAcceptNewProcess = canAcceptNewAudioOperation;
 export const getActiveProcessCount = getActiveAudioOperationCount;
-
-async function drainStream(
-	stream: ReadableStream<Uint8Array> | null,
-): Promise<void> {
-	if (!stream) return;
-	try {
-		const reader = stream.getReader();
-		while (true) {
-			const { done } = await reader.read();
-			if (done) break;
-		}
-		reader.releaseLock();
-	} catch {}
-}
-
-async function readStreamWithLimit(
-	stream: ReadableStream<Uint8Array>,
-	maxBytes: number,
-): Promise<string> {
-	const reader = stream.getReader();
-	const chunks: Uint8Array[] = [];
-	let totalBytes = 0;
-
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (totalBytes < maxBytes) {
-				const remainingBytes = maxBytes - totalBytes;
-				const chunk =
-					value.length > remainingBytes
-						? value.slice(0, remainingBytes)
-						: value;
-				chunks.push(chunk);
-				totalBytes += chunk.length;
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
-
-	const decoder = new TextDecoder();
-	return chunks
-		.map((chunk) => decoder.decode(chunk, { stream: true }))
-		.join("");
-}
-
-function redactUrl(value: string): string {
-	try {
-		const url = new URL(value);
-		if (url.protocol === "file:") {
-			return url.pathname;
-		}
-		return `${url.origin}${url.pathname}`;
-	} catch {
-		return value.split("?")[0] ?? value;
-	}
-}
 
 function redactProcessOutput(output: string, url: string): string {
 	return output

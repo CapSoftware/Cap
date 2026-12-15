@@ -1412,10 +1412,6 @@ impl SegmentedVideoEncoder {
         Some(&self.encoder)
     }
 
-    pub fn current_encoder_mut(&mut self) -> Option<&mut H264Encoder> {
-        Some(&mut self.encoder)
-    }
-
     pub fn base_path(&self) -> &Path {
         &self.base_path
     }
