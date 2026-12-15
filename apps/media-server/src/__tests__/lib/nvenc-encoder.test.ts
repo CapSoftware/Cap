@@ -462,6 +462,35 @@ describe("process video args", () => {
 		]);
 	});
 
+	test("pins a browser capture to its first output size on NVENC, and nothing else", () => {
+		const filter = (
+			source: VideoMetadata,
+			overrides: Partial<ProcessVideoArgsInput> = {},
+		) => {
+			const args = buildProcessVideoArgs(processArgs(source, overrides));
+			return args[args.indexOf("-vf") + 1];
+		};
+		const onNvenc = { nvenc: { options: defaults, gpuDecode: false } };
+		expect(filter(metadata(1736, 982, "vp9"), onNvenc)).toBe(
+			`${cpuScale},scale=1736:982,setsar=1`,
+		);
+		expect(filter(metadata(2560, 1600, "vp8"), onNvenc)).toBe(
+			`${cpuScale},scale=1728:1080,setsar=1`,
+		);
+		expect(filter(metadata(1179, 2556, "vp9"), onNvenc)).toBe(
+			`${cpuScale},scale=498:1080,setsar=1`,
+		);
+		expect(filter(metadata(1736, 982, "vp9"))).toBe(cpuScale);
+		expect(filter(metadata(1736, 982, "h264"), onNvenc)).toBe(cpuScale);
+		expect(
+			filter(metadata(1736, 982, "vp9"), {
+				...onNvenc,
+				sourceWidth: undefined,
+				sourceHeight: undefined,
+			}),
+		).toBe(cpuScale);
+	});
+
 	test("converts a 4K HDR source to standard range on the CPU at the size it is encoded at", () => {
 		const source = metadata(3840, 2160, "hevc");
 		const sdrColor = [
@@ -690,7 +719,7 @@ describe("process video args", () => {
 			"in.webm",
 			...nvencVideoArgs,
 			"-vf",
-			cpuScale,
+			`${cpuScale},scale=1280:720,setsar=1`,
 			"-pix_fmt",
 			"yuv420p",
 			"-bsf:v",
@@ -1096,6 +1125,90 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 		]).stderr.toString();
 		return Number(stderr.match(/All:([0-9.]+)/)?.[1] ?? 0);
 	}
+
+	test.skipIf(!hasNvenc)(
+		"keeps NVENC when a capture shrinks by two pixels and grows back",
+		async () => {
+			const wobble = join(directory, "wobble.webm");
+			const parts = [
+				"1736x982",
+				"1734x980",
+				"1736x982",
+				"1920x1062",
+				"878x512",
+				"1734x980",
+			].map((size, index) => {
+				const part = join(directory, `wobble-${index}.webm`);
+				execFileSync("ffmpeg", [
+					"-v",
+					"error",
+					"-f",
+					"lavfi",
+					"-i",
+					`testsrc2=s=${size}:r=30:d=1`,
+					"-c:v",
+					"libvpx-vp9",
+					"-deadline",
+					"realtime",
+					"-cpu-used",
+					"8",
+					"-y",
+					part,
+				]);
+				return part;
+			});
+			const list = join(directory, "wobble.txt");
+			writeFileSync(list, parts.map((part) => `file '${part}'`).join("\n"));
+			execFileSync("ffmpeg", [
+				"-v",
+				"error",
+				"-f",
+				"concat",
+				"-safe",
+				"0",
+				"-i",
+				list,
+				"-c",
+				"copy",
+				"-y",
+				wobble,
+			]);
+			const metadata = await probeVideo(`file://${wobble}`);
+			const before = getVideoEncoderStatus(enabled).nvenc;
+			const previous = process.env.CAP_MEDIA_VIDEO_ENCODER;
+			process.env.CAP_MEDIA_VIDEO_ENCODER = "nvenc";
+			let output: Awaited<ReturnType<typeof processVideo>> | undefined;
+			try {
+				output = await processVideo(wobble, metadata, {
+					maxWidth: 1920,
+					maxHeight: 1080,
+				});
+				const after = getVideoEncoderStatus(enabled).nvenc;
+				expect(after?.fallbacks).toBe(before?.fallbacks ?? 0);
+				const frames = execFileSync("ffprobe", [
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"frame=width,height",
+					"-of",
+					"csv=p=0",
+					output.path,
+				])
+					.toString()
+					.trim()
+					.split("\n");
+				expect(frames).toHaveLength(180);
+				expect(new Set(frames)).toEqual(new Set(["1736,982"]));
+			} finally {
+				await output?.cleanup();
+				if (previous === undefined) delete process.env.CAP_MEDIA_VIDEO_ENCODER;
+				else process.env.CAP_MEDIA_VIDEO_ENCODER = previous;
+			}
+		},
+		120_000,
+	);
 
 	test.skipIf(!hasNvenc)(
 		"keeps NVENC and scales every frame to the first size when the capture resizes",
