@@ -1073,7 +1073,15 @@ impl SegmentedVideoEncoder {
 
     pub fn queue_frame(
         &mut self,
-        frame: frame::Video,
+        mut frame: frame::Video,
+        timestamp: Duration,
+    ) -> Result<(), QueueFrameError> {
+        self.queue_frame_reusable(&mut frame, timestamp)
+    }
+
+    pub fn queue_frame_reusable(
+        &mut self,
+        frame: &mut frame::Video,
         timestamp: Duration,
     ) -> Result<(), QueueFrameError> {
         // Encode with the frame's real capture-derived timestamp. The encoder
@@ -1085,7 +1093,7 @@ impl SegmentedVideoEncoder {
         }
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
-        let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
+        let result = self.encoder.queue_frame_ref_to(frame, timestamp, &mut sink);
         let sink_failed = sink.failed;
         if inline {
             self.packets_written

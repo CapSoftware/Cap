@@ -417,7 +417,7 @@ impl OutOfProcessFragmentedM4SMuxer {
                     }
 
                     let convert_start = std::time::Instant::now();
-                    let frame = frame_pool.get_frame();
+                    let frame = frame_pool.acquire_writable();
                     let fill_result = fill_frame_from_sample_buf(&sample_buf, frame);
                     let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
@@ -435,12 +435,11 @@ impl OutOfProcessFragmentedM4SMuxer {
 
                     match fill_result {
                         Ok(()) => {
-                            let owned_frame = frame_pool.take_frame();
                             let encode_start = std::time::Instant::now();
                             let subprocess_ref = &mut subprocess;
                             let keyframe_emitted_ref = &mut keyframe_emitted;
-                            let encode_result = encoder.encode_frame(
-                                owned_frame,
+                            let encode_result = encoder.encode_frame_ref(
+                                frame,
                                 timestamp,
                                 |pkt| {
                                     if pkt.is_keyframe {

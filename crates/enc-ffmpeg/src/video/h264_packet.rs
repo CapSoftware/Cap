@@ -139,19 +139,32 @@ impl H264PacketEncoder {
     where
         F: FnMut(EncodedPacket) -> Result<(), EncodePacketError>,
     {
-        self.update_pts(&mut frame, timestamp);
+        self.encode_frame_ref(&mut frame, timestamp, on_packet)
+    }
+
+    pub fn encode_frame_ref<F>(
+        &mut self,
+        frame: &mut frame::Video,
+        timestamp: Duration,
+        on_packet: F,
+    ) -> Result<(), EncodePacketError>
+    where
+        F: FnMut(EncodedPacket) -> Result<(), EncodePacketError>,
+    {
+        self.update_pts(frame, timestamp);
 
         let frame_to_send = if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().expect(
                 "converted_frame_pool present whenever converter is Some (invariant preserved by from_opened)",
             );
-            super::convert_or_scale(&frame, converted, converter)
+            super::h264::ensure_frame_writable(converted).map_err(EncodePacketError::Converter)?;
+            super::convert_or_scale(frame, converted, converter)
                 .map_err(EncodePacketError::Converter)?;
             converted.set_pts(pts);
             converted as &frame::Video
         } else {
-            &frame
+            frame as &frame::Video
         };
 
         let frame_to_send = self
@@ -182,6 +195,7 @@ impl H264PacketEncoder {
             let converted = converted_frame.get_or_insert_with(|| {
                 frame::Video::new(self.output_format, self.output_width, self.output_height)
             });
+            super::h264::ensure_frame_writable(converted).map_err(EncodePacketError::Converter)?;
             super::convert_or_scale(frame, converted, converter)
                 .map_err(EncodePacketError::Converter)?;
             converted.set_pts(pts);

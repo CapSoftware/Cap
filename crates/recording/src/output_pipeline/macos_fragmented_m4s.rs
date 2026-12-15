@@ -728,7 +728,7 @@ impl MacOSFragmentedM4SMuxer {
 
                     if let Some(frame_pool) = frame_pool.as_mut() {
                         let convert_start = std::time::Instant::now();
-                        let frame = frame_pool.get_frame();
+                        let frame = frame_pool.acquire_writable();
                         let fill_result = fill_frame_from_sample_buf(&sample_buf, frame);
                         let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
@@ -747,12 +747,11 @@ impl MacOSFragmentedM4SMuxer {
                         match fill_result {
                             Ok(()) => {
                                 let encode_start = std::time::Instant::now();
-                                let owned_frame = frame_pool.take_frame();
 
                                 match encoder_clone.lock() {
                                     Ok(mut encoder) => {
                                         let result = encoder
-                                            .queue_frame(owned_frame, timestamp)
+                                            .queue_frame_reusable(frame, timestamp)
                                             .map_err(anyhow::Error::from);
                                         record_encode(
                                             &mut instant_origin,
@@ -1225,7 +1224,7 @@ impl MacOSFragmentedM4SCameraMuxer {
                     }
 
                     let convert_start = std::time::Instant::now();
-                    let frame = frame_pool.get_frame();
+                    let frame = frame_pool.acquire_writable();
                     let fill_result = fill_frame_from_sample_buf(&sample_buf, frame);
                     let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
@@ -1244,12 +1243,11 @@ impl MacOSFragmentedM4SCameraMuxer {
                     match fill_result {
                         Ok(()) => {
                             let encode_start = std::time::Instant::now();
-                            let owned_frame = frame_pool.take_frame();
 
                             match encoder_clone.lock() {
                                 Ok(mut encoder) => {
                                     let result = encoder
-                                        .queue_frame(owned_frame, timestamp)
+                                        .queue_frame_reusable(frame, timestamp)
                                         .map_err(anyhow::Error::from);
                                     handle_encode_result(
                                         &mut encoder,

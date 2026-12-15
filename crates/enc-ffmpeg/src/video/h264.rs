@@ -1568,30 +1568,45 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut S,
     ) -> Result<(), QueueFrameError> {
+        self.queue_frame_ref_to(&mut frame, timestamp, output)
+    }
+
+    pub fn queue_frame_ref_to<S: PacketSink + ?Sized>(
+        &mut self,
+        frame: &mut frame::Video,
+        timestamp: Duration,
+        output: &mut S,
+    ) -> Result<(), QueueFrameError> {
         #[cfg(test)]
         if let Some(error) = self.injected_codec_failure() {
             return Err(QueueFrameError::Encode(error));
         }
 
         #[cfg(target_os = "macos")]
-        if frame.format() == format::Pixel::VIDEOTOOLBOX
+        let mut downloaded_frame;
+        #[cfg(target_os = "macos")]
+        let frame = if frame.format() == format::Pixel::VIDEOTOOLBOX
             && self.output_format != format::Pixel::VIDEOTOOLBOX
         {
-            frame = download_videotoolbox_frame(&frame).map_err(QueueFrameError::Converter)?;
-        }
+            downloaded_frame =
+                download_videotoolbox_frame(frame).map_err(QueueFrameError::Converter)?;
+            &mut downloaded_frame
+        } else {
+            frame
+        };
 
-        self.base
-            .update_pts(&mut frame, timestamp, &mut self.encoder);
+        self.base.update_pts(frame, timestamp, &mut self.encoder);
 
         let frame_to_send = if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().unwrap();
-            super::convert_or_scale(&frame, converted, converter)
+            ensure_frame_writable(converted).map_err(QueueFrameError::Converter)?;
+            super::convert_or_scale(frame, converted, converter)
                 .map_err(QueueFrameError::Converter)?;
             converted.set_pts(pts);
             converted as &frame::Video
         } else {
-            &frame
+            frame as &frame::Video
         };
         let frame_to_send = self
             .hw_upload
@@ -1619,6 +1634,7 @@ impl H264Encoder {
             let converted = converted_frame.get_or_insert_with(|| {
                 frame::Video::new(self.output_format, self.output_width, self.output_height)
             });
+            ensure_frame_writable(converted).map_err(QueueFrameError::Converter)?;
             super::convert_or_scale(frame, converted, converter)
                 .map_err(QueueFrameError::Converter)?;
             converted.set_pts(pts);
@@ -1717,6 +1733,14 @@ fn download_videotoolbox_frame(frame: &frame::Video) -> Result<frame::Video, ffm
         return Err(ffmpeg::Error::from(result));
     }
     Ok(software)
+}
+
+pub(crate) fn ensure_frame_writable(frame: &mut frame::Video) -> Result<(), ffmpeg::Error> {
+    let ret = unsafe { ffmpeg::ffi::av_frame_make_writable(frame.as_mut_ptr()) };
+    if ret < 0 {
+        return Err(ffmpeg::Error::from(ret));
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
