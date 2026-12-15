@@ -920,6 +920,36 @@ fn noisy_color(average: [i32; 4], seed: u64, block: (u32, u32), amplitude: i32) 
     ]
 }
 
+fn sum_pixelate_band(
+    band: &[u8],
+    stride: usize,
+    left: usize,
+    block: usize,
+    columns: &mut [[u16; 4]],
+    sums: &mut [[u64; 4]],
+) {
+    let row_bytes = columns.len() * 4;
+    sums.fill([0; 4]);
+    // Each u16 column sum is at most 256 * 255. Taller blocks add
+    // each partial column to the same wide total before averaging.
+    for rows in band.chunks(256 * stride) {
+        columns.fill([0; 4]);
+        for row in rows.chunks_exact(stride) {
+            let pixels = &row[left..left + row_bytes];
+            for (sum, &byte) in columns.as_flattened_mut().iter_mut().zip(pixels) {
+                *sum += u16::from(byte);
+            }
+        }
+        for (sum, group) in sums.iter_mut().zip(columns.chunks(block)) {
+            for column in group {
+                for (total, &value) in sum.iter_mut().zip(column) {
+                    *total += u64::from(value);
+                }
+            }
+        }
+    }
+}
+
 fn noisy_pixelate(
     rgba: &[u8],
     stride: usize,
@@ -928,36 +958,27 @@ fn noisy_pixelate(
     seed: u64,
     amplitude: i32,
 ) -> image::RgbaImage {
+    let mut columns = vec![[0u16; 4]; width as usize];
+    let mut sums = vec![[0u64; 4]; width.div_ceil(block) as usize];
     let out_stride = width as usize * 4;
     let mut raw = vec![0u8; out_stride * height as usize];
     let mut by = 0;
     while by < height {
         let bh = block.min(height - by);
         let mut bx = 0;
-        while bx < width {
+        let band_start = (y0 + by) as usize * stride;
+        let band = &rgba[band_start..band_start + bh as usize * stride];
+        sum_pixelate_band(
+            band,
+            stride,
+            x0 as usize * 4,
+            block as usize,
+            &mut columns,
+            &mut sums,
+        );
+        for &sum in &sums {
             let bw = block.min(width - bx);
-            let mut sum = [0u64; 4];
-            let src_x_start = (x0 + bx) as usize * 4;
-            let src_x_end = src_x_start + bw as usize * 4;
-            for y in by..by + bh {
-                let row_start = (y0 + y) as usize * stride;
-                let row = &rgba[row_start + src_x_start..row_start + src_x_end];
-                let mut r_sum = 0u64;
-                let mut g_sum = 0u64;
-                let mut b_sum = 0u64;
-                let mut a_sum = 0u64;
-                for px in row.as_chunks::<4>().0 {
-                    r_sum += u64::from(px[0]);
-                    g_sum += u64::from(px[1]);
-                    b_sum += u64::from(px[2]);
-                    a_sum += u64::from(px[3]);
-                }
-                sum[0] += r_sum;
-                sum[1] += g_sum;
-                sum[2] += b_sum;
-                sum[3] += a_sum;
-            }
-            let count = u64::from(bw * bh).max(1);
+            let count = u64::from(bw) * u64::from(bh);
             let average = sum.map(|total| (total / count) as i32);
             let color = noisy_color(average, seed, (bx / block, by / block), amplitude);
             let dst_x_start = bx as usize * 4;
@@ -1064,6 +1085,36 @@ mod tests {
                 assert!(delta.abs() <= REDACT_NOISE + REDACT_CHROMA_NOISE, "{delta}");
             }
             assert_eq!(first[3], 255);
+        }
+    }
+
+    #[test]
+    fn noisy_pixelate_matches_scalar_sums_across_partial_bands() {
+        let (width, height) = (281u32, 529u32);
+        let region = (3, 5, 271, 521);
+        let rgba: Vec<_> = (0..width * height)
+            .flat_map(|i| [255, (i / width) as u8, (i % width) as u8, (i * 37) as u8])
+            .collect();
+        for block in [16, 255, 256, 257, 513] {
+            let image = noisy_pixelate(&rgba, width as usize * 4, region, block, 7, 12);
+            for y in (0..region.3).step_by(block as usize) {
+                for x in (0..region.2).step_by(block as usize) {
+                    let mut sums = [0u64; 4];
+                    let mut count = 0;
+                    for row in y..(y + block).min(region.3) {
+                        for col in x..(x + block).min(region.2) {
+                            let offset = ((region.1 + row) * width + region.0 + col) as usize * 4;
+                            for (sum, &value) in sums.iter_mut().zip(&rgba[offset..offset + 4]) {
+                                *sum += u64::from(value);
+                            }
+                            count += 1;
+                        }
+                    }
+                    let average = sums.map(|sum| (sum / count) as i32);
+                    let expected = noisy_color(average, 7, (x / block, y / block), 12);
+                    assert_eq!(image.get_pixel(x, y).0, expected, "{block} at {x},{y}");
+                }
+            }
         }
     }
 
