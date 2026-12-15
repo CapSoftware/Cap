@@ -68,26 +68,24 @@ function rowsFor(query: string) {
 beforeEach(() => mocks.query.mockReset());
 
 describe("GET /api/notifications", () => {
-	it("issues a single query and computes counts in one pass", async () => {
+	it("issues the list and count queries in one round trip", async () => {
 		const pending: Array<() => void> = [];
-		const queryIssued = Promise.withResolvers<void>();
+		const bothIssued = Promise.withResolvers<void>();
 		mocks.query.mockImplementation(
 			(query: string) =>
 				new Promise((resolve) => {
 					pending.push(() => resolve({ rows: rowsFor(query) }));
-					queryIssued.resolve();
+					if (pending.length === 2) bothIssued.resolve();
 				}),
 		);
 
-		const response = GET(
-			new Request("http://localhost/api/notifications"),
-		);
-		await queryIssued.promise;
+		const response = GET();
+		await bothIssued.promise;
 		for (const release of pending.splice(0)) release();
 		const body = await (await response).json();
 
-		expect(mocks.query).toHaveBeenCalledTimes(1);
-		expect(body.count).toEqual({ view: 1, comment: 1, reply: 0, reaction: 0 });
+		expect(mocks.query).toHaveBeenCalledTimes(2);
+		expect(body.count).toEqual({ view: 4, comment: 2, reply: 0, reaction: 0 });
 		expect(body.notifications).toEqual([
 			expect.objectContaining({
 				id: "notification-1",

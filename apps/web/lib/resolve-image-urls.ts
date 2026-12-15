@@ -4,7 +4,6 @@ import { Effect } from "effect";
 
 export function resolveImageUrlMap(
 	keys: Iterable<ImageUpload.ImageUrlOrKey | null | undefined>,
-	options?: { fallbackNullOnError?: boolean },
 ) {
 	return Effect.gen(function* () {
 		const uniqueKeys: ImageUpload.ImageUrlOrKey[] = [];
@@ -17,20 +16,16 @@ export function resolveImageUrlMap(
 		}
 
 		if (uniqueKeys.length === 0) {
-			return new Map<ImageUpload.ImageUrlOrKey, ImageUpload.ImageUrl | null>();
+			return new Map<ImageUpload.ImageUrlOrKey, ImageUpload.ImageUrl>();
 		}
 
 		const imageUploads = yield* ImageUploads;
 		const entries = yield* Effect.forEach(
 			uniqueKeys,
-			(key) => {
-				const resolved = imageUploads.resolveImageUrl(key);
-				return (
-					options?.fallbackNullOnError
-						? resolved.pipe(Effect.catchAll(() => Effect.succeed(null)))
-						: resolved
-				).pipe(Effect.map((url) => [key, url] as const));
-			},
+			(key) =>
+				imageUploads
+					.resolveImageUrl(key)
+					.pipe(Effect.map((url) => [key, url] as const)),
 			{ concurrency: 16 },
 		);
 
