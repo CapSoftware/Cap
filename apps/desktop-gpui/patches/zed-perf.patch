@@ -698,10 +698,19 @@ index 3470ac9..e32c357 100644
                          && let Some(wrap_width) = wrap_width
                      {
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index 4c1f558..ebeb308 100644
+index 4c1f558..4c6388e 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -54,6 +54,7 @@ pub struct Scene {
+@@ -40,6 +40,8 @@ impl From<bool> for PaddedBool32 {
+ #[expect(missing_docs)]
+ pub struct Scene {
+     pub(crate) paint_operations: Vec<PaintOperation>,
++    recording_disabled: bool,
++    record_operations: u32,
+     primitive_bounds: BoundsTree<ScaledPixels>,
+     layer_stack: Vec<DrawOrder>,
+     pub shadows: Vec<Shadow>,
+@@ -54,12 +56,15 @@ pub struct Scene {
      /// stream: the renderer breaks its render pass at each blur's order to
      /// snapshot the framebuffer.
      pub backdrop_blurs: Vec<BackdropBlur>,
@@ -709,7 +718,239 @@ index 4c1f558..ebeb308 100644
  }
  
  #[expect(missing_docs)]
-@@ -170,16 +171,20 @@ impl Scene {
+ impl Scene {
+     pub fn clear(&mut self) {
+         self.paint_operations.clear();
++        self.recording_disabled = false;
++        self.record_operations = 0;
+         self.primitive_bounds.clear();
+         self.layer_stack.clear();
+         self.paths.clear();
+@@ -73,6 +78,24 @@ impl Scene {
+         self.backdrop_blurs.clear();
+     }
+ 
++    #[inline]
++    fn is_recording(&self) -> bool {
++        !self.recording_disabled || self.record_operations > 0
++    }
++
++    pub(crate) fn set_recording_disabled(&mut self, disabled: bool) {
++        self.recording_disabled = disabled;
++    }
++
++    pub(crate) fn begin_recording(&mut self) {
++        self.record_operations += 1;
++    }
++
++    pub(crate) fn end_recording(&mut self) {
++        debug_assert!(self.record_operations > 0);
++        self.record_operations -= 1;
++    }
++
+     pub fn len(&self) -> usize {
+         self.paint_operations.len()
+     }
+@@ -80,13 +103,17 @@ impl Scene {
+     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
+         let order = self.primitive_bounds.insert(bounds);
+         self.layer_stack.push(order);
+-        self.paint_operations
+-            .push(PaintOperation::StartLayer(bounds));
++        if self.is_recording() {
++            self.paint_operations
++                .push(PaintOperation::StartLayer(bounds));
++        }
+     }
+ 
+     pub fn pop_layer(&mut self) {
+         self.layer_stack.pop();
+-        self.paint_operations.push(PaintOperation::EndLayer);
++        if self.is_recording() {
++            self.paint_operations.push(PaintOperation::EndLayer);
++        }
+     }
+ 
+     pub fn insert_backdrop_blur(&mut self, mut blur: BackdropBlur) {
+@@ -100,12 +127,17 @@ impl Scene {
+             .copied()
+             .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+         self.backdrop_blurs.push(blur);
+-        self.paint_operations
+-            .push(PaintOperation::BackdropBlur(blur));
++        if self.is_recording() {
++            self.paint_operations
++                .push(PaintOperation::BackdropBlur(blur));
++        }
+     }
+ 
+     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        let mut primitive = primitive.into();
++        self.insert_primitive_inner(primitive.into());
++    }
++
++    fn insert_primitive_inner(&mut self, mut primitive: Primitive) {
+         let clipped_bounds = primitive
+             .bounds()
+             .intersect(&primitive.content_mask().bounds);
+@@ -119,7 +151,55 @@ impl Scene {
+             .last()
+             .copied()
+             .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+-        match &mut primitive {
++        if self.is_recording() {
++            self.push_recorded_primitive(&mut primitive, order);
++            self.paint_operations
++                .push(PaintOperation::Primitive(primitive));
++        } else {
++            self.push_owned_primitive(primitive, order);
++        }
++    }
++
++    fn push_owned_primitive(&mut self, primitive: Primitive, order: DrawOrder) {
++        match primitive {
++            Primitive::Shadow(mut shadow) => {
++                shadow.order = order;
++                self.shadows.push(shadow);
++            }
++            Primitive::Quad(mut quad) => {
++                quad.order = order;
++                self.quads.push(quad);
++            }
++            Primitive::Path(mut path) => {
++                path.order = order;
++                path.id = PathId(self.paths.len());
++                self.paths.push(path);
++            }
++            Primitive::Underline(mut underline) => {
++                underline.order = order;
++                self.underlines.push(underline);
++            }
++            Primitive::MonochromeSprite(mut sprite) => {
++                sprite.order = order;
++                self.monochrome_sprites.push(sprite);
++            }
++            Primitive::SubpixelSprite(mut sprite) => {
++                sprite.order = order;
++                self.subpixel_sprites.push(sprite);
++            }
++            Primitive::PolychromeSprite(mut sprite) => {
++                sprite.order = order;
++                self.polychrome_sprites.push(sprite);
++            }
++            Primitive::Surface(mut surface) => {
++                surface.order = order;
++                self.surfaces.push(surface);
++            }
++        }
++    }
++
++    fn push_recorded_primitive(&mut self, primitive: &mut Primitive, order: DrawOrder) {
++        match primitive {
+             Primitive::Shadow(shadow) => {
+                 shadow.order = order;
+                 self.shadows.push(*shadow);
+@@ -154,32 +234,112 @@ impl Scene {
+                 self.surfaces.push(surface.clone());
+             }
+         }
+-        self.paint_operations
+-            .push(PaintOperation::Primitive(primitive));
++    }
++
++    fn replay_primitive(&mut self, primitive: &Primitive, order: DrawOrder) {
++        match primitive {
++            Primitive::Shadow(shadow) => {
++                let mut shadow = *shadow;
++                shadow.order = order;
++                self.shadows.push(shadow);
++            }
++            Primitive::Quad(quad) => {
++                let mut quad = *quad;
++                quad.order = order;
++                self.quads.push(quad);
++            }
++            Primitive::Path(path) => {
++                let mut path = path.clone();
++                path.order = order;
++                path.id = PathId(self.paths.len());
++                self.paths.push(path);
++            }
++            Primitive::Underline(underline) => {
++                let mut underline = *underline;
++                underline.order = order;
++                self.underlines.push(underline);
++            }
++            Primitive::MonochromeSprite(sprite) => {
++                let mut sprite = *sprite;
++                sprite.order = order;
++                self.monochrome_sprites.push(sprite);
++            }
++            Primitive::SubpixelSprite(sprite) => {
++                let mut sprite = *sprite;
++                sprite.order = order;
++                self.subpixel_sprites.push(sprite);
++            }
++            Primitive::PolychromeSprite(sprite) => {
++                let mut sprite = *sprite;
++                sprite.order = order;
++                self.polychrome_sprites.push(sprite);
++            }
++            Primitive::Surface(surface) => {
++                let mut surface = surface.clone();
++                surface.order = order;
++                self.surfaces.push(surface);
++            }
++        }
+     }
+ 
+     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+-        for operation in &prev_scene.paint_operations[range] {
+-            match operation {
+-                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
+-                PaintOperation::BackdropBlur(blur) => self.insert_backdrop_blur(*blur),
+-                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
+-                PaintOperation::EndLayer => self.pop_layer(),
++        let ops = &prev_scene.paint_operations[range];
++        if self.is_recording() {
++            self.paint_operations.extend_from_slice(ops);
++        }
++        let mut ix = 0;
++        while ix < ops.len() {
++            match &ops[ix] {
++                PaintOperation::Primitive(primitive) => {
++                    let order = self.layer_stack.last().copied().unwrap_or_else(|| {
++                        let clipped = primitive
++                            .bounds()
++                            .intersect(&primitive.content_mask().bounds);
++                        self.primitive_bounds.insert(clipped)
++                    });
++                    self.replay_primitive(primitive, order);
++                }
++                PaintOperation::BackdropBlur(blur) => {
++                    let order = self.layer_stack.last().copied().unwrap_or_else(|| {
++                        let clipped = blur.bounds.intersect(&blur.content_mask.bounds);
++                        self.primitive_bounds.insert(clipped)
++                    });
++                    let mut blur = *blur;
++                    blur.order = order;
++                    self.backdrop_blurs.push(blur);
++                }
++                PaintOperation::StartLayer(bounds) => {
++                    if matches!(ops.get(ix + 1), Some(PaintOperation::EndLayer)) {
++                        self.primitive_bounds.insert(*bounds);
++                        ix += 2;
++                        continue;
++                    }
++                    let order = self.primitive_bounds.insert(*bounds);
++                    self.layer_stack.push(order);
++                }
++                PaintOperation::EndLayer => {
++                    self.layer_stack.pop();
++                }
+             }
++            ix += 1;
+         }
      }
  
      pub fn finish(&mut self) {
@@ -739,7 +980,15 @@ index 4c1f558..ebeb308 100644
          self.surfaces.sort_by_key(|surface| surface.order);
          self.backdrop_blurs.sort_by_key(|blur| blur.order);
      }
-@@ -1091,3 +1096,127 @@ impl PathVertex<Pixels> {
+@@ -233,6 +393,7 @@ pub(crate) enum PrimitiveKind {
+     Surface,
+ }
+ 
++#[derive(Clone)]
+ pub(crate) enum PaintOperation {
+     Primitive(Primitive),
+     BackdropBlur(BackdropBlur),
+@@ -1091,3 +1252,211 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -865,6 +1114,90 @@ index 4c1f558..ebeb308 100644
 +                })
 +                .collect(),
 +        );
++    }
++
++    #[test]
++    fn recording_and_replay_preserve_draw_order_and_skip_unrecorded_ops() {
++        use super::{ContentMask, Quad, Scene};
++        use crate::{Bounds, ScaledPixels, point, size};
++
++        let make_quad = |x: f32, y: f32, w: f32, h: f32| Quad {
++            bounds: Bounds::new(
++                point(ScaledPixels(x), ScaledPixels(y)),
++                size(ScaledPixels(w), ScaledPixels(h)),
++            ),
++            content_mask: ContentMask {
++                bounds: Bounds::new(
++                    point(ScaledPixels(0.), ScaledPixels(0.)),
++                    size(ScaledPixels(200.), ScaledPixels(200.)),
++                ),
++            },
++            ..Default::default()
++        };
++
++        let layer_bounds = Bounds::new(
++            point(ScaledPixels(0.), ScaledPixels(0.)),
++            size(ScaledPixels(100.), ScaledPixels(100.)),
++        );
++
++        let mut default_scene = Scene::default();
++        default_scene.insert_primitive(make_quad(0., 0., 50., 50.));
++        default_scene.push_layer(layer_bounds);
++        default_scene.pop_layer();
++        default_scene.push_layer(layer_bounds);
++        default_scene.insert_primitive(make_quad(10., 10., 20., 20.));
++        default_scene.pop_layer();
++        default_scene.insert_primitive(make_quad(10., 10., 20., 20.));
++        assert_eq!(default_scene.len(), 7);
++
++        let mut unrecorded = Scene::default();
++        unrecorded.set_recording_disabled(true);
++        unrecorded.insert_primitive(make_quad(0., 0., 50., 50.));
++        unrecorded.push_layer(layer_bounds);
++        unrecorded.pop_layer();
++        unrecorded.push_layer(layer_bounds);
++        unrecorded.insert_primitive(make_quad(10., 10., 20., 20.));
++        unrecorded.pop_layer();
++        unrecorded.insert_primitive(make_quad(10., 10., 20., 20.));
++        assert_eq!(unrecorded.len(), 0);
++
++        let mut recorded = Scene::default();
++        recorded.set_recording_disabled(true);
++        recorded.begin_recording();
++        let start = recorded.len();
++        recorded.insert_primitive(make_quad(0., 0., 50., 50.));
++        recorded.push_layer(layer_bounds);
++        recorded.pop_layer();
++        recorded.push_layer(layer_bounds);
++        recorded.insert_primitive(make_quad(10., 10., 20., 20.));
++        recorded.pop_layer();
++        recorded.insert_primitive(make_quad(10., 10., 20., 20.));
++        let end = recorded.len();
++        recorded.end_recording();
++
++        let expected_orders: Vec<_> = default_scene.quads.iter().map(|q| q.order).collect();
++        let unrecorded_orders: Vec<_> = unrecorded.quads.iter().map(|q| q.order).collect();
++        let recorded_orders: Vec<_> = recorded.quads.iter().map(|q| q.order).collect();
++        assert_eq!(unrecorded_orders, expected_orders);
++        assert_eq!(recorded_orders, expected_orders);
++
++        let mut replayed = Scene::default();
++        replayed.set_recording_disabled(true);
++        replayed.begin_recording();
++        let replay_start = replayed.len();
++        replayed.replay(start..end, &recorded);
++        let replay_end = replayed.len();
++        replayed.end_recording();
++
++        let replayed_orders: Vec<_> = replayed.quads.iter().map(|q| q.order).collect();
++        assert_eq!(replayed_orders, expected_orders);
++
++        let mut replayed_again = Scene::default();
++        replayed_again.set_recording_disabled(true);
++        replayed_again.replay(replay_start..replay_end, &replayed);
++        let replayed_again_orders: Vec<_> = replayed_again.quads.iter().map(|q| q.order).collect();
++        assert_eq!(replayed_again_orders, expected_orders);
++        assert_eq!(replayed_again.len(), 0);
 +    }
 +}
 diff --git a/crates/gpui/src/taffy.rs b/crates/gpui/src/taffy.rs
@@ -1391,7 +1724,7 @@ index 0000000..9688c50
 +    });
 +}
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 82cdc92..0dc181d 100644
+index e75167d..dfc239f 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -993,6 +993,7 @@ pub(crate) struct Frame {
@@ -1442,7 +1775,31 @@ index 82cdc92..0dc181d 100644
              }
          }
  
-@@ -3407,12 +3417,19 @@ impl Window {
+@@ -2931,6 +2941,7 @@ impl Window {
+             }
+         }
+         if !cx.mode.skip_drawing() {
++            self.next_frame.scene.set_recording_disabled(true);
+             self.draw_roots(cx);
+         }
+         self.dirty_views.clear();
+@@ -3358,6 +3369,7 @@ impl Window {
+                 .set_active_node(deferred_draw.parent_node);
+ 
+             let paint_start = self.paint_index();
++            self.next_frame.scene.begin_recording();
+             let content_mask = deferred_draw.content_mask;
+             if let Some(element) = deferred_draw.element.as_mut() {
+                 self.with_rendered_view(deferred_draw.current_view, |window| {
+@@ -3370,6 +3382,7 @@ impl Window {
+             } else {
+                 self.reuse_paint(deferred_draw.paint_range.clone());
+             }
++            self.next_frame.scene.end_recording();
+             let paint_end = self.paint_index();
+             deferred_draw.paint_range = paint_start..paint_end;
+         }
+@@ -3407,12 +3420,19 @@ impl Window {
                  .iter_mut()
                  .map(|request| request.take()),
          );
@@ -1462,7 +1819,7 @@ index 82cdc92..0dc181d 100644
          self.text_system
              .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
  
-@@ -3477,12 +3494,19 @@ impl Window {
+@@ -3477,12 +3497,19 @@ impl Window {
                  .iter_mut()
                  .map(|listener| listener.take()),
          );
@@ -1482,7 +1839,7 @@ index 82cdc92..0dc181d 100644
          self.next_frame.tab_stops.replay(
              &self.rendered_frame.tab_stops.insertion_history
                  [range.start.tab_handle_index..range.end.tab_handle_index],
-@@ -4440,6 +4464,31 @@ impl Window {
+@@ -4440,6 +4467,31 @@ impl Window {
          glyph_id: GlyphId,
          font_size: Pixels,
          color: Hsla,
@@ -1514,7 +1871,7 @@ index 82cdc92..0dc181d 100644
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
-@@ -4461,8 +4510,6 @@ impl Window {
+@@ -4461,8 +4513,6 @@ impl Window {
              (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
          );
          let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
@@ -1523,7 +1880,7 @@ index 82cdc92..0dc181d 100644
          let params = RenderGlyphParams {
              font_id,
              glyph_id,
-@@ -4514,7 +4561,7 @@ impl Window {
+@@ -4514,7 +4564,7 @@ impl Window {
          Ok(())
      }
  
@@ -1532,7 +1889,7 @@ index 82cdc92..0dc181d 100644
          if self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque {
              return false;
          }
-@@ -7378,3 +7425,90 @@ mod tests {
+@@ -7384,3 +7434,214 @@ mod tests {
          assert_eq!(b_focus_count.get(), 1);
      }
  }
@@ -1621,6 +1978,130 @@ index 82cdc92..0dc181d 100644
 +        child.update(&mut cx, |_, cx| cx.notify());
 +        draw(&mut cx);
 +        assert_eq!(seen.take(), Some(first));
++    }
++}
++
++#[cfg(test)]
++mod scene_recording_tests {
++    use crate::{
++        AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
++        PathBuilder, Render, Styled as _, TestAppContext, Window, canvas, deferred, div, point, px,
++        rgb,
++    };
++
++    struct CachedChild;
++
++    impl Render for CachedChild {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            div()
++                .size(px(120.))
++                .bg(rgb(0x223344))
++                .child(canvas(
++                    |_, _, _| {},
++                    |bounds, _, window, _| {
++                        let mut builder = PathBuilder::fill();
++                        builder.move_to(bounds.origin);
++                        builder.line_to(bounds.origin + point(px(30.), px(0.)));
++                        builder.line_to(bounds.origin + point(px(0.), px(30.)));
++                        builder.close();
++                        if let Ok(path) = builder.build() {
++                            window.paint_path(path, rgb(0xff0000));
++                        }
++                    },
++                ))
++                .child(deferred(div().size(px(20.)).bg(rgb(0x556677))))
++        }
++    }
++
++    struct RootWithCachedAndUncached {
++        child: Entity<CachedChild>,
++    }
++
++    impl Render for RootWithCachedAndUncached {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            div()
++                .size_full()
++                .bg(rgb(0x111111))
++                .child(
++                    self.child
++                        .clone()
++                        .cached(crate::StyleRefinement::default().size(px(120.))),
++                )
++        }
++    }
++
++    #[test]
++    fn cached_view_records_and_replays_identical_scene_primitives() {
++        let mut cx = TestAppContext::single();
++        let child = cx.new(|_| CachedChild);
++        let view = cx.add_window(|_, _| RootWithCachedAndUncached {
++            child: child.clone(),
++        });
++        let window: AnyWindowHandle = view.into();
++
++        let snapshot = |window: &Window| {
++            let scene = &window.rendered_frame.scene;
++            let quads: Vec<_> = scene.quads.iter().map(|q| (q.order, q.bounds)).collect();
++            let paths: Vec<_> = scene
++                .paths
++                .iter()
++                .map(|p| (p.order, p.bounds, p.vertices.len()))
++                .collect();
++            (quads, paths, scene.len())
++        };
++
++        let mut frame1 = None;
++        cx.update_window(window, |_, window, cx| {
++            window.draw(cx).clear();
++            let snap = snapshot(window);
++            assert_eq!(snap.0.len(), 3);
++            assert_eq!(snap.1.len(), 1);
++            assert!(snap.2 > 0);
++            frame1 = Some(snap);
++        })
++        .unwrap();
++
++        let mut frame2 = None;
++        cx.update_window(window, |_, window, cx| {
++            window.draw(cx).clear();
++            frame2 = Some(snapshot(window));
++        })
++        .unwrap();
++
++        let mut frame3 = None;
++        cx.update_window(window, |_, window, cx| {
++            window.draw(cx).clear();
++            frame3 = Some(snapshot(window));
++        })
++        .unwrap();
++
++        assert_eq!(frame1, frame2);
++        assert_eq!(frame2, frame3);
++    }
++
++    struct UncachedRoot;
++
++    impl Render for UncachedRoot {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            div()
++                .size_full()
++                .bg(rgb(0x111111))
++                .child(div().size(px(40.)).bg(rgb(0x222222)))
++        }
++    }
++
++    #[test]
++    fn uncached_frame_skips_paint_operation_recording() {
++        let mut cx = TestAppContext::single();
++        let view = cx.add_window(|_, _| UncachedRoot);
++        let window: AnyWindowHandle = view.into();
++
++        cx.update_window(window, |_, window, cx| {
++            window.draw(cx).clear();
++            assert_eq!(window.rendered_frame.scene.quads.len(), 2);
++            assert_eq!(window.rendered_frame.scene.len(), 0);
++        })
++        .unwrap();
 +    }
 +}
 diff --git a/crates/gpui_macos/src/text_system.rs b/crates/gpui_macos/src/text_system.rs
@@ -1753,3 +2234,205 @@ diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
  pub use action::*;
  pub use anyhow::Result;
  pub use app::*;
+diff --git a/crates/gpui/src/path_builder.rs b/crates/gpui/src/path_builder.rs
+index 40a6e71..06d1ae7 100644
+--- a/crates/gpui/src/path_builder.rs
++++ b/crates/gpui/src/path_builder.rs
+@@ -1,3 +1,5 @@
++use std::cell::RefCell;
++
+ use anyhow::Error;
+ use etagere::euclid::{Point2D, Vector2D};
+ use lyon::geom::Angle;
+@@ -254,22 +256,53 @@ impl PathBuilder {
+         }
+     }
+ 
++    fn reset_vertex_buffers(buf: &mut VertexBuffers<lyon::math::Point, u16>) {
++        const MAX_RETAINED_CAPACITY: usize = 4096;
++
++        buf.vertices.clear();
++        buf.indices.clear();
++        if buf.vertices.capacity() > MAX_RETAINED_CAPACITY {
++            buf.vertices.shrink_to(MAX_RETAINED_CAPACITY);
++        }
++        if buf.indices.capacity() > MAX_RETAINED_CAPACITY {
++            buf.indices.shrink_to(MAX_RETAINED_CAPACITY);
++        }
++    }
++
+     fn tessellate_fill(
+         path: &lyon::path::Path,
+         options: &FillOptions,
+     ) -> Result<Path<Pixels>, Error> {
+-        // Will contain the result of the tessellation.
+-        let mut buf: VertexBuffers<lyon::math::Point, u16> = VertexBuffers::new();
+-        let mut tessellator = FillTessellator::new();
+-
+-        // Compute the tessellation.
+-        tessellator.tessellate_path(
+-            path,
+-            options,
+-            &mut BuffersBuilder::new(&mut buf, |vertex: FillVertex| vertex.position()),
+-        )?;
+-
+-        Ok(Self::build_path(buf))
++        thread_local! {
++            static STATE: RefCell<(FillTessellator, VertexBuffers<lyon::math::Point, u16>)> =
++                RefCell::new((FillTessellator::new(), VertexBuffers::new()));
++        }
++
++        let tessellate_with = |tessellator: &mut FillTessellator,
++                               buf: &mut VertexBuffers<lyon::math::Point, u16>|
++         -> Result<Path<Pixels>, Error> {
++            buf.vertices.clear();
++            buf.indices.clear();
++            let result = tessellator.tessellate_path(
++                path,
++                options,
++                &mut BuffersBuilder::new(buf, |vertex: FillVertex| vertex.position()),
++            );
++            let built = result.map(|()| Self::build_path_ref(buf));
++            Self::reset_vertex_buffers(buf);
++            built.map_err(Into::into)
++        };
++
++        STATE.with(|state| {
++            if let Ok(mut guard) = state.try_borrow_mut() {
++                let (tessellator, buf) = &mut *guard;
++                tessellate_with(tessellator, buf)
++            } else {
++                let mut tessellator = FillTessellator::new();
++                let mut buf = VertexBuffers::new();
++                tessellate_with(&mut tessellator, &mut buf)
++            }
++        })
+     }
+ 
+     fn tessellate_stroke(
+@@ -304,22 +337,44 @@ impl PathBuilder {
+             path
+         };
+ 
+-        // Will contain the result of the tessellation.
+-        let mut buf: VertexBuffers<lyon::math::Point, u16> = VertexBuffers::new();
+-        let mut tessellator = StrokeTessellator::new();
++        thread_local! {
++            static STATE: RefCell<(StrokeTessellator, VertexBuffers<lyon::math::Point, u16>)> =
++                RefCell::new((StrokeTessellator::new(), VertexBuffers::new()));
++        }
+ 
+-        // Compute the tessellation.
+-        tessellator.tessellate_path(
+-            path,
+-            options,
+-            &mut BuffersBuilder::new(&mut buf, |vertex: StrokeVertex| vertex.position()),
+-        )?;
++        let tessellate_with = |tessellator: &mut StrokeTessellator,
++                               buf: &mut VertexBuffers<lyon::math::Point, u16>|
++         -> Result<Path<Pixels>, Error> {
++            buf.vertices.clear();
++            buf.indices.clear();
++            let result = tessellator.tessellate_path(
++                path,
++                options,
++                &mut BuffersBuilder::new(buf, |vertex: StrokeVertex| vertex.position()),
++            );
++            let built = result.map(|()| Self::build_path_ref(buf));
++            Self::reset_vertex_buffers(buf);
++            built.map_err(Into::into)
++        };
+ 
+-        Ok(Self::build_path(buf))
++        STATE.with(|state| {
++            if let Ok(mut guard) = state.try_borrow_mut() {
++                let (tessellator, buf) = &mut *guard;
++                tessellate_with(tessellator, buf)
++            } else {
++                let mut tessellator = StrokeTessellator::new();
++                let mut buf = VertexBuffers::new();
++                tessellate_with(&mut tessellator, &mut buf)
++            }
++        })
+     }
+ 
+     /// Builds a [`Path`] from a [`lyon::tessellation::VertexBuffers`].
+     pub fn build_path(buf: VertexBuffers<lyon::math::Point, u16>) -> Path<Pixels> {
++        Self::build_path_ref(&buf)
++    }
++
++    fn build_path_ref(buf: &VertexBuffers<lyon::math::Point, u16>) -> Path<Pixels> {
+         if buf.vertices.is_empty() {
+             return Path::new(Point::default());
+         }
+@@ -327,6 +382,7 @@ impl PathBuilder {
+         let first_point = buf.vertices[0];
+ 
+         let mut path = Path::new(first_point.into());
++        path.vertices.reserve(buf.indices.len());
+         for i in 0..buf.indices.len() / 3 {
+             let i0 = buf.indices[i * 3] as usize;
+             let i1 = buf.indices[i * 3 + 1] as usize;
+@@ -345,3 +401,42 @@ impl PathBuilder {
+         path
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn repeated_fill_and_stroke_builds_stay_isolated() {
++        let mut first = PathBuilder::fill();
++        first.move_to(point(px(0.), px(0.)));
++        first.line_to(point(px(10.), px(0.)));
++        first.line_to(point(px(0.), px(10.)));
++        first.close();
++        let first_path = first.build().unwrap();
++        assert_eq!(first_path.vertices.len(), 3);
++
++        let mut second = PathBuilder::fill();
++        second.move_to(point(px(20.), px(20.)));
++        second.line_to(point(px(40.), px(20.)));
++        second.line_to(point(px(40.), px(40.)));
++        second.line_to(point(px(20.), px(40.)));
++        second.close();
++        let second_path = second.build().unwrap();
++        assert_eq!(second_path.vertices.len(), 6);
++        assert_eq!(second_path.bounds.origin, point(px(20.), px(20.)));
++
++        let mut stroke = PathBuilder::stroke(px(2.));
++        stroke.move_to(point(px(5.), px(5.)));
++        stroke.line_to(point(px(25.), px(5.)));
++        let stroke_a = stroke.build().unwrap();
++
++        let mut stroke2 = PathBuilder::stroke(px(2.));
++        stroke2.move_to(point(px(5.), px(5.)));
++        stroke2.line_to(point(px(25.), px(5.)));
++        let stroke_b = stroke2.build().unwrap();
++
++        assert_eq!(stroke_a.vertices.len(), stroke_b.vertices.len());
++        assert_eq!(stroke_a.bounds, stroke_b.bounds);
++    }
++}
+diff --git a/crates/gpui/src/view.rs b/crates/gpui/src/view.rs
+index d2afa33..960089d 100644
+--- a/crates/gpui/src/view.rs
++++ b/crates/gpui/src/view.rs
+@@ -476,6 +476,7 @@ impl<V: View> Element for ViewElement<V> {
+                             let mut element_state = element_state.unwrap();
+ 
+                             let paint_start = window.paint_index();
++                            window.next_frame.scene.begin_recording();
+ 
+                             if let Some(element) = element {
+                                 let refreshing = mem::replace(&mut window.refreshing, true);
+@@ -488,6 +489,7 @@ impl<V: View> Element for ViewElement<V> {
+                                 }
+                             }
+ 
++                            window.next_frame.scene.end_recording();
+                             let paint_end = window.paint_index();
+                             element_state.paint_range = paint_start..paint_end;
+ 
