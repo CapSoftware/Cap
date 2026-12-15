@@ -4859,3 +4859,535 @@ fn live_captions_clear_stacked_dock_lines() {
     assert_eq!(with_banner, 114.);
     assert!(with_banner > 100.);
 }
+
+
+fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn seeded_library(root: &std::path::Path) -> (Library, Vec<String>) {
+    let library = Library::open(root).unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap();
+    let folder = library.create_folder("Work", None, at, 900).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..10u64 {
+        let kind = if i % 2 == 0 {
+            DocKind::Meeting
+        } else {
+            DocKind::Note
+        };
+        let mut doc = library
+            .create(kind, at - ChronoDuration::hours(i as i64), i + 1)
+            .unwrap();
+        doc.title = format!("Doc {i}");
+        doc.title_is_auto = false;
+        doc.tags = vec![format!("tag-{i}")];
+        if i % 3 == 0 {
+            doc.folder_id = Some(folder.id.clone());
+        }
+        if i % 5 == 0 {
+            doc.trashed_at = Some(at - ChronoDuration::minutes(i as i64));
+        }
+        if let Some(meeting) = doc.meeting.as_mut() {
+            meeting.started_at = Some(at - ChronoDuration::hours(i as i64));
+            meeting.participants = vec![format!("Person {i}")];
+        }
+        library.save(&doc).unwrap();
+        ids.push(doc.id);
+    }
+    (library, ids)
+}
+
+fn normalized_snapshot(snapshot: Snapshot) -> (Vec<DocMeta>, Vec<DocMeta>, Vec<cap_meetings::library::Folder>) {
+    let fixed = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+    let mut docs = snapshot.docs;
+    let mut trashed = snapshot.trashed;
+    for doc in docs.iter_mut().chain(trashed.iter_mut()) {
+        doc.updated_at = fixed;
+        doc.trashed_at = doc.trashed_at.map(|_| fixed);
+    }
+    (docs, trashed, snapshot.folders)
+}
+
+fn normalized_doc_bytes(path: &std::path::Path) -> Vec<u8> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    if let serde_json::Value::Object(map) = &mut value {
+        for key in ["updatedAt", "trashedAt"] {
+            if let Some(value) = map.get_mut(key)
+                && !value.is_null()
+            {
+                *value = serde_json::Value::String("normalized".into());
+            }
+        }
+    }
+    serde_json::to_vec_pretty(&value).unwrap()
+}
+
+fn assert_libraries_match(a: &std::path::Path, b: &std::path::Path) {
+    let names = |root: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(a), names(b));
+    for name in names(a) {
+        let pa = a.join(&name);
+        let pb = b.join(&name);
+        if pa.is_dir() {
+            let doc_a = pa.join("doc.json");
+            let doc_b = pb.join("doc.json");
+            assert_eq!(doc_a.exists(), doc_b.exists(), "{name}");
+            if doc_a.exists() {
+                assert_eq!(
+                    normalized_doc_bytes(&doc_a),
+                    normalized_doc_bytes(&doc_b),
+                    "{name}"
+                );
+            }
+        } else if name == "folders.json" {
+            assert_eq!(std::fs::read(&pa).unwrap(), std::fs::read(&pb).unwrap());
+        }
+    }
+}
+
+#[gpui::test]
+fn batch_document_actions_match_single_id_reference_randomized(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let seed_dir = root.path().join("seed");
+    let (_seed_library, seed_ids) = seeded_library(&seed_dir);
+    let dir_a = root.path().join("a");
+    let dir_b = root.path().join("b");
+    copy_dir_all(&seed_dir, &dir_a);
+    copy_dir_all(&seed_dir, &dir_b);
+    let lib_a = Library::open(&dir_a).unwrap();
+    let lib_b = Library::open(&dir_b).unwrap();
+    let cx = cx.add_empty_window();
+    let store_a = cx.update(|_, cx| cx.new(|cx| DocStore::with_library(Some(lib_a.clone()), cx)));
+    let store_b = cx.update(|_, cx| cx.new(|cx| DocStore::with_library(Some(lib_b.clone()), cx)));
+    cx.run_until_parked();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state
+    };
+    let folder = lib_a.folders().unwrap()[0].id.clone();
+    let mut seen = [false; 5];
+    for _ in 0..60 {
+        let pick = next() >> 33;
+        let action = (pick % 5) as usize;
+        seen[action] = true;
+        let count = ((pick >> 8) % 5) as usize;
+        let mut ids = Vec::new();
+        for _ in 0..count {
+            let all: Vec<String> = store_a.read_with(cx, |s, _| {
+                s.snapshot
+                    .docs
+                    .iter()
+                    .chain(s.snapshot.trashed.iter())
+                    .map(|doc| doc.id.clone())
+                    .collect()
+            });
+            if all.is_empty() {
+                break;
+            }
+            let index = ((next() >> 16) as usize) % all.len();
+            ids.push(all[index].clone());
+        }
+        match action {
+            0 => {
+                let pinned = next() & 1 == 0;
+                store_a.update(cx, |s, cx| s.set_pinned(ids.clone(), pinned, cx));
+                for id in &ids {
+                    store_b.update(cx, |s, cx| {
+                        s.update_meta(id, move |meta| meta.pinned = pinned, cx)
+                    });
+                }
+            }
+            1 => {
+                let target = if next() & 1 == 0 {
+                    None
+                } else {
+                    Some(folder.clone())
+                };
+                let reference = target.clone();
+                store_a.update(cx, |s, cx| {
+                    s.move_to_folder(ids.clone(), target, cx)
+                });
+                for id in &ids {
+                    let target = reference.clone();
+                    store_b.update(cx, |s, cx| {
+                        s.update_meta(id, move |meta| meta.folder_id = target.clone(), cx)
+                    });
+                }
+            }
+            2 => {
+                let now = Utc::now();
+                let reference = ids.clone();
+                store_a.update(cx, |s, cx| s.trash(ids.clone(), cx));
+                for id in &reference {
+                    store_b.update(cx, |s, cx| {
+                        s.update_meta(id, move |meta| meta.trashed_at = Some(now), cx)
+                    });
+                }
+            }
+            3 => {
+                store_a.update(cx, |s, cx| s.restore(ids.clone(), cx));
+                for id in &ids {
+                    store_b.update(cx, |s, cx| {
+                        s.update_meta(id, move |meta| meta.trashed_at = None, cx)
+                    });
+                }
+            }
+            _ => {
+                let reference = ids.clone();
+                store_a.update(cx, |s, cx| s.delete_permanently(ids.clone(), cx));
+                for id in reference {
+                    store_b.update(cx, |s, cx| s.delete_permanently(vec![id], cx));
+                }
+            }
+        }
+        let a = normalized_snapshot(store_a.read_with(cx, |s, _| (*s.snapshot).clone()));
+        let b = normalized_snapshot(store_b.read_with(cx, |s, _| (*s.snapshot).clone()));
+        assert_eq!(a, b);
+        assert_libraries_match(&dir_a, &dir_b);
+    }
+    assert!(seen.into_iter().all(|seen| seen));
+    assert!(!seed_ids.is_empty());
+}
+
+#[gpui::test]
+fn batch_document_actions_emit_one_event_and_rebuild_once(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
+
+    let (f, cx) = fixture(cx);
+    let (home, cx) = cx.add_window_view(|window, cx| {
+        super::home::Home::new(
+            f.store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            &Theme::light(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let events = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&f.store, move |_, event: &super::store::StoreEvent, _| {
+            let text = format!("{event:?}");
+            let name = text
+                .split(['(', ' '])
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            seen.borrow_mut().push(name);
+        })
+    });
+    f.store.update(cx, |store, cx| store.open(None, cx));
+    let reset = |events: &Rc<RefCell<Vec<String>>>| {
+        events.borrow_mut().clear();
+        super::home::REBUILDS.store(0, Ordering::Relaxed);
+    };
+    let ids = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .map(|doc| doc.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let folder = f
+        .library
+        .create_folder("Work", None, Utc::now(), 7)
+        .unwrap()
+        .id;
+    reset(&events);
+    f.store
+        .update(cx, |s, cx| s.set_pinned(ids.clone(), true, cx));
+    assert_eq!(*events.borrow(), vec!["MetaChangedMany"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    reset(&events);
+    f.store
+        .update(cx, |s, cx| s.move_to_folder(ids.clone(), Some(folder), cx));
+    assert_eq!(*events.borrow(), vec!["MetaChangedMany"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    reset(&events);
+    f.store.update(cx, |s, cx| s.trash(ids.clone(), cx));
+    assert_eq!(*events.borrow(), vec!["MetaChangedMany"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    reset(&events);
+    f.store.update(cx, |s, cx| s.restore(ids.clone(), cx));
+    assert_eq!(*events.borrow(), vec!["MetaChangedMany"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    reset(&events);
+    let to_delete = ids[..2].to_vec();
+    f.store
+        .update(cx, |s, cx| s.delete_permanently(to_delete, cx));
+    assert_eq!(*events.borrow(), vec!["Listed"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    reset(&events);
+    let single = ids[2].clone();
+    f.store
+        .update(cx, |s, cx| s.set_pinned(vec![single.clone()], false, cx));
+    assert_eq!(*events.borrow(), vec!["MetaChanged"]);
+    assert_eq!(super::home::REBUILDS.load(Ordering::Relaxed), 1);
+    drop(home);
+}
+
+#[gpui::test]
+fn batch_document_actions_submit_one_writer_job(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let ids = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .map(|doc| doc.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let folder = f
+        .library
+        .create_folder("Work", None, Utc::now(), 7)
+        .unwrap()
+        .id;
+    super::writer::hold();
+    f.store
+        .update(cx, |s, cx| s.set_pinned(ids.clone(), true, cx));
+    assert_eq!(super::writer::held_count(), 1);
+    super::writer::release();
+    for id in &ids {
+        assert!(f.library.load(id).unwrap().pinned);
+    }
+    super::writer::hold();
+    f.store
+        .update(cx, |s, cx| s.move_to_folder(ids.clone(), Some(folder.clone()), cx));
+    assert_eq!(super::writer::held_count(), 1);
+    super::writer::release();
+    for id in &ids {
+        assert_eq!(f.library.load(id).unwrap().folder_id.as_deref(), Some(folder.as_str()));
+    }
+    super::writer::hold();
+    f.store.update(cx, |s, cx| s.trash(ids.clone(), cx));
+    assert_eq!(super::writer::held_count(), 1);
+    super::writer::release();
+    for id in &ids {
+        assert!(f.library.load(id).unwrap().is_trashed());
+    }
+    super::writer::hold();
+    f.store.update(cx, |s, cx| s.restore(ids.clone(), cx));
+    assert_eq!(super::writer::held_count(), 1);
+    super::writer::release();
+    for id in &ids {
+        assert!(!f.library.load(id).unwrap().is_trashed());
+    }
+    super::writer::hold();
+    f.store
+        .update(cx, |s, cx| s.delete_permanently(ids.clone(), cx));
+    assert_eq!(super::writer::held_count(), 1);
+    super::writer::release();
+    for id in &ids {
+        assert!(f.library.load(id).is_err());
+    }
+    super::writer::hold();
+    f.store
+        .update(cx, |s, cx| s.set_pinned(Vec::new(), true, cx));
+    assert_eq!(super::writer::held_count(), 0);
+    super::writer::release();
+}
+
+
+fn document_owned_bytes(meta: &DocMeta) -> usize {
+    let mut bytes = meta.id.len() + 24 + meta.title.len() + 24;
+    bytes += meta.tags.iter().map(|tag| tag.len() + 32).sum::<usize>();
+    for optional in [&meta.template_id, &meta.folder_id] {
+        bytes += optional.as_ref().map_or(0, |value| value.len() + 24);
+    }
+    if let Some(meeting) = &meta.meeting {
+        for optional in [
+            &meeting.app_id,
+            &meeting.app_name,
+            &meeting.engine,
+            &meeting.language,
+        ] {
+            bytes += optional.as_ref().map_or(0, |value| value.len() + 24);
+        }
+        bytes += meeting
+            .stop_reason
+            .as_ref()
+            .map_or(0, |reason| format!("{reason:?}").len() + 24);
+        bytes += meeting
+            .participants
+            .iter()
+            .map(|name| name.len() + 24)
+            .sum::<usize>();
+        bytes += meeting
+            .audio
+            .iter()
+            .map(|track| track.file.len() + track.codec.len() + 80)
+            .sum::<usize>();
+        bytes += meeting
+            .extra
+            .iter()
+            .map(|(key, value)| key.len() + value.to_string().len() + 72)
+            .sum::<usize>();
+        if let Some(event) = &meeting.event {
+            bytes += event.id.len() + event.title.len() + 48;
+            for optional in [&event.link, &event.calendar_name] {
+                bytes += optional.as_ref().map_or(0, |value| value.len() + 24);
+            }
+            bytes += event
+                .attendees
+                .iter()
+                .map(|attendee| {
+                    attendee.name.as_ref().map_or(0, |name| name.len() + 24)
+                        + attendee.email.as_ref().map_or(0, |email| email.len() + 24)
+                        + 16
+                })
+                .sum::<usize>();
+        }
+    }
+    bytes += meta
+        .extra
+        .iter()
+        .map(|(key, value)| key.len() + value.to_string().len() + 72)
+        .sum::<usize>();
+    bytes
+}
+
+fn synthetic_document(index: usize, now: chrono::DateTime<Utc>) -> DocMeta {
+    let kind = if index % 2 == 0 {
+        DocKind::Meeting
+    } else {
+        DocKind::Note
+    };
+    let mut doc = DocMeta::new(
+        format!("doc-{index:04}"),
+        kind,
+        now - ChronoDuration::minutes(index as i64),
+    );
+    doc.title = format!(
+        "Quarterly planning review with the product and design team for project number {index:04}"
+    );
+    doc.title_is_auto = false;
+    doc.tags = vec!["planning".into(), format!("tag-{index:04}")];
+    if let Some(meeting) = doc.meeting.as_mut() {
+        meeting.started_at = Some(now - ChronoDuration::minutes(index as i64));
+        meeting.duration_ms = 1_800_000 + index as u64 * 1_000;
+        meeting.app_name = Some("Zoom Workplace".into());
+        meeting.participants = vec![
+            format!("Participant One {index:04}"),
+            format!("Participant Two {index:04}"),
+        ];
+        meeting.transcript_chars = 12_000 + index as u64;
+        meeting.audio = vec![cap_meetings::library::AudioTrack {
+            source: Source::Mic,
+            file: "audio/you-0001.ogg".into(),
+            codec: "opus".into(),
+            duration_ms: 1_800_000,
+        }];
+    }
+    doc.extra.insert(
+        super::pane::PREVIEW_KEY.into(),
+        serde_json::Value::String(format!(
+            "Preview paragraph for document {index:04} covering the decisions, owners, and follow-up dates from the meeting in enough detail to resemble a real note preview."
+        )),
+    );
+    doc
+}
+
+#[gpui::test]
+#[ignore = "documents batch benchmark"]
+fn documents_batch_benchmark(cx: &mut TestAppContext) {
+    use std::{
+        cell::RefCell, collections::BTreeMap, rc::Rc, sync::atomic::Ordering, time::Instant,
+    };
+
+    let n = 1_000;
+    let now = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+    let template: Vec<DocMeta> = (0..n).map(|i| synthetic_document(i, now)).collect();
+    let ids: Vec<String> = template.iter().map(|doc| doc.id.clone()).collect();
+    let owned_bytes = template.iter().map(document_owned_bytes).sum::<usize>();
+    let average_bytes = owned_bytes / n;
+    let fresh = || Snapshot {
+        docs: template.clone(),
+        trashed: Vec::new(),
+        folders: Vec::new(),
+    };
+
+    let store = cx.update(|cx| cx.new(|cx| DocStore::with_library(None, cx)));
+    let (home, cx) = cx.add_window_view(|window, cx| {
+        super::home::Home::new(
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            &Theme::light(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let events = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&store, move |_, event: &super::store::StoreEvent, _| {
+            let text = format!("{event:?}");
+            let name = text
+                .split(['(', ' '])
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            seen.borrow_mut().push(name);
+        })
+    });
+
+    for action in ["pin", "trash", "delete"] {
+        let mut samples = Vec::new();
+        let mut event_counts = BTreeMap::new();
+        let mut rebuilds = 0;
+        let mut clones = 0;
+        for _ in 0..3 {
+            let snapshot = fresh();
+            store.update(cx, |store, _| store.set_snapshot_for_test(snapshot));
+            events.borrow_mut().clear();
+            super::home::REBUILDS.store(0, Ordering::Relaxed);
+            super::store::BUILD_ROWS_CLONES.store(0, Ordering::Relaxed);
+            let started = Instant::now();
+            match action {
+                "pin" => store.update(cx, |store, cx| store.set_pinned(ids.clone(), true, cx)),
+                "trash" => store.update(cx, |store, cx| store.trash(ids.clone(), cx)),
+                _ => store.update(cx, |store, cx| store.delete_permanently(ids.clone(), cx)),
+            }
+            samples.push(started.elapsed().as_secs_f64() * 1000.);
+            event_counts.clear();
+            for name in events.borrow().iter() {
+                *event_counts.entry(name.clone()).or_insert(0) += 1;
+            }
+            rebuilds = super::home::REBUILDS.load(Ordering::Relaxed);
+            clones = super::store::BUILD_ROWS_CLONES.load(Ordering::Relaxed);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "documents-bench batch {action}: median {:.3} ms (min {:.3}, max {:.3}), events {:?}, rebuilds {}, docmeta_clones {}, clone_bytes {}",
+            samples[1],
+            samples[0],
+            samples[2],
+            event_counts,
+            rebuilds,
+            clones,
+            clones * average_bytes as u64,
+        );
+    }
+    std::mem::drop(home);
+}

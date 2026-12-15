@@ -26,6 +26,9 @@ use crate::{
 };
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(140);
+
+#[cfg(test)]
+pub(super) static REBUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const IMMINENT_MINUTES: i64 = 5;
 const MAX_EVENTS: usize = 3;
 
@@ -110,9 +113,10 @@ impl Home {
         });
         let mut subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
-                StoreEvent::Listed | StoreEvent::MetaChanged(_) | StoreEvent::Created(_) => {
-                    this.rebuild(cx)
-                }
+                StoreEvent::Listed
+                | StoreEvent::MetaChanged(_)
+                | StoreEvent::MetaChangedMany(_)
+                | StoreEvent::Created(_) => this.rebuild(cx),
                 StoreEvent::Opened(None) => {
                     this.shown_at = Instant::now();
                     cx.notify()
@@ -249,6 +253,8 @@ impl Home {
     }
 
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.today = Local::now().date_naive();
         self.load_events(cx);
         let rows = if !self.query.trim().is_empty() {

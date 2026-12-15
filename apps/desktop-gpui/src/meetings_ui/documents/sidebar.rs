@@ -128,7 +128,10 @@ impl Sidebar {
         let start = cx.new(|cx| StartButton::new("sidebar-start", StartSize::Sidebar, theme, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
-                StoreEvent::Listed | StoreEvent::MetaChanged(_) | StoreEvent::Created(_) => {
+                StoreEvent::Listed
+                | StoreEvent::MetaChanged(_)
+                | StoreEvent::MetaChangedMany(_)
+                | StoreEvent::Created(_) => {
                     this.refresh_recent(cx);
                     cx.notify();
                 }

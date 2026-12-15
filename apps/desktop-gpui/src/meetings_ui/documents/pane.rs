@@ -832,6 +832,11 @@ impl Pane {
             StoreEvent::MetaChanged(id) if Some(id) == self.doc_id().as_ref() => {
                 self.refresh_meta(window, cx)
             }
+            StoreEvent::MetaChangedMany(ids)
+                if self.doc_id().is_some_and(|id| ids.contains(&id)) =>
+            {
+                self.refresh_meta(window, cx)
+            }
             StoreEvent::Listed => {
                 if self.doc.is_some() {
                     self.refresh_meta(window, cx);

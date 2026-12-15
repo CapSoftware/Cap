@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use cap_meetings::library::{DocKind, DocMeta, Folder, Library, group_by_local_day, is_valid_id};
+use cap_meetings::library::{DocKind, DocMeta, Folder, Library, is_valid_id};
 use chrono::{DateTime, NaiveDate, Utc};
 use gpui::{App, Context, EventEmitter, Subscription, Task};
 
@@ -17,6 +17,10 @@ use crate::meetings::{
 };
 
 const REFRESH_COALESCE: Duration = Duration::from_millis(120);
+
+#[cfg(test)]
+pub(super) static BUILD_ROWS_CLONES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -128,32 +132,32 @@ pub fn build_rows(
             rows.extend(pinned.into_iter().map(Row::Doc));
         }
     }
-    let rest: Vec<DocMeta> = snapshot
+    let mut rest: Vec<usize> = snapshot
         .docs
         .iter()
-        .filter(|d| in_scope(d) && (*scope != Scope::All || !d.pinned))
-        .cloned()
+        .enumerate()
+        .filter(|(_, d)| in_scope(d) && (*scope != Scope::All || !d.pinned))
+        .map(|(i, _)| i)
         .collect();
     if rest.is_empty() && rows.len() == 1 {
         rows.push(Row::Empty);
         rows.push(Row::Foot);
         return rows;
     }
-    let index: HashMap<&str, usize> = snapshot
-        .docs
-        .iter()
-        .enumerate()
-        .map(|(i, d)| (d.id.as_str(), i))
-        .collect();
-    for group in group_by_local_day(&rest, day_of) {
-        rows.push(Row::Header(format::day_label(group.date, today)));
-        rows.extend(
-            group
-                .ids
-                .iter()
-                .filter_map(|id| index.get(id.as_str()).copied())
-                .map(Row::Doc),
-        );
+    rest.sort_by(|&a, &b| {
+        let a = &snapshot.docs[a];
+        let b = &snapshot.docs[b];
+        b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id))
+    });
+    let mut day = None;
+    for index in rest {
+        let doc = &snapshot.docs[index];
+        let doc_day = day_of(doc.sort_time());
+        if day != Some(doc_day) {
+            rows.push(Row::Header(format::day_label(doc_day, today)));
+            day = Some(doc_day);
+        }
+        rows.push(Row::Doc(index));
     }
     rows.push(Row::Foot);
     rows
@@ -164,6 +168,7 @@ pub enum StoreEvent {
     Listed,
     Opened(Option<String>),
     MetaChanged(String),
+    MetaChangedMany(Vec<String>),
     Created(String),
 }
 
@@ -246,6 +251,16 @@ impl DocStore {
 
     pub fn library(&self) -> Option<&Library> {
         self.library.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_snapshot_for_test(&mut self, snapshot: Snapshot) {
+        self.snapshot = Arc::new(snapshot);
+        self.reindex();
+        self.listed = true;
+        self.open = None;
+        self.selection.clear();
+        self.pending_open = None;
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -413,14 +428,28 @@ impl DocStore {
         change: impl Fn(&mut DocMeta) + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
+        let ids = [id.to_string()];
+        self.update_metas(&ids, change, cx);
+    }
+
+    pub fn update_metas(
+        &mut self,
+        ids: &[String],
+        change: impl Fn(&mut DocMeta) + Send + Sync + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
         let change = Arc::new(change);
         let local = change.clone();
-        let target = id.to_string();
+        let targets: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let now = Utc::now();
         self.mutate_snapshot(|s| {
             for doc in s.docs.iter_mut().chain(s.trashed.iter_mut()) {
-                if doc.id == target {
+                if targets.contains(doc.id.as_str()) {
                     local(doc);
-                    doc.updated_at = Utc::now();
+                    doc.updated_at = now;
                 }
             }
             let (trashed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut s.docs)
@@ -433,26 +462,29 @@ impl DocStore {
                 .sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(b.id.cmp(&a.id)));
         });
         if let Some(library) = self.library.clone() {
-            let id = id.to_string();
+            let writer_ids = ids.to_vec();
             writer::submit(move || {
-                match (
-                    cap_meetings::library::lock_meta(),
-                    library.load_or_recover(&id),
-                ) {
-                    (_lock, Ok(mut meta)) => {
-                        change(&mut meta);
-                        meta.updated_at = Utc::now();
-                        if let Err(error) = library.save(&meta) {
-                            tracing::warn!(%error, "could not save the document");
+                let _lock = cap_meetings::library::lock_meta();
+                for id in &writer_ids {
+                    match library.load_or_recover(id) {
+                        Ok(mut meta) => {
+                            change(&mut meta);
+                            meta.updated_at = now;
+                            if let Err(error) = library.save(&meta) {
+                                tracing::warn!(%error, "could not save the document");
+                            }
                         }
-                    }
-                    (_, Err(error)) => {
-                        tracing::warn!(%error, "could not load the document to update it")
+                        Err(error) => {
+                            tracing::warn!(%error, "could not load the document to update it")
+                        }
                     }
                 }
             });
         }
-        cx.emit(StoreEvent::MetaChanged(id.to_string()));
+        match ids {
+            [id] => cx.emit(StoreEvent::MetaChanged(id.clone())),
+            _ => cx.emit(StoreEvent::MetaChangedMany(ids.to_vec())),
+        }
         cx.notify();
     }
 
@@ -480,9 +512,7 @@ impl DocStore {
     }
 
     pub fn set_pinned(&mut self, ids: Vec<String>, pinned: bool, cx: &mut Context<Self>) {
-        for id in ids {
-            self.update_meta(&id, move |meta| meta.pinned = pinned, cx);
-        }
+        self.update_metas(&ids, move |meta| meta.pinned = pinned, cx);
     }
 
     pub fn move_to_folder(
@@ -491,10 +521,7 @@ impl DocStore {
         folder: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        for id in ids {
-            let folder = folder.clone();
-            self.update_meta(&id, move |meta| meta.folder_id = folder.clone(), cx);
-        }
+        self.update_metas(&ids, move |meta| meta.folder_id = folder.clone(), cx);
     }
 
     pub(super) fn trash_empty_meeting(&mut self, id: String, cx: &mut Context<Self>) {
@@ -535,31 +562,31 @@ impl DocStore {
     pub fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let now = Utc::now();
         let open_trashed = self.open.as_ref().is_some_and(|o| ids.contains(o));
-        for id in ids {
-            self.update_meta(&id, move |meta| meta.trashed_at = Some(now), cx);
-        }
+        self.update_metas(&ids, move |meta| meta.trashed_at = Some(now), cx);
         if open_trashed {
             self.open(None, cx);
         }
     }
 
     pub fn restore(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        for id in ids {
-            self.update_meta(&id, |meta| meta.trashed_at = None, cx);
-        }
+        self.update_metas(&ids, |meta| meta.trashed_at = None, cx);
     }
 
     pub fn delete_permanently(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let removed = ids.clone();
+        if ids.is_empty() {
+            return;
+        }
+        let removed: HashSet<&str> = ids.iter().map(String::as_str).collect();
         self.mutate_snapshot(|s| {
-            s.trashed.retain(|d| !removed.contains(&d.id));
-            s.docs.retain(|d| !removed.contains(&d.id));
+            s.trashed.retain(|d| !removed.contains(d.id.as_str()));
+            s.docs.retain(|d| !removed.contains(d.id.as_str()));
         });
-        if self.open.as_ref().is_some_and(|o| ids.contains(o)) {
+        if self.open.as_deref().is_some_and(|o| removed.contains(o)) {
             self.open = None;
             cx.emit(StoreEvent::Opened(None));
         }
-        self.selection.retain(|id| !ids.contains(id));
+        self.selection.retain(|id| !removed.contains(id.as_str()));
+        drop(removed);
         if let Some(library) = self.library.clone() {
             writer::submit(move || {
                 for id in ids {
