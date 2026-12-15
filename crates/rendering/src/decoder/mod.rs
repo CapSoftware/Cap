@@ -834,6 +834,65 @@ impl DecodedFrame {
     pub fn uv_stride(&self) -> u32 {
         self.uv_stride
     }
+
+    pub fn pixel_content_eq(&self, other: &Self) -> bool {
+        if self.width != other.width
+            || self.height != other.height
+            || self.format != other.format
+            || self.matrix != other.matrix
+            || self.y_stride != other.y_stride
+            || self.uv_stride != other.uv_stride
+        {
+            return false;
+        }
+
+        if self.storage_identity().matches(&other.storage_identity()) {
+            return true;
+        }
+
+        #[cfg(target_os = "macos")]
+        if self.image_buf_backing.is_some() || other.image_buf_backing.is_some() {
+            return self.image_buf_backing.is_some()
+                && other.image_buf_backing.is_some()
+                && self.data() == other.data();
+        }
+        #[cfg(target_os = "windows")]
+        if self.d3d11_texture_backing.is_some() || other.d3d11_texture_backing.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if self.cuda_nv12.is_some() || other.cuda_nv12.is_some() {
+            return false;
+        }
+
+        match self.format {
+            PixelFormat::Rgba => self.data() == other.data(),
+            PixelFormat::Nv12 => match (
+                self.y_plane(),
+                other.y_plane(),
+                self.uv_plane(),
+                other.uv_plane(),
+            ) {
+                (Some(y), Some(other_y), Some(uv), Some(other_uv)) => {
+                    y == other_y && uv == other_uv
+                }
+                _ => false,
+            },
+            PixelFormat::Yuv420p => match (
+                self.y_plane(),
+                other.y_plane(),
+                self.u_plane(),
+                other.u_plane(),
+                self.v_plane(),
+                other.v_plane(),
+            ) {
+                (Some(y), Some(other_y), Some(u), Some(other_u), Some(v), Some(other_v)) => {
+                    y == other_y && u == other_u && v == other_v
+                }
+                _ => false,
+            },
+        }
+    }
 }
 
 pub enum VideoDecoderMessage {

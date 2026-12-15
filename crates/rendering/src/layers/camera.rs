@@ -21,6 +21,7 @@ pub struct CameraLayer {
     hidden: bool,
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    last_frame_pixels: Option<DecodedFrame>,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -43,6 +44,7 @@ impl CameraLayer {
     pub(crate) fn reset_frame_state(&mut self) {
         self.last_recording_time = None;
         self.last_frame_storage = None;
+        self.last_frame_pixels = None;
         self.blur_cache = None;
     }
 
@@ -90,6 +92,7 @@ impl CameraLayer {
             hidden: false,
             last_recording_time: None,
             last_frame_storage: None,
+            last_frame_pixels: None,
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -126,10 +129,16 @@ impl CameraLayer {
         self.yuv_converter.set_matrix(camera_frame.matrix());
         let frame_storage = camera_frame.storage_identity();
 
-        let is_same_frame = self
-            .last_frame_storage
-            .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
+        let same_pixels = crate::frame_spans::enabled()
+            && self
+                .last_frame_pixels
+                .as_ref()
+                .is_some_and(|last| last.pixel_content_eq(camera_frame));
+        let is_same_frame = same_pixels
+            || self
+                .last_frame_storage
+                .as_ref()
+                .is_some_and(|last| last.matches(&frame_storage))
             || self
                 .last_recording_time
                 .is_some_and(|last| (last - recording_time).abs() < 0.001);
@@ -205,6 +214,8 @@ impl CameraLayer {
                                         );
                                         self.last_recording_time = Some(recording_time);
                                         self.last_frame_storage = Some(frame_storage);
+                                        self.last_frame_pixels =
+                                            Some(DecodedFrame::clone(camera_frame));
                                         self.current_texture = next_texture;
                                         return;
                                     }
@@ -296,9 +307,12 @@ impl CameraLayer {
 
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
+            self.last_frame_pixels = Some(DecodedFrame::clone(camera_frame));
             self.current_texture = next_texture;
         } else {
             self.last_recording_time = Some(recording_time);
+            self.last_frame_storage = Some(frame_storage);
+            self.last_frame_pixels = Some(DecodedFrame::clone(camera_frame));
         }
     }
 
@@ -395,10 +409,16 @@ impl CameraLayer {
         self.yuv_converter.set_matrix(camera_frame.matrix());
         let frame_storage = camera_frame.storage_identity();
 
-        let is_same_frame = self
-            .last_frame_storage
-            .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
+        let same_pixels = crate::frame_spans::enabled()
+            && self
+                .last_frame_pixels
+                .as_ref()
+                .is_some_and(|last| last.pixel_content_eq(camera_frame));
+        let is_same_frame = same_pixels
+            || self
+                .last_frame_storage
+                .as_ref()
+                .is_some_and(|last| last.matches(&frame_storage))
             || self
                 .last_recording_time
                 .is_some_and(|last| (last - recording_time).abs() < 0.001);
@@ -544,9 +564,12 @@ impl CameraLayer {
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
+            self.last_frame_pixels = Some(DecodedFrame::clone(camera_frame));
             self.current_texture = next_texture;
         } else {
             self.last_recording_time = Some(recording_time);
+            self.last_frame_storage = Some(frame_storage);
+            self.last_frame_pixels = Some(DecodedFrame::clone(camera_frame));
         }
     }
 

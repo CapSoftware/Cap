@@ -7,6 +7,7 @@ mod captions;
 mod click_ripple;
 mod color_grade;
 mod cursor;
+pub(crate) use cursor::cursor_press_time_variant;
 mod display;
 mod frame;
 mod image;

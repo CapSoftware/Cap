@@ -3,7 +3,7 @@ use cap_project::XY;
 use std::sync::Arc;
 
 use crate::{
-    DecodedSegmentFrames, PixelFormat,
+    DecodedFrame, DecodedSegmentFrames, PixelFormat,
     composite_frame::{
         CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
     },
@@ -30,6 +30,7 @@ pub struct DisplayLayer {
     bind_groups: [Option<wgpu::BindGroup>; 2],
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    last_frame_pixels: Option<DecodedFrame>,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -54,6 +55,7 @@ impl DisplayLayer {
     pub(crate) fn reset_frame_state(&mut self) {
         self.last_recording_time = None;
         self.last_frame_storage = None;
+        self.last_frame_pixels = None;
         self.has_valid_frame = false;
         self.enhanced_bind_group = None;
     }
@@ -110,6 +112,7 @@ impl DisplayLayer {
             bind_groups: [bind_group_0, bind_group_1],
             last_recording_time: None,
             last_frame_storage: None,
+            last_frame_pixels: None,
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -301,10 +304,16 @@ impl DisplayLayer {
         let current_recording_time = segment_frames.recording_time;
         let frame_storage = screen_frame.storage_identity();
 
-        let skipped = self
-            .last_frame_storage
-            .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
+        let same_pixels = crate::frame_spans::enabled()
+            && self
+                .last_frame_pixels
+                .as_ref()
+                .is_some_and(|last| last.pixel_content_eq(screen_frame));
+        let skipped = same_pixels
+            || self
+                .last_frame_storage
+                .as_ref()
+                .is_some_and(|last| last.matches(&frame_storage))
             || self
                 .last_recording_time
                 .is_some_and(|last| (last - current_recording_time).abs() < 0.001);
@@ -670,7 +679,8 @@ impl DisplayLayer {
 
             if frame_uploaded {
                 self.last_recording_time = Some(current_recording_time);
-                self.last_frame_storage = Some(frame_storage);
+                self.last_frame_storage = Some(frame_storage.clone());
+                self.last_frame_pixels = Some(DecodedFrame::clone(screen_frame));
                 self.current_texture = next_texture;
                 self.has_valid_frame = true;
                 self.frame_id = self.frame_id.wrapping_add(1);
@@ -683,6 +693,12 @@ impl DisplayLayer {
                     "Display frame upload failed"
                 );
             }
+        }
+
+        if skipped && self.has_valid_frame {
+            self.last_recording_time = Some(current_recording_time);
+            self.last_frame_storage = Some(frame_storage.clone());
+            self.last_frame_pixels = Some(DecodedFrame::clone(screen_frame));
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
@@ -721,10 +737,16 @@ impl DisplayLayer {
         let current_recording_time = segment_frames.recording_time;
         let frame_storage = screen_frame.storage_identity();
 
-        let skipped = self
-            .last_frame_storage
-            .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
+        let same_pixels = crate::frame_spans::enabled()
+            && self
+                .last_frame_pixels
+                .as_ref()
+                .is_some_and(|last| last.pixel_content_eq(screen_frame));
+        let skipped = same_pixels
+            || self
+                .last_frame_storage
+                .as_ref()
+                .is_some_and(|last| last.matches(&frame_storage))
             || self
                 .last_recording_time
                 .is_some_and(|last| (last - current_recording_time).abs() < 0.001);
@@ -1085,7 +1107,8 @@ impl DisplayLayer {
                     frame_source,
                 );
                 self.last_recording_time = Some(current_recording_time);
-                self.last_frame_storage = Some(frame_storage);
+                self.last_frame_storage = Some(frame_storage.clone());
+                self.last_frame_pixels = Some(DecodedFrame::clone(screen_frame));
                 self.current_texture = next_texture;
                 self.has_valid_frame = true;
                 self.frame_id = self.frame_id.wrapping_add(1);
@@ -1098,6 +1121,12 @@ impl DisplayLayer {
                     "Display frame upload failed"
                 );
             }
+        }
+
+        if skipped && self.has_valid_frame {
+            self.last_recording_time = Some(current_recording_time);
+            self.last_frame_storage = Some(frame_storage.clone());
+            self.last_frame_pixels = Some(DecodedFrame::clone(screen_frame));
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);

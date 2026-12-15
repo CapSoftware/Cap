@@ -439,6 +439,7 @@ async fn render_preview_frame(
     .with_quality(RenderQuality::Export);
 
     let mut frame_renderer = FrameRenderer::new(render_constants);
+    frame_renderer.disable_base_texture_reuse();
     let mut layers = layers_cache
         .and_then(|cache| {
             let mut guard = cache.lock().ok()?;
