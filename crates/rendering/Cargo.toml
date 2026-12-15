@@ -11,15 +11,12 @@ cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
 anyhow.workspace = true
 bytemuck = { version = "1.7", features = ["derive"] }
 cap-camera-effects = { path = "../camera-effects" }
-cap-flags = { path = "../flags" }
 cap-project = { path = "../project" }
 cap-video-decode = { path = "../video-decode" }
 cap-cursor-info = { path = "../cursor-info" }
-ffmpeg-hw-device = { path = "../ffmpeg-hw-device" }
 tokio.workspace = true
 ffmpeg.workspace = true
 futures = { workspace = true }
-futures-intrusive = "0.5.0"
 rayon = "1.10"
 image = { version = "0.25.2", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 log = "0.4"
@@ -29,7 +26,6 @@ specta.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 bezier_easing = "0.1.1"
-reactive_graph = "0.1.5"
 glyphon = "0.9.0"
 tracing.workspace = true
 resvg = "0.45"
@@ -43,7 +39,6 @@ cidre.workspace = true
 metal = "0.31"
 objc2 = "0.6"
 wgpu-hal = { workspace = true, features = ["metal"] }
-wgpu-core.workspace = true
 foreign-types = "0.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -53,7 +48,6 @@ libloading = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu-hal = { workspace = true, features = ["dx12"] }
-wgpu-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -74,9 +68,5 @@ cap-video-decode = { path = "../video-decode", features = ["scripted"] }
 cap-verify-expect = { path = "../verify-expect" }
 tempfile = "3"
 pollster = "0.4.0"
-pretty_assertions = "1.4.1"
 tracing-subscriber = "0.3.19"
 tokio = { workspace = true, features = ["test-util"] }
-
-[build-dependencies]
-build-time = "0.1"
