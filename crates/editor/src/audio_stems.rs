@@ -5,7 +5,7 @@ use cap_audio::{
 use cap_project::{ClipSpeedAudioMode, VoiceIsolation};
 use memmap2::{Mmap, MmapOptions};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fmt, fs,
     fs::{File, OpenOptions},
     hash::{Hash, Hasher},
@@ -14,9 +14,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tracing::warn;
 
@@ -30,6 +30,16 @@ const MAGIC: &[u8; 8] = b"CAPSTEM1";
 const FINGERPRINT_EDGE_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const VOICE_FRAME: usize = 480;
+// Occupies reserved header bytes after checksum_offset, so complete v1 stems
+// from the previous writer (where these bytes are zero) stay readable.
+const HEADER_STATUS_COMPLETE: u32 = 0;
+const HEADER_STATUS_PARTIAL: u32 = 1;
+// Anchored block rendering reads at most ~36k source frames before the block
+// and ~27k after it; the extra margin lets the streaming builder snapshot a
+// source window once decoding reaches it.
+const SOURCE_WINDOW_PREROLL_FRAMES: usize = 48_000;
+const SOURCE_WINDOW_LOOKAHEAD_FRAMES: usize = 48_000;
+const PARTIAL_WAIT_POLL: Duration = Duration::from_millis(25);
 
 #[derive(Debug)]
 pub enum StemError {
@@ -244,6 +254,78 @@ fn hash_voice_tone(hasher: &mut blake3::Hasher, settings: &VoiceToneSettings) {
     }
 }
 
+pub fn spawn_editor_prewarm(
+    project: cap_project::ProjectConfiguration,
+    source_paths: Vec<[Option<PathBuf>; 2]>,
+    cancel: Arc<AtomicBool>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("cap-stem-prewarm".into())
+        .spawn(move || {
+            let store = StemStore::shared();
+            let isolation = (project.audio.improve
+                && !project.audio.mute
+                && project.audio.mic_volume_db > -30.0)
+                .then_some(project.audio.isolation);
+            for (clip_index, paths) in source_paths.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some(path) = paths[0].as_ref() else {
+                    continue;
+                };
+                let mut tones: Vec<Option<VoiceToneSettings>> = Vec::new();
+                if let Some(timeline) = &project.timeline {
+                    for segment in &timeline.segments {
+                        if segment.recording_clip as usize != clip_index {
+                            continue;
+                        }
+                        let tone = (!project.audio.mute)
+                            .then(|| crate::audio::segment_voice_tone(segment))
+                            .flatten();
+                        if !tones.contains(&tone) {
+                            tones.push(tone);
+                        }
+                    }
+                    if tones.is_empty() {
+                        tones.push(None);
+                    }
+                } else {
+                    tones.push(None);
+                }
+                for tone in tones {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if isolation.is_none() && tone.is_none() {
+                        continue;
+                    }
+                    let Ok(stream) = AudioStream::open(path, cancel.clone()) else {
+                        continue;
+                    };
+                    let channels = stream.channels();
+                    drop(stream);
+                    if !(1..=2).contains(&channels) {
+                        continue;
+                    }
+                    let Ok(fingerprint) = SourceFingerprint::from_path(path) else {
+                        continue;
+                    };
+                    let recipe = StemRecipe::from_fingerprint(
+                        fingerprint,
+                        channels,
+                        isolation,
+                        tone.unwrap_or_default(),
+                    );
+                    store.spawn_build(recipe);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        warn!(?error, "Could not spawn audio stem prewarm worker");
+    }
+}
+
 fn is_cancelled(user: &AtomicBool, abort: &AtomicBool) -> bool {
     user.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed)
 }
@@ -318,6 +400,8 @@ struct StemHeader {
     block_frames: u32,
     block_count: u32,
     checksum_offset: u64,
+    status: u32,
+    completed_blocks: u32,
     key: [u8; 32],
 }
 
@@ -333,6 +417,8 @@ impl StemHeader {
         bytes[32..36].copy_from_slice(&self.block_frames.to_le_bytes());
         bytes[36..40].copy_from_slice(&self.block_count.to_le_bytes());
         bytes[40..48].copy_from_slice(&self.checksum_offset.to_le_bytes());
+        bytes[48..52].copy_from_slice(&self.status.to_le_bytes());
+        bytes[52..56].copy_from_slice(&self.completed_blocks.to_le_bytes());
         bytes[64..96].copy_from_slice(&self.key);
         bytes
     }
@@ -362,6 +448,8 @@ impl StemHeader {
             block_frames: u32_at(32),
             block_count: u32_at(36),
             checksum_offset: u64_at(40),
+            status: u32_at(48),
+            completed_blocks: u32_at(52),
             key,
         })
     }
@@ -385,6 +473,12 @@ impl StemFile {
         }
         if header.algorithm_version != STEM_ALGORITHM_VERSION {
             return Err(StemError::Corrupt("algorithm version mismatch".into()));
+        }
+        if header.status != HEADER_STATUS_COMPLETE {
+            return Err(StemError::Corrupt("stem build is incomplete".into()));
+        }
+        if header.completed_blocks != 0 && header.completed_blocks != header.block_count {
+            return Err(StemError::Corrupt("stem block table is incomplete".into()));
         }
         if header.sample_rate != STEM_SAMPLE_RATE || !(1..=2).contains(&header.channels) {
             return Err(StemError::Corrupt("unsupported sample layout".into()));
@@ -468,6 +562,22 @@ impl StemFile {
     fn data(&self) -> &[f32] {
         let bytes = &self.map[HEADER_BYTES..HEADER_BYTES + self.data_bytes()];
         unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), bytes.len() / 4) }
+    }
+
+    pub fn read_samples(&self, start_frame: usize, frames: usize) -> Vec<f32> {
+        let channels = usize::from(self.header.channels);
+        let mut output = vec![0.0f32; frames.saturating_mul(channels)];
+        let total = self.frames();
+        let valid_frames = frames.min(total.saturating_sub(start_frame));
+        if valid_frames > 0 {
+            let data = self.data();
+            let start = start_frame * channels;
+            let end = start + valid_frames * channels;
+            if let Some(source) = data.get(start..end) {
+                output[..source.len()].copy_from_slice(source);
+            }
+        }
+        output
     }
 
     fn validate_checksums(&self) -> Result<(), StemError> {
@@ -622,6 +732,230 @@ impl AudioSampleSource for StemAudio {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PartialFailure {
+    cancelled: bool,
+    message: String,
+}
+
+struct PartialState {
+    frames: Option<usize>,
+    completed: Vec<Option<usize>>,
+    pending_last: Option<(usize, usize)>,
+    failure: Option<PartialFailure>,
+}
+
+pub struct PartialStem {
+    file: File,
+    path: PathBuf,
+    channels: u16,
+    key: [u8; 32],
+    state: Mutex<PartialState>,
+    ready: Condvar,
+}
+
+impl PartialStem {
+    fn new(file: File, path: PathBuf, channels: u16, key: [u8; 32]) -> Self {
+        Self {
+            file,
+            path,
+            channels,
+            key,
+            state: Mutex::new(PartialState {
+                frames: None,
+                completed: Vec::new(),
+                pending_last: None,
+                failure: None,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn frames(&self) -> Option<usize> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frames
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failure
+            .is_some()
+    }
+
+    fn complete_block(&self, block: usize, frames: usize) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.completed.len() <= block {
+            state.completed.resize(block + 1, None);
+        }
+        state.completed[block] = Some(frames);
+        self.ready.notify_all();
+    }
+
+    fn defer_last_block(&self, block: usize, frames: usize) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending_last = Some((block, frames));
+    }
+
+    fn commit_pending_last_block(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((block, frames)) = state.pending_last.take() {
+            if state.completed.len() <= block {
+                state.completed.resize(block + 1, None);
+            }
+            state.completed[block] = Some(frames);
+        }
+        self.ready.notify_all();
+    }
+
+    fn set_frames(&self, frames: usize) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.frames = Some(frames);
+        self.ready.notify_all();
+    }
+
+    fn fail(&self, error: &StemError) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.failure.is_none() {
+            state.failure = Some(PartialFailure {
+                cancelled: matches!(error, StemError::Cancelled),
+                message: error.to_string(),
+            });
+        }
+        self.ready.notify_all();
+    }
+
+    fn wait_block(
+        &self,
+        block: usize,
+        user_cancel: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> Result<Option<usize>, StemError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(failure) = &state.failure {
+                return Err(if failure.cancelled {
+                    StemError::Cancelled
+                } else {
+                    StemError::Build(failure.message.clone())
+                });
+            }
+            if let Some(Some(frames)) = state.completed.get(block) {
+                return Ok(Some(*frames));
+            }
+            if let Some(total) = state.frames
+                && block >= total.div_ceil(STEM_BLOCK_FRAMES)
+            {
+                return Ok(None);
+            }
+            if is_cancelled(user_cancel, abort) {
+                return Err(StemError::Cancelled);
+            }
+            let (next, _) = self
+                .ready
+                .wait_timeout(state, PARTIAL_WAIT_POLL)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = next;
+        }
+    }
+
+    pub fn read_samples(
+        &self,
+        start_frame: usize,
+        frames: usize,
+        user_cancel: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> Result<Vec<f32>, StemError> {
+        let channels = usize::from(self.channels);
+        let mut output = vec![0.0f32; frames.saturating_mul(channels)];
+        if frames == 0 {
+            return Ok(output);
+        }
+        let first_block = start_frame / STEM_BLOCK_FRAMES;
+        let last_block = (start_frame + frames - 1) / STEM_BLOCK_FRAMES;
+        for block in first_block..=last_block {
+            self.wait_block(block, user_cancel, abort)?;
+        }
+        let total = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frames;
+        let valid_frames = match total {
+            Some(total) => frames.min(total.saturating_sub(start_frame)),
+            None => frames,
+        };
+        if valid_frames == 0 {
+            return Ok(output);
+        }
+        let byte_len = valid_frames
+            .checked_mul(channels)
+            .and_then(|samples| samples.checked_mul(4))
+            .ok_or_else(|| StemError::Build("partial stem read overflow".into()))?;
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(output.as_mut_ptr().cast::<u8>(), byte_len) };
+        let offset = HEADER_BYTES as u64 + start_frame as u64 * channels as u64 * 4;
+        read_exact_at(&self.file, bytes, offset)?;
+        Ok(output)
+    }
+}
+
+pub enum StemStream {
+    Complete(Arc<StemFile>),
+    Partial(Arc<PartialStem>),
+}
+
+impl StemStream {
+    pub fn channels(&self) -> u16 {
+        match self {
+            Self::Complete(file) => file.channels(),
+            Self::Partial(partial) => partial.channels(),
+        }
+    }
+
+    pub fn key(&self) -> &[u8; 32] {
+        match self {
+            Self::Complete(file) => file.key(),
+            Self::Partial(partial) => partial.key(),
+        }
+    }
+
+    pub fn frames(&self) -> Option<usize> {
+        match self {
+            Self::Complete(file) => Some(file.frames()),
+            Self::Partial(partial) => partial.frames(),
+        }
+    }
+
+    pub fn read_samples(
+        &self,
+        start_frame: usize,
+        frames: usize,
+        user_cancel: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> Result<Vec<f32>, StemError> {
+        match self {
+            Self::Complete(file) => Ok(file.read_samples(start_frame, frames)),
+            Self::Partial(partial) => partial.read_samples(start_frame, frames, user_cancel, abort),
+        }
+    }
+}
+
 pub struct WindowSource<'a> {
     samples: &'a [f32],
     channels: u16,
@@ -756,11 +1090,14 @@ pub fn anchored_block_source_range(
 struct Flight {
     state: Mutex<FlightState>,
     ready: Condvar,
+    cancel: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
 }
 
 struct FlightState {
     done: bool,
-    result: Option<Result<(), String>>,
+    result: Option<Result<Arc<StemFile>, String>>,
+    partial: Option<Arc<PartialStem>>,
 }
 
 pub struct StemStore {
@@ -772,6 +1109,26 @@ pub struct StemStore {
 }
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+fn validate_recipe(recipe: &StemRecipe) -> Result<(), StemError> {
+    if !recipe.is_active() {
+        return Err(StemError::Build("recipe has no transform".into()));
+    }
+    if !(1..=2).contains(&recipe.channels) {
+        return Err(StemError::Build("unsupported channel count".into()));
+    }
+    if recipe.timescale_bits != 1.0_f64.to_bits() || recipe.speed_mode.is_some() {
+        // atempo/asetrate filters carry state across calls, so a retimed block
+        // is not independent of neighbouring blocks. The exact cacheable
+        // artifact is the pre-retime anchored voice stem, which the speed
+        // processor streams through its filter unchanged.
+        return Err(StemError::Build(
+            "retimed audio reuses the exact anchored 1x stem; only the pre-retime transform is cached"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 impl StemStore {
     pub fn new(root: PathBuf, max_bytes: u64, threads: usize) -> Self {
@@ -830,6 +1187,15 @@ impl StemStore {
         self.root.join(format!("{}.stem", Self::key_hex(key)))
     }
 
+    fn temp_path(&self, key: &[u8; 32]) -> PathBuf {
+        self.root.join(format!(
+            ".{}.{}.{}.tmp",
+            Self::key_hex(key),
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     fn open_existing(&self, recipe: &StemRecipe) -> Option<Arc<StemFile>> {
         let path = self.entry_path(&recipe.key);
         match StemFile::open_validated(&path, Some(&recipe.key)) {
@@ -862,20 +1228,201 @@ impl StemStore {
         self.open_existing(recipe)
     }
 
+    fn finish_flight(flight: &Arc<Flight>, result: Result<Arc<StemFile>, String>) {
+        let mut state = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.done = true;
+        state.result = Some(result);
+        flight.ready.notify_all();
+    }
+
+    pub fn cancel_build(&self, key: &[u8; 32]) {
+        if let Some(flight) = self
+            .flights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
+            flight.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn start_progressive_build(
+        self: &Arc<Self>,
+        recipe: &StemRecipe,
+        flight: Arc<Flight>,
+    ) -> Result<Arc<PartialStem>, StemError> {
+        fs::create_dir_all(&self.root)?;
+        let temp = self.temp_path(&recipe.key);
+        let cleanup = |error: std::io::Error| {
+            let _ = fs::remove_file(&temp);
+            StemError::Io(error)
+        };
+        let output = create_stem_output(&temp, recipe).map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            error
+        })?;
+        let read_handle = File::open(&temp).map_err(&cleanup)?;
+        let partial = Arc::new(PartialStem::new(
+            read_handle,
+            temp.clone(),
+            recipe.channels,
+            recipe.key,
+        ));
+        {
+            let mut state = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.partial = Some(partial.clone());
+            flight.ready.notify_all();
+        }
+        STATS.misses.fetch_add(1, Ordering::Relaxed);
+        STATS.builds_started.fetch_add(1, Ordering::Relaxed);
+        let store = self.clone();
+        let recipe = recipe.clone();
+        let flight_for_thread = flight.clone();
+        let partial_for_thread = partial.clone();
+        let temp_for_thread = temp.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cap-stem-build".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || -> Result<Arc<StemFile>, StemError> {
+                        let result = (|| -> Result<Arc<StemFile>, StemError> {
+                            build_stem_streaming(
+                                &recipe,
+                                &temp_for_thread,
+                                store.threads,
+                                &flight_for_thread.cancel,
+                                &flight_for_thread.abort,
+                                Some(&partial_for_thread),
+                                Some(output),
+                            )?;
+                            let file =
+                                StemFile::open_validated(&temp_for_thread, Some(&recipe.key))?;
+                            let final_path = store.entry_path(&recipe.key);
+                            fs::rename(&temp_for_thread, &final_path)?;
+                            store.evict_except(&final_path);
+                            partial_for_thread.commit_pending_last_block();
+                            STATS.builds_completed.fetch_add(1, Ordering::Relaxed);
+                            Ok(Arc::new(file))
+                        })();
+                        if result.is_err() {
+                            let _ = fs::remove_file(&temp_for_thread);
+                        }
+                        result
+                    },
+                ))
+                .unwrap_or_else(|_| Err(StemError::Build("stem build panicked".into())));
+                if let Err(error) = &outcome {
+                    if !matches!(error, StemError::Cancelled) {
+                        warn!(
+                            ?error,
+                            path = %recipe.fingerprint.path.display(),
+                            "Audio stem build failed"
+                        );
+                    }
+                    partial_for_thread.fail(error);
+                }
+                let result = match outcome {
+                    Ok(file) => Ok(file),
+                    Err(error) => Err(error.to_string()),
+                };
+                Self::finish_flight(&flight_for_thread, result);
+                store
+                    .flights
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&recipe.key);
+            });
+        if let Err(error) = spawned {
+            let error = StemError::Build(format!("could not spawn stem builder: {error}"));
+            partial.fail(&error);
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        Ok(partial)
+    }
+
+    pub fn request_streaming(
+        self: &Arc<Self>,
+        recipe: &StemRecipe,
+    ) -> Result<StemStream, StemError> {
+        validate_recipe(recipe)?;
+        if let Some(file) = self.open_existing(recipe) {
+            return Ok(StemStream::Complete(file));
+        }
+        loop {
+            let (flight, leader) = {
+                let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+                match flights.get(&recipe.key) {
+                    Some(flight) => (flight.clone(), false),
+                    None => {
+                        let flight = Arc::new(Flight {
+                            state: Mutex::new(FlightState {
+                                done: false,
+                                result: None,
+                                partial: None,
+                            }),
+                            ready: Condvar::new(),
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            abort: Arc::new(AtomicBool::new(false)),
+                        });
+                        flights.insert(recipe.key, flight.clone());
+                        (flight, true)
+                    }
+                }
+            };
+            if !leader {
+                let mut state = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if state.done {
+                        let result = state.result.clone();
+                        drop(state);
+                        return match result {
+                            Some(Ok(file)) => Ok(StemStream::Complete(file)),
+                            Some(Err(error)) => Err(StemError::Build(error)),
+                            None => {
+                                Err(StemError::Build("stem build ended without a result".into()))
+                            }
+                        };
+                    }
+                    if let Some(partial) = state.partial.clone() {
+                        drop(state);
+                        return Ok(StemStream::Partial(partial));
+                    }
+                    state = flight
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            if let Some(file) = self.open_existing(recipe) {
+                Self::finish_flight(&flight, Ok(file.clone()));
+                self.flights
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&recipe.key);
+                return Ok(StemStream::Complete(file));
+            }
+            match self.start_progressive_build(recipe, flight.clone()) {
+                Ok(partial) => return Ok(StemStream::Partial(partial)),
+                Err(error) => {
+                    Self::finish_flight(&flight, Err(error.to_string()));
+                    self.flights
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&recipe.key);
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::never_loop)]
     pub fn get_or_build(
         &self,
         recipe: &StemRecipe,
         build: impl FnOnce(&Path, usize) -> Result<(), StemError>,
     ) -> Result<Arc<StemFile>, StemError> {
-        if !recipe.is_active() {
-            return Err(StemError::Build("recipe has no transform".into()));
-        }
-        if recipe.timescale_bits != 1.0_f64.to_bits() || recipe.speed_mode.is_some() {
-            return Err(StemError::Build(
-                "retimed stems are not supported by this store version".into(),
-            ));
-        }
+        validate_recipe(recipe)?;
         if let Some(file) = self.open_existing(recipe) {
             return Ok(file);
         }
@@ -889,8 +1436,11 @@ impl StemStore {
                             state: Mutex::new(FlightState {
                                 done: false,
                                 result: None,
+                                partial: None,
                             }),
                             ready: Condvar::new(),
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            abort: Arc::new(AtomicBool::new(false)),
                         });
                         flights.insert(recipe.key, flight.clone());
                         (flight, true)
@@ -908,19 +1458,13 @@ impl StemStore {
                 let result = state.result.clone();
                 drop(state);
                 return match result {
-                    Some(Ok(())) => self.open_existing(recipe).ok_or_else(|| {
-                        StemError::Build("stem disappeared after a concurrent build".into())
-                    }),
+                    Some(Ok(file)) => Ok(file),
                     Some(Err(error)) => Err(StemError::Build(error)),
                     None => Err(StemError::Build("stem build ended without a result".into())),
                 };
             }
             if let Some(file) = self.open_existing(recipe) {
-                let mut state = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.done = true;
-                state.result = Some(Ok(()));
-                flight.ready.notify_all();
-                drop(state);
+                Self::finish_flight(&flight, Ok(file.clone()));
                 self.flights
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -932,12 +1476,7 @@ impl StemStore {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<Arc<StemFile>, StemError> {
                     fs::create_dir_all(&self.root)?;
-                    let temp = self.root.join(format!(
-                        ".{}.{}.{}.tmp",
-                        Self::key_hex(&recipe.key),
-                        std::process::id(),
-                        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-                    ));
+                    let temp = self.temp_path(&recipe.key);
                     let result = (|| -> Result<Arc<StemFile>, StemError> {
                         build(&temp, self.threads)?;
                         let file = StemFile::open_validated(&temp, Some(&recipe.key))?;
@@ -954,15 +1493,11 @@ impl StemStore {
                 },
             ))
             .unwrap_or_else(|_| Err(StemError::Build("stem build panicked".into())));
-            {
-                let mut state = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.done = true;
-                state.result = Some(match &outcome {
-                    Ok(_) => Ok(()),
-                    Err(error) => Err(error.to_string()),
-                });
-                flight.ready.notify_all();
-            }
+            let result = match &outcome {
+                Ok(file) => Ok(file.clone()),
+                Err(error) => Err(error.to_string()),
+            };
+            Self::finish_flight(&flight, result);
             self.flights
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -973,20 +1508,10 @@ impl StemStore {
 
     pub fn spawn_build(self: &Arc<Self>, recipe: StemRecipe) {
         let store = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("cap-stem-build".into())
-            .spawn(move || {
-                let user = Arc::new(AtomicBool::new(false));
-                let abort = Arc::new(AtomicBool::new(false));
-                let result = store.get_or_build(&recipe, |temp, threads| {
-                    build_stem_from_path(&recipe, temp, threads, &user, &abort)
-                });
-                if let Err(error) = result {
-                    warn!(?error, "Background audio stem build failed");
-                }
-            });
-        if let Err(error) = spawned {
-            warn!(?error, "Could not spawn background audio stem builder");
+        if let Err(error) = store.request_streaming(&recipe)
+            && !matches!(error, StemError::Cancelled)
+        {
+            warn!(?error, "Background audio stem build failed");
         }
     }
 
@@ -1059,27 +1584,14 @@ fn default_cache_dir() -> PathBuf {
     std::env::temp_dir().join("cap-audio-stems")
 }
 
-fn raw_temp_path(temp: &Path) -> PathBuf {
-    let mut name = temp.as_os_str().to_os_string();
-    name.push(".raw");
-    PathBuf::from(name)
-}
-
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-struct RawPcmSource<'a> {
-    samples: &'a [f32],
+struct WindowSampleSource {
+    samples: Vec<f32>,
     channels: u16,
+    start_frame: usize,
     total_frames: usize,
 }
 
-impl AudioSampleSource for RawPcmSource<'_> {
+impl AudioSampleSource for WindowSampleSource {
     fn channels(&self) -> u16 {
         self.channels
     }
@@ -1089,12 +1601,168 @@ impl AudioSampleSource for RawPcmSource<'_> {
     }
 
     fn sample(&self, index: usize) -> Option<&f32> {
-        self.samples.get(index)
+        let channels = usize::from(self.channels);
+        let frame = index / channels;
+        let channel = index % channels;
+        if frame < self.start_frame || frame >= self.start_frame + self.samples.len() / channels {
+            return None;
+        }
+        self.samples
+            .get((frame - self.start_frame) * channels + channel)
     }
 
     fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
-        self.samples.get(range)
+        if range.is_empty() {
+            return Some(&[]);
+        }
+        let channels = usize::from(self.channels);
+        let first_frame = range.start / channels;
+        let last_frame = (range.end - 1) / channels;
+        if first_frame < self.start_frame
+            || last_frame >= self.start_frame + self.samples.len() / channels
+        {
+            return None;
+        }
+        let base = self.start_frame * channels;
+        self.samples.get(range.start - base..range.end - base)
     }
+}
+
+impl WindowSampleSource {
+    fn from_window(
+        buffer: &[f32],
+        buffer_start_frame: usize,
+        first_frame: usize,
+        last_frame: usize,
+        channels: u16,
+        total_frames: usize,
+    ) -> Result<Self, StemError> {
+        let channels_usize = usize::from(channels);
+        if first_frame < buffer_start_frame
+            || last_frame > buffer_start_frame + buffer.len() / channels_usize
+        {
+            return Err(StemError::Build(
+                "stem source window is out of range".into(),
+            ));
+        }
+        let from = (first_frame - buffer_start_frame) * channels_usize;
+        let to = (last_frame - buffer_start_frame) * channels_usize;
+        Ok(Self {
+            samples: buffer
+                .get(from..to)
+                .ok_or_else(|| StemError::Build("stem source window is out of range".into()))?
+                .to_vec(),
+            channels,
+            start_frame: first_frame,
+            total_frames,
+        })
+    }
+}
+
+struct BlockTask {
+    block: usize,
+    block_start: usize,
+    block_end: usize,
+    is_last: bool,
+    source: WindowSampleSource,
+}
+
+struct TaskQueue {
+    tasks: Mutex<VecDeque<BlockTask>>,
+    ready: Condvar,
+    space: Condvar,
+    capacity: usize,
+    closed: AtomicBool,
+}
+
+impl TaskQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            tasks: Mutex::default(),
+            ready: Condvar::new(),
+            space: Condvar::new(),
+            capacity: capacity.max(1),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn push(
+        &self,
+        task: BlockTask,
+        failed: &AtomicBool,
+        user_cancel: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> Result<(), StemError> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if failed.load(Ordering::Relaxed) {
+                return Err(StemError::Build("stem worker failed".into()));
+            }
+            if is_cancelled(user_cancel, abort) {
+                return Err(StemError::Cancelled);
+            }
+            if tasks.len() < self.capacity {
+                tasks.push_back(task);
+                self.ready.notify_one();
+                return Ok(());
+            }
+            tasks = self
+                .space
+                .wait(tasks)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn pop(&self) -> Option<BlockTask> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(task) = tasks.pop_front() {
+                self.space.notify_one();
+                return Some(task);
+            }
+            if self.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            tasks = self
+                .ready
+                .wait(tasks)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.ready.notify_all();
+        self.space.notify_all();
+    }
+
+    fn wake_space(&self) {
+        self.space.notify_all();
+    }
+}
+
+fn create_stem_output(temp_path: &Path, recipe: &StemRecipe) -> Result<File, StemError> {
+    let mut output = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(temp_path)?;
+    output.set_len(HEADER_BYTES as u64)?;
+    let header = StemHeader {
+        algorithm_version: recipe.algorithm_version,
+        sample_rate: STEM_SAMPLE_RATE,
+        channels: recipe.channels,
+        frames: 0,
+        block_frames: STEM_BLOCK_FRAMES as u32,
+        block_count: 0,
+        checksum_offset: 0,
+        status: HEADER_STATUS_PARTIAL,
+        completed_blocks: 0,
+        key: recipe.key,
+    };
+    write_all_at(&output, &header.encode(), 0)?;
+    output.flush()?;
+    Ok(output)
 }
 
 pub fn build_stem_from_path(
@@ -1104,20 +1772,55 @@ pub fn build_stem_from_path(
     user_cancel: &Arc<AtomicBool>,
     abort: &Arc<AtomicBool>,
 ) -> Result<(), StemError> {
-    if !recipe.is_active() {
-        return Err(StemError::Build("recipe has no transform".into()));
+    let result = build_stem_streaming(recipe, temp_path, threads, user_cancel, abort, None, None);
+    if result.is_err() {
+        let _ = fs::remove_file(temp_path);
     }
-    if recipe.timescale_bits != 1.0_f64.to_bits() || recipe.speed_mode.is_some() {
-        return Err(StemError::Build("retimed stems are not supported".into()));
+    result
+}
+
+fn build_stem_streaming(
+    recipe: &StemRecipe,
+    temp_path: &Path,
+    threads: usize,
+    user_cancel: &Arc<AtomicBool>,
+    abort: &Arc<AtomicBool>,
+    publisher: Option<&Arc<PartialStem>>,
+    output: Option<File>,
+) -> Result<(), StemError> {
+    let result = build_stem_streaming_inner(
+        recipe,
+        temp_path,
+        threads,
+        user_cancel,
+        abort,
+        publisher,
+        output,
+    );
+    if let Err(error) = &result
+        && let Some(partial) = publisher
+    {
+        partial.fail(error);
     }
-    if !(1..=2).contains(&recipe.channels) {
-        return Err(StemError::Build("unsupported channel count".into()));
-    }
+    result
+}
+
+fn build_stem_streaming_inner(
+    recipe: &StemRecipe,
+    temp_path: &Path,
+    threads: usize,
+    user_cancel: &Arc<AtomicBool>,
+    abort: &Arc<AtomicBool>,
+    publisher: Option<&Arc<PartialStem>>,
+    output: Option<File>,
+) -> Result<(), StemError> {
+    validate_recipe(recipe)?;
     let channels = usize::from(recipe.channels);
-    let raw_path = raw_temp_path(temp_path);
-    let _raw_guard = TempFileGuard(raw_path.clone());
-    let raw_file = File::create(&raw_path)?;
-    let mut raw_writer = std::io::BufWriter::with_capacity(1 << 20, raw_file);
+    let channels_u16 = recipe.channels;
+    let mut output = match output {
+        Some(output) => output,
+        None => create_stem_output(temp_path, recipe)?,
+    };
     let mut stream =
         AudioStream::open_with_abort(&recipe.fingerprint.path, user_cancel.clone(), abort.clone())
             .map_err(|error| {
@@ -1134,179 +1837,68 @@ pub fn build_stem_from_path(
             recipe.channels
         )));
     }
-    let mut frames = 0usize;
-    loop {
-        if is_cancelled(user_cancel, abort) {
-            return Err(StemError::Cancelled);
-        }
-        match stream.read_chunk(48_000).map_err(|error| {
-            if error.is_cancelled() {
-                StemError::Cancelled
-            } else {
-                StemError::Codec(error.to_string())
-            }
-        })? {
-            ChunkRead::Chunk(chunk) => {
-                if chunk.channels != recipe.channels
-                    || chunk.source_start_sample != frames as u64
-                    || chunk.samples.len() % channels != 0
-                {
-                    return Err(StemError::Codec(
-                        "source audio chunks are not contiguous".into(),
-                    ));
-                }
-                raw_writer.write_all(unsafe { cast_f32_slice_to_bytes(&chunk.samples) })?;
-                frames = frames
-                    .checked_add(chunk.samples.len() / channels)
-                    .ok_or_else(|| StemError::Build("frame count overflow".into()))?;
-            }
-            ChunkRead::Eof { .. } => break,
-        }
-    }
-    raw_writer.flush()?;
-    drop(raw_writer);
-    if is_cancelled(user_cancel, abort) {
-        return Err(StemError::Cancelled);
-    }
 
-    let profile = if recipe.isolation.is_some() {
-        match AudioData::from_file_range(&recipe.fingerprint.path, 0, VOICE_PROFILE_SAMPLES) {
-            Ok(audio) => VoiceProfile::analyze(&audio),
+    let profile_slot: Arc<(Mutex<Option<VoiceProfile>>, Condvar)> = Arc::default();
+    let profile_handle = if recipe.isolation.is_some() {
+        let path = recipe.fingerprint.path.clone();
+        let slot = profile_slot.clone();
+        let handle = std::thread::Builder::new()
+            .name("cap-stem-profile".into())
+            .spawn(move || {
+                let profile = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match AudioData::from_file_range(&path, 0, VOICE_PROFILE_SAMPLES) {
+                        Ok(audio) => VoiceProfile::analyze(&audio),
+                        Err(error) => {
+                            warn!(%error, path = %path.display(), "Could not estimate stem voice profile");
+                            VoiceProfile::default()
+                        }
+                    }
+                }))
+                .unwrap_or_default();
+                let (lock, ready) = &*slot;
+                *lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(profile);
+                ready.notify_all();
+            });
+        match handle {
+            Ok(handle) => Some(handle),
             Err(error) => {
-                warn!(%error, path = %recipe.fingerprint.path.display(), "Could not estimate stem voice profile");
-                VoiceProfile::default()
+                return Err(StemError::Build(format!(
+                    "could not spawn stem profile worker: {error}"
+                )));
             }
         }
     } else {
-        VoiceProfile::default()
+        *profile_slot
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(VoiceProfile::default());
+        None
     };
 
-    let raw_reader = File::open(&raw_path)?;
-    let raw_map = unsafe { MmapOptions::new().map(&raw_reader)? };
-    let expected_raw_bytes = frames
-        .checked_mul(channels)
-        .and_then(|samples| samples.checked_mul(4))
-        .ok_or_else(|| StemError::Build("source size overflow".into()))?;
-    if raw_map.len() != expected_raw_bytes {
-        return Err(StemError::Build("raw PCM temp length mismatch".into()));
+    let result = build_stem_workers(
+        recipe,
+        &output,
+        &mut stream,
+        threads,
+        channels,
+        channels_u16,
+        user_cancel,
+        abort,
+        publisher,
+        &profile_slot,
+    );
+    if let Some(handle) = profile_handle {
+        let _ = handle.join();
     }
-    let raw_samples: &[f32] =
-        unsafe { std::slice::from_raw_parts(raw_map.as_ptr().cast::<f32>(), frames * channels) };
+    let (frames, checksums) = result?;
     let block_count = frames.div_ceil(STEM_BLOCK_FRAMES);
-    let data_bytes = expected_raw_bytes as u64;
-    let checksum_offset = HEADER_BYTES as u64 + data_bytes;
-    let file_len = checksum_offset + block_count as u64 * 4;
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(temp_path)?;
-    output.set_len(file_len)?;
-
-    let next_block = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let failure: Mutex<Option<StemError>> = Mutex::new(None);
-    let checksums: Vec<AtomicU32> = (0..block_count).map(|_| AtomicU32::new(0)).collect();
-    let worker_count = threads.max(1).min(block_count.max(1));
-    let tone = recipe.voice_tone.is_active().then_some(recipe.voice_tone);
-    let isolation = recipe.isolation;
-    let raw_source = RawPcmSource {
-        samples: raw_samples,
-        channels: recipe.channels,
-        total_frames: frames,
-    };
-    let mut clones = Vec::with_capacity(worker_count);
-    for _ in 0..worker_count {
-        clones.push(output.try_clone()?);
-    }
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for output in clones {
-            let next_block = &next_block;
-            let failed = &failed;
-            let checksums = &checksums;
-            let raw_source = &raw_source;
-            let user_cancel = user_cancel.as_ref();
-            let abort = abort.as_ref();
-            handles.push(scope.spawn(move || {
-                let result = (|| -> Result<(), StemError> {
-                    loop {
-                        if failed.load(Ordering::Relaxed) || is_cancelled(user_cancel, abort) {
-                            return if is_cancelled(user_cancel, abort) {
-                                Err(StemError::Cancelled)
-                            } else {
-                                Ok(())
-                            };
-                        }
-                        let block = next_block.fetch_add(1, Ordering::Relaxed);
-                        if block >= block_count {
-                            return Ok(());
-                        }
-                        let block_start = block * STEM_BLOCK_FRAMES;
-                        let block_end = (block_start + STEM_BLOCK_FRAMES).min(frames);
-                        let samples = render_anchored_block(
-                            raw_source,
-                            block_start,
-                            block_end,
-                            tone,
-                            isolation,
-                            profile,
-                        );
-                        let expected_samples = (block_end - block_start) * channels;
-                        if samples.len() != expected_samples {
-                            return Err(StemError::Build(format!(
-                                "block {block} produced {} samples, expected {expected_samples}",
-                                samples.len()
-                            )));
-                        }
-                        let bytes = unsafe { cast_f32_slice_to_bytes(&samples) };
-                        let offset = HEADER_BYTES as u64 + block_start as u64 * channels as u64 * 4;
-                        write_all_at(&output, bytes, offset)?;
-                        checksums[block].store(crc32fast::hash(bytes), Ordering::Relaxed);
-                        STATS.blocks_computed.fetch_add(1, Ordering::Relaxed);
-                        STATS
-                            .bytes_written
-                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    }
-                })();
-                if result.is_err() {
-                    failed.store(true, Ordering::Relaxed);
-                }
-                result
-            }));
-        }
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    failed.store(true, Ordering::Relaxed);
-                    let mut slot = failure.lock().unwrap_or_else(PoisonError::into_inner);
-                    if slot.is_none() {
-                        *slot = Some(error);
-                    }
-                }
-                Err(_) => {
-                    failed.store(true, Ordering::Relaxed);
-                    let mut slot = failure.lock().unwrap_or_else(PoisonError::into_inner);
-                    if slot.is_none() {
-                        *slot = Some(StemError::Build("stem worker panicked".into()));
-                    }
-                }
-            }
-        }
-    });
-    if let Some(error) = failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
-        return Err(error);
-    }
-    if is_cancelled(user_cancel, abort) {
-        return Err(StemError::Cancelled);
-    }
-    if failed.load(Ordering::Relaxed) {
-        return Err(StemError::Build("stem worker stopped early".into()));
+    let checksum_offset = HEADER_BYTES as u64 + frames as u64 * channels as u64 * 4;
+    if checksums.len() < block_count {
+        return Err(StemError::Build("stem checksum table is incomplete".into()));
     }
     let mut checksum_bytes = Vec::with_capacity(block_count * 4);
-    for checksum in &checksums {
-        checksum_bytes.extend_from_slice(&checksum.load(Ordering::Relaxed).to_le_bytes());
+    for checksum in &checksums[..block_count] {
+        checksum_bytes.extend_from_slice(&checksum.to_le_bytes());
     }
     write_all_at(&output, &checksum_bytes, checksum_offset)?;
     let header = StemHeader {
@@ -1317,11 +1909,317 @@ pub fn build_stem_from_path(
         block_frames: STEM_BLOCK_FRAMES as u32,
         block_count: block_count as u32,
         checksum_offset,
+        status: HEADER_STATUS_COMPLETE,
+        completed_blocks: block_count as u32,
         key: recipe.key,
     };
     write_all_at(&output, &header.encode(), 0)?;
     output.flush()?;
+    if let Some(partial) = publisher {
+        if block_count > 0 {
+            let last_block = block_count - 1;
+            let last_frames = frames - last_block * STEM_BLOCK_FRAMES;
+            partial.defer_last_block(last_block, last_frames);
+        }
+        partial.set_frames(frames);
+    }
     Ok(())
+}
+
+fn wait_for_profile(
+    slot: &(Mutex<Option<VoiceProfile>>, Condvar),
+    failed: &AtomicBool,
+    user_cancel: &AtomicBool,
+    abort: &AtomicBool,
+) -> Option<VoiceProfile> {
+    let (lock, ready) = slot;
+    let mut profile = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if let Some(profile) = *profile {
+            return Some(profile);
+        }
+        if failed.load(Ordering::Relaxed) || is_cancelled(user_cancel, abort) {
+            return None;
+        }
+        let (next, _) = ready
+            .wait_timeout(profile, PARTIAL_WAIT_POLL)
+            .unwrap_or_else(PoisonError::into_inner);
+        profile = next;
+    }
+}
+
+fn record_worker_failure(
+    failed: &AtomicBool,
+    failure: &Mutex<Option<StemError>>,
+    queue: &TaskQueue,
+    error: StemError,
+) {
+    failed.store(true, Ordering::Relaxed);
+    let mut slot = failure.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot.is_none() {
+        *slot = Some(error);
+    }
+    queue.wake_space();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_stem_workers(
+    recipe: &StemRecipe,
+    output: &File,
+    stream: &mut AudioStream,
+    threads: usize,
+    channels: usize,
+    channels_u16: u16,
+    user_cancel: &Arc<AtomicBool>,
+    abort: &Arc<AtomicBool>,
+    publisher: Option<&Arc<PartialStem>>,
+    profile_slot: &Arc<(Mutex<Option<VoiceProfile>>, Condvar)>,
+) -> Result<(usize, Vec<u32>), StemError> {
+    let worker_count = threads.clamp(1, 64);
+    let queue = Arc::new(TaskQueue::new(worker_count.saturating_mul(2).max(2)));
+    let failed = AtomicBool::new(false);
+    let failure: Mutex<Option<StemError>> = Mutex::new(None);
+    let checksums: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    let tone = recipe.voice_tone.is_active().then_some(recipe.voice_tone);
+    let isolation = recipe.isolation;
+
+    let workers_result = std::thread::scope(|scope| -> Result<usize, StemError> {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue = queue.clone();
+            let profile_slot = profile_slot.clone();
+            let publisher = publisher.cloned();
+            let failed_ref = &failed;
+            let failure_ref = &failure;
+            let checksums_ref = &checksums;
+            handles.push(scope.spawn(move || {
+                loop {
+                    if failed_ref.load(Ordering::Relaxed)
+                        || is_cancelled(user_cancel.as_ref(), abort.as_ref())
+                    {
+                        return;
+                    }
+                    let Some(task) = queue.pop() else {
+                        return;
+                    };
+                    if failed_ref.load(Ordering::Relaxed)
+                        || is_cancelled(user_cancel.as_ref(), abort.as_ref())
+                    {
+                        return;
+                    }
+                    let Some(profile) = wait_for_profile(
+                        profile_slot.as_ref(),
+                        failed_ref,
+                        user_cancel.as_ref(),
+                        abort.as_ref(),
+                    ) else {
+                        return;
+                    };
+                    let samples = render_anchored_block(
+                        &task.source,
+                        task.block_start,
+                        task.block_end,
+                        tone,
+                        isolation,
+                        profile,
+                    );
+                    let expected = (task.block_end - task.block_start) * channels;
+                    if samples.len() != expected {
+                        record_worker_failure(
+                            failed_ref,
+                            failure_ref,
+                            &queue,
+                            StemError::Build(format!(
+                                "block {} produced {} samples, expected {expected}",
+                                task.block,
+                                samples.len()
+                            )),
+                        );
+                        return;
+                    }
+                    let bytes = unsafe { cast_f32_slice_to_bytes(&samples) };
+                    let offset =
+                        HEADER_BYTES as u64 + task.block_start as u64 * channels as u64 * 4;
+                    if let Err(error) = write_all_at(output, bytes, offset) {
+                        record_worker_failure(
+                            failed_ref,
+                            failure_ref,
+                            &queue,
+                            StemError::Io(error),
+                        );
+                        return;
+                    }
+                    let checksum = crc32fast::hash(bytes);
+                    {
+                        let mut list = checksums_ref.lock().unwrap_or_else(PoisonError::into_inner);
+                        if list.len() <= task.block {
+                            list.resize(task.block + 1, 0);
+                        }
+                        list[task.block] = checksum;
+                    }
+                    if let Some(partial) = &publisher
+                        && !task.is_last
+                    {
+                        partial.complete_block(task.block, task.block_end - task.block_start);
+                    }
+                    STATS.blocks_computed.fetch_add(1, Ordering::Relaxed);
+                    STATS
+                        .bytes_written
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
+            }));
+        }
+
+        let decode_result = (|| -> Result<usize, StemError> {
+            let mut buffer: Vec<f32> = Vec::new();
+            let mut buffer_start = 0usize;
+            let mut decoded = 0usize;
+            let mut next_block = 0usize;
+            loop {
+                if failed.load(Ordering::Relaxed) {
+                    return Err(StemError::Build("stem worker stopped early".into()));
+                }
+                if is_cancelled(user_cancel.as_ref(), abort.as_ref()) {
+                    return Err(StemError::Cancelled);
+                }
+                let read = stream.read_chunk(48_000).map_err(|error| {
+                    if error.is_cancelled() {
+                        StemError::Cancelled
+                    } else {
+                        StemError::Codec(error.to_string())
+                    }
+                })?;
+                match read {
+                    ChunkRead::Chunk(chunk) => {
+                        if chunk.channels != channels_u16
+                            || chunk.source_start_sample != decoded as u64
+                            || chunk.samples.len() % channels != 0
+                        {
+                            return Err(StemError::Codec(
+                                "source audio chunks are not contiguous".into(),
+                            ));
+                        }
+                        buffer.extend_from_slice(&chunk.samples);
+                        decoded = decoded
+                            .checked_add(chunk.samples.len() / channels)
+                            .ok_or_else(|| StemError::Build("frame count overflow".into()))?;
+                        let keep_from = next_block
+                            .saturating_mul(STEM_BLOCK_FRAMES)
+                            .saturating_sub(SOURCE_WINDOW_PREROLL_FRAMES);
+                        if keep_from > buffer_start {
+                            let drop_frames =
+                                (keep_from - buffer_start).min(buffer.len() / channels);
+                            if drop_frames > 0 {
+                                buffer.drain(..drop_frames * channels);
+                                buffer_start += drop_frames;
+                            }
+                        }
+                        while decoded
+                            >= (next_block + 1)
+                                .saturating_mul(STEM_BLOCK_FRAMES)
+                                .saturating_add(SOURCE_WINDOW_LOOKAHEAD_FRAMES)
+                        {
+                            let block = next_block;
+                            let start = block * STEM_BLOCK_FRAMES;
+                            let end = start + STEM_BLOCK_FRAMES;
+                            let first = start.saturating_sub(SOURCE_WINDOW_PREROLL_FRAMES);
+                            let last = end.saturating_add(SOURCE_WINDOW_LOOKAHEAD_FRAMES);
+                            let source = WindowSampleSource::from_window(
+                                &buffer,
+                                buffer_start,
+                                first,
+                                last,
+                                channels_u16,
+                                last,
+                            )?;
+                            queue.push(
+                                BlockTask {
+                                    block,
+                                    block_start: start,
+                                    block_end: end,
+                                    is_last: false,
+                                    source,
+                                },
+                                &failed,
+                                user_cancel.as_ref(),
+                                abort.as_ref(),
+                            )?;
+                            next_block += 1;
+                        }
+                    }
+                    ChunkRead::Eof { next_sample } => {
+                        if next_sample != decoded as u64 {
+                            return Err(StemError::Codec(
+                                "source audio EOF does not match decoded sample count".into(),
+                            ));
+                        }
+                        if let Some(partial) = publisher {
+                            partial.set_frames(decoded);
+                        }
+                        let block_count = decoded.div_ceil(STEM_BLOCK_FRAMES);
+                        while next_block < block_count {
+                            let block = next_block;
+                            let start = block * STEM_BLOCK_FRAMES;
+                            let end = (start + STEM_BLOCK_FRAMES).min(decoded);
+                            let first = start.saturating_sub(SOURCE_WINDOW_PREROLL_FRAMES);
+                            let last = end
+                                .saturating_add(SOURCE_WINDOW_LOOKAHEAD_FRAMES)
+                                .min(decoded);
+                            let source = WindowSampleSource::from_window(
+                                &buffer,
+                                buffer_start,
+                                first,
+                                last,
+                                channels_u16,
+                                decoded,
+                            )?;
+                            queue.push(
+                                BlockTask {
+                                    block,
+                                    block_start: start,
+                                    block_end: end,
+                                    is_last: next_block + 1 == block_count,
+                                    source,
+                                },
+                                &failed,
+                                user_cancel.as_ref(),
+                                abort.as_ref(),
+                            )?;
+                            next_block += 1;
+                        }
+                        return Ok(decoded);
+                    }
+                }
+            }
+        })();
+
+        if decode_result.is_err() {
+            failed.store(true, Ordering::Relaxed);
+        }
+        queue.close();
+        for handle in handles {
+            if handle.join().is_err() {
+                record_worker_failure(
+                    &failed,
+                    &failure,
+                    &queue,
+                    StemError::Build("stem worker panicked".into()),
+                );
+            }
+        }
+        if let Some(error) = failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            return Err(error);
+        }
+        decode_result
+    })?;
+    let checksums = checksums
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    Ok((workers_result, checksums))
 }
 
 trait FileAtExt {
@@ -1385,13 +2283,11 @@ fn write_all_at(file: &File, buffer: &[u8], offset: u64) -> std::io::Result<()> 
     FileAtExt::write_all_at(file, buffer, offset)
 }
 
-unsafe impl Send for RawPcmSource<'_> {}
-unsafe impl Sync for RawPcmSource<'_> {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use cap_audio::{DeclickStrength, ToneFilter};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     fn voice_like(frames: usize, channels: u16, seed: u64) -> Vec<f32> {
@@ -1755,5 +2651,185 @@ mod tests {
         let result = build_stem_from_path(&recipe, &temp, 4, &cancel, &abort);
         assert!(matches!(result, Err(StemError::Cancelled)));
         assert!(!temp.exists());
+    }
+
+    #[test]
+    fn partial_stem_reads_only_completed_blocks_and_seeks_across_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("partial.tmp");
+        let channels = 2usize;
+        let block_frames = STEM_BLOCK_FRAMES;
+        let data_frames = block_frames + 4;
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len((HEADER_BYTES + data_frames * channels * 4) as u64)
+            .unwrap();
+        let block0: Vec<f32> = (0..block_frames * channels)
+            .map(|index| index as f32 * 0.25)
+            .collect();
+        let block1: Vec<f32> = (0..4 * channels)
+            .map(|index| -(index as f32) - 1.0)
+            .collect();
+        write_all_at(
+            &file,
+            unsafe { cast_f32_slice_to_bytes(&block0) },
+            HEADER_BYTES as u64,
+        )
+        .unwrap();
+        write_all_at(
+            &file,
+            unsafe { cast_f32_slice_to_bytes(&block1) },
+            HEADER_BYTES as u64 + block_frames as u64 * channels as u64 * 4,
+        )
+        .unwrap();
+        let reader = File::open(&path).unwrap();
+        let partial = Arc::new(PartialStem::new(reader, path.clone(), 2, [9; 32]));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let partial = partial.clone();
+            let cancel = cancel.clone();
+            let abort = abort.clone();
+            std::thread::spawn(move || partial.read_samples(0, 4, &cancel, &abort))
+        };
+        partial.complete_block(0, block_frames);
+        partial.complete_block(1, 4);
+        partial.set_frames(data_frames);
+        let first = waiting.join().unwrap().unwrap();
+        assert_eq!(first, block0[..8]);
+        let second = partial
+            .read_samples(block_frames, 4, &cancel, &abort)
+            .unwrap();
+        assert_eq!(second, block1);
+        let crossing_start = block_frames - 2;
+        let crossing = partial
+            .read_samples(crossing_start, 4, &cancel, &abort)
+            .unwrap();
+        assert_eq!(
+            crossing,
+            [
+                block0[(crossing_start) * 2..].to_vec(),
+                block1[..4].to_vec()
+            ]
+            .concat()
+        );
+        let beyond = partial
+            .read_samples(data_frames, 4, &cancel, &abort)
+            .unwrap();
+        assert_eq!(beyond, vec![0.0; 8]);
+        let clipped = partial
+            .read_samples(block_frames + 2, 4, &cancel, &abort)
+            .unwrap();
+        assert_eq!(&clipped[..4], &block1[4..8]);
+        assert_eq!(&clipped[4..], &[0.0; 4]);
+    }
+
+    #[test]
+    fn partial_stem_failure_wakes_waiters_and_incomplete_file_is_never_served() {
+        let directory = tempfile::tempdir().unwrap();
+        let temp_path = directory.path().join("failed.tmp");
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&temp_path)
+            .unwrap();
+        file.set_len((HEADER_BYTES + 64) as u64).unwrap();
+        let reader = File::open(&temp_path).unwrap();
+        let partial = Arc::new(PartialStem::new(reader, temp_path.clone(), 1, [3; 32]));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let partial = partial.clone();
+            let cancel = cancel.clone();
+            let abort = abort.clone();
+            std::thread::spawn(move || partial.read_samples(0, 4, &cancel, &abort))
+        };
+        partial.fail(&StemError::Cancelled);
+        assert!(matches!(waiting.join().unwrap(), Err(StemError::Cancelled)));
+
+        let _ = ffmpeg::init();
+        let (_dir, wav) = temp_wav("mic.wav", 48_000, 1, 5);
+        let recipe =
+            StemRecipe::voice(&wav, 1, Some(cap_project::VoiceIsolation::Light), None).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let store = StemStore::new(cache.path().to_path_buf(), 1 << 30, 1);
+        let final_path = store.entry_path(&recipe.key);
+        let header = StemHeader {
+            algorithm_version: recipe.algorithm_version,
+            sample_rate: STEM_SAMPLE_RATE,
+            channels: 1,
+            frames: 0,
+            block_frames: STEM_BLOCK_FRAMES as u32,
+            block_count: 0,
+            checksum_offset: HEADER_BYTES as u64,
+            status: HEADER_STATUS_PARTIAL,
+            completed_blocks: 0,
+            key: recipe.key,
+        };
+        fs::write(&final_path, header.encode()).unwrap();
+        assert!(store.open(&recipe).is_none());
+        assert!(!final_path.exists());
+    }
+
+    #[test]
+    fn streaming_store_publishes_progressive_blocks_identical_to_final_stem() {
+        let _ = ffmpeg::init();
+        let (_dir, path) = temp_wav("mic.wav", 96_000 * 2 + 17_321, 2, 41);
+        let recipe =
+            StemRecipe::voice(&path, 2, Some(cap_project::VoiceIsolation::Light), None).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let store = Arc::new(StemStore::new(cache.path().to_path_buf(), 1 << 30, 3));
+        let total = AudioData::from_file(&path).unwrap().sample_count();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let store = store.clone();
+            let recipe = recipe.clone();
+            let cancel = cancel.clone();
+            let abort = abort.clone();
+            handles.push(std::thread::spawn(move || {
+                let stream = store.request_streaming(&recipe).unwrap();
+                let mut output = Vec::with_capacity(total * 2);
+                for start in (0..total).step_by(4096) {
+                    let count = (total - start).min(4096);
+                    let block = stream.read_samples(start, count, &cancel, &abort).unwrap();
+                    output.extend_from_slice(&block);
+                }
+                output
+            }));
+        }
+        let outputs = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>();
+        let final_file = store.open(&recipe).unwrap();
+        let final_data = final_file.data().len();
+        assert_eq!(final_data, total * 2);
+        for output in &outputs {
+            assert_eq!(output.len(), total * 2);
+            for (actual, expected) in output.iter().zip(final_file.data()) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+        for output in &outputs[1..] {
+            for (actual, expected) in output.iter().zip(&outputs[0]) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+        assert!(
+            fs::read_dir(cache.path())
+                .unwrap()
+                .flatten()
+                .all(
+                    |entry| entry.path().extension().and_then(|value| value.to_str())
+                        != Some("tmp")
+                )
+        );
     }
 }

@@ -181,7 +181,12 @@ pub struct ManagedProgressiveAudio {
 
 impl ManagedProgressiveAudio {
     pub fn spawn(input: ManagedAudioInput, label: String) -> Result<Self, ManagedAudioError> {
-        Self::spawn_worker(label, move |pending, progress, cancelled| {
+        let source_path = input
+            .source
+            .path_of(&input.relative_path)
+            .ok()
+            .map(Arc::new);
+        let mut managed = Self::spawn_worker(label, move |pending, progress, cancelled| {
             let ManagedAudioInput {
                 source,
                 relative_path,
@@ -192,7 +197,9 @@ impl ManagedProgressiveAudio {
                     .and_then(|stream| ProgressiveAudio::decode_stream(stream, pending, progress));
             drop(source);
             result
-        })
+        })?;
+        managed.loader.source_path = source_path;
+        Ok(managed)
     }
 
     fn spawn_worker(
@@ -278,6 +285,7 @@ impl ManagedProgressiveAudio {
                 rx,
                 complete,
                 pending,
+                source_path: None,
             },
             stop: ManagedAudioStopHandle { control },
         })

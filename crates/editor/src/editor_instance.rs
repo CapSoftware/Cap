@@ -886,6 +886,16 @@ impl EditorInstance {
         this.state.lock().await.preview_task =
             Some(this.clone().spawn_preview_renderer(preview_rx));
         this.ensure_hover_analysis();
+        let prewarm_paths = this
+            .segment_medias
+            .iter()
+            .map(|segment| segment.audio_source_paths.clone())
+            .collect::<Vec<_>>();
+        crate::audio_stems::spawn_editor_prewarm(
+            this.project_config.1.borrow().clone(),
+            prewarm_paths,
+            Arc::new(AtomicBool::new(false)),
+        );
 
         Ok(this)
     }

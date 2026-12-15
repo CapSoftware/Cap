@@ -1,5 +1,6 @@
 use crate::audio_stems::{
-    SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStore, build_stem_from_path,
+    PartialStem, SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStore,
+    StemStream,
 };
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
@@ -28,6 +29,7 @@ const MAX_ENHANCED_WINDOW_SAMPLES: usize = EXPORT_AUDIO_BLOCK_SAMPLES
     + VOICE_TONE_LOOKBEHIND_SAMPLES
     + VOICE_TONE_LOOKAHEAD_SAMPLES;
 const STUDIO_SOUND_HISTORY_SAMPLES: usize = VOICE_PREROLL_SAMPLES + VOICE_WINDOW_PADDING_SAMPLES;
+const PARTIAL_STEM_SAMPLE_COUNT: usize = usize::MAX / 4;
 
 #[derive(Clone, Debug)]
 pub enum ExportAudioError {
@@ -494,7 +496,9 @@ impl ExportAudioSources {
                     && crate::audio::segment_voice_tone(segment).is_some()
             })
         });
-        for track in tracks.iter_mut() {
+        let mut partial_windows: Vec<Option<MaterializedPartial>> =
+            (0..tracks.len()).map(|_| None).collect();
+        for (track_index, track) in tracks.iter_mut().enumerate() {
             track.active_stem = None;
             let start = cursor as i128 + track.offset(&offsets) as i128;
             let end = start + samples as i128;
@@ -506,10 +510,52 @@ impl ExportAudioSources {
             let voice_tone = voice_tone.filter(|_| processable);
             if processable && (improve || voice_tone.is_some()) {
                 let isolation = improve.then_some(project.audio.isolation);
-                if track.resolve_stem(isolation, voice_tone, &self.cancellation, &self.abort)? {
-                    track.enhanced = None;
-                    track.enhancer = None;
-                    continue;
+                if track.resolve_stem(isolation, voice_tone)? {
+                    let partial = match &track.active_stem {
+                        Some(ActiveStem::Partial(partial)) => Some(partial.clone()),
+                        _ => None,
+                    };
+                    match partial {
+                        Some(partial) => match track.materialize_partial(
+                            cursor,
+                            samples,
+                            &offsets,
+                            self.cancellation.as_ref(),
+                            self.abort.as_ref(),
+                        ) {
+                            Ok(window) => {
+                                partial_windows[track_index] = Some(window);
+                                track.enhanced = None;
+                                track.enhancer = None;
+                                continue;
+                            }
+                            Err(error) => {
+                                if self.cancellation.load(Ordering::Relaxed)
+                                    || self.abort.load(Ordering::Relaxed)
+                                {
+                                    StemStore::shared().cancel_build(partial.key());
+                                    return Err(ExportAudioError::Cancelled);
+                                }
+                                match &error {
+                                    StemError::Cancelled => {}
+                                    _ => tracing::warn!(
+                                        ?error,
+                                        path = %track.path.display(),
+                                        "Partial audio stem failed; falling back to live voice processing"
+                                    ),
+                                }
+                                StemStore::shared().cancel_build(partial.key());
+                                track.active_stem = None;
+                                track.cached_partial = None;
+                                track.stem_failed = true;
+                            }
+                        },
+                        None => {
+                            track.enhanced = None;
+                            track.enhancer = None;
+                            continue;
+                        }
+                    }
                 }
             }
             let history = if clip_has_tone && track.mic {
@@ -531,9 +577,17 @@ impl ExportAudioSources {
         let sources = tracks
             .iter()
             .zip(&views)
-            .map(|(track, view)| {
-                if let Some(stem) = &track.active_stem {
-                    RenderTrackSource::Stem(StemAudio::new(stem.clone()))
+            .zip(partial_windows)
+            .map(|((track, view), partial)| {
+                if let Some(partial) = partial {
+                    RenderTrackSource::Materialized(partial)
+                } else if let Some(stem) = &track.active_stem {
+                    match stem {
+                        ActiveStem::Complete(stem) => {
+                            RenderTrackSource::Stem(StemAudio::new(stem.clone()))
+                        }
+                        ActiveStem::Partial(_) => RenderTrackSource::Window(view),
+                    }
                 } else if let Some(enhanced) = &track.enhanced {
                     RenderTrackSource::Enhanced(enhanced)
                 } else {
@@ -588,10 +642,22 @@ impl ExportAudioSources {
     }
 }
 
+struct MaterializedPartial {
+    samples: Vec<f32>,
+    channels: u16,
+    start_frame: usize,
+}
+
+enum ActiveStem {
+    Complete(Arc<StemFile>),
+    Partial(Arc<PartialStem>),
+}
+
 enum RenderTrackSource<'a> {
     Window(&'a ExportAudioView<'a>),
     Enhanced(&'a VoiceAudio),
     Stem(StemAudio),
+    Materialized(MaterializedPartial),
 }
 
 impl AudioSampleSource for RenderTrackSource<'_> {
@@ -600,6 +666,7 @@ impl AudioSampleSource for RenderTrackSource<'_> {
             Self::Window(view) => view.channels(),
             Self::Enhanced(audio) => audio.channels(),
             Self::Stem(stem) => stem.channels(),
+            Self::Materialized(partial) => partial.channels,
         }
     }
 
@@ -608,6 +675,7 @@ impl AudioSampleSource for RenderTrackSource<'_> {
             Self::Window(view) => view.sample_count(),
             Self::Enhanced(audio) => audio.sample_count(),
             Self::Stem(stem) => stem.sample_count(),
+            Self::Materialized(_) => PARTIAL_STEM_SAMPLE_COUNT,
         }
     }
 
@@ -616,6 +684,13 @@ impl AudioSampleSource for RenderTrackSource<'_> {
             Self::Window(view) => view.sample(index),
             Self::Enhanced(audio) => audio.sample(index),
             Self::Stem(stem) => stem.sample(index),
+            Self::Materialized(partial) => {
+                let channels = usize::from(partial.channels);
+                let frame = index / channels;
+                let channel = index % channels;
+                let relative = frame.checked_sub(partial.start_frame)?;
+                partial.samples.get(relative * channels + channel)
+            }
         }
     }
 
@@ -624,6 +699,23 @@ impl AudioSampleSource for RenderTrackSource<'_> {
             Self::Window(view) => view.sample_slice(range),
             Self::Enhanced(audio) => audio.sample_slice(range),
             Self::Stem(stem) => stem.sample_slice(range),
+            Self::Materialized(partial) => {
+                if range.is_empty() {
+                    return Some(&[]);
+                }
+                let channels = usize::from(partial.channels);
+                let first_frame = range.start / channels;
+                let last_frame = (range.end - 1) / channels;
+                if first_frame < partial.start_frame {
+                    return None;
+                }
+                let count_frames = partial.samples.len() / channels;
+                if last_frame >= partial.start_frame + count_frames {
+                    return None;
+                }
+                let base = partial.start_frame * channels;
+                partial.samples.get(range.start - base..range.end - base)
+            }
         }
     }
 }
@@ -649,7 +741,9 @@ struct ExportAudioTrack {
         Option<VoiceToneSettings>,
     )>,
     cached_stem: Option<Arc<StemFile>>,
-    active_stem: Option<Arc<StemFile>>,
+    cached_partial: Option<Arc<PartialStem>>,
+    stem_failed: bool,
+    active_stem: Option<ActiveStem>,
 }
 
 impl ExportAudioTrack {
@@ -685,6 +779,8 @@ impl ExportAudioTrack {
             fingerprint: None,
             stem_settings: None,
             cached_stem: None,
+            cached_partial: None,
+            stem_failed: false,
             active_stem: None,
         })
     }
@@ -693,16 +789,29 @@ impl ExportAudioTrack {
         &mut self,
         isolation: Option<cap_project::VoiceIsolation>,
         voice_tone: Option<VoiceToneSettings>,
-        cancellation: &Arc<AtomicBool>,
-        abort: &Arc<AtomicBool>,
     ) -> Result<bool, ExportAudioError> {
         let settings = (isolation, voice_tone);
-        if self.stem_settings == Some(settings)
-            && let Some(stem) = &self.cached_stem
-        {
+        if self.stem_settings != Some(settings) {
+            self.stem_settings = Some(settings);
+            self.cached_stem = None;
+            self.cached_partial = None;
+            self.stem_failed = false;
+        }
+        if self.stem_failed {
+            return Ok(false);
+        }
+        if let Some(stem) = &self.cached_stem {
             self.available_end = stem.frames();
-            self.active_stem = Some(stem.clone());
+            self.active_stem = Some(ActiveStem::Complete(stem.clone()));
             return Ok(true);
+        }
+        if let Some(partial) = &self.cached_partial {
+            if !partial.is_failed() {
+                self.available_end = PARTIAL_STEM_SAMPLE_COUNT;
+                self.active_stem = Some(ActiveStem::Partial(partial.clone()));
+                return Ok(true);
+            }
+            self.cached_partial = None;
         }
         let fingerprint = match &self.fingerprint {
             Some(fingerprint) => fingerprint.clone(),
@@ -713,6 +822,7 @@ impl ExportAudioTrack {
                 }
                 Err(error) => {
                     tracing::warn!(?error, path = %self.path.display(), "Could not fingerprint audio source for stems");
+                    self.stem_failed = true;
                     return Ok(false);
                 }
             },
@@ -724,23 +834,49 @@ impl ExportAudioTrack {
             voice_tone.unwrap_or_default(),
         );
         let store = StemStore::shared();
-        let result = store.get_or_build(&recipe, |temp, threads| {
-            build_stem_from_path(&recipe, temp, threads, cancellation, abort)
-        });
-        match result {
-            Ok(file) => {
-                self.stem_settings = Some(settings);
+        match store.request_streaming(&recipe) {
+            Ok(StemStream::Complete(file)) => {
                 self.available_end = file.frames();
                 self.cached_stem = Some(file.clone());
-                self.active_stem = Some(file);
+                self.active_stem = Some(ActiveStem::Complete(file));
                 Ok(true)
             }
-            Err(StemError::Cancelled) => Err(ExportAudioError::Cancelled),
+            Ok(StemStream::Partial(partial)) => {
+                self.available_end = PARTIAL_STEM_SAMPLE_COUNT;
+                self.cached_partial = Some(partial.clone());
+                self.active_stem = Some(ActiveStem::Partial(partial));
+                Ok(true)
+            }
             Err(error) => {
                 tracing::warn!(?error, path = %self.path.display(), "Falling back to live voice processing");
+                self.stem_failed = true;
                 Ok(false)
             }
         }
+    }
+
+    fn materialize_partial(
+        &self,
+        cursor: usize,
+        samples: usize,
+        offsets: &ClipOffsets,
+        cancellation: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> Result<MaterializedPartial, StemError> {
+        let Some(ActiveStem::Partial(partial)) = &self.active_stem else {
+            return Err(StemError::Build("partial stem is not active".into()));
+        };
+        let offset = self.offset(offsets);
+        let source_start = cursor as i128 + offset as i128;
+        let first = source_start.max(0) as usize;
+        let end = (source_start + samples as i128).max(0) as usize;
+        let count = end.saturating_sub(first);
+        let samples = partial.read_samples(first, count, cancellation, abort)?;
+        Ok(MaterializedPartial {
+            samples,
+            channels: partial.channels(),
+            start_frame: first,
+        })
     }
 
     /// Voice EQ and Studio Sound run in the order and with the windows the
@@ -2863,7 +2999,10 @@ mod tests {
 #[cfg(test)]
 mod stem_benchmark {
     use super::*;
-    use cap_project::{ClipConfiguration, TimelineConfiguration, TimelineSegment};
+    use cap_project::{
+        AudioTrackSegment, ClipConfiguration, ClipSpeedAudioMode, CursorClickEvent, KeyboardEvents,
+        TimelineConfiguration, TimelineSegment, input_sounds::InputSoundTake,
+    };
 
     fn write_bench_wav(path: &Path, seconds: f64, channels: u16) {
         use std::io::{BufWriter, Write};
@@ -3201,6 +3340,164 @@ mod stem_benchmark {
             let stats = crate::audio_stems::stem_stats();
             eprintln!(
                 "PREVIEW_STEM_BENCH decode_ms={decode_ms:.2} first_audio_ms={first_ms:.2} playback_ms={playback_ms:.2} frames={frames} seek_first_ms={seek_ms:?} seek_warm_ms={seek_warm_ms:?} stats={stats:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "audio stem fallback export benchmark fixture"]
+    fn bench_stem_fallback_export_music_input_and_speed() {
+        let _ = ffmpeg::init();
+        let seconds: f64 = std::env::var("CAP_STEM_BENCH_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(3600.0);
+        let channels: u16 = std::env::var("CAP_STEM_BENCH_CHANNELS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let variant = std::env::var("CAP_STEM_BENCH_VARIANT").unwrap_or_else(|_| "music".into());
+        let repeats: usize = std::env::var("CAP_STEM_BENCH_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2);
+        let directory = tempfile::tempdir().unwrap();
+        let wav = directory.path().join("mic.wav");
+        write_bench_wav(&wav, seconds, channels);
+        std::fs::write(
+            directory.path().join("recording-meta.json"),
+            r#"{"pretty_name":"stem fallback bench","segments":[{"display":{"path":"unused.mp4"},"mic":{"path":"mic.wav"}}]}"#,
+        )
+        .unwrap();
+        let mut project = ProjectConfiguration {
+            timeline: Some(TimelineConfiguration {
+                segments: vec![TimelineSegment {
+                    recording_clip: 0,
+                    start: 0.0,
+                    end: seconds,
+                    timescale: 1.0,
+                    ..Default::default()
+                }],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            clips: vec![ClipConfiguration {
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project.audio.improve = true;
+        let mut sound_takes = None;
+        let mut clicks = Vec::new();
+        let keyboard = KeyboardEvents::default();
+        match variant.as_str() {
+            "music" => {
+                let music_seconds = seconds.min(120.0);
+                let music_path = directory.path().join("music.wav");
+                write_bench_wav(&music_path, music_seconds, 2);
+                project
+                    .timeline
+                    .as_mut()
+                    .unwrap()
+                    .audio_segments
+                    .push(AudioTrackSegment {
+                        start: 0.0,
+                        end: music_seconds,
+                        track: 0,
+                        path: music_path.to_string_lossy().into_owned(),
+                        name: Some("music".into()),
+                        enabled: true,
+                        trim_start: 0.0,
+                        volume_db: 0.0,
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                        duration: Some(music_seconds),
+                    });
+            }
+            "input" => {
+                project.cursor.click_sounds = true;
+                let mut time = 0.0;
+                while time < seconds {
+                    clicks.push(CursorClickEvent {
+                        active_modifiers: Vec::new(),
+                        cursor_num: 0,
+                        cursor_id: "mouse".into(),
+                        time_ms: time * 1000.0,
+                        down: true,
+                    });
+                    clicks.push(CursorClickEvent {
+                        active_modifiers: Vec::new(),
+                        cursor_num: 0,
+                        cursor_id: "mouse".into(),
+                        time_ms: (time + 0.06) * 1000.0,
+                        down: false,
+                    });
+                    time += 1.0;
+                }
+                sound_takes = Some(InputSoundTake {
+                    keyboard: &keyboard,
+                    keyboard_offset_secs: 0.0,
+                    clicks: &clicks,
+                });
+            }
+            "speed" | "speed-match" => {
+                let segment = &mut project.timeline.as_mut().unwrap().segments[0];
+                segment.timescale = 2.0;
+                segment.speed_audio_mode = Some(if variant == "speed" {
+                    ClipSpeedAudioMode::MaintainPitch
+                } else {
+                    ClipSpeedAudioMode::MatchSpeed
+                });
+            }
+            _ => panic!("unknown CAP_STEM_BENCH_VARIANT {variant}"),
+        }
+        let music = crate::load_music_tracks_uncached(&project, directory.path());
+        let input_sounds = sound_takes
+            .and_then(|take| crate::InputSounds::new(&project, std::slice::from_ref(&take)));
+        for run in 0..repeats {
+            let decode_started = std::time::Instant::now();
+            let data = Arc::new(AudioData::from_file(&wav).unwrap());
+            let decode_ms = decode_started.elapsed().as_secs_f64() * 1000.0;
+            let segments = vec![crate::audio_segment_from_decoded_with_paths(
+                Some(Arc::new(cap_audio::DecodedAudio::from(data))),
+                None,
+                crate::SegmentAudioTimingRepair::default(),
+                [Some(wav.clone()), None],
+            )];
+            let mut renderer = AudioRenderer::new(segments)
+                .with_music(music.clone())
+                .with_input_sounds(input_sounds.clone())
+                .with_stem_store(crate::StemStore::shared());
+            renderer.set_playhead(0.0, &project);
+            let render_started = std::time::Instant::now();
+            let mut frames = 0usize;
+            let mut first_ms = 0.0;
+            while let Some((written, _)) = renderer.render_frame_raw(4_096, &project) {
+                if first_ms == 0.0 {
+                    first_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+                }
+                frames += written;
+                if written == 0 {
+                    break;
+                }
+            }
+            let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+            let stats = crate::audio_stems::stem_stats();
+            eprintln!(
+                "FALLBACK_STEM_BENCH variant={variant} run={run} decode_ms={decode_ms:.2} first_audio_ms={first_ms:.2} render_ms={render_ms:.2} total_ms={:.2} frames={frames} audio_secs={:.2} stats={stats:?}",
+                decode_ms + render_ms,
+                frames as f64 / 48_000.0
             );
         }
     }

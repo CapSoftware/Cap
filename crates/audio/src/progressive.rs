@@ -11,7 +11,7 @@ use crate::{
 };
 use std::{
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
 };
 use tokio::sync::watch;
@@ -271,6 +271,7 @@ pub struct ProgressiveAudio {
     // Full-track waiters must not wake for each published PCM block.
     complete: watch::Receiver<Option<LoadResult>>,
     pending: Arc<Mutex<PendingBlocks>>,
+    source_path: Option<Arc<PathBuf>>,
 }
 
 impl ProgressiveAudio {
@@ -295,6 +296,7 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            source_path: None,
         }
     }
 
@@ -315,10 +317,12 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            source_path: None,
         }
     }
 
     pub fn spawn(path: PathBuf, label: String) -> Self {
+        let source_path = Some(Arc::new(path.clone()));
         let (tx, rx) = watch::channel(LoadState::default());
         let (complete_tx, complete) = watch::channel(None);
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
@@ -347,7 +351,17 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending,
+            source_path,
         }
+    }
+
+    pub fn source_path(&self) -> Option<&Path> {
+        self.source_path.as_deref().map(PathBuf::as_path)
+    }
+
+    pub fn with_source_path(mut self, path: PathBuf) -> Self {
+        self.source_path = Some(Arc::new(path));
+        self
     }
 
     fn decode(
@@ -648,6 +662,7 @@ mod tests {
                 rx,
                 complete,
                 pending: Arc::default(),
+                source_path: None,
             },
             TestProducer {
                 progress: tx,

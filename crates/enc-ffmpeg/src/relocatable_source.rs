@@ -191,6 +191,24 @@ impl RelocatableSource {
         }))))
     }
 
+    pub fn path_of(&self, relative: &Path) -> io::Result<PathBuf> {
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid managed source path",
+            ));
+        }
+        let source = self
+            .0
+            .read()
+            .map_err(|_| io::Error::other("Source poisoned"))?;
+        Ok(source.root.join(relative))
+    }
+
     pub fn reader(&self, relative: &Path) -> io::Result<RelocatableReader> {
         self.readers(&[relative.to_path_buf()])?
             .pop()

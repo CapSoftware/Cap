@@ -1,12 +1,20 @@
 use crate::SegmentAudioTimingRepair;
-use crate::audio_stems::{STEM_BLOCK_FRAMES, anchored_block_source_range, render_anchored_block};
+use crate::audio_stems::{
+    STEM_BLOCK_FRAMES, SourceFingerprint, StemFile, StemRecipe, StemStore,
+    anchored_block_source_range, render_anchored_block,
+};
 use cap_audio::{
     AudioData, AudioRendererTrack, AudioSampleSource, AudioSampleWindow, AudioWindowRead,
     ProgressiveAudio, VOICE_PROFILE_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio,
-    VoiceProfile, VoiceSource,
+    VoiceProfile,
 };
 use cap_project::ProjectConfiguration;
-use std::{ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::Path,
+    sync::Arc,
+};
 
 const RATE: f64 = AudioData::SAMPLE_RATE as f64;
 const MAX_FRAME: usize = 1 << 40;
@@ -206,12 +214,138 @@ pub(crate) enum PreparingAudioRead {
     Eof,
 }
 
+#[derive(Default)]
+struct PreparingStemCache {
+    entries: HashMap<(usize, [u8; 32]), Arc<StemFile>>,
+    fingerprints: HashMap<std::path::PathBuf, Option<SourceFingerprint>>,
+    scheduled: HashSet<[u8; 32]>,
+}
+
+impl PreparingStemCache {
+    fn stem_for(
+        &mut self,
+        clip: usize,
+        source_path: &Path,
+        channels: u16,
+        isolation: cap_project::VoiceIsolation,
+        store: &Arc<StemStore>,
+    ) -> Option<Arc<StemFile>> {
+        let fingerprint = self
+            .fingerprints
+            .entry(source_path.to_path_buf())
+            .or_insert_with(|| SourceFingerprint::from_path(source_path).ok())
+            .clone()?;
+        let recipe = StemRecipe::from_fingerprint(
+            fingerprint,
+            channels,
+            Some(isolation),
+            Default::default(),
+        );
+        let cache_key = (clip, recipe.key);
+        if let Some(file) = self.entries.get(&cache_key) {
+            return Some(file.clone());
+        }
+        if let Some(file) = store.open(&recipe) {
+            self.entries.insert(cache_key, file.clone());
+            return Some(file);
+        }
+        if self.scheduled.insert(recipe.key) {
+            store.spawn_build(recipe);
+        }
+        None
+    }
+}
+
+enum PreparingMixSource<'a> {
+    Window(&'a AudioSampleWindow),
+    Enhanced(&'a VoiceAudio),
+    StemWindow(StemWindowSource),
+}
+
+struct StemWindowSource {
+    samples: Vec<f32>,
+    channels: u16,
+    start_frame: usize,
+    total_frames: usize,
+}
+
+impl AudioSampleSource for StemWindowSource {
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_count(&self) -> usize {
+        self.total_frames
+    }
+
+    fn sample(&self, index: usize) -> Option<&f32> {
+        let channels = usize::from(self.channels);
+        let frame = index / channels;
+        let channel = index % channels;
+        let relative = frame.checked_sub(self.start_frame)?;
+        self.samples.get(relative * channels + channel)
+    }
+
+    fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+        if range.is_empty() {
+            return Some(&[]);
+        }
+        let channels = usize::from(self.channels);
+        let first_frame = range.start / channels;
+        let last_frame = (range.end - 1) / channels;
+        if first_frame < self.start_frame {
+            return None;
+        }
+        let count_frames = self.samples.len() / channels;
+        if last_frame >= self.start_frame + count_frames {
+            return None;
+        }
+        let base = self.start_frame * channels;
+        self.samples.get(range.start - base..range.end - base)
+    }
+}
+
+impl AudioSampleSource for PreparingMixSource<'_> {
+    fn channels(&self) -> u16 {
+        match self {
+            Self::Window(window) => window.channels(),
+            Self::Enhanced(audio) => audio.channels(),
+            Self::StemWindow(stem) => stem.channels(),
+        }
+    }
+
+    fn sample_count(&self) -> usize {
+        match self {
+            Self::Window(window) => window.sample_count(),
+            Self::Enhanced(audio) => audio.sample_count(),
+            Self::StemWindow(stem) => stem.sample_count(),
+        }
+    }
+
+    fn sample(&self, index: usize) -> Option<&f32> {
+        match self {
+            Self::Window(window) => window.sample(index),
+            Self::Enhanced(audio) => audio.sample(index),
+            Self::StemWindow(stem) => stem.sample(index),
+        }
+    }
+
+    fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+        match self {
+            Self::Window(window) => window.sample_slice(range),
+            Self::Enhanced(audio) => audio.sample_slice(range),
+            Self::StemWindow(stem) => stem.sample_slice(range),
+        }
+    }
+}
+
 pub(crate) struct PreparingAudioMixer {
     sources: PreparingAudioSources,
     clips: Vec<ClipLayout>,
     position: usize,
     voice_profiles: Vec<Option<VoiceProfile>>,
     voice_blocks: Vec<(usize, usize, std::sync::Arc<Vec<f32>>)>,
+    stems: PreparingStemCache,
 }
 
 struct PreparedSpan {
@@ -235,6 +369,7 @@ impl PreparingAudioMixer {
         Ok(Self {
             voice_profiles: vec![None; clips.len()],
             voice_blocks: Vec::new(),
+            stems: PreparingStemCache::default(),
             sources,
             clips,
             position,
@@ -349,11 +484,51 @@ impl PreparingAudioMixer {
         let frames = end - self.position;
         let mut samples = vec![0.0; frames * 2];
         for span in spans {
-            let enhanced = if improve {
+            let first = span.local as i128 + self.clips[span.clip].offsets[0] as i128;
+            let source_start = first.max(0) as usize;
+            let source_end = (first + span.frames as i128).max(0) as usize;
+            let stem_window = if improve && span.windows[0].is_some() && source_start < source_end {
+                let channels = span.windows[0]
+                    .as_ref()
+                    .map_or(0, AudioSampleSource::channels);
+                let source_path = self
+                    .sources
+                    .tracks
+                    .get(span.clip)
+                    .and_then(|tracks| tracks[0].as_ref())
+                    .and_then(|loader| loader.source_path())
+                    .map(Path::to_path_buf);
+                let stem = source_path.and_then(|path| {
+                    let store = StemStore::shared();
+                    self.stems.stem_for(
+                        span.clip,
+                        &path,
+                        channels,
+                        self.sources.project.audio.isolation,
+                        &store,
+                    )
+                });
+                stem.and_then(|file| {
+                    let total = file.frames();
+                    if source_start >= total || source_start >= source_end {
+                        return None;
+                    }
+                    let end = source_end.min(total);
+                    let samples = file.read_samples(source_start, end - source_start);
+                    Some(StemWindowSource {
+                        samples,
+                        channels: file.channels(),
+                        start_frame: source_start,
+                        total_frames: end,
+                    })
+                })
+            } else {
+                None
+            };
+            let enhanced = if improve && stem_window.is_none() {
                 span.windows[0].as_ref().and_then(|window| {
-                    let first = span.local as i128 + self.clips[span.clip].offsets[0] as i128;
-                    let start = first.max(0) as usize;
-                    let end = (first + span.frames as i128).max(0) as usize;
+                    let start = source_start;
+                    let end = source_end;
                     if start == end || start >= window.sample_count() {
                         return None;
                     }
@@ -406,27 +581,38 @@ impl PreparingAudioMixer {
             } else {
                 None
             };
-            let sources = span
+            let track_sources = span
                 .windows
                 .iter()
                 .enumerate()
                 .map(|(track, window)| {
                     window.as_ref().map(|window| {
                         if track == 0 {
-                            enhanced
-                                .as_ref()
-                                .map_or(VoiceSource::Original(window), VoiceSource::Enhanced)
+                            if let Some(stem) = &stem_window {
+                                PreparingMixSource::StemWindow(StemWindowSource {
+                                    samples: stem.samples.clone(),
+                                    channels: stem.channels,
+                                    start_frame: stem.start_frame,
+                                    total_frames: stem.total_frames,
+                                })
+                            } else {
+                                enhanced
+                                    .as_ref()
+                                    .map_or(PreparingMixSource::Window(window), |audio| {
+                                        PreparingMixSource::Enhanced(audio)
+                                    })
+                            }
                         } else {
-                            VoiceSource::Original(window)
+                            PreparingMixSource::Window(window)
                         }
                     })
                 })
                 .collect::<Vec<_>>();
-            let tracks = sources
+            let tracks = track_sources
                 .iter()
                 .enumerate()
-                .filter_map(|(track, window)| {
-                    let data = window.as_ref()?;
+                .filter_map(|(track, source)| {
+                    let data = source.as_ref()?;
                     let audio = &self.sources.project.audio;
                     let gain = if track == 0 {
                         audio.mic_volume_db
@@ -830,5 +1016,74 @@ mod tests {
         let mut mixer = PreparingAudioMixer::new(original, 0.0).unwrap();
         assert!(mixer.next(0).is_err());
         assert!(mixer.next(MAX_CHUNK_FRAMES + 1).is_err());
+    }
+
+    fn write_test_wav(path: &std::path::Path, samples: &[f32], channels: u16) {
+        use std::io::Write;
+        let data_bytes = (samples.len() * 2) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&48_000u32.to_le_bytes());
+        bytes.extend_from_slice(&(48_000u32 * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+        }
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(&bytes).unwrap();
+    }
+
+    #[test]
+    fn mixer_prefers_complete_cooked_stem_and_matches_live_blocks_bit_identically() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("voice.wav");
+        let frames = STEM_BLOCK_FRAMES + 12_345;
+        let mut samples = Vec::with_capacity(frames);
+        let mut state = 9u64;
+        for frame in 0..frames {
+            let t = frame as f64 / 48_000.0;
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let noise = (state >> 40) as f64 / (1u64 << 24) as f64 - 0.5;
+            let envelope = ((t * 2.3).sin() * 0.5 + 0.5).powi(2);
+            samples.push(
+                (((t * std::f64::consts::TAU * 160.0).sin() * 0.5 + noise * 0.2) * envelope * 0.7)
+                    as f32,
+            );
+        }
+        write_test_wav(&path, &samples, 1);
+        let data = Arc::new(AudioData::from_file(&path).unwrap());
+        let loader = ProgressiveAudio::ready(Some(data.clone())).with_source_path(path.clone());
+        let mut sources = sources(&[frames as f64 / RATE], vec![[Some(loader), None]]);
+        let project = Arc::make_mut(&mut sources.project);
+        project.audio.improve = true;
+        project.audio.isolation = cap_project::VoiceIsolation::Light;
+        let recipe =
+            StemRecipe::voice(&path, 1, Some(cap_project::VoiceIsolation::Light), None).unwrap();
+        let store = StemStore::shared();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        store
+            .get_or_build(&recipe, |temp, threads| {
+                crate::build_stem_from_path(&recipe, temp, threads, &cancel, &cancel)
+            })
+            .unwrap();
+        let expected = reference(&sources, vec![[Some(data.clone()), None]], 0.0, 4096);
+        let mut mixer = PreparingAudioMixer::new(sources.clone(), 0.0).unwrap();
+        assert_samples(mixer.next(4096).unwrap(), 0, expected);
+        let start_frame = STEM_BLOCK_FRAMES - 1_000;
+        let start = start_frame as f64 / RATE;
+        let expected = reference(&sources, vec![[Some(data), None]], start, 4096);
+        let mut mixer = PreparingAudioMixer::new(sources, start).unwrap();
+        assert_samples(mixer.next(4096).unwrap(), start_frame, expected);
     }
 }

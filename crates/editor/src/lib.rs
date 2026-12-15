@@ -36,8 +36,8 @@ pub use audio_output::{
     PlaySpec,
 };
 pub use audio_stems::{
-    SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStatsSnapshot, StemStore,
-    build_stem_from_path, stem_stats,
+    PartialStem, SourceFingerprint, StemAudio, StemError, StemFile, StemRecipe, StemStatsSnapshot,
+    StemStore, StemStream, build_stem_from_path, stem_stats,
 };
 pub use cap_audio::{
     TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio,

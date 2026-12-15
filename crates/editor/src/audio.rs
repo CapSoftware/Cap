@@ -903,6 +903,8 @@ impl AudioRenderer {
                 samples,
                 out_offset,
                 out,
+                &mut self.stem_playback,
+                self.stem_store.as_ref(),
             ),
             SpeedAudioProcessorState::Failed => return 0,
         };
@@ -1469,6 +1471,7 @@ impl SpeedAudioProcessor {
         (requested_source_sample - self.expected_source_sample).abs() <= 2.0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &mut self,
         clip: ClipAudio<'_>,
@@ -1477,11 +1480,13 @@ impl SpeedAudioProcessor {
         samples: usize,
         out_offset: usize,
         out: &mut [f32],
+        stems: &mut StemPlaybackCache,
+        stem_store: Option<&Arc<StemStore>>,
     ) -> Result<usize, ffmpeg::Error> {
         let target_samples = samples.saturating_add(self.discard_output_samples);
         while self.pending.len() / 2 < target_samples {
             if self.input_samples < self.segment_end_samples {
-                self.feed_input(clip, project)?;
+                self.feed_input(clip, project, stems, stem_store)?;
             } else if !self.flushed {
                 let mut source = self.graph.get("in").ok_or(ffmpeg::Error::InvalidData)?;
                 source.source().flush()?;
@@ -1512,6 +1517,8 @@ impl SpeedAudioProcessor {
         &mut self,
         clip: ClipAudio<'_>,
         project: &ProjectConfiguration,
+        stems: &mut StemPlaybackCache,
+        stem_store: Option<&Arc<StemStore>>,
     ) -> Result<(), ffmpeg::Error> {
         let samples = SPEED_AUDIO_INPUT_BLOCK_SAMPLES
             .min(self.segment_end_samples.saturating_sub(self.input_samples));
@@ -1519,8 +1526,8 @@ impl SpeedAudioProcessor {
         self.input_data.fill(0.0);
         let mut context = RenderAudioContext {
             enhancement: &mut self.voice_enhancement,
-            stems: None,
-            stem_store: None,
+            stems: Some(stems),
+            stem_store,
         };
         render_audio_data_chunk(
             clip,
@@ -4606,6 +4613,91 @@ mod tests {
 
         let filter = speed_audio_filter(ClipSpeedAudioMode::MaintainPitch, 4.0 + 1e-10).unwrap();
         assert_eq!(filter.matches("atempo=").count(), 2);
+    }
+
+    #[test]
+    fn speed_playback_and_export_consume_cooked_stems_bit_identically() {
+        let _ = ffmpeg::init();
+        for (timescale, mode) in [
+            (1.5, ClipSpeedAudioMode::MaintainPitch),
+            (2.0, ClipSpeedAudioMode::MatchSpeed),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("tone.wav");
+            write_sine_wav(&path, 440.0, 3.0);
+            let data = Arc::new(AudioData::from_file(&path).unwrap());
+            let channels = data.channels();
+            let cache = TempDir::new().unwrap();
+            let store = Arc::new(crate::StemStore::new(
+                cache.path().to_path_buf(),
+                1 << 30,
+                2,
+            ));
+            let recipe = crate::StemRecipe::voice(
+                &path,
+                channels,
+                Some(cap_project::VoiceIsolation::Balanced),
+                None,
+            )
+            .unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            store
+                .get_or_build(&recipe, |temp, threads| {
+                    crate::build_stem_from_path(&recipe, temp, threads, &cancel, &cancel)
+                })
+                .unwrap();
+            let make_segments = || {
+                vec![AudioSegment {
+                    tracks: vec![
+                        AudioSegmentTrack::new(data.clone(), gain, stereo, no_offset)
+                            .with_microphone_enhancement()
+                            .with_source_path(path.clone()),
+                    ],
+                }]
+            };
+            let mut speed_segment = segment(0, 0.0, 3.0, timescale);
+            speed_segment.speed_audio_mode = Some(mode);
+            let mut project = ProjectConfiguration {
+                timeline: Some(TimelineConfiguration {
+                    segments: vec![speed_segment],
+                    transitions: Vec::new(),
+                    zoom_segments: Vec::new(),
+                    scene_segments: Vec::new(),
+                    style_segments: Vec::new(),
+                    image_segments: Vec::new(),
+                    shape_segments: Vec::new(),
+                    mask_segments: Vec::new(),
+                    text_segments: Vec::new(),
+                    caption_segments: Vec::new(),
+                    keyboard_segments: Vec::new(),
+                    audio_segments: Vec::new(),
+                    camera3d_segments: Vec::new(),
+                }),
+                clips: vec![ClipConfiguration {
+                    index: 0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            project.audio.improve = true;
+            project.audio.isolation = cap_project::VoiceIsolation::Balanced;
+            project.audio.mic_volume_db = 0.0;
+            let mut live = AudioRenderer::new(make_segments());
+            live.set_playhead(0.0, &project);
+            let live_output = render_export_audio(&mut live, &project, 30, 90);
+            let mut cooked = AudioRenderer::new(make_segments()).with_stem_store(store.clone());
+            cooked.set_playhead(0.0, &project);
+            let cooked_output = render_export_audio(&mut cooked, &project, 30, 90);
+            assert_eq!(live_output.len(), cooked_output.len());
+            assert!(mean_abs(&cooked_output) > 0.01);
+            for (index, (live, cooked)) in live_output.iter().zip(&cooked_output).enumerate() {
+                assert_eq!(
+                    live.to_bits(),
+                    cooked.to_bits(),
+                    "{timescale}x {mode:?} sample {index}"
+                );
+            }
+        }
     }
 
     #[test]
