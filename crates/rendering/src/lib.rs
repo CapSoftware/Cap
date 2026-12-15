@@ -2159,6 +2159,7 @@ async fn render_video_to_channel_nv12_impl(
     span_optimizations: bool,
     force_cpu_readback: bool,
 ) -> Result<(), RenderingError> {
+    let _ = force_cpu_readback;
     let project = &Arc::new(project.clone());
     let ffmpeg_init_start = Instant::now();
     ffmpeg::init().unwrap();
@@ -17816,158 +17817,175 @@ mod frame_span_gpu_tests {
         assert!(matches!(outcome4, SpanRenderOutcome::Frame(_)));
     }
 
-    #[tokio::test]
-    async fn animated_captions_words_and_typing_never_false_skip_and_match_baseline() {
-        let width = 48;
-        let height = 32;
-        let frame_count = 8;
-        let constants = gpu_constants(width, height, false).await;
+    #[test]
+    fn animated_captions_words_and_typing_never_false_skip_and_match_baseline() {
+        // Debug-build future frames for the GPU export path are large; use the
+        // same generous stack as the other rendering tests.
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(async {
+                        let width = 48;
+                        let height = 32;
+                        let frame_count = 8;
+                        let constants = gpu_constants(width, height, false).await;
 
-        let animated_frames = 4;
-        let animated_end = f64::from(animated_frames) / f64::from(FPS);
-        let animated_segments = serde_json::json!([{
-            "id": "caption-0",
-            "start": 0.0,
-            "end": animated_end,
-            "text": "hello world",
-            "words": [],
-        }]);
-        let animated: ProjectConfiguration = serde_json::from_value(serde_json::json!({
-            "timeline": {
-                "segments": [{
-                    "recordingClip": 0,
-                    "start": 0.0,
-                    "end": animated_end,
-                    "timescale": 1.0
-                }],
-                "zoomSegments": [],
-                "captionSegments": animated_segments,
-            },
-            "captions": {
-                "segments": animated_segments,
-                "settings": { "enabled": true },
-            },
-        }))
-        .expect("animated captions");
-        let baseline = export_fixture(
-            &constants,
-            &animated,
-            width,
-            height,
-            animated_frames,
-            CursorEvents::default(),
-            false,
-        )
-        .await;
-        let before = stats_snapshot();
-        let optimized = export_fixture(
-            &constants,
-            &animated,
-            width,
-            height,
-            animated_frames,
-            CursorEvents::default(),
-            true,
-        )
-        .await;
-        let after = stats_snapshot();
-        assert_eq!(optimized, baseline, "animated caption span diverged");
-        assert_eq!(
-            after.prepared_frame_spans_skipped, before.prepared_frame_spans_skipped,
-            "animated caption skipped a changing frame: {:?}",
-            after
-        );
+                        let animated_frames = 4;
+                        let animated_end = f64::from(animated_frames) / f64::from(FPS);
+                        let animated_segments = serde_json::json!([{
+                            "id": "caption-0",
+                            "start": 0.0,
+                            "end": animated_end,
+                            "text": "hello world",
+                            "words": [],
+                        }]);
+                        let animated: ProjectConfiguration =
+                            serde_json::from_value(serde_json::json!({
+                                "timeline": {
+                                    "segments": [{
+                                        "recordingClip": 0,
+                                        "start": 0.0,
+                                        "end": animated_end,
+                                        "timescale": 1.0
+                                    }],
+                                    "zoomSegments": [],
+                                    "captionSegments": animated_segments,
+                                },
+                                "captions": {
+                                    "segments": animated_segments,
+                                    "settings": { "enabled": true },
+                                },
+                            }))
+                            .expect("animated captions");
+                        let baseline = export_fixture(
+                            &constants,
+                            &animated,
+                            width,
+                            height,
+                            animated_frames,
+                            CursorEvents::default(),
+                            false,
+                        )
+                        .await;
+                        let before = stats_snapshot();
+                        let optimized = export_fixture(
+                            &constants,
+                            &animated,
+                            width,
+                            height,
+                            animated_frames,
+                            CursorEvents::default(),
+                            true,
+                        )
+                        .await;
+                        let after = stats_snapshot();
+                        assert_eq!(optimized, baseline, "animated caption span diverged");
+                        assert_eq!(
+                            after.prepared_frame_spans_skipped, before.prepared_frame_spans_skipped,
+                            "animated caption skipped a changing frame: {:?}",
+                            after
+                        );
 
-        let words = serde_json::to_value(vec![
-            serde_json::json!({"text": "hello", "start": 0.0, "end": 0.12}),
-            serde_json::json!({"text": "world", "start": 0.12, "end": 0.24}),
-        ])
-        .unwrap();
-        let end = f64::from(frame_count) / f64::from(FPS);
-        let word_captions = serde_json::json!([{
-            "id": "caption-0",
-            "start": 0.0,
-            "end": end,
-            "text": "hello world",
-            "words": words,
-        }]);
-        let word_project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
-            "timeline": {
-                "segments": [{
-                    "recordingClip": 0,
-                    "start": 0.0,
-                    "end": end,
-                    "timescale": 1.0
-                }],
-                "zoomSegments": [],
-                "captionSegments": word_captions,
-            },
-            "captions": {
-                "segments": word_captions,
-                "settings": {
-                    "enabled": true,
-                    "fadeDuration": 0.0,
-                    "animation": "none",
-                    "activeWordHighlight": true,
-                    "wordTransitionDuration": 0.08,
-                },
-            },
-        }))
-        .expect("word captions");
-        let baseline = export_fixture(
-            &constants,
-            &word_project,
-            width,
-            height,
-            frame_count,
-            CursorEvents::default(),
-            false,
-        )
-        .await;
-        let before = stats_snapshot();
-        let optimized = export_fixture(
-            &constants,
-            &word_project,
-            width,
-            height,
-            frame_count,
-            CursorEvents::default(),
-            true,
-        )
-        .await;
-        let after = stats_snapshot();
-        assert_eq!(optimized, baseline, "word-highlight caption span diverged");
-        assert!(
-            after
-                .prepared_frame_spans_skipped
-                .saturating_sub(before.prepared_frame_spans_skipped)
-                <= 1,
-            "word-highlight caption skipped a changing frame: {:?}",
-            after
-        );
+                        let words = serde_json::to_value(vec![
+                            serde_json::json!({"text": "hello", "start": 0.0, "end": 0.12}),
+                            serde_json::json!({"text": "world", "start": 0.12, "end": 0.24}),
+                        ])
+                        .unwrap();
+                        let end = f64::from(frame_count) / f64::from(FPS);
+                        let word_captions = serde_json::json!([{
+                            "id": "caption-0",
+                            "start": 0.0,
+                            "end": end,
+                            "text": "hello world",
+                            "words": words,
+                        }]);
+                        let word_project: ProjectConfiguration =
+                            serde_json::from_value(serde_json::json!({
+                                "timeline": {
+                                    "segments": [{
+                                        "recordingClip": 0,
+                                        "start": 0.0,
+                                        "end": end,
+                                        "timescale": 1.0
+                                    }],
+                                    "zoomSegments": [],
+                                    "captionSegments": word_captions,
+                                },
+                                "captions": {
+                                    "segments": word_captions,
+                                    "settings": {
+                                        "enabled": true,
+                                        "fadeDuration": 0.0,
+                                        "animation": "none",
+                                        "activeWordHighlight": true,
+                                        "wordTransitionDuration": 0.08,
+                                    },
+                                },
+                            }))
+                            .expect("word captions");
+                        let baseline = export_fixture(
+                            &constants,
+                            &word_project,
+                            width,
+                            height,
+                            frame_count,
+                            CursorEvents::default(),
+                            false,
+                        )
+                        .await;
+                        let before = stats_snapshot();
+                        let optimized = export_fixture(
+                            &constants,
+                            &word_project,
+                            width,
+                            height,
+                            frame_count,
+                            CursorEvents::default(),
+                            true,
+                        )
+                        .await;
+                        let after = stats_snapshot();
+                        assert_eq!(optimized, baseline, "word-highlight caption span diverged");
+                        assert!(
+                            after
+                                .prepared_frame_spans_skipped
+                                .saturating_sub(before.prepared_frame_spans_skipped)
+                                <= 1,
+                            "word-highlight caption skipped a changing frame: {:?}",
+                            after
+                        );
 
-        let typing = typing_project(frame_count, width, height);
-        let baseline = export_fixture(
-            &constants,
-            &typing,
-            width,
-            height,
-            frame_count,
-            CursorEvents::default(),
-            false,
-        )
-        .await;
-        let optimized = export_fixture(
-            &constants,
-            &typing,
-            width,
-            height,
-            frame_count,
-            CursorEvents::default(),
-            true,
-        )
-        .await;
-        assert_eq!(optimized, baseline, "typing span diverged");
+                        let typing = typing_project(frame_count, width, height);
+                        let baseline = export_fixture(
+                            &constants,
+                            &typing,
+                            width,
+                            height,
+                            frame_count,
+                            CursorEvents::default(),
+                            false,
+                        )
+                        .await;
+                        let optimized = export_fixture(
+                            &constants,
+                            &typing,
+                            width,
+                            height,
+                            frame_count,
+                            CursorEvents::default(),
+                            true,
+                        )
+                        .await;
+                        assert_eq!(optimized, baseline, "typing span diverged");
+                    });
+            })
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread");
     }
 
     #[tokio::test]
