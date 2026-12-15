@@ -338,6 +338,8 @@ describe("runLoomImport", () => {
 		);
 		await cp(audioOnly, join(root, "hls-audio-gap"), { recursive: true });
 		await rm(join(root, "hls-audio-gap", "audio-001.ts"));
+		await cp(audioOnly, join(root, "hls-empty-video"), { recursive: true });
+		await writeFile(join(root, "hls-empty-video", "video.m3u8"), emptyPlaylist);
 		ffmpeg(
 			[
 				"-f",
@@ -761,7 +763,30 @@ describe("runLoomImport", () => {
 		).toBe(false);
 	}, 60_000);
 
-	test("still fails when the video rendition has no segments", async () => {
+	test("imports the audio when the video rendition has no segments", async () => {
+		const job = await run(
+			request(
+				"hls-empty-video",
+				`${base}/media/hls-empty-video/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 1280,
+			height: 720,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(7, 0);
+		expect(
+			sourceRequests.some(
+				(path) =>
+					path.startsWith("/media/hls-empty-video/") && path.includes("video-"),
+			),
+		).toBe(false);
+	});
+
+	test("still fails when no rendition has segments", async () => {
 		const job = await run(
 			request("hls-empty", `${base}/media/hls-empty/master.m3u8?${SIGNATURE}`),
 		);
