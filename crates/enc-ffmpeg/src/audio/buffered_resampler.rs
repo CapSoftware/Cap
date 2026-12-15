@@ -149,6 +149,18 @@ impl BufferedResampler {
         }
 
         let pts = frame.pts().unwrap();
+        let input = *self.resampler.input();
+        let output = *self.resampler.output();
+        if input.format == output.format
+            && input.channel_layout == output.channel_layout
+            && input.rate == output.rate
+            && self.resampler.delay().is_none()
+        {
+            let samples = frame.samples();
+            self.push_resampled_frame(frame, pts);
+            self.min_next_pts = Some(pts + samples as i64);
+            return;
+        }
 
         let mut resampled_frame = ffmpeg::frame::Audio::empty();
 
@@ -185,6 +197,17 @@ impl BufferedResampler {
     }
 
     fn get_frame_inner(&mut self, samples: usize) -> Option<ffmpeg::frame::Audio> {
+        if self.sample_index == 0
+            && self
+                .buffer
+                .front()
+                .is_some_and(|(frame, _)| frame.samples() == samples)
+        {
+            let (mut frame, pts) = self.buffer.pop_front().unwrap();
+            frame.set_pts(Some(pts));
+            return Some(frame);
+        }
+
         let output = self.output();
 
         let mut out_frame =
@@ -891,6 +914,137 @@ mod test {
                 assert_eq!(out_frame.pts(), Some(i % 4 * 25 + 200 * (i / 4)));
                 assert_eq!(bufferer.sample_index, ((i as usize + 1) % 4) * 25 % 100);
             }
+        }
+
+        fn make_f32_stereo_frame(
+            sample_format: format::Sample,
+            rate: u32,
+            samples: usize,
+            pts: i64,
+            seed: usize,
+        ) -> ffmpeg::frame::Audio {
+            let mut frame =
+                ffmpeg::frame::Audio::new(sample_format, samples, ChannelLayout::STEREO);
+            frame.set_rate(rate);
+            frame.set_pts(Some(pts));
+            if sample_format.is_packed() {
+                let bytes = &mut frame.data_mut(0)[..samples * 2 * size_of::<f32>()];
+                for (i, pair) in bytes.chunks_exact_mut(2 * size_of::<f32>()).enumerate() {
+                    let left = ((seed + i) as f32 * 0.013).sin();
+                    let right = ((seed + i) as f32 * 0.029).cos();
+                    pair[..4].copy_from_slice(&left.to_ne_bytes());
+                    pair[4..].copy_from_slice(&right.to_ne_bytes());
+                }
+            } else {
+                for ch in 0..2 {
+                    let bytes = &mut frame.data_mut(ch)[..samples * size_of::<f32>()];
+                    for (i, slot) in bytes.chunks_exact_mut(size_of::<f32>()).enumerate() {
+                        let value = if ch == 0 {
+                            ((seed + i) as f32 * 0.013).sin()
+                        } else {
+                            ((seed + i) as f32 * 0.029).cos()
+                        };
+                        slot.copy_from_slice(&value.to_ne_bytes());
+                    }
+                }
+            }
+            frame
+        }
+
+        fn assert_frames_match(actual: &ffmpeg::frame::Audio, expected: &ffmpeg::frame::Audio) {
+            assert_eq!(actual.format(), expected.format());
+            assert_eq!(actual.channel_layout(), expected.channel_layout());
+            assert_eq!(actual.samples(), expected.samples());
+            if actual.format().is_packed() {
+                let len = actual.samples() * actual.channels() as usize * actual.format().bytes();
+                assert_eq!(&actual.data(0)[..len], &expected.data(0)[..len]);
+            } else {
+                let len = actual.samples() * actual.format().bytes();
+                for plane in 0..actual.channels() as usize {
+                    assert_eq!(&actual.data(plane)[..len], &expected.data(plane)[..len]);
+                }
+            }
+        }
+
+        #[test]
+        fn same_format_passthrough_matches_swr_convert_exact_and_rechunked() {
+            for sample_format in [
+                format::Sample::F32(cap_media_info::Type::Planar),
+                format::Sample::F32(cap_media_info::Type::Packed),
+            ] {
+                let info = AudioInfo::new_raw(sample_format, 48_000, 2);
+                let mut passthrough = BufferedResampler::new(info, info).unwrap();
+                let mut swr = ffmpeg::software::resampler(
+                    (info.sample_format, info.channel_layout(), info.sample_rate),
+                    (info.sample_format, info.channel_layout(), info.sample_rate),
+                )
+                .unwrap();
+
+                for i in 0..4usize {
+                    let pts = (i * 480) as i64;
+                    let input = make_f32_stereo_frame(sample_format, 48_000, 480, pts, i * 480);
+                    let mut swr_out = ffmpeg::frame::Audio::empty();
+                    swr.run(&input, &mut swr_out).unwrap();
+
+                    passthrough.add_frame(input);
+                    let out = passthrough.get_frame(480).unwrap();
+                    assert_eq!(out.pts(), Some(pts));
+                    assert_frames_match(&out, &swr_out);
+                    assert_eq!(passthrough.sample_index, 0);
+                }
+
+                let mut rechunked = BufferedResampler::new(info, info).unwrap();
+                let mut reference = Vec::new();
+                for (i, pts) in [0i64, 480, 1_060].into_iter().enumerate() {
+                    let input = make_f32_stereo_frame(sample_format, 48_000, 480, pts, i * 480);
+                    let mut swr_out = ffmpeg::frame::Audio::empty();
+                    swr.run(&input, &mut swr_out).unwrap();
+                    reference.push((swr_out, pts));
+                    rechunked.add_frame(input);
+                }
+
+                let first = rechunked.get_frame(300).unwrap();
+                assert_eq!(first.pts(), Some(0));
+                assert_eq!(first.samples(), 300);
+
+                let second = rechunked.get_frame(760).unwrap();
+                assert_eq!(second.pts(), Some(300));
+                assert_eq!(second.samples(), 760);
+
+                let tail = rechunked.flush(1_024).unwrap();
+                assert_eq!(tail.pts(), Some(1_060));
+                assert_frames_match(&tail, &reference[2].0);
+                assert!(rechunked.flush(1_024).is_none());
+            }
+        }
+
+        #[test]
+        fn passthrough_handles_overlapping_pts_and_mid_stream_format_switch() {
+            let planar = format::Sample::F32(cap_media_info::Type::Planar);
+            let packed = format::Sample::F32(cap_media_info::Type::Packed);
+            let info = AudioInfo::new_raw(planar, 48_000, 2);
+            let mut bufferer = BufferedResampler::new(info, info).unwrap();
+
+            bufferer.add_frame(make_f32_stereo_frame(planar, 48_000, 480, 0, 0));
+            bufferer.add_frame(make_f32_stereo_frame(planar, 48_000, 480, 400, 480));
+
+            let first = bufferer.get_frame(480).unwrap();
+            assert_eq!(first.pts(), Some(0));
+            let second = bufferer.get_frame(480).unwrap();
+            assert_eq!(second.pts(), Some(480));
+
+            bufferer.add_frame(make_f32_stereo_frame(packed, 48_000, 480, 960, 960));
+            let third = bufferer.get_frame(480).unwrap();
+            assert_eq!(third.format(), planar);
+            assert_eq!(third.pts(), Some(960));
+
+            let fourth_input = make_f32_stereo_frame(planar, 48_000, 480, 1_440, 1_440);
+            let mut expected = ffmpeg::frame::Audio::new(planar, 480, ChannelLayout::STEREO);
+            expected.clone_from(&fourth_input);
+            bufferer.add_frame(fourth_input);
+            let fourth = bufferer.get_frame(480).unwrap();
+            assert_eq!(fourth.pts(), Some(1_440));
+            assert_frames_match(&fourth, &expected);
         }
     }
 }

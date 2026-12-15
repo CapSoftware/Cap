@@ -1005,21 +1005,11 @@ impl AudioMuxer for AVFoundationMp4Muxer {
         if let Some(state) = &self.state
             && let Some(audio_tx) = &state.audio_tx
         {
-            let owned_frame = {
-                let mut new_frame = ffmpeg::frame::Audio::new(
-                    frame.inner.format(),
-                    frame.inner.samples(),
-                    frame.inner.channel_layout(),
-                );
-                new_frame.clone_from(&frame.inner);
-                new_frame
-            };
-
             if let Some(ref mut pressure) = self.audio_channel_pressure {
                 pressure.on_send();
             }
 
-            match audio_tx.try_send(Some(AudioFrameMessage::Frame(owned_frame, timestamp))) {
+            match audio_tx.try_send(Some(AudioFrameMessage::Frame(frame.inner, timestamp))) {
                 Ok(()) => {}
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     if let Some(ref pressure) = self.audio_channel_pressure {
@@ -1592,21 +1582,11 @@ impl AudioMuxer for AVFoundationCameraMuxer {
         if let Some(state) = &self.state
             && let Some(audio_tx) = &state.audio_tx
         {
-            let owned_frame = {
-                let mut new_frame = ffmpeg::frame::Audio::new(
-                    frame.inner.format(),
-                    frame.inner.samples(),
-                    frame.inner.channel_layout(),
-                );
-                new_frame.clone_from(&frame.inner);
-                new_frame
-            };
-
             if let Some(ref mut pressure) = self.audio_channel_pressure {
                 pressure.on_send();
             }
 
-            match audio_tx.try_send(Some(AudioFrameMessage::Frame(owned_frame, timestamp))) {
+            match audio_tx.try_send(Some(AudioFrameMessage::Frame(frame.inner, timestamp))) {
                 Ok(()) => {}
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     if let Some(ref pressure) = self.audio_channel_pressure {

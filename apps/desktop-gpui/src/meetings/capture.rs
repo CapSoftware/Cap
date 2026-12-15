@@ -778,7 +778,7 @@ impl SourceInput {
 impl Message {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Mic(batch) => batch.data.capacity(),
+            Self::Mic(batch) => batch.data.len(),
             Self::Raw(batch) => batch.data.capacity(),
             Self::System(SystemChunk::Samples { samples, .. }) => {
                 samples.capacity() * size_of::<f32>()

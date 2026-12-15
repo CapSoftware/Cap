@@ -374,7 +374,7 @@ pub struct MicrophoneDeviceSettings {
 #[derive(Clone)]
 pub struct MicrophoneSamples {
     pub(crate) stream_id: u32,
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
     pub format: SampleFormat,
     pub sample_rate: u32,
     pub channels: u16,
@@ -2738,7 +2738,7 @@ impl MicrophoneFeed {
                             );
                             let samples = MicrophoneSamples {
                                 stream_id: id,
-                                data: data.bytes().to_vec(),
+                                data: Arc::from(data.bytes()),
                                 format: data.sample_format(),
                                 sample_rate: effective_sample_rate.sample_rate,
                                 channels: callback_channels,
@@ -4838,7 +4838,11 @@ pub mod synthetic {
         /// Delivers interleaved f32 samples whose first frame was captured at
         /// `timestamp`.
         pub async fn push(&self, samples: &[f32], timestamp: Timestamp) {
-            let data = samples.iter().flat_map(|s| s.to_ne_bytes()).collect();
+            let data: Arc<[u8]> = samples
+                .iter()
+                .flat_map(|s| s.to_ne_bytes())
+                .collect::<Vec<u8>>()
+                .into();
             let _ = self
                 .feed
                 .tell(MicrophoneSamples {
@@ -4869,7 +4873,7 @@ pub mod synthetic {
                 .feed
                 .tell(MicrophoneSamples {
                     stream_id: STREAM_ID,
-                    data,
+                    data: Arc::from(data),
                     format,
                     sample_rate,
                     channels,
@@ -4884,7 +4888,11 @@ pub mod synthetic {
         /// Hands samples over the way the capture callback does
         /// (`enqueue_microphone_samples`: `try_send`, never waiting).
         pub fn try_push(&self, samples: &[f32], timestamp: Timestamp) -> crate::feeds::Admission {
-            let data = samples.iter().flat_map(|s| s.to_ne_bytes()).collect();
+            let data: Arc<[u8]> = samples
+                .iter()
+                .flat_map(|s| s.to_ne_bytes())
+                .collect::<Vec<u8>>()
+                .into();
             crate::feeds::Admission::of(
                 self.feed
                     .tell(MicrophoneSamples {
@@ -5042,7 +5050,7 @@ mod tests {
                 &mut failure_log,
                 MicrophoneSamples {
                     stream_id: 1,
-                    data: vec![0; 480 * 4],
+                    data: vec![0; 480 * 4].into(),
                     format: SampleFormat::F32,
                     sample_rate: 48_000,
                     channels: 1,
@@ -5522,7 +5530,7 @@ mod tests {
         staging.note_attached(sample_at.checked_sub(Duration::from_millis(10)).unwrap());
         let sample = MicrophoneSamples {
             stream_id: route.stream_id,
-            data: vec![1; 480 * 4],
+            data: vec![1; 480 * 4].into(),
             format: SampleFormat::F32,
             sample_rate: 48_000,
             channels: 1,

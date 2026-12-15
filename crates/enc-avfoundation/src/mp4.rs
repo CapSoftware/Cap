@@ -45,6 +45,7 @@ pub struct MP4Encoder {
     last_video_pts: Option<Duration>,
     last_audio_end_pts: Option<i64>,
     last_audio_timescale: Option<i32>,
+    cached_audio_format_desc: Option<(u32, u32, bool, arc::R<cm::AudioFormatDesc>)>,
     pending_video_frame: Option<PendingVideoFrame>,
     instant_mode: bool,
 }
@@ -471,6 +472,7 @@ impl MP4Encoder {
             last_video_pts: None,
             last_audio_end_pts: None,
             last_audio_timescale: None,
+            cached_audio_format_desc: None,
             pending_video_frame: None,
             instant_mode,
         })
@@ -776,11 +778,22 @@ impl MP4Encoder {
             return Ok(());
         }
 
-        let audio_desc = cat::audio::StreamBasicDesc::common_f32(
-            frame.rate() as f64,
-            frame.channels() as u32,
-            frame.is_packed(),
-        );
+        let rate = frame.rate();
+        let channels = frame.channels() as u32;
+        let packed = frame.is_packed();
+        let format_desc = match self.cached_audio_format_desc {
+            Some((r, c, p, ref desc)) if r == rate && c == channels && p == packed => desc.as_ref(),
+            _ => {
+                let audio_desc =
+                    cat::audio::StreamBasicDesc::common_f32(rate as f64, channels, packed);
+                let desc = cm::AudioFormatDesc::with_asbd(&audio_desc)
+                    .map_err(QueueFrameError::Construct)?;
+                self.cached_audio_format_desc
+                    .insert((rate, channels, packed, desc))
+                    .3
+                    .as_ref()
+            }
+        };
 
         let total_data = frame.samples() * frame.channels() as usize * frame.format().bytes();
 
@@ -804,9 +817,6 @@ impl MP4Encoder {
             block_buf_slice.copy_from_slice(&frame.data(0)[0..total_data]);
         }
 
-        let format_desc =
-            cm::AudioFormatDesc::with_asbd(&audio_desc).map_err(QueueFrameError::Construct)?;
-
         if let Some(last_end) = self.last_audio_end_pts
             && self.last_audio_timescale == Some(sample_rate)
             && pts_value < last_end
@@ -827,7 +837,7 @@ impl MP4Encoder {
         let buffer = cm::SampleBuf::create(
             Some(&block_buf),
             true,
-            Some(format_desc.as_ref()),
+            Some(format_desc),
             frame.samples() as isize,
             &[SampleTimingInfo {
                 duration: cm::Time::new(1, sample_rate),
