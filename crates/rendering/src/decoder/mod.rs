@@ -89,6 +89,7 @@ pub struct SendableD3D11Texture {
     y_handle: Option<HANDLE>,
     uv_handle: Option<HANDLE>,
     planes: Option<Arc<cap_video_decode::FrameTextures>>,
+    cpu_frames_requested: Option<Arc<std::sync::atomic::AtomicBool>>,
     raw_data: std::sync::OnceLock<Vec<u8>>,
 }
 
@@ -106,6 +107,7 @@ impl SendableD3D11Texture {
             y_handle: None,
             uv_handle: None,
             planes: None,
+            cpu_frames_requested: None,
             raw_data: std::sync::OnceLock::new(),
         }
     }
@@ -117,18 +119,29 @@ impl SendableD3D11Texture {
             y_handle: None,
             uv_handle: None,
             planes: None,
+            cpu_frames_requested: None,
             raw_data: std::sync::OnceLock::new(),
         }
     }
 
-    pub fn from_planes(planes: Arc<cap_video_decode::FrameTextures>) -> Self {
+    pub fn from_planes(
+        planes: Arc<cap_video_decode::FrameTextures>,
+        cpu_frames_requested: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         Self {
             texture: planes.nv12.texture.clone(),
             shared_handle: None,
             y_handle: Some(planes.y.handle),
             uv_handle: Some(planes.uv.handle),
             planes: Some(planes),
+            cpu_frames_requested: Some(cpu_frames_requested),
             raw_data: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn request_cpu_frames(&self) {
+        if let Some(requested) = &self.cpu_frames_requested {
+            requested.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -590,6 +603,7 @@ impl DecodedFrame {
         width: u32,
         height: u32,
         planes: Arc<cap_video_decode::FrameTextures>,
+        cpu_frames_requested: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
             data: Arc::new(Vec::new()),
@@ -602,7 +616,10 @@ impl DecodedFrame {
             ffmpeg_backing: None,
             #[cfg(target_os = "macos")]
             image_buf_backing: None,
-            d3d11_texture_backing: Some(Arc::new(SendableD3D11Texture::from_planes(planes))),
+            d3d11_texture_backing: Some(Arc::new(SendableD3D11Texture::from_planes(
+                planes,
+                cpu_frames_requested,
+            ))),
             presentation: None,
         }
     }
@@ -663,6 +680,16 @@ impl DecodedFrame {
     /// Keeps a Media Foundation frame's planes alive until the GPU work submitted so far is
     /// done. The D3D12 import of the planes holds no reference the decoder can see, so without
     /// this the decoder could pool them and decode the next frame into them mid-read.
+    /// Called by a consumer that could not import this frame's planes and reads its bytes
+    /// instead. The decoder that made it then reads its later frames back on its own thread,
+    /// as before GPU frames, rather than leaving every frame to be read back here.
+    #[cfg(target_os = "windows")]
+    pub fn request_cpu_frames(&self) {
+        if let Some(backing) = &self.d3d11_texture_backing {
+            backing.request_cpu_frames();
+        }
+    }
+
     #[cfg(target_os = "windows")]
     pub fn retain_d3d11_planes_until_done(&self, queue: &wgpu::Queue) {
         if let Some(backing) = &self.d3d11_texture_backing
@@ -2272,6 +2299,31 @@ pub async fn spawn_decoder(
     offset: f64,
     force_ffmpeg: bool,
 ) -> Result<AsyncVideoDecoderHandle, String> {
+    spawn_decoder_with_frames(name, path, fps, offset, force_ffmpeg, true).await
+}
+
+/// [`spawn_decoder`] for callers that read every frame's bytes rather than handing frames
+/// to the renderer: its frames are always in CPU memory, never left on the GPU.
+pub async fn spawn_cpu_frame_decoder(
+    name: &'static str,
+    path: PathBuf,
+    fps: u32,
+    offset: f64,
+    force_ffmpeg: bool,
+) -> Result<AsyncVideoDecoderHandle, String> {
+    spawn_decoder_with_frames(name, path, fps, offset, force_ffmpeg, false).await
+}
+
+async fn spawn_decoder_with_frames(
+    name: &'static str,
+    path: PathBuf,
+    fps: u32,
+    offset: f64,
+    force_ffmpeg: bool,
+    gpu_frames: bool,
+) -> Result<AsyncVideoDecoderHandle, String> {
+    #[cfg(not(target_os = "windows"))]
+    let _ = gpu_frames;
     let path_display = path.display().to_string();
     let timeout_duration = Duration::from_secs(30);
 
@@ -2448,7 +2500,14 @@ pub async fn spawn_decoder(
             let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
             let (tx, rx) = mpsc::channel();
 
-            match media_foundation::MFDecoder::spawn(name, path.clone(), fps, rx, ready_tx) {
+            match media_foundation::MFDecoder::spawn(
+                name,
+                path.clone(),
+                fps,
+                rx,
+                ready_tx,
+                gpu_frames,
+            ) {
                 Ok(()) => match tokio::time::timeout(timeout_duration, ready_rx).await {
                     Ok(Ok(Ok(init_result))) => {
                         info!(

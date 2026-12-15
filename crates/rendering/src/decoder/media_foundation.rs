@@ -3,7 +3,11 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
@@ -139,6 +143,7 @@ impl MFDecoder {
         fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
+        gpu_frames: bool,
     ) -> Result<(), String> {
         std::thread::spawn(move || {
             let (matrix, chroma_is_420) = super::probe_yuv_layout(&path);
@@ -208,13 +213,18 @@ impl MFDecoder {
             let mut requests = FrameRequests::new(readahead_frames);
             // Frames stay on the GPU for the renderer to import. Reading each one back to the
             // CPU and uploading it again cost a GPU round trip and a copy per frame.
-            let gpu_frames = match decoder.enable_gpu_frames() {
-                Ok(()) => true,
-                Err(error) => {
-                    warn!(name, %error, "MediaFoundation GPU frames unavailable, reading frames back");
-                    false
-                }
-            };
+            let mut gpu_frames = gpu_frames
+                && match decoder.enable_gpu_frames() {
+                    Ok(()) => true,
+                    Err(error) => {
+                        warn!(name, %error, "MediaFoundation GPU frames unavailable, reading frames back");
+                        false
+                    }
+                };
+            // Set by a consumer that cannot import the planes (another adapter, a software
+            // renderer, a failed import) and reads each frame's bytes instead. Those reads are
+            // cheaper here, pipelined on this thread, than one blocking readback per frame there.
+            let cpu_frames_requested = Arc::new(AtomicBool::new(false));
             let answer = |sender: oneshot::Sender<DecodedFrame>, frame: Option<MfSample>| {
                 let _ = sender.send(frame.map_or_else(
                     || {
@@ -247,6 +257,7 @@ impl MFDecoder {
                                 video_width,
                                 video_height,
                                 planes,
+                                Arc::clone(&cpu_frames_requested),
                             )
                             .with_matrix(matrix)
                             .with_presentation_secs(pts as f64 / 10_000_000.0)
@@ -316,6 +327,13 @@ impl MFDecoder {
                         }
                     },
                     Step::Decode => {
+                        if gpu_frames && cpu_frames_requested.load(Ordering::Relaxed) {
+                            gpu_frames = false;
+                            info!(
+                                name,
+                                "MediaFoundation frames are read back, switching to CPU frames"
+                            );
+                        }
                         let decode_start = Instant::now();
                         let read = if gpu_frames {
                             decoder.read_sample().map(|sample| {
@@ -576,6 +594,58 @@ impl<T: Clone, R> FrameRequests<T, R> {
 mod tests {
     use super::*;
 
+    fn fixture() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-decoder-lifecycle.mp4")
+    }
+
+    const LAST_FRAME_SECS: f32 = 59.0 / 30.0;
+
+    #[tokio::test]
+    #[ignore = "requires a Windows GPU with Media Foundation hardware decode"]
+    async fn a_consumer_reading_bytes_switches_the_decoder_to_cpu_frames() {
+        let decoder = super::super::spawn_decoder("screen", fixture(), 30, 0.0, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            decoder.decoder_status().decoder_type,
+            DecoderType::MediaFoundation
+        );
+        let first = decoder.get_frame(0.0).await.unwrap();
+        assert!(first.d3d11_y_handle().is_some(), "starts on GPU frames");
+        first.request_cpu_frames();
+
+        let last = decoder.get_frame(LAST_FRAME_SECS).await.unwrap();
+        assert!(
+            last.d3d11_texture_backing().is_none(),
+            "a frame decoded after the request is a CPU frame"
+        );
+
+        let reference = super::super::spawn_cpu_frame_decoder("screen", fixture(), 30, 0.0, false)
+            .await
+            .unwrap();
+        let expected = reference.get_frame(LAST_FRAME_SECS).await.unwrap();
+        assert!(!last.data().is_empty());
+        assert_eq!(last.data(), expected.data());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a Windows GPU with Media Foundation hardware decode"]
+    async fn a_cpu_frame_decoder_never_hands_out_gpu_frames() {
+        let decoder = super::super::spawn_cpu_frame_decoder("track", fixture(), 30, 0.0, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            decoder.decoder_status().decoder_type,
+            DecoderType::MediaFoundation
+        );
+        for secs in [0.0, 1.0, LAST_FRAME_SECS] {
+            let frame = decoder.get_frame(secs).await.unwrap();
+            assert!(frame.d3d11_texture_backing().is_none());
+            assert!(!frame.data().is_empty());
+        }
+    }
+
     // The renderer's retained plane sets are released by wgpu work-done callbacks. This drives
     // the import the display and camera layers make for each frame and never polls the device,
     // so only the queue submits the import itself makes can fire them.
@@ -585,8 +655,7 @@ mod tests {
         const FRAMES: usize = 900;
         const IN_FLIGHT: usize = 3;
 
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../video-decode/tests/fixtures/h264-decoder-lifecycle.mp4");
+        let path = fixture();
         let instance = crate::create_wgpu_instance_sync();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -614,6 +683,7 @@ mod tests {
                 width,
                 height,
                 std::sync::Arc::clone(&sample.textures),
+                Default::default(),
             );
             converter
                 .convert_nv12_from_d3d11_shared_handles(

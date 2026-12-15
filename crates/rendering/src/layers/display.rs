@@ -247,7 +247,7 @@ impl DisplayLayer {
             return false;
         };
 
-        if self
+        let converted = self
             .yuv_converter
             .convert_nv12_with_fallback(
                 device,
@@ -260,9 +260,11 @@ impl DisplayLayer {
                 actual_width,
                 actual_height,
             )
-            .is_ok()
-            && self.yuv_converter.output_texture().is_some()
-        {
+            .is_ok();
+        if !self.yuv_converter.is_using_zero_copy() {
+            screen_frame.request_cpu_frames();
+        }
+        if converted && self.yuv_converter.output_texture().is_some() {
             screen_frame.retain_d3d11_planes_until_done(queue);
             self.pending_copy = Some(PendingTextureCopy {
                 width: actual_width,
@@ -476,6 +478,10 @@ impl DisplayLayer {
                                 dst_texture_index: next_texture,
                             });
                             d3d11_succeeded = true;
+                        }
+
+                        if !d3d11_succeeded {
+                            screen_frame.request_cpu_frames();
                         }
 
                         if d3d11_succeeded {
@@ -814,6 +820,9 @@ impl DisplayLayer {
                                 dst_texture_index: next_texture,
                             });
                             succeeded = true;
+                        }
+                        if !succeeded {
+                            screen_frame.request_cpu_frames();
                         }
                         succeeded
                     };

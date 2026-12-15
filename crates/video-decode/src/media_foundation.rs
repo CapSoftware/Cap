@@ -1667,26 +1667,55 @@ mod tests {
         assert!(first(&mut decoder) == expected[0]);
     }
 
+    fn packed_cpu_sample(sample: NV12Sample, width: usize, height: usize) -> (i64, i64, Vec<u8>) {
+        let stride = sample.data.y_stride as usize;
+        let packed = sample
+            .data
+            .data
+            .chunks_exact(stride)
+            .take(height + height / 2)
+            .flat_map(|row| row[..width].iter().copied())
+            .collect();
+        (sample.pts, sample.duration_100ns, packed)
+    }
+
+    fn cpu_frames(path: &Path) -> Vec<(i64, i64, Vec<u8>)> {
+        let mut decoder = MediaFoundationDecoder::new(path).unwrap();
+        let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+        let mut frames = Vec::new();
+        while let Some(sample) = decoder.read_nv12().unwrap() {
+            frames.push(packed_cpu_sample(sample, width, height));
+        }
+        frames
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 device"]
+    fn reading_back_after_gpu_frames_continues_the_stream() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let expected = cpu_frames(&path);
+        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+        let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+        let switch_at = expected.len() / 3;
+        for _ in 0..switch_at {
+            decoder.read_sample().unwrap().unwrap();
+        }
+        let mut read = Vec::new();
+        while let Some(sample) = decoder.read_nv12().unwrap() {
+            read.push(packed_cpu_sample(sample, width, height));
+        }
+        assert_eq!(read.len(), expected.len() - switch_at);
+        assert!(read == expected[switch_at..]);
+    }
+
     #[test]
     #[ignore = "requires a Windows D3D11 device"]
     fn gpu_frames_read_back_like_cpu_frames() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
-        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
-        let (width, height) = (decoder.width() as usize, decoder.height() as usize);
-        let mut expected = Vec::new();
-        while let Some(sample) = decoder.read_nv12().unwrap() {
-            let stride = sample.data.y_stride as usize;
-            let packed: Vec<u8> = sample
-                .data
-                .data
-                .chunks_exact(stride)
-                .take(height + height / 2)
-                .flat_map(|row| row[..width].iter().copied())
-                .collect();
-            expected.push((sample.pts, sample.duration_100ns, packed));
-        }
-        drop(decoder);
+        let expected = cpu_frames(&path);
 
         let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
         decoder.enable_gpu_frames().unwrap();
