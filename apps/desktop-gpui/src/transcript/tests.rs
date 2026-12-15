@@ -3237,7 +3237,6 @@ fn bench_cleanup_render_5k_lines() {
     let energy = cleanup_bench_envelope(duration);
     doc.refine_voiced(Some(&energy));
     edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    let ignored = std::collections::HashSet::new();
     let longer_than = 1.0;
     let keep = 0.5;
 
