@@ -286,9 +286,12 @@ static STATS: Stats = Stats {
     checksum_validations: AtomicU64::new(0),
 };
 
-static VALIDATED_STEMS: OnceLock<Mutex<HashMap<([u8; 32], u64, u128), ()>>> = OnceLock::new();
+type ValidatedStemKey = ([u8; 32], u64, u128);
+type ValidatedStemSet = HashMap<ValidatedStemKey, ()>;
 
-fn validated_stems() -> &'static Mutex<HashMap<([u8; 32], u64, u128), ()>> {
+static VALIDATED_STEMS: OnceLock<Mutex<ValidatedStemSet>> = OnceLock::new();
+
+fn validated_stems() -> &'static Mutex<ValidatedStemSet> {
     VALIDATED_STEMS.get_or_init(Mutex::default)
 }
 
@@ -827,6 +830,7 @@ impl StemStore {
         self.root.join(format!("{}.stem", Self::key_hex(key)))
     }
 
+    #[allow(clippy::never_loop)]
     fn open_existing(&self, recipe: &StemRecipe) -> Option<Arc<StemFile>> {
         let path = self.entry_path(&recipe.key);
         match StemFile::open_validated(&path, Some(&recipe.key)) {
@@ -1641,6 +1645,7 @@ mod tests {
         let store = StemStore::new(cache.path().to_path_buf(), 1 << 30, 2);
         let first = build_in_store(&store, &recipe);
         let expected = first.data().to_vec();
+        drop(first);
         let path_on_disk = store.entry_path(&recipe.key);
         assert!(path_on_disk.exists());
 
@@ -1652,6 +1657,7 @@ mod tests {
         assert!(!path_on_disk.exists());
         let rebuilt = build_in_store(&store, &recipe);
         assert_eq!(rebuilt.data(), expected.as_slice());
+        drop(rebuilt);
 
         let mut bytes = fs::read(&path_on_disk).unwrap();
         bytes.truncate(bytes.len() / 2);
@@ -1659,6 +1665,7 @@ mod tests {
         assert!(store.open(&recipe).is_none());
         let rebuilt = build_in_store(&store, &recipe);
         assert_eq!(rebuilt.data(), expected.as_slice());
+        drop(rebuilt);
 
         let mut stale_bytes = fs::read(&path_on_disk).unwrap();
         stale_bytes[12..16].copy_from_slice(&0u32.to_le_bytes());

@@ -1701,6 +1701,7 @@ name = "cap-editor"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "blake3",
  "cap-audio",
  "cap-media",
  "cap-media-info",
@@ -1708,11 +1709,13 @@ dependencies = [
  "cap-rendering",
  "cap-utils",
  "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
+ "crc32fast",
  "ffmpeg-next",
  "flume 0.11.1",
  "futures",
  "image 0.25.10",
  "lru",
+ "memmap2",
  "ringbuf",
  "sentry",
  "serde",
