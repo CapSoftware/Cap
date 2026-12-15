@@ -67,7 +67,8 @@ fn double_rgb(rgb: &image::RgbImage) -> image::RgbImage {
                 *sum += f32::from(value) * weight;
             }
         }
-        for (pixel, (x, [a, b, c, d])) in dst.chunks_exact_mut(3).zip(double_taps(width as usize)) {
+        let (pixels, _) = dst.as_chunks_mut::<3>();
+        for (pixel, (x, [a, b, c, d])) in pixels.iter_mut().zip(double_taps(width as usize)) {
             let samples = &row[3 * x..3 * x + 12];
             for (i, channel) in pixel.iter_mut().enumerate() {
                 *channel =
