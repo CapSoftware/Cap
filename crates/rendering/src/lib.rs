@@ -16737,6 +16737,31 @@ mod frame_span_gpu_tests {
     use crate::frame_spans::stats_snapshot;
     use cap_project::{CursorClickEvent, CursorMoveEvent};
 
+    macro_rules! large_stack_gpu_test {
+        ($(#[$attribute:meta])* async fn $name:ident() $body:block) => {
+            $(#[$attribute])*
+            #[test]
+            fn $name() {
+                run_gpu_test(async $body);
+            }
+        };
+    }
+
+    fn run_gpu_test(future: impl std::future::Future<Output = ()> + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(future);
+            })
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread");
+    }
+
     const FPS: u32 = 30;
 
     async fn gpu_constants(width: u32, height: u32, camera: bool) -> RenderVideoConstants {
@@ -16977,7 +17002,7 @@ mod frame_span_gpu_tests {
         frames
     }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn base_reuse_matches_full_render_over_cursor_captions_and_resolution_change() {
         let width = 64;
         let height = 48;
@@ -17051,8 +17076,9 @@ mod frame_span_gpu_tests {
             assert_eq!(optimized_frame.uv_plane(), baseline_frame.uv_plane());
         }
     }
+    }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn camera_frames_change_every_frame_and_match_baseline() {
         let width = 48;
         let height = 48;
@@ -17113,8 +17139,9 @@ mod frame_span_gpu_tests {
             );
         }
     }
+    }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn export_static_cursor_only_and_caption_spans_match_baseline_and_timestamps() {
         let width = 32;
         let height = 32;
@@ -17287,8 +17314,9 @@ mod frame_span_gpu_tests {
             );
         }
     }
+    }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn export_camera_change_matches_baseline() {
         let width = 32;
         let height = 32;
@@ -17376,6 +17404,7 @@ mod frame_span_gpu_tests {
                 .iter()
                 .all(|(_, _, w, h, _)| *w == width && *h == height)
         );
+    }
     }
 
     fn static_test_decoder(width: u32, height: u32, bytes: Vec<u8>) -> AsyncVideoDecoderHandle {
@@ -17501,7 +17530,7 @@ mod frame_span_gpu_tests {
         }
     }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn export_static_caption_keyboard_and_image_spans_skip_and_match_baseline() {
         let width = 64;
         let height = 48;
@@ -17674,8 +17703,9 @@ mod frame_span_gpu_tests {
             );
         }
     }
+    }
 
-    #[tokio::test]
+    large_stack_gpu_test! {
     async fn prepared_span_skip_invalidates_on_resolution_change_and_reset() {
         let width = 64;
         let height = 48;
@@ -17825,6 +17855,7 @@ mod frame_span_gpu_tests {
             .await
             .expect("optimized frame after reset");
         assert!(matches!(outcome4, SpanRenderOutcome::Frame(_)));
+    }
     }
 
     #[test]
@@ -17998,9 +18029,9 @@ mod frame_span_gpu_tests {
             .expect("test thread");
     }
 
-    #[tokio::test]
-    #[ignore = "performance benchmark; run filtered with --test-threads=1 --nocapture"]
-    async fn benchmark_frame_spans() {
+    large_stack_gpu_test! {
+        #[ignore = "performance benchmark; run filtered with --test-threads=1 --nocapture"]
+        async fn benchmark_frame_spans() {
         let directory = tempfile::tempdir().expect("benchmark image dir");
         let image_path = directory.path().join("overlay.png");
         image::RgbaImage::from_pixel(128, 128, image::Rgba([200, 40, 20, 255]))
@@ -18152,5 +18183,6 @@ mod frame_span_gpu_tests {
             });
             println!("{delta}");
         }
+    }
     }
 }
