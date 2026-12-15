@@ -1,5 +1,6 @@
-//! `downsample_nearest` before and after: the previous body is kept here as
-//! `baseline`, the shipped one comes from `cap_gpui_kernels::frame`.
+//! Compares the shipped `downsample_nearest` against a frozen copy of the body it
+//! replaced: one build cannot otherwise produce both versions, and checking out an
+//! older commit gives no side-by-side numbers from the same run.
 //!
 //! cargo bench -p cap-gpui-kernels --bench downsample_nearest
 
