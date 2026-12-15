@@ -20,7 +20,7 @@ import {
 	screenSuggestions,
 	sessionOf,
 } from "./glossary-suggestions.mjs";
-import { captionSpans, namesFromMeet, readMeet } from "./meet.mjs";
+import { captionSpans, meetLabels, nameMeetTurns, readMeet } from "./meet.mjs";
 import { handoffLine } from "./naming.mjs";
 import { sessionProject } from "./projects.mjs";
 import {
@@ -639,47 +639,17 @@ export async function processChapter(
 			ch.sources,
 			carried,
 		);
-	// A Meet call with the ux-walk extension: its captions say who each voice is. A confirmed map (speakerMap) still wins.
-	let byMeet = false;
 	const sourceQualified = Array.isArray(speakers) && speakers.length === 0;
 	const meetEvents =
 		fs.existsSync(srtFile) && (!speakers || sourceQualified) && !ch.speakerMap
 			? readMeet(path.dirname(dir), ch.startMs, endMs)
 			: [];
-	if (meetEvents.length) {
-		const srtText = fs.readFileSync(srtFile, "utf8");
-		const names = list(ch.speakers ?? cfg.speakers);
-		const fromMeet = namesFromMeet(
-			parseSrt(srtText, [], {}),
-			captionSpans(meetEvents, ch.startMs),
-			names[0] || cfg.me,
-		);
-		if (Object.keys(fromMeet).length) {
-			who = {
-				...(sourceQualified
-					? {}
-					: Array.isArray(who)
-						? guessVoices(srtText, names, split, ch.sources)
-						: who),
-				...fromMeet,
-			};
-			byMeet = true;
-			step(
-				`named ${Object.keys(fromMeet).length} voice(s) from Meet captions: ${Object.entries(
-					fromMeet,
-				)
-					.map(([k, v]) => `${k} = ${v}`)
-					.join(", ")}`,
-			);
-		}
-	}
 	const fixed = [];
-	const cues = fs.existsSync(srtFile)
-		? parseSrt(
-				fs.readFileSync(srtFile, "utf8"),
-				glossaryRules(readGlossaries(files)),
-				who,
-			)
+	const srtText = fs.existsSync(srtFile)
+		? fs.readFileSync(srtFile, "utf8")
+		: "";
+	const cues = srtText
+		? parseSrt(srtText, glossaryRules(readGlossaries(files)), who)
 		: [];
 	// After the glossary: names the screen spells right and the transcript does not.
 	if (cues.length && cfg.screenNames !== false && cfg.screenNames !== "false") {
@@ -732,9 +702,23 @@ export async function processChapter(
 	// With a call track, the audio says who is on the call; it beats voice guessing.
 	const people = Array.isArray(who) ? who : list(ch.speakers ?? cfg.speakers);
 	const byCall =
-		!split?.split && audioTracks > 1 && cues.length
+		!ch.speakerMap &&
+		!speakers &&
+		!split?.split &&
+		audioTracks > 1 &&
+		cues.length
 			? nameByCall(cues, callDb, people)
 			: false;
+	const byMeet =
+		meetEvents.length > 0 &&
+		nameMeetTurns(
+			cues,
+			captionSpans(meetEvents, ch.startMs),
+			cfg.me || list(ch.speakers ?? cfg.speakers)[0],
+			parseSrt(srtText, [], {}),
+			meetLabels(dir, split),
+			/\bSpeaker \d+:\s/.test(srtText),
+		) > 0;
 	let appOrigin = /^https?:\/\//.test(ch.url || "") ? ch.url : null;
 	if (!appOrigin) {
 		const nav = actions.find((e) => e.ev === "nav" && /^https?:/.test(e.url));

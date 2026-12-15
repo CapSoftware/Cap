@@ -297,3 +297,107 @@ test("explicit full ASR archives the old confirmed mapping and resets raw Speake
 	);
 	archived(f);
 });
+
+test("Meet assigns shared Whisper labels per cue and leaves sparse or competing evidence unnamed", async () => {
+	const { captionSpans, nameMeetTurns } = await import(
+		"../../../vendor/ux-walk/src/meet.mjs"
+	);
+	const spans = captionSpans(
+		[
+			{ t: 2200, id: 1, name: "You", localSpeaker: true },
+			{ t: 4200, id: 1, name: "Guest" },
+			{ t: 6200, id: 2, name: "Guest" },
+			{ t: 6200, id: 3, name: "Other" },
+			{ t: 8200, id: 4, name: "Guest" },
+		],
+		0,
+	);
+	const cues = [0, 2, 4, 6].map((start) => ({
+		start,
+		end: start + (start === 6 ? 8 : 1),
+		speaker: "Speaker 1",
+	}));
+	assert.equal(nameMeetTurns(cues, spans, "Me"), 2);
+	assert.deepEqual(
+		cues.map((c) => c.speaker),
+		["Me", "Guest", "Speaker 1", "Speaker 1"],
+	);
+});
+
+test("chapter timeline uses Meet on unlabelled audio without changing source subtitles", async (t) => {
+	const f = await fixture(t);
+	const { speakerMap, speakerIdentity, ...chapter } = f.manual;
+	assert.ok(speakerMap && speakerIdentity);
+	f.save(f.chapterFile, { ...chapter, speakers: [] });
+	const srt = "1\n00:00:00,500 --> 00:00:01,500\nSynthetic speech\n\n";
+	fs.writeFileSync(path.join(f.chapter, "transcript.srt"), srt);
+	const summary = await processChapter(f.chapter, f.cfg, {
+		speakers: [],
+		quiet: true,
+		log: () => {},
+	});
+	assert.equal(summary.voices, "meet");
+	assert.match(
+		fs.readFileSync(path.join(f.chapter, "timeline.md"), "utf8"),
+		/Automatic Meet Name/,
+	);
+	assert.equal(
+		fs.readFileSync(path.join(f.chapter, "transcript.srt"), "utf8"),
+		srt,
+	);
+});
+
+test("Meet preserves stable voice votes and never assigns a mic name to the call or a caller to the mic", async (t) => {
+	const { meetLabels, nameMeetTurns } = await import(
+		"../../../vendor/ux-walk/src/meet.mjs"
+	);
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "worm-meet-source-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const spans = [
+		{ name: "You", start: 0, end: 1 },
+		{ name: "Remote", start: 2, end: 3 },
+	];
+	const cues = [0, 2, 4, 6].map((start, i) => ({
+		start,
+		end: start + 1,
+		speaker: `Speaker ${(i % 2) + 1}`,
+	}));
+	const original = structuredClone(cues);
+	fs.writeFileSync(
+		path.join(root, "transcript-sources.json"),
+		JSON.stringify({
+			words: [
+				{
+					speaker: "mic:known",
+					text: "hello",
+					start: 0,
+					source: "segment-0:microphone",
+				},
+				{
+					speaker: "remote:known",
+					text: "there",
+					start: 2,
+					source: "segment-0:systemAudio",
+				},
+			],
+		}),
+	);
+	const labels = meetLabels(root, null);
+	assert.equal(nameMeetTurns(cues, spans, "Local", original, labels), 4);
+	assert.deepEqual(
+		cues.map((c) => c.speaker),
+		["Local", "Remote", "Local", "Remote"],
+	);
+	const swapped = spans.map((s) => ({
+		...s,
+		name: s.name === "You" ? "Remote" : "You",
+	}));
+	assert.equal(nameMeetTurns(cues, swapped, "Local", original, labels), 0);
+	const split = meetLabels(`${root}-missing`, {
+		split: true,
+		mic: ["Speaker 1"],
+		call: ["Speaker 2"],
+	});
+	assert.equal(nameMeetTurns(cues, swapped, "Local", original, split), 0);
+	assert.equal(nameMeetTurns(cues, spans, "Local", original, split), 2);
+});

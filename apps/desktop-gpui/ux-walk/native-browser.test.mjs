@@ -9,8 +9,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectBrowserEvidence } from "./browser-evidence.mjs";
 import {
 	flushNativeNotes,
+	meetUrl,
 	NativeBrowserEvidence,
 	OwnedWindowEvents,
+	visibleMeetCaptions,
+	watchMeet,
 } from "./native-browser.mjs";
 import { finishNativeWalk, nativeWalkPrompt } from "./native-walk.mjs";
 
@@ -363,5 +366,102 @@ document.querySelector("button").onclick = () => {
 		);
 		assert.match(nativeWalkPrompt(file), /no server-side query trace/);
 		assert.match(nativeWalkPrompt(file), /browser-preroll/);
+	},
+);
+
+test("Meet samples stay on the recording clock and never save caption text, paused speech or another window", async (t) => {
+	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "worm-meet-"));
+	t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+	let now = 1000;
+	const anchors = [{ wallMs: 1000, offsetMs: 0, paused: false }];
+	const evidence = {
+		mode: "recording",
+		clock: () => now,
+		bytes: 0,
+		active: { directory, metadata: { startedAtMs: 1000, anchors, dropped: 0 } },
+	};
+	let rows = [{ name: "Before", text: "pre-recording" }];
+	const page = {
+		url: () => "https://meet.google.com/abc-defg-hij",
+		evaluate: async () => structuredClone(rows),
+	};
+	const other = {
+		...page,
+		evaluate: async () => assert.fail("external window"),
+	};
+	const watch = watchMeet(
+		{ pages: () => [other, page] },
+		{ accepts: async (target) => target === page },
+		evidence,
+	);
+	t.after(() => watch.stop());
+	assert.equal(meetUrl("https://meet.google.com/abc-defg-hij/other"), null);
+	assert.equal(meetUrl("https://example.com/abc-defg-hij"), null);
+	await watch.sample();
+	evidence.active.meetUrl = meetUrl(
+		"https://meet.google.com/abc-defg-hij?authuser=1",
+	);
+	await watch.sample();
+	now = 1500;
+	rows = [{ name: "Ada", text: "private caption" }];
+	await watch.sample();
+	now = 1800;
+	await watch.sample();
+	anchors.push({ wallMs: 1900, offsetMs: 900, paused: true });
+	now = 2500;
+	rows = [{ name: "Paused", text: "private text" }];
+	await watch.sample();
+	anchors.push({ wallMs: 5000, offsetMs: 900, paused: false });
+	now = 5050;
+	await watch.sample();
+	now = 5500;
+	rows = [{ name: "You", text: "private words" }];
+	await watch.sample();
+	watch.stop();
+	const file = path.join(directory, "meet.jsonl");
+	const raw = fs.readFileSync(file, "utf8");
+	assert.doesNotMatch(raw, /private|Before|Paused/);
+	assert.equal(fs.statSync(file).mode & 0o077, 0);
+	assert.deepEqual(
+		raw
+			.trim()
+			.split("\n")
+			.map((line) => {
+				const { name, t, localSpeaker } = JSON.parse(line);
+				return [name, t, localSpeaker];
+			}),
+		[
+			["Ada", 1500, false],
+			["You", 2400, true],
+		],
+	);
+	assert.equal(evidence.active.metadata.dropped, 0);
+});
+
+test(
+	"visible Meet caption selectors read only a meeting's caption region",
+	{ skip: process.env.CAP_UX_BROWSER_SMOKE !== "1" },
+	async (t) => {
+		const { chromium } = await import(
+			"../../../vendor/ux-walk/node_modules/playwright-core/index.mjs"
+		);
+		const browser = await chromium.launch({
+			channel: "chrome",
+			headless: true,
+		});
+		t.after(() => browser.close());
+		const page = await browser.newPage();
+		await page.route("**/*", (route) =>
+			route.fulfill({
+				contentType: "text/html",
+				body: '<div class="NWpY1d">Outside</div><div role="region" aria-label="Captions"><div><span class="NWpY1d">Alice</span><span class="ygicle">hello</span></div></div>',
+			}),
+		);
+		await page.goto("https://meet.google.com/abc-defg-hij");
+		assert.deepEqual(await page.evaluate(visibleMeetCaptions), [
+			{ name: "Alice", text: "hello" },
+		]);
+		await page.goto("https://example.org");
+		assert.equal(await page.evaluate(visibleMeetCaptions), null);
 	},
 );

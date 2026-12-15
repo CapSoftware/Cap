@@ -130,7 +130,11 @@ export class NativeBrowserEvidence {
 			mode: 0o600,
 			flag: "wx",
 		});
-		this.active = { directory, metadata };
+		this.active = {
+			directory,
+			metadata,
+			meetUrl: meetUrl(journal.request.url),
+		};
 		this.bytes = 0;
 		this.preRoll = [];
 		this.preRollBytes = 0;
@@ -306,6 +310,150 @@ export async function flushNativeNotes(browser, evidence, events, throughMs) {
 	await events.flush();
 }
 
+export function meetUrl(value) {
+	const url = String(value ?? "").match(
+		/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?=\/?(?:[?#]|$))/,
+	);
+	return url?.[0] ?? null;
+}
+
+export function visibleMeetCaptions() {
+	if (
+		location.origin !== "https://meet.google.com" ||
+		document.visibilityState !== "visible"
+	)
+		return null;
+	const root = document.querySelector(
+		'[role="region"][aria-label*="caption" i], [jsname="dsyhDe"] div[role="region"], .vNKgIf.UDinHf',
+	);
+	if (
+		!root?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+	)
+		return [];
+	return [...root.children].slice(-8).flatMap((block) => {
+		if (
+			!block.checkVisibility({
+				visibilityProperty: true,
+				opacityProperty: true,
+			}) ||
+			block.matches("button, .IMKgW") ||
+			block.querySelector(":scope > .GvZY2")
+		)
+			return [];
+		const name = block
+			.querySelector(
+				".NWpY1d, .KcIKyf span, .zs7s8d, img + div span, img ~ div span",
+			)
+			?.textContent?.trim()
+			.slice(0, 128);
+		const text = block
+			.querySelector('.ygicle, .VbkSUe, .bh44bd, [jsname="tgaKEf"]')
+			?.textContent?.trim()
+			.slice(-256);
+		return name && text ? [{ name, text }] : [];
+	});
+}
+
+export function watchMeet(context, events, evidence) {
+	let previous,
+		pending = false,
+		stopped = false,
+		serial = 0;
+	async function sample() {
+		if (pending || stopped) return;
+		const active = evidence.active;
+		const anchor = active?.metadata.anchors.at(-1);
+		if (
+			!active?.meetUrl ||
+			!anchor ||
+			anchor.paused ||
+			evidence.mode !== "recording"
+		) {
+			previous = undefined;
+			return;
+		}
+		pending = true;
+		try {
+			for (const page of context.pages()) {
+				const url = page.url();
+				if (meetUrl(url) !== active.meetUrl || !(await events.accepts(page)))
+					continue;
+				const rows = await page.evaluate(visibleMeetCaptions);
+				if (!rows) continue;
+				if (
+					stopped ||
+					active !== evidence.active ||
+					anchor !== active.metadata.anchors.at(-1) ||
+					evidence.mode !== "recording" ||
+					page.url() !== url
+				)
+					return;
+				const now = evidence.clock();
+				const prior = previous;
+				previous = { page, url, anchor, rows, now };
+				if (
+					prior?.page !== page ||
+					prior.url !== url ||
+					prior.anchor !== anchor ||
+					now - prior.now > 2000
+				)
+					return;
+				const t =
+					active.metadata.startedAtMs + anchor.offsetMs + now - anchor.wallMs;
+				for (const row of rows) {
+					const old = prior.rows.find(
+						(item) => item.name === row.name && item.text === row.text,
+					);
+					if (old) {
+						row.id = old.id;
+						continue;
+					}
+					const changed = prior.rows.find(
+						(item) => item.name === row.name && row.text.startsWith(item.text),
+					);
+					row.id = changed?.id ?? `worm-${++serial}`;
+					const name = redactBrowserText(row.name, 128)
+						.replace(/\s+/g, " ")
+						.trim();
+					if (!name || name === "[email]") continue;
+					const line = `${JSON.stringify({
+						kind: "caption",
+						name,
+						t,
+						id: row.id,
+						localSpeaker: /^you$/i.test(name),
+					})}\n`;
+					if (evidence.bytes + Buffer.byteLength(line) > 100 * 1024 * 1024) {
+						active.metadata.dropped++;
+						return;
+					}
+					fs.appendFileSync(path.join(active.directory, "meet.jsonl"), line, {
+						mode: 0o600,
+					});
+					evidence.bytes += Buffer.byteLength(line);
+				}
+				return;
+			}
+			previous = undefined;
+		} catch {
+			previous = undefined;
+			if (evidence.active === active && !stopped) active.metadata.dropped++;
+		} finally {
+			pending = false;
+		}
+	}
+	const timer = setInterval(sample, 450);
+	timer.unref();
+	return {
+		sample,
+		stop() {
+			stopped = true;
+			clearInterval(timer);
+			previous = undefined;
+		},
+	};
+}
+
 export async function runNativeBrowser(captureId, workDir) {
 	if (
 		!/^[a-f\d-]{36}$/i.test(captureId) ||
@@ -360,6 +508,7 @@ export async function runNativeBrowser(captureId, workDir) {
 		await launched?.close().catch(() => {});
 		throw error;
 	});
+	const meet = watchMeet(browser.context, events, evidence);
 	const saveAuth = browser.saveAuth.bind(browser);
 	browser.saveAuth = () =>
 		evidence.active && evidence.mode === "recording"
@@ -369,6 +518,7 @@ export async function runNativeBrowser(captureId, workDir) {
 	const close = async () => {
 		if (closing) return;
 		closing = true;
+		meet.stop();
 		evidence.mode = "closing";
 		try {
 			if (evidence.active) {
@@ -457,6 +607,7 @@ export async function runNativeBrowser(captureId, workDir) {
 						}
 						case "stop":
 							evidence.owned(message.file);
+							meet.stop();
 							await noteFlush;
 							await new Promise((resolve) => setTimeout(resolve, 3200));
 							await events.flush();
