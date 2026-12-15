@@ -830,7 +830,6 @@ impl StemStore {
         self.root.join(format!("{}.stem", Self::key_hex(key)))
     }
 
-    #[allow(clippy::never_loop)]
     fn open_existing(&self, recipe: &StemRecipe) -> Option<Arc<StemFile>> {
         let path = self.entry_path(&recipe.key);
         match StemFile::open_validated(&path, Some(&recipe.key)) {
@@ -863,6 +862,7 @@ impl StemStore {
         self.open_existing(recipe)
     }
 
+    #[allow(clippy::never_loop)]
     pub fn get_or_build(
         &self,
         recipe: &StemRecipe,
