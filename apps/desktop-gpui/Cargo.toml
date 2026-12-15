@@ -222,7 +222,6 @@ tokio = { version = "1", features = [
 # Caption oracles (`src/transcription/verify_tests.rs`): fixture projects and
 # audio markers for the fake transcriber.
 cap-verify = { path = "../../crates/verify" }
-tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
