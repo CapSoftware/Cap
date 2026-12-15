@@ -547,6 +547,25 @@ impl CaptionText {
         }
     }
 
+    fn matches(
+        &self,
+        text: &str,
+        font_size: u32,
+        wrap_width: u32,
+        family: Family<'static>,
+        weight: Weight,
+        colors: &CaptionTextColors,
+    ) -> bool {
+        self.shaped.as_ref().is_some_and(|shaped| {
+            shaped.text == text
+                && shaped.font_size == font_size
+                && shaped.wrap_width == wrap_width
+                && shaped.family == family
+                && shaped.weight == weight
+                && shaped.colors == *colors
+        })
+    }
+
     fn update(&mut self, font_system: &mut FontSystem, shaped: ShapedCaptionText) -> bool {
         if self.shaped.as_ref() == Some(&shaped) {
             return false;
@@ -555,6 +574,39 @@ impl CaptionText {
         self.shaped = Some(shaped);
         true
     }
+}
+
+fn is_collapsed_whitespace(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first.is_whitespace() {
+        return false;
+    }
+    let mut previous_whitespace = false;
+    for ch in chars {
+        if ch.is_whitespace() {
+            if ch != ' ' || previous_whitespace {
+                return false;
+            }
+            previous_whitespace = true;
+        } else {
+            previous_whitespace = false;
+        }
+    }
+    !previous_whitespace
+}
+
+fn collapse_caption_whitespace(text: &str) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(word);
+    }
+    collapsed
 }
 
 pub struct CaptionsLayer {
@@ -798,20 +850,25 @@ impl CaptionsLayer {
 
         let effective_end = caption_segment_effective_end(&active.segment);
 
-        self.update_caption(
-            Some(active.segment.text.clone()),
-            active.segment.start as f32,
-            effective_end as f32,
-        );
+        if self.current_text.as_deref() != Some(active.segment.text.as_str()) {
+            self.update_caption(
+                Some(active.segment.text.clone()),
+                active.segment.start as f32,
+                effective_end as f32,
+            );
+        } else {
+            self.current_segment_start = active.segment.start as f32;
+            self.current_segment_end = effective_end as f32;
+        }
 
-        let raw_caption_text = self.current_text.clone().unwrap_or_default();
-        let joined_caption_text = raw_caption_text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
         let uppercase = caption_data.settings.uppercase;
+        let joined_caption_text = if is_collapsed_whitespace(&active.segment.text) {
+            std::borrow::Cow::Borrowed(active.segment.text.as_str())
+        } else {
+            std::borrow::Cow::Owned(collapse_caption_whitespace(&active.segment.text))
+        };
         let caption_text = if uppercase {
-            joined_caption_text.to_uppercase()
+            std::borrow::Cow::Owned(joined_caption_text.to_uppercase())
         } else {
             joined_caption_text
         };
@@ -935,17 +992,27 @@ impl CaptionsLayer {
         } else {
             CaptionTextColors::Uniform(caption_rgba(base_color, highlight_alpha))
         };
-        self.text.update(
-            &mut self.font_system,
-            ShapedCaptionText {
-                text: caption_text,
-                font_size: font_size.to_bits(),
-                wrap_width: wrap_width.to_bits(),
-                family: font_family,
-                weight,
-                colors,
-            },
+        let shaped_unchanged = self.text.matches(
+            &caption_text,
+            font_size.to_bits(),
+            wrap_width.to_bits(),
+            font_family,
+            weight,
+            &colors,
         );
+        if !shaped_unchanged {
+            self.text.update(
+                &mut self.font_system,
+                ShapedCaptionText {
+                    text: caption_text.to_string(),
+                    font_size: font_size.to_bits(),
+                    wrap_width: wrap_width.to_bits(),
+                    family: font_family,
+                    weight,
+                    colors,
+                },
+            );
+        }
 
         let mut layout_width: f32 = 0.0;
         let mut layout_height: f32 = 0.0;
@@ -1436,6 +1503,28 @@ mod tests {
         find_active_word_index, word_byte_range,
     };
     use cap_project::{CaptionTrackSegment, CaptionWord, XY};
+
+    #[test]
+    fn collapsed_caption_whitespace_matches_split_and_join() {
+        use super::{collapse_caption_whitespace, is_collapsed_whitespace};
+        for text in [
+            "",
+            " ",
+            "plain caption",
+            "  leading and trailing  ",
+            "tabs\tand\nnewlines  inside",
+            "single space",
+            "multiple   spaces",
+        ] {
+            let expected = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let fast = if is_collapsed_whitespace(text) {
+                text.to_string()
+            } else {
+                collapse_caption_whitespace(text)
+            };
+            assert_eq!(fast, expected, "{text:?}");
+        }
+    }
 
     #[test]
     fn a_zero_text_size_has_no_font_size() {
