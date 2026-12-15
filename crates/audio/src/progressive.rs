@@ -17,107 +17,329 @@ use std::{
 use tokio::sync::watch;
 
 const BLOCK_FRAMES: usize = 32_768;
-// Six complete 100 ms windows fit in a 32,768-frame decoded block.
 const WAVEFORM_PEAK_LANES: usize = 6;
+const WAVEFORM_PARALLEL_MIN_SAMPLES: usize = 2_000_000;
+const WAVEFORM_MAX_THREADS: usize = 8;
+const WAVEFORM_BATCH_MAX: usize = 16;
 
 pub fn waveform_peaks<'a>(slices: impl IntoIterator<Item = &'a [f32]>, channels: u16) -> Vec<f32> {
     let block_samples = AudioData::SAMPLE_RATE as usize / 10 * usize::from(channels.max(1));
-    let mut peaks = Vec::new();
-    let mut sum = 0.0_f32;
-    let mut count = 0;
-    for mut slice in slices {
-        while !slice.is_empty() {
-            // For eight or nine windows, two groups of four beat a group of six and a pair.
-            if count == 0
-                && slice.len() >= block_samples * WAVEFORM_PEAK_LANES
-                && !(block_samples * 8..block_samples * 10).contains(&slice.len())
-            {
-                let (group, rest) = slice.split_at(block_samples * WAVEFORM_PEAK_LANES);
-                push_waveform_peak_lanes(&mut peaks, group, block_samples);
-                slice = rest;
-            } else if count == 0 && slice.len() >= block_samples * 4 {
-                let (group, rest) = slice.split_at(block_samples * 4);
-                push_waveform_peak_four(&mut peaks, group, block_samples);
-                slice = rest;
-            } else if count == 0 && slice.len() >= block_samples * 2 {
-                let (group, rest) = slice.split_at(block_samples * 2);
-                push_waveform_peak_pair(&mut peaks, group, block_samples);
-                slice = rest;
-            } else {
-                let (window, rest) = slice.split_at((block_samples - count).min(slice.len()));
-                sum = window.iter().fold(sum, |sum, sample| sum + sample.abs());
-                count += window.len();
-                slice = rest;
-                if count == block_samples {
-                    peaks.push(sum / count as f32);
-                    sum = 0.0;
-                    count = 0;
+    let slices: Vec<&[f32]> = slices.into_iter().filter(|s| !s.is_empty()).collect();
+    if slices.is_empty() {
+        return Vec::new();
+    }
+    let mut offsets = Vec::with_capacity(slices.len() + 1);
+    offsets.push(0usize);
+    let mut total_samples = 0usize;
+    for slice in &slices {
+        total_samples += slice.len();
+        offsets.push(total_samples);
+    }
+    let num_windows = total_samples.div_ceil(block_samples);
+    let mut peaks = vec![0.0_f32; num_windows];
+
+    let threads = if total_samples >= WAVEFORM_PARALLEL_MIN_SAMPLES {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(WAVEFORM_MAX_THREADS)
+            .min(num_windows / 64)
+            .max(1)
+    } else {
+        1
+    };
+
+    if threads <= 1 {
+        compute_waveform_peak_range(
+            &slices,
+            &offsets,
+            total_samples,
+            block_samples,
+            0,
+            &mut peaks,
+        );
+    } else {
+        let chunk_windows = num_windows.div_ceil(threads);
+        let slices_ref = slices.as_slice();
+        let offsets_ref = offsets.as_slice();
+        std::thread::scope(|scope| {
+            for (chunk_idx, out_chunk) in peaks.chunks_mut(chunk_windows).enumerate() {
+                let start_win = chunk_idx * chunk_windows;
+                scope.spawn(move || {
+                    compute_waveform_peak_range(
+                        slices_ref,
+                        offsets_ref,
+                        total_samples,
+                        block_samples,
+                        start_win,
+                        out_chunk,
+                    );
+                });
+            }
+        });
+    }
+    peaks
+}
+
+fn compute_waveform_peak_range(
+    slices: &[&[f32]],
+    offsets: &[usize],
+    total_samples: usize,
+    block_samples: usize,
+    start_win: usize,
+    out: &mut [f32],
+) {
+    if out.is_empty() {
+        return;
+    }
+    let sample_pos = start_win * block_samples;
+    let mut s_idx = offsets.partition_point(|&o| o <= sample_pos) - 1;
+    let mut s_off = sample_pos - offsets[s_idx];
+
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = is_x86_feature_detected!("avx2");
+
+    let mut batch_ptrs = [std::ptr::null::<f32>(); WAVEFORM_BATCH_MAX];
+    let mut batch_out = [0usize; WAVEFORM_BATCH_MAX];
+    let mut batch_len = 0usize;
+    let inv_block = block_samples as f32;
+
+    for w_rel in 0..out.len() {
+        let win_start = (start_win + w_rel) * block_samples;
+        let win_len = block_samples.min(total_samples - win_start);
+        if win_len == block_samples && slices[s_idx].len() - s_off >= block_samples {
+            batch_ptrs[batch_len] = unsafe { slices[s_idx].as_ptr().add(s_off) };
+            batch_out[batch_len] = w_rel;
+            batch_len += 1;
+            s_off += block_samples;
+            if s_off == slices[s_idx].len() {
+                s_idx += 1;
+                s_off = 0;
+            }
+            if batch_len == WAVEFORM_BATCH_MAX {
+                flush_waveform_batch(
+                    out,
+                    &batch_ptrs,
+                    &batch_out,
+                    batch_len,
+                    block_samples,
+                    inv_block,
+                    #[cfg(target_arch = "x86_64")]
+                    use_avx2,
+                );
+                batch_len = 0;
+            }
+        } else {
+            let mut remaining = win_len;
+            let mut sum = 0.0_f32;
+            while remaining > 0 {
+                let slice = slices[s_idx];
+                let take = (slice.len() - s_off).min(remaining);
+                sum = slice[s_off..s_off + take]
+                    .iter()
+                    .fold(sum, |acc, sample| acc + sample.abs());
+                s_off += take;
+                remaining -= take;
+                if s_off == slice.len() {
+                    s_idx += 1;
+                    s_off = 0;
                 }
             }
+            out[w_rel] = sum / win_len as f32;
         }
     }
-    if count > 0 {
-        peaks.push(sum / count as f32);
+
+    if batch_len > 0 {
+        flush_waveform_batch(
+            out,
+            &batch_ptrs,
+            &batch_out,
+            batch_len,
+            block_samples,
+            inv_block,
+            #[cfg(target_arch = "x86_64")]
+            use_avx2,
+        );
     }
-    for peak in &mut peaks {
+
+    for peak in out.iter_mut() {
         *peak = if *peak > 0.0 {
             20.0 * peak.log10()
         } else {
             -60.0
         };
     }
-    peaks
 }
 
-fn push_waveform_peak_pair(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
-    let (first, second) = group.split_at(block_samples);
-    let mut first_sum = 0.0_f32;
-    let mut second_sum = 0.0_f32;
-    for index in 0..block_samples {
-        first_sum += first[index].abs();
-        second_sum += second[index].abs();
+fn flush_waveform_batch(
+    out: &mut [f32],
+    ptrs: &[*const f32; WAVEFORM_BATCH_MAX],
+    out_indices: &[usize; WAVEFORM_BATCH_MAX],
+    count: usize,
+    block_samples: usize,
+    scale: f32,
+    #[cfg(target_arch = "x86_64")] use_avx2: bool,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2 && count >= 2 {
+        if count == WAVEFORM_BATCH_MAX {
+            let sums = unsafe { sum_16_windows_avx2(ptrs, block_samples) };
+            for i in 0..WAVEFORM_BATCH_MAX {
+                out[out_indices[i]] = sums[i] / scale;
+            }
+            return;
+        }
+        let mut offset = 0usize;
+        while offset < count {
+            let n = (count - offset).min(8);
+            if n >= 2 {
+                let mut group = [ptrs[offset]; 8];
+                group[..n].copy_from_slice(&ptrs[offset..offset + n]);
+                let sums = unsafe { sum_8_windows_avx2(&group, block_samples) };
+                for i in 0..n {
+                    out[out_indices[offset + i]] = sums[i] / scale;
+                }
+            } else {
+                let slice = unsafe { std::slice::from_raw_parts(ptrs[offset], block_samples) };
+                let sum = slice.iter().fold(0.0_f32, |acc, s| acc + s.abs());
+                out[out_indices[offset]] = sum / scale;
+            }
+            offset += n;
+        }
+        return;
     }
-    peaks.push(first_sum / block_samples as f32);
-    peaks.push(second_sum / block_samples as f32);
+
+    let mut offset = 0usize;
+    while offset + WAVEFORM_PEAK_LANES <= count {
+        let s0 = unsafe { std::slice::from_raw_parts(ptrs[offset], block_samples) };
+        let s1 = unsafe { std::slice::from_raw_parts(ptrs[offset + 1], block_samples) };
+        let s2 = unsafe { std::slice::from_raw_parts(ptrs[offset + 2], block_samples) };
+        let s3 = unsafe { std::slice::from_raw_parts(ptrs[offset + 3], block_samples) };
+        let s4 = unsafe { std::slice::from_raw_parts(ptrs[offset + 4], block_samples) };
+        let s5 = unsafe { std::slice::from_raw_parts(ptrs[offset + 5], block_samples) };
+        let mut sums = [0.0_f32; WAVEFORM_PEAK_LANES];
+        for i in 0..block_samples {
+            sums[0] += s0[i].abs();
+            sums[1] += s1[i].abs();
+            sums[2] += s2[i].abs();
+            sums[3] += s3[i].abs();
+            sums[4] += s4[i].abs();
+            sums[5] += s5[i].abs();
+        }
+        for i in 0..WAVEFORM_PEAK_LANES {
+            out[out_indices[offset + i]] = sums[i] / scale;
+        }
+        offset += WAVEFORM_PEAK_LANES;
+    }
+    while offset < count {
+        let slice = unsafe { std::slice::from_raw_parts(ptrs[offset], block_samples) };
+        let sum = slice.iter().fold(0.0_f32, |acc, s| acc + s.abs());
+        out[out_indices[offset]] = sum / scale;
+        offset += 1;
+    }
 }
 
-fn push_waveform_peak_lanes(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
-    let (first, rest) = group.split_at(block_samples);
-    let (second, rest) = rest.split_at(block_samples);
-    let (third, rest) = rest.split_at(block_samples);
-    let (fourth, rest) = rest.split_at(block_samples);
-    let (fifth, sixth) = rest.split_at(block_samples);
-    let mut sums = [0.0_f32; WAVEFORM_PEAK_LANES];
-    for index in 0..block_samples {
-        sums[0] += first[index].abs();
-        sums[1] += second[index].abs();
-        sums[2] += third[index].abs();
-        sums[3] += fourth[index].abs();
-        sums[4] += fifth[index].abs();
-        sums[5] += sixth[index].abs();
+/// Accumulates 8 contiguous f32 windows in parallel while preserving exact
+/// left-to-right IEEE-754 addition order for each window via an 8x8 transpose.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn accumulate_8x8_avx2(
+    mut acc: std::arch::x86_64::__m256,
+    ptrs: &[*const f32; 8],
+    idx: usize,
+    abs_mask: std::arch::x86_64::__m256,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let r0 = _mm256_and_ps(_mm256_loadu_ps(ptrs[0].add(idx)), abs_mask);
+        let r1 = _mm256_and_ps(_mm256_loadu_ps(ptrs[1].add(idx)), abs_mask);
+        let r2 = _mm256_and_ps(_mm256_loadu_ps(ptrs[2].add(idx)), abs_mask);
+        let r3 = _mm256_and_ps(_mm256_loadu_ps(ptrs[3].add(idx)), abs_mask);
+        let r4 = _mm256_and_ps(_mm256_loadu_ps(ptrs[4].add(idx)), abs_mask);
+        let r5 = _mm256_and_ps(_mm256_loadu_ps(ptrs[5].add(idx)), abs_mask);
+        let r6 = _mm256_and_ps(_mm256_loadu_ps(ptrs[6].add(idx)), abs_mask);
+        let r7 = _mm256_and_ps(_mm256_loadu_ps(ptrs[7].add(idx)), abs_mask);
+
+        let t0 = _mm256_unpacklo_ps(r0, r1);
+        let t1 = _mm256_unpackhi_ps(r0, r1);
+        let t2 = _mm256_unpacklo_ps(r2, r3);
+        let t3 = _mm256_unpackhi_ps(r2, r3);
+        let t4 = _mm256_unpacklo_ps(r4, r5);
+        let t5 = _mm256_unpackhi_ps(r4, r5);
+        let t6 = _mm256_unpacklo_ps(r6, r7);
+        let t7 = _mm256_unpackhi_ps(r6, r7);
+
+        let s0 = _mm256_shuffle_ps::<0x44>(t0, t2);
+        let s1 = _mm256_shuffle_ps::<0xEE>(t0, t2);
+        let s2 = _mm256_shuffle_ps::<0x44>(t1, t3);
+        let s3 = _mm256_shuffle_ps::<0xEE>(t1, t3);
+        let s4 = _mm256_shuffle_ps::<0x44>(t4, t6);
+        let s5 = _mm256_shuffle_ps::<0xEE>(t4, t6);
+        let s6 = _mm256_shuffle_ps::<0x44>(t5, t7);
+        let s7 = _mm256_shuffle_ps::<0xEE>(t5, t7);
+
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x20>(s0, s4));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x20>(s1, s5));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x20>(s2, s6));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x20>(s3, s7));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x31>(s0, s4));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x31>(s1, s5));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x31>(s2, s6));
+        acc = _mm256_add_ps(acc, _mm256_permute2f128_ps::<0x31>(s3, s7));
+        acc
     }
-    peaks.extend(sums.map(|sum| sum / block_samples as f32));
 }
 
-fn push_waveform_peak_four(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
-    let (first, rest) = group.split_at(block_samples);
-    let (second, rest) = rest.split_at(block_samples);
-    let (third, fourth) = rest.split_at(block_samples);
-    let mut first_sum = 0.0_f32;
-    let mut second_sum = 0.0_f32;
-    let mut third_sum = 0.0_f32;
-    let mut fourth_sum = 0.0_f32;
-    for index in 0..block_samples {
-        first_sum += first[index].abs();
-        second_sum += second[index].abs();
-        third_sum += third[index].abs();
-        fourth_sum += fourth[index].abs();
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_8_windows_avx2(ptrs: &[*const f32; 8], len: usize) -> [f32; 8] {
+    use std::arch::x86_64::*;
+    let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fff_ffff_u32 as i32));
+    let mut acc = _mm256_setzero_ps();
+    let mut idx = 0usize;
+    while idx + 8 <= len {
+        acc = unsafe { accumulate_8x8_avx2(acc, ptrs, idx, abs_mask) };
+        idx += 8;
     }
-    let scale = block_samples as f32;
-    peaks.push(first_sum / scale);
-    peaks.push(second_sum / scale);
-    peaks.push(third_sum / scale);
-    peaks.push(fourth_sum / scale);
+    let mut sums = [0.0_f32; 8];
+    unsafe { _mm256_storeu_ps(sums.as_mut_ptr(), acc) };
+    while idx < len {
+        for i in 0..8 {
+            sums[i] += unsafe { (*ptrs[i].add(idx)).abs() };
+        }
+        idx += 1;
+    }
+    sums
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_16_windows_avx2(ptrs: &[*const f32; 16], len: usize) -> [f32; 16] {
+    use std::arch::x86_64::*;
+    let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fff_ffff_u32 as i32));
+    let lo: &[*const f32; 8] = (&ptrs[..8]).try_into().unwrap();
+    let hi: &[*const f32; 8] = (&ptrs[8..16]).try_into().unwrap();
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut idx = 0usize;
+    while idx + 8 <= len {
+        acc0 = unsafe { accumulate_8x8_avx2(acc0, lo, idx, abs_mask) };
+        acc1 = unsafe { accumulate_8x8_avx2(acc1, hi, idx, abs_mask) };
+        idx += 8;
+    }
+    let mut sums = [0.0_f32; 16];
+    unsafe {
+        _mm256_storeu_ps(sums.as_mut_ptr(), acc0);
+        _mm256_storeu_ps(sums.as_mut_ptr().add(8), acc1);
+    }
+    while idx < len {
+        for i in 0..16 {
+            sums[i] += unsafe { (*ptrs[i].add(idx)).abs() };
+        }
+        idx += 1;
+    }
+    sums
 }
 
 pub struct DecodedAudio {
@@ -1424,6 +1646,12 @@ mod tests {
                 window * WAVEFORM_PEAK_LANES - 1,
                 window * WAVEFORM_PEAK_LANES,
                 window * WAVEFORM_PEAK_LANES + 1,
+                window * 8 - 1,
+                window * 8,
+                window * 8 + 1,
+                window * WAVEFORM_BATCH_MAX - 1,
+                window * WAVEFORM_BATCH_MAX,
+                window * WAVEFORM_BATCH_MAX + 1,
                 32_768 * usize::from(channels),
             ] {
                 let blocks: Vec<&[f32]> = samples.chunks(block_len).collect();
