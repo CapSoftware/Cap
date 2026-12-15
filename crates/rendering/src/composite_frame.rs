@@ -941,6 +941,12 @@ impl CompositeVideoFrameUniforms {
         target: wgpu::Extent3d,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
+        // The DX12 software adapter produced different pixels with a scissor.
+        // Limit this optimization to the byte-checked macOS path for now.
+        if !cfg!(target_os = "macos") {
+            draw(pass);
+            return;
+        }
         let Some([x, y, width, height]) = self.scissor(target) else {
             draw(pass);
             return;
