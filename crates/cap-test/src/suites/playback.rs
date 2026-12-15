@@ -2,6 +2,7 @@ use anyhow::Result;
 use chrono::Utc;
 use std::time::Instant;
 
+use super::percentile;
 use crate::discovery::DiscoveredHardware;
 use crate::results::{
     DisplayTestConfig, FrameMetrics, IterationResult, LatencyMetrics, ResultsMeta, ResultsSummary,
@@ -160,12 +161,4 @@ fn simulate_decoding(width: u32, height: u32) -> f64 {
         * 1.5;
 
     base_time + jitter
-}
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((p / 100.0) * (sorted.len() - 1) as f64).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
 }

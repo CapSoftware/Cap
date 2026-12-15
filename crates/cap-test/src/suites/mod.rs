@@ -93,3 +93,11 @@ pub async fn run_benchmark(
 ) -> Result<TestResults> {
     recording::run_benchmark(hardware, duration, warmup).await
 }
+
+pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((p / 100.0) * (sorted.len() - 1) as f64).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}

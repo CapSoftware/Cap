@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tracing::{error, info, warn};
 
+use super::percentile;
 use crate::config::TestConfig;
 use crate::discovery::DiscoveredHardware;
 use crate::matrix::RecordingMetrics;
@@ -365,14 +366,6 @@ fn simulate_frame_processing(resolution: Option<(u32, u32)>) -> f64 {
         * 3.0;
 
     base_latency + jitter
-}
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((p / 100.0) * (sorted.len() - 1) as f64).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
 }
 
 pub async fn run_suite(hardware: &DiscoveredHardware, duration: u64) -> Result<TestResults> {

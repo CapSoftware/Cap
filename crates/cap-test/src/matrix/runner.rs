@@ -118,11 +118,7 @@ impl MatrixRunner {
         );
 
         match &test_case.source {
-            TestCaseSource::RealHardware {
-                display_id: _,
-                camera_id: _,
-                audio_input_id: _,
-            } => {
+            TestCaseSource::RealHardware => {
                 for iteration in 0..self.config.recording.iterations {
                     match self.run_real_hardware_test(test_case, iteration).await {
                         Ok(iteration_result) => {
