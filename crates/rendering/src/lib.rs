@@ -1418,6 +1418,17 @@ impl FrameSelection {
     }
 }
 
+async fn join_prefetch_with_render<R, P>(
+    prefetch: impl std::future::Future<Output = P>,
+    render: impl std::future::Future<Output = R>,
+) -> (R, P) {
+    // Poll prefetch first on every poll so frame N+1's synchronous
+    // VideoDecoderMessage::GetFrame dispatch wakes the background decoder
+    // thread before frame N's synchronous GPU prepare/encode/submit work runs.
+    let (decoded, rendered) = tokio::join!(biased; prefetch, render);
+    (rendered, decoded)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1735,7 +1746,8 @@ pub async fn render_video_to_channel(
                     },
                 );
                 if let Some(prefetch) = prefetch_future {
-                    let (render, decoded) = tokio::join!(render_future, prefetch);
+                    let (render, decoded) =
+                        join_prefetch_with_render(prefetch, render_future).await;
                     if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                         next_prefetch_meta
                     {
@@ -1747,7 +1759,8 @@ pub async fn render_video_to_channel(
                     render_future.await
                 }
             } else if let Some(prefetch) = prefetch_future {
-                let (render, decoded) = tokio::join!(
+                let (render, decoded) = join_prefetch_with_render(
+                    prefetch,
                     frame_renderer.render(
                         segment_frames,
                         uniforms,
@@ -1755,8 +1768,8 @@ pub async fn render_video_to_channel(
                         render_segment.render_display,
                         &mut layers,
                     ),
-                    prefetch
-                );
+                )
+                .await;
 
                 if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                     next_prefetch_meta
@@ -2394,7 +2407,7 @@ pub async fn render_video_to_channel_nv12(
                             (started.elapsed(), decoded)
                         };
                         let ((render_elapsed, render), (prefetch_elapsed, decoded)) =
-                            tokio::join!(render_fut, prefetch_fut);
+                            join_prefetch_with_render(prefetch_fut, render_fut).await;
                         if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                             next_prefetch_meta
                         {
@@ -2408,7 +2421,8 @@ pub async fn render_video_to_channel_nv12(
                             Some(join_wall_start.elapsed().as_millis() as u64),
                         )
                     } else {
-                        let (render, decoded) = tokio::join!(render_future, prefetch);
+                        let (render, decoded) =
+                            join_prefetch_with_render(prefetch, render_future).await;
                         if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                             next_prefetch_meta
                         {
@@ -2449,7 +2463,7 @@ pub async fn render_video_to_channel_nv12(
                         (t0.elapsed(), d)
                     };
                     let ((render_elapsed, render), (prefetch_elapsed, decoded)) =
-                        tokio::join!(render_fut, prefetch_fut);
+                        join_prefetch_with_render(prefetch_fut, render_fut).await;
                     loop_stats::add(&loop_stats::RENDER, render_elapsed);
                     loop_stats::add(&loop_stats::PREFETCH, prefetch_elapsed);
                     loop_stats::add(&loop_stats::JOIN, join_wall_start.elapsed());
@@ -2466,7 +2480,8 @@ pub async fn render_video_to_channel_nv12(
                         Some(join_wall_start.elapsed().as_millis() as u64),
                     )
                 } else {
-                    let (render, decoded) = tokio::join!(
+                    let (render, decoded) = join_prefetch_with_render(
+                        prefetch,
                         frame_renderer.render_nv12(
                             segment_frames,
                             uniforms,
@@ -2474,8 +2489,8 @@ pub async fn render_video_to_channel_nv12(
                             render_segment.render_display,
                             &mut layers,
                         ),
-                        prefetch
-                    );
+                    )
+                    .await;
 
                     if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                         next_prefetch_meta
@@ -8946,6 +8961,111 @@ mod export_order_tests {
             in_flight.rendered(6, Some(4)),
             Err(RenderingError::ExportFrameLost { frame_number: 5 })
         ));
+    }
+
+    #[tokio::test]
+    async fn prefetch_dispatches_decoder_request_before_synchronous_render_work() {
+        let (screen_tx, screen_rx) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        let (camera_tx, camera_rx) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        let decoders = RecordingSegmentDecoders {
+            screen: AsyncVideoDecoderHandle::for_test(screen_tx, SIZE, SIZE),
+            display_placeholder: false,
+            camera: Some(AsyncVideoDecoderHandle::for_test(camera_tx, SIZE, SIZE)),
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+
+        let target_time = 1.0 / f64::from(FPS);
+        let prefetch = decode_segment_frames_with_retry(
+            &decoders,
+            target_time,
+            true,
+            true,
+            Default::default(),
+            1,
+            OfflineFetch::Export {
+                initial: false,
+                end: 1.0,
+            },
+            FPS,
+        );
+
+        let render = async move {
+            let decoder::VideoDecoderMessage::GetFrame(screen_time, _, screen_reply) = screen_rx
+                .try_recv()
+                .expect("screen prefetch request must be queued before render runs");
+            assert!((screen_time - target_time as f32).abs() < 1e-5);
+
+            let decoder::VideoDecoderMessage::GetFrame(camera_time, _, camera_reply) = camera_rx
+                .try_recv()
+                .expect("camera prefetch request must be queued before render runs");
+            assert!((camera_time - target_time as f32).abs() < 1e-5);
+
+            let _ = screen_reply.send(
+                DecodedFrame::new(vec![11; (SIZE * SIZE * 4) as usize], SIZE, SIZE)
+                    .with_presentation_secs(target_time),
+            );
+            let _ = camera_reply.send(
+                DecodedFrame::new(vec![22; (SIZE * SIZE * 4) as usize], SIZE, SIZE)
+                    .with_presentation_secs(target_time),
+            );
+            "rendered"
+        };
+
+        let (render_out, decoded) = join_prefetch_with_render(prefetch, render).await;
+        assert_eq!(render_out, "rendered");
+        let frames = decoded
+            .expect("prefetch decode should succeed")
+            .expect("prefetch should return frames");
+        assert!(frames.screen_frame.is_some());
+        assert!(frames.camera_frame.is_some());
+    }
+
+    #[tokio::test]
+    async fn prefetch_join_preserves_results_on_errors_and_drops_cleanly_on_cancel() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+        let (render_res, prefetch_res) = join_prefetch_with_render(
+            async move { Ok::<_, &str>(rx.await.unwrap()) },
+            async move {
+                let _ = tx.send(42);
+                Err::<u32, _>("render failed")
+            },
+        )
+        .await;
+        assert_eq!(render_res, Err("render failed"));
+        assert_eq!(prefetch_res, Ok(42));
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+        let (render_res, prefetch_res) = join_prefetch_with_render(
+            async move {
+                let _ = rx.await;
+                Err::<u32, _>("prefetch failed")
+            },
+            async move {
+                let _ = tx.send(7);
+                Ok::<u32, &str>(99)
+            },
+        )
+        .await;
+        assert_eq!(render_res, Ok(99));
+        assert_eq!(prefetch_res, Err("prefetch failed"));
+
+        let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel::<()>();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut joined = Box::pin(join_prefetch_with_render(
+            async move {
+                let _ = dispatch_tx.send(());
+                let _ = reply_rx.await;
+            },
+            std::future::pending::<()>(),
+        ));
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        assert!(joined.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(dispatch_rx.try_recv(), Ok(()));
+        drop(joined);
+        assert!(reply_tx.is_closed());
     }
 }
 
