@@ -1,6 +1,10 @@
 use crate::{
     cache::ExportCache,
-    export_key::{ExportIdentity, chunk_key_parts, chunk_local_config, fingerprint_project},
+    export_key::{
+        ExportIdentity, chunk_key_parts, chunk_local_config, content_chunk_key_parts,
+        fingerprint_project,
+    },
+    mp4::chunk_plan::{chunk_key_material, content_keys_eligible},
 };
 use cap_project::ProjectConfiguration;
 use serde_json::Value;
@@ -42,6 +46,18 @@ impl ChunkKeyContext {
         end_frame: u32,
         preroll: u32,
     ) -> Option<String> {
+        if content_keys_eligible(project)
+            && let Some(material) =
+                chunk_key_material(project, fps, start_frame, end_frame, preroll)
+        {
+            return Some(content_chunk_key_parts(
+                &self.identity,
+                &self.source_digest,
+                &material.config,
+                &material.content,
+                &self.encoder_tag,
+            ));
+        }
         let config = chunk_local_config(project, fps, start_frame, end_frame, preroll)?;
         Some(compute_chunk_key(
             &self.identity,

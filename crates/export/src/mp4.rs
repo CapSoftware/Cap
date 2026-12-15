@@ -24,6 +24,7 @@ use std::{
 use tokio::sync::Notify;
 use tracing::{info, trace, warn};
 
+mod chunk_plan;
 pub mod turbo;
 mod turbo_cache;
 

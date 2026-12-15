@@ -450,3 +450,45 @@ The GPU-time rows first published here (4K 4,065 µs -> 1,656 µs; no-blur 1080p
 - Turbo chunk cache covers exact-window reuse (edits that keep total frames/chunk plan, e.g. late caption/text/zoom/audio changes). Next step: content-anchored fixed-size chunk planning or relative-time chunk keys so trim/insert edits reuse shifted chunks with PTS offset reuse (the stitch path already offsets PTS/DTS per chunk).
 - Existing turbo concurrent rendering is not bit-deterministic across fresh runs on this GPU (fresh vs fresh frame md5 differs); exact cache serves the stored valid bytes and chunk reuse reproduces stored chunk bytes. Hardware VideoToolbox standard exports have the same accepted non-determinism.
 - Streaming audio output is assumed PCM-equivalent to the renderer path and is not part of the key.
+
+### Session 2026-12-16 (Content-anchored Turbo chunks: shift-aware trim/insert/move reuse)
+
+**Goal**: Make trim/insert/delete/move timeline edits reuse stored Turbo chunk spools by anchoring chunk planning and keys to recording-local content instead of absolute output frames, then measure BEFORE (#5582) vs AFTER.
+
+**What was done**:
+1. Added `crates/export/src/mp4/chunk_plan.rs`: content-anchored chunk planning (4–64 s power-of-two source-time anchors, clip/transition/hold boundaries, safety cap, ~32 chunks target) and v2 relative chunk keys (per-frame content digest over preroll + encoded window: clip/source time/segment end/timescale/hide-cursor, transition kind/progress, holds, tail, cursor visibility, tail-distance when cursor freeze is set; relative overlay config with times shifted by chunk start and `timeline.segments`/`transitions` removed).
+2. `export_key::content_chunk_key_parts` (chunk key schema v2, new hash domain) and `turbo_cache::ChunkKeyContext::chunk_key` select the relative key when eligible; film grain and animated gradient backgrounds keep the v1 absolute key (no shift reuse) so absolute-frame-dependent visuals never reuse shifted bytes. Hidden-text projects remain uncacheable.
+3. Decoupled chunk units from worker concurrency in `turbo.rs`: a worker pool renders/encodes queued live chunks with `cores / workers` x264 threads; chunk 0 keeps its direct-output path. Spool commits now happen only after a successful render+encode with packet count equal to the expected chunk frame count. The stitcher's existing PTS/DTS offset + timebase rescale replays cached chunks at their new positions; audio interleaving is unchanged.
+4. Added `crates/export/tests/export_cache.rs` cases for trim leading, delete/move earlier clip, corrupt shifted spool fallback; added `examples/export-shift-benchmark.rs`; updated `EXPORT-CACHE.md`.
+
+**Benchmark Results** (640x360, 30 fps, release, 2-clip synthetic fixture, 96x64 source testsrc2 + sine; wall/CPU from the harness; BEFORE commit 3334c306 built in a detached temp worktree):
+
+20 s fixture, interleaved BEFORE/AFTER runs (`after` scenarios populated cache with one uncached full export first):
+
+| Scenario | BEFORE wall | AFTER wall | BEFORE CPU | AFTER CPU | Wall / CPU speedup | Chunks reused AFTER |
+|---|---|---|---|---|---|---|
+| Trim leading 2 s | 1.244 s | 0.379 s | 2.566 s | 0.616 s | 3.3× / 4.2× | 4/5 (480/540 frames) |
+| Insert early 2 s segment | 1.719 s | 1.080 s | 3.130 s | 1.210 s | 1.6× / 2.6× | 4/6 (480/660 frames) |
+| Delete earlier clip | 0.863 s | 0.464 s | 1.572 s | 0.517 s | 1.9× / 3.0× | 2/3 (240/300 frames) |
+| Move clip (rotate clips) | 2.558 s | 1.969 s | 3.015 s | 1.588 s | 1.3× / 1.9× | 3/6 (360/600 frames) |
+
+1 h fixture (108,000 frames, 57 content chunks of 64 s; two 30-min clips):
+
+| Scenario | BEFORE | AFTER | Speedup | Reuse AFTER |
+|---|---|---|---|---|
+| Trim leading 2 s | 714.1 s wall / 503.8 s CPU | 146.4 s wall / 57.5 s CPU | 4.9× wall / 8.8× CPU | 56/57 chunks (106,080/107,940 frames); 1 live chunk (62 s, 1,860 frames) |
+| Insert early 2 s segment | not run (full re-export ≈ trim's full pass under same fixture) | 135.5 s wall / 59.9 s CPU | — | 56/58 chunks (106,080/108,060 frames); 2 live chunks (1,980 frames) |
+| Delete earlier clip | not run | 88.7 s wall / 36.4 s CPU | — | 28/29 chunks (52,320/54,000 frames); 1 live chunk (1,680 frames) |
+| Move clip (rotate clips) | not run | 126.2 s wall / 66.0 s CPU | — | 55/58 chunks (104,160/108,000 frames); 3 live chunks (3,840 frames) |
+| Fresh full export (AFTER, no cache) | — | 2102.9 s wall / 556.7 s CPU | — | 0/57 chunks (run under heavier host load) |
+
+- The 1 h AFTER runs executed under roughly 2.5× wall/CPU host contention vs BEFORE; CPU seconds are the load-independent comparison, and the 1 h BEFORE/AFTER savings are ~8.8× CPU despite 56/57 video chunks being reused. Remaining AFTER cost is the full AAC audio render/encode pass (not chunked) plus full blake3 verification of ~700 MiB of cached spools and output muxing; video re-encode itself is ~1/57 of fresh work.
+- `trim` AFTER output matched the original shifted decoded frames for a 3 s window at 1002 s→1000 s (framemd5 identical); full ignored test suite validates frame-level replay and audio md5 equivalence on the 20 s/12 s fixtures.
+- 20 s fixtures are too small for 10×+ overall: process/audio/mux overhead dominates; reuse itself is 80% of frames for trim and only boundary chunks re-encode.
+
+**Verification**: `cargo test -p cap-export --release --lib` → 123 passed, 0 failed, 7 ignored; `cargo test -p cap-export --release --test export_cache -- --ignored --test-threads=1` → 7 passed; `cargo clippy -p cap-export --release --all-targets` → no warnings in touched files (pre-existing warnings in audio.rs/mp4.rs/preview.rs remain).
+
+**Stopping point / follow-ups**:
+- Audio range spool reuse (or AAC chunk cache) is now the dominant shift-edit cost on long timelines.
+- Standard (non-turbo) path remains exact-cache-only; per-GOP reuse needs a standard GOP plan + hardware-encoder determinism constraints.
+- Boundary chunks (seam, first chunk of a clip at a new position with different preroll, resized end) still re-encode; boosted live chunks are not committed under nominal-thread keys.

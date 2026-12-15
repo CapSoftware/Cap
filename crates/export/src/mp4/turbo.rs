@@ -8,6 +8,7 @@
 //! silicon the single hardware encoder is the standard export's ceiling,
 //! while libx264 across all cores is 2-3x faster at matching quality.
 
+use super::chunk_plan;
 use super::turbo_cache::{ChunkCacheHandle, ChunkKeyContext, commit_spool};
 use super::*;
 use crate::{
@@ -26,8 +27,6 @@ use std::{
     sync::mpsc,
 };
 
-/// Shorter chunks spend more of their time opening decoders and layers.
-const MIN_CHUNK_SECS: u32 = 4;
 const MAX_CHUNKS: usize = 4;
 const CORES_PER_CHUNK: usize = 4;
 
@@ -61,30 +60,26 @@ impl From<String> for TurboError {
 #[derive(Debug, PartialEq, Eq)]
 struct TurboPlan {
     chunks: Vec<Range<u32>>,
+    workers: usize,
     threads: usize,
 }
 
-fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> TurboPlan {
-    let count = match requested {
-        Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
-        None => (cores / CORES_PER_CHUNK)
-            .clamp(1, MAX_CHUNKS)
-            .min((total_frames / (fps.max(1) * MIN_CHUNK_SECS)).max(1) as usize),
-    };
-    let length = total_frames / count as u32;
-    let remainder = total_frames % count as u32;
-    let mut start = 0;
-    let chunks = (0..count as u32)
-        .map(|index| {
-            let end = start + length + u32::from(index < remainder);
-            let chunk = start..end;
-            start = end;
-            chunk
-        })
-        .collect();
+fn plan(
+    project: &ProjectConfiguration,
+    total_frames: u32,
+    fps: u32,
+    cores: usize,
+    requested: Option<usize>,
+) -> TurboPlan {
+    let workers = match requested {
+        Some(count) => count.clamp(1, MAX_CHUNKS),
+        None => (cores / CORES_PER_CHUNK).clamp(1, MAX_CHUNKS),
+    }
+    .min(total_frames.max(1) as usize);
     TurboPlan {
-        chunks,
-        threads: (cores / count).max(1),
+        chunks: chunk_plan::plan_chunks(project, fps, total_frames),
+        workers,
+        threads: (cores / workers.max(1)).max(1),
     }
 }
 
@@ -506,7 +501,6 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
     progress: &Progress<F>,
     preroll: u32,
     fail_after: Option<u32>,
-    cache_commit: Option<ChunkCacheHandle>,
 ) -> Result<SpooledChunk, String> {
     let mut encoder = settings
         .builder()
@@ -540,8 +534,150 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
     encoder
         .flush_to(&mut spool)
         .map_err(|error| format!("Video encoding failed: {error}"))?;
-    let chunk = spool.finish().map_err(|error| error.to_string())?;
-    if let Some(commit) = &cache_commit {
+    spool.finish().map_err(|error| error.to_string())
+}
+
+struct ChunkJob {
+    frames: Range<u32>,
+    preroll: u32,
+    fail_after: Option<u32>,
+    cache_commit: Option<ChunkCacheHandle>,
+    result: mpsc::SyncSender<Result<SpooledChunk, String>>,
+}
+
+fn spawn_chunk_workers<F: FnMut(u32) -> bool + Send + 'static>(
+    count: usize,
+    job_rx: mpsc::Receiver<ChunkJob>,
+    shared: &RenderShared,
+    settings: EncoderSettings,
+    progress: &Arc<Progress<F>>,
+    force_ffmpeg_decoder: bool,
+    sequential: bool,
+) -> std::io::Result<Vec<std::thread::JoinHandle<Result<(), String>>>> {
+    let jobs = Arc::new(Mutex::new(job_rx));
+    let mut handles = Vec::with_capacity(count);
+    for index in 0..count {
+        let jobs = Arc::clone(&jobs);
+        let shared = shared.clone();
+        let progress = Arc::clone(progress);
+        handles.push(
+            std::thread::Builder::new()
+                .name(format!("turbo-chunk-{index}"))
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())?;
+                    loop {
+                        let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                        let Ok(job) = job else {
+                            break;
+                        };
+                        let result = run_chunk_job(
+                            &runtime,
+                            &shared,
+                            settings,
+                            &progress,
+                            force_ffmpeg_decoder,
+                            sequential,
+                            &job,
+                        );
+                        if let Err(error) = &result
+                            && error != STOPPED
+                        {
+                            progress.fail(error.clone());
+                        }
+                        let _ = job.result.send(result);
+                    }
+                    Ok(())
+                })?,
+        );
+    }
+    Ok(handles)
+}
+
+fn run_chunk_job<F: FnMut(u32) -> bool + Send + 'static>(
+    runtime: &tokio::runtime::Runtime,
+    shared: &RenderShared,
+    settings: EncoderSettings,
+    progress: &Arc<Progress<F>>,
+    force_ffmpeg_decoder: bool,
+    sequential: bool,
+    job: &ChunkJob,
+) -> Result<SpooledChunk, String> {
+    if progress.stopped() {
+        return Err(STOPPED.to_string());
+    }
+    let segments = runtime.block_on(cap_editor::create_segments_without_audio(
+        &shared.recording_meta,
+        &shared.studio_meta,
+        force_ffmpeg_decoder,
+    ))?;
+    if sequential {
+        for segment in &segments {
+            segment.decoders.prefer_sequential_access();
+        }
+    }
+    let render_segments = segments
+        .iter()
+        .map(|segment| RenderSegment {
+            cursor: segment.cursor.clone(),
+            hover_changes: segment.hover_changes.clone(),
+            keyboard: segment.keyboard.clone(),
+            decoders: segment.decoders.clone(),
+            render_display: true,
+        })
+        .collect::<Vec<_>>();
+
+    let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
+    let encoder_progress = Arc::clone(progress);
+    let preroll = job.preroll;
+    let fail_after = job.fail_after;
+    let encoder = std::thread::Builder::new()
+        .name("turbo-encode".to_string())
+        .spawn(move || encode_chunk(frame_rx, settings, &encoder_progress, preroll, fail_after))
+        .map_err(|error| error.to_string())?;
+
+    let rendered = job.frames.start.saturating_sub(preroll)..job.frames.end;
+    let rendered_result = runtime.block_on(super::export_render_to_channel(
+        &shared.constants,
+        &shared.project,
+        frame_tx,
+        &shared.recording_meta,
+        &shared.studio_meta,
+        render_segments,
+        shared.fps,
+        shared.resolution_base,
+        &shared.recordings,
+        Some(cap_rendering::FrameWindows::new(vec![rendered])),
+        None,
+        None,
+        {
+            let progress = Arc::clone(progress);
+            move |frame| {
+                if frame < preroll {
+                    !progress.stopped()
+                } else {
+                    progress.frame_rendered()
+                }
+            }
+        },
+        None,
+    ));
+    let encoded = encoder
+        .join()
+        .map_err(|_| "Turbo encoder thread panicked".to_string())?;
+    rendered_result.map_err(|error| match error {
+        cap_rendering::RenderingError::ImageLoadError(message) if message == STOPPED => {
+            STOPPED.to_string()
+        }
+        error => error.to_string(),
+    })?;
+    let chunk = encoded?;
+    if chunk.packet_count as usize == job.frames.len()
+        && let Some(commit) = &job.cache_commit
+    {
         commit_spool(commit, &chunk.path, chunk.packet_count);
     }
     Ok(chunk)
@@ -856,7 +992,10 @@ fn stitch<F: FnMut(u32) -> bool>(
             drop(sink);
             if let (Some(commit), Some(spool)) = (cache_commit, spool) {
                 match spool.finish() {
-                    Ok(chunk) => commit_spool(&commit, &chunk.path, chunk.packet_count),
+                    Ok(chunk) if chunk.packet_count == written => {
+                        commit_spool(&commit, &chunk.path, chunk.packet_count);
+                    }
+                    Ok(_) => {}
                     Err(error) => {
                         tracing::debug!(%error, "turbo chunk spool could not be finished");
                     }
@@ -1000,8 +1139,8 @@ fn turbo_pipeline_tag(plan: &TurboPlan, total_frames: u32) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "turbo-v1:threads={}:total={total_frames}:chunks=[{ranges}]",
-        plan.threads
+        "turbo-v2:workers={}:threads={}:total={total_frames}:chunks=[{ranges}]",
+        plan.workers, plan.threads
     )
 }
 
@@ -1024,7 +1163,13 @@ pub(crate) fn exact_cache_key(
     let cores = std::thread::available_parallelism()
         .map(|cores| cores.get())
         .unwrap_or(4);
-    let plan = plan(total_frames, fps, cores, options.chunks);
+    let plan = plan(
+        &base.project_config,
+        total_frames,
+        fps,
+        cores,
+        options.chunks,
+    );
     let identity = ExportIdentity::runtime(
         base.render_constants.adapter_name(),
         base.render_constants.is_software_adapter,
@@ -1062,7 +1207,8 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .map(|cores| cores.get())
         .unwrap_or(4);
     let sample_windows = base.sample_windows.clone();
-    let plan = plan(
+    let mut plan = plan(
+        &base.project_config,
         total_frames,
         fps,
         cores,
@@ -1072,8 +1218,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             options.chunks
         },
     );
+    if sample_windows.is_some() {
+        plan.chunks = std::iter::once(0..total_frames).collect();
+    }
     info!(
         chunks = plan.chunks.len(),
+        workers = plan.workers,
         threads = plan.threads,
         total_frames,
         "Exporting mp4 with turbo"
@@ -1158,13 +1308,17 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .filter(|(index, _)| cached_chunks[*index].is_some())
         .map(|(_, frames)| frames.end - frames.start)
         .sum::<u32>();
+    let live_frames = total_frames.saturating_sub(cached_frames);
     info!(
         cached_chunks = cached_chunk_count,
         total_chunks = plan.chunks.len(),
         cached_frames,
+        live_chunks = plan.chunks.len().saturating_sub(cached_chunk_count),
+        live_frames,
+        workers = plan.workers,
+        threads = plan.threads,
         "turbo chunk cache"
     );
-
     let live_chunk_count = cached_chunks.iter().filter(|chunk| chunk.is_none()).count();
     let boosted_threads = live_chunk_count > 0 && live_chunk_count < plan.chunks.len();
     let live_encoder_settings = if boosted_threads {
@@ -1190,19 +1344,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .skip(1)
         .filter_map(|(index, chunk)| chunk.is_none().then_some(index))
         .collect::<Vec<_>>();
-    let extra_segments = futures::future::try_join_all(live_later.iter().map(|_| {
-        cap_editor::create_segments_without_audio(
-            &base.recording_meta,
-            &base.studio_meta,
-            settings.force_ffmpeg_decoder,
-        )
-    }))
-    .await?;
-    if crate::reads_recordings_forward(&base.project_config) {
-        for segment in extra_segments.iter().flatten() {
-            segment.decoders.prefer_sequential_access();
-        }
-    }
 
     let output_path = base.output_path.clone();
     let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
@@ -1298,8 +1439,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         stop.store(true, Ordering::Relaxed);
         TurboError::Failed(format!("Could not start a turbo export thread: {error}"))
     };
-    let mut renders = Vec::with_capacity(plan.chunks.len());
-    let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
+    let mut renders = Vec::new();
     let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
     let first_source = if let Some(cached) = cached_chunks.first_mut().and_then(Option::take) {
         FirstChunkSource::Cached(cached)
@@ -1325,7 +1465,28 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         }
     };
 
-    let mut extra_iter = extra_segments.iter();
+    let first_cached = cached_chunks.first().is_some_and(Option::is_some);
+    let worker_count = if live_later.is_empty() {
+        0
+    } else {
+        let nominal = if first_cached {
+            plan.workers
+        } else {
+            plan.workers.saturating_sub(1).max(1)
+        };
+        nominal.min(live_later.len())
+    };
+    let (job_tx, job_rx) = mpsc::channel::<ChunkJob>();
+    let workers = spawn_chunk_workers(
+        worker_count,
+        job_rx,
+        &shared,
+        live_encoder_settings,
+        &progress,
+        settings.force_ffmpeg_decoder,
+        crate::reads_recordings_forward(&base.project_config),
+    )
+    .map_err(spawn_failure)?;
     for (index, frames) in plan.chunks.iter().enumerate().skip(1) {
         if let Some(cached) = cached_chunks.get_mut(index).and_then(Option::take) {
             later_chunks.push(LaterChunk {
@@ -1335,9 +1496,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             });
             continue;
         }
-        let segments = extra_iter
-            .next()
-            .ok_or_else(|| TurboError::Failed("Turbo chunk segments missing".to_string()))?;
         #[cfg(feature = "test-hooks")]
         let fail_after = (base.turbo_chunk_failure == Some(index)).then_some(2);
         #[cfg(not(feature = "test-hooks"))]
@@ -1345,51 +1503,23 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             let _ = index;
             None
         };
-        let preroll = preroll_frames(fps, frames.start);
-        let rendered = frames.start - preroll..frames.end;
-        let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let worker_progress = progress.clone();
-        let cache_commit = commit_handles[index].clone();
-        encoders.push(
-            std::thread::Builder::new()
-                .name("turbo-encode".to_string())
-                .spawn(move || {
-                    let result = encode_chunk(
-                        frame_rx,
-                        live_encoder_settings,
-                        &worker_progress,
-                        preroll,
-                        fail_after,
-                        cache_commit,
-                    );
-                    if let Err(error) = &result
-                        && error != STOPPED
-                    {
-                        worker_progress.fail(error.clone());
-                    }
-                    let _ = result_tx.send(result);
-                })
-                .map_err(spawn_failure)?,
-        );
-        renders.push(
-            render_chunk(
-                shared.clone(),
-                render_segments(segments),
-                cap_rendering::FrameWindows::new(vec![rendered]),
-                preroll,
-                frame_tx,
-                progress.clone(),
-                None,
-            )
-            .map_err(spawn_failure)?,
-        );
+        job_tx
+            .send(ChunkJob {
+                frames: frames.clone(),
+                preroll: preroll_frames(fps, frames.start),
+                fail_after,
+                cache_commit: commit_handles[index].clone(),
+                result: result_tx,
+            })
+            .map_err(|_| TurboError::Failed("Turbo chunk workers stopped".to_string()))?;
         later_chunks.push(LaterChunk {
             start: frames.start,
             end: frames.end,
             source: LaterChunkSource::Live(result_rx),
         });
     }
+    drop(job_tx);
 
     let encoder_output_path = temporary_output
         .as_ref()
@@ -1428,12 +1558,14 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
                 )),
             });
         }
-        for encoder in encoders {
-            if encoder.join().is_err() {
-                errors.push(Some(Mp4PipelineError::Failure(
-                    "Turbo encoder thread panicked".to_string(),
-                )));
-            }
+        for worker in workers {
+            errors.push(match worker.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(Mp4PipelineError::Failure(error)),
+                Err(_) => Some(Mp4PipelineError::Failure(
+                    "Turbo chunk worker panicked".to_string(),
+                )),
+            });
         }
         errors
     })
@@ -1447,8 +1579,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             .err(),
         None => None,
     };
-    drop(extra_segments);
-
     let mut errors = result.into_iter().flatten().chain(validation);
     let error = errors.find(|error| !matches!(error, Mp4PipelineError::Interrupted));
     if progress.was_cancelled() {
@@ -1478,34 +1608,56 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 mod tests {
     use super::*;
 
+    fn timeline_project(seconds: f64) -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingSegment": 0,
+                    "start": 0.0,
+                    "end": seconds,
+                    "timescale": 1.0
+                }],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn plans_cover_every_frame_in_order() {
-        for (total, fps, cores, requested) in [
-            (2312, 60, 10, None),
-            (2312, 60, 10, Some(3)),
-            (100, 30, 16, None),
-            (7, 30, 16, Some(4)),
-            (100_000, 60, 64, None),
+        for (seconds, fps, cores, requested) in [
+            (38u32, 60u32, 10usize, None),
+            (38, 60, 10, Some(3)),
+            (3, 30, 16, None),
+            (0, 30, 16, Some(4)),
+            (1_600, 60, 64, None),
         ] {
-            let plan = plan(total, fps, cores, requested);
-            assert!(!plan.chunks.is_empty() && plan.chunks.len() <= MAX_CHUNKS);
+            let project = timeline_project(f64::from(seconds));
+            let total = seconds * fps;
+            let plan = plan(&project, total, fps, cores, requested);
+            if total == 0 {
+                assert!(plan.chunks.is_empty());
+                continue;
+            }
             assert_eq!(plan.chunks[0].start, 0);
             assert_eq!(plan.chunks.last().unwrap().end, total);
             for pair in plan.chunks.windows(2) {
                 assert_eq!(pair[0].end, pair[1].start);
-                assert!(pair[0].len().abs_diff(pair[1].len()) <= 1);
             }
             assert!(plan.threads >= 1);
+            assert!(plan.workers >= 1);
         }
     }
 
     #[test]
-    fn short_exports_stay_in_one_chunk_unless_asked() {
-        assert_eq!(plan(60 * 7, 60, 16, None).chunks.len(), 1);
-        assert_eq!(plan(60 * 8, 60, 16, None).chunks.len(), 2);
-        assert_eq!(plan(60 * 7, 60, 16, Some(3)).chunks.len(), 3);
-        assert_eq!(plan(2, 60, 16, Some(3)).chunks, vec![0..1, 1..2]);
-        assert_eq!(plan(0, 60, 16, None).chunks, vec![0..0]);
+    fn workers_and_threads_are_independent_of_chunk_units() {
+        let project = timeline_project(7.0);
+        let planned = plan(&project, 60 * 7, 60, 16, Some(3));
+        assert_eq!(planned.workers, 3);
+        assert_eq!(planned.threads, 5);
+        assert_eq!(planned.chunks.len(), 2);
+        assert_eq!(plan(&project, 60 * 7, 60, 16, None).workers, 4);
+        assert_eq!(plan(&project, 60 * 7, 60, 10, None).workers, 2);
     }
 
     #[test]

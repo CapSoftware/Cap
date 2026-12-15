@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::mp4::Mp4ExportSettings;
 
 pub(crate) const CACHE_KEY_SCHEMA: u32 = 1;
+pub(crate) const CHUNK_KEY_SCHEMA: u32 = 2;
 pub(crate) const EXPORT_PIPELINE_VERSION: u32 = 1;
 
 const SMALL_FILE_FULL_HASH_LIMIT: u64 = 1024 * 1024;
@@ -515,6 +516,27 @@ pub(crate) fn chunk_key_parts(
     hasher.update(&start_frame.to_le_bytes());
     hasher.update(&end_frame.to_le_bytes());
     hasher.update(&preroll.to_le_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+pub(crate) fn content_chunk_key_parts(
+    identity: &ExportIdentity,
+    source_digest: &[u8; 32],
+    config_value: &Value,
+    content_digest: &[u8; 32],
+    encoder_tag: &str,
+) -> String {
+    let mut hasher = Hasher::new();
+    hasher.update(b"cap-export-content-chunk-key\0");
+    hasher.update(&CHUNK_KEY_SCHEMA.to_le_bytes());
+    identity.hash(&mut hasher);
+    hasher.update(source_digest);
+    hash_json(&mut hasher, config_value);
+    hasher.update(b"content");
+    hasher.update(content_digest);
+    hasher.update(b"encoder");
+    hasher.update(&(encoder_tag.len() as u64).to_le_bytes());
+    hasher.update(encoder_tag.as_bytes());
     hasher.finalize().to_hex().to_string()
 }
 

@@ -29,6 +29,11 @@ fn ffmpeg(args: &[&str]) -> String {
 
 fn create_project(path: &Path) {
     fs::create_dir_all(path).unwrap();
+    create_display_and_audio(path, 12);
+}
+
+fn create_display_and_audio(path: &Path, seconds: u32) {
+    fs::create_dir_all(path).unwrap();
     ffmpeg(&[
         "-v",
         "error",
@@ -36,7 +41,7 @@ fn create_project(path: &Path) {
         "-f",
         "lavfi",
         "-i",
-        &format!("testsrc2=size=96x64:rate={FPS}:duration={DISPLAY_SECONDS}"),
+        &format!("testsrc2=size=96x64:rate={FPS}:duration={seconds}"),
         "-c:v",
         "libx264",
         "-preset",
@@ -54,7 +59,7 @@ fn create_project(path: &Path) {
         "-f",
         "lavfi",
         "-i",
-        &format!("sine=frequency=440:duration={DISPLAY_SECONDS}"),
+        &format!("sine=frequency=440:duration={seconds}"),
         "-c:a",
         "libvorbis",
         &path.join("audio.ogg").to_string_lossy(),
@@ -409,7 +414,10 @@ async fn turbo_chunk_cache_reuses_pre_edit_chunks_after_late_caption_edit() {
     let first_output = directory.path().join("turbo-first.mp4");
     export_turbo(&project, config.clone(), settings, &first_output).await;
     let chunks_after_first = cache_chunks(&project);
-    assert_eq!(chunks_after_first.len(), 4);
+    assert!(
+        chunks_after_first.len() >= 3,
+        "content-anchored plan should split a 12s timeline into several chunks"
+    );
     let first_chunk_bytes = chunks_after_first
         .iter()
         .map(|path| (path.clone(), fs::read(path).unwrap()))
@@ -436,8 +444,8 @@ async fn turbo_chunk_cache_reuses_pre_edit_chunks_after_late_caption_edit() {
     let chunks_after_edit = cache_chunks(&project);
     assert_eq!(
         chunks_after_edit.len(),
-        4,
-        "three chunks should be reused and the edited chunk re-encoded with boosted threads without replacing the cached chunks"
+        chunks_after_first.len(),
+        "the edited chunk is re-encoded with boosted threads without replacing cached chunks"
     );
     for (old_path, old_bytes) in &first_chunk_bytes {
         assert_eq!(&fs::read(old_path).unwrap(), old_bytes);
@@ -448,11 +456,11 @@ async fn turbo_chunk_cache_reuses_pre_edit_chunks_after_late_caption_edit() {
         .collect::<Vec<_>>();
     assert_eq!(edited_frames.len(), total as usize);
     assert!(
-        edited_frames[..270] == first_frames[..270],
+        edited_frames[..240] == first_frames[..240],
         "reused chunks changed decoded frames"
     );
     assert!(
-        edited_frames[270..] != first_frames[270..],
+        edited_frames[240..] != first_frames[240..],
         "edited chunk did not change decoded frames"
     );
 
@@ -471,4 +479,185 @@ async fn turbo_chunk_cache_reuses_pre_edit_chunks_after_late_caption_edit() {
     // the reused chunks' decoded frames rather than the whole decoded stream.
     assert_eq!(audio_md5(&edited_output), audio_md5(&fresh_output));
     assert_eq!(frame_md5(&fresh_output).lines().count(), total as usize);
+}
+
+fn plain_configuration(segments: serde_json::Value) -> ProjectConfiguration {
+    serde_json::from_value(serde_json::json!({
+        "background": {
+            "source": { "type": "color", "value": [12, 24, 48], "alpha": 255 }
+        },
+        "timeline": { "segments": segments, "zoomSegments": [] }
+    }))
+    .unwrap()
+}
+
+fn frame_lines(path: &Path) -> Vec<String> {
+    frame_md5(path)
+        .lines()
+        .map(|line| {
+            line.rsplit(", ")
+                .next()
+                .map_or_else(|| line.to_string(), ToOwned::to_owned)
+        })
+        .collect::<Vec<_>>()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn turbo_trim_leading_reuses_shifted_chunks_and_keeps_audio_in_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_display_and_audio(&project, 20);
+    let original_config = plain_configuration(
+        serde_json::json!([{ "recordingSegment": 0, "start": 0.0, "end": 20.0, "timescale": 1.0 }]),
+    );
+    let trimmed_config = plain_configuration(
+        serde_json::json!([{ "recordingSegment": 0, "start": 2.0, "end": 20.0, "timescale": 1.0 }]),
+    );
+    let settings = default_settings();
+
+    let original_output = directory.path().join("turbo-original.mp4");
+    export_turbo(
+        &project,
+        original_config.clone(),
+        settings,
+        &original_output,
+    )
+    .await;
+    let original_chunks = cache_chunks(&project);
+    assert_eq!(original_chunks.len(), 5);
+    let original_bytes = original_chunks
+        .iter()
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect::<Vec<_>>();
+    let original_frames = frame_lines(&original_output);
+
+    let trimmed_output = directory.path().join("turbo-trimmed.mp4");
+    let (path, total, _) = export_turbo(&project, trimmed_config, settings, &trimmed_output).await;
+    assert_eq!(path, trimmed_output);
+    assert_eq!(total, 540);
+
+    let chunks_after_trim = cache_chunks(&project);
+    assert_eq!(
+        chunks_after_trim.len(),
+        original_chunks.len(),
+        "the single boundary chunk is re-encoded with boosted threads and does not replace cached chunks"
+    );
+    for (old_path, old_bytes) in &original_bytes {
+        assert_eq!(&fs::read(old_path).unwrap(), old_bytes);
+    }
+
+    let trimmed_frames = frame_lines(&trimmed_output);
+    assert_eq!(trimmed_frames.len(), total as usize);
+    assert!(
+        trimmed_frames[60..] == original_frames[120..],
+        "shifted chunks did not replay the original decoded frames"
+    );
+
+    let fresh_output = directory.path().join("turbo-trimmed-fresh.mp4");
+    fs::remove_dir_all(project.join("derived")).unwrap();
+    export_turbo(
+        &project,
+        trimmed_config_for_repeat(),
+        settings,
+        &fresh_output,
+    )
+    .await;
+    assert_eq!(audio_md5(&trimmed_output), audio_md5(&fresh_output));
+    assert_eq!(frame_lines(&fresh_output).len(), total as usize);
+}
+
+fn trimmed_config_for_repeat() -> ProjectConfiguration {
+    plain_configuration(
+        serde_json::json!([{ "recordingSegment": 0, "start": 2.0, "end": 20.0, "timescale": 1.0 }]),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn turbo_delete_and_move_earlier_clip_reuse_later_content_chunks() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_display_and_audio(&project, 16);
+    let settings = default_settings();
+    let two_clips = plain_configuration(serde_json::json!([
+        { "recordingSegment": 0, "start": 0.0, "end": 8.0, "timescale": 1.0 },
+        { "recordingSegment": 0, "start": 8.0, "end": 16.0, "timescale": 1.0 }
+    ]));
+
+    let original_output = directory.path().join("turbo-two.mp4");
+    export_turbo(&project, two_clips.clone(), settings, &original_output).await;
+    let original_chunk_count = cache_chunks(&project).len();
+    let original_frames = frame_lines(&original_output);
+
+    let later_only = plain_configuration(serde_json::json!([
+        { "recordingSegment": 0, "start": 8.0, "end": 16.0, "timescale": 1.0 }
+    ]));
+    let deleted_output = directory.path().join("turbo-deleted.mp4");
+    export_turbo(&project, later_only.clone(), settings, &deleted_output).await;
+    assert_eq!(cache_chunks(&project).len(), original_chunk_count);
+    let deleted_frames = frame_lines(&deleted_output);
+    assert_eq!(deleted_frames.len(), 240);
+    assert!(
+        deleted_frames[120..240] == original_frames[360..480],
+        "later content chunks should replay after deleting an earlier clip"
+    );
+
+    let moved = plain_configuration(serde_json::json!([
+        { "recordingSegment": 0, "start": 8.0, "end": 16.0, "timescale": 1.0 },
+        { "recordingSegment": 0, "start": 0.0, "end": 8.0, "timescale": 1.0 }
+    ]));
+    let moved_output = directory.path().join("turbo-moved.mp4");
+    export_turbo(&project, moved, settings, &moved_output).await;
+    let moved_frames = frame_lines(&moved_output);
+    assert_eq!(moved_frames.len(), 480);
+    assert!(
+        moved_frames[120..240] == original_frames[360..480],
+        "the moved later clip keeps its interior chunk bytes"
+    );
+    assert!(
+        moved_frames[360..480] == original_frames[120..240],
+        "the moved earlier clip keeps its interior chunk bytes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn turbo_corrupt_shifted_chunk_falls_back_to_encoding_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_display_and_audio(&project, 20);
+    let settings = default_settings();
+    let original_config = plain_configuration(
+        serde_json::json!([{ "recordingSegment": 0, "start": 0.0, "end": 20.0, "timescale": 1.0 }]),
+    );
+    let original_output = directory.path().join("turbo-original.mp4");
+    export_turbo(&project, original_config, settings, &original_output).await;
+
+    let chunks = cache_chunks(&project);
+    let middle = &chunks[2];
+    fs::write(middle, b"corrupted spool").unwrap();
+
+    let trimmed_config = plain_configuration(
+        serde_json::json!([{ "recordingSegment": 0, "start": 2.0, "end": 20.0, "timescale": 1.0 }]),
+    );
+    let trimmed_output = directory.path().join("turbo-trimmed-corrupt.mp4");
+    let (_, total, _) =
+        export_turbo(&project, trimmed_config.clone(), settings, &trimmed_output).await;
+    assert_eq!(total, 540);
+    assert_eq!(frame_lines(&trimmed_output).len(), total as usize);
+    assert_ne!(
+        audio_md5(&trimmed_output),
+        audio_md5(&original_output),
+        "the trimmed export must start at the trimmed audio position"
+    );
+
+    let fresh_output = directory.path().join("turbo-trimmed-corrupt-fresh.mp4");
+    fs::remove_dir_all(project.join("derived")).unwrap();
+    export_turbo(&project, trimmed_config, settings, &fresh_output).await;
+    assert_eq!(
+        audio_md5(&trimmed_output),
+        audio_md5(&fresh_output),
+        "a re-encoded chunk must not disturb audio sync"
+    );
 }
