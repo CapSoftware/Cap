@@ -5730,6 +5730,7 @@ fn recovery_file_identity(
     }
     #[cfg(windows)]
     {
+        let _ = metadata;
         let file = std::fs::File::open(path)?;
         Ok(SalvageDirectory::identity(&file)?)
     }
