@@ -40,6 +40,9 @@
 #include "denoise.h"
 #include "celt_lpc.h"
 #include "math.h"
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 static void find_best_pitch(opus_val32 *xcorr, opus_val16 *y, int len,
                             int max_pitch, int *best_pitch
@@ -237,6 +240,38 @@ void rnn_pitch_xcorr(const opus_val16 *_x, const opus_val16 *_y,
    return maxcorr;
 #endif
 
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON)) && defined(__ARM_FEATURE_FMA)
+   int i = 0;
+   for (; i + 16 <= max_pitch; i += 16)
+   {
+      float32x4_t s0 = vdupq_n_f32(0);
+      float32x4_t s1 = vdupq_n_f32(0);
+      float32x4_t s2 = vdupq_n_f32(0);
+      float32x4_t s3 = vdupq_n_f32(0);
+      int j;
+      for (j = 0; j < len; j++)
+      {
+         float32x4_t xv = vdupq_n_f32(_x[j]);
+         s0 = vfmaq_f32(s0, xv, vld1q_f32(_y + i + j));
+         s1 = vfmaq_f32(s1, xv, vld1q_f32(_y + i + j + 4));
+         s2 = vfmaq_f32(s2, xv, vld1q_f32(_y + i + j + 8));
+         s3 = vfmaq_f32(s3, xv, vld1q_f32(_y + i + j + 12));
+      }
+      vst1q_f32(xcorr + i, s0);
+      vst1q_f32(xcorr + i + 4, s1);
+      vst1q_f32(xcorr + i + 8, s2);
+      vst1q_f32(xcorr + i + 12, s3);
+   }
+   for (; i + 4 <= max_pitch; i += 4)
+   {
+      float32x4_t s0 = vdupq_n_f32(0);
+      int j;
+      for (j = 0; j < len; j++)
+         s0 = vfmaq_f32(s0, vdupq_n_f32(_x[j]), vld1q_f32(_y + i + j));
+      vst1q_f32(xcorr + i, s0);
+   }
+   for (; i < max_pitch; i++)
+      xcorr[i] = celt_inner_prod(_x, _y + i, len);
 #else /* Unrolled version of the pitch correlation -- runs faster on x86 and ARM */
    int i;
    /*The EDSP version requires that max_pitch is at least 1, and that _x is
@@ -340,25 +375,73 @@ void rnn_pitch_search(const opus_val16 *x_lp, opus_val16 *y,
    /* Finer search with 2x decimation */
 #ifdef FIXED_POINT
    maxcorr=1;
-#endif
    for (i=0;i<max_pitch>>1;i++)
    {
       opus_val32 sum;
       xcorr[i] = 0;
       if (abs(i-2*best_pitch[0])>2 && abs(i-2*best_pitch[1])>2)
          continue;
-#ifdef FIXED_POINT
       sum = 0;
       for (j=0;j<len>>1;j++)
          sum += SHR32(MULT16_16(x_lp[j],y[i+j]), shift);
-#else
-      sum = celt_inner_prod(x_lp, y+i, len>>1);
-#endif
       xcorr[i] = MAX32(-1, sum);
-#ifdef FIXED_POINT
       maxcorr = MAX32(maxcorr, sum);
-#endif
    }
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON)) && defined(__ARM_FEATURE_FMA)
+   {
+      int n = len>>1;
+      int hp = max_pitch>>1;
+      int c0 = 2*best_pitch[0];
+      int c1 = 2*best_pitch[1];
+      i = 0;
+      while (i < hp)
+      {
+         if (abs(i-c0)>2 && abs(i-c1)>2)
+         {
+            xcorr[i] = 0;
+            i++;
+            continue;
+         }
+         {
+            int base = i;
+            int lags[4];
+            int cnt = 0;
+            while (cnt < 4 && i < hp && (abs(i-c0)<=2 || abs(i-c1)<=2))
+            {
+               lags[cnt++] = i;
+               i++;
+            }
+            if (cnt == 4)
+            {
+               float32x4_t acc = vdupq_n_f32(0);
+               for (j=0;j<n;j++)
+                  acc = vfmaq_f32(acc, vdupq_n_f32(x_lp[j]), vld1q_f32(y + base + j));
+               vst1q_f32(xcorr + base, acc);
+               for (j=0;j<4;j++)
+                  if (xcorr[base+j] < -1) xcorr[base+j] = -1;
+            } else
+            {
+               int k;
+               for (k=0;k<cnt;k++)
+               {
+                  opus_val32 sum = celt_inner_prod(x_lp, y+lags[k], n);
+                  xcorr[lags[k]] = MAX32(-1, sum);
+               }
+            }
+         }
+      }
+   }
+#else
+   for (i=0;i<max_pitch>>1;i++)
+   {
+      opus_val32 sum;
+      xcorr[i] = 0;
+      if (abs(i-2*best_pitch[0])>2 && abs(i-2*best_pitch[1])>2)
+         continue;
+      sum = celt_inner_prod(x_lp, y+i, len>>1);
+      xcorr[i] = MAX32(-1, sum);
+   }
+#endif
    find_best_pitch(xcorr, y, len>>1, max_pitch>>1, best_pitch
 #ifdef FIXED_POINT
                    , shift+1, maxcorr

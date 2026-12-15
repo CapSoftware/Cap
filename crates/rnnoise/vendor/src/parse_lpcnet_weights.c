@@ -172,6 +172,27 @@ int linear_init(LinearLayer *layer, const WeightArray *arrays,
   }
   layer->nb_inputs = nb_inputs;
   layer->nb_outputs = nb_outputs;
+  layer->dense_seq = 0;
+  if (layer->weights_idx != NULL && layer->weights != NULL && nb_inputs % 8 == 0 && nb_outputs % 8 == 0) {
+    int colblocks = nb_inputs / 4;
+    int rowblocks = nb_outputs / 8;
+    const int *idx = layer->weights_idx;
+    int dense = 1;
+    for (int rb = 0; rb < rowblocks && dense; rb++) {
+      if (idx[0] != colblocks) {
+        dense = 0;
+        break;
+      }
+      for (int cb = 0; cb < colblocks; cb++) {
+        if (idx[1 + cb] != cb * 4) {
+          dense = 0;
+          break;
+        }
+      }
+      idx += 1 + colblocks;
+    }
+    layer->dense_seq = dense;
+  }
   return 0;
 }
 

@@ -432,6 +432,72 @@ static inline void cgemv8x4(float *_out, const opus_int8 *w, const float *scale,
    }
 }
 
+static inline void dense_cgemv8x4(float *_out, const opus_int8 *w, const float *scale, int rows, int cols, const float *_x)
+{
+   int i, j;
+   opus_int32 x_int[MAX_INPUTS/4];
+   opus_int8 *x = (opus_int8*) x_int;
+   const float32x4_t const127 = vdupq_n_f32(127.);
+   int colblocks = cols >> 2;
+   for (i=0;i<cols;i+=8) {
+      int32x4_t xi0, xi4;
+      int16x8_t x_short;
+      xi0 = vcvtnq_s32_f32(vmulq_f32(const127, vld1q_f32(&_x[i])));
+      xi4 = vcvtnq_s32_f32(vmulq_f32(const127, vld1q_f32(&_x[i+4])));
+      x_short = vcombine_s16(vmovn_s32(xi0), vmovn_s32(xi4));
+      vst1_s8(&x[i], vmovn_s16(x_short));
+   }
+   i = 0;
+   for (; i + 32 <= rows; i += 32)
+   {
+      int32x4_t a0l = vdupq_n_s32(0), a0h = vdupq_n_s32(0);
+      int32x4_t a1l = vdupq_n_s32(0), a1h = vdupq_n_s32(0);
+      int32x4_t a2l = vdupq_n_s32(0), a2h = vdupq_n_s32(0);
+      int32x4_t a3l = vdupq_n_s32(0), a3h = vdupq_n_s32(0);
+      const opus_int8 *w0 = w;
+      const opus_int8 *w1 = w0 + colblocks * 32;
+      const opus_int8 *w2 = w1 + colblocks * 32;
+      const opus_int8 *w3 = w2 + colblocks * 32;
+      for (j = 0; j < colblocks; j++)
+      {
+         int8x16_t xv = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t*)(const void*)(x + 4 * j)));
+         a0l = vdotprod(a0l, vld1q_s8(w0), xv);
+         a0h = vdotprod(a0h, vld1q_s8(w0 + 16), xv);
+         a1l = vdotprod(a1l, vld1q_s8(w1), xv);
+         a1h = vdotprod(a1h, vld1q_s8(w1 + 16), xv);
+         a2l = vdotprod(a2l, vld1q_s8(w2), xv);
+         a2h = vdotprod(a2h, vld1q_s8(w2 + 16), xv);
+         a3l = vdotprod(a3l, vld1q_s8(w3), xv);
+         a3h = vdotprod(a3h, vld1q_s8(w3 + 16), xv);
+         w0 += 32; w1 += 32; w2 += 32; w3 += 32;
+      }
+      vst1q_f32(&_out[i], vmulq_f32(vld1q_f32(&scale[i]), vcvtq_f32_s32(a0l)));
+      vst1q_f32(&_out[i+4], vmulq_f32(vld1q_f32(&scale[i+4]), vcvtq_f32_s32(a0h)));
+      vst1q_f32(&_out[i+8], vmulq_f32(vld1q_f32(&scale[i+8]), vcvtq_f32_s32(a1l)));
+      vst1q_f32(&_out[i+12], vmulq_f32(vld1q_f32(&scale[i+12]), vcvtq_f32_s32(a1h)));
+      vst1q_f32(&_out[i+16], vmulq_f32(vld1q_f32(&scale[i+16]), vcvtq_f32_s32(a2l)));
+      vst1q_f32(&_out[i+20], vmulq_f32(vld1q_f32(&scale[i+20]), vcvtq_f32_s32(a2h)));
+      vst1q_f32(&_out[i+24], vmulq_f32(vld1q_f32(&scale[i+24]), vcvtq_f32_s32(a3l)));
+      vst1q_f32(&_out[i+28], vmulq_f32(vld1q_f32(&scale[i+28]), vcvtq_f32_s32(a3h)));
+      w = w3;
+   }
+   for (; i + 8 <= rows; i += 8)
+   {
+      int32x4_t al = vdupq_n_s32(0), ah = vdupq_n_s32(0);
+      const opus_int8 *wp = w;
+      for (j = 0; j < colblocks; j++)
+      {
+         int8x16_t xv = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t*)(const void*)(x + 4 * j)));
+         al = vdotprod(al, vld1q_s8(wp), xv);
+         ah = vdotprod(ah, vld1q_s8(wp + 16), xv);
+         wp += 32;
+      }
+      vst1q_f32(&_out[i], vmulq_f32(vld1q_f32(&scale[i]), vcvtq_f32_s32(al)));
+      vst1q_f32(&_out[i+4], vmulq_f32(vld1q_f32(&scale[i+4]), vcvtq_f32_s32(ah)));
+      w = wp;
+   }
+}
+
 static inline void sparse_cgemv8x4(float *_out, const opus_int8 *w, const int *idx, const float *scale, int rows, int cols, const float *_x)
 {
    int i, j;

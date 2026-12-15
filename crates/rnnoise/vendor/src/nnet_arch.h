@@ -139,6 +139,10 @@ void RTCD_SUF(compute_linear_) (const LinearLayer *linear, float *out, const flo
      if (linear->weights_idx != NULL) sparse_sgemv8x4(out, linear->float_weights, linear->weights_idx, N, in);
      else sgemv(out, linear->float_weights, N, M, N, in);
    } else if (linear->weights != NULL) {
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+     if (linear->dense_seq) dense_cgemv8x4(out, linear->weights, linear->scale, N, M, in);
+     else
+#endif
      if (linear->weights_idx != NULL) sparse_cgemv8x4(out, linear->weights, linear->weights_idx, linear->scale, N, M, in);
      else cgemv8x4(out, linear->weights, linear->scale, N, M, in);
      /* Only use SU biases on for integer matrices on SU archs. */

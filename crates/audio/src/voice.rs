@@ -151,18 +151,33 @@ impl VoiceEnhancer {
         let mut input = [0.0; FRAME];
         let mut output = [0.0; FRAME];
         let delayed = (self.next_input / FRAME % 2) * FRAME * channels;
+        let base = self.next_input * channels;
+        let slice = source
+            .sample_slice(base..base + FRAME * channels)
+            .filter(|slice| slice.len() == FRAME * channels);
         let mut speech = false;
         for (channel, state) in self.states.iter_mut().enumerate() {
-            for (index, sample) in input.iter_mut().enumerate() {
-                let value = source
-                    .sample((self.next_input + index) * channels + channel)
-                    .copied()
-                    .unwrap_or(0.0);
-                *sample = if value.is_finite() {
-                    value.clamp(-1.0, 1.0) * 32_768.0
-                } else {
-                    0.0
-                };
+            if let Some(slice) = slice {
+                for (index, slot) in input.iter_mut().enumerate() {
+                    let value = slice[index * channels + channel];
+                    *slot = if value.is_finite() {
+                        value.clamp(-1.0, 1.0) * 32_768.0
+                    } else {
+                        0.0
+                    };
+                }
+            } else {
+                for (index, sample) in input.iter_mut().enumerate() {
+                    let value = source
+                        .sample((self.next_input + index) * channels + channel)
+                        .copied()
+                        .unwrap_or(0.0);
+                    *sample = if value.is_finite() {
+                        value.clamp(-1.0, 1.0) * 32_768.0
+                    } else {
+                        0.0
+                    };
+                }
             }
             speech |= state.process_frame(&mut output, &input) > 0.6;
             for (index, (&clean, &raw)) in output.iter().zip(&input).enumerate() {
@@ -208,6 +223,10 @@ impl VoiceAudio {
 
     pub fn samples(&self) -> &[f32] {
         &self.samples
+    }
+
+    pub fn into_samples(self) -> Vec<f32> {
+        self.samples
     }
 }
 
@@ -280,6 +299,9 @@ mod tests {
         fn sample(&self, index: usize) -> Option<&f32> {
             self.data.get(index)
         }
+        fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+            self.data.get(range)
+        }
     }
 
     fn signal(frames: usize, channels: u16) -> Samples {
@@ -293,6 +315,48 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn output_bits_are_stable() {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for channels in [1, 2] {
+            let mut source = signal(96_000, channels);
+            for (index, sample) in source.data.iter_mut().enumerate() {
+                let frame = index / usize::from(channels);
+                let t = frame as f32 / 48_000.0;
+                let pitch = 140.0 + 30.0 * (t * 1.3).sin();
+                let voice: f32 = (1..6)
+                    .map(|h| (std::f32::consts::TAU * pitch * h as f32 * t).sin() / h as f32)
+                    .sum();
+                let syllables = (std::f32::consts::TAU * 4.0 * t).sin().max(0.0);
+                *sample += 0.25 * voice * syllables;
+            }
+            for profile in [
+                None,
+                Some(VoiceProfile {
+                    gain_db: 8.64,
+                    makeup_db: 4.09,
+                }),
+            ] {
+                let audio = match profile {
+                    Some(profile) => VoiceEnhancer::with_settings(channels, 0.9, profile).render(
+                        &source,
+                        0,
+                        source.sample_count(),
+                    ),
+                    None => VoiceEnhancer::new(channels).render(&source, 0, source.sample_count()),
+                };
+                for sample in audio.samples() {
+                    mix(u64::from(sample.to_bits()));
+                }
+            }
+        }
+        assert_eq!(hash, 0x6f6e_a790_0c9f_3511);
     }
 
     /// Guard sentinel A09 (scripts/verify/guards.toml): a render that does

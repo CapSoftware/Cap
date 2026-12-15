@@ -1035,15 +1035,9 @@ pub fn render_anchored_block<S: AudioSampleSource>(
                 Some(settings) => {
                     let mut voice_tone = VoiceTone::new(source.channels(), settings);
                     let toned = voice_tone.render(source, range.start, range.len());
-                    enhancer
-                        .render(&toned, block_start, count)
-                        .samples()
-                        .to_vec()
+                    enhancer.render(&toned, block_start, count).into_samples()
                 }
-                None => enhancer
-                    .render(source, block_start, count)
-                    .samples()
-                    .to_vec(),
+                None => enhancer.render(source, block_start, count).into_samples(),
             }
         }
         (Some(settings), None) => {

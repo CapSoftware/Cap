@@ -72,6 +72,7 @@ typedef struct {
   const float *scale;
   int nb_inputs;
   int nb_outputs;
+  int dense_seq;
 } LinearLayer;
 
 /* Generic sparse affine transformation. */

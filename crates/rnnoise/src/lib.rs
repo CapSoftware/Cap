@@ -92,6 +92,44 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_voice_output_bits_stay_stable() {
+        let period = 100usize;
+        let patterns: Vec<[f32; FRAME_SIZE]> = (0..period)
+            .map(|frame| {
+                std::array::from_fn(|sample| {
+                    let t = (frame * FRAME_SIZE + sample) as f64 / 48_000.0;
+                    let pitch = 150.0 + 35.0 * (t * 2.1).sin();
+                    let envelope = ((t * 2.3).sin() * 0.5 + 0.5).powi(2);
+                    let voice = (t * std::f64::consts::TAU * pitch).sin() * 0.32
+                        + (t * std::f64::consts::TAU * pitch * 2.0).sin() * 0.12
+                        + (t * std::f64::consts::TAU * pitch * 3.0).sin() * 0.06;
+                    ((voice * envelope * 0.7) as f32) * 24_000.0
+                })
+            })
+            .collect();
+        for (channels, expected) in [
+            (1usize, 0xcbea_c73b_0d47_6005_u64),
+            (2, 0xd932_2740_d932_2740),
+        ] {
+            let mut states: Vec<DenoiseState> =
+                (0..channels).map(|_| DenoiseState::new()).collect();
+            let mut out = [[0.0_f32; FRAME_SIZE]; 2];
+            let mut acc = 0_u64;
+            for frame in 0..500 {
+                let input = &patterns[frame % period];
+                for ch in 0..channels {
+                    let probability = states[ch].process_frame(&mut out[ch], input);
+                    acc = acc.wrapping_add(probability.to_bits() as u64);
+                    for sample in out[ch] {
+                        acc = acc.rotate_left(5).wrapping_add(sample.to_bits() as u64);
+                    }
+                }
+            }
+            assert_eq!(acc, expected);
+        }
+    }
+
+    #[test]
     fn bundled_model_is_aligned_and_handles_silence() {
         assert_eq!(MODEL.0.as_ptr() as usize % 64, 0);
         let mut state = DenoiseState::new();
