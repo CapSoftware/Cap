@@ -1296,6 +1296,9 @@ impl Render for PreviewFrameView {
                     let editor = editor.clone();
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
+                            if let Some(transport) = &editor.transport {
+                                transport.set_resolution(editor.preview_resolution());
+                            }
                             editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
                         });
                     });
@@ -2341,7 +2344,7 @@ pub struct EditorWindow {
     pub(crate) last_shape_kind: cap_project::ShapeKind,
     pub(crate) shape_clipboard: Vec<cap_project::ShapeSegment>,
 
-    preview_quality: crate::store::EditorPreviewQuality,
+    pub(crate) preview_quality: crate::store::EditorPreviewQuality,
     preview_speed: cap_editor::PreviewSpeed,
     /// The transport's Enhance toggle: the paused preview shows the enhanced
     /// frame. Never saved with the project.
@@ -3171,7 +3174,17 @@ impl EditorWindow {
     }
 
     pub(crate) fn preview_resolution(&self) -> XY<u32> {
-        preview_resolution(self.preview_quality)
+        let quality = preview_resolution(self.preview_quality);
+        match self.preview_canvas_px.get() {
+            Some([width, height])
+                if width > 0
+                    && height > 0
+                    && self.preview_quality != crate::store::EditorPreviewQuality::Quarter =>
+            {
+                XY::new(quality.x.min(width), quality.y.min(height))
+            }
+            _ => quality,
+        }
     }
 
     /// The transport's own play toggle, reachable from the crop dialog's open
