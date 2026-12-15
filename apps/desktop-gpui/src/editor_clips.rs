@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -467,8 +467,16 @@ struct ClipCardBounds {
     bounds: Bounds<Pixels>,
 }
 
-/// `MAX_THUMBNAIL_LOADS` (`:93`).
-const MAX_THUMBNAIL_LOADS: usize = 2;
+struct ThumbnailRequest {
+    key: ThumbKey,
+    start: f64,
+    display_path: Option<PathBuf>,
+}
+
+struct ThumbnailBatchWorker {
+    pending: Mutex<Vec<ThumbnailRequest>>,
+    cancelled: AtomicBool,
+}
 
 /// A live card drag: armed on mouse-down, activated past the 5px threshold.
 pub(crate) struct ClipDrag {
@@ -504,7 +512,7 @@ pub(crate) struct ClipsState {
     card_bounds: Rc<RefCell<Vec<ClipCardBounds>>>,
     scroll: UniformListScrollHandle,
     thumbs: HashMap<ThumbKey, ClipThumb>,
-    thumbs_inflight: usize,
+    thumb_worker: Option<Arc<ThumbnailBatchWorker>>,
 }
 
 impl Default for ClipsState {
@@ -523,7 +531,7 @@ impl Default for ClipsState {
             card_bounds: Rc::new(RefCell::new(Vec::new())),
             scroll: UniformListScrollHandle::new(),
             thumbs: HashMap::new(),
-            thumbs_inflight: 0,
+            thumb_worker: None,
         }
     }
 }
@@ -541,6 +549,19 @@ impl ClipsState {
     pub(crate) fn rename_in_progress(&self) -> Option<(usize, Entity<ui::TextInputState>)> {
         Some((self.editing?, self.rename_input.clone()?))
     }
+
+    fn cancel_thumbnails(&mut self) {
+        if let Some(worker) = self.thumb_worker.take() {
+            worker.cancelled.store(true, Ordering::Release);
+            worker
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        self.thumbs
+            .retain(|_, thumb| !matches!(thumb, ClipThumb::Loading));
+    }
 }
 
 impl Drop for ClipsState {
@@ -548,6 +569,7 @@ impl Drop for ClipsState {
         if let Some(cancelled) = &self.import_cancelled {
             cancelled.store(true, Ordering::Release);
         }
+        self.cancel_thumbnails();
     }
 }
 
@@ -602,6 +624,7 @@ impl EditorWindow {
         self.clips.import_menu = None;
         self.clips.drag = None;
         self.clips.drop_index = None;
+        self.clips.cancel_thumbnails();
         let session = RecordingSession::global(cx);
         if session.read(cx).phase == Phase::Idle
             && session.read(cx).editor_recording_target().as_ref() == Some(&self.project_path)
@@ -829,33 +852,92 @@ impl EditorWindow {
     // -- Thumbnails ------------------------------------------------------------
 
     fn request_clip_thumbnail(&mut self, key: ThumbKey, start: f64, cx: &mut Context<Self>) {
-        if self.clips.thumbs_inflight >= MAX_THUMBNAIL_LOADS || self.clips.thumbs.contains_key(&key)
-        {
+        if self.clips.thumbs.contains_key(&key) {
             return;
         }
         self.clips.thumbs.insert(key, ClipThumb::Loading);
-        self.clips.thumbs_inflight += 1;
+        let display_path = self.instance.as_ref().and_then(|instance| {
+            resolve_segment_display_path(&instance.render_constants.recording_meta, key.0).ok()
+        });
+        let request = ThumbnailRequest {
+            key,
+            start: normalize_thumbnail_time(start),
+            display_path,
+        };
+        if let Some(worker) = self.clips.thumb_worker.as_ref() {
+            worker
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(request);
+            return;
+        }
+        let worker = Arc::new(ThumbnailBatchWorker {
+            pending: Mutex::new(vec![request]),
+            cancelled: AtomicBool::new(false),
+        });
+        self.clips.thumb_worker = Some(worker.clone());
+        self.spawn_thumbnail_worker(worker, cx);
+    }
+
+    fn spawn_thumbnail_worker(&self, worker: Arc<ThumbnailBatchWorker>, cx: &mut Context<Self>) {
         let project_path = self.project_path.clone();
         cx.spawn(async move |this, cx| {
-            let decoded = cx
-                .background_executor()
-                .spawn(async move { decode_clip_thumbnail(&project_path, key.0, start) })
-                .await;
+            let (tx, rx) = flume::unbounded();
+            let bg_worker = worker.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    drain_thumbnail_queue(&project_path, &bg_worker, &tx);
+                })
+                .detach();
+
+            while let Ok((key, decoded)) = rx.recv_async().await {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        let entry = match decoded {
+                            Ok(image) => ClipThumb::Ready(image),
+                            Err(_) if worker.cancelled.load(Ordering::Acquire) => return,
+                            Err(error) => {
+                                tracing::warn!(
+                                    segment = key.0,
+                                    start_ms = key.1,
+                                    "clip thumbnail decode failed: {error}"
+                                );
+                                ClipThumb::Failed
+                            }
+                        };
+                        this.clips.thumbs.insert(key, entry);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    worker.cancelled.store(true, Ordering::Release);
+                    break;
+                }
+            }
+
             this.update(cx, |this, cx| {
-                this.clips.thumbs_inflight = this.clips.thumbs_inflight.saturating_sub(1);
-                let entry = match decoded {
-                    Ok(image) => ClipThumb::Ready(image),
-                    Err(error) => {
-                        tracing::warn!(
-                            segment = key.0,
-                            start_ms = key.1,
-                            "clip thumbnail decode failed: {error}"
-                        );
-                        ClipThumb::Failed
-                    }
-                };
-                this.clips.thumbs.insert(key, entry);
-                cx.notify();
+                let still_current = this
+                    .clips
+                    .thumb_worker
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &worker));
+                if !still_current {
+                    return;
+                }
+                let has_more = !worker
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty();
+                if has_more && !worker.cancelled.load(Ordering::Acquire) {
+                    this.spawn_thumbnail_worker(worker, cx);
+                } else {
+                    this.clips.thumb_worker = None;
+                    this.clips
+                        .thumbs
+                        .retain(|_, thumb| !matches!(thumb, ClipThumb::Loading));
+                }
             })
             .ok();
         })
@@ -2198,220 +2280,665 @@ fn show_append_error(message: &str) {
 /// 96px cards at 2x (`w-24` at `ClipsSidebar.tsx:881`).
 const THUMB_MAX_WIDTH: u32 = 192;
 const SEEK_DECODE_PACKET_LIMIT: usize = 4096;
+const THUMB_DECODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const FORWARD_STEP_FALLBACK_US: i64 = 350_000;
 
-fn decode_clip_thumbnail(
-    project_path: &Path,
+fn normalize_thumbnail_time(time: f64) -> f64 {
+    if time.is_finite() {
+        time.max(0.0)
+    } else if time.is_sign_positive() {
+        f64::MAX
+    } else {
+        0.0
+    }
+}
+
+fn resolve_segment_display_path(
+    meta: &RecordingMeta,
     recording_segment: u32,
-    time: f64,
-) -> Result<Arc<RenderImage>, String> {
-    let meta = RecordingMeta::load_for_project(project_path)
-        .map_err(|error| format!("Failed to load recording meta: {error}"))?;
+) -> Result<PathBuf, String> {
     let RecordingMetaInner::Studio(studio) = &meta.inner else {
         return Err("Clip thumbnails are only available for studio recordings".to_string());
     };
-    let display_path = match studio.as_ref() {
-        StudioRecordingMeta::SingleSegment { segment } => meta.path(&segment.display.path),
+    match studio.as_ref() {
+        StudioRecordingMeta::SingleSegment { segment } => Ok(meta.path(&segment.display.path)),
         StudioRecordingMeta::MultipleSegments { inner } => {
             let segment = inner
                 .segments
                 .get(recording_segment as usize)
                 .ok_or_else(|| format!("Recording segment {recording_segment} not found"))?;
-            meta.path(&segment.display.path)
+            Ok(meta.path(&segment.display.path))
         }
+    }
+}
+
+fn thumbnail_batch_parallelism(request_count: usize, cpus: usize) -> (usize, i32) {
+    let cpus = cpus.max(1);
+    if request_count <= 1 {
+        return (1, cpus.clamp(1, 4) as i32);
+    }
+    let workers = (cpus / 2).clamp(1, 4).min(request_count);
+    let threads_per_worker = (cpus / workers).clamp(1, 4) as i32;
+    (workers, threads_per_worker)
+}
+
+fn configure_thumbnail_decoder_threading(
+    context: &mut ffmpeg::codec::context::Context,
+    thread_count: i32,
+) {
+    let thread_count = thread_count.max(1);
+    let thread_type = if thread_count > 1 {
+        ffmpeg::ffi::FF_THREAD_FRAME | ffmpeg::ffi::FF_THREAD_SLICE
+    } else {
+        0
     };
-    decode_thumbnail_frame(&display_path, time.max(0.0))
+    unsafe {
+        let codec_ctx = context.as_mut_ptr();
+        if !codec_ctx.is_null() {
+            (*codec_ctx).thread_count = thread_count;
+            (*codec_ctx).thread_type = thread_type;
+        }
+    }
 }
 
+fn drain_thumbnail_queue(
+    project_path: &Path,
+    worker: &ThumbnailBatchWorker,
+    tx: &flume::Sender<(ThumbKey, Result<Arc<RenderImage>, String>)>,
+) {
+    let mut fallback_meta: Option<Result<RecordingMeta, String>> = None;
+
+    loop {
+        if worker.cancelled.load(Ordering::Acquire) {
+            break;
+        }
+
+        let batch = {
+            let mut pending = worker
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pending.is_empty() {
+                break;
+            }
+            std::mem::take(&mut *pending)
+        };
+
+        let mut resolved: Vec<(ThumbKey, f64, PathBuf)> = Vec::with_capacity(batch.len());
+        for request in batch {
+            let path_result = match request.display_path {
+                Some(path) => Ok(path),
+                None => {
+                    let meta = fallback_meta.get_or_insert_with(|| {
+                        RecordingMeta::load_for_project(project_path)
+                            .map_err(|error| format!("Failed to load recording meta: {error}"))
+                    });
+                    match meta {
+                        Ok(meta) => resolve_segment_display_path(meta, request.key.0),
+                        Err(err) => Err(err.clone()),
+                    }
+                }
+            };
+            match path_result {
+                Ok(path) => resolved.push((request.key, request.start, path)),
+                Err(error) => {
+                    if tx.send((request.key, Err(error))).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if resolved.is_empty() {
+            continue;
+        }
+
+        resolved.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.total_cmp(&b.1)));
+
+        let cpus = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4);
+        let (worker_count, threads_per_worker) = thumbnail_batch_parallelism(resolved.len(), cpus);
+
+        if worker_count <= 1 {
+            decode_thumbnail_chunk(&resolved, threads_per_worker, &worker.cancelled, tx);
+        } else {
+            let chunk_size = resolved.len().div_ceil(worker_count);
+            std::thread::scope(|scope| {
+                let mut chunks = resolved.chunks(chunk_size);
+                let first = chunks.next();
+                for chunk in chunks {
+                    scope.spawn(move || {
+                        decode_thumbnail_chunk(chunk, threads_per_worker, &worker.cancelled, tx);
+                    });
+                }
+                if let Some(chunk) = first {
+                    decode_thumbnail_chunk(chunk, threads_per_worker, &worker.cancelled, tx);
+                }
+            });
+        }
+    }
+}
+
+fn decode_thumbnail_chunk(
+    chunk: &[(ThumbKey, f64, PathBuf)],
+    threads: i32,
+    cancelled: &AtomicBool,
+    tx: &flume::Sender<(ThumbKey, Result<Arc<RenderImage>, String>)>,
+) {
+    let mut session: Option<ThumbnailDecoderSession> = None;
+
+    for (key, start, display_path) in chunk {
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        if session
+            .as_ref()
+            .is_none_or(|active| active.path() != display_path.as_path())
+        {
+            session = None;
+            match ThumbnailDecoderSession::open(display_path, threads) {
+                Ok(opened) => session = Some(opened),
+                Err(error) => {
+                    if tx.send((*key, Err(error))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let decoded = session
+            .as_mut()
+            .expect("session initialized")
+            .decode_at(*start);
+        if decoded.is_err() {
+            session = None;
+        }
+        if tx.send((*key, decoded)).is_err() {
+            break;
+        }
+    }
+}
+
+enum DrainFramesOutcome {
+    Continue,
+    ReachedTarget,
+    Eof,
+}
+
+struct ThumbnailDecoderSession {
+    path: PathBuf,
+    ictx: ffmpeg::format::context::Input,
+    stream_index: usize,
+    stream_time_base: ffmpeg::Rational,
+    stream_start: i64,
+    decoder: ffmpeg::decoder::Video,
+    scaler: ffmpeg::software::scaling::Context,
+    frame: ffmpeg::frame::Video,
+    decoded: ffmpeg::frame::Video,
+    bgra_frame: ffmpeg::frame::Video,
+    last_frame_pts: Option<i64>,
+    prev_frame_pts: Option<i64>,
+    current_gop_kf_ts: Option<i64>,
+    at_stream_start: bool,
+    eof_sent: bool,
+    eof_drained: bool,
+    needs_seek: bool,
+}
+
+impl ThumbnailDecoderSession {
+    fn open(input: &Path, thread_count: i32) -> Result<Self, String> {
+        let ictx =
+            ffmpeg::format::input(input).map_err(|e| format!("Failed to open video: {e}"))?;
+
+        let stream = ictx
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .ok_or("No video stream found")?;
+        let stream_index = stream.index();
+        let stream_time_base = stream.time_base();
+        let stream_start = match stream.start_time() {
+            ffmpeg::ffi::AV_NOPTS_VALUE => 0,
+            timestamp => timestamp,
+        };
+
+        let mut context = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .map_err(|e| e.to_string())?;
+        configure_thumbnail_decoder_threading(&mut context, thread_count);
+        let decoder = context.decoder().video().map_err(|e| e.to_string())?;
+
+        let src_width = decoder.width();
+        let src_height = decoder.height();
+        if src_width == 0 || src_height == 0 {
+            return Err("Invalid video dimensions".to_string());
+        }
+
+        let scale = (THUMB_MAX_WIDTH as f32 / src_width as f32).min(1.0);
+        let target_width = ((src_width as f32 * scale).round() as u32).max(1);
+        let target_height = ((src_height as f32 * scale).round() as u32).max(1);
+
+        // Straight to BGRA: gpui's sprite atlas wants BGRA bytes, the same reason
+        // `decode_poster` channel-swaps its RGBA (`editor_window.rs:423-443`).
+        let scaler = ffmpeg::software::scaling::context::Context::get(
+            decoder.format(),
+            src_width,
+            src_height,
+            ffmpeg::format::Pixel::BGRA,
+            target_width,
+            target_height,
+            ffmpeg::software::scaling::flag::Flags::BILINEAR,
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            path: input.to_path_buf(),
+            ictx,
+            stream_index,
+            stream_time_base,
+            stream_start,
+            decoder,
+            scaler,
+            frame: ffmpeg::frame::Video::empty(),
+            decoded: ffmpeg::frame::Video::empty(),
+            bgra_frame: ffmpeg::frame::Video::empty(),
+            last_frame_pts: None,
+            prev_frame_pts: None,
+            current_gop_kf_ts: None,
+            at_stream_start: true,
+            eof_sent: false,
+            eof_drained: false,
+            needs_seek: false,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn preceding_keyframe_timestamp(&self, target_timestamp: i64) -> Option<i64> {
+        let stream = self.ictx.stream(self.stream_index)?;
+        let entry = unsafe {
+            ffmpeg::ffi::avformat_index_get_entry_from_timestamp(
+                stream.as_ptr().cast_mut(),
+                target_timestamp,
+                ffmpeg::ffi::AVSEEK_FLAG_BACKWARD,
+            )
+        };
+        if entry.is_null() {
+            return None;
+        }
+        let timestamp = unsafe { (*entry).timestamp };
+        (timestamp != ffmpeg::ffi::AV_NOPTS_VALUE).then_some(timestamp)
+    }
+
+    fn can_forward_step(
+        &self,
+        last_pts: i64,
+        target_timestamp: i64,
+        target_kf_ts: Option<i64>,
+    ) -> bool {
+        use ffmpeg::rescale::Rescale;
+
+        if self.needs_seek || self.eof_sent || target_timestamp <= last_pts {
+            return false;
+        }
+        if let (Some(current_kf), Some(target_kf)) = (self.current_gop_kf_ts, target_kf_ts) {
+            return target_kf == current_kf;
+        }
+        let fallback_window =
+            FORWARD_STEP_FALLBACK_US.rescale((1, 1_000_000), self.stream_time_base);
+        fallback_window != ffmpeg::ffi::AV_NOPTS_VALUE
+            && target_timestamp.saturating_sub(last_pts) <= fallback_window
+    }
+
+    fn invalidate_position(&mut self) {
+        self.last_frame_pts = None;
+        self.prev_frame_pts = None;
+        self.current_gop_kf_ts = None;
+        self.at_stream_start = false;
+        self.eof_sent = false;
+        self.eof_drained = false;
+        self.needs_seek = true;
+    }
+
+    fn drain_decoder_frames(
+        &mut self,
+        target_timestamp: i64,
+        got_frame: &mut bool,
+        packets_tried: usize,
+        packet_limit: usize,
+        decode_started: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> Result<DrainFramesOutcome, String> {
+        loop {
+            if decode_started.elapsed() >= timeout {
+                self.invalidate_position();
+                return Err("Thumbnail decode time budget exhausted".to_string());
+            }
+            match self.decoder.receive_frame(&mut self.decoded) {
+                Ok(()) => {
+                    self.prev_frame_pts = self.last_frame_pts;
+                    std::mem::swap(&mut self.frame, &mut self.decoded);
+                    self.last_frame_pts = thumbnail_frame_timestamp(&self.frame);
+                    *got_frame = true;
+                    if thumbnail_frame_reaches_target(&self.frame, target_timestamp) {
+                        return Ok(DrainFramesOutcome::ReachedTarget);
+                    }
+                }
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {
+                    return Ok(DrainFramesOutcome::Continue);
+                }
+                Err(ffmpeg::Error::Eof) => {
+                    self.eof_drained = true;
+                    return Ok(DrainFramesOutcome::Eof);
+                }
+                Err(e) => {
+                    if packets_tried >= packet_limit {
+                        self.invalidate_position();
+                        return Err(format!("Failed to decode frame: {e}"));
+                    }
+                    return Ok(DrainFramesOutcome::Continue);
+                }
+            }
+        }
+    }
+
+    fn render_current_frame(&mut self) -> Result<Arc<RenderImage>, String> {
+        self.scaler
+            .run(&self.frame, &mut self.bgra_frame)
+            .map_err(|e| e.to_string())?;
+
+        let width = self.bgra_frame.width() as usize;
+        let height = self.bgra_frame.height() as usize;
+        let src_stride = self.bgra_frame.stride(0);
+        let dst_stride = width
+            .checked_mul(4)
+            .ok_or_else(|| "Thumbnail dimensions overflowed stride".to_string())?;
+        if src_stride < dst_stride {
+            return Err(format!(
+                "Unexpected BGRA stride: src_stride={src_stride}, expected >= {dst_stride}"
+            ));
+        }
+        let buffer = cap_gpui_kernels::frame::copy_rows(
+            self.bgra_frame.data(0),
+            dst_stride,
+            src_stride,
+            height,
+            false,
+        )
+        .ok_or_else(|| "Failed to build thumbnail image".to_string())?;
+
+        let image = image::RgbaImage::from_raw(width as u32, height as u32, buffer)
+            .ok_or("Failed to build thumbnail image")?;
+        Ok(Arc::new(RenderImage::new(smallvec::smallvec![
+            image::Frame::new(image)
+        ])))
+    }
+
+    fn decode_at(&mut self, time: f64) -> Result<Arc<RenderImage>, String> {
+        self.decode_at_with_budget(time, SEEK_DECODE_PACKET_LIMIT, THUMB_DECODE_TIMEOUT)
+    }
+
+    fn decode_at_with_budget(
+        &mut self,
+        time: f64,
+        packet_limit: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Arc<RenderImage>, String> {
+        use ffmpeg::rescale::{Rescale, TIME_BASE};
+
+        let decode_started = std::time::Instant::now();
+        let time = normalize_thumbnail_time(time);
+        let position_us = (time * 1_000_000.0).min(i64::MAX as f64) as i64;
+        let rescaled_target = position_us.rescale((1, 1_000_000), self.stream_time_base);
+        let target_timestamp = if rescaled_target == ffmpeg::ffi::AV_NOPTS_VALUE {
+            i64::MAX
+        } else {
+            rescaled_target.saturating_add(self.stream_start)
+        };
+        let seek_target = match target_timestamp.rescale(self.stream_time_base, TIME_BASE) {
+            ffmpeg::ffi::AV_NOPTS_VALUE => position_us,
+            ts => ts,
+        };
+        let seek_stream_ts = match seek_target.rescale(TIME_BASE, self.stream_time_base) {
+            ffmpeg::ffi::AV_NOPTS_VALUE => target_timestamp,
+            ts => ts,
+        };
+        let target_kf_ts = self.preceding_keyframe_timestamp(seek_stream_ts);
+
+        if !self.needs_seek
+            && let Some(last_pts) = self.last_frame_pts
+        {
+            let matches_current_frame = (target_timestamp <= last_pts
+                && (self
+                    .prev_frame_pts
+                    .is_some_and(|prev| prev < target_timestamp)
+                    || (self.at_stream_start && self.prev_frame_pts.is_none())))
+                || (self.eof_drained && target_timestamp > last_pts);
+            if matches_current_frame {
+                if decode_started.elapsed() >= timeout {
+                    return Err("Thumbnail decode time budget exhausted".to_string());
+                }
+                return self.render_current_frame();
+            }
+        }
+
+        let forward_step = self.last_frame_pts.is_some_and(|last_pts| {
+            self.can_forward_step(last_pts, target_timestamp, target_kf_ts)
+        });
+
+        let mut got_frame = forward_step;
+        let mut reached_target = false;
+        let mut decoder_finished = false;
+        let mut packets_tried = 0usize;
+
+        if !forward_step {
+            let fresh_at_zero = self.last_frame_pts.is_none()
+                && self.at_stream_start
+                && !self.needs_seek
+                && time == 0.0;
+            if fresh_at_zero {
+                self.current_gop_kf_ts = target_kf_ts;
+            } else {
+                self.decoder.flush();
+                let seek_result = self.ictx.seek(seek_target, ..seek_target).or_else(|error| {
+                    if time == 0.0 {
+                        self.ictx.seek(seek_target, ..)
+                    } else {
+                        Err(error)
+                    }
+                });
+                if let Err(e) = seek_result {
+                    self.invalidate_position();
+                    return Err(format!("Failed to seek to {position_us}us: {e}"));
+                }
+                self.last_frame_pts = None;
+                self.prev_frame_pts = None;
+                self.current_gop_kf_ts = target_kf_ts;
+                self.at_stream_start = time == 0.0;
+                self.eof_sent = false;
+                self.eof_drained = false;
+                self.needs_seek = false;
+            }
+        } else {
+            // Frame-threaded decoding buffers packets ahead of the last returned frame,
+            // so drain ready frames before pulling more packets from the demuxer.
+            match self.drain_decoder_frames(
+                target_timestamp,
+                &mut got_frame,
+                packets_tried,
+                packet_limit,
+                decode_started,
+                timeout,
+            )? {
+                DrainFramesOutcome::ReachedTarget => reached_target = true,
+                DrainFramesOutcome::Eof => decoder_finished = true,
+                DrainFramesOutcome::Continue => {}
+            }
+        }
+
+        if !reached_target && !decoder_finished {
+            'outer: loop {
+                if decode_started.elapsed() >= timeout {
+                    self.invalidate_position();
+                    return Err("Thumbnail decode time budget exhausted".to_string());
+                }
+                let mut packet = ffmpeg::Packet::empty();
+                match packet.read(&mut self.ictx) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(_) => {
+                        packets_tried += 1;
+                        if packets_tried >= packet_limit {
+                            self.invalidate_position();
+                            return Err("Thumbnail decode packet budget exhausted".to_string());
+                        }
+                        continue;
+                    }
+                }
+                if packet.stream() != self.stream_index {
+                    continue;
+                }
+
+                packets_tried += 1;
+
+                match self.decoder.send_packet(&packet) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {
+                        match self.drain_decoder_frames(
+                            target_timestamp,
+                            &mut got_frame,
+                            packets_tried,
+                            packet_limit,
+                            decode_started,
+                            timeout,
+                        )? {
+                            DrainFramesOutcome::ReachedTarget => {
+                                reached_target = true;
+                                break 'outer;
+                            }
+                            DrainFramesOutcome::Eof => {
+                                decoder_finished = true;
+                                break 'outer;
+                            }
+                            DrainFramesOutcome::Continue => {}
+                        }
+                        if self.decoder.send_packet(&packet).is_err() {
+                            if packets_tried >= packet_limit {
+                                self.invalidate_position();
+                                return Err("Thumbnail decode packet budget exhausted".to_string());
+                            }
+                            continue;
+                        }
+                    }
+                    Err(_) => {
+                        if packets_tried >= packet_limit {
+                            self.invalidate_position();
+                            return Err("Thumbnail decode packet budget exhausted".to_string());
+                        }
+                        continue;
+                    }
+                }
+
+                match self.drain_decoder_frames(
+                    target_timestamp,
+                    &mut got_frame,
+                    packets_tried,
+                    packet_limit,
+                    decode_started,
+                    timeout,
+                )? {
+                    DrainFramesOutcome::ReachedTarget => {
+                        reached_target = true;
+                        break 'outer;
+                    }
+                    DrainFramesOutcome::Eof => {
+                        decoder_finished = true;
+                        break 'outer;
+                    }
+                    DrainFramesOutcome::Continue => {}
+                }
+
+                if packets_tried >= packet_limit {
+                    self.invalidate_position();
+                    return Err("Thumbnail decode packet budget exhausted".to_string());
+                }
+            }
+        }
+
+        if !reached_target && !decoder_finished {
+            self.eof_sent = true;
+            if let Err(e) = self.decoder.send_eof() {
+                self.invalidate_position();
+                return Err(format!("Failed to flush decoder: {e}"));
+            }
+            loop {
+                if decode_started.elapsed() >= timeout {
+                    self.invalidate_position();
+                    return Err("Thumbnail decode time budget exhausted".to_string());
+                }
+                match self.decoder.receive_frame(&mut self.decoded) {
+                    Ok(()) => {
+                        self.prev_frame_pts = self.last_frame_pts;
+                        std::mem::swap(&mut self.frame, &mut self.decoded);
+                        self.last_frame_pts = thumbnail_frame_timestamp(&self.frame);
+                        got_frame = true;
+                        if thumbnail_frame_reaches_target(&self.frame, target_timestamp) {
+                            break;
+                        }
+                    }
+                    Err(ffmpeg::Error::Eof) => {
+                        self.eof_drained = true;
+                        break;
+                    }
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                    Err(e) => {
+                        self.invalidate_position();
+                        return Err(format!("Failed to flush decoder: {e}"));
+                    }
+                }
+            }
+        }
+
+        if !got_frame {
+            self.invalidate_position();
+            return Err("No decodable frames found".to_string());
+        }
+
+        self.render_current_frame()
+    }
+}
+
+#[cfg(test)]
 fn decode_thumbnail_frame(input: &Path, time: f64) -> Result<Arc<RenderImage>, String> {
-    decode_thumbnail_frame_with_budget(
-        input,
-        time,
-        SEEK_DECODE_PACKET_LIMIT,
-        std::time::Duration::from_secs(2),
-    )
+    decode_thumbnail_frame_with_budget(input, time, SEEK_DECODE_PACKET_LIMIT, THUMB_DECODE_TIMEOUT)
 }
 
+#[cfg(test)]
 fn decode_thumbnail_frame_with_budget(
     input: &Path,
     time: f64,
     packet_limit: usize,
     timeout: std::time::Duration,
 ) -> Result<Arc<RenderImage>, String> {
-    use ffmpeg::rescale::{Rescale, TIME_BASE};
-
-    let mut ictx =
-        ffmpeg::format::input(input).map_err(|e| format!("Failed to open video: {e}"))?;
-
-    let stream = ictx
-        .streams()
-        .best(ffmpeg::media::Type::Video)
-        .ok_or("No video stream found")?;
-    let stream_index = stream.index();
-    let stream_time_base = stream.time_base();
-    let stream_start = match stream.start_time() {
-        ffmpeg::ffi::AV_NOPTS_VALUE => 0,
-        timestamp => timestamp,
-    };
-    let target_timestamp = ((time * 1_000_000.0) as i64)
-        .rescale((1, 1_000_000), stream_time_base)
-        .saturating_add(stream_start);
-
-    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-        .map_err(|e| e.to_string())?
-        .decoder()
-        .video()
-        .map_err(|e| e.to_string())?;
-
-    let src_width = decoder.width();
-    let src_height = decoder.height();
-    if src_width == 0 || src_height == 0 {
-        return Err("Invalid video dimensions".to_string());
-    }
-
-    let scale = (THUMB_MAX_WIDTH as f32 / src_width as f32).min(1.0);
-    let target_width = ((src_width as f32 * scale).round() as u32).max(1);
-    let target_height = ((src_height as f32 * scale).round() as u32).max(1);
-
-    // Straight to BGRA: gpui's sprite atlas wants BGRA bytes, the same reason
-    // `decode_poster` channel-swaps its RGBA (`editor_window.rs:423-443`).
-    let mut scaler = ffmpeg::software::scaling::context::Context::get(
-        decoder.format(),
-        src_width,
-        src_height,
-        ffmpeg::format::Pixel::BGRA,
-        target_width,
-        target_height,
-        ffmpeg::software::scaling::flag::Flags::BILINEAR,
+    let cpus = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4);
+    let (_, threads) = thumbnail_batch_parallelism(1, cpus);
+    ThumbnailDecoderSession::open(input, threads)?.decode_at_with_budget(
+        time,
+        packet_limit,
+        timeout,
     )
-    .map_err(|e| e.to_string())?;
+}
 
-    if time > 0.0 {
-        let position_us = (time * 1_000_000.0) as i64;
-        let seek_target = target_timestamp.rescale(stream_time_base, TIME_BASE);
-        decoder.flush();
-        ictx.seek(seek_target, ..seek_target)
-            .map_err(|e| format!("Failed to seek to {position_us}us: {e}"))?;
-    }
-
-    let mut frame = ffmpeg::frame::Video::empty();
-    let mut decoded = ffmpeg::frame::Video::empty();
-    let mut got_frame = false;
-    let mut reached_target = false;
-    let mut decoder_finished = false;
-    let mut packets_tried = 0usize;
-    let decode_started = std::time::Instant::now();
-
-    'outer: for (packet_stream, packet) in ictx.packets() {
-        if decode_started.elapsed() >= timeout {
-            return Err("Thumbnail decode time budget exhausted".to_string());
-        }
-        if packet_stream.index() != stream_index {
-            continue;
-        }
-
-        packets_tried += 1;
-
-        if decoder.send_packet(&packet).is_err() {
-            if packets_tried >= packet_limit {
-                return Err("Thumbnail decode packet budget exhausted".to_string());
-            }
-            continue;
-        }
-
-        loop {
-            if decode_started.elapsed() >= timeout {
-                return Err("Thumbnail decode time budget exhausted".to_string());
-            }
-            match decoder.receive_frame(&mut decoded) {
-                Ok(()) => {
-                    std::mem::swap(&mut frame, &mut decoded);
-                    got_frame = true;
-                    if thumbnail_frame_reaches_target(&frame, target_timestamp) {
-                        reached_target = true;
-                        break 'outer;
-                    }
-                }
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                Err(ffmpeg::Error::Eof) => {
-                    decoder_finished = true;
-                    break 'outer;
-                }
-                Err(e) => {
-                    if packets_tried >= packet_limit {
-                        return Err(format!("Failed to decode frame: {e}"));
-                    }
-                    break;
-                }
-            }
-        }
-
-        if packets_tried >= packet_limit {
-            return Err("Thumbnail decode packet budget exhausted".to_string());
-        }
-    }
-
-    if !reached_target && !decoder_finished {
-        decoder
-            .send_eof()
-            .map_err(|e| format!("Failed to flush decoder: {e}"))?;
-        loop {
-            if decode_started.elapsed() >= timeout {
-                return Err("Thumbnail decode time budget exhausted".to_string());
-            }
-            match decoder.receive_frame(&mut decoded) {
-                Ok(()) => {
-                    std::mem::swap(&mut frame, &mut decoded);
-                    got_frame = true;
-                    if thumbnail_frame_reaches_target(&frame, target_timestamp) {
-                        break;
-                    }
-                }
-                Err(ffmpeg::Error::Eof) => break,
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                Err(e) => return Err(format!("Failed to flush decoder: {e}")),
-            }
-        }
-    }
-
-    if !got_frame {
-        return Err("No decodable frames found".to_string());
-    }
-
-    let mut bgra_frame = ffmpeg::frame::Video::empty();
-    scaler
-        .run(&frame, &mut bgra_frame)
-        .map_err(|e| e.to_string())?;
-
-    let width = bgra_frame.width() as usize;
-    let height = bgra_frame.height() as usize;
-    let src_stride = bgra_frame.stride(0);
-    let dst_stride = width * 4;
-    if src_stride < dst_stride {
-        return Err(format!(
-            "Unexpected BGRA stride: src_stride={src_stride}, expected >= {dst_stride}"
-        ));
-    }
-    let buffer = cap_gpui_kernels::frame::copy_rows(
-        bgra_frame.data(0),
-        dst_stride,
-        src_stride,
-        height,
-        false,
-    )
-    .ok_or_else(|| "Failed to build thumbnail image".to_string())?;
-
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, buffer)
-        .ok_or("Failed to build thumbnail image")?;
-    Ok(Arc::new(RenderImage::new(smallvec::smallvec![
-        image::Frame::new(image)
-    ])))
+fn thumbnail_frame_timestamp(frame: &ffmpeg::frame::Video) -> Option<i64> {
+    frame.timestamp().or_else(|| frame.pts())
 }
 
 fn thumbnail_frame_reaches_target(frame: &ffmpeg::frame::Video, target_timestamp: i64) -> bool {
-    frame
-        .timestamp()
-        .or_else(|| frame.pts())
-        .is_none_or(|timestamp| timestamp >= target_timestamp)
+    thumbnail_frame_timestamp(frame).is_none_or(|timestamp| timestamp >= target_timestamp)
 }
 
 // ---------------------------------------------------------------------------
@@ -3915,6 +4442,118 @@ mod tests {
                 decode_thumbnail_frame_with_budget(&fixture.source, 8.5, packet_limit, timeout);
             assert!(result.unwrap_err().contains(expected_error));
         }
+    }
+
+    fn decode_thumbnail_baseline_single_shot(
+        input: &Path,
+        time: f64,
+    ) -> Result<Arc<RenderImage>, String> {
+        ThumbnailDecoderSession::open(input, 1)?.decode_at(time)
+    }
+
+    #[test]
+    fn reused_thumbnail_session_matches_fresh_decode_across_seeks_and_same_gop() {
+        for bytes in [
+            include_bytes!("../tests/data/clip-thumbnail-gop.mp4").as_slice(),
+            include_bytes!("../tests/data/clip-thumbnail-long-gop.mp4").as_slice(),
+        ] {
+            let fixture = ImportFixture::new(bytes);
+            let mut session = ThumbnailDecoderSession::open(&fixture.source, 4).unwrap();
+            let timestamps = [
+                0.0, 0.0, 0.25, 0.5, 1.5, 2.5, 1.5, 0.0, 3.0, 8.5, 9.9, 10.0, 11.0, 2.5, 0.1,
+            ];
+            for time in timestamps {
+                let expected =
+                    decode_thumbnail_baseline_single_shot(&fixture.source, time).unwrap();
+                let actual = session.decode_at(time).unwrap();
+                assert_eq!(
+                    actual.as_bytes(0).unwrap(),
+                    expected.as_bytes(0).unwrap(),
+                    "reused session BGRA mismatch at {time}s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thumbnail_batch_worker_releases_file_handle_immediately_after_drain() {
+        let fixture = ImportFixture::new(include_bytes!("../tests/data/clip-thumbnail-gop.mp4"));
+        let worker = ThumbnailBatchWorker {
+            pending: Mutex::new(vec![
+                ThumbnailRequest {
+                    key: (0, 2500),
+                    start: 2.5,
+                    display_path: Some(fixture.source.clone()),
+                },
+                ThumbnailRequest {
+                    key: (0, 0),
+                    start: 0.0,
+                    display_path: Some(fixture.source.clone()),
+                },
+                ThumbnailRequest {
+                    key: (0, 1500),
+                    start: 1.5,
+                    display_path: Some(fixture.source.clone()),
+                },
+            ]),
+            cancelled: AtomicBool::new(false),
+        };
+        let (tx, rx) = flume::unbounded();
+        drain_thumbnail_queue(&fixture.project, &worker, &tx);
+        drop(tx);
+
+        let mut results: HashMap<ThumbKey, Arc<RenderImage>> = HashMap::new();
+        while let Ok((key, res)) = rx.recv() {
+            results.insert(key, res.unwrap());
+        }
+        assert_eq!(results.len(), 3);
+        for (key, time) in [((0, 0), 0.0), ((0, 1500), 1.5), ((0, 2500), 2.5)] {
+            let expected = decode_thumbnail_baseline_single_shot(&fixture.source, time).unwrap();
+            assert_eq!(
+                results[&key].as_bytes(0).unwrap(),
+                expected.as_bytes(0).unwrap()
+            );
+        }
+
+        std::fs::remove_file(&fixture.source).unwrap();
+        assert!(!fixture.source.exists());
+    }
+
+    #[test]
+    fn corrupt_truncated_and_out_of_range_thumbnails_do_not_panic() {
+        let fixture = ImportFixture::new(include_bytes!("../tests/data/clip-thumbnail-gop.mp4"));
+        let mut session = ThumbnailDecoderSession::open(&fixture.source, 4).unwrap();
+        for time in [
+            -5.0,
+            f64::NAN,
+            f64::NEG_INFINITY,
+            0.0,
+            999_999.0,
+            f64::INFINITY,
+        ] {
+            let image = session.decode_at(time).unwrap();
+            assert!(!image.as_bytes(0).unwrap().is_empty());
+        }
+
+        let corrupt = fixture.root.join("corrupt.mp4");
+        std::fs::write(&corrupt, b"not a valid mp4").unwrap();
+        assert!(ThumbnailDecoderSession::open(&corrupt, 4).is_err());
+
+        let raw = include_bytes!("../tests/data/clip-thumbnail-gop.mp4");
+        let truncated = fixture.root.join("truncated.mp4");
+        std::fs::write(&truncated, &raw[..raw.len() / 2]).unwrap();
+        let _ = ThumbnailDecoderSession::open(&truncated, 4).and_then(|mut s| s.decode_at(1.5));
+    }
+
+    #[test]
+    fn thumbnail_batch_parallelism_scales_with_batch_and_cpus() {
+        assert_eq!(thumbnail_batch_parallelism(1, 1), (1, 1));
+        assert_eq!(thumbnail_batch_parallelism(1, 16), (1, 4));
+        assert_eq!(thumbnail_batch_parallelism(8, 2), (1, 2));
+        assert_eq!(thumbnail_batch_parallelism(8, 4), (2, 2));
+        assert_eq!(thumbnail_batch_parallelism(8, 8), (4, 2));
+        assert_eq!(thumbnail_batch_parallelism(2, 16), (2, 4));
+        assert_eq!(thumbnail_batch_parallelism(20, 18), (4, 4));
     }
 
     const MP4_WITHOUT_AUDIO: &[u8] =
