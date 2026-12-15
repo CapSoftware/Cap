@@ -1012,7 +1012,7 @@ impl MultipleSegment {
             let display_dir = self.display.path.parent()?;
             let binary = display_dir.join(crate::KEYBOARD_EVENTS_FILE_NAME);
             let binary_full = meta.path(&binary);
-            if binary_full.exists() {
+            if binary_full.exists() || crate::sidecar_log::sidecar_log_path(&binary_full).exists() {
                 return Some(binary);
             }
 

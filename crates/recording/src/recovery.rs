@@ -1643,7 +1643,7 @@ impl RecoveryManager {
     }
 
     fn probe_cursor(path: &Path) -> Option<PathBuf> {
-        if path.exists() {
+        if path.exists() || cap_project::sidecar_log::sidecar_log_path(path).exists() {
             Some(path.to_path_buf())
         } else {
             None
@@ -1853,6 +1853,7 @@ impl RecoveryManager {
             );
             let staged_meta = RecordingMeta::load_for_project(&staged)
                 .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+            finalize_sidecar_logs_in_dir(&staged.join("content"))?;
             for (index, track) in legacy_omitted_tracks(&staged_meta, &staged)? {
                 let segment = staged.join(format!("content/segments/segment-{index}"));
                 for suffix in ["", ".mp4", ".m4a", ".ogg", ".mp3"] {
@@ -1894,7 +1895,8 @@ impl RecoveryManager {
                     &project.join(&segment),
                     &staged.join(&segment),
                     staging_durability,
-                )
+                )?;
+                finalize_sidecar_logs_in_dir(&staged.join(&segment))
             };
             let mut stand_ins = if purpose.stands_in_for_missing_picture(&staged_recording) {
                 Self::stand_in_for_missing_pictures(
@@ -3596,7 +3598,9 @@ impl RecoveryManager {
                 let cursor_path = segment_dir.join("cursor.json");
                 let keyboard_path = {
                     let binary = segment_dir.join(cap_project::KEYBOARD_EVENTS_FILE_NAME);
-                    if binary.exists() {
+                    if binary.exists()
+                        || cap_project::sidecar_log::sidecar_log_path(&binary).exists()
+                    {
                         binary
                     } else {
                         segment_dir.join(cap_project::LEGACY_KEYBOARD_EVENTS_FILE_NAME)
@@ -3711,12 +3715,16 @@ impl RecoveryManager {
                             None
                         }
                     },
-                    cursor: if cursor_path.exists() {
+                    cursor: if cursor_path.exists()
+                        || cap_project::sidecar_log::sidecar_log_path(&cursor_path).exists()
+                    {
                         Some(RelativePathBuf::from(format!("{segment_base}/cursor.json")))
                     } else {
                         None
                     },
-                    keyboard: if keyboard_path.exists() {
+                    keyboard: if keyboard_path.exists()
+                        || cap_project::sidecar_log::sidecar_log_path(&keyboard_path).exists()
+                    {
                         keyboard_path.file_name().map(|file_name| {
                             RelativePathBuf::from(format!(
                                 "{segment_base}/{}",
@@ -4223,6 +4231,55 @@ fn later_recording_segment_has_media(track_dir: &Path, recover_complete_prefixes
 /// `recover_complete_prefixes` matches the pending-fragment rescue that runs
 /// after validation, so a torn tail is only skipped when nothing it would
 /// rescue follows.
+fn finalize_sidecar_logs_in_dir(dir: &Path) -> Result<(), RecoveryError> {
+    let mut directories = vec![dir.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                directories.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let canonical_name = match name.as_str() {
+                "cursor.json.log" => "cursor.json",
+                "keyboard.bin.log" => cap_project::KEYBOARD_EVENTS_FILE_NAME,
+                _ => continue,
+            };
+            let log_path = entry.path();
+            let canonical = directory.join(canonical_name);
+            let result = if name == "cursor.json.log" {
+                cap_project::sidecar_log::finalize_cursor_log(&log_path, &canonical)
+            } else {
+                cap_project::sidecar_log::finalize_keyboard_log(&log_path, &canonical)
+            };
+            match result {
+                Ok(()) => {}
+                Err(cap_project::sidecar_log::SidecarLogError::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(RecoveryError::Validation(format!(
+                        "Could not finalize {}: {error}",
+                        log_path.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_recovery_manifests(
     dir: &Path,
     recover_complete_prefixes: bool,
@@ -12240,5 +12297,87 @@ mod timed_fragment_tests {
         );
         assert_eq!(std::fs::read(output).unwrap(), b"existing");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
+    }
+}
+
+#[cfg(test)]
+mod sidecar_log_recovery_tests {
+    use super::*;
+    use cap_project::{
+        CursorClickEvent, CursorEvents, CursorMoveEvent, KeyPressEvent, KeyboardEvents,
+        sidecar_log::{
+            SidecarLogWriter, SidecarStream, encode_cursor_record, encode_keyboard_record,
+            sidecar_log_path,
+        },
+    };
+    use std::io::Write;
+
+    #[test]
+    fn staged_sidecar_logs_finalize_to_complete_canonical_sidecars() {
+        let temp = tempfile::tempdir().unwrap();
+        let segment = temp.path().join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        let cursor = segment.join("cursor.json");
+        let keyboard = segment.join(cap_project::KEYBOARD_EVENTS_FILE_NAME);
+        let moves = vec![CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "0".into(),
+            time_ms: 16.5,
+            x: 0.25,
+            y: 0.75,
+        }];
+        let clicks = vec![CursorClickEvent {
+            active_modifiers: vec![],
+            cursor_num: 0,
+            cursor_id: "0".into(),
+            time_ms: 20.0,
+            down: true,
+        }];
+        let presses = vec![KeyPressEvent {
+            key: "a".into(),
+            key_code: "KeyA".into(),
+            time_ms: 25.0,
+            down: true,
+        }];
+        let mut cursor_log = SidecarLogWriter::create(&cursor, SidecarStream::Cursor).unwrap();
+        cursor_log
+            .write_record(&encode_cursor_record(&moves, &clicks).unwrap())
+            .unwrap();
+        cursor_log.flush().unwrap();
+        let mut keyboard_log =
+            SidecarLogWriter::create(&keyboard, SidecarStream::Keyboard).unwrap();
+        keyboard_log
+            .write_record(&encode_keyboard_record(&presses).unwrap())
+            .unwrap();
+        keyboard_log.flush().unwrap();
+        let mut torn_tail = std::fs::OpenOptions::new()
+            .append(true)
+            .open(sidecar_log_path(&cursor))
+            .unwrap();
+        torn_tail
+            .write_all(&[1, 200, 0, 0, 0, 1, 2, 3, 4, 5])
+            .unwrap();
+        drop(torn_tail);
+        assert!(!cursor.exists());
+        assert!(!keyboard.exists());
+        assert!(RecoveryManager::probe_cursor(&cursor).is_some());
+
+        finalize_sidecar_logs_in_dir(&temp.path().join("content")).unwrap();
+
+        assert!(!sidecar_log_path(&cursor).exists());
+        assert!(!sidecar_log_path(&keyboard).exists());
+        assert_eq!(
+            std::fs::read(&cursor).unwrap(),
+            serde_json::to_vec(&CursorEvents {
+                clicks: clicks.clone(),
+                moves: moves.clone(),
+            })
+            .unwrap()
+        );
+        let loaded_cursor = CursorEvents::load_from_file(&cursor).unwrap();
+        assert_eq!(loaded_cursor.moves, moves);
+        assert_eq!(loaded_cursor.clicks, clicks);
+        let loaded_keyboard = KeyboardEvents::load_from_file(&keyboard).unwrap();
+        assert_eq!(loaded_keyboard.presses, presses);
     }
 }

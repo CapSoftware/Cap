@@ -355,6 +355,7 @@ pub fn spawn_wayland_cursor_recorder(
                 if let Some(delta) = delta {
                     inline_files.flush(delta);
                 }
+                inline_files.finish();
             }
         }
 

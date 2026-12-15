@@ -170,27 +170,58 @@ fn accumulate_finalization_error(failure: &mut Option<anyhow::Error>, result: an
     }
 }
 
+fn input_sidecar_finalized(path: &Path) -> bool {
+    path.is_file() && !cap_project::sidecar_log::sidecar_log_path(path).exists()
+}
+
 fn persist_segment_input_events(
     response: CursorActorResponse,
     cursor_path: Option<&Path>,
     keyboard_path: Option<&Path>,
+    cursor_incremental: bool,
+    keyboard_incremental: bool,
     failure: &mut Option<anyhow::Error>,
 ) -> (Cursors, u32) {
-    if let Some(path) = cursor_path {
-        let result = serde_json::to_string_pretty(&CursorEvents {
+    if let Some(path) = cursor_path
+        && !(cursor_incremental && input_sidecar_finalized(path))
+    {
+        let events = CursorEvents {
             clicks: response.clicks,
             moves: response.moves,
-        })
-        .map_err(anyhow::Error::from)
-        .and_then(|events| {
-            crate::cursor::write_atomically(path, &[events.as_bytes()]).map_err(anyhow::Error::from)
-        })
-        .with_context(|| format!("Could not save cursor events to {}", path.display()));
+        };
+        let bytes = if cursor_incremental {
+            serde_json::to_vec(&events).map_err(anyhow::Error::from)
+        } else {
+            serde_json::to_string_pretty(&events)
+                .map(String::into_bytes)
+                .map_err(anyhow::Error::from)
+        };
+        let result = bytes
+            .and_then(|bytes| {
+                crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
+            })
+            .and_then(|()| {
+                if cursor_incremental {
+                    let log = cap_project::sidecar_log::sidecar_log_path(path);
+                    if let Err(error) = std::fs::remove_file(&log)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(
+                            path = %log.display(),
+                            %error,
+                            "Could not remove finalized cursor log"
+                        );
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .with_context(|| format!("Could not save cursor events to {}", path.display()));
         accumulate_finalization_error(failure, result);
     }
 
-    if !response.keyboard_presses.is_empty()
-        && let Some(path) = keyboard_path
+    if let Some(path) = keyboard_path
+        && !(keyboard_incremental && input_sidecar_finalized(path))
+        && (keyboard_incremental || !response.keyboard_presses.is_empty())
     {
         let result = KeyboardEvents {
             presses: response.keyboard_presses,
@@ -199,6 +230,21 @@ fn persist_segment_input_events(
         .map_err(anyhow::Error::msg)
         .and_then(|bytes| {
             crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
+        })
+        .and_then(|()| {
+            if keyboard_incremental {
+                let log = cap_project::sidecar_log::sidecar_log_path(path);
+                if let Err(error) = std::fs::remove_file(&log)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(
+                        path = %log.display(),
+                        %error,
+                        "Could not remove finalized keyboard log"
+                    );
+                }
+            }
+            Ok::<(), anyhow::Error>(())
         })
         .with_context(|| format!("Could not save keyboard events to {}", path.display()));
         accumulate_finalization_error(failure, result);
@@ -767,6 +813,8 @@ impl Actor {
                 res,
                 cursor.output_path.as_deref(),
                 cursor.keyboard_output_path.as_deref(),
+                cursor.cursor_incremental,
+                cursor.keyboard_incremental,
                 &mut media_error,
             )
         } else {
@@ -2534,6 +2582,8 @@ impl Pipeline {
 struct CursorPipeline {
     output_path: Option<PathBuf>,
     keyboard_output_path: Option<PathBuf>,
+    cursor_incremental: bool,
+    keyboard_incremental: bool,
     actor: CursorActor,
 }
 
@@ -4771,6 +4821,8 @@ async fn create_segment_pipeline(
                 } else {
                     None
                 };
+                let cursor_incremental = incremental_output.is_some();
+                let keyboard_incremental = keyboard_incremental_output.is_some();
 
                 let cursor_display = cursor_display.ok_or(CreateSegmentPipelineError::NoDisplay)?;
 
@@ -4779,6 +4831,8 @@ async fn create_segment_pipeline(
                     return Ok(CursorPipeline {
                         output_path: Some(cursor_output_path),
                         keyboard_output_path: keyboard_capture.then_some(keyboard_output_path),
+                        cursor_incremental,
+                        keyboard_incremental,
                         actor: crate::cursor::wayland::spawn_wayland_cursor_recorder(
                             samples,
                             cursors_dir.to_path_buf(),
@@ -4823,6 +4877,8 @@ async fn create_segment_pipeline(
                 Ok::<_, CreateSegmentPipelineError>(CursorPipeline {
                     output_path: custom_cursor_capture.then_some(cursor_output_path),
                     keyboard_output_path: keyboard_capture.then_some(keyboard_output_path),
+                    cursor_incremental,
+                    keyboard_incremental,
                     actor: cursor,
                 })
             })
@@ -5104,6 +5160,8 @@ mod tests {
             response,
             Some(temp.path()),
             Some(&keyboard),
+            false,
+            false,
             &mut failure,
         );
 
@@ -5125,6 +5183,8 @@ mod tests {
             sidecar_response(),
             Some(&cursor),
             Some(temp.path()),
+            false,
+            false,
             &mut failure,
         );
 
@@ -5145,6 +5205,8 @@ mod tests {
             sidecar_response(),
             Some(temp.path()),
             Some(temp.path()),
+            false,
+            false,
             &mut failure,
         );
         let error = anyhow::Error::new(StudioCaptureStoppedError::new(failure.unwrap()));
@@ -5177,7 +5239,14 @@ mod tests {
         .write_to_file(&expected_keyboard)
         .unwrap();
         let mut failure = None;
-        persist_segment_input_events(response, Some(&cursor), Some(&keyboard), &mut failure);
+        persist_segment_input_events(
+            response,
+            Some(&cursor),
+            Some(&keyboard),
+            false,
+            false,
+            &mut failure,
+        );
         assert!(failure.is_none());
         assert_eq!(std::fs::read_to_string(cursor).unwrap(), expected_cursor);
         assert_eq!(
@@ -5187,12 +5256,229 @@ mod tests {
     }
 
     #[test]
+    fn final_incremental_sidecars_skip_the_stop_rewrite() {
+        let temp = tempfile::tempdir().unwrap();
+        let cursor = temp.path().join("cursor.json");
+        let keyboard = temp.path().join("keyboard.bin");
+        let cursor_bytes = b"{\"clicks\":[],\"moves\":[]}".to_vec();
+        let keyboard_bytes = KeyboardEvents {
+            presses: vec![cap_project::KeyPressEvent {
+                key: "z".into(),
+                key_code: "KeyZ".into(),
+                time_ms: 900.0,
+                down: false,
+            }],
+        }
+        .to_bytes()
+        .unwrap();
+        std::fs::write(&cursor, &cursor_bytes).unwrap();
+        std::fs::write(&keyboard, &keyboard_bytes).unwrap();
+        let mut response = sidecar_response();
+        response.moves.push(cap_project::CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "7".into(),
+            time_ms: 50.0,
+            x: 0.1,
+            y: 0.2,
+        });
+        response.clicks.push(cap_project::CursorClickEvent {
+            active_modifiers: vec![],
+            cursor_num: 0,
+            cursor_id: "7".into(),
+            time_ms: 60.0,
+            down: true,
+        });
+        let mut failure = None;
+        let (cursors, next_id) = persist_segment_input_events(
+            response,
+            Some(&cursor),
+            Some(&keyboard),
+            true,
+            true,
+            &mut failure,
+        );
+        assert!(failure.is_none());
+        assert_eq!(std::fs::read(&cursor).unwrap(), cursor_bytes);
+        assert_eq!(std::fs::read(&keyboard).unwrap(), keyboard_bytes);
+        assert_eq!(cursors.get(&42).unwrap().id, 7);
+        assert_eq!(next_id, 8);
+    }
+
+    #[test]
+    fn incremental_sidecar_fallback_writes_compact_files_and_removes_logs() {
+        let temp = tempfile::tempdir().unwrap();
+        let cursor = temp.path().join("cursor.json");
+        let keyboard = temp.path().join("keyboard.bin");
+        let cursor_log = cap_project::sidecar_log::sidecar_log_path(&cursor);
+        let keyboard_log = cap_project::sidecar_log::sidecar_log_path(&keyboard);
+        std::fs::write(&cursor_log, b"torn log").unwrap();
+        std::fs::write(&keyboard_log, b"torn log").unwrap();
+        let mut response = sidecar_response();
+        response.moves.push(cap_project::CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "7".into(),
+            time_ms: 50.0,
+            x: 0.1,
+            y: 0.2,
+        });
+        let expected_cursor = CursorEvents {
+            clicks: response.clicks.clone(),
+            moves: response.moves.clone(),
+        };
+        let expected_keyboard = response.keyboard_presses.clone();
+        let mut failure = None;
+        persist_segment_input_events(
+            response,
+            Some(&cursor),
+            Some(&keyboard),
+            true,
+            true,
+            &mut failure,
+        );
+        assert!(failure.is_none());
+        assert!(!cursor_log.exists());
+        assert!(!keyboard_log.exists());
+        let cursor_bytes = std::fs::read(&cursor).unwrap();
+        assert_eq!(cursor_bytes, serde_json::to_vec(&expected_cursor).unwrap());
+        assert!(!String::from_utf8_lossy(&cursor_bytes).contains('\n'));
+        let loaded = KeyboardEvents::load_from_file(&keyboard).unwrap();
+        assert_eq!(loaded.presses, expected_keyboard);
+    }
+
+    #[cfg(unix)]
+    fn bench_process_cpu_time() -> std::time::Duration {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return std::time::Duration::ZERO;
+        }
+        let timeval_duration = |value: libc::timeval| {
+            std::time::Duration::from_secs(u64::try_from(value.tv_sec).unwrap_or(0))
+                + std::time::Duration::from_micros(u64::try_from(value.tv_usec).unwrap_or(0))
+        };
+        timeval_duration(usage.ru_utime) + timeval_duration(usage.ru_stime)
+    }
+
+    #[cfg(not(unix))]
+    fn bench_process_cpu_time() -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    #[test]
+    #[ignore = "release benchmark: stop persistence with 864k events"]
+    fn bench_stop_persist_segment_input_events_864k() {
+        let total = 864_000usize;
+        let make_response = || CursorActorResponse {
+            cursors: Cursors::default(),
+            next_cursor_id: 0,
+            moves: (0..total)
+                .map(|index| cap_project::CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: (index / 100).to_string(),
+                    time_ms: index as f64 * 16.0,
+                    x: index as f64 / 997.0,
+                    y: 0.5,
+                })
+                .collect(),
+            clicks: (0..total)
+                .filter(|index| index % 10 == 0)
+                .map(|index| cap_project::CursorClickEvent {
+                    active_modifiers: vec![],
+                    cursor_num: 0,
+                    cursor_id: "0".into(),
+                    time_ms: index as f64 * 16.0,
+                    down: index % 20 == 0,
+                })
+                .collect(),
+            keyboard_presses: (0..total)
+                .filter(|index| index % 10 == 5)
+                .map(|index| cap_project::KeyPressEvent {
+                    key: "a".into(),
+                    key_code: "KeyA".into(),
+                    time_ms: index as f64 * 16.0,
+                    down: index % 20 == 5,
+                })
+                .collect(),
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let cursor = temp.path().join("cursor.json");
+        let keyboard = temp.path().join("keyboard.bin");
+
+        let response = make_response();
+        let legacy_cpu_start = bench_process_cpu_time();
+        let legacy_wall_start = std::time::Instant::now();
+        let mut failure = None;
+        persist_segment_input_events(
+            response,
+            Some(&cursor),
+            Some(&keyboard),
+            false,
+            false,
+            &mut failure,
+        );
+        let legacy_wall = legacy_wall_start.elapsed();
+        let legacy_cpu = bench_process_cpu_time().saturating_sub(legacy_cpu_start);
+        assert!(failure.is_none());
+        let legacy_cursor_bytes = std::fs::metadata(&cursor)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let legacy_keyboard_bytes = std::fs::metadata(&keyboard)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let legacy_bytes = legacy_cursor_bytes.saturating_add(legacy_keyboard_bytes);
+
+        let response = make_response();
+        let skip_cpu_start = bench_process_cpu_time();
+        let skip_wall_start = std::time::Instant::now();
+        persist_segment_input_events(
+            response,
+            Some(&cursor),
+            Some(&keyboard),
+            true,
+            true,
+            &mut failure,
+        );
+        let skip_wall = skip_wall_start.elapsed();
+        let skip_cpu = bench_process_cpu_time().saturating_sub(skip_cpu_start);
+        assert!(failure.is_none());
+        assert_eq!(
+            std::fs::metadata(&cursor)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0),
+            legacy_cursor_bytes
+        );
+
+        let ratio = |before: std::time::Duration, after: std::time::Duration| {
+            before.as_secs_f64() / after.as_secs_f64().max(1e-9)
+        };
+        println!(
+            "bench-stop-persist: events={total} legacy_wall_ms={:.3} legacy_cpu_ms={:.3} \
+             legacy_bytes={legacy_bytes} legacy_cursor_bytes={legacy_cursor_bytes} \
+             legacy_keyboard_bytes={legacy_keyboard_bytes} skip_wall_ms={:.4} skip_cpu_ms={:.4} \
+             skip_bytes=0 wall_speedup={:.1}x cpu_speedup={:.1}x",
+            legacy_wall.as_secs_f64() * 1000.0,
+            legacy_cpu.as_secs_f64() * 1000.0,
+            skip_wall.as_secs_f64() * 1000.0,
+            skip_cpu.as_secs_f64() * 1000.0,
+            ratio(legacy_wall, skip_wall),
+            ratio(legacy_cpu, skip_cpu),
+        );
+    }
+
+    #[test]
     fn sidecar_disabled_paths_and_empty_keyboard_do_not_write_or_clear_failures() {
         let temp = tempfile::tempdir().unwrap();
         let mut response = sidecar_response();
         response.keyboard_presses.clear();
         let mut failure = Some(anyhow!("retained media error"));
-        persist_segment_input_events(response, None, Some(temp.path()), &mut failure);
+        persist_segment_input_events(
+            response,
+            None,
+            Some(temp.path()),
+            false,
+            false,
+            &mut failure,
+        );
         assert_eq!(failure.unwrap().to_string(), "retained media error");
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }

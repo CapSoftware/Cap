@@ -13,6 +13,7 @@ pub mod keyboard;
 mod late_audio;
 mod meta;
 mod shapes;
+pub mod sidecar_log;
 
 pub use animated_gradient::*;
 pub use audio_visuals::*;

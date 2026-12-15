@@ -4,7 +4,7 @@ use std::path::Path;
 
 pub const KEYBOARD_EVENTS_FILE_NAME: &str = "keyboard.bin";
 pub const LEGACY_KEYBOARD_EVENTS_FILE_NAME: &str = "keyboard.json";
-const KEYBOARD_EVENTS_MAGIC: &[u8; 6] = b"CPKB01";
+pub(crate) const KEYBOARD_EVENTS_MAGIC: &[u8; 6] = b"CPKB01";
 
 #[cfg(test)]
 mod projection_tests;
@@ -32,6 +32,15 @@ pub struct KeyboardEvents {
 
 impl KeyboardEvents {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        match crate::sidecar_log::replay_keyboard_log(&crate::sidecar_log::sidecar_log_path(path)) {
+            Ok(replay) => return Ok(replay.events),
+            Err(crate::sidecar_log::SidecarLogError::Io(error))
+                if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(crate::sidecar_log::SidecarLogError::NotALog)
+            | Err(crate::sidecar_log::SidecarLogError::WrongStream { .. }) => {}
+            Err(_) if path.exists() => {}
+            Err(error) => return Err(format!("Failed to parse keyboard events log: {error}")),
+        }
         let bytes =
             std::fs::read(path).map_err(|e| format!("Failed to open keyboard events file: {e}"))?;
         Self::from_bytes(&bytes, path)

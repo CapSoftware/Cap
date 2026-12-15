@@ -84,6 +84,10 @@ pub struct CursorEvents {
 
 impl CursorEvents {
     pub fn load_clicks_from_file(path: &Path) -> Result<Vec<CursorClickEvent>, String> {
+        if let Some(events) = load_cursor_log(path)? {
+            return Ok(events.clicks);
+        }
+
         #[derive(Deserialize)]
         struct Clicks {
             clicks: Vec<CursorClickEvent>,
@@ -96,6 +100,10 @@ impl CursorEvents {
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        if let Some(events) = load_cursor_log(path)? {
+            return Ok(events);
+        }
+
         let file = File::open(path).map_err(|e| format!("Failed to open cursor file: {e}"))?;
         deserialize_cursor_file(file).map_err(|e| format!("Failed to parse cursor data: {e}"))
     }
@@ -331,6 +339,21 @@ impl From<CursorData> for CursorEvents {
             clicks: value.clicks,
             moves: value.moves,
         }
+    }
+}
+
+fn load_cursor_log(path: &Path) -> Result<Option<CursorEvents>, String> {
+    match crate::sidecar_log::replay_cursor_log(&crate::sidecar_log::sidecar_log_path(path)) {
+        Ok(replay) => Ok(Some(replay.events)),
+        Err(crate::sidecar_log::SidecarLogError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(crate::sidecar_log::SidecarLogError::NotALog)
+        | Err(crate::sidecar_log::SidecarLogError::WrongStream { .. }) => Ok(None),
+        Err(_) if path.exists() => Ok(None),
+        Err(error) => Err(format!("Failed to parse cursor data: {error}")),
     }
 }
 

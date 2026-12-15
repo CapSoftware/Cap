@@ -1,7 +1,7 @@
 use crate::RecordingStartGate;
 use cap_cursor_capture::CursorCropBounds;
 use cap_cursor_info::CursorShape;
-use cap_project::{CursorClickEvent, CursorMoveEvent, KeyPressEvent, KeyboardEvents, XY};
+use cap_project::{CursorClickEvent, CursorMoveEvent, KeyPressEvent, XY};
 use cap_timestamp::Timestamps;
 use futures::{FutureExt, future::Shared};
 use std::{
@@ -401,94 +401,193 @@ impl FlushedEvents {
     }
 }
 
-/// The incremental cursor and keyboard files, built up from deltas. Moves and
-/// clicks are kept serialized, so a flush serializes only its new events and
-/// writes the same compact JSON `serde_json::to_vec` gives for `CursorEvents`.
-/// A file is rewritten only when it has new events or its last write failed.
+struct SidecarLogState {
+    canonical: Option<PathBuf>,
+    stream: cap_project::sidecar_log::SidecarStream,
+    writer: Option<cap_project::sidecar_log::SidecarLogWriter>,
+    pending: Vec<u8>,
+    committed_bytes: u64,
+    started: bool,
+}
+
+impl SidecarLogState {
+    fn new(canonical: Option<PathBuf>, stream: cap_project::sidecar_log::SidecarStream) -> Self {
+        Self {
+            canonical,
+            stream,
+            writer: None,
+            pending: Vec::new(),
+            committed_bytes: 0,
+            started: false,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.canonical.is_some()
+    }
+
+    fn append(&mut self, record: Result<Vec<u8>, cap_project::sidecar_log::SidecarLogError>) {
+        if self.canonical.is_none() {
+            return;
+        }
+        match record {
+            Ok(bytes) => self.pending.extend_from_slice(&bytes),
+            Err(error) => tracing::error!("Failed to encode cursor sidecar record: {error}"),
+        }
+    }
+
+    fn write(&mut self) {
+        if self.canonical.is_none() {
+            return;
+        }
+        if self.started && self.pending.is_empty() {
+            return;
+        }
+        if let Err(error) = self.try_write() {
+            if let Some(canonical) = &self.canonical {
+                tracing::error!(
+                    "Failed to write cursor sidecar log for {}: {error}",
+                    canonical.display()
+                );
+            }
+            self.writer = None;
+        }
+    }
+
+    fn try_write(&mut self) -> std::io::Result<()> {
+        let Some(canonical) = self.canonical.as_ref() else {
+            return Ok(());
+        };
+        if self.writer.is_none() {
+            if self.started {
+                match cap_project::sidecar_log::SidecarLogWriter::open_at(
+                    canonical,
+                    self.stream,
+                    self.committed_bytes,
+                ) {
+                    Ok(writer) => self.writer = Some(writer),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        self.started = false;
+                        self.committed_bytes = 0;
+                        self.writer = Some(cap_project::sidecar_log::SidecarLogWriter::create(
+                            canonical,
+                            self.stream,
+                        )?);
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                self.writer = Some(cap_project::sidecar_log::SidecarLogWriter::create(
+                    canonical,
+                    self.stream,
+                )?);
+            }
+        }
+        let writer = self.writer.as_mut().expect("sidecar log writer opened");
+        if !self.pending.is_empty() {
+            writer.write_record(&self.pending)?;
+        }
+        writer.flush()?;
+        if !self.started {
+            self.started = true;
+            self.committed_bytes = cap_project::sidecar_log::SIDECAR_LOG_HEADER_BYTES;
+        }
+        self.committed_bytes = self
+            .committed_bytes
+            .saturating_add(self.pending.len() as u64);
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn finish(&mut self) {
+        if self.canonical.is_none() {
+            return;
+        }
+        self.write();
+        self.writer = None;
+        if !self.pending.is_empty() || !self.started {
+            return;
+        }
+        let Some(canonical) = self.canonical.as_ref() else {
+            return;
+        };
+        let log_path = cap_project::sidecar_log::sidecar_log_path(canonical);
+        let result = match self.stream {
+            cap_project::sidecar_log::SidecarStream::Cursor => {
+                cap_project::sidecar_log::finalize_cursor_log(&log_path, canonical)
+            }
+            cap_project::sidecar_log::SidecarStream::Keyboard => {
+                cap_project::sidecar_log::finalize_keyboard_log(&log_path, canonical)
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.started = false;
+                self.committed_bytes = 0;
+            }
+            Err(cap_project::sidecar_log::SidecarLogError::Io(error))
+                if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::error!(
+                    "Failed to finalize cursor sidecar log for {}: {error}",
+                    canonical.display()
+                );
+            }
+        }
+    }
+}
+
+/// The incremental cursor and keyboard logs, appended per flush instead of
+/// rewriting the accumulated files. Finalization compacts each log into its
+/// canonical file once when the recording stops.
 struct IncrementalFiles {
-    outputs: IncrementalCaptureOutputs,
-    clicks_json: Vec<u8>,
-    moves_json: Vec<u8>,
-    keyboard: KeyboardEvents,
-    cursor_pending: bool,
-    keyboard_pending: bool,
+    cursor: SidecarLogState,
+    keyboard: SidecarLogState,
 }
 
 impl IncrementalFiles {
     fn new(outputs: IncrementalCaptureOutputs) -> Self {
         Self {
-            outputs,
-            clicks_json: Vec::new(),
-            moves_json: Vec::new(),
-            keyboard: KeyboardEvents::default(),
-            cursor_pending: true,
-            keyboard_pending: true,
+            cursor: SidecarLogState::new(
+                outputs.cursor,
+                cap_project::sidecar_log::SidecarStream::Cursor,
+            ),
+            keyboard: SidecarLogState::new(
+                outputs.keyboard,
+                cap_project::sidecar_log::SidecarStream::Keyboard,
+            ),
         }
     }
 
-    fn append(&mut self, delta: IncrementalDelta) {
-        if self.outputs.cursor.is_some() {
-            self.cursor_pending |= !delta.moves.is_empty() || !delta.clicks.is_empty();
-            for click in &delta.clicks {
-                append_json(&mut self.clicks_json, click);
-            }
-            for event in &delta.moves {
-                append_json(&mut self.moves_json, event);
-            }
+    fn append(&mut self, delta: &IncrementalDelta) {
+        if self.cursor.enabled() && (!delta.moves.is_empty() || !delta.clicks.is_empty()) {
+            self.cursor
+                .append(cap_project::sidecar_log::encode_cursor_record(
+                    &delta.moves,
+                    &delta.clicks,
+                ));
         }
-        if self.outputs.keyboard.is_some() {
-            self.keyboard_pending |= !delta.keyboard_presses.is_empty();
-            self.keyboard.presses.extend(delta.keyboard_presses);
+        if self.keyboard.enabled() && !delta.keyboard_presses.is_empty() {
+            self.keyboard
+                .append(cap_project::sidecar_log::encode_keyboard_record(
+                    &delta.keyboard_presses,
+                ));
         }
     }
 
     fn write(&mut self) {
-        if let Some(path) = &self.outputs.cursor
-            && self.cursor_pending
-        {
-            let parts: [&[u8]; 5] = [
-                b"{\"clicks\":[",
-                &self.clicks_json,
-                b"],\"moves\":[",
-                &self.moves_json,
-                b"]}",
-            ];
-            match write_atomically(path, &parts) {
-                Ok(()) => self.cursor_pending = false,
-                Err(e) => {
-                    tracing::error!("Failed to write cursor data to {}: {}", path.display(), e)
-                }
-            }
-        }
-        if let Some(path) = &self.outputs.keyboard
-            && self.keyboard_pending
-        {
-            match self
-                .keyboard
-                .to_bytes()
-                .and_then(|bytes| write_atomically(path, &[&bytes]).map_err(|e| e.to_string()))
-            {
-                Ok(()) => self.keyboard_pending = false,
-                Err(e) => {
-                    tracing::error!("Failed to write keyboard data to {}: {}", path.display(), e)
-                }
-            }
-        }
+        self.cursor.write();
+        self.keyboard.write();
     }
 
     fn flush(&mut self, delta: IncrementalDelta) {
-        self.append(delta);
+        self.append(&delta);
         self.write();
     }
-}
 
-fn append_json(buffer: &mut Vec<u8>, event: &impl serde::Serialize) {
-    let start = buffer.len();
-    if start > 0 {
-        buffer.push(b',');
-    }
-    if serde_json::to_writer(&mut *buffer, event).is_err() {
-        buffer.truncate(start);
+    fn finish(&mut self) {
+        self.cursor.finish();
+        self.keyboard.finish();
     }
 }
 
@@ -544,7 +643,7 @@ impl CursorFileWriter {
                             }
                         }
                         Some(WriterMessage::Delta(delta)) => {
-                            files.append(delta);
+                            files.append(&delta);
                             if pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                                 files.write();
                             }
@@ -557,6 +656,7 @@ impl CursorFileWriter {
                     }
                 }
                 failed_images.retain(|(path, image)| !save_cursor_image(path, image));
+                files.finish();
                 failed_images.into_iter().map(|(path, _)| path).collect()
             })?;
         Ok(Self {
@@ -1158,6 +1258,7 @@ pub fn spawn_cursor_recorder(
                 if let Some(delta) = delta {
                     inline_files.flush(delta);
                 }
+                inline_files.finish();
             }
         }
 
@@ -2244,7 +2345,7 @@ mod input_epoch_tests {
 #[cfg(test)]
 mod incremental_writer_tests {
     use super::*;
-    use cap_project::CursorEvents;
+    use cap_project::{CursorEvents, KeyboardEvents};
     use std::time::Duration;
 
     fn delta(events: std::ops::Range<usize>) -> IncrementalDelta {
@@ -2299,32 +2400,46 @@ mod incremental_writer_tests {
             .expect("the cursor writer did not finish")
     }
 
-    /// The files hold exactly the first `events` events, in the compact form
-    /// of a single `CursorEvents` serialization and the usual keyboard binary.
-    fn assert_files_hold(outputs: &IncrementalCaptureOutputs, events: usize) {
+    fn expected_events(events: usize) -> (CursorEvents, KeyboardEvents) {
         let expected = delta(0..events);
-        let cursor = outputs.cursor.as_ref().unwrap();
-        // Reading a FIFO left in place would block instead of failing.
-        assert!(std::fs::metadata(cursor).unwrap().is_file());
-        assert_eq!(
-            std::fs::read(cursor).unwrap(),
-            serde_json::to_vec(&CursorEvents {
-                clicks: expected.clicks.clone(),
-                moves: expected.moves.clone(),
-            })
-            .unwrap()
-        );
-        let loaded = CursorEvents::load_from_file(cursor).unwrap();
-        assert_eq!(loaded.moves, expected.moves);
-        assert_eq!(loaded.clicks, expected.clicks);
-        assert_eq!(
-            std::fs::read(outputs.keyboard.as_ref().unwrap()).unwrap(),
+        (
+            CursorEvents {
+                clicks: expected.clicks,
+                moves: expected.moves,
+            },
             KeyboardEvents {
                 presses: expected.keyboard_presses,
-            }
-            .to_bytes()
-            .unwrap()
+            },
+        )
+    }
+
+    fn assert_loaded_events(outputs: &IncrementalCaptureOutputs, events: usize) {
+        let (cursor, keyboard) = expected_events(events);
+        let loaded = CursorEvents::load_from_file(outputs.cursor.as_ref().unwrap()).unwrap();
+        assert_eq!(loaded.moves, cursor.moves);
+        assert_eq!(loaded.clicks, cursor.clicks);
+        let loaded = KeyboardEvents::load_from_file(outputs.keyboard.as_ref().unwrap()).unwrap();
+        assert_eq!(loaded.presses, keyboard.presses);
+    }
+
+    /// Finalization replaces the logs with exactly the compact `CursorEvents`
+    /// JSON and the usual keyboard binary of the whole recording.
+    fn assert_files_hold(outputs: &IncrementalCaptureOutputs, events: usize) {
+        let (cursor, keyboard) = expected_events(events);
+        let cursor_path = outputs.cursor.as_ref().unwrap();
+        let keyboard_path = outputs.keyboard.as_ref().unwrap();
+        assert!(std::fs::metadata(cursor_path).unwrap().is_file());
+        assert_eq!(
+            std::fs::read(cursor_path).unwrap(),
+            serde_json::to_vec(&cursor).unwrap()
         );
+        assert_eq!(
+            std::fs::read(keyboard_path).unwrap(),
+            keyboard.to_bytes().unwrap()
+        );
+        assert!(!cap_project::sidecar_log::sidecar_log_path(cursor_path).exists());
+        assert!(!cap_project::sidecar_log::sidecar_log_path(keyboard_path).exists());
+        assert_loaded_events(outputs, events);
     }
 
     #[test]
@@ -2367,40 +2482,140 @@ mod incremental_writer_tests {
     }
 
     #[test]
-    fn deltas_produce_the_compact_files_of_the_whole_recording() {
+    fn flushes_append_only_the_new_events_and_finalize_to_the_compact_files() {
         let dir = tempfile::tempdir().unwrap();
         let outputs = outputs(dir.path(), "deltas");
+        let cursor_log =
+            cap_project::sidecar_log::sidecar_log_path(outputs.cursor.as_ref().unwrap());
+        let keyboard_log =
+            cap_project::sidecar_log::sidecar_log_path(outputs.keyboard.as_ref().unwrap());
         let mut files = IncrementalFiles::new(outputs.clone());
 
         files.flush(IncrementalDelta::default());
-        assert_files_hold(&outputs, 0);
+        assert!(!outputs.cursor.as_ref().unwrap().exists());
+        assert!(!outputs.keyboard.as_ref().unwrap().exists());
         assert_eq!(
-            std::fs::read(outputs.cursor.as_ref().unwrap()).unwrap(),
-            b"{\"clicks\":[],\"moves\":[]}"
+            std::fs::metadata(&cursor_log).unwrap().len(),
+            cap_project::sidecar_log::SIDECAR_LOG_HEADER_BYTES
         );
+        assert_eq!(
+            std::fs::metadata(&keyboard_log).unwrap().len(),
+            cap_project::sidecar_log::SIDECAR_LOG_HEADER_BYTES
+        );
+        assert_loaded_events(&outputs, 0);
 
+        let mut previous_cursor_log = std::fs::metadata(&cursor_log).unwrap().len();
+        let mut previous_keyboard_log = std::fs::metadata(&keyboard_log).unwrap().len();
         for range in [0..1, 1..40, 40..41, 41..400] {
             files.flush(delta(range.clone()));
-            assert_files_hold(&outputs, range.end);
+            assert!(!outputs.cursor.as_ref().unwrap().exists());
+            assert!(!outputs.keyboard.as_ref().unwrap().exists());
+            let cursor_log_len = std::fs::metadata(&cursor_log).unwrap().len();
+            let keyboard_log_len = std::fs::metadata(&keyboard_log).unwrap().len();
+            assert!(cursor_log_len > previous_cursor_log);
+            assert!(keyboard_log_len >= previous_keyboard_log);
+            previous_cursor_log = cursor_log_len;
+            previous_keyboard_log = keyboard_log_len;
+            assert_loaded_events(&outputs, range.end);
+
+            files.flush(IncrementalDelta::default());
+            assert_eq!(
+                std::fs::metadata(&cursor_log).unwrap().len(),
+                cursor_log_len
+            );
+            assert_eq!(
+                std::fs::metadata(&keyboard_log).unwrap().len(),
+                keyboard_log_len
+            );
         }
+        assert_eq!(
+            std::fs::metadata(&cursor_log).unwrap().len(),
+            previous_cursor_log
+        );
+        files.finish();
+        assert_files_hold(&outputs, 400);
         assert!(!dir.path().join("deltas-cursor.json.tmp").exists());
         assert!(!dir.path().join("deltas-keyboard.bin.tmp").exists());
     }
 
     #[test]
-    fn idle_flushes_skip_the_rewrite_and_failed_writes_retry() {
+    fn randomized_streams_replay_and_finalize_identically() {
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = outputs(dir.path(), "random");
+        let mut files = IncrementalFiles::new(outputs.clone());
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut expected_cursor = CursorEvents::default();
+        let mut expected_keyboard = KeyboardEvents::default();
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+
+        for _ in 0..120 {
+            let event_count = (next() % 25) as usize;
+            let range = expected_cursor.moves.len()..expected_cursor.moves.len() + event_count;
+            let mut delta = delta(range);
+            if next() % 5 == 0 {
+                delta.moves.clear();
+            }
+            if next() % 7 == 0 {
+                delta.clicks.clear();
+            }
+            if next() % 3 == 0 {
+                delta.keyboard_presses.clear();
+            }
+            expected_cursor.moves.extend(delta.moves.iter().cloned());
+            expected_cursor.clicks.extend(delta.clicks.iter().cloned());
+            expected_keyboard
+                .presses
+                .extend(delta.keyboard_presses.iter().cloned());
+            files.flush(delta);
+
+            let loaded_cursor =
+                CursorEvents::load_from_file(outputs.cursor.as_ref().unwrap()).unwrap();
+            assert_eq!(loaded_cursor.moves, expected_cursor.moves);
+            assert_eq!(loaded_cursor.clicks, expected_cursor.clicks);
+            let loaded_keyboard =
+                KeyboardEvents::load_from_file(outputs.keyboard.as_ref().unwrap()).unwrap();
+            assert_eq!(loaded_keyboard.presses, expected_keyboard.presses);
+        }
+        files.finish();
+        assert_eq!(
+            std::fs::read(outputs.cursor.as_ref().unwrap()).unwrap(),
+            serde_json::to_vec(&expected_cursor).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(outputs.keyboard.as_ref().unwrap()).unwrap(),
+            expected_keyboard.to_bytes().unwrap()
+        );
+    }
+
+    #[test]
+    fn idle_flushes_skip_writes_and_failed_log_creation_retries() {
         let dir = tempfile::tempdir().unwrap();
         let idle = outputs(dir.path(), "idle");
+        let cursor_log = cap_project::sidecar_log::sidecar_log_path(idle.cursor.as_ref().unwrap());
+        let keyboard_log =
+            cap_project::sidecar_log::sidecar_log_path(idle.keyboard.as_ref().unwrap());
         let mut files = IncrementalFiles::new(idle.clone());
         files.flush(delta(0..50));
-        for path in [&idle.cursor, &idle.keyboard] {
-            std::fs::remove_file(path.as_ref().unwrap()).unwrap();
-        }
+        let cursor_log_len = std::fs::metadata(&cursor_log).unwrap().len();
+        let keyboard_log_len = std::fs::metadata(&keyboard_log).unwrap().len();
         files.flush(IncrementalDelta::default());
+        assert_eq!(
+            std::fs::metadata(&cursor_log).unwrap().len(),
+            cursor_log_len
+        );
+        assert_eq!(
+            std::fs::metadata(&keyboard_log).unwrap().len(),
+            keyboard_log_len
+        );
         assert!(!idle.cursor.as_ref().unwrap().exists());
         assert!(!idle.keyboard.as_ref().unwrap().exists());
         files.flush(delta(50..60));
-        assert_files_hold(&idle, 60);
+        assert_loaded_events(&idle, 60);
 
         let missing = dir.path().join("missing");
         let retry = outputs(&missing, "retry");
@@ -2409,6 +2624,8 @@ mod incremental_writer_tests {
         assert!(!missing.exists());
         std::fs::create_dir(&missing).unwrap();
         files.flush(IncrementalDelta::default());
+        assert_loaded_events(&retry, 20);
+        files.finish();
         assert_files_hold(&retry, 20);
     }
 
@@ -2420,6 +2637,7 @@ mod incremental_writer_tests {
         let mut files = IncrementalFiles::new(inline.clone());
         files.flush(delta(0..10));
         files.flush(delta(10..500));
+        files.finish();
 
         let threaded = outputs(dir.path(), "threaded");
         let writer = CursorFileWriter::spawn(threaded.clone()).unwrap();
@@ -2434,6 +2652,7 @@ mod incremental_writer_tests {
             assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
         }
         assert_files_hold(&threaded, 500);
+        assert_files_hold(&inline, 500);
     }
 
     #[cfg(unix)]
@@ -2452,19 +2671,19 @@ mod incremental_writer_tests {
         };
         // Opening a FIFO for writing blocks until a reader arrives, which
         // stands in for a stalled output volume.
-        let fifo = dir.path().join("cursor.json.tmp");
+        let fifo = dir.path().join("blocked.png");
         let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
 
         let writer = CursorFileWriter::spawn(outputs.clone()).unwrap();
         let started = Instant::now();
+        assert!(writer.save_image(
+            fifo.clone(),
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 80, 255])),
+        ));
         for range in [0..10, 10..20, 20..30, 30..40] {
             writer.flush(delta(range));
         }
-        assert!(writer.save_image(
-            dir.path().join("cursor_0.png"),
-            image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 80, 255])),
-        ));
         assert!(started.elapsed() < Duration::from_millis(500));
 
         let mut drain = std::fs::OpenOptions::new()
@@ -2486,33 +2705,20 @@ mod incremental_writer_tests {
             })
         };
 
-        // The writer may have folded every queued delta into its stalled write,
-        // which renames the FIFO itself into place once a reader arrives. Wait
-        // for that rename before the last flush, so the last write always
-        // replaces it with a regular file.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !outputs.cursor.as_ref().unwrap().exists() || fifo.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "the stalled write never completed"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
         let unsaved = finish_writer(writer, Some(delta(40..50)));
         done.store(true, Ordering::Release);
         drainer.join().unwrap();
 
         assert!(unsaved.is_empty());
-        assert!(dir.path().join("cursor_0.png").exists());
         assert_files_hold(&outputs, 50);
     }
 
     const KILL_CHILD_DIR: &str = "CAP_TEST_CURSOR_WRITER_KILL_DIR";
     const KILL_CHILD_BATCH: usize = 5_000;
 
-    /// Rewrites the incremental files in a child process that is killed at
-    /// arbitrary points, and checks that every kill leaves files the editor
-    /// and recovery can read in full.
+    /// Appends to the incremental logs in a child process that is killed at
+    /// arbitrary points, and checks that every kill leaves a complete committed
+    /// prefix the editor and recovery can read.
     #[test]
     fn a_writer_killed_mid_write_leaves_complete_files() {
         if let Some(dir) = std::env::var_os(KILL_CHILD_DIR) {
@@ -2528,9 +2734,13 @@ mod incremental_writer_tests {
         let outputs = outputs(dir.path(), "killed");
         let cursor = outputs.cursor.as_ref().unwrap();
         let keyboard = outputs.keyboard.as_ref().unwrap();
+        let cursor_log = cap_project::sidecar_log::sidecar_log_path(cursor);
+        let keyboard_log = cap_project::sidecar_log::sidecar_log_path(keyboard);
         for round in 0..12_u64 {
             let _ = std::fs::remove_file(cursor);
             let _ = std::fs::remove_file(keyboard);
+            let _ = std::fs::remove_file(&cursor_log);
+            let _ = std::fs::remove_file(&keyboard_log);
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -2542,13 +2752,13 @@ mod incremental_writer_tests {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            // Wait for a few rewrites of over a megabyte, so the kill lands
-            // while a large file is being replaced.
+            // Wait for several flushed batches so the kill lands while a large
+            // log is still growing and the last record may be torn.
             let deadline = Instant::now() + Duration::from_secs(60);
-            while !std::fs::metadata(cursor).is_ok_and(|meta| meta.len() >= 2_000_000) {
+            while !std::fs::metadata(&cursor_log).is_ok_and(|meta| meta.len() >= 2_000_000) {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
-                    panic!("the child never wrote the cursor file");
+                    panic!("the child never wrote the cursor log");
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -2556,18 +2766,141 @@ mod incremental_writer_tests {
             child.kill().unwrap();
             child.wait().unwrap();
 
+            assert!(!cursor.exists());
+            assert!(!keyboard.exists());
             let events = CursorEvents::load_from_file(cursor).unwrap();
             assert_eq!(events.moves.len() % KILL_CHILD_BATCH, 0);
             let expected = delta(0..events.moves.len());
             assert_eq!(events.moves, expected.moves);
             assert_eq!(events.clicks, expected.clicks);
-            // The keyboard file is replaced after the cursor file, so a kill
-            // between the two leaves it one flush behind.
             let presses = KeyboardEvents::load_from_file(keyboard).unwrap().presses;
             let behind = expected.keyboard_presses.len() - presses.len();
             assert!(behind == 0 || behind == KILL_CHILD_BATCH / 10);
             assert_eq!(presses[..], expected.keyboard_presses[..presses.len()]);
         }
+    }
+
+    #[cfg(unix)]
+    fn process_cpu_time() -> Duration {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return Duration::ZERO;
+        }
+        let timeval_duration = |value: libc::timeval| {
+            Duration::from_secs(u64::try_from(value.tv_sec).unwrap_or(0))
+                + Duration::from_micros(u64::try_from(value.tv_usec).unwrap_or(0))
+        };
+        timeval_duration(usage.ru_utime) + timeval_duration(usage.ru_stime)
+    }
+
+    #[cfg(not(unix))]
+    fn process_cpu_time() -> Duration {
+        Duration::ZERO
+    }
+
+    #[cfg(unix)]
+    fn inode(path: &Path) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|metadata| metadata.ino())
+    }
+
+    #[cfg(not(unix))]
+    fn inode(_path: &Path) -> Option<u64> {
+        None
+    }
+
+    #[test]
+    #[ignore = "release benchmark: 4h at 60Hz through IncrementalFiles"]
+    fn bench_incremental_sidecars_864k_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = outputs(dir.path(), "bench");
+        let cursor_path = outputs.cursor.as_ref().unwrap();
+        let keyboard_path = outputs.keyboard.as_ref().unwrap();
+        let cursor_log = cap_project::sidecar_log::sidecar_log_path(cursor_path);
+        let keyboard_log = cap_project::sidecar_log::sidecar_log_path(keyboard_path);
+        let mut files = IncrementalFiles::new(outputs.clone());
+        let total_events = 864_000usize;
+        let events_per_flush = 300usize;
+        let mut generated = 0usize;
+        let mut flushes = 0usize;
+        let mut recording_bytes = 0u64;
+        let mut recording_replacements = 0u64;
+        let mut previous_cursor_log = 0u64;
+        let mut previous_keyboard_log = 0u64;
+        let mut previous_cursor_inode = inode(cursor_path);
+        let mut previous_keyboard_inode = inode(keyboard_path);
+
+        let flush_cpu_start = process_cpu_time();
+        let flush_wall_start = Instant::now();
+        while generated < total_events {
+            let end = (generated + events_per_flush).min(total_events);
+            files.flush(delta(generated..end));
+            generated = end;
+            flushes += 1;
+            let cursor_log_len = std::fs::metadata(&cursor_log)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            let keyboard_log_len = std::fs::metadata(&keyboard_log)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            recording_bytes = recording_bytes
+                .saturating_add(cursor_log_len.saturating_sub(previous_cursor_log))
+                .saturating_add(keyboard_log_len.saturating_sub(previous_keyboard_log));
+            previous_cursor_log = cursor_log_len;
+            previous_keyboard_log = keyboard_log_len;
+            let cursor_inode = inode(cursor_path);
+            if cursor_inode != previous_cursor_inode {
+                recording_replacements += 1;
+                previous_cursor_inode = cursor_inode;
+            }
+            let keyboard_inode = inode(keyboard_path);
+            if keyboard_inode != previous_keyboard_inode {
+                recording_replacements += 1;
+                previous_keyboard_inode = keyboard_inode;
+            }
+        }
+        let flush_wall = flush_wall_start.elapsed();
+        let flush_cpu = process_cpu_time().saturating_sub(flush_cpu_start);
+
+        let finalize_cpu_start = process_cpu_time();
+        let finalize_wall_start = Instant::now();
+        files.finish();
+        let finalize_wall = finalize_wall_start.elapsed();
+        let finalize_cpu = process_cpu_time().saturating_sub(finalize_cpu_start);
+        let mut finalize_replacements = 0u64;
+        let cursor_inode = inode(cursor_path);
+        if cursor_inode != previous_cursor_inode {
+            finalize_replacements += 1;
+        }
+        let keyboard_inode = inode(keyboard_path);
+        if keyboard_inode != previous_keyboard_inode {
+            finalize_replacements += 1;
+        }
+        let cursor_final_bytes = std::fs::metadata(cursor_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let keyboard_final_bytes = std::fs::metadata(keyboard_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let finalize_bytes = cursor_final_bytes.saturating_add(keyboard_final_bytes);
+        let loaded = CursorEvents::load_from_file(cursor_path).unwrap();
+        assert_eq!(loaded.moves.len(), total_events);
+
+        println!(
+            "bench-incremental-sidecars: events={total_events} flushes={flushes} \
+             recording_bytes={recording_bytes} recording_replacements={recording_replacements} \
+             recording_wall_ms={:.3} recording_cpu_ms={:.3} \
+             finalize_bytes={finalize_bytes} finalize_replacements={finalize_replacements} \
+             finalize_wall_ms={:.3} finalize_cpu_ms={:.3} \
+             cursor_log_bytes={previous_cursor_log} keyboard_log_bytes={previous_keyboard_log} \
+             cursor_final_bytes={cursor_final_bytes} keyboard_final_bytes={keyboard_final_bytes} \
+             lifecycle_bytes={}",
+            flush_wall.as_secs_f64() * 1000.0,
+            flush_cpu.as_secs_f64() * 1000.0,
+            finalize_wall.as_secs_f64() * 1000.0,
+            finalize_cpu.as_secs_f64() * 1000.0,
+            recording_bytes.saturating_add(finalize_bytes),
+        );
     }
 
     #[test]
@@ -3164,7 +3497,7 @@ mod stop_cut_input_tests {
     use super::*;
     use crate::output_pipeline::StopCut;
     use crate::sources::screen_capture::ScreenCaptureTarget;
-    use cap_project::CursorEvents;
+    use cap_project::{CursorEvents, KeyboardEvents};
     use std::time::Duration;
 
     fn spawn(dir: &Path, start_time: Timestamps) -> CursorActor {
