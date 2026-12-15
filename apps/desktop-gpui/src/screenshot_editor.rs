@@ -1224,7 +1224,6 @@ pub struct ScreenshotEditorWindow {
     pub(crate) exporting: bool,
     pub(crate) export_status: ExportStatus,
     pub(crate) frame: Option<ShownFrame>,
-    /// Paints the frames that arrive as rows.
     preview: gpui::StreamingImage,
     pub(crate) mask_frame_revision: u64,
     pub(crate) frame_size: (f32, f32),
@@ -5377,7 +5376,6 @@ pub fn first_frame_source(source: &LoadedSource) -> Option<(Arc<Vec<u8>>, (u32, 
     renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
 }
 
-/// One render of the still, as the renderer hands it over.
 pub enum StillFrame {
     /// Straight RGBA rows: the source itself, or a render read back.
     Rows(RenderedFrame),
@@ -5396,7 +5394,6 @@ impl StillFrame {
     }
 }
 
-/// A frame on its way to the preview.
 pub(crate) enum PreviewFrame {
     Rows(FrameRows),
     #[cfg(target_os = "macos")]
@@ -5444,7 +5441,6 @@ impl ShownFrame {
         }
     }
 
-    /// One pixel, as straight `[r, g, b]`.
     pub(crate) fn rgb(&self, x: usize, y: usize) -> Option<[u8; 3]> {
         self.with_pixels(|pixel| pixel(x, y)).flatten()
     }
@@ -5487,7 +5483,6 @@ impl ShownFrame {
         }
     }
 
-    /// The whole frame as packed straight RGBA.
     pub(crate) fn packed_rgba(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
         let size = self.size();
         let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
@@ -5573,12 +5568,13 @@ impl SurfaceShot {
     fn packed_rgba(&self) -> Option<Vec<u8>> {
         let (width, height) = self.size();
         self.read(|data, stride| {
-            let mut rgba = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
+            let mut rgba = cap_gpui_kernels::frame::unpad_rows(
                 data,
-                width as usize,
+                (width as usize).checked_mul(4)?,
                 stride,
                 height as usize,
             )?;
+            cap_gpui_kernels::frame::swap_red_blue(&mut rgba);
             if self.premultiplied {
                 cap_gpui_kernels::screenshot::demultiply(&mut rgba);
             }
@@ -6827,7 +6823,64 @@ mod tests {
         }
     }
 
-    /// A rendered still as packed straight RGBA, however it arrived.
+    /// A surface whose rows are padded past the image, as Core Video
+    /// allocates them for widths off its alignment, reads the same as packed
+    /// rows: the padding, the last row's included, is never part of a pixel.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_padded_surface_reads_its_pixels_without_the_padding() {
+        let (width, height) = (5usize, 3usize);
+        for premultiplied in [false, true] {
+            let pixel_buffer =
+                cidre::cv::PixelBuf::new(width, height, cidre::cv::PixelFormat::_32_BGRA, None)
+                    .unwrap();
+            let shot = SurfaceShot {
+                frame: Arc::new(cap_rendering::SurfaceFrame {
+                    pixel_buffer,
+                    width: width as u32,
+                    height: height as u32,
+                    frame_number: 0,
+                    target_time_ns: 0,
+                }),
+                premultiplied,
+            };
+            let buffer = shot.pixel_buffer();
+            let stride = buffer.get_bytes_per_row();
+            assert!(
+                stride > width * 4,
+                "the rows must be padded: stride {stride}"
+            );
+            let mut expected = Vec::new();
+            assert_eq!(buffer.lock_base_address(0), 0);
+            let base = unsafe { buffer.get_base_address() }.cast::<u8>();
+            for y in 0..height {
+                let row = unsafe { std::slice::from_raw_parts_mut(base.add(y * stride), stride) };
+                row.fill(0xab);
+                for x in 0..width {
+                    let alpha = (40 + 50 * x + 20 * y) as u8;
+                    let red = (alpha as usize * (x + 1) / 6) as u8;
+                    let green = (alpha as usize * (y + 1) / 4) as u8;
+                    row[x * 4..x * 4 + 4].copy_from_slice(&[7, green, red, alpha]);
+                    let mut rgba = [red, green, 7, alpha];
+                    if premultiplied {
+                        cap_gpui_kernels::screenshot::demultiply(&mut rgba);
+                    }
+                    expected.extend_from_slice(&rgba);
+                }
+            }
+            assert_eq!(buffer.unlock_base_address(0), 0);
+
+            let shown = ShownFrame::Surface(shot);
+            assert_eq!(shown.packed_rgba().unwrap().as_ref(), expected.as_slice());
+            let at = ((height - 1) * width + width - 1) * 4;
+            assert_eq!(
+                shown.rgb(width - 1, height - 1),
+                Some([expected[at], expected[at + 1], expected[at + 2]])
+            );
+            assert_eq!(shown.rgb(width, 0), None);
+        }
+    }
+
     fn still_rgba(frame: StillFrame) -> Vec<u8> {
         match frame {
             StillFrame::Rows(frame) => cap_gpui_kernels::frame::unpad_rows(
