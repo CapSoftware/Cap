@@ -1391,6 +1391,13 @@ impl Render for EditorSectionView {
                     let sidebar = if editor.clips.open {
                         editor.render_clips_panel(cx).into_any_element()
                     } else {
+                        let scroll_top = (-f32::from(editor.sidebar.scroll.offset().y)).max(0.);
+                        if editor.sidebar.fields_scroll_top.get() != Some(scroll_top) {
+                            editor.with_style_controls(|editor| {
+                                editor.prepare_sidebar_fields(window, cx);
+                                editor.sync_hex_inputs(window, cx);
+                            });
+                        }
                         editor.with_style_controls(|editor| {
                             editor.render_sidebar(cx).into_any_element()
                         })
@@ -4043,6 +4050,39 @@ impl EditorWindow {
         self.panel_tab() == crate::editor_side_panel::PanelTab::Style && self.visual_ready()
     }
 
+    pub(crate) fn bench_selection_cards_built(&self) -> usize {
+        self.sidebar.selection_virtual.borrow().last_cards_built()
+    }
+
+    pub(crate) fn bench_keyboard_hit_test(
+        &self,
+        x: f64,
+        secs_per_pixel: f64,
+    ) -> crate::editor_edits::Hit {
+        timeline::hit_test_drawn(
+            &self.timeline,
+            TrackKind::Keyboard,
+            0,
+            x,
+            self.view.transform.position,
+            secs_per_pixel,
+        )
+    }
+
+    pub(crate) fn bench_editor_ready(&self) -> bool {
+        self.visual_ready()
+    }
+
+    pub(crate) fn selection_sidebar_visible(&self) -> bool {
+        self.panel_tab() == crate::editor_side_panel::PanelTab::Style
+            && !self.clips.open
+            && !self.transcript.open
+            && self.sidebar.style_target.is_none()
+            && self.audio_picker.is_none()
+            && self.key_prompt.is_none()
+            && !(self.blank_start_shown() && self.project_ready())
+    }
+
     pub(crate) fn project_ready(&self) -> bool {
         let engine_ready = self.instance.is_some();
         #[cfg(test)]
@@ -6269,13 +6309,7 @@ impl EditorWindow {
         } else {
             self.total_duration()
         };
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = timeline::hit_test_drawn(&self.timeline, kind, lane, x, position, secs_per_pixel);
         let press_time = timeline::time_from_x(
             f32::from(event.position.x),
             viewport_width,
@@ -6410,7 +6444,9 @@ impl EditorWindow {
         // A key press's end handle sits where its drawn end is, so the trim
         // starts there.
         let drawn_end = if kind == TrackKind::Keyboard {
-            timeline::keyboard_visible_ends(segments, secs_per_pixel)[index].unwrap_or(end)
+            self.timeline
+                .keyboard_visible_end(index, secs_per_pixel)
+                .unwrap_or(end)
         } else {
             end
         };
@@ -8630,13 +8666,7 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(window_x);
         let position = self.view.transform.position;
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = timeline::hit_test_drawn(&self.timeline, kind, lane, x, position, secs_per_pixel);
 
         let hovered = match hit {
             Hit::Body { index } | Hit::Handle { index, .. } => Some((kind, lane, index)),
@@ -11321,8 +11351,9 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
+        let hit = timeline::hit_test_drawn(
+            &self.timeline,
+            kind,
             lane,
             x,
             self.view.transform.position,

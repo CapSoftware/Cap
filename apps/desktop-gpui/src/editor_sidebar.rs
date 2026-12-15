@@ -42,8 +42,9 @@ use std::{
 };
 
 use cap_project::{
-    AnimatedGradientParameter, BackgroundSource, BorderConfiguration, Color, CornerStyle,
-    DisplayNotch, NotchConfiguration, PaddingMode, ProjectConfiguration, ShadowConfiguration,
+    AnimatedGradientParameter, BackgroundConfiguration, BackgroundSource, BorderConfiguration,
+    Camera, Color, CornerStyle, CursorConfiguration, DisplayNotch, NotchConfiguration, PaddingMode,
+    ProjectConfiguration, ShadowConfiguration,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseDownEvent,
@@ -827,6 +828,9 @@ pub struct SidebarState {
     /// The scroll body's offset, so a tab switch can put it back to the top
     /// (`:647-649`).
     pub scroll: gpui::ScrollHandle,
+    pub(crate) selection_virtual:
+        std::rc::Rc<std::cell::RefCell<crate::editor_panels::SelectionVirtualState>>,
+    pub(crate) fields_scroll_top: std::cell::Cell<Option<f32>>,
     /// Where the Captions tab's Style block was last drawn, so a selected
     /// caption's Caption Style button lands on it instead of the model picker
     /// above.
@@ -947,6 +951,10 @@ impl SidebarState {
             wallpaper_theme: 0,
             caption_style_top: Default::default(),
             scroll: gpui::ScrollHandle::new(),
+            selection_virtual: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::editor_panels::SelectionVirtualState::default(),
+            )),
+            fields_scroll_top: std::cell::Cell::new(None),
             border_open: CollapsibleState::new(
                 config.background.border.as_ref().is_some_and(|b| b.enabled),
             ),
@@ -5205,6 +5213,63 @@ pub(crate) fn apply_style_control_change(
     true
 }
 
+enum StyleOverrideValue {
+    Background(BackgroundConfiguration),
+    Camera(Camera),
+    Cursor(CursorConfiguration),
+}
+
+pub(crate) struct StyleControlSnapshot {
+    base: StyleOverrideValue,
+}
+
+pub(crate) fn enter_style_override(
+    project: &mut ProjectConfiguration,
+    target: (usize, StyleGroup),
+) -> Option<StyleControlSnapshot> {
+    let (index, group) = target;
+    let segment = project
+        .timeline
+        .as_ref()
+        .and_then(|timeline| timeline.style_segments.get(index))?;
+    let background: Option<BackgroundConfiguration> = match group {
+        StyleGroup::Background => segment.overrides.background.clone(),
+        _ => None,
+    };
+    let camera: Option<Camera> = match group {
+        StyleGroup::Camera => segment.overrides.camera.clone(),
+        _ => None,
+    };
+    let cursor: Option<CursorConfiguration> = match group {
+        StyleGroup::Cursor => segment.overrides.cursor.clone(),
+        _ => None,
+    };
+    let base = match (background, camera, cursor) {
+        (Some(value), _, _) => {
+            StyleOverrideValue::Background(std::mem::replace(&mut project.background, value))
+        }
+        (_, Some(value), _) => {
+            StyleOverrideValue::Camera(std::mem::replace(&mut project.camera, value))
+        }
+        (_, _, Some(value)) => {
+            StyleOverrideValue::Cursor(std::mem::replace(&mut project.cursor, value))
+        }
+        _ => return None,
+    };
+    Some(StyleControlSnapshot { base })
+}
+
+pub(crate) fn restore_style_override(
+    project: &mut ProjectConfiguration,
+    snapshot: StyleControlSnapshot,
+) {
+    match snapshot.base {
+        StyleOverrideValue::Background(value) => project.background = value,
+        StyleOverrideValue::Camera(value) => project.camera = value,
+        StyleOverrideValue::Cursor(value) => project.cursor = value,
+    }
+}
+
 impl EditorWindow {
     pub(crate) fn style_background(&self) -> &cap_project::BackgroundConfiguration {
         self.sidebar
@@ -5269,16 +5334,33 @@ impl EditorWindow {
             !self.sidebar.style_scoped,
             "with_style_controls must not nest"
         );
-        let std::borrow::Cow::Owned(scoped) = self.style_control_project() else {
+        if self.sidebar.style_scoped {
+            return render(self);
+        }
+        let Some((index, group)) = self.sidebar.style_target else {
             return render(self);
         };
+        if self
+            .project
+            .timeline
+            .as_ref()
+            .and_then(|timeline| timeline.style_segments.get(index))
+            .is_none()
+        {
+            return render(self);
+        }
+        let snapshot = enter_style_override(&mut self.project, (index, group));
         // Existing controls read the project while building their elements. Restore the base before any event can publish or save it.
-        let base = std::mem::replace(&mut self.project, scoped);
         self.sidebar.style_scoped = true;
-        let result = render(self);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(self)));
         self.sidebar.style_scoped = false;
-        self.project = base;
-        result
+        if let Some(snapshot) = snapshot {
+            restore_style_override(&mut self.project, snapshot);
+        }
+        match result {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     fn apply_control_change(
@@ -5472,5 +5554,98 @@ mod style_image_tests {
         assert_eq!(segment.overrides.background.as_ref().unwrap().padding, 30.);
         assert!(segment.overrides.camera.as_ref().unwrap().hide);
         assert!(!segment.overrides.cursor.as_ref().unwrap().ripple.enabled);
+    }
+
+    #[test]
+    fn style_override_scopes_swap_only_the_group_field_and_restore_exactly() {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [],
+                "styleSegments": [{"start": 1, "end": 5}]
+            }
+        }))
+        .unwrap();
+        let base_background = project.background.clone();
+        let base_camera = project.camera.clone();
+        let base_cursor = project.cursor.clone();
+        let mut override_background = project.background.clone();
+        override_background.padding = 77.5;
+        let mut override_camera = project.camera.clone();
+        override_camera.hide = true;
+        let mut override_cursor = project.cursor.clone();
+        override_cursor.ripple.enabled = !override_cursor.ripple.enabled;
+        let segment = &mut project.timeline.as_mut().unwrap().style_segments[0];
+        segment.overrides.background = Some(override_background.clone());
+        segment.overrides.camera = Some(override_camera.clone());
+        segment.overrides.cursor = Some(override_cursor.clone());
+        let before = serde_json::to_value(&project).unwrap();
+        for group in [
+            StyleGroup::Background,
+            StyleGroup::Camera,
+            StyleGroup::Cursor,
+        ] {
+            let snapshot = enter_style_override(&mut project, (0, group)).unwrap();
+            match group {
+                StyleGroup::Background => {
+                    assert_eq!(
+                        serde_json::to_value(&project.background).unwrap(),
+                        serde_json::to_value(&override_background).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.camera).unwrap(),
+                        serde_json::to_value(&base_camera).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.cursor).unwrap(),
+                        serde_json::to_value(&base_cursor).unwrap()
+                    );
+                }
+                StyleGroup::Camera => {
+                    assert_eq!(
+                        serde_json::to_value(&project.background).unwrap(),
+                        serde_json::to_value(&base_background).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.camera).unwrap(),
+                        serde_json::to_value(&override_camera).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.cursor).unwrap(),
+                        serde_json::to_value(&base_cursor).unwrap()
+                    );
+                }
+                StyleGroup::Cursor => {
+                    assert_eq!(
+                        serde_json::to_value(&project.background).unwrap(),
+                        serde_json::to_value(&base_background).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.camera).unwrap(),
+                        serde_json::to_value(&base_camera).unwrap()
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&project.cursor).unwrap(),
+                        serde_json::to_value(&override_cursor).unwrap()
+                    );
+                }
+            }
+            assert_eq!(
+                serde_json::to_value(&project).unwrap()["timeline"],
+                before["timeline"]
+            );
+            restore_style_override(&mut project, snapshot);
+            assert_eq!(serde_json::to_value(&project).unwrap(), before);
+        }
+        assert!(enter_style_override(&mut project, (99, StyleGroup::Background)).is_none());
+        assert_eq!(serde_json::to_value(&project).unwrap(), before);
+
+        let mut missing = project.clone();
+        missing.timeline.as_mut().unwrap().style_segments[0]
+            .overrides
+            .background = None;
+        let missing_before = serde_json::to_value(&missing).unwrap();
+        assert!(enter_style_override(&mut missing, (0, StyleGroup::Background)).is_none());
+        assert_eq!(serde_json::to_value(&missing).unwrap(), missing_before);
     }
 }

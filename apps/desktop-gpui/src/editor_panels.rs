@@ -2931,6 +2931,276 @@ impl FieldKey {
     }
 }
 
+const SELECTION_CARD_GAP: f32 = 16.;
+const SELECTION_HEADER_HEIGHT: f32 = 28.;
+const SELECTION_PRESETS_HEIGHT: f32 = 32.;
+const SELECTION_OVERSCAN: f32 = 480.;
+
+fn selection_has_presets(track: TrackKind) -> bool {
+    matches!(
+        track,
+        TrackKind::Style | TrackKind::Text | TrackKind::Mask | TrackKind::Shape
+    )
+}
+
+fn selection_track_len(timeline: &TimelineConfiguration, track: TrackKind) -> usize {
+    match track {
+        TrackKind::Style => timeline.style_segments.len(),
+        TrackKind::Image => timeline.image_segments.len(),
+        TrackKind::Text => timeline.text_segments.len(),
+        TrackKind::Caption => timeline.caption_segments.len(),
+        TrackKind::Audio => timeline.audio_segments.len(),
+        TrackKind::Keyboard => timeline.keyboard_segments.len(),
+        TrackKind::Mask => timeline.mask_segments.len(),
+        TrackKind::Shape => timeline.shape_segments.len(),
+        TrackKind::Zoom => timeline.zoom_segments.len(),
+        TrackKind::ThreeD => timeline.camera3d_segments.len(),
+        TrackKind::Scene => timeline.scene_segments.len(),
+        TrackKind::Clip => timeline.segments.len(),
+    }
+}
+
+fn selection_card_estimate(track: TrackKind) -> f32 {
+    match track {
+        TrackKind::Caption => 352.,
+        TrackKind::Keyboard => 360.,
+        TrackKind::Style => 392.,
+        TrackKind::Image => 420.,
+        TrackKind::Text => 640.,
+        TrackKind::Audio => 480.,
+        TrackKind::Mask => 360.,
+        TrackKind::Shape => 400.,
+        _ => 320.,
+    }
+}
+
+fn selection_index_fields(
+    timeline: &TimelineConfiguration,
+    track: TrackKind,
+    index: usize,
+    fields: &mut Vec<FieldKey>,
+    colors: &mut Vec<ColorTarget>,
+) {
+    match track {
+        TrackKind::Style => {
+            let Some(segment) = timeline.style_segments.get(index) else {
+                return;
+            };
+            fields.push(FieldKey::StyleName(index));
+            if segment.overrides.background.is_some() {
+                for axis in 0..4 {
+                    fields.push(FieldKey::StyleCrop(index, axis));
+                }
+            }
+        }
+        TrackKind::Image => {
+            if timeline.image_segments.get(index).is_some() {
+                fields.push(FieldKey::ImageName(index));
+            }
+        }
+        TrackKind::Text => {
+            let Some(segment) = timeline.text_segments.get(index) else {
+                return;
+            };
+            fields.push(FieldKey::TextContent(index));
+            colors.push(ColorTarget::TextColor(index));
+            if segment.background_color.is_some() {
+                colors.push(ColorTarget::TextBackground(index));
+            }
+            if segment.gradient_color.is_some() {
+                colors.push(ColorTarget::TextGradient(index));
+            }
+            if segment.stroke_width > 0. {
+                colors.push(ColorTarget::TextStroke(index));
+            }
+        }
+        TrackKind::Shape => {
+            let Some(segment) = timeline.shape_segments.get(index) else {
+                return;
+            };
+            colors.push(ColorTarget::ShapeStroke(index));
+            if segment.fill {
+                colors.push(ColorTarget::ShapeFill(index));
+            }
+        }
+        TrackKind::Caption => {
+            if timeline.caption_segments.get(index).is_some() {
+                fields.push(FieldKey::CaptionText(index));
+                fields.push(FieldKey::CaptionStart(index));
+                fields.push(FieldKey::CaptionEnd(index));
+            }
+        }
+        TrackKind::Audio => {
+            if timeline.audio_segments.get(index).is_some() {
+                fields.push(FieldKey::AudioName(index));
+            }
+        }
+        TrackKind::Keyboard => {
+            if timeline.keyboard_segments.get(index).is_some() {
+                fields.push(FieldKey::KeyboardText(index));
+                fields.push(FieldKey::KeyboardStart(index));
+                fields.push(FieldKey::KeyboardEnd(index));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SelectionVirtualState {
+    key: Option<(TrackKind, Vec<usize>)>,
+    generation: u64,
+    measured: std::collections::HashMap<usize, f32>,
+    focused_index: Option<usize>,
+    viewport_height: f32,
+    last_cards_built: usize,
+}
+
+pub(crate) struct SelectionWindow {
+    start: usize,
+    end: usize,
+    top_spacer: f32,
+    bottom_spacer: f32,
+}
+
+impl SelectionVirtualState {
+    fn sync(&mut self, track: TrackKind, indices: &[usize]) {
+        if self.key.as_ref().is_some_and(|(stored_track, stored)| {
+            *stored_track == track && stored.as_slice() == indices
+        }) {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.measured.clear();
+        self.focused_index = None;
+        self.key = Some((track, indices.to_vec()));
+    }
+
+    fn card_height(&self, track: TrackKind, index: usize) -> f32 {
+        self.measured
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| selection_card_estimate(track))
+    }
+
+    fn set_measured(&mut self, generation: u64, index: usize, height: f32) -> bool {
+        if generation != self.generation || !height.is_finite() || height < 1. {
+            return false;
+        }
+        let changed = self
+            .measured
+            .get(&index)
+            .is_none_or(|old| (*old - height).abs() > 0.5);
+        if changed {
+            self.measured.insert(index, height);
+        }
+        changed
+    }
+
+    pub(crate) fn last_cards_built(&self) -> usize {
+        self.last_cards_built
+    }
+
+    fn viewport_height(&self) -> f32 {
+        if self.viewport_height > 1. {
+            self.viewport_height
+        } else {
+            800.
+        }
+    }
+
+    fn set_viewport_height(&mut self, height: f32) {
+        if height.is_finite() && height > 1. {
+            self.viewport_height = height;
+        }
+    }
+
+    fn window(
+        &self,
+        track: TrackKind,
+        indices: &[usize],
+        has_presets: bool,
+        scroll_top: f32,
+        overscan: f32,
+    ) -> SelectionWindow {
+        let len = indices.len();
+        if len == 0 {
+            return SelectionWindow {
+                start: 0,
+                end: 0,
+                top_spacer: 0.,
+                bottom_spacer: 0.,
+            };
+        }
+        let cards_top = SELECTION_SCROLL_PADDING_TOP
+            + SELECTION_HEADER_HEIGHT
+            + SELECTION_CARD_GAP
+            + if has_presets && !indices.is_empty() {
+                SELECTION_PRESETS_HEIGHT + SELECTION_CARD_GAP
+            } else {
+                0.
+            };
+        let view_start = scroll_top - overscan;
+        let view_end = scroll_top + self.viewport_height() + overscan;
+        let mut y = cards_top;
+        let mut total_height = 0.;
+        let mut start = None;
+        let mut end = 0usize;
+        let mut heights_before_start = 0.;
+        let mut heights_through_end = 0.;
+        let mut before_start = 0.;
+        let mut last_height = 0.;
+        for (position, &index) in indices.iter().enumerate() {
+            let height = self.card_height(track, index);
+            last_height = height;
+            total_height += height;
+            let bottom = y + height;
+            if bottom >= view_start && y <= view_end {
+                if start.is_none() {
+                    start = Some(position);
+                    heights_before_start = before_start;
+                }
+                end = position + 1;
+                heights_through_end = before_start + height;
+            }
+            before_start += height;
+            y = bottom + SELECTION_CARD_GAP;
+        }
+        let start = start.unwrap_or_else(|| {
+            if view_end < cards_top {
+                heights_before_start = 0.;
+                heights_through_end = self.card_height(track, indices[0]);
+                0
+            } else {
+                heights_before_start = total_height - last_height;
+                heights_through_end = total_height;
+                len - 1
+            }
+        });
+        let end = if end > start {
+            end
+        } else {
+            (start + 1).min(len)
+        };
+        let top_spacer = if start > 0 {
+            heights_before_start + (start - 1) as f32 * SELECTION_CARD_GAP
+        } else {
+            0.
+        };
+        let bottom_spacer = if end < len {
+            (total_height - heights_through_end) + (len - end - 1) as f32 * SELECTION_CARD_GAP
+        } else {
+            0.
+        };
+        SelectionWindow {
+            start,
+            end,
+            top_spacer: top_spacer.max(0.),
+            bottom_spacer: bottom_spacer.max(0.),
+        }
+    }
+}
+
 impl EditorWindow {
     pub(crate) fn field(&self, key: FieldKey) -> Option<&Entity<ui::TextInputState>> {
         self.fields.get(&key)
@@ -4514,6 +4784,7 @@ impl EditorWindow {
             TrackKind::Style => self.stacked_panel(
                 "style",
                 "style",
+                TrackKind::Style,
                 Some(crate::style_presets::PresetKind::Style),
                 count(timeline.style_segments.len()),
                 cx,
@@ -4522,6 +4793,7 @@ impl EditorWindow {
             TrackKind::Image => self.stacked_panel(
                 "image",
                 "image",
+                TrackKind::Image,
                 None,
                 count(timeline.image_segments.len()),
                 cx,
@@ -4568,6 +4840,7 @@ impl EditorWindow {
             TrackKind::Text => self.stacked_panel(
                 "text",
                 "text",
+                TrackKind::Text,
                 Some(crate::style_presets::PresetKind::Text),
                 count(timeline.text_segments.len()),
                 cx,
@@ -4576,6 +4849,7 @@ impl EditorWindow {
             TrackKind::Caption => self.stacked_panel(
                 "caption",
                 "caption",
+                TrackKind::Caption,
                 None,
                 count(timeline.caption_segments.len()),
                 cx,
@@ -4584,6 +4858,7 @@ impl EditorWindow {
             TrackKind::Audio => self.stacked_panel(
                 "audio",
                 "audio",
+                TrackKind::Audio,
                 None,
                 count(timeline.audio_segments.len()),
                 cx,
@@ -4592,6 +4867,7 @@ impl EditorWindow {
             TrackKind::Mask => self.stacked_panel(
                 "mask",
                 "mask",
+                TrackKind::Mask,
                 Some(crate::style_presets::PresetKind::Mask),
                 count(timeline.mask_segments.len()),
                 cx,
@@ -4600,6 +4876,7 @@ impl EditorWindow {
             TrackKind::Shape => self.stacked_panel(
                 "shape",
                 "shape",
+                TrackKind::Shape,
                 Some(crate::style_presets::PresetKind::Shape),
                 count(timeline.shape_segments.len()),
                 cx,
@@ -4608,6 +4885,7 @@ impl EditorWindow {
             TrackKind::Keyboard => self.stacked_panel(
                 "keyboard",
                 "keyboard",
+                TrackKind::Keyboard,
                 None,
                 count(timeline.keyboard_segments.len()),
                 cx,
@@ -4705,29 +4983,103 @@ impl EditorWindow {
             .into_any_element()
     }
 
+    fn panel_card_measured(
+        &self,
+        content: AnyElement,
+        on_children: impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        div()
+            .p(px(16.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(Hsla::from(self.theme.editor.line))
+            .child(content)
+            .on_children_prepainted(on_children)
+            .into_any_element()
+    }
+
     fn stacked_panel(
         &self,
         id: &'static str,
         noun: &'static str,
+        track: TrackKind,
         presets: Option<crate::style_presets::PresetKind>,
         indices: Vec<usize>,
         cx: &mut Context<Self>,
         mut render: impl FnMut(&Self, usize, &mut Context<Self>) -> AnyElement,
     ) -> AnyElement {
+        let has_presets = presets.is_some() && !indices.is_empty();
+        let scroll_top = (-f32::from(self.sidebar.scroll.offset().y)).max(0.);
+        let handle_height = f32::from(self.sidebar.scroll.bounds().size.height);
+        let state_rc = self.sidebar.selection_virtual.clone();
+        let (window, generation, focused_index) = {
+            let mut state = state_rc.borrow_mut();
+            state.sync(track, &indices);
+            if handle_height > 1. {
+                state.set_viewport_height(handle_height);
+            }
+            let window = state.window(track, &indices, has_presets, scroll_top, SELECTION_OVERSCAN);
+            (window, state.generation, state.focused_index)
+        };
         let mut column = div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(SELECTION_CARD_GAP))
             .child(self.panel_header(id, noun, indices.len(), cx))
             .children(
                 presets
                     .filter(|_| !indices.is_empty())
                     .map(|kind| self.render_style_presets_bar(kind, &indices, cx)),
             );
-        for index in indices {
-            let content = render(self, index, cx);
-            column = column.child(self.panel_card(content));
+        if window.top_spacer > 0.5 {
+            column = column.child(div().h(px(window.top_spacer)).flex_none());
         }
+        let editor = cx.entity().downgrade();
+        let mut cards_built = window.end - window.start;
+        for &index in &indices[window.start..window.end] {
+            let content = render(self, index, cx);
+            let measured_state = state_rc.clone();
+            let measured_editor = editor.clone();
+            let card = self.panel_card_measured(content, move |bounds, window, _| {
+                let Some(child) = bounds.first() else {
+                    return;
+                };
+                let height = f32::from(child.size.height) + 32. + 2.;
+                if measured_state
+                    .borrow_mut()
+                    .set_measured(generation, index, height)
+                {
+                    let measured_editor = measured_editor.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = measured_editor.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            });
+            column = column.child(card);
+        }
+        if window.bottom_spacer > 0.5 {
+            column = column.child(div().h(px(window.bottom_spacer)).flex_none());
+        }
+        if let Some(focused) = focused_index
+            && let Some(position) = indices.iter().position(|&index| index == focused)
+            && !(window.start..window.end).contains(&position)
+        {
+            let content = render(self, focused, cx);
+            cards_built += 1;
+            column = column.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(0.))
+                    .overflow_hidden()
+                    .opacity(0.)
+                    .child(self.panel_card(content)),
+            );
+        }
+        state_rc.borrow_mut().last_cards_built = cards_built;
         column.into_any_element()
     }
 
@@ -8844,6 +9196,8 @@ impl EditorWindow {
     pub(crate) fn prepare_sidebar_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut fields: Vec<FieldKey> = Vec::new();
         let mut colors: Vec<ColorTarget> = Vec::new();
+        let scroll_top = (-f32::from(self.sidebar.scroll.offset().y)).max(0.);
+        self.sidebar.fields_scroll_top.set(Some(scroll_top));
 
         // The crop dialog's four `BoundInput`s, while it is open. Created up
         // front because the match below bails early when the project has no
@@ -8882,78 +9236,85 @@ impl EditorWindow {
                     self.sync_visible_fields(&fields, window, cx);
                     return;
                 };
-                let indices = |length: usize| -> Vec<usize> {
-                    selection
-                        .indices
-                        .iter()
-                        .copied()
-                        .filter(|index| *index < length)
-                        .collect()
+                if !self.selection_sidebar_visible() {
+                    self.sync_visible_fields(&fields, window, cx);
+                    return;
+                }
+                let length = selection_track_len(timeline, selection.track);
+                let mut indices: Vec<usize> = selection
+                    .indices
+                    .iter()
+                    .copied()
+                    .filter(|index| *index < length)
+                    .collect();
+                indices.sort_unstable();
+                if indices.is_empty() {
+                    self.sync_visible_fields(&fields, window, cx);
+                    return;
+                }
+                let bounds_height = f32::from(self.sidebar.scroll.bounds().size.height);
+                let window_height =
+                    (f32::from(window.viewport_size().height) - 120.).clamp(240., 1400.);
+                let viewport_height = bounds_height.max(window_height);
+                let has_presets = selection_has_presets(selection.track);
+                let state_rc = self.sidebar.selection_virtual.clone();
+                let (window_indices, previous_focused) = {
+                    let mut state = state_rc.borrow_mut();
+                    state.sync(selection.track, &indices);
+                    state.set_viewport_height(viewport_height);
+                    let overscan =
+                        SELECTION_OVERSCAN + 2. * selection_card_estimate(selection.track);
+                    let window =
+                        state.window(selection.track, &indices, has_presets, scroll_top, overscan);
+                    (
+                        indices[window.start..window.end].to_vec(),
+                        state.focused_index,
+                    )
                 };
-                match selection.track {
-                    TrackKind::Style => {
-                        for index in indices(timeline.style_segments.len()) {
-                            fields.push(FieldKey::StyleName(index));
-                            if timeline.style_segments[index]
-                                .overrides
-                                .background
-                                .is_some()
-                            {
-                                for axis in 0..4 {
-                                    fields.push(FieldKey::StyleCrop(index, axis));
-                                }
-                            }
+                let mut candidates = window_indices.clone();
+                if let Some(previous) = previous_focused
+                    && indices.contains(&previous)
+                    && !candidates.contains(&previous)
+                {
+                    candidates.push(previous);
+                }
+                let mut focused_now = None;
+                'focus: for &index in &candidates {
+                    let mut keys = Vec::new();
+                    let mut ignored_colors = Vec::new();
+                    selection_index_fields(
+                        timeline,
+                        selection.track,
+                        index,
+                        &mut keys,
+                        &mut ignored_colors,
+                    );
+                    for key in keys {
+                        if self
+                            .fields
+                            .get(&key)
+                            .is_some_and(|input| input.read(cx).is_focused(window))
+                        {
+                            focused_now = Some(index);
+                            break 'focus;
                         }
                     }
-                    TrackKind::Image => {
-                        for index in indices(timeline.image_segments.len()) {
-                            fields.push(FieldKey::ImageName(index));
-                        }
-                    }
-                    TrackKind::Text => {
-                        for index in indices(timeline.text_segments.len()) {
-                            let segment = &timeline.text_segments[index];
-                            fields.push(FieldKey::TextContent(index));
-                            colors.push(ColorTarget::TextColor(index));
-                            if segment.background_color.is_some() {
-                                colors.push(ColorTarget::TextBackground(index));
-                            }
-                            if segment.gradient_color.is_some() {
-                                colors.push(ColorTarget::TextGradient(index));
-                            }
-                            if segment.stroke_width > 0. {
-                                colors.push(ColorTarget::TextStroke(index));
-                            }
-                        }
-                    }
-                    TrackKind::Shape => {
-                        for index in indices(timeline.shape_segments.len()) {
-                            colors.push(ColorTarget::ShapeStroke(index));
-                            if timeline.shape_segments[index].fill {
-                                colors.push(ColorTarget::ShapeFill(index));
-                            }
-                        }
-                    }
-                    TrackKind::Caption => {
-                        for index in indices(timeline.caption_segments.len()) {
-                            fields.push(FieldKey::CaptionText(index));
-                            fields.push(FieldKey::CaptionStart(index));
-                            fields.push(FieldKey::CaptionEnd(index));
-                        }
-                    }
-                    TrackKind::Audio => {
-                        for index in indices(timeline.audio_segments.len()) {
-                            fields.push(FieldKey::AudioName(index));
-                        }
-                    }
-                    TrackKind::Keyboard => {
-                        for index in indices(timeline.keyboard_segments.len()) {
-                            fields.push(FieldKey::KeyboardText(index));
-                            fields.push(FieldKey::KeyboardStart(index));
-                            fields.push(FieldKey::KeyboardEnd(index));
-                        }
-                    }
-                    _ => {}
+                }
+                state_rc.borrow_mut().focused_index = focused_now;
+                let mut visible_indices = window_indices;
+                if let Some(focused) = focused_now
+                    && !visible_indices.contains(&focused)
+                {
+                    visible_indices.push(focused);
+                }
+                for index in visible_indices {
+                    selection_index_fields(
+                        timeline,
+                        selection.track,
+                        index,
+                        &mut fields,
+                        &mut colors,
+                    );
                 }
             }
             None => match self.sidebar.tab {
@@ -9048,6 +9409,83 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn selection_virtualization_windows_cards_and_preserves_spacer_geometry() {
+        let mut state = SelectionVirtualState::default();
+        state.sync(TrackKind::Caption, &(0..300).collect::<Vec<_>>());
+        state.set_viewport_height(600.);
+        let indices: Vec<usize> = (0..300).collect();
+        let estimate = selection_card_estimate(TrackKind::Caption);
+        let gap = SELECTION_CARD_GAP;
+        let first_top = SELECTION_SCROLL_PADDING_TOP
+            + SELECTION_HEADER_HEIGHT
+            + gap
+            + SELECTION_PRESETS_HEIGHT
+            + gap;
+        let window = state.window(TrackKind::Caption, &indices, true, 0., SELECTION_OVERSCAN);
+        assert_eq!(window.start, 0);
+        assert!(window.end > 0 && window.end < indices.len());
+        assert_eq!(window.top_spacer, 0.);
+        let total = estimate * 300.;
+        assert!(
+            (window.bottom_spacer
+                - ((total - estimate * window.end as f32) + (299 - window.end) as f32 * gap))
+                .abs()
+                < 0.01
+        );
+
+        let scroll_top = first_top + 150. * (estimate + gap) + 20.;
+        let window = state.window(
+            TrackKind::Caption,
+            &indices,
+            true,
+            scroll_top,
+            SELECTION_OVERSCAN,
+        );
+        assert!(window.start > 100 && window.end < 200);
+        assert!((window.start..window.end).contains(&150));
+        assert!(
+            (window.top_spacer
+                - (estimate * window.start as f32 + (window.start - 1) as f32 * gap))
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (window.bottom_spacer
+                - (estimate * (300 - window.end) as f32 + (299 - window.end) as f32 * gap))
+                .abs()
+                < 0.01
+        );
+
+        let end_window = state.window(TrackKind::Caption, &indices, true, 1_000_000., 0.);
+        assert!(end_window.start <= 299 && end_window.end == 300);
+        assert_eq!(end_window.bottom_spacer, 0.);
+
+        let generation = state.generation;
+        assert!(state.set_measured(generation, 150, estimate + 250.));
+        assert!(!state.set_measured(generation, 150, estimate + 250.4));
+        assert!(state.set_measured(generation, 150, estimate + 251.));
+        assert!(!state.set_measured(generation + 1, 150, 10.));
+        let window = state.window(
+            TrackKind::Caption,
+            &indices,
+            true,
+            scroll_top,
+            SELECTION_OVERSCAN,
+        );
+        assert!((window.start..window.end).contains(&150));
+
+        state.focused_index = Some(42);
+        state.sync(TrackKind::Keyboard, &[0, 1, 2]);
+        assert_eq!(state.focused_index, None);
+        assert!(state.measured.is_empty());
+        state.set_viewport_height(10_000.);
+        let tiny = state.window(TrackKind::Keyboard, &[0, 1, 2], false, 0., 0.);
+        assert_eq!((tiny.start, tiny.end), (0, 3));
+        assert_eq!(tiny.top_spacer, 0.);
+        assert_eq!(tiny.bottom_spacer, 0.);
+    }
 
     #[test]
     fn the_selection_panel_fades_an_edge_only_once_its_content_runs_past_it() {

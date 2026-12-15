@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AsyncApp, Context, Window, WindowHandle};
+use gpui::{AsyncApp, Context, Window, WindowHandle, point, px};
 
 use crate::{
     draw_bench,
@@ -187,7 +187,433 @@ fn seed_caption_fields(
     );
 }
 
+fn seed_selection_fixture(
+    view: &mut EditorWindow,
+    window: &mut Window,
+    cx: &mut Context<EditorWindow>,
+    track: TrackKind,
+    count: usize,
+) {
+    if view.playing {
+        view.stop_for_measurement(cx);
+    }
+    let total = view.total_duration().max(10.);
+    view.sidebar.style_target = None;
+    view.sidebar.tab = SidebarTab::Background;
+    view.sidebar.scroll.set_offset(point(px(0.), px(0.)));
+    match track {
+        TrackKind::Caption => {
+            if let Some(captions) = view.project.captions.as_mut() {
+                captions.settings.enabled = true;
+            } else {
+                let mut captions: cap_project::CaptionsData =
+                    serde_json::from_value(serde_json::json!({ "settings": { "enabled": true } }))
+                        .unwrap();
+                captions.settings.enabled = true;
+                view.project.captions = Some(captions);
+            }
+            if let Some(keyboard) = view.project.keyboard.as_mut() {
+                keyboard.settings.enabled = false;
+            }
+            if let Some(timeline) = view.project.timeline.as_mut() {
+                timeline.keyboard_segments.clear();
+                let step = total / count as f64;
+                timeline.caption_segments = (0..count)
+                    .map(|index| cap_project::CaptionTrackSegment {
+                        id: format!("bench-{index}"),
+                        start: index as f64 * step,
+                        end: (index as f64 + 0.8) * step,
+                        text: format!("Caption line {index} with a handful of words"),
+                        words: Vec::new(),
+                        fade_duration_override: None,
+                        linger_duration_override: None,
+                        position_override: None,
+                        color_override: None,
+                        background_color_override: None,
+                        font_size_override: None,
+                    })
+                    .collect();
+            }
+        }
+        TrackKind::Keyboard => {
+            let mut keyboard: cap_project::KeyboardData =
+                serde_json::from_value(serde_json::json!({ "settings": { "enabled": true } }))
+                    .unwrap();
+            keyboard.settings.enabled = true;
+            view.project.keyboard = Some(keyboard);
+            if let Some(captions) = view.project.captions.as_mut() {
+                captions.settings.enabled = false;
+            }
+            if let Some(timeline) = view.project.timeline.as_mut() {
+                timeline.caption_segments.clear();
+                let step = total / count as f64;
+                timeline.keyboard_segments = (0..count)
+                    .map(|index| cap_project::KeyboardTrackSegment {
+                        id: format!("bench-{index}"),
+                        start: index as f64 * step,
+                        end: (index as f64 + 0.85) * step,
+                        display_text: "a".into(),
+                        keys: Vec::new(),
+                        fade_duration_override: None,
+                        position_override: None,
+                        color_override: None,
+                        background_color_override: None,
+                        font_size_override: None,
+                        uppercase_override: None,
+                    })
+                    .collect();
+            }
+        }
+        _ => {}
+    }
+    view.selection = Some(crate::editor_edits::Selection {
+        track,
+        indices: (0..count).collect(),
+    });
+    view.timeline = editor_timeline::TimelineModel::build(&view.project, false, false);
+    cx.notify();
+    window.refresh();
+}
+
+fn seed_style_controls_fixture(
+    view: &mut EditorWindow,
+    window: &mut Window,
+    cx: &mut Context<EditorWindow>,
+) {
+    if view.playing {
+        view.stop_for_measurement(cx);
+    }
+    let Some(timeline) = view.project.timeline.as_mut() else {
+        return;
+    };
+    timeline.segments = (0..30)
+        .map(|index| cap_project::TimelineSegment {
+            recording_clip: 0,
+            timescale: 1.0,
+            start: index as f64,
+            end: index as f64 + 1.0,
+            ..Default::default()
+        })
+        .collect();
+    timeline.caption_segments = (0..400)
+        .map(|index| cap_project::CaptionTrackSegment {
+            id: format!("bench-{index}"),
+            start: index as f64 * 0.25,
+            end: index as f64 * 0.25 + 0.2,
+            text: format!("Caption line {index} with a handful of words"),
+            words: Vec::new(),
+            fade_duration_override: None,
+            linger_duration_override: None,
+            position_override: None,
+            color_override: None,
+            background_color_override: None,
+            font_size_override: None,
+        })
+        .collect();
+    let mut background = view.project.background.clone();
+    background.padding = 77.5;
+    timeline.style_segments = vec![cap_project::StyleSegment {
+        overrides: cap_project::StyleOverrides {
+            background: Some(background),
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    view.selection = None;
+    view.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
+    cx.notify();
+    window.refresh();
+}
+
+fn seed_keyboard_paint_fixture(
+    view: &mut EditorWindow,
+    window: &mut Window,
+    cx: &mut Context<EditorWindow>,
+) {
+    if view.playing {
+        view.stop_for_measurement(cx);
+    }
+    let mut keyboard: cap_project::KeyboardData =
+        serde_json::from_value(serde_json::json!({ "settings": { "enabled": true } })).unwrap();
+    keyboard.settings.enabled = true;
+    view.project.keyboard = Some(keyboard);
+    if let Some(timeline) = view.project.timeline.as_mut() {
+        timeline.caption_segments.clear();
+        let total = timeline.duration().max(10.);
+        let step = total / 3000.;
+        timeline.keyboard_segments = (0..3000)
+            .map(|index| cap_project::KeyboardTrackSegment {
+                id: format!("bench-{index}"),
+                start: index as f64 * step,
+                end: (index as f64 + 0.85) * step,
+                display_text: "a".into(),
+                keys: Vec::new(),
+                fade_duration_override: None,
+                position_override: None,
+                color_override: None,
+                background_color_override: None,
+                font_size_override: None,
+                uppercase_override: None,
+            })
+            .collect();
+    }
+    view.selection = None;
+    view.sidebar.style_target = None;
+    view.timeline = editor_timeline::TimelineModel::build(&view.project, false, false);
+    cx.notify();
+    window.refresh();
+}
+
+async fn run_selection_bench(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
+    let started = Instant::now();
+    loop {
+        let ready = handle
+            .update(cx, |view, _, _| {
+                view.latest_frame.is_some() && view.bench_editor_ready()
+            })
+            .unwrap_or(false);
+        if ready {
+            break;
+        }
+        if started.elapsed() > READY_TIMEOUT {
+            eprintln!("selection-bench: editor never became ready");
+            std::process::exit(1);
+        }
+        cx.background_executor().timer(READY_POLL).await;
+    }
+    cx.update(|cx| {
+        cx.activate(true);
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+    });
+
+    const CASES: [(TrackKind, usize); 4] = [
+        (TrackKind::Caption, 300),
+        (TrackKind::Caption, 3000),
+        (TrackKind::Keyboard, 300),
+        (TrackKind::Keyboard, 3000),
+    ];
+    for (track, count) in CASES {
+        if handle
+            .update(cx, |view, window, cx| {
+                seed_selection_fixture(view, window, cx, track, count)
+            })
+            .is_err()
+        {
+            eprintln!("selection-bench: the editor window closed");
+            std::process::exit(1);
+        }
+        for _ in 0..3 {
+            let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+        }
+        let mut prepare_us = Vec::new();
+        let mut draw_us = Vec::new();
+        let mut cards = 0usize;
+        let mut fields = 0usize;
+        for iteration in 0..2 + 12 {
+            let Ok((elapsed, view_fields)) = handle.update(cx, |view, window, cx| {
+                let started = Instant::now();
+                view.prepare_sidebar_fields(window, cx);
+                (started.elapsed(), view.fields.len())
+            }) else {
+                eprintln!("selection-bench: the editor window closed");
+                std::process::exit(1);
+            };
+            let Some(draw_elapsed) = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx))
+            else {
+                eprintln!("selection-bench: the editor window closed");
+                std::process::exit(1);
+            };
+            let built = handle
+                .update(cx, |view, _, _| view.bench_selection_cards_built())
+                .unwrap_or(0);
+            fields = view_fields;
+            cards = built;
+            if iteration >= 2 {
+                prepare_us.push(elapsed.as_secs_f64() * 1e6);
+                draw_us.push(draw_elapsed.as_secs_f64() * 1e6);
+            }
+        }
+        let label = format!(
+            "{}-{count}-select-all",
+            match track {
+                TrackKind::Caption => "captions",
+                TrackKind::Keyboard => "keyboard",
+                _ => "segments",
+            }
+        );
+        draw_bench::report(
+            "selection-bench",
+            &format!("{label}-prepare-fields"),
+            &mut prepare_us,
+        );
+        draw_bench::report("selection-bench", &format!("{label}-draw"), &mut draw_us);
+        println!(
+            "selection-bench: {label} selected={count} fields={fields} cards_built_per_frame={cards}"
+        );
+
+        if handle
+            .update(cx, |view, window, cx| {
+                view.sidebar.scroll.set_offset(point(px(0.), px(-50_000.)));
+                cx.notify();
+                window.refresh();
+            })
+            .is_err()
+        {
+            eprintln!("selection-bench: the editor window closed");
+            std::process::exit(1);
+        }
+        let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+        let mut scroll_prepare_us = Vec::new();
+        let mut scroll_draw_us = Vec::new();
+        for _ in 0..8 {
+            let Ok(elapsed) = handle.update(cx, |view, window, cx| {
+                let started = Instant::now();
+                view.prepare_sidebar_fields(window, cx);
+                started.elapsed()
+            }) else {
+                eprintln!("selection-bench: the editor window closed");
+                std::process::exit(1);
+            };
+            let Some(draw_elapsed) = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx))
+            else {
+                eprintln!("selection-bench: the editor window closed");
+                std::process::exit(1);
+            };
+            scroll_prepare_us.push(elapsed.as_secs_f64() * 1e6);
+            scroll_draw_us.push(draw_elapsed.as_secs_f64() * 1e6);
+        }
+        let scrolled_cards = handle
+            .update(cx, |view, _, _| view.bench_selection_cards_built())
+            .unwrap_or(0);
+        let scrolled_fields = handle
+            .update(cx, |view, _, _| view.fields.len())
+            .unwrap_or(0);
+        draw_bench::report(
+            "selection-bench",
+            &format!("{label}-scroll-end-prepare-fields"),
+            &mut scroll_prepare_us,
+        );
+        draw_bench::report(
+            "selection-bench",
+            &format!("{label}-scroll-end-draw"),
+            &mut scroll_draw_us,
+        );
+        println!(
+            "selection-bench: {label} scroll-end fields={scrolled_fields} cards_built_per_frame={scrolled_cards}"
+        );
+    }
+
+    if handle
+        .update(cx, |view, window, cx| {
+            seed_style_controls_fixture(view, window, cx)
+        })
+        .is_err()
+    {
+        eprintln!("selection-bench: the editor window closed");
+        std::process::exit(1);
+    }
+    let mut style_samples = Vec::new();
+    for _ in 0..8 {
+        let Ok(elapsed) = handle.update(cx, |view, _, _| {
+            let started = Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(view.with_style_controls(|view| {
+                    std::hint::black_box(view.project.background.padding)
+                }));
+            }
+            started.elapsed()
+        }) else {
+            eprintln!("selection-bench: the editor window closed");
+            std::process::exit(1);
+        };
+        style_samples.push(elapsed.as_secs_f64() * 1e6 / 1000.);
+    }
+    style_samples.sort_by(f64::total_cmp);
+    println!(
+        "selection-bench: style-controls 1000-calls caption=400 clips=30 median_us_per_call={:.3} median_micros_per_1000={:.1}",
+        style_samples[style_samples.len() / 2],
+        style_samples[style_samples.len() / 2] * 1000.
+    );
+
+    if handle
+        .update(cx, |view, window, cx| {
+            seed_keyboard_paint_fixture(view, window, cx)
+        })
+        .is_err()
+    {
+        eprintln!("selection-bench: the editor window closed");
+        std::process::exit(1);
+    }
+    for _ in 0..3 {
+        let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+    }
+    let mut zoom_draw_us = Vec::new();
+    for iteration in 0..16 {
+        let total = handle
+            .update(cx, |view, _, _| view.total_duration())
+            .unwrap_or(30.);
+        let seconds = if iteration % 2 == 0 {
+            total
+        } else {
+            (total * 0.5).max(3.)
+        };
+        let Ok(()) = handle.update(cx, |view, window, cx| {
+            view.bench_zoom_to(seconds, cx);
+            window.refresh();
+        }) else {
+            eprintln!("selection-bench: the editor window closed");
+            std::process::exit(1);
+        };
+        let Some(elapsed) = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx)) else {
+            eprintln!("selection-bench: the editor window closed");
+            std::process::exit(1);
+        };
+        if iteration >= 4 {
+            zoom_draw_us.push(elapsed.as_secs_f64() * 1e6);
+        }
+    }
+    draw_bench::report(
+        "selection-bench",
+        "keyboard-3000-zoom-paint",
+        &mut zoom_draw_us,
+    );
+    let hover_hit_us = {
+        let mut samples = Vec::new();
+        for iteration in 0..40 {
+            let Ok(elapsed) = handle.update(cx, |view, window, _| {
+                let viewport_width = f32::from(window.viewport_size().width);
+                let x = editor_timeline::content_left()
+                    + editor_timeline::content_width(viewport_width) * (iteration as f32 / 40.);
+                let secs_per_pixel = view.secs_per_pixel(viewport_width);
+                let started = Instant::now();
+                let hit = view.bench_keyboard_hit_test(
+                    f64::from(x - editor_timeline::content_left()),
+                    secs_per_pixel,
+                );
+                std::hint::black_box(hit);
+                started.elapsed()
+            }) else {
+                eprintln!("selection-bench: the editor window closed");
+                std::process::exit(1);
+            };
+            if iteration >= 4 {
+                samples.push(elapsed.as_secs_f64() * 1e6);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    };
+    println!("selection-bench: keyboard-3000-hit-test median_us={hover_hit_us:.2}");
+    std::process::exit(0);
+}
+
 pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
+    if std::env::var("CAP_GPUI_AUTO_SELECTION_BENCH").is_ok_and(|value| value == "1") {
+        run_selection_bench(handle, cx).await;
+        return;
+    }
     if !std::env::var("CAP_GPUI_AUTO_TIMELINE_BENCH").is_ok_and(|value| value == "1") {
         return;
     }
