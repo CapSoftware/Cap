@@ -53,28 +53,36 @@ pub fn should_cancel_mask_build(previous: &[MaskRequest], requests: &[MaskReques
     {
         return true;
     }
+    if let ([old], [new]) = (previous, requests) {
+        return old.id != new.id;
+    }
     let mut used = vec![false; requests.len()];
-    previous.iter().any(|request| {
-        let duplicated = previous
+    previous.iter().enumerate().any(|(index, request)| {
+        // A drag usually leaves every other mask in place. Earlier matches may
+        // have consumed this slot after a reorder, even for identical IDs.
+        if requests.get(index) == Some(request) && !used[index] {
+            used[index] = true;
+            return false;
+        }
+        if let Some(matched) = requests
+            .iter()
+            .enumerate()
+            .position(|(i, next)| !used[i] && next == request)
+        {
+            used[matched] = true;
+            return false;
+        }
+        // Only unique IDs may change while their mask is being built.
+        previous
             .iter()
             .filter(|other| other.id == request.id)
             .count()
-            > 1
+            != 1
             || requests
                 .iter()
                 .filter(|other| other.id == request.id)
                 .count()
-                > 1;
-        let matched = requests.iter().enumerate().position(|(index, next)| {
-            !used[index] && next.id == request.id && (!duplicated || next == request)
-        });
-        match matched {
-            Some(index) => {
-                used[index] = true;
-                false
-            }
-            None => true,
-        }
+                != 1
     })
 }
 
@@ -289,6 +297,17 @@ mod tests {
         let identical = vec![original[0].clone(); 2];
         assert!(!should_cancel_mask_build(&identical, &identical));
         assert!(should_cancel_mask_build(&identical, &identical[..1]));
+    }
+
+    #[test]
+    fn reordered_duplicates_cannot_reuse_a_consumed_slot() {
+        let mut previous = requests(3);
+        previous[1] = previous[0].clone();
+        let mut next = previous.clone();
+        next.swap(0, 2);
+        assert!(!should_cancel_mask_build(&previous, &next));
+        next[2].region.0 += 1;
+        assert!(should_cancel_mask_build(&previous, &next));
     }
 
     #[test]
