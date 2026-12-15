@@ -11,7 +11,7 @@ use crate::{
 };
 use std::{
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
 };
 use tokio::sync::watch;
@@ -122,6 +122,7 @@ fn push_waveform_peak_four(peaks: &mut Vec<f32>, group: &[f32], block_samples: u
 
 pub struct DecodedAudio {
     storage: AudioStorage,
+    read_proof: Option<cap_enc_ffmpeg::InputReadProof>,
     channels: u16,
     frames: usize,
     voice_profile: Arc<OnceLock<VoiceProfile>>,
@@ -133,6 +134,21 @@ enum AudioStorage {
 }
 
 impl DecodedAudio {
+    pub fn matches_export_source(
+        &self,
+        path: &Path,
+        user: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+        AudioStream::can_verify_path(path)
+            && self.read_proof.as_ref().is_some_and(|proof| {
+                proof.matches(path, || {
+                    user.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed)
+                })
+            })
+    }
+
     pub fn voice_profile(&self) -> VoiceProfile {
         *self
             .voice_profile
@@ -172,6 +188,7 @@ impl From<Arc<AudioData>> for DecodedAudio {
             channels: data.channels(),
             frames: data.sample_count(),
             voice_profile: Arc::default(),
+            read_proof: None,
             storage: AudioStorage::Contiguous(data),
         }
     }
@@ -319,13 +336,29 @@ impl ProgressiveAudio {
     }
 
     pub fn spawn(path: PathBuf, label: String) -> Self {
+        Self::spawn_with(path, label, |path| {
+            AudioStream::open(path, Arc::new(AtomicBool::new(false)))
+        })
+    }
+
+    pub fn spawn_for_playback(path: PathBuf, label: String) -> Self {
+        Self::spawn_with(path, label, AudioStream::open_for_playback)
+    }
+
+    fn spawn_with(
+        path: PathBuf,
+        label: String,
+        open: fn(&Path) -> Result<AudioStream, crate::AudioStreamError>,
+    ) -> Self {
         let (tx, rx) = watch::channel(LoadState::default());
         let (complete_tx, complete) = watch::channel(None);
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
         let producer = pending.clone();
         tokio::task::spawn_blocking(move || {
-            let result =
-                Self::decode(path, &producer, &tx).map_err(|error| format!("{label} / {error}"));
+            let result = open(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|stream| Self::decode_stream(stream, &producer, &tx))
+                .map_err(|error| format!("{label} / {error}"));
             if result.is_err()
                 && let Ok(mut pending) = producer.lock()
             {
@@ -348,16 +381,6 @@ impl ProgressiveAudio {
             complete,
             pending,
         }
-    }
-
-    fn decode(
-        path: PathBuf,
-        pending: &Mutex<PendingBlocks>,
-        tx: &watch::Sender<LoadState>,
-    ) -> Result<Arc<DecodedAudio>, String> {
-        let stream = AudioStream::open(&path, Arc::new(AtomicBool::new(false)))
-            .map_err(|error| error.to_string())?;
-        Self::decode_stream(stream, pending, tx)
     }
 
     fn decode_stream(
@@ -395,6 +418,7 @@ impl ProgressiveAudio {
                         return Err("Audio EOF does not match the decoded sample count".into());
                     }
                     return Ok(Arc::new(DecodedAudio {
+                        read_proof: stream.take_read_proof(),
                         channels: stream.channels(),
                         frames: pending.frames,
                         voice_profile: pending.voice_profile.clone(),
@@ -435,6 +459,13 @@ impl ProgressiveAudio {
                 *profile.get_or_init(|| VoiceProfile::analyze(&window)),
             )),
             AudioWindowRead::Pending | AudioWindowRead::Ready(None) => Ok(None),
+        }
+    }
+
+    pub fn completed_for_export(&self) -> Option<Arc<DecodedAudio>> {
+        match &*self.complete.borrow() {
+            Some(Ok(Some(audio))) if audio.read_proof.is_some() => Some(audio.clone()),
+            _ => None,
         }
     }
 
@@ -625,6 +656,23 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pending_failed_and_unsupported_playback_inputs_are_never_reused() {
+        let (pending, _producer) = controlled();
+        assert!(pending.completed_for_export().is_none());
+        let failed = ProgressiveAudio::from_result(Err("failed".into()));
+        assert!(failed.completed_for_export().is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("actually-wave.ogg");
+        wave(&path, 48_000, 1);
+        let reference = AudioData::from_file(&path).unwrap();
+        let loader = ProgressiveAudio::spawn_for_playback(path, "mic".into());
+        let audio = loader.get().await.unwrap().unwrap();
+        assert!(audio.sample_slices().flatten().eq(reference.samples()));
+        assert!(loader.completed_for_export().is_none());
+    }
+
     struct TestProducer {
         progress: watch::Sender<LoadState>,
         complete: watch::Sender<Option<LoadResult>>,
@@ -682,6 +730,7 @@ mod tests {
     #[test]
     fn contiguous_frames_stop_at_storage_boundaries_and_the_short_tail() {
         let audio = DecodedAudio {
+            read_proof: None,
             storage: AudioStorage::Blocks(vec![
                 Arc::new(vec![0.0; BLOCK_FRAMES * 2]),
                 Arc::new(vec![0.0; 14]),
@@ -755,6 +804,7 @@ mod tests {
                 channels: 2,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                read_proof: None,
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };
@@ -1127,6 +1177,7 @@ mod tests {
                 channels: 2,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                read_proof: None,
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };

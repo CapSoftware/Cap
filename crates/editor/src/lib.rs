@@ -50,7 +50,8 @@ pub use editor_instance::{
     initial_clip_configuration, segment_audio_timing_repairs,
 };
 pub use export_audio::{
-    ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, ExportAudioValidation,
+    EditorAudioSnapshot, ExportAudioError, ExportAudioPreparation, ExportAudioRenderer,
+    ExportAudioValidation,
 };
 pub use input_sounds::{InputSoundPreview, InputSounds, render_input_sound_preview};
 pub use playback::{Playback, PlaybackEvent, PlaybackHandle, PlaybackStartError};

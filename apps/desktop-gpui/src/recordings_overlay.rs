@@ -1371,6 +1371,7 @@ async fn render_for_project(
             .supervise(
                 crate::editor_export::run_export(
                     export_project,
+                    None,
                     project,
                     crate::editor_export::ExportFormatKind::Mp4,
                     false,

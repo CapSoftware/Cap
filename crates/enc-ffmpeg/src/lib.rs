@@ -17,7 +17,7 @@ pub mod decode_limit;
 pub mod fragment_order;
 mod relocatable_source;
 pub mod remux;
-pub use relocatable_source::{RelocatableReader, RelocatableSource};
+pub use relocatable_source::{RelocatableReader, RelocatableSource, read_proof::InputReadProof};
 mod segmented_input;
 pub use segmented_input::SegmentedInput;
 pub mod dash_audio {

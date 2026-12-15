@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 cap-media-info = { path = "../media-info" }
 
+blake3 = "1.8.2"
 ffmpeg.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

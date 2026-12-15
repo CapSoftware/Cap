@@ -7,6 +7,8 @@ use std::{
     time::SystemTime,
 };
 
+pub(crate) mod read_proof;
+
 type CachedFile = Arc<Mutex<Option<File>>>;
 
 #[derive(Clone)]

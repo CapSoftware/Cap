@@ -138,6 +138,74 @@ impl AudioStream {
         )
     }
 
+    pub(crate) fn open_for_playback(path: &Path) -> Result<Self, AudioStreamError> {
+        let user = Arc::new(AtomicBool::new(false));
+        if Self::can_verify_path(path)
+            && let (Some(parent), Some(file)) = (path.parent(), path.file_name())
+            && let Ok(source) = cap_enc_ffmpeg::RelocatableSource::new(parent.to_path_buf())
+            && let Ok(stream) = Self::open_from(
+                StreamCancellation {
+                    user: user.clone(),
+                    abort: None,
+                },
+                |cancellation| {
+                    let cancellation = cancellation.clone();
+                    cap_enc_ffmpeg::SegmentedInput::open_with_read_proof(
+                        &source,
+                        Path::new(file),
+                        Arc::new(move || cancellation.is_cancelled()),
+                    )
+                    .map(StreamInput::Relocatable)
+                    .map_err(|error| error.to_string())
+                },
+            )
+            && stream.can_verify_audio()
+        {
+            return Ok(stream);
+        }
+        Self::open(path, user)
+    }
+
+    pub(crate) fn can_verify_path(path: &Path) -> bool {
+        path.to_str().is_some()
+            && path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("m4a")
+            })
+    }
+
+    fn can_verify_audio(&self) -> bool {
+        let input = self.input.input();
+        if input.nb_streams() != 1 {
+            return false;
+        }
+        let format = input.format();
+        match self.decoder.id() {
+            codec::Id::OPUS => format.name() == "ogg",
+            codec::Id::AAC if format.name().split(',').any(|name| name == "m4a") => {
+                // Replaying one file cannot verify audio read from external MOV tracks.
+                let mut external = 1;
+                let result = unsafe {
+                    ffmpeg::ffi::av_opt_get_int(
+                        input.as_ptr().cast_mut().cast(),
+                        c"enable_drefs".as_ptr(),
+                        ffmpeg::ffi::AV_OPT_SEARCH_CHILDREN,
+                        &mut external,
+                    )
+                };
+                result == 0 && external == 0
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn take_read_proof(&mut self) -> Option<cap_enc_ffmpeg::InputReadProof> {
+        let StreamInput::Relocatable(input) = &mut self.input else {
+            return None;
+        };
+        let proof = input.take_read_proof()?;
+        (self.phase == Phase::Complete && self.can_verify_audio()).then_some(proof)
+    }
+
     pub fn open_with_abort(
         path: &Path,
         user: Arc<AtomicBool>,

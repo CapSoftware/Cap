@@ -741,7 +741,7 @@ impl EditorInstance {
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
-                    true,
+                    Some(AudioLoader::spawn_for_playback),
                     completed_audio.as_deref(),
                 )
                 .await
@@ -2285,10 +2285,11 @@ fn audio_loader_with_completed(
     path: PathBuf,
     label: String,
     completed: Option<&Arc<cap_audio::DecodedAudio>>,
+    spawn: fn(PathBuf, String) -> AudioLoader,
 ) -> AudioLoader {
     match completed {
         Some(audio) => AudioLoader::from_result(Ok(Some(audio.clone()))),
-        None => AudioLoader::spawn(path, label),
+        None => spawn(path, label),
     }
 }
 
@@ -2297,7 +2298,14 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        Some(AudioLoader::spawn),
+        None,
+    )
+    .await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,14 +2313,14 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, None, None).await
 }
 
 async fn create_segments_with_audio(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
-    load_audio: bool,
+    load_audio: Option<fn(PathBuf, String) -> AudioLoader>,
     completed_audio: Option<&[CompletedAudioSegment]>,
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
@@ -2324,14 +2332,15 @@ async fn create_segments_with_audio(
             let audio = s
                 .audio
                 .as_ref()
-                .filter(|_| load_audio)
-                .map(|audio_meta| {
+                .zip(load_audio)
+                .map(|(audio_meta, spawn)| {
                     audio_loader_with_completed(
                         recording_meta.path(&audio_meta.path),
                         "SingleSegment Audio".to_string(),
                         completed_audio
                             .and_then(|segments| segments.first())
                             .and_then(|segment| segment.mic.as_ref()),
+                        spawn,
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2394,28 +2403,30 @@ async fn create_segments_with_audio(
                 let audio = s
                     .mic
                     .as_ref()
-                    .filter(|_| load_audio)
-                    .map(|audio| {
+                    .zip(load_audio)
+                    .map(|(audio, spawn)| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
                             format!("MultipleSegments {i} Audio"),
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.mic.as_ref()),
+                            spawn,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
 
                 let system_audio = s
                     .usable_system_audio()
-                    .filter(|_| load_audio)
-                    .map(|audio| {
+                    .zip(load_audio)
+                    .map(|(audio, spawn)| {
                         audio_loader_with_completed(
                             recording_meta.path(&audio.path),
                             format!("MultipleSegments {i} System Audio"),
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.system_audio.as_ref()),
+                            spawn,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
@@ -2602,11 +2613,16 @@ mod tests {
             "not-created/audio.m4a".into(),
             "cached".into(),
             Some(&audio),
+            AudioLoader::spawn_for_playback,
         );
         let loaded = loader.get().await.unwrap().unwrap();
         assert!(Arc::ptr_eq(&loaded, &audio));
-        let missing =
-            audio_loader_with_completed("not-created/audio.m4a".into(), "ordinary".into(), None);
+        let missing = audio_loader_with_completed(
+            "not-created/audio.m4a".into(),
+            "ordinary".into(),
+            None,
+            AudioLoader::spawn_for_playback,
+        );
         assert!(missing.get().await.is_err());
     }
 

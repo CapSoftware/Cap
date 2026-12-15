@@ -56,6 +56,7 @@ impl ProgressiveAudioTestProducer {
                 channels: pending.channels.ok_or("No published audio channels")?,
                 frames: pending.frames,
                 voice_profile: pending.voice_profile.clone(),
+                read_proof: None,
                 storage: AudioStorage::Blocks(std::mem::take(&mut pending.blocks)),
             })
         };

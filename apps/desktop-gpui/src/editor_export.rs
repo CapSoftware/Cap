@@ -1,8 +1,8 @@
 //! Editor export page -- `routes/editor/ExportPage.tsx`, 1:1 layout.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use cap_export::audio::AudioExportFormat;
@@ -1415,6 +1415,10 @@ impl EditorWindow {
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
+        let media = self
+            .instance
+            .as_ref()
+            .map(|editor| Arc::downgrade(&editor.segment_medias));
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1506,6 +1510,7 @@ impl EditorWindow {
                 let stopped = export_cancel.clone();
                 resources.supervise(run_export(
                     project_path,
+                    media,
                     project,
                     format,
                     cursor_only,
@@ -2202,6 +2207,10 @@ impl EditorWindow {
         ui.upload_progress = 0.0;
         ui.rendered = 0;
         ui.total_frames = 0;
+        let media = self
+            .instance
+            .as_ref()
+            .map(|editor| Arc::downgrade(&editor.segment_medias));
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2244,6 +2253,7 @@ impl EditorWindow {
                     .supervise(
                         run_export(
                             export_path,
+                            media,
                             project,
                             format,
                             cursor_only,
@@ -4961,6 +4971,7 @@ fn matches_compression(current: ExportCompression, expected: ExportCompression) 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_export(
     project_path: PathBuf,
+    media: Option<Weak<Vec<cap_editor::SegmentMedia>>>,
     project: cap_project::ProjectConfiguration,
     format: ExportFormatKind,
     cursor_only: bool,
@@ -4995,6 +5006,9 @@ pub(crate) async fn run_export(
         Other(ExporterBase),
     }
     let (base, total) = if !cursor_only && format != ExportFormatKind::Gif {
+        if let Some(segments) = media.and_then(|media| media.upgrade()) {
+            builder = builder.with_editor_audio(&segments);
+        }
         let base = builder
             .build_for_mp4(cancel.clone())
             .await

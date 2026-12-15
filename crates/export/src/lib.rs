@@ -9,7 +9,7 @@ pub mod settings;
 pub mod still;
 pub mod tracks;
 
-use cap_editor::{ExportAudioPreparation, ExportAudioRenderer, SegmentMedia};
+use cap_editor::{EditorAudioSnapshot, ExportAudioPreparation, ExportAudioRenderer, SegmentMedia};
 use cap_project::{
     BackgroundSource, ProjectConfiguration, RecordingMeta, StudioRecordingMeta,
     TimelineConfiguration, TimelineSegment,
@@ -76,6 +76,7 @@ struct ReservedOutput {
 
 pub struct ExporterBuilder {
     project_path: PathBuf,
+    editor_audio: EditorAudioSnapshot,
     config: Option<ProjectConfiguration>,
     output_path: Option<PathBuf>,
     reserved_output: Option<ReservedOutput>,
@@ -85,6 +86,11 @@ pub struct ExporterBuilder {
 }
 
 impl ExporterBuilder {
+    pub fn with_editor_audio(mut self, segments: &[SegmentMedia]) -> Self {
+        self.editor_audio = EditorAudioSnapshot::capture(segments);
+        self
+    }
+
     pub fn with_config(mut self, config: ProjectConfiguration) -> Self {
         self.config = Some(config);
         self
@@ -296,7 +302,13 @@ impl ExporterBuilder {
             let cancellation = control.user.clone();
             let abort = control.stop.clone();
             let preparation = tokio::task::spawn_blocking(move || {
-                ExportAudioPreparation::open(&recording, &studio, cancellation, abort)
+                ExportAudioPreparation::open_with_editor_audio(
+                    &recording,
+                    &studio,
+                    cancellation,
+                    abort,
+                    self.editor_audio,
+                )
             });
             let segments = cap_editor::create_segments_without_audio(
                 &recording_meta,
@@ -664,6 +676,14 @@ impl Mp4ExporterBase {
     }
 
     #[cfg(feature = "test-hooks")]
+    pub fn reused_audio_tracks(&self) -> usize {
+        self.0
+            .streaming_audio
+            .as_ref()
+            .map_or(0, ExportAudioRenderer::reused_audio_tracks)
+    }
+
+    #[cfg(feature = "test-hooks")]
     pub fn fail_video_encoder_at(&mut self, frames: u32) {
         self.0.fail_video_encoder_at(frames);
     }
@@ -765,6 +785,7 @@ impl ExporterBase {
     pub fn builder(project_path: PathBuf) -> ExporterBuilder {
         ExporterBuilder {
             project_path,
+            editor_audio: EditorAudioSnapshot::default(),
             config: None,
             output_path: None,
             reserved_output: None,

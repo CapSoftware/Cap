@@ -11,7 +11,10 @@ use std::{
     },
 };
 
-use crate::{RelocatableReader, RelocatableSource, remux::RemuxError};
+use crate::{
+    InputReadProof, RelocatableReader, RelocatableSource,
+    relocatable_source::read_proof::InputReads, remux::RemuxError,
+};
 
 struct InterruptState {
     callback: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -59,6 +62,7 @@ struct ConcatenatedFiles {
     failure: Option<io::Error>,
     managed: Option<Vec<RelocatableReader>>,
     managed_current: Option<usize>,
+    recorded_reads: Option<Box<InputReads>>,
     interrupt: Option<Arc<InterruptState>>,
 }
 
@@ -95,6 +99,7 @@ impl ConcatenatedFiles {
             failure: None,
             managed: None,
             managed_current: None,
+            recorded_reads: None,
             interrupt: None,
         })
     }
@@ -180,6 +185,11 @@ impl ConcatenatedFiles {
         let reader = &mut readers[index];
         reader.seek(SeekFrom::Start(self.position - part.start))?;
         let count = reader.read(buffer)?;
+        if let Some(reads) = &mut self.recorded_reads
+            && !reads.record(self.position, &buffer[..count], self.length)
+        {
+            self.recorded_reads = None;
+        }
         self.position += count as u64;
         Ok(count)
     }
@@ -379,11 +389,30 @@ impl SegmentedInput {
         paths: impl IntoIterator<Item = &'a Path>,
         interrupt: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Self, RemuxError> {
+        let reader = Self::interruptible_reader(source, paths, interrupt)?;
+        Self::open_reader(reader)
+    }
+
+    pub fn open_with_read_proof(
+        source: &RelocatableSource,
+        path: &Path,
+        interrupt: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Self, RemuxError> {
+        let mut reader = Self::interruptible_reader(source, [path], interrupt)?;
+        reader.recorded_reads = Some(Box::default());
+        Self::open_reader(reader)
+    }
+
+    fn interruptible_reader<'a>(
+        source: &RelocatableSource,
+        paths: impl IntoIterator<Item = &'a Path>,
+        interrupt: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<ConcatenatedFiles, RemuxError> {
         let interrupt = Arc::new(InterruptState {
             callback: interrupt,
             cancelled: AtomicBool::new(false),
         });
-        Self::open_reader(ConcatenatedFiles::new_relocatable(
+        Ok(ConcatenatedFiles::new_relocatable(
             source,
             paths,
             Some(interrupt),
@@ -440,6 +469,17 @@ impl SegmentedInput {
         &self.input
     }
 
+    pub fn take_read_proof(&mut self) -> Option<InputReadProof> {
+        let reader = &mut self.io.reader;
+        if reader.failure.is_some() {
+            return None;
+        }
+        let [source] = reader.managed.as_deref()? else {
+            return None;
+        };
+        reader.recorded_reads.take()?.finish(source)
+    }
+
     pub fn io_error(&self) -> Option<&io::Error> {
         self.io.reader.failure.as_ref()
     }
@@ -454,6 +494,11 @@ impl SegmentedInput {
             });
         }
         let result = packet.read(&mut self.input);
+        if self.io.reader.recorded_reads.is_some()
+            && (!matches!(result, Ok(()) | Err(ffmpeg::Error::Eof)) || packet.is_corrupt())
+        {
+            self.io.reader.recorded_reads = None;
+        }
         if self.io.reader.check_interrupt() {
             return Err(ffmpeg::Error::Exit);
         }

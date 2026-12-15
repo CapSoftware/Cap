@@ -1,9 +1,9 @@
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
     AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
-    StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
-    VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
-    VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
+    DecodedAudio, StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES,
+    VOICE_TONE_LOOKAHEAD_SAMPLES, VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES,
+    VoiceAudio, VoiceEnhancer, VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
 };
 use cap_project::{ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -196,6 +196,29 @@ pub struct ExportAudioPreparation {
     sources: ExportAudioSources,
 }
 
+#[derive(Default)]
+pub struct EditorAudioSnapshot {
+    tracks: Vec<[Weak<DecodedAudio>; 2]>,
+}
+
+impl EditorAudioSnapshot {
+    pub fn capture(segments: &[SegmentMedia]) -> Self {
+        let tracks = segments
+            .iter()
+            .map(|segment| {
+                [&segment.audio, &segment.system_audio].map(|loader| {
+                    loader
+                        .completed_for_export()
+                        .as_ref()
+                        .map(Arc::downgrade)
+                        .unwrap_or_default()
+                })
+            })
+            .collect();
+        Self { tracks }
+    }
+}
+
 impl ExportAudioPreparation {
     fn segment_count(meta: &StudioRecordingMeta) -> usize {
         match meta {
@@ -209,6 +232,22 @@ impl ExportAudioPreparation {
         meta: &StudioRecordingMeta,
         cancellation: Arc<AtomicBool>,
         abort: Arc<AtomicBool>,
+    ) -> Result<Self, ExportAudioError> {
+        Self::open_with_editor_audio(
+            recording,
+            meta,
+            cancellation,
+            abort,
+            EditorAudioSnapshot::default(),
+        )
+    }
+
+    pub fn open_with_editor_audio(
+        recording: &RecordingMeta,
+        meta: &StudioRecordingMeta,
+        cancellation: Arc<AtomicBool>,
+        abort: Arc<AtomicBool>,
+        editor_audio: EditorAudioSnapshot,
     ) -> Result<Self, ExportAudioError> {
         let mut inputs = Vec::new();
         match meta {
@@ -230,8 +269,19 @@ impl ExportAudioPreparation {
         }
         let mut inputs = inputs.into_iter().enumerate().collect::<Vec<_>>();
         let opened = run_source_jobs(&mut inputs, &abort, |source_index, (index, path, mic)| {
-            ExportAudioTrack::open(path, source_index, *mic, 0.0, &cancellation, &abort)
-                .map(|track| (*index, track))
+            let mut track =
+                ExportAudioTrack::open(path, source_index, *mic, 0.0, &cancellation, &abort)?;
+            if let Some(tracks) = editor_audio.tracks.get(*index)
+                && let Some(decoded) = tracks[if *mic { 0 } else { 1 }].upgrade()
+                && decoded.channels() == track.source.channels()
+                && decoded.matches_export_source(path, &cancellation, &abort)
+            {
+                track.decoded = Some(decoded);
+            }
+            if cancellation.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
+                return Err(ExportAudioError::Cancelled);
+            }
+            Ok((*index, track))
         })?;
         let mut tracks = (0..Self::segment_count(meta))
             .map(|_| Vec::new())
@@ -290,6 +340,16 @@ impl ExportAudioValidation {
 }
 
 impl ExportAudioRenderer {
+    #[cfg(feature = "test-hooks")]
+    pub fn reused_audio_tracks(&self) -> usize {
+        self.sources
+            .tracks
+            .iter()
+            .flatten()
+            .filter(|track| track.decoded.is_some())
+            .count()
+    }
+
     pub fn eligible(project: &ProjectConfiguration, meta: &StudioRecordingMeta) -> bool {
         let source_count = match meta {
             StudioRecordingMeta::SingleSegment { segment } => usize::from(segment.audio.is_some()),
@@ -452,6 +512,25 @@ impl ExportAudioSources {
             .map(|track| (track.source_index, track))
             .collect::<Vec<_>>();
         run_source_jobs(&mut tracks, &self.abort, |_, track| {
+            if let Some(decoded) = &track.decoded {
+                // The source can change while video is being encoded. Never
+                // publish samples from a different version of the recording.
+                if decoded.matches_export_source(&track.path, &self.cancellation, &self.abort) {
+                    return Ok(());
+                }
+                if self.cancellation.load(Ordering::Relaxed) || self.abort.load(Ordering::Relaxed) {
+                    return Err(ExportAudioError::Cancelled);
+                }
+                return Err(ExportAudioError::Source {
+                    source_index: track.source_index,
+                    path: track.path.clone(),
+                    source: AudioStreamError {
+                        stage: "source-changed",
+                        detail: "Could not verify the audio used for export".into(),
+                        next_sample: decoded.sample_count() as u64,
+                    },
+                });
+            }
             track
                 .source
                 .validate_to_end()
@@ -575,6 +654,7 @@ impl ExportAudioSources {
 
 struct ExportAudioTrack {
     source: AudioStream,
+    decoded: Option<Arc<DecodedAudio>>,
     source_index: usize,
     path: PathBuf,
     mic: bool,
@@ -607,6 +687,7 @@ impl ExportAudioTrack {
             })?;
         Ok(Self {
             source,
+            decoded: None,
             source_index,
             path: path.to_path_buf(),
             mic,
@@ -711,8 +792,18 @@ impl ExportAudioTrack {
         if end < start || end - start > MAX_ENHANCED_WINDOW_SAMPLES || start < self.source_start {
             return Err(ExportAudioError::InvalidWindow);
         }
-        let channels = self.source.channels() as usize;
         let retained_start = start.saturating_sub(history).max(self.source_start);
+        if let Some(decoded) = &self.decoded {
+            // Keep the stream's lookahead and EOF semantics, even though the
+            // editor already has samples beyond this processing window.
+            self.source_start = retained_start;
+            self.available_end = self.available_end.max(end).min(decoded.sample_count());
+            if end > decoded.sample_count() {
+                self.eof = Some(decoded.sample_count());
+            }
+            return Ok(());
+        }
+        let channels = self.source.channels() as usize;
         let discard = retained_start
             .saturating_sub(self.source_start)
             .min(self.samples.len() / channels)
@@ -753,6 +844,7 @@ impl ExportAudioTrack {
 
     fn view(&self) -> ExportAudioView<'_> {
         ExportAudioView {
+            decoded: self.decoded.as_deref(),
             samples: &self.samples,
             channels: self.source.channels(),
             source_start: self.source_start,
@@ -762,6 +854,7 @@ impl ExportAudioTrack {
 }
 
 struct ExportAudioView<'a> {
+    decoded: Option<&'a DecodedAudio>,
     samples: &'a [f32],
     channels: u16,
     source_start: usize,
@@ -776,12 +869,25 @@ impl AudioSampleSource for ExportAudioView<'_> {
         self.available_end
     }
     fn sample(&self, index: usize) -> Option<&f32> {
+        if let Some(decoded) = self.decoded {
+            if !(self.source_start..self.available_end).contains(&(index / self.channels as usize))
+            {
+                return None;
+            }
+            return decoded.sample(index);
+        }
         index
             .checked_sub(self.source_start * self.channels as usize)
             .and_then(|index| self.samples.get(index))
     }
     fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
         let base = self.source_start * self.channels as usize;
+        if let Some(decoded) = self.decoded {
+            if range.start < base || range.end > self.available_end * self.channels as usize {
+                return None;
+            }
+            return decoded.sample_slice(range);
+        }
         self.samples
             .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
     }
@@ -996,6 +1102,97 @@ mod tests {
         )
         .unwrap();
         RecordingMeta::load_for_project(directory).unwrap()
+    }
+
+    fn recorded_opus(directory: &Path) -> RecordingMeta {
+        use cap_enc_ffmpeg::{ogg::OggFile, opus::OpusEncoder};
+        use cap_media_info::AudioInfo;
+        use std::time::Duration;
+
+        let info = AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 1);
+        let mut file =
+            OggFile::init(directory.join("mic.ogg"), OpusEncoder::factory(info)).unwrap();
+        for i in 0..100 {
+            let mut frame = ffmpeg::frame::Audio::new(
+                AudioData::SAMPLE_FORMAT,
+                960,
+                ffmpeg::ChannelLayout::MONO,
+            );
+            frame.set_rate(48_000);
+            frame.set_pts(Some(i * 960));
+            for (n, sample) in frame.plane_mut::<f32>(0).iter_mut().enumerate() {
+                *sample = ((i * 960 + n as i64) as f32 * 0.07).sin() * 0.3;
+            }
+            file.queue_frame(frame, Duration::from_millis(i as u64 * 20))
+                .unwrap();
+        }
+        file.finish().unwrap().unwrap();
+        write_wav(&directory.join("system.wav"), 96_000, 2);
+        std::fs::write(
+            directory.join("recording-meta.json"),
+            r#"{
+            "pretty_name": "Mixed sources",
+            "segments": [{"display":{"path":"unused.mp4"}, "mic":{"path":"mic.ogg"},
+                          "system_audio":{"path":"system.wav"}}]
+        }"#,
+        )
+        .unwrap();
+        RecordingMeta::load_for_project(directory).unwrap()
+    }
+
+    #[tokio::test]
+    async fn verified_playback_audio_matches_streaming_across_blocks_and_rechecks_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = recorded_opus(dir.path());
+        let path = dir.path().join("mic.ogg");
+        let loader = crate::AudioLoader::spawn_for_playback(path.clone(), "mic".into());
+        let decoded = loader.get().await.unwrap().unwrap();
+        let open = |mic| {
+            ExportAudioPreparation::open_with_editor_audio(
+                &recording,
+                recording.studio_meta().unwrap(),
+                Arc::default(),
+                Arc::default(),
+                EditorAudioSnapshot {
+                    tracks: vec![[mic, Weak::new()]],
+                },
+            )
+            .unwrap()
+            .finish_with_timing_repair([Default::default()].into_iter())
+            .unwrap()
+        };
+        let mut project = project();
+        project.timeline.as_mut().unwrap().segments = vec![segment(0, 0.63, 1.43)];
+        for improve in [false, true] {
+            project.audio.improve = improve;
+            let mut warm = open(Arc::downgrade(&decoded));
+            let mut stream = open(Weak::new());
+            let render = |renderer: &mut ExportAudioRenderer| {
+                let mut data = Vec::new();
+                renderer
+                    .render_chunks(38_400, &project, |_, samples| {
+                        data.extend(samples.iter().map(|v| v.to_bits()));
+                        Ok(())
+                    })
+                    .unwrap();
+                assert!(!data.is_empty());
+                data
+            };
+            assert_eq!(render(&mut warm), render(&mut stream));
+            let tracks = &warm.sources.tracks[0];
+            assert!(Arc::ptr_eq(tracks[0].decoded.as_ref().unwrap(), &decoded));
+            assert_eq!(tracks[0].source.position(), 0);
+            assert!(tracks[1].source.position() > 0);
+            warm.validate_to_end().unwrap();
+            assert_eq!(warm.sources.tracks[0][0].source.position(), 0);
+        }
+        let mut in_flight = open(Arc::downgrade(&decoded));
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let error = in_flight.validate_to_end().unwrap_err();
+        assert_eq!(error.source_index(), Some(0));
+        assert!(!error.is_cancelled());
     }
 
     #[test]
@@ -2527,12 +2724,14 @@ mod tests {
                     .collect::<Vec<_>>();
                 let window = &samples[source_start * width..];
                 let view = ExportAudioView {
+                    decoded: None,
                     samples: window,
                     channels,
                     source_start,
                     available_end: frames,
                 };
                 let short = ExportAudioView {
+                    decoded: None,
                     samples: &window[..100 * width],
                     channels,
                     source_start,
