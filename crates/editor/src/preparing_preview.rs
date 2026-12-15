@@ -521,6 +521,7 @@ async fn run_preview(
         cursor_assets,
     } = input;
     let project = Arc::new(project);
+    cap_project::register_project_snapshot(&project);
     let metadata = recording_meta
         .studio_meta()
         .expect("Validated Studio metadata")

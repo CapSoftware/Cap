@@ -457,17 +457,7 @@ pub fn key_sounds_enabled(project: &ProjectConfiguration) -> bool {
 /// style segment that shows it over a hidden global cursor.
 pub fn click_sounds_enabled(project: &ProjectConfiguration) -> bool {
     project.cursor.click_sounds
-        && (!project.cursor.hide
-            || project.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|segment| {
-                    segment.enabled
-                        && segment
-                            .overrides
-                            .cursor
-                            .as_ref()
-                            .is_some_and(|cursor| !cursor.hide)
-                })
-            }))
+        && (!project.cursor.hide || project.has_enabled_visible_cursor_override())
 }
 
 /// How long a key added by hand is held down before it springs back.
@@ -486,6 +476,7 @@ pub fn input_sound_events(
     let Some(timeline) = project.timeline.as_ref().filter(|_| keys || clicks) else {
         return Vec::new();
     };
+    let style_index = clicks.then(|| project.style_index());
     let spans = if keys {
         shown_keyboard_spans(&timeline.keyboard_segments)
     } else {
@@ -613,7 +604,10 @@ pub fn input_sound_events(
                     .as_ref()
                     .map_or(1.0, |cursor| cursor.at(time, &holds))
                     as f32;
-                if visible <= 0.0 || project.cursor_at(time).hide {
+                let hidden_by_style = style_index
+                    .as_ref()
+                    .is_some_and(|index| project.cursor_at_with_index(time, index).hide);
+                if visible <= 0.0 || hidden_by_style {
                     continue;
                 }
                 let seed = event_seed(

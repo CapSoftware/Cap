@@ -259,3 +259,437 @@ fn benchmark_style_resolution() {
         }
     }
 }
+
+fn baseline_cursor_at(project: &ProjectConfiguration, time: f64) -> &CursorConfiguration {
+    project
+        .style_override_at(time, |overrides| overrides.cursor.as_ref())
+        .unwrap_or(&project.cursor)
+}
+
+fn baseline_padding_at(project: &ProjectConfiguration, time: f64) -> f64 {
+    project
+        .style_override_at(time, |overrides| {
+            overrides
+                .camera_only_padding
+                .as_ref()
+                .filter(|padding| padding.is_finite())
+        })
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 40.0)
+}
+
+fn baseline_requires_camera(project: &ProjectConfiguration) -> bool {
+    !project.camera.hide
+        || project.timeline.as_ref().is_some_and(|timeline| {
+            timeline.style_segments.iter().any(|segment| {
+                segment.is_active_at(segment.start)
+                    && segment
+                        .overrides
+                        .camera
+                        .as_ref()
+                        .is_some_and(|camera| !camera.hide)
+            })
+        })
+}
+
+fn random_project(seed: u64, count: usize) -> ProjectConfiguration {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut segments = Vec::with_capacity(count);
+    for index in 0..count {
+        let start_choice = next() % 8;
+        let start = match start_choice {
+            0 => 0.0,
+            1 => -0.0,
+            2 => (next() % 20) as f64 * 0.5,
+            3 => (next() % 100) as f64 / 37.0,
+            4 => -((next() % 5) as f64),
+            5 => f64::NAN,
+            6 => f64::INFINITY,
+            _ => (next() % 30) as f64,
+        };
+        let end_choice = next() % 7;
+        let end = match end_choice {
+            0 => start + (next() % 10) as f64 * 0.25,
+            1 => start,
+            2 => start - 1.0,
+            3 => start + 5.0,
+            4 => f64::INFINITY,
+            5 => f64::NAN,
+            _ => (next() % 40) as f64 * 0.75,
+        };
+        let track = (next() % 5) as u32;
+        let enabled = next() % 9 != 0;
+        let has_background = next() % 3 != 0;
+        let has_camera = next() % 3 != 0;
+        let has_cursor = next() % 3 != 0;
+        let padding = match next() % 6 {
+            0 => None,
+            1 => Some(f64::NAN),
+            2 => Some(f64::INFINITY),
+            3 => Some(-5.0),
+            4 => Some(45.0),
+            _ => Some((next() % 30) as f64),
+        };
+        segments.push(StyleSegment {
+            start,
+            end,
+            track,
+            enabled,
+            name: format!("style-{index}"),
+            overrides: StyleOverrides {
+                background: has_background.then(|| BackgroundConfiguration {
+                    padding: (next() % 100) as f64,
+                    shadow: (next() % 100) as f32,
+                    ..Default::default()
+                }),
+                camera: has_camera.then(|| Camera {
+                    size: (next() % 120) as f32,
+                    hide: next() % 5 == 0,
+                    ..Default::default()
+                }),
+                cursor: has_cursor.then(|| CursorConfiguration {
+                    size: (next() % 200) as u32,
+                    hide: next() % 5 == 0,
+                    raw: next() % 4 == 0,
+                    ..Default::default()
+                }),
+                camera_only_padding: padding,
+            },
+        });
+    }
+    ProjectConfiguration {
+        timeline: Some(TimelineConfiguration {
+            segments: Vec::new(),
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new(),
+            keyboard_segments: Vec::new(),
+            audio_segments: Vec::new(),
+            style_segments: segments,
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+        }),
+        camera: Camera {
+            hide: next() % 3 == 0,
+            ..Default::default()
+        },
+        cursor: CursorConfiguration {
+            hide: next() % 3 == 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn indexed_style_resolution_matches_linear_baseline_across_random_stacks() {
+    for seed in 1..=10u64 {
+        let count = 1 + (seed as usize * 13) % 80;
+        let project = random_project(seed, count);
+        let timeline = project.timeline.as_ref().unwrap();
+        let mut times: Vec<f64> = vec![
+            -1.0,
+            -0.0,
+            0.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.25,
+            2.5,
+            10.0,
+            100.0,
+        ];
+        for segment in timeline.style_segments.iter().take(8) {
+            if segment.start.is_finite() && segment.end.is_finite() {
+                times.extend([
+                    segment.start,
+                    segment.start - f64::EPSILON,
+                    segment.start + f64::EPSILON,
+                    segment.end,
+                    segment.end - f64::EPSILON,
+                    segment.end + f64::EPSILON,
+                    (segment.start + segment.end) * 0.5,
+                ]);
+            }
+        }
+        let unregistered_index = StyleIndex::from_project(&project);
+        let snapshot = Arc::new(project.clone());
+        let snapshot_index = register_project_snapshot(&snapshot);
+        let cache = ProjectStyleCache::default();
+        for &time in &times {
+            let expected = baseline_style_at(&project, time);
+            let actual = project.style_at(time);
+            assert_eq!(
+                serde_json::to_value(&actual.background).unwrap(),
+                serde_json::to_value(&expected.background).unwrap(),
+                "seed={seed} time={time}"
+            );
+            assert_eq!(
+                serde_json::to_value(&actual.camera).unwrap(),
+                serde_json::to_value(&expected.camera).unwrap(),
+                "seed={seed} time={time}"
+            );
+            assert_eq!(
+                serde_json::to_value(&actual.cursor).unwrap(),
+                serde_json::to_value(&expected.cursor).unwrap(),
+                "seed={seed} time={time}"
+            );
+            assert!(std::ptr::eq(
+                baseline_cursor_at(&project, time),
+                project.cursor_at(time)
+            ));
+            assert_eq!(
+                baseline_padding_at(&project, time),
+                project.camera_only_padding_at(time)
+            );
+            let view = project.style_view_at(time);
+            assert_eq!(
+                serde_json::to_value(view.background()).unwrap(),
+                serde_json::to_value(&expected.background).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(view.camera()).unwrap(),
+                serde_json::to_value(&expected.camera).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(view.cursor()).unwrap(),
+                serde_json::to_value(&expected.cursor).unwrap()
+            );
+            let expected_selection = StyleSelection {
+                background: project
+                    .style_override_at(time, |o| o.background.as_ref())
+                    .map(|value| {
+                        timeline
+                            .style_segments
+                            .iter()
+                            .position(|segment| {
+                                segment
+                                    .overrides
+                                    .background
+                                    .as_ref()
+                                    .is_some_and(|background| std::ptr::eq(background, value))
+                            })
+                            .unwrap()
+                    }),
+                camera: project
+                    .style_override_at(time, |o| o.camera.as_ref())
+                    .map(|value| {
+                        timeline
+                            .style_segments
+                            .iter()
+                            .position(|segment| {
+                                segment
+                                    .overrides
+                                    .camera
+                                    .as_ref()
+                                    .is_some_and(|camera| std::ptr::eq(camera, value))
+                            })
+                            .unwrap()
+                    }),
+                cursor: project
+                    .style_override_at(time, |o| o.cursor.as_ref())
+                    .map(|value| {
+                        timeline
+                            .style_segments
+                            .iter()
+                            .position(|segment| {
+                                segment
+                                    .overrides
+                                    .cursor
+                                    .as_ref()
+                                    .is_some_and(|cursor| std::ptr::eq(cursor, value))
+                            })
+                            .unwrap()
+                    }),
+                camera_only_padding: project
+                    .style_override_at(time, |o| {
+                        o.camera_only_padding.as_ref().filter(|p| p.is_finite())
+                    })
+                    .map(|value| {
+                        timeline
+                            .style_segments
+                            .iter()
+                            .position(|segment| {
+                                segment
+                                    .overrides
+                                    .camera_only_padding
+                                    .as_ref()
+                                    .is_some_and(|padding| std::ptr::eq(padding, value))
+                            })
+                            .unwrap()
+                    }),
+            };
+            let selection = unregistered_index.selection_at(time);
+            assert_eq!(selection.background, expected_selection.background);
+            assert_eq!(selection.camera, expected_selection.camera);
+            assert_eq!(selection.cursor, expected_selection.cursor);
+            assert_eq!(
+                selection.camera_only_padding,
+                expected_selection.camera_only_padding
+            );
+            assert_eq!(
+                snapshot_index.selection_at(time),
+                unregistered_index.selection_at(time)
+            );
+            let styled_view = cache.resolve_view(&snapshot, time);
+            assert_eq!(styled_view.selection(), snapshot_index.selection_at(time));
+            let cached = cache.resolve(&snapshot, time);
+            assert_eq!(
+                serde_json::to_value(&cached.background).unwrap(),
+                serde_json::to_value(&expected.background).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&cached.camera).unwrap(),
+                serde_json::to_value(&expected.camera).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&cached.cursor).unwrap(),
+                serde_json::to_value(&expected.cursor).unwrap()
+            );
+        }
+        assert_eq!(
+            baseline_requires_camera(&project),
+            project.requires_camera()
+        );
+        let baseline_reveals_non_raw = timeline.style_segments.iter().any(|segment| {
+            segment.is_active_at(segment.start)
+                && segment
+                    .overrides
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| !cursor.raw)
+        });
+        assert_eq!(
+            baseline_reveals_non_raw,
+            project.reveals_non_raw_cursor_at_start()
+        );
+        let baseline_visible_cursor = timeline.style_segments.iter().any(|segment| {
+            segment.enabled
+                && segment
+                    .overrides
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| !cursor.hide)
+        });
+        assert_eq!(
+            baseline_visible_cursor,
+            project.has_enabled_visible_cursor_override()
+        );
+        assert_eq!(
+            serde_json::to_value(baseline_cursor_at(&project, 0.0)).unwrap(),
+            serde_json::to_value(snapshot.cursor_at(0.0)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn style_snapshot_index_follows_arc_edits_and_isolates_old_snapshots() {
+    let style = |start: f64, track: u32, padding: f64| StyleSegment {
+        start,
+        end: start + 4.0,
+        track,
+        overrides: StyleOverrides {
+            background: Some(BackgroundConfiguration {
+                padding,
+                ..Default::default()
+            }),
+            camera: Some(Camera {
+                size: 40.0,
+                ..Default::default()
+            }),
+            camera_only_padding: Some(padding),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let project = ProjectConfiguration {
+        timeline: Some(TimelineConfiguration {
+            segments: Vec::new(),
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new(),
+            keyboard_segments: Vec::new(),
+            audio_segments: Vec::new(),
+            style_segments: vec![style(0.0, 0, 10.0), style(2.0, 1, 20.0)],
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+        }),
+        camera: Camera {
+            hide: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut snapshot = Arc::new(project);
+    let old_snapshot = Arc::clone(&snapshot);
+    let old_index = register_project_snapshot(&old_snapshot);
+    assert_eq!(old_index.selection_at(1.0).background, Some(0));
+    assert_eq!(old_index.selection_at(3.0).background, Some(1));
+    assert_eq!(old_snapshot.style_view_at(1.0).background().padding, 10.0);
+    assert_eq!(old_snapshot.camera_only_padding_at(1.0), 10.0);
+    assert!(old_snapshot.requires_camera());
+    Arc::make_mut(&mut snapshot)
+        .timeline
+        .as_mut()
+        .unwrap()
+        .style_segments[0]
+        .overrides
+        .background
+        .as_mut()
+        .unwrap()
+        .padding = 77.0;
+    Arc::make_mut(&mut snapshot)
+        .timeline
+        .as_mut()
+        .unwrap()
+        .style_segments[1]
+        .overrides
+        .camera = Some(Camera {
+        hide: true,
+        ..Default::default()
+    });
+    assert!(!Arc::ptr_eq(&snapshot, &old_snapshot));
+    let new_index = register_project_snapshot(&snapshot);
+    assert_eq!(new_index.selection_at(1.0).background, Some(0));
+    assert_eq!(snapshot.style_view_at(1.0).background().padding, 77.0);
+    assert_eq!(old_snapshot.style_view_at(1.0).background().padding, 10.0);
+    assert!(snapshot.style_view_at(3.0).camera().hide);
+    assert!(!old_snapshot.style_view_at(3.0).camera().hide);
+    assert_eq!(old_snapshot.camera_only_padding_at(1.0), 10.0);
+    assert_eq!(snapshot.camera_only_padding_at(1.0), 10.0);
+    assert!(snapshot.requires_camera());
+    let hidden = ProjectConfiguration {
+        timeline: snapshot.timeline.clone(),
+        camera: Camera {
+            hide: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut hidden = Arc::new(hidden);
+    let hidden_index = register_project_snapshot(&hidden);
+    assert!(hidden.requires_camera_with_index(&hidden_index));
+    Arc::make_mut(&mut hidden)
+        .timeline
+        .as_mut()
+        .unwrap()
+        .style_segments
+        .clear();
+    let cleared = register_project_snapshot(&hidden);
+    assert!(!hidden.requires_camera_with_index(&cleared));
+}

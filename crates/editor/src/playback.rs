@@ -952,6 +952,7 @@ impl Playback {
             let mut in_flight: FuturesUnordered<PrefetchFuture> = FuturesUnordered::new();
             let mut frames_decoded: u32 = 0;
             let mut cached_project = prefetch_project.borrow().clone();
+            let mut cached_project_needs_camera = cached_project.requires_camera();
             let mut pending_frame: Option<PrefetchedFrame> = None;
 
             loop {
@@ -961,6 +962,7 @@ impl Playback {
 
                 if prefetch_project.has_changed().unwrap_or(false) {
                     cached_project = prefetch_project.borrow_and_update().clone();
+                    cached_project_needs_camera = cached_project.requires_camera();
                 }
 
                 if request_changed || frame_request_rx.has_changed().unwrap_or(false) {
@@ -1109,7 +1111,7 @@ impl Playback {
                             .unwrap_or_default();
 
                         let decoders = segment_media.decoders.clone();
-                        let hide_camera = !cached_project.requires_camera();
+                        let hide_camera = !cached_project_needs_camera;
                         let is_initial = frames_decoded < 10;
                         let transition = transition_decode_request(
                             &cached_project,
@@ -1390,6 +1392,7 @@ impl Playback {
 
             let playback_start_frame = frame_number;
             let mut cached_project = Arc::new(self.project.borrow().clone());
+            cap_project::register_project_snapshot(&cached_project);
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
@@ -1822,6 +1825,7 @@ impl Playback {
 
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
+                    cap_project::register_project_snapshot(&next_project);
                     let audio_changed = built_audio.changed_by(&next_project);
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
