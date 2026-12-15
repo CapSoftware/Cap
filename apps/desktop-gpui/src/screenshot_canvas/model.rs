@@ -406,8 +406,15 @@ pub fn render(
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
         imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
+        let canvas_dimensions = canvas.dimensions();
         for (layer, x, y) in layers {
-            imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
+            cap_gpui_kernels::screenshot::blit_over_offset(
+                canvas.as_mut(),
+                canvas_dimensions,
+                layer.as_raw(),
+                layer.dimensions(),
+                (x - bounds.x, y - bounds.y),
+            );
         }
         canvas
     };
@@ -442,7 +449,9 @@ pub fn render(
         && (w, h) != image.dimensions()
     {
         let from = image.dimensions();
-        image = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+        let resized = cap_gpui_kernels::thumbnail::resize_lanczos3(image.as_raw(), from, (w, h));
+        image =
+            RgbaImage::from_raw(w, h, resized).expect("resized canvas matches target dimensions");
         transform = Affine::scale(
             f64::from(w) / f64::from(from.0.max(1)),
             f64::from(h) / f64::from(from.1.max(1)),
@@ -493,8 +502,14 @@ pub fn fit_within(out: CanvasOutput, max_side: u32) -> CanvasOutput {
     if to == from {
         return out;
     }
+    let resized = cap_gpui_kernels::screenshot::resize_triangle(
+        out.image.as_raw(),
+        out.image.dimensions(),
+        to,
+    );
     CanvasOutput {
-        image: imageops::resize(&out.image, to.0, to.1, imageops::FilterType::Triangle),
+        image: RgbaImage::from_raw(to.0, to.1, resized)
+            .expect("fitted canvas matches target dimensions"),
         transform: Affine::scale(
             f64::from(to.0) / f64::from(from.0.max(1)),
             f64::from(to.1) / f64::from(from.1.max(1)),

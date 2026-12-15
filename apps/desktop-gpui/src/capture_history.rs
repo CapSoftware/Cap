@@ -3448,12 +3448,36 @@ fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
     let (x, y, w, h) = tile_rect(image.width(), image.height());
     // Sampled through a view: cropping first copied most of the capture
     // once more for every card.
-    image::imageops::resize(
-        &*image.view(x, y, w, h),
-        (CARD_W * 2.) as u32,
-        (CARD_H * 2.) as u32,
-        image::imageops::FilterType::Triangle,
-    )
+    let region = (x, y, w, h);
+    let target = ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
+    let raw = match image {
+        image::DynamicImage::ImageRgb8(_) => cap_gpui_kernels::screenshot::resize_triangle_region(
+            image.as_bytes(),
+            image.dimensions(),
+            3,
+            region,
+            target,
+        ),
+        image::DynamicImage::ImageRgba8(_) => cap_gpui_kernels::screenshot::resize_triangle_region(
+            image.as_bytes(),
+            image.dimensions(),
+            4,
+            region,
+            target,
+        ),
+        other => {
+            let rgba = other.to_rgba8();
+            cap_gpui_kernels::screenshot::resize_triangle_region(
+                rgba.as_raw(),
+                rgba.dimensions(),
+                4,
+                region,
+                target,
+            )
+        }
+    };
+    image::RgbaImage::from_raw(target.0, target.1, raw)
+        .expect("card tile matches target dimensions")
 }
 
 /// The band's native material and its show and hide, which move the whole
