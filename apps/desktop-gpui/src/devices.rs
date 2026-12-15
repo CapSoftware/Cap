@@ -6,7 +6,6 @@
 //! — are byte-identical to what `cap-recording` expects to be given. Nothing is
 //! re-derived or prettified into a new identity space.
 
-use cpal::traits::{DeviceTrait, HostTrait};
 use scap_targets::{Display, DisplayId, Window, WindowId};
 
 /// A camera, identified the way `cap-recording` identifies one.
@@ -774,88 +773,21 @@ fn list_microphone_names() -> Vec<MicrophoneOption> {
 }
 
 fn list_microphones() -> Vec<MicrophoneOption> {
-    // CPAL's configuration lookup opens an input AudioUnit and can prompt for consent.
-    #[cfg(target_os = "macos")]
-    if !crate::permissions::check_raw_preflight().is_some_and(|permissions| {
-        permissions.microphone == crate::permissions::MediaAuthorization::Authorized
-    }) {
-        return list_microphone_names();
-    }
-
-    let host = cpal::default_host();
-    let mut mics: Vec<MicrophoneOption> = Vec::new();
-
-    let mut push = |device: cpal::Device| {
-        let Ok(name) = device.name() else { return };
-        if mics.iter().any(|mic| mic.name == name) || !crate::meetings::pickable_input(&name) {
-            return;
-        }
-
-        // `default_input_config` is the config the device would actually be
-        // opened with, which is what the row should describe.
-        let config = device.default_input_config().ok();
-        mics.push(MicrophoneOption {
-            name,
-            sample_rate: config.as_ref().map(|config| config.sample_rate().0),
-            channels: config.as_ref().map(|config| config.channels()),
-        });
-    };
-
-    if let Some(device) = host.default_input_device() {
-        push(device);
-    }
-
-    match host.input_devices() {
-        Ok(devices) => {
-            for device in devices {
-                push(device);
-            }
-        }
-        Err(error) => {
-            tracing::error!("could not access audio input devices: {error}");
-        }
-    }
-
-    mics
+    cap_recording::feeds::microphone::MicrophoneFeed::list_input_summaries()
+        .into_iter()
+        .filter(|summary| crate::meetings::pickable_input(&summary.name))
+        .map(|summary| MicrophoneOption {
+            name: summary.name,
+            sample_rate: summary.sample_rate,
+            channels: summary.channels,
+        })
+        .collect()
 }
 
 pub fn microphone_formats(
     name: &str,
 ) -> Result<Vec<cap_recording::feeds::microphone::MicrophoneDeviceSettings>, String> {
-    let devices = cap_recording::feeds::microphone::MicrophoneFeed::list();
-    let (device, _) = devices
-        .get(name)
-        .ok_or_else(|| format!("Microphone '{name}' is no longer available"))?;
-    let configs = device
-        .supported_input_configs()
-        .map_err(|error| format!("Could not read microphone formats: {error}"))?;
-    let mut formats = std::collections::BTreeSet::new();
-    for config in configs {
-        if cap_media_info::ffmpeg_sample_format_for(config.sample_format()).is_none() {
-            continue;
-        }
-        for sample_rate in [
-            config.min_sample_rate().0,
-            44_100,
-            48_000,
-            96_000,
-            config.max_sample_rate().0,
-        ] {
-            if (config.min_sample_rate().0..=config.max_sample_rate().0).contains(&sample_rate) {
-                formats.insert((sample_rate, config.channels()));
-            }
-        }
-    }
-    Ok(formats
-        .into_iter()
-        .rev()
-        .map(
-            |(sample_rate, channels)| cap_recording::feeds::microphone::MicrophoneDeviceSettings {
-                sample_rate: Some(sample_rate),
-                channels: Some(channels),
-            },
-        )
-        .collect())
+    cap_recording::feeds::microphone::MicrophoneFeed::supported_input_formats(name)
 }
 
 /// `Window::get_topmost_at_cursor`, minus this process's own windows: the

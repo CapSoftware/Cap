@@ -25,6 +25,13 @@ use std::{
 use tracing::{debug, error, info, trace, warn};
 
 pub type MicrophonesMap = IndexMap<String, (Device, SupportedStreamConfig)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicrophoneInputSummary {
+    pub name: String,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+}
 type StreamReadyFuture =
     BoxFuture<'static, Result<(SupportedStreamConfig, Option<u32>), SetInputError>>;
 
@@ -1751,28 +1758,26 @@ struct AttachedState {
 }
 
 #[cfg(target_os = "macos")]
-fn list_input_device_names() -> Vec<String> {
+fn macos_input_devices() -> IndexMap<String, coreaudio::sys::AudioDeviceID> {
     use coreaudio::audio_unit::{Scope, macos_helpers};
 
-    let mut names = IndexMap::new();
+    let mut devices = IndexMap::new();
     let default_id = macos_helpers::get_default_device_id(true);
 
-    if let Some(name) = default_id
-        .and_then(macos_device_name_released)
-        .filter(|name| !name.is_empty())
+    if let Some(device_id) = default_id
+        && let Some(name) = macos_device_name_released(device_id).filter(|name| !name.is_empty())
     {
-        names.insert(name, ());
+        devices.insert(name, device_id);
     }
 
     match macos_helpers::get_audio_device_ids_for_scope(Scope::Input) {
         Ok(device_ids) => {
             for device_id in device_ids {
-                if macos_helpers::get_audio_device_supports_scope(device_id, Scope::Input)
-                    .unwrap_or(false)
+                if macos_input_channel_count(device_id).is_some()
                     && let Some(name) = macos_device_name_released(device_id)
                     && !name.is_empty()
                 {
-                    names.entry(name).or_insert(());
+                    devices.entry(name).or_insert(device_id);
                 }
             }
         }
@@ -1781,7 +1786,218 @@ fn list_input_device_names() -> Vec<String> {
         }
     }
 
-    names.into_keys().collect()
+    devices
+}
+
+#[cfg(target_os = "macos")]
+fn list_input_device_names() -> Vec<String> {
+    macos_input_devices().into_keys().collect()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_input_channel_count(device_id: coreaudio::sys::AudioDeviceID) -> Option<u16> {
+    use coreaudio::sys;
+
+    let property_address = sys::AudioObjectPropertyAddress {
+        mSelector: sys::kAudioDevicePropertyStreamConfiguration,
+        mScope: sys::kAudioObjectPropertyScopeInput,
+        mElement: sys::kAudioObjectPropertyElementMaster,
+    };
+
+    let mut data_size = 0u32;
+    let status = unsafe {
+        sys::AudioObjectGetPropertyDataSize(
+            device_id,
+            &property_address,
+            0,
+            std::ptr::null(),
+            &mut data_size,
+        )
+    };
+    if status != sys::kAudioHardwareNoError as i32
+        || (data_size as usize) < std::mem::size_of::<u32>()
+    {
+        return None;
+    }
+
+    let word_count = (data_size as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut storage = vec![0u64; word_count];
+    let status = unsafe {
+        sys::AudioObjectGetPropertyData(
+            device_id,
+            &property_address,
+            0,
+            std::ptr::null(),
+            &mut data_size,
+            storage.as_mut_ptr().cast(),
+        )
+    };
+    if status != sys::kAudioHardwareNoError as i32
+        || (data_size as usize) < std::mem::size_of::<u32>()
+    {
+        return None;
+    }
+
+    let list_ptr = storage.as_ptr().cast::<sys::AudioBufferList>();
+    let buffer_count = unsafe { (*list_ptr).mNumberBuffers } as usize;
+    if buffer_count == 0 {
+        return None;
+    }
+
+    let buffers_offset = std::mem::offset_of!(sys::AudioBufferList, mBuffers);
+    let required_bytes = buffers_offset
+        .checked_add(buffer_count.checked_mul(std::mem::size_of::<sys::AudioBuffer>())?)?;
+    if required_bytes > data_size as usize {
+        return None;
+    }
+
+    let buffers = unsafe {
+        let first = std::ptr::addr_of!((*list_ptr).mBuffers).cast::<sys::AudioBuffer>();
+        std::slice::from_raw_parts(first, buffer_count)
+    };
+    let mut total_channels = 0u32;
+    for buffer in buffers {
+        total_channels = total_channels.checked_add(buffer.mNumberChannels)?;
+    }
+    (total_channels > 0)
+        .then(|| u16::try_from(total_channels).ok())
+        .flatten()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_default_input_format(device_id: coreaudio::sys::AudioDeviceID) -> Option<(u32, u16)> {
+    use coreaudio::{
+        audio_unit::{AudioFormat, SampleFormat as CoreAudioSampleFormat},
+        sys,
+    };
+
+    let property_address = sys::AudioObjectPropertyAddress {
+        mSelector: sys::kAudioDevicePropertyStreamFormat,
+        mScope: sys::kAudioObjectPropertyScopeInput,
+        mElement: sys::kAudioObjectPropertyElementMaster,
+    };
+
+    let mut asbd: sys::AudioStreamBasicDescription = unsafe { std::mem::zeroed() };
+    let mut data_size = std::mem::size_of::<sys::AudioStreamBasicDescription>() as u32;
+    let status = unsafe {
+        sys::AudioObjectGetPropertyData(
+            device_id,
+            &property_address,
+            0,
+            std::ptr::null(),
+            &mut data_size,
+            (&mut asbd as *mut sys::AudioStreamBasicDescription).cast(),
+        )
+    };
+    if status != sys::kAudioHardwareNoError as i32
+        || (data_size as usize) < std::mem::size_of::<sys::AudioStreamBasicDescription>()
+    {
+        return None;
+    }
+
+    let flags = match AudioFormat::from_format_and_flag(asbd.mFormatID, Some(asbd.mFormatFlags)) {
+        Some(AudioFormat::LinearPCM(flags)) => flags,
+        _ => return None,
+    };
+    match CoreAudioSampleFormat::from_flags_and_bits_per_sample(flags, asbd.mBitsPerChannel) {
+        Some(CoreAudioSampleFormat::F32 | CoreAudioSampleFormat::I16) => {}
+        _ => return None,
+    }
+
+    if !asbd.mSampleRate.is_finite()
+        || asbd.mSampleRate <= 0.0
+        || asbd.mSampleRate > f64::from(u32::MAX)
+        || asbd.mChannelsPerFrame == 0
+    {
+        return None;
+    }
+
+    let sample_rate = asbd.mSampleRate as u32;
+    let channels = u16::try_from(asbd.mChannelsPerFrame).ok()?;
+    Some((sample_rate, channels))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_available_sample_rate_ranges(
+    device_id: coreaudio::sys::AudioDeviceID,
+) -> Result<Vec<(u32, u32)>, i32> {
+    use coreaudio::sys;
+
+    let property_address = sys::AudioObjectPropertyAddress {
+        mSelector: sys::kAudioDevicePropertyAvailableNominalSampleRates,
+        mScope: sys::kAudioObjectPropertyScopeInput,
+        mElement: sys::kAudioObjectPropertyElementMaster,
+    };
+
+    let mut data_size = 0u32;
+    let status = unsafe {
+        sys::AudioObjectGetPropertyDataSize(
+            device_id,
+            &property_address,
+            0,
+            std::ptr::null(),
+            &mut data_size,
+        )
+    };
+    if status != sys::kAudioHardwareNoError as i32 {
+        return Err(status);
+    }
+
+    let range_size = std::mem::size_of::<sys::AudioValueRange>();
+    let count = data_size as usize / range_size;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut ranges = vec![
+        sys::AudioValueRange {
+            mMinimum: 0.0,
+            mMaximum: 0.0,
+        };
+        count
+    ];
+    data_size = (count * range_size) as u32;
+    let status = unsafe {
+        sys::AudioObjectGetPropertyData(
+            device_id,
+            &property_address,
+            0,
+            std::ptr::null(),
+            &mut data_size,
+            ranges.as_mut_ptr().cast(),
+        )
+    };
+    if status != sys::kAudioHardwareNoError as i32 {
+        return Err(status);
+    }
+
+    let actual_count = (data_size as usize / range_size).min(ranges.len());
+    Ok(ranges[..actual_count]
+        .iter()
+        .filter(|range| {
+            range.mMinimum.is_finite()
+                && range.mMaximum.is_finite()
+                && range.mMinimum > 0.0
+                && range.mMaximum >= range.mMinimum
+                && range.mMaximum <= f64::from(u32::MAX)
+        })
+        .map(|range| (range.mMinimum as u32, range.mMaximum as u32))
+        .collect())
+}
+
+#[cfg(target_os = "macos")]
+fn list_input_device_summaries() -> Vec<MicrophoneInputSummary> {
+    macos_input_devices()
+        .into_iter()
+        .map(|(name, device_id)| {
+            let format = macos_default_input_format(device_id);
+            MicrophoneInputSummary {
+                name,
+                sample_rate: format.map(|(sample_rate, _)| sample_rate),
+                channels: format.map(|(_, channels)| channels),
+            }
+        })
+        .collect()
 }
 
 // coreaudio-rs's get_device_name never releases the CFString it copies out of
@@ -2075,6 +2291,66 @@ pub(crate) fn listed_input_names() -> Vec<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
+fn list_input_device_summaries() -> Vec<MicrophoneInputSummary> {
+    let host = cpal::default_host();
+    let mut summaries = Vec::new();
+
+    let mut push = |device: Device| {
+        let Ok(name) = device.name() else { return };
+        if summaries
+            .iter()
+            .any(|summary: &MicrophoneInputSummary| summary.name == name)
+        {
+            return;
+        }
+        let config = device.default_input_config().ok();
+        summaries.push(MicrophoneInputSummary {
+            name,
+            sample_rate: config.as_ref().map(|config| config.sample_rate().0),
+            channels: config.as_ref().map(|config| config.channels()),
+        });
+    };
+
+    if let Some(device) = host.default_input_device() {
+        push(device);
+    }
+
+    match host.input_devices() {
+        Ok(devices) => {
+            for device in devices {
+                push(device);
+            }
+        }
+        Err(error) => {
+            error!("Could not access audio input devices: {}", error);
+        }
+    }
+
+    summaries
+}
+
+fn collect_supported_formats(
+    ranges: impl IntoIterator<Item = (u32, u32, u16)>,
+) -> Vec<MicrophoneDeviceSettings> {
+    let mut formats = std::collections::BTreeSet::new();
+    for (min_rate, max_rate, channels) in ranges {
+        for sample_rate in [min_rate, 44_100, 48_000, 96_000, max_rate] {
+            if (min_rate..=max_rate).contains(&sample_rate) {
+                formats.insert((sample_rate, channels));
+            }
+        }
+    }
+    formats
+        .into_iter()
+        .rev()
+        .map(|(sample_rate, channels)| MicrophoneDeviceSettings {
+            sample_rate: Some(sample_rate),
+            channels: Some(channels),
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn list_input_device_names() -> Vec<String> {
     let host = cpal::default_host();
     let mut names = IndexMap::new();
@@ -2210,6 +2486,48 @@ impl MicrophoneFeed {
 
     pub fn list_names() -> Vec<String> {
         list_input_device_names()
+    }
+
+    pub fn list_input_summaries() -> Vec<MicrophoneInputSummary> {
+        list_input_device_summaries()
+    }
+
+    pub fn supported_input_formats(name: &str) -> Result<Vec<MicrophoneDeviceSettings>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let devices = macos_input_devices();
+            let device_id = *devices
+                .get(name)
+                .ok_or_else(|| format!("Microphone '{name}' is no longer available"))?;
+            let channels = macos_input_channel_count(device_id)
+                .ok_or_else(|| format!("Microphone '{name}' is no longer available"))?;
+            let ranges = macos_available_sample_rate_ranges(device_id).map_err(|status| {
+                format!("Could not read microphone formats: OSStatus {status}")
+            })?;
+            if ranges.is_empty() {
+                return Err(format!("Microphone '{name}' is no longer available"));
+            }
+            Ok(collect_supported_formats(ranges.into_iter().map(
+                |(min_rate, max_rate)| (min_rate, max_rate, channels),
+            )))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let (device, _) = Self::device_with_settings(name, None)
+                .ok_or_else(|| format!("Microphone '{name}' is no longer available"))?;
+            let configs = device
+                .supported_input_configs()
+                .map_err(|error| format!("Could not read microphone formats: {error}"))?;
+            Ok(collect_supported_formats(configs.filter_map(|config| {
+                ffmpeg_sample_format_for(config.sample_format()).map(|_| {
+                    (
+                        config.min_sample_rate().0,
+                        config.max_sample_rate().0,
+                        config.channels(),
+                    )
+                })
+            })))
+        }
     }
 
     /// Whether the input device with this name is still plugged in.
@@ -6403,6 +6721,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn collect_supported_formats_extracts_standard_rates_in_descending_order() {
+        let formats = collect_supported_formats([(44_100, 96_000, 1), (16_000, 16_000, 2)]);
+        assert_eq!(
+            formats,
+            vec![
+                MicrophoneDeviceSettings {
+                    sample_rate: Some(96_000),
+                    channels: Some(1),
+                },
+                MicrophoneDeviceSettings {
+                    sample_rate: Some(48_000),
+                    channels: Some(1),
+                },
+                MicrophoneDeviceSettings {
+                    sample_rate: Some(44_100),
+                    channels: Some(1),
+                },
+                MicrophoneDeviceSettings {
+                    sample_rate: Some(16_000),
+                    channels: Some(2),
+                },
+            ]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_hal_summaries_and_formats_match_cpal() {
+        let summaries = MicrophoneFeed::list_input_summaries();
+        let names = MicrophoneFeed::list_names();
+        assert_eq!(
+            summaries
+                .iter()
+                .map(|summary| summary.name.clone())
+                .collect::<Vec<_>>(),
+            names
+        );
+
+        let cpal_devices = MicrophoneFeed::list();
+        for (name, (device, _)) in &cpal_devices {
+            let summary = summaries
+                .iter()
+                .find(|summary| &summary.name == name)
+                .unwrap_or_else(|| panic!("missing HAL summary for {name}"));
+            let cpal_default = device.default_input_config().ok();
+            assert_eq!(
+                summary.sample_rate,
+                cpal_default.as_ref().map(|config| config.sample_rate().0),
+                "sample rate mismatch for {name}"
+            );
+            assert_eq!(
+                summary.channels,
+                cpal_default.as_ref().map(|config| config.channels()),
+                "channel count mismatch for {name}"
+            );
+
+            let hal_formats = MicrophoneFeed::supported_input_formats(name)
+                .unwrap_or_else(|error| panic!("HAL formats failed for {name}: {error}"));
+            let cpal_formats =
+                collect_supported_formats(device.supported_input_configs().unwrap().filter_map(
+                    |config| {
+                        ffmpeg_sample_format_for(config.sample_format()).map(|_| {
+                            (
+                                config.min_sample_rate().0,
+                                config.max_sample_rate().0,
+                                config.channels(),
+                            )
+                        })
+                    },
+                ));
+            assert_eq!(hal_formats, cpal_formats, "format mismatch for {name}");
+        }
+
+        assert!(MicrophoneFeed::supported_input_formats("__cap_nonexistent_mic__").is_err());
     }
 }
 
