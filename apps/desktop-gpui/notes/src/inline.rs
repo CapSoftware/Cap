@@ -325,6 +325,9 @@ fn link(src: &str, i: usize) -> Option<(String, Vec<Span>, usize)> {
 }
 
 pub(crate) fn parse_inline(src: &str) -> (String, Vec<Span>) {
+    if is_plain_inline_literal(src) {
+        return (src.to_owned(), Vec::new());
+    }
     parse(src, false)
 }
 
@@ -987,6 +990,22 @@ fn ends_with_scheme_word(before: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_inline_parsing_matches_the_full_parser() {
+        for src in [
+            "",
+            "Review with Zoë ☕",
+            "10:30 am",
+            "HTTPS://cap.so",
+            "Mailto:a@b.co",
+            "a &amp; b",
+            "a **bold** word",
+            "[link](https://cap.so)",
+        ] {
+            assert_eq!(parse_inline(src), parse(src, false), "{src}");
+        }
+    }
 
     #[test]
     fn export_inline_fast_path_matches_full_exporter() {
