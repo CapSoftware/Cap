@@ -515,30 +515,9 @@ fn encode_image(
     Ok(bytes)
 }
 
-/// HEIC through the system's own encoder (`sips`), from a PNG.
 #[cfg(target_os = "macos")]
 fn encode_heic(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
-    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let png = dir.path().join("image.png");
-    let heic = dir.path().join("image.heic");
-    write_image(image, SaveFormat::Png, &png, meta)?;
-    let status = std::process::Command::new("/usr/bin/sips")
-        .args(["-s", "format", "heic"])
-        .arg(&png)
-        .arg("--out")
-        .arg(&heic)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !status.success() {
-        return Err("HEIC encoding failed".into());
-    }
-    let bytes = std::fs::read(heic).map_err(|error| error.to_string())?;
-    if bytes.is_empty() {
-        return Err("HEIC encoding failed".into());
-    }
-    Ok(bytes)
+    crate::macos_imageio::encode_heic(image, meta)
 }
 
 #[cfg(not(target_os = "macos"))]

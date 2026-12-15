@@ -2193,35 +2193,17 @@ fn wallpaper_tile_source(wallpaper: PathBuf) -> PathBuf {
     }
 }
 
-/// `write_desktop_background_snapshot` (`recording.rs:437-522`): `sips` first,
-/// the `image` crate as the fallback, capping the longest side at 2560 and
-/// re-encoding to JPEG at quality 82. The `sips` path matters -- macOS ships
-/// HEIC wallpapers the `image` crate cannot decode.
 fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
+    if crate::macos_imageio::export_jpeg_capped(
+        source,
+        output,
+        DESKTOP_BACKGROUND_MAX_DIMENSION,
+        DESKTOP_BACKGROUND_JPEG_QUALITY,
+    )
+    .is_ok()
     {
-        let needs_downscale = image::image_dimensions(source).is_ok_and(|(width, height)| {
-            width > DESKTOP_BACKGROUND_MAX_DIMENSION || height > DESKTOP_BACKGROUND_MAX_DIMENSION
-        });
-
-        let mut command = std::process::Command::new("sips");
-        command
-            .arg("-s")
-            .arg("format")
-            .arg("jpeg")
-            .arg("-s")
-            .arg("formatOptions")
-            .arg(DESKTOP_BACKGROUND_JPEG_QUALITY.to_string());
-        if needs_downscale {
-            command
-                .arg("-Z")
-                .arg(DESKTOP_BACKGROUND_MAX_DIMENSION.to_string());
-        }
-        if let Ok(output_status) = command.arg(source).arg("--out").arg(output).output()
-            && output_status.status.success()
-        {
-            return Ok(());
-        }
+        return Ok(());
     }
 
     #[cfg(target_os = "linux")]

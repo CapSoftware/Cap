@@ -173,8 +173,8 @@ fn desktop(display: Option<&scap_targets::DisplayId>) -> Option<RgbImage> {
     crate::platform::desktop_picture_path().and_then(|path| decode(&path))
 }
 
-/// Decode a picture file to RGB. macOS also goes through `sips`, which reads
-/// the HEIC files its own wallpapers ship as.
+/// Decode a picture file to RGB. macOS falls back to ImageIO, which reads the
+/// HEIC files its own wallpapers ship as.
 pub fn decode(path: &Path) -> Option<RgbImage> {
     #[cfg(target_os = "linux")]
     let decoded = crate::linux_wallpaper::decode_jpeg_xl(path)
@@ -185,40 +185,13 @@ pub fn decode(path: &Path) -> Option<RgbImage> {
         Ok(image) => Some(image.to_rgb8()),
         Err(error) => {
             #[cfg(target_os = "macos")]
-            if let Some(image) = decode_with_sips(path) {
+            if let Some(image) = crate::macos_imageio::decode_rgb(path) {
                 return Some(image);
             }
             tracing::warn!(path = %path.display(), "could not read the wallpaper picture: {error}");
             None
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn decode_with_sips(path: &Path) -> Option<RgbImage> {
-    let out = std::env::temp_dir().join(format!(
-        "cap-wallpaper-{}-{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0)
-    ));
-    let status = std::process::Command::new("sips")
-        .args(["-s", "format", "png"])
-        .arg(path)
-        .arg("--out")
-        .arg(&out)
-        .output()
-        .ok()?;
-    let image = status
-        .status
-        .success()
-        .then(|| cap_gpui_kernels::codec::decode_image_file(&out).ok())
-        .flatten()
-        .map(|image| image.to_rgb8());
-    let _ = std::fs::remove_file(&out);
-    image
 }
 
 #[cfg(test)]
