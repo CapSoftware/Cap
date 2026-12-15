@@ -423,23 +423,27 @@ pub fn tag_webp(webp: Vec<u8>, meta: &ImageMeta) -> Vec<u8> {
     if exif.is_some() {
         flags |= 0x08;
     }
-    let mut vp8x = vec![flags, 0, 0, 0];
-    vp8x.extend_from_slice(&width_minus_one.to_le_bytes()[..3]);
-    vp8x.extend_from_slice(&height_minus_one.to_le_bytes()[..3]);
+    let mut vp8x = [flags, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    vp8x[4..7].copy_from_slice(&width_minus_one.to_le_bytes()[..3]);
+    vp8x[7..10].copy_from_slice(&height_minus_one.to_le_bytes()[..3]);
 
-    let mut body = b"WEBP".to_vec();
-    riff_chunk(&mut body, b"VP8X", &vp8x);
-    if let Some(profile) = &profile {
-        riff_chunk(&mut body, b"ICCP", profile);
-    }
-    body.extend_from_slice(&webp[12..image_end]);
-    if let Some(exif) = &exif {
-        riff_chunk(&mut body, b"EXIF", exif);
-    }
-    let mut out = Vec::with_capacity(body.len() + 8);
+    let chunk_len = |len| 8 + len + len % 2;
+    let riff_len = image_end
+        + chunk_len(vp8x.len())
+        + profile.as_ref().map_or(0, |bytes| chunk_len(bytes.len()))
+        + exif.as_ref().map_or(0, |bytes| chunk_len(bytes.len()));
+    let mut out = Vec::with_capacity(riff_len);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(&((riff_len - 8) as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    riff_chunk(&mut out, b"VP8X", &vp8x);
+    if let Some(profile) = &profile {
+        riff_chunk(&mut out, b"ICCP", profile);
+    }
+    out.extend_from_slice(&webp[12..image_end]);
+    if let Some(exif) = &exif {
+        riff_chunk(&mut out, b"EXIF", exif);
+    }
     out
 }
 
