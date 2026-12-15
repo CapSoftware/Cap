@@ -114,6 +114,20 @@ export async function rebuildLoomHlsFromSegments(
 	fetchImpl: typeof fetch,
 	signal: AbortSignal,
 ): Promise<string | null> {
+	try {
+		return await rebuild(masterUrl, dirPath, fetchImpl, signal);
+	} catch (error) {
+		if (signal.aborted) throw error;
+		return null;
+	}
+}
+
+async function rebuild(
+	masterUrl: string,
+	dirPath: string,
+	fetchImpl: typeof fetch,
+	signal: AbortSignal,
+): Promise<string | null> {
 	const parsed = new URL(masterUrl);
 	const loomId = LOOM_RESOURCE_PATH.exec(parsed.pathname)?.[1];
 	if (!loomId) return null;

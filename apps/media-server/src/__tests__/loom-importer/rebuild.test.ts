@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { countSegments, isTrackAbsent } from "../../loom-importer/rebuild";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	countSegments,
+	isTrackAbsent,
+	rebuildLoomHlsFromSegments,
+} from "../../loom-importer/rebuild";
 
 const stored = (...ranges: Array<[number, number]>) => {
 	const probed: number[] = [];
@@ -38,5 +45,43 @@ describe("isTrackAbsent", () => {
 
 	test("rejects a track whose first segment alone is missing", async () => {
 		expect(await isTrackAbsent(stored([1, 1878]).exists, 1879)).toBe(false);
+	});
+});
+
+describe("rebuildLoomHlsFromSegments", () => {
+	const master = `https://cdn.example/id/${"a".repeat(32)}/rev/${"b".repeat(32)}/resource/hls/playlist.m3u8?Signature=s`;
+	const masterBody = [
+		"#EXTM3U",
+		"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080",
+		"mediaplaylist-video-bitrate4000.m3u8",
+	].join("\n");
+	const fetchWith = (segmentStatus: number) =>
+		(async (input: RequestInfo | URL) =>
+			String(input).includes("playlist.m3u8")
+				? new Response(masterBody)
+				: new Response(null, { status: segmentStatus })) as typeof fetch;
+
+	test("gives up instead of failing when Loom answers probes with errors", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "rebuild-test-"));
+		expect(
+			await rebuildLoomHlsFromSegments(
+				master,
+				dir,
+				fetchWith(500),
+				new AbortController().signal,
+			),
+		).toBeNull();
+	});
+
+	test("still stops when the import is cancelled", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "rebuild-test-"));
+		const controller = new AbortController();
+		const aborting = (async () => {
+			controller.abort(new Error("cancelled"));
+			throw new Error("cancelled");
+		}) as unknown as typeof fetch;
+		await expect(
+			rebuildLoomHlsFromSegments(master, dir, aborting, controller.signal),
+		).rejects.toThrow("cancelled");
 	});
 });
