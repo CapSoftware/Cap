@@ -189,16 +189,163 @@ fn texture_dimensions(width: u32, height: u32, max_dimension: u32) -> (u32, u32)
     )
 }
 
-fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage> {
-    for pixel in rgba.pixels_mut() {
+#[inline]
+fn premultiply_channel(channel: u8, alpha: u16) -> u8 {
+    let t = u32::from(channel) * u32::from(alpha) + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+fn premultiply_rgba_in_place(rgba: &mut [u8]) {
+    if rgba.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+        return;
+    }
+    for pixel in rgba.chunks_exact_mut(4) {
         let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        if alpha == 255 {
+            continue;
+        }
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+            continue;
+        }
+        pixel[0] = premultiply_channel(pixel[0], alpha);
+        pixel[1] = premultiply_channel(pixel[1], alpha);
+        pixel[2] = premultiply_channel(pixel[2], alpha);
+    }
+}
+
+fn downsample_2x2_rgba(src: &RgbaImage) -> RgbaImage {
+    let src_w = src.width() as usize;
+    let src_h = src.height() as usize;
+    let dst_w = src_w / 2;
+    let dst_h = src_h / 2;
+    let src_row_bytes = src_w * 4;
+    let dst_row_bytes = dst_w * 4;
+    let src_raw = src.as_raw();
+    let mut dst_raw = vec![0u8; dst_row_bytes * dst_h];
+
+    for (y, dst_row) in dst_raw.chunks_exact_mut(dst_row_bytes).enumerate() {
+        let top = &src_raw[(y * 2) * src_row_bytes..(y * 2 + 1) * src_row_bytes];
+        let bot = &src_raw[(y * 2 + 1) * src_row_bytes..(y * 2 + 2) * src_row_bytes];
+        for ((dst_px, top_pair), bot_pair) in dst_row
+            .chunks_exact_mut(4)
+            .zip(top.chunks_exact(8))
+            .zip(bot.chunks_exact(8))
+        {
+            dst_px[0] = ((u16::from(top_pair[0])
+                + u16::from(top_pair[4])
+                + u16::from(bot_pair[0])
+                + u16::from(bot_pair[4])
+                + 2)
+                >> 2) as u8;
+            dst_px[1] = ((u16::from(top_pair[1])
+                + u16::from(top_pair[5])
+                + u16::from(bot_pair[1])
+                + u16::from(bot_pair[5])
+                + 2)
+                >> 2) as u8;
+            dst_px[2] = ((u16::from(top_pair[2])
+                + u16::from(top_pair[6])
+                + u16::from(bot_pair[2])
+                + u16::from(bot_pair[6])
+                + 2)
+                >> 2) as u8;
+            dst_px[3] = ((u16::from(top_pair[3])
+                + u16::from(top_pair[7])
+                + u16::from(bot_pair[3])
+                + u16::from(bot_pair[7])
+                + 2)
+                >> 2) as u8;
         }
     }
+
+    RgbaImage::from_raw(dst_w as u32, dst_h as u32, dst_raw)
+        .expect("2x2 downsampled buffer matches target dimensions")
+}
+
+#[cfg(target_os = "macos")]
+mod vimage {
+    use std::ffi::c_void;
+
+    use image::RgbaImage;
+
+    const KV_IMAGE_NO_ERROR: isize = 0;
+    const KV_IMAGE_NO_FLAGS: u32 = 0;
+
+    #[repr(C)]
+    struct VImageBuffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
+    }
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageScale_ARGB8888(
+            src: *const VImageBuffer,
+            dest: *const VImageBuffer,
+            temp_buffer: *mut c_void,
+            flags: u32,
+        ) -> isize;
+    }
+
+    pub(super) fn scale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> Option<RgbaImage> {
+        let (src_w, src_h) = src.dimensions();
+        if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+            return None;
+        }
+        let src_w_usize = usize::try_from(src_w).ok()?;
+        let src_h_usize = usize::try_from(src_h).ok()?;
+        let dst_w_usize = usize::try_from(dst_w).ok()?;
+        let dst_h_usize = usize::try_from(dst_h).ok()?;
+        let src_row_bytes = src_w_usize.checked_mul(4)?;
+        let dst_row_bytes = dst_w_usize.checked_mul(4)?;
+        let dst_bytes = dst_row_bytes.checked_mul(dst_h_usize)?;
+
+        let mut dst_raw = vec![0u8; dst_bytes];
+        let src_buf = VImageBuffer {
+            data: src.as_raw().as_ptr() as *mut c_void,
+            height: src_h_usize,
+            width: src_w_usize,
+            row_bytes: src_row_bytes,
+        };
+        let dst_buf = VImageBuffer {
+            data: dst_raw.as_mut_ptr().cast(),
+            height: dst_h_usize,
+            width: dst_w_usize,
+            row_bytes: dst_row_bytes,
+        };
+
+        let status = unsafe {
+            vImageScale_ARGB8888(&src_buf, &dst_buf, std::ptr::null_mut(), KV_IMAGE_NO_FLAGS)
+        };
+        if status != KV_IMAGE_NO_ERROR {
+            return None;
+        }
+        RgbaImage::from_raw(dst_w, dst_h, dst_raw)
+    }
+}
+
+fn resize_rgba_triangle(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    let (src_w, src_h) = src.dimensions();
+    if src_w >= 2 && src_h >= 2 && src_w == dst_w * 2 && src_h == dst_h * 2 {
+        return downsample_2x2_rgba(src);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(scaled) = vimage::scale_rgba(src, dst_w, dst_h) {
+        return scaled;
+    }
+    image::imageops::resize(src, dst_w, dst_h, image::imageops::FilterType::Triangle)
+}
+
+fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage> {
+    premultiply_rgba_in_place(rgba.as_mut());
     let (width, height) = texture_dimensions(rgba.width(), rgba.height(), max_dimension);
     if rgba.dimensions() != (width, height) {
-        rgba = image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle);
+        rgba = resize_rgba_triangle(&rgba, width, height);
     }
     let mut levels = vec![rgba];
     while let Some(previous) = levels.last() {
@@ -206,11 +353,10 @@ fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage>
         if width == 1 && height == 1 {
             break;
         }
-        levels.push(image::imageops::resize(
+        levels.push(resize_rgba_triangle(
             previous,
             (width / 2).max(1),
             (height / 2).max(1),
-            image::imageops::FilterType::Triangle,
         ));
     }
     levels
@@ -1176,5 +1322,73 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[test]
+    fn fast_premultiply_matches_division_for_every_byte_pair() {
+        for channel in 0u8..=255 {
+            for alpha in 0u16..=255 {
+                let expected = ((u16::from(channel) * alpha + 127) / 255) as u8;
+                assert_eq!(premultiply_channel(channel, alpha), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn downsample_2x2_averages_each_2x2_block() {
+        let src = RgbaImage::from_fn(4, 2, |x, y| {
+            let base = (x * 40 + y * 20) as u8;
+            image::Rgba([base, base + 10, base + 20, 200])
+        });
+        let fast = downsample_2x2_rgba(&src);
+        assert_eq!(fast.dimensions(), (2, 1));
+        assert_eq!(fast.get_pixel(0, 0).0, [30, 40, 50, 200]);
+        assert_eq!(fast.get_pixel(1, 0).0, [110, 120, 130, 200]);
+
+        let smooth = RgbaImage::from_fn(64, 48, |x, y| {
+            image::Rgba([(x * 3) as u8, (y * 4) as u8, ((x + y) * 2) as u8, 255])
+        });
+        let fast = downsample_2x2_rgba(&smooth);
+        let reference =
+            image::imageops::resize(&smooth, 32, 24, image::imageops::FilterType::Triangle);
+        let max_diff = fast
+            .as_raw()
+            .iter()
+            .zip(reference.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 2, "max channel diff too large: {max_diff}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vimage_scale_succeeds_and_matches_triangle_filter() {
+        let src = RgbaImage::from_fn(120, 80, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 3) as u8, (x + y) as u8, (128 + y) as u8])
+        });
+        let scaled = vimage::scale_rgba(&src, 96, 64).expect("vImage scale should succeed");
+        let reference =
+            image::imageops::resize(&src, 96, 64, image::imageops::FilterType::Triangle);
+        assert_eq!(scaled.dimensions(), (96, 64));
+        let max_diff = scaled
+            .as_raw()
+            .iter()
+            .zip(reference.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 2, "max channel diff too large: {max_diff}");
+    }
+
+    #[test]
+    fn premultiplied_mips_handles_odd_and_oversized_dimensions() {
+        let src = RgbaImage::from_fn(37, 19, |x, y| {
+            image::Rgba([200, 100, 50, if (x + y) % 2 == 0 { 128 } else { 255 }])
+        });
+        let levels = premultiplied_mips(src, 16);
+        assert_eq!(levels[0].dimensions(), (16, 8));
+        assert_eq!(levels.last().unwrap().dimensions(), (1, 1));
+        assert_eq!(levels.len(), 5);
     }
 }
