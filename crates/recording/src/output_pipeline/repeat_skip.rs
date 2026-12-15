@@ -32,6 +32,7 @@ impl RepeatHold {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn skipped(&self) -> u64 {
         self.skipped
     }

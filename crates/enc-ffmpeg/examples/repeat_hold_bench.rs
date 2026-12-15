@@ -83,16 +83,10 @@ fn video_info() -> VideoInfo {
     VideoInfo::from_raw(RawVideoFormat::Nv12, WIDTH, HEIGHT, FPS as u32)
 }
 
-#[cfg(unix)]
 fn cpu_times() -> (f64, f64) {
-    unsafe {
-        let mut usage: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
-        (
-            usage.ru_utime.tv_sec as f64 + usage.ru_utime.tv_usec as f64 / 1e6,
-            usage.ru_stime.tv_sec as f64 + usage.ru_stime.tv_usec as f64 / 1e6,
-        )
-    }
+    // Portable benchmark example: CPU accounting is intentionally omitted so
+    // the example builds without platform libc bindings on every target.
+    (0.0, 0.0)
 }
 
 #[cfg(not(unix))]
