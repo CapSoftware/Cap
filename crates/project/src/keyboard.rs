@@ -928,7 +928,8 @@ pub fn synchronize_legacy_keyboard(
     );
     let unchanged =
         takes.is_some() && legacy_keyboard_tracks_match(&legacy, &timeline.keyboard_segments);
-    let stale_cut_track = takes.as_ref().is_some_and(|takes| takes.len() == 1)
+    let stale_cut_track = !unchanged
+        && takes.as_ref().is_some_and(|takes| takes.len() == 1)
         && legacy_keyboard_after_cuts(&legacy, timeline).is_some_and(|projected| {
             legacy_keyboard_tracks_match(&projected, &timeline.keyboard_segments)
         });
@@ -940,6 +941,26 @@ pub fn synchronize_legacy_keyboard(
         project_keyboard_events(takes.as_deref().unwrap_or_default(), timeline, &settings);
     let clip_offsets = crate::caption_timing::clip_timeline_offsets(timeline);
     let holds = timeline.hold_windows();
+    let overrides: std::collections::HashMap<_, _> = timeline
+        .keyboard_segments
+        .iter()
+        .filter(|segment| {
+            segment.fade_duration_override.is_some()
+                || segment.position_override.is_some()
+                || segment.color_override.is_some()
+                || segment.background_color_override.is_some()
+                || segment.font_size_override.is_some()
+                || segment.uppercase_override.is_some()
+        })
+        .map(|segment| (segment.id.as_str(), segment))
+        .collect();
+    if overrides.is_empty() {
+        timeline.keyboard_segments = generated;
+        return;
+    }
+
+    // With both endpoints ordered, no earlier label can outlast the latest start.
+    let ordered = legacy.is_sorted_by(|a, b| a.start <= b.start && a.end <= b.end);
     for segment in &mut generated {
         let Some(index) = segment
             .id
@@ -959,18 +980,15 @@ pub fn synchronize_legacy_keyboard(
         let source_time =
             clip.start + (segment.start - held_time - clip_offsets[index]) * clip.timescale;
         let captured = source_time + legacy_keyboard_capture_offset(meta, clip.recording_clip);
-        let Some(source) = legacy
-            .iter()
-            .rev()
-            .find(|source| captured >= source.start && captured < source.end)
-        else {
-            continue;
+        let contains =
+            |source: &&KeyboardTrackSegment| captured >= source.start && captured < source.end;
+        let source = if ordered {
+            let end = legacy.partition_point(|source| source.start <= captured);
+            legacy[..end].last().filter(contains)
+        } else {
+            legacy.iter().rev().find(contains)
         };
-        let Some(previous) = timeline
-            .keyboard_segments
-            .iter()
-            .find(|previous| previous.id == source.id)
-        else {
+        let Some(previous) = source.and_then(|source| overrides.get(source.id.as_str())) else {
             continue;
         };
         segment.fade_duration_override = previous.fade_duration_override;
@@ -2724,6 +2742,50 @@ mod timing_tests {
         let saved = serde_json::to_string(&project).unwrap();
         synchronize_legacy_keyboard(&meta, &mut project);
         assert_eq!(serde_json::to_string(&project).unwrap(), saved);
+    }
+
+    #[test]
+    fn legacy_overrides_follow_the_last_active_label_even_when_unstyled() {
+        let directory = tempfile::tempdir().unwrap();
+        let captured = events(&[("a", 0.2), ("b", 0.8), ("c", 1.4)]);
+        captured
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name":"overlap", "segments":[
+                {"display":{"path":"display.mp4","fps":30},"keyboard":"keyboard.bin"}
+            ],"cursors":{}
+        }))
+        .unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        let settings = typing_settings();
+        let mut saved = group_key_events(
+            &captured,
+            settings.grouping_threshold_ms,
+            f64::from(settings.linger_duration) * 1000.0,
+            true,
+            true,
+        );
+        assert_eq!(saved.len(), 3);
+        assert!(saved[0].end > saved[1].start);
+        saved[0].color_override = Some("#112233".into());
+        saved[2].uppercase_override = Some(false);
+        let mut track = timeline(serde_json::json!([
+            {"start":0.0,"end":3.0,"timescale":1.0}
+        ]));
+        track.keyboard_segments = saved;
+        let mut project = crate::ProjectConfiguration {
+            keyboard: Some(crate::KeyboardData { settings }),
+            timeline: Some(track),
+            ..Default::default()
+        };
+        synchronize_legacy_keyboard(&meta, &mut project);
+        let labels = project.timeline.unwrap().keyboard_segments;
+        assert_eq!(labels.len(), 3);
+        assert!(labels.iter().all(|label| label.id.starts_with("kb-edit-")));
+        assert_eq!(labels[0].color_override.as_deref(), Some("#112233"));
+        assert_eq!(labels[1].color_override, None);
+        assert_eq!(labels[2].uppercase_override, Some(false));
     }
 
     #[test]
