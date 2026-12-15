@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use cap_nano_metal::{Model, Transcript};
+use cap_nano_metal::{Model, StreamOutcome, Transcript};
 use cap_project::CaptionWord;
 use sha2::{Digest, Sha256};
 
@@ -264,6 +264,57 @@ pub(super) fn process(
     })
 }
 
+const STREAM_MIN_SAMPLES: usize = 4 * 16_000;
+const STREAM_MAX_SAMPLES: usize = 30 * 16_000;
+
+/// Streaming live-partial transcription is opt-in while its GPU-cache memory
+/// footprint and approximate warm-boundary behavior are being validated.
+static STREAMING_ENABLED: LazyLock<bool> = LazyLock::new(|| {
+    matches!(
+        std::env::var("CAP_NANO_STREAMING").as_deref(),
+        Ok("1" | "true" | "TRUE" | "yes")
+    )
+});
+
+pub(super) fn streaming_enabled() -> bool {
+    *STREAMING_ENABLED
+}
+
+fn stream_eligible(samples: &[f32]) -> bool {
+    (STREAM_MIN_SAMPLES..=STREAM_MAX_SAMPLES).contains(&samples.len())
+}
+
+pub(super) fn process_streaming(
+    key: u64,
+    samples: &[f32],
+    language: &str,
+    retry: Option<MeetingRetry>,
+) -> Result<Vec<Vec<CaptionWord>>, String> {
+    if retry.is_some()
+        || !stream_eligible(samples)
+        || (samples.iter().all(|s| s.abs() < 0.001) && samples.iter().any(|s| s.abs() >= 0.00025))
+    {
+        return process(samples, language, retry);
+    }
+    let hint = (language != "auto").then_some(language);
+    with_model(|model| {
+        let words = match model.transcribe_streaming(key, samples, hint)? {
+            StreamOutcome::Transcript(result) => result.words,
+            StreamOutcome::Fallback => model.transcribe(samples, hint)?.words,
+        };
+        Ok(vec![
+            words
+                .into_iter()
+                .map(|word| CaptionWord {
+                    text: word.text,
+                    start: word.start,
+                    end: word.end,
+                })
+                .collect(),
+        ])
+    })
+}
+
 pub(super) async fn download() -> Result<(), String> {
     if !supports_nano() {
         return Err("Cohere Nano is unavailable on this computer".into());
@@ -494,6 +545,15 @@ mod tests {
         install(&staging, &target).unwrap();
         assert_eq!(fs::read(target.join("weights.bin")).unwrap(), b"new");
         assert!(!staging.exists());
+    }
+
+    #[test]
+    fn streaming_only_covers_live_partial_window_lengths() {
+        assert!(!stream_eligible(&[0.0; 3 * 16_000]));
+        assert!(stream_eligible(&[0.0; 4 * 16_000]));
+        assert!(stream_eligible(&[0.0; 30 * 16_000]));
+        assert!(!stream_eligible(&[0.0; 30 * 16_000 + 1]));
+        assert!(!stream_eligible(&[]));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use super::{Transcript, UNSUPPORTED_TIMING_LANGUAGE, Word, prompt};
+use super::{
+    StreamOutcome, StreamingTranscript, Transcript, UNSUPPORTED_TIMING_LANGUAGE, Word, prompt,
+};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::Path,
@@ -16,6 +18,15 @@ unsafe extern "C" {
         language: *const c_char,
         failure: *mut *mut c_char,
     ) -> *mut c_char;
+    fn cap_nano_stream_transcribe(
+        handle: *mut c_void,
+        key: u64,
+        samples: *const f32,
+        count: usize,
+        language: *const c_char,
+        failure: *mut *mut c_char,
+    ) -> *mut c_char;
+    fn cap_nano_stream_reset(handle: *mut c_void);
     fn cap_nano_release(handle: *mut c_void);
     fn cap_nano_free(text: *mut c_char);
 }
@@ -94,6 +105,51 @@ impl Model {
         let result = result.map_err(|e| e.to_string())?;
         validate(&result.words, samples.len())?;
         Ok(result)
+    }
+
+    pub fn transcribe_streaming(
+        &mut self,
+        key: u64,
+        samples: &[f32],
+        language: Option<&str>,
+    ) -> Result<StreamOutcome, String> {
+        const FALLBACK: &str = "__cap_nano_stream_fallback__";
+        let language = prompt(language.unwrap_or("auto")).ok_or(UNSUPPORTED_TIMING_LANGUAGE)?;
+        if samples.is_empty() {
+            return Ok(StreamOutcome::Transcript(StreamingTranscript::default()));
+        }
+        if !samples.iter().all(|sample| sample.is_finite()) {
+            return Err("Nano received non-finite audio samples".into());
+        }
+        let language = CString::new(language).map_err(|e| e.to_string())?;
+        let mut error = ptr::null_mut();
+        let output = unsafe {
+            cap_nano_stream_transcribe(
+                self.0.as_ptr(),
+                key,
+                samples.as_ptr(),
+                samples.len(),
+                language.as_ptr(),
+                &mut error,
+            )
+        };
+        if output.is_null() {
+            let message = unsafe { take_error(error) };
+            if message == FALLBACK {
+                return Ok(StreamOutcome::Fallback);
+            }
+            return Err(message);
+        }
+        let bytes = unsafe { CStr::from_ptr(output) }.to_bytes();
+        let result = serde_json::from_slice::<StreamingTranscript>(bytes);
+        unsafe { cap_nano_free(output) };
+        let result = result.map_err(|e| e.to_string())?;
+        validate(&result.words, samples.len())?;
+        Ok(StreamOutcome::Transcript(result))
+    }
+
+    pub fn reset_stream(&mut self) {
+        unsafe { cap_nano_stream_reset(self.0.as_ptr()) }
     }
 }
 

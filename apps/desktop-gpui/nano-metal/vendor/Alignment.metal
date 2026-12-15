@@ -17,9 +17,10 @@ using namespace metal;
 kernel void align_capture(device const float4 *x [[buffer(0)]],
                           device half4 *y [[buffer(1)]],
                           constant uint &n4 [[buffer(2)]],
+                          constant uint &offset4 [[buffer(3)]],
                           uint i [[thread_position_in_grid]])
 {
-    if (i < n4) y[i] = half4(x[i]);
+    if (i < n4) y[offset4 + i] = half4(x[i]);
 }
 
 // lse[row] = log(sum(exp(logits[row, :C]))), one threadgroup per row.

@@ -1575,6 +1575,38 @@ impl Worker {
         )
     }
 
+    fn local_words_partial(
+        &self,
+        local: &LocalModel,
+        job: &SegmentJob,
+        key: u64,
+    ) -> Result<Vec<cap_project::CaptionWord>, String> {
+        #[cfg(test)]
+        if let Some(words) = &self.hooks.local {
+            return words(&job.samples);
+        }
+        crate::transcription::transcribe_meeting_partial(
+            &local.model,
+            &local.language,
+            &job.samples,
+            &self.config.dictionary.current().vocabulary,
+            key,
+        )
+    }
+
+    fn transcribe_partial(
+        &self,
+        local: &LocalModel,
+        job: &SegmentJob,
+        key: u64,
+    ) -> Result<Vec<Word>, String> {
+        self.busy.store(true, Ordering::Release);
+        let result = self.local_words_partial(local, job, key);
+        self.busy.store(false, Ordering::Release);
+        let base = job.start_ms();
+        result.map(|words| Self::timed_words(base, &words))
+    }
+
     fn transcribe(
         &self,
         local: &LocalModel,
@@ -1861,7 +1893,8 @@ impl Worker {
                 samples: job.samples[live.from..].to_vec(),
                 speech_ms: 0,
             };
-            let Ok(words) = self.transcribe(&local, &window, None) else {
+            let key = (source_index(job.source) as u64) << 32 | (job.start_sample & 0xffff_ffff);
+            let Ok(words) = self.transcribe_partial(&local, &window, key) else {
                 self.live[index] = Some(live);
                 return;
             };
@@ -1870,7 +1903,8 @@ impl Worker {
             self.live[index] = Some(live);
             shown
         } else {
-            let Ok(words) = self.transcribe(&local, &job, None) else {
+            let key = (source_index(job.source) as u64) << 32 | (job.start_sample & 0xffff_ffff);
+            let Ok(words) = self.transcribe_partial(&local, &job, key) else {
                 return;
             };
             words

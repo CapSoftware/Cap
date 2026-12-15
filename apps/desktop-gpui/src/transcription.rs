@@ -2813,6 +2813,69 @@ pub(crate) fn transcribe_meeting_samples(
     .collect())
 }
 
+pub(crate) fn transcribe_meeting_partial(
+    model: &str,
+    language: &str,
+    samples: &[f32],
+    hints: &[String],
+    key: u64,
+) -> Result<Vec<CaptionWord>, String> {
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut model = transcription_model(model, language, model_available)?;
+    if !model_available(model) {
+        return Err(format!("The {model} transcription model is not downloaded"));
+    }
+    let model_file = model_path(model);
+    let options = VerbatimOptions {
+        whisper_filler_prompt: false,
+        ..VerbatimOptions::default()
+    }
+    .first_pass();
+
+    let _guard = lock_transcription_worker_slot();
+    let groups = if model == NANO_MODEL && model_available(NANO_MODEL) && nano::streaming_enabled()
+    {
+        match nano::process_streaming(key, samples, language, None) {
+            Ok(groups) => groups,
+            Err(error) => {
+                tracing::warn!(%error, "Cohere Nano streaming failed, retrying the same audio locally");
+                decode_first_pass(
+                    &mut model,
+                    &model_file,
+                    language,
+                    samples,
+                    &options,
+                    Some(hints),
+                    None,
+                )?
+            }
+        }
+    } else {
+        decode_first_pass(
+            &mut model,
+            &model_file,
+            language,
+            samples,
+            &options,
+            Some(hints),
+            None,
+        )?
+    };
+    Ok(finish_words_tuned(
+        groups,
+        samples,
+        &options,
+        None,
+        &TUNING,
+        &AtomicBool::new(false),
+    )
+    .into_iter()
+    .flatten()
+    .collect())
+}
+
 pub(crate) fn preload_live_model(model: &str, language: &str) {
     let Ok(resolved) = transcription_model(model, language, model_available) else {
         return;

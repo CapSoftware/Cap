@@ -23,7 +23,8 @@ final class AlignmentHeads {
                 classifyPipe: MTLComputePipelineState
 
     // GPU buffers, sized for the longest chunk the engine transcribes
-    private let h8, h18, encProj, hb, cols, g, gh, partial, stats: MTLBuffer
+    let h8: MTLBuffer, h18: MTLBuffer
+    private let encProj, hb, cols, g, gh, partial, stats: MTLBuffer
     /// Word timestamp head: logits [frames, classes] and each frame's log-sum-exp, read on the CPU.
     let logits, lse: MTLBuffer
     /// Word boundary head: (start, end) logits per spectrogram frame, read on the CPU.
@@ -105,14 +106,16 @@ final class AlignmentHeads {
     }
 
     /// Keeps the encoder's residual stream after block `layer` if a head reads it (call after every block).
-    func capture(_ pass: Pass, layer: Int, x: MTLBuffer, rows: Int) {
+    func capture(_ pass: Pass, layer: Int, x: MTLBuffer, rows: Int, rowOffset: Int = 0) {
         guard layer == config.ctc_layer || layer == config.boundary_layer else { return }
         let e = pass.begin("align capture")
         e.setComputePipelineState(capturePipe)
         e.setBuffer(x, offset: 0, index: 0)
         e.setBuffer(layer == config.ctc_layer ? h8 : h18, offset: 0, index: 1)
         var n4 = UInt32(rows * model.config.encoder.dim / 4)
+        var offset4 = UInt32(rowOffset * model.config.encoder.dim / 4)
         e.setBytes(&n4, length: 4, index: 2)
+        e.setBytes(&offset4, length: 4, index: 3)
         e.dispatchThreads(MTLSize(width: Int(n4), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     }
 

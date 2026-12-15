@@ -105,6 +105,41 @@ public func capNanoTranscribe(
     }
 }
 
+@_cdecl("cap_nano_stream_transcribe")
+public func capNanoStreamTranscribe(
+    _ handle: UnsafeMutableRawPointer,
+    _ key: UInt64,
+    _ samples: UnsafePointer<Float>,
+    _ count: Int,
+    _ language: UnsafePointer<CChar>,
+    _ failure: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> UnsafeMutablePointer<CChar>? {
+    autoreleasepool {
+        do {
+            let engine = Unmanaged<Engine>.fromOpaque(handle).takeUnretainedValue()
+            let audio = UnsafeBufferPointer(start: samples, count: count)
+            let result = try engine.transcribeStreaming(key: key, audio: audio, language: String(cString: language))
+            let response = StreamResponse(words: result.words, weakAlignment: result.weakAlignment, metrics: result.metrics)
+            let encoded = try JSONEncoder().encode(response)
+            return strdup(String(decoding: encoded, as: UTF8.self))
+        } catch is StreamFallback {
+            failure.pointee = strdup(capNanoStreamFallbackMarker)
+            return nil
+        } catch {
+            failure.pointee = strdup(error.localizedDescription)
+            return nil
+        }
+    }
+}
+
+@_cdecl("cap_nano_stream_reset")
+public func capNanoStreamReset(_ handle: UnsafeMutableRawPointer) {
+    autoreleasepool {
+        let engine = Unmanaged<Engine>.fromOpaque(handle).takeUnretainedValue()
+        engine.resetStreams()
+    }
+}
+
 @_cdecl("cap_nano_release")
 public func capNanoRelease(_ handle: UnsafeMutableRawPointer) {
     autoreleasepool { Unmanaged<Engine>.fromOpaque(handle).release() }

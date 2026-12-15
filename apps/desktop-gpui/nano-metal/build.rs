@@ -32,7 +32,10 @@ fn main() {
         } else {
             ""
         };
-        let source = fs::read_to_string(format!("vendor/{shader}.metal")).unwrap();
+        let mut source = fs::read_to_string(format!("vendor/{shader}.metal")).unwrap();
+        if shader == "Kernels" {
+            source.push_str(&fs::read_to_string("vendor/Streaming.metal").unwrap());
+        }
         sources.push_str(&format!(
             "let cap{shader} = ##\"\"\"\n/*{license}*/\n{source}\n\"\"\"##\n"
         ));
