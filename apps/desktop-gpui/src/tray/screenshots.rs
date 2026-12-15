@@ -115,6 +115,7 @@ fn shown(action: ShotAction, menu: &ShotMenu) -> Option<Entry> {
 pub struct RecentCapture {
     pub item: HistoryItem,
     pub thumbnail: Option<Vec<u8>>,
+    source_digest: Option<[u8; 32]>,
 }
 
 struct Recent(Vec<RecentCapture>);
@@ -123,15 +124,42 @@ impl Global for Recent {}
 
 /// The newest captures the history band would show, thumbnails decoded.
 /// Blocking: the menu's background scan runs it.
-pub fn scan_recent() -> Vec<RecentCapture> {
-    capture_history::recent(RECENT_COUNT)
+pub fn scan_recent(prior: &[RecentCapture]) -> Vec<RecentCapture> {
+    recent_icons(capture_history::recent(RECENT_COUNT), prior)
+}
+
+fn recent_icons(items: Vec<HistoryItem>, prior: &[RecentCapture]) -> Vec<RecentCapture> {
+    use sha2::{Digest, Sha256};
+
+    items
         .into_iter()
-        .map(|item| RecentCapture {
-            thumbnail: item
-                .thumbnail
-                .as_deref()
-                .and_then(super::load_thumbnail_png),
-            item,
+        .take(RECENT_COUNT)
+        .map(|item| {
+            let mut source_digest = None;
+            let thumbnail = item.thumbnail.as_deref().and_then(|path| {
+                super::load_thumbnail_with(path, |bytes| {
+                    // Hashing large, poorly compressed images can cost more than decoding them.
+                    if bytes.len() > 1024 * 1024 {
+                        return None;
+                    }
+                    // A redaction can keep both the file length and timestamp. Hash
+                    // the same bytes we would decode, never a separate read.
+                    source_digest = Some(Sha256::digest(bytes).into());
+                    prior
+                        .iter()
+                        .find(|row| {
+                            row.item.thumbnail.as_deref() == Some(path)
+                                && row.source_digest == source_digest
+                        })?
+                        .thumbnail
+                        .clone()
+                })
+            });
+            RecentCapture {
+                item,
+                thumbnail,
+                source_digest,
+            }
         })
         .collect()
 }
@@ -403,7 +431,110 @@ mod tests {
                 name: name.into(),
             },
             thumbnail: Some(vec![1, 2, 3]),
+            source_digest: None,
         }
+    }
+
+    fn screenshot(path: &Path) -> HistoryItem {
+        let mut item = recent_item("window").item;
+        item.thumbnail = Some(path.into());
+        item
+    }
+
+    fn window_png(path: &Path, color: u8, side: u32) {
+        use image::ImageEncoder;
+        let image = image::RgbaImage::from_fn(side, side, |x, _| {
+            image::Rgba([color, 0, 0, if x < side / 2 { 0 } else { 255 }])
+        });
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut bytes,
+            image::codecs::png::CompressionType::Uncompressed,
+            image::codecs::png::FilterType::NoFilter,
+        )
+        .write_image(&image, side, side, image::ExtendedColorType::Rgba8)
+        .unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn recent_icons_keep_transparency_and_refresh_same_size_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        window_png(&path, 255, 64);
+        let before = path.metadata().unwrap();
+        let scan = |prior: &[RecentCapture]| recent_icons(vec![screenshot(&path)], prior);
+        let cold = scan(&[]);
+        let warm = scan(&cold);
+        assert_eq!(cold, warm);
+        let icon = image::load_from_memory(warm[0].thumbnail.as_ref().unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(icon.get_pixel(0, 0)[3], 0);
+        assert_eq!(icon.get_pixel(31, 0)[3], 255);
+
+        window_png(&path, 0, 64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_eq!(path.metadata().unwrap().len(), before.len());
+        assert_eq!(
+            path.metadata().unwrap().modified().unwrap(),
+            before.modified().unwrap()
+        );
+        let edited = scan(&warm);
+        assert_ne!(edited[0].thumbnail, warm[0].thumbnail);
+        assert_eq!(edited, scan(&[]));
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert!(scan(&edited)[0].thumbnail.is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(scan(&edited)[0].thumbnail.is_none());
+    }
+
+    #[test]
+    fn large_recent_icons_decode_without_hashing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.png");
+        window_png(&path, 255, 520);
+        let visible = recent_icons(vec![screenshot(&path)], &[]);
+        assert!(visible[0].source_digest.is_none());
+        assert!(visible[0].thumbnail.is_some());
+    }
+
+    #[test]
+    fn recent_icons_follow_visible_history_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        window_png(&path, 255, 64);
+        let mut prior = recent_icons(vec![screenshot(&path)], &[]);
+        let marker = vec![1, 2, 3];
+        prior[0].thumbnail = Some(marker.clone());
+        let other = dir.path().join("moved.png");
+        std::fs::copy(&path, &other).unwrap();
+        let mut items = vec![
+            recent_item("stale").item,
+            screenshot(&path),
+            screenshot(&other),
+        ];
+        items.extend((0..RECENT_COUNT).map(|i| recent_item(&i.to_string()).item));
+        let visible = recent_icons(items, &prior);
+        assert_eq!(visible.len(), RECENT_COUNT);
+        assert!(visible[0].thumbnail.is_none());
+        assert_eq!(visible[1].thumbnail, Some(marker));
+        assert_eq!(
+            visible[2].thumbnail,
+            super::super::load_thumbnail_png(&other)
+        );
+        assert!(recent_icons(Vec::new(), &visible).is_empty());
+        prior[0].thumbnail = None;
+        assert!(
+            recent_icons(vec![screenshot(&path)], &prior)[0]
+                .thumbnail
+                .is_some()
+        );
     }
 
     #[test]

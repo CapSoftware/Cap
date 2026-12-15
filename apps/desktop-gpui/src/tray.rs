@@ -437,6 +437,13 @@ pub fn cover_crop_geometry(orig_w: u32, orig_h: u32, size: u32) -> (u32, u32, u3
 /// itself JPEG and drops alpha, so a source that can carry alpha (a window
 /// screenshot's rounded-corner RGBA PNG) still decodes directly.
 fn load_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
+    load_thumbnail_with(path, |_| None)
+}
+
+fn load_thumbnail_with(
+    path: &Path,
+    reuse: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
     use image::{GenericImageView, ImageEncoder, RgbaImage, imageops::FilterType};
 
     let cached = (!source_may_have_alpha(path))
@@ -444,7 +451,13 @@ fn load_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
         .flatten();
     let img = match cached {
         Some(rgba) => image::DynamicImage::ImageRgba8(rgba),
-        None => image::load_from_memory(&std::fs::read(path).ok()?).ok()?,
+        None => {
+            let bytes = std::fs::read(path).ok()?;
+            if let Some(icon) = reuse(&bytes) {
+                return Some(icon);
+            }
+            image::load_from_memory(&bytes).ok()?
+        }
     };
     let (orig_w, orig_h) = img.dimensions();
     if orig_w == 0 || orig_h == 0 {
@@ -1506,21 +1519,7 @@ mod mac {
 
         rebuild(cx);
 
-        // `create_tray`'s background thumbnail pass: the menu is up immediately
-        // with no Previous items, and the library scan (plus six image decodes)
-        // replaces it when it lands.
-        cx.spawn(async move |cx| {
-            let (previous, recent) = cx
-                .background_executor()
-                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
-                .await;
-            cx.update(|cx| {
-                cx.global_mut::<Tray>().previous = previous;
-                super::screenshots::set_recent(recent, cx);
-                rebuild(cx);
-            });
-        })
-        .detach();
+        refresh_previous(cx);
     }
 
     fn create_status_item() -> Option<Tray> {
@@ -2320,10 +2319,13 @@ mod mac {
         let tray = cx.global_mut::<Tray>();
         tray.previous_generation = tray.previous_generation.wrapping_add(1);
         let generation = tray.previous_generation;
+        let prior = super::screenshots::recent(cx);
         cx.spawn(async move |cx| {
             let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
+                .spawn(
+                    async move { (scan_previous(true), super::screenshots::scan_recent(&prior)) },
+                )
                 .await;
             cx.update(|cx| {
                 if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation

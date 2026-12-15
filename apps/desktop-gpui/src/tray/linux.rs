@@ -1050,10 +1050,11 @@ pub fn refresh_previous(cx: &mut App) {
     let tray = cx.global_mut::<Tray>();
     tray.previous_generation = tray.previous_generation.wrapping_add(1);
     let generation = tray.previous_generation;
+    let prior = super::screenshots::recent(cx);
     cx.spawn(async move |cx| {
         let recent = cx
             .background_executor()
-            .spawn(async { super::screenshots::scan_recent() })
+            .spawn(async move { super::screenshots::scan_recent(&prior) })
             .await;
         cx.update(|cx| {
             if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation {
