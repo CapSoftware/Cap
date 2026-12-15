@@ -383,7 +383,11 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
     say(&mut live, LogLine::SpeakerNames { names });
     let renamed = colours(&live);
     assert_eq!(renamed[1].1, "Dana");
-    assert_eq!(colour_of(&renamed, 2), person_1, "a rename keeps the colour");
+    assert_eq!(
+        colour_of(&renamed, 2),
+        person_1,
+        "a rename keeps the colour"
+    );
     assert_eq!(colour_of(&renamed, 3), person_2);
 
     // Relaunch: the same note read back from disk, as the live log was
@@ -468,7 +472,10 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
     t.apply(LogLine::SpeakerNames { names });
     let after = speaker_colours(&t, None);
     assert_eq!(
-        after.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        after
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>(),
         ["Person 1", "Person 4", "Person 5", "Person 6", "Person 7"]
     );
     assert_eq!(distinct_colours(&after), (5, 5), "{after:?}");
@@ -508,7 +515,10 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
             .cloned()
             .collect::<Vec<_>>(),
     );
-    assert_eq!(coloured, distinct, "Dana, Person 2, Person 3, Sam, Lee: {moved:?}");
+    assert_eq!(
+        coloured, distinct,
+        "Dana, Person 2, Person 3, Sam, Lee: {moved:?}"
+    );
 }
 
 #[test]
@@ -1139,7 +1149,10 @@ fn missing_call_audio_on_linux_names_the_package_and_offers_a_check() {
     if cfg!(target_os = "linux") {
         assert_eq!(message, tr::documents::health::tap_unsupported_linux());
         assert!(message.contains("pulseaudio-utils"), "{message}");
-        assert_eq!(actions, vec![(tr::documents::health::check_again(), true, 3)]);
+        assert_eq!(
+            actions,
+            vec![(tr::documents::health::check_again(), true, 3)]
+        );
         assert!(
             tr::meeting_setup::permissions::audio_linux().contains("pulseaudio-utils"),
             "the setup card names the package"
@@ -1148,9 +1161,18 @@ fn missing_call_audio_on_linux_names_the_package_and_offers_a_check() {
         assert_eq!(message, tr::documents::health::tap_unsupported());
         assert!(actions.is_empty());
     }
-    assert_eq!(linux_tools_line(true), tr::documents::health::linux_tools_found());
-    assert_eq!(linux_tools_line(false), tr::documents::health::linux_tools_missing());
-    assert_ne!(linux_tools_line(false), tr::documents::health::still_denied());
+    assert_eq!(
+        linux_tools_line(true),
+        tr::documents::health::linux_tools_found()
+    );
+    assert_eq!(
+        linux_tools_line(false),
+        tr::documents::health::linux_tools_missing()
+    );
+    assert_ne!(
+        linux_tools_line(false),
+        tr::documents::health::still_denied()
+    );
     assert_eq!(
         issue_actions(&Issue::SystemPermission),
         vec![(tr::documents::health::allow(), true, 3)]
@@ -1356,7 +1378,10 @@ fn a_folder_named_in_the_sidebar_takes_the_note_with_it(cx: &mut TestAppContext)
 fn the_sidebar_is_shown_until_the_person_hides_it() {
     use super::window::sidebar_default;
     assert!(sidebar_default(None), "a new person sees the sidebar");
-    assert!(!sidebar_default(Some(false)), "a hidden sidebar stays hidden");
+    assert!(
+        !sidebar_default(Some(false)),
+        "a hidden sidebar stays hidden"
+    );
     assert!(sidebar_default(Some(true)));
 }
 
@@ -2294,7 +2319,11 @@ impl gpui::Render for PageSummary {
         div()
             .debug_selector(move || selector.into())
             .w_full()
-            .h(px(if self.tall { self.height * 3. } else { self.height }))
+            .h(px(if self.tall {
+                self.height * 3.
+            } else {
+                self.height
+            }))
     }
 }
 
@@ -2940,7 +2969,9 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     for block in &mut summary.blocks {
         block.origin = cap_notes::Origin::Generated;
     }
-    library.write_enhanced(&meta.id, &summary.to_json()).unwrap();
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
     let mut lines = Transcript::new();
     lines.apply(utterance(
         "u1",
@@ -2985,7 +3016,10 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     );
     let (header_h, summary_h) =
         transcript.read_with(cx, |t, _| (t.float_height(0), t.float_height(1)));
-    assert!(header_h > px(0.) && summary_h > px(0.), "both float over the lines");
+    assert!(
+        header_h > px(0.) && summary_h > px(0.),
+        "both float over the lines"
+    );
 
     let lines = |cx: &mut VisualTestContext| transcript.read_with(cx, |t, cx| t.lines_renders(cx));
     let headers = |cx: &mut VisualTestContext| pane.read_with(cx, |p, cx| p.header_renders(cx));
@@ -2993,7 +3027,11 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
     enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Also "), cx));
     cx.run_until_parked();
-    assert_eq!(lines(cx), lines_before, "a summary key leaves the lines alone");
+    assert_eq!(
+        lines(cx),
+        lines_before,
+        "a summary key leaves the lines alone"
+    );
     assert_eq!(headers(cx), headers_before, "and the header");
 
     pane.update_in(cx, |p, window, cx| p.focus_title(window, cx));
@@ -3001,7 +3039,10 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     let headers_before = headers(cx);
     cx.simulate_input("!");
     cx.run_until_parked();
-    assert!(headers(cx) > headers_before, "a title key redraws the header");
+    assert!(
+        headers(cx) > headers_before,
+        "a title key redraws the header"
+    );
     assert_eq!(
         pane.read_with(cx, |p, cx| p.title.read(cx).text().to_string()),
         "Weekly sync!"
@@ -4978,14 +5019,14 @@ fn incremental_projection_matches_full_build_over_randomized_edits() {
         let mut all_ids: Vec<String> = Vec::new();
 
         let sync_and_check = |transcript: &Transcript,
-                                  hidden: &HashSet<String>,
-                                  hidden_revision: u64,
-                                  self_name: &Option<String>,
-                                  projection: &mut RowProjection,
-                                  mirror: &mut Vec<TRow>,
-                                  query: &str,
-                                  matches: &mut Vec<usize>,
-                                  label: &str| {
+                              hidden: &HashSet<String>,
+                              hidden_revision: u64,
+                              self_name: &Option<String>,
+                              projection: &mut RowProjection,
+                              mirror: &mut Vec<TRow>,
+                              query: &str,
+                              matches: &mut Vec<usize>,
+                              label: &str| {
             let expected = transcript_rows(transcript, started_at, self_name.as_deref(), hidden);
             let splice = projection.sync(
                 transcript,
@@ -5386,9 +5427,9 @@ fn incremental_projection_handles_hidden_repairs_and_find_splices() {
 fn bench_transcript_delta_scaling() {
     use super::transcript::{RowProjection, splice_matches};
     use crate::alloc_count::{ALLOCATIONS, BYTES};
-    use std::collections::HashMap;
     use cap_diarize::SpeakerId;
     use cap_meetings::transcript::{SpeakerLabel, Turn, Utterance};
+    use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
@@ -5744,6 +5785,7 @@ fn bench_transcript_delta_scaling() {
             report.baseline_ns as f64 / report.after_ns.max(1) as f64,
         );
     }
+}
 
 fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -5791,7 +5833,13 @@ fn seeded_library(root: &std::path::Path) -> (Library, Vec<String>) {
     (library, ids)
 }
 
-fn normalized_snapshot(snapshot: Snapshot) -> (Vec<DocMeta>, Vec<DocMeta>, Vec<cap_meetings::library::Folder>) {
+fn normalized_snapshot(
+    snapshot: Snapshot,
+) -> (
+    Vec<DocMeta>,
+    Vec<DocMeta>,
+    Vec<cap_meetings::library::Folder>,
+) {
     let fixed = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
     let mut docs = snapshot.docs;
     let mut trashed = snapshot.trashed;
@@ -5909,9 +5957,7 @@ fn batch_document_actions_match_single_id_reference_randomized(cx: &mut TestAppC
                     Some(folder.clone())
                 };
                 let reference = target.clone();
-                store_a.update(cx, |s, cx| {
-                    s.move_to_folder(ids.clone(), target, cx)
-                });
+                store_a.update(cx, |s, cx| s.move_to_folder(ids.clone(), target, cx));
                 for id in &ids {
                     let target = reference.clone();
                     store_b.update(cx, |s, cx| {
@@ -6056,12 +6102,16 @@ fn batch_document_actions_submit_one_writer_job(cx: &mut TestAppContext) {
         assert!(f.library.load(id).unwrap().pinned);
     }
     super::writer::hold();
-    f.store
-        .update(cx, |s, cx| s.move_to_folder(ids.clone(), Some(folder.clone()), cx));
+    f.store.update(cx, |s, cx| {
+        s.move_to_folder(ids.clone(), Some(folder.clone()), cx)
+    });
     assert_eq!(super::writer::held_count(), 1);
     super::writer::release();
     for id in &ids {
-        assert_eq!(f.library.load(id).unwrap().folder_id.as_deref(), Some(folder.as_str()));
+        assert_eq!(
+            f.library.load(id).unwrap().folder_id.as_deref(),
+            Some(folder.as_str())
+        );
     }
     super::writer::hold();
     f.store.update(cx, |s, cx| s.trash(ids.clone(), cx));
@@ -6091,7 +6141,6 @@ fn batch_document_actions_submit_one_writer_job(cx: &mut TestAppContext) {
     assert_eq!(super::writer::held_count(), 0);
     super::writer::release();
 }
-
 
 fn document_owned_bytes(meta: &DocMeta) -> usize {
     let mut bytes = meta.id.len() + 24 + meta.title.len() + 24;

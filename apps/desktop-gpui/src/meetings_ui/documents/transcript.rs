@@ -6,12 +6,16 @@ use std::{
     time::Duration,
 };
 
-use cap_diarize::{SpeakerId, SpeakerNames};
+use cap_diarize::SpeakerId;
+#[cfg(test)]
+use cap_diarize::SpeakerNames;
+#[cfg(test)]
+use cap_meetings::transcript::{TurnRef, Voice};
 use cap_meetings::{
     library::DocMeta,
     transcript::{
-        Change, Source, SpeakerLabel, TURN_GAP_MS, Transcript, Turn, TurnRef, Utterance,
-        UtteranceState, Voice, filled_pauses_at, format_timestamp,
+        Change, Source, SpeakerLabel, TURN_GAP_MS, Transcript, Turn, Utterance, UtteranceState,
+        filled_pauses_at, format_timestamp,
     },
 };
 use chrono::{DateTime, Utc};
@@ -38,7 +42,6 @@ use crate::{
     theme::{Appearance, Theme},
     ui::{TextInput, TextInputEvent, TextInputState},
 };
-
 
 #[cfg(test)]
 pub(super) mod perf_stats {
@@ -1230,8 +1233,8 @@ const LIT_FADE: Duration = Duration::from_millis(160);
 /// A speaker's name as a small pill in their colour: the place to click to
 /// rename them. `hint` is a name the meeting suggests, shown softly inside.
 pub fn speaker_badge(
-    id: SharedString,
-    label: String,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
     hint: Option<String>,
     color: gpui::Hsla,
     active: bool,
@@ -1240,6 +1243,7 @@ pub fn speaker_badge(
     let tint = |a: f32| gpui::Hsla { a, ..color };
     let muted = palette.muted;
     let tip = tr::documents::transcript::rename_hint();
+    let label = label.into();
     div()
         .id(id)
         .h(px(22.))
@@ -1846,7 +1850,11 @@ impl TranscriptView {
     /// The last measured height of the page's n-th floating item (zero
     /// until it has been laid out).
     pub fn float_height(&self, index: usize) -> Pixels {
-        self.lead_height.borrow().get(index).copied().unwrap_or_default()
+        self.lead_height
+            .borrow()
+            .get(index)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Room after the page's last line, so it clears whatever floats over

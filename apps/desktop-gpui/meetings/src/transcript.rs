@@ -342,7 +342,7 @@ pub struct Transcript {
     log_base: u64,
     log: Vec<Change>,
     partials: [HashSet<String>; 2],
-    speaking: std::cell::RefCell<SpeakingCache>,
+    speaking: std::sync::Mutex<SpeakingCache>,
 }
 
 #[derive(Debug, Default)]
@@ -430,7 +430,7 @@ impl Default for Transcript {
             log_base: 0,
             log: Vec::new(),
             partials: [HashSet::new(), HashSet::new()],
-            speaking: std::cell::RefCell::new(SpeakingCache::default()),
+            speaking: std::sync::Mutex::new(SpeakingCache::default()),
         }
     }
 }
@@ -451,7 +451,7 @@ impl Clone for Transcript {
             log_base: self.log_base,
             log: self.log.clone(),
             partials: self.partials.clone(),
-            speaking: std::cell::RefCell::new(SpeakingCache {
+            speaking: std::sync::Mutex::new(SpeakingCache {
                 dirty: true,
                 ..SpeakingCache::default()
             }),
@@ -620,10 +620,10 @@ impl Transcript {
     pub fn changes_since(&self, revision: u64) -> Option<&[Change]> {
         if revision > self.revision || revision < self.log_base {
             return None;
-            }
+        }
         let start = (revision - self.log_base) as usize;
         self.log.get(start..)
-        }
+    }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.id_index.get(id).copied()
@@ -669,7 +669,10 @@ impl Transcript {
             let u = &self.utterances[pos];
             let key = (u.start_ms, u.source, u.id.clone());
             if let Some(id) = speaking_contribution(u) {
-                self.speaking.get_mut().remove(id, &key);
+                self.speaking
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(id, &key);
             }
             self.partials[source_slot(u.source)].remove(u.id.as_str());
             self.id_index.remove(u.id.as_str());
@@ -788,7 +791,10 @@ impl Transcript {
             self.partials[source_slot(new_partial.0)].insert(id.clone());
         }
         if old_speaking != new_speaking {
-            let speaking = self.speaking.get_mut();
+            let speaking = self
+                .speaking
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some((sid, key)) = old_speaking {
                 speaking.remove(sid, &key);
             }
@@ -1077,7 +1083,7 @@ impl Transcript {
 
     pub fn set_names(&mut self, names: SpeakerNames) {
         if self.names.as_ref() != Some(&names) {
-        self.names = Some(names);
+            self.names = Some(names);
             self.push_change(Change::Reset);
         }
     }
@@ -1095,7 +1101,10 @@ impl Transcript {
             }
         }
         if changed > 0 {
-            self.speaking.get_mut().dirty = true;
+            self.speaking
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .dirty = true;
             self.push_change(Change::Reset);
         }
         changed
@@ -1103,7 +1112,10 @@ impl Transcript {
 
     /// Voices with at least one line of words, in order of their first line.
     pub fn speaking_ids(&self) -> Vec<u32> {
-        let mut speaking = self.speaking.borrow_mut();
+        let mut speaking = self
+            .speaking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if speaking.dirty {
             speaking.rebuild(&self.utterances);
         }

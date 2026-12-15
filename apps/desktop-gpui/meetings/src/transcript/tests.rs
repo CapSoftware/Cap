@@ -3054,6 +3054,8 @@ fn store_mutations_keep_indexes_and_speaking_order_exact() {
         check(&t);
         assert_eq!(t.speaking_ids(), naive_speaking(&t));
     }
+}
+
 fn baseline_turns(transcript: &Transcript) -> Vec<Turn> {
     let mut turns: Vec<Turn> = Vec::new();
     let mut included = vec![false; transcript.utterances.len()];
