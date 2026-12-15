@@ -50,46 +50,9 @@ pub trait RecordableLayer: Send {
     }
 }
 
-/// Direct canvas rendering for dynamic content
-pub trait ImmediateLayer: Send {
-    /// Render directly to the provided canvas
-    fn render(&self, canvas: &Canvas, uniforms: &SkiaProjectUniforms);
-
-    /// Prepare any resources needed for this frame
-    fn prepare(&mut self, _frame_data: &FrameData) -> Result<(), SkiaRenderingError> {
-        Ok(())
-    }
-
-    /// Whether this layer should be rendered at all
-    fn is_enabled(&self) -> bool {
-        true
-    }
-}
-
-/// Layer that renders to an intermediate surface (for effects like blur)
-pub trait SurfaceLayer: Send {
-    /// Render to own surface, return picture for compositing
-    fn render_to_surface(&mut self, uniforms: &SkiaProjectUniforms) -> Option<Picture>;
-
-    /// Composite this layer's output onto the target canvas
-    fn composite(&self, canvas: &Canvas, picture: &Picture, uniforms: &SkiaProjectUniforms);
-
-    /// Prepare any resources needed for this frame
-    fn prepare(&mut self, _frame_data: &FrameData) -> Result<(), SkiaRenderingError> {
-        Ok(())
-    }
-
-    /// Whether this layer should be rendered at all
-    fn is_enabled(&self) -> bool {
-        true
-    }
-}
-
 /// Layer entry in the stack
 pub enum LayerEntry {
-    Immediate(Box<dyn ImmediateLayer>),
     Recorded(Box<dyn RecordableLayer>),
-    Surface(Box<dyn SurfaceLayer>),
 }
 
 /// Optimized layer stack with caching
@@ -116,29 +79,11 @@ impl LayerStack {
         id
     }
 
-    /// Add an immediate layer (for dynamic content)
-    pub fn add_immediate(&mut self, layer: Box<dyn ImmediateLayer>) -> LayerId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.layers.push((id, LayerEntry::Immediate(layer)));
-        id
-    }
-
-    /// Add a surface layer (for effects)
-    pub fn add_surface(&mut self, layer: Box<dyn SurfaceLayer>) -> LayerId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.layers.push((id, LayerEntry::Surface(layer)));
-        id
-    }
-
     /// Prepare all layers for the next frame
     pub async fn prepare(&mut self, frame_data: &FrameData) -> Result<(), SkiaRenderingError> {
         for (_, layer) in &mut self.layers {
             match layer {
-                LayerEntry::Immediate(layer) => layer.prepare(frame_data)?,
                 LayerEntry::Recorded(layer) => layer.prepare(frame_data)?,
-                LayerEntry::Surface(layer) => layer.prepare(frame_data)?,
             }
         }
         Ok(())
@@ -157,13 +102,6 @@ impl LayerStack {
 
         for (id, layer) in &mut self.layers {
             match layer {
-                LayerEntry::Immediate(layer) => {
-                    if layer.is_enabled() {
-                        canvas.save();
-                        layer.render(canvas, uniforms);
-                        canvas.restore();
-                    }
-                }
                 LayerEntry::Recorded(layer) => {
                     if !layer.is_enabled() {
                         continue;
@@ -182,25 +120,8 @@ impl LayerStack {
                         canvas.draw_picture(picture, None, None);
                     }
                 }
-                LayerEntry::Surface(layer) => {
-                    if layer.is_enabled()
-                        && let Some(picture) = layer.render_to_surface(uniforms)
-                    {
-                        layer.composite(canvas, &picture, uniforms);
-                    }
-                }
             }
         }
-    }
-
-    /// Clear cached pictures for all layers
-    pub fn clear_cache(&mut self) {
-        self.picture_cache.clear();
-    }
-
-    /// Clear cache for a specific layer
-    pub fn invalidate_layer(&mut self, id: LayerId) {
-        self.picture_cache.remove(&id);
     }
 }
 
