@@ -29,19 +29,33 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
     if (width, height) == image.dimensions() {
         return image;
     }
-    image::imageops::resize(
-        &image,
-        width,
-        height,
-        image::imageops::FilterType::Lanczos3,
-    )
+    cap_gpui_kernels::thumbnail::resize_lanczos3(&image, width, height)
 }
 
 pub fn add_border(image: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
-    let mut out = RgbaImage::from_pixel(width + 2, height + 2, image::Rgba(BORDER_RGBA));
-    image::imageops::replace(&mut out, image, 1, 1);
-    out
+    let out_width = width + 2;
+    let out_height = height + 2;
+    let stride = out_width as usize * 4;
+    let mut raw = vec![0u8; stride * out_height as usize];
+    let last_row = (out_height as usize - 1) * stride;
+    for x in 0..out_width as usize {
+        raw[x * 4..x * 4 + 4].copy_from_slice(&BORDER_RGBA);
+        raw[last_row + x * 4..last_row + x * 4 + 4].copy_from_slice(&BORDER_RGBA);
+    }
+    let source_stride = width as usize * 4;
+    let last_column = (out_width as usize - 1) * 4;
+    for y in 1..out_height as usize - 1 {
+        let row = y * stride;
+        raw[row..row + 4].copy_from_slice(&BORDER_RGBA);
+        raw[row + last_column..row + last_column + 4].copy_from_slice(&BORDER_RGBA);
+        if source_stride > 0 {
+            let source = (y - 1) * source_stride;
+            raw[row + 4..row + 4 + source_stride]
+                .copy_from_slice(&image.as_raw()[source..source + source_stride]);
+        }
+    }
+    RgbaImage::from_raw(out_width, out_height, raw).expect("bordered image has the right size")
 }
 
 pub fn is_opaque(image: &RgbaImage) -> bool {
@@ -63,16 +77,28 @@ pub fn is_rgb8_png(png: &[u8]) -> bool {
 /// The clipboard's image flavour: RGB when every pixel is opaque (the same
 /// picture in three quarters of the bytes), RGBA otherwise.
 pub fn clipboard_png(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    cap_gpui_kernels::png::write_capture(
-        &mut bytes,
-        image.as_raw(),
-        image.width(),
-        image.height(),
-        image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(image_meta::tag_png(bytes, meta))
+    let chunks = image_meta::png_chunks(meta);
+    let mut bytes = Vec::with_capacity(image.as_raw().len() / 8 + chunks.len() + 1024);
+    let result = if chunks.is_empty() {
+        cap_gpui_kernels::png::write_capture(
+            &mut bytes,
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+    } else {
+        let mut writer = image_meta::PngChunkWriter::new(&mut bytes, chunks);
+        cap_gpui_kernels::png::write_capture(
+            &mut writer,
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+    };
+    result.map_err(|error| error.to_string())?;
+    Ok(bytes)
 }
 
 pub fn encode(
@@ -84,33 +110,21 @@ pub fn encode(
     let (width, height) = image.dimensions();
     match format {
         FileFormat::Png => clipboard_png(image, meta),
-        FileFormat::Jpeg => {
-            let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(image.as_raw());
-            cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, jpeg_quality)
-                .map(|jpeg| image_meta::tag_jpeg(jpeg, meta))
-                .map_err(|error| error.to_string())
-        }
+        FileFormat::Jpeg => cap_gpui_kernels::codec::encode_jpeg_rgba_over_white(
+            image.as_raw(),
+            width,
+            height,
+            jpeg_quality,
+        )
+        .map(|jpeg| image_meta::tag_jpeg(jpeg, meta))
+        .map_err(|error| error.to_string()),
         FileFormat::WebP => {
-            let mut bytes = Vec::new();
-            let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
-            if is_opaque(image) {
-                let rgb = cap_gpui_kernels::codec::rgba_to_rgb(image.as_raw());
-                image::ImageEncoder::write_image(
-                    encoder,
-                    &rgb,
-                    width,
-                    height,
-                    image::ExtendedColorType::Rgb8,
-                )
-            } else {
-                image::ImageEncoder::write_image(
-                    encoder,
-                    image.as_raw(),
-                    width,
-                    height,
-                    image::ExtendedColorType::Rgba8,
-                )
-            }
+            let bytes = cap_gpui_kernels::codec::encode_webp_lossless_rgba(
+                image.as_raw(),
+                width,
+                height,
+                is_opaque(image),
+            )
             .map_err(|error| error.to_string())?;
             Ok(image_meta::tag_webp(bytes, meta))
         }
@@ -406,7 +420,11 @@ mod mac {
                 32,
                 width as usize * 4,
                 space,
-                if opaque { ALPHA_NONE_SKIP_LAST } else { ALPHA_LAST },
+                if opaque {
+                    ALPHA_NONE_SKIP_LAST
+                } else {
+                    ALPHA_LAST
+                },
                 provider.0,
                 std::ptr::null(),
                 false,

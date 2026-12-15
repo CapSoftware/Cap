@@ -1226,26 +1226,26 @@ async fn copy_pixels(
             } else {
                 None
             };
-            // A PNG file of this image is also its image flavour, unless it
-            // carries the sRGB tag the flavour has never had.
-            let png = match &file_bytes {
-                _ if !format.includes_image() => None,
-                Some(bytes)
-                    if settings.file_format == FileFormat::Png && !settings.convert_to_srgb =>
-                {
-                    Some(bytes.clone())
-                }
-                _ => Some(encode::clipboard_png(&image, &without_srgb(meta))?),
-            };
-            let file = match file_bytes {
+            let file = match &file_bytes {
                 #[cfg(target_os = "linux")]
-                Some(bytes) => match clipboard::write_clipboard_file(copy, &name, &bytes)? {
+                Some(bytes) => match clipboard::write_clipboard_file(copy, &name, bytes)? {
                     Some(file) => Some(file),
                     None => return Ok((None, None)),
                 },
                 #[cfg(not(target_os = "linux"))]
-                Some(bytes) => Some(clipboard::write_clipboard_file(copy, &name, &bytes)?),
+                Some(bytes) => Some(clipboard::write_clipboard_file(copy, &name, bytes)?),
                 None => None,
+            };
+            // A PNG file of this image is also its image flavour, unless it
+            // carries the sRGB tag the flavour has never had.
+            let png = match file_bytes {
+                _ if !format.includes_image() => None,
+                Some(bytes)
+                    if settings.file_format == FileFormat::Png && !settings.convert_to_srgb =>
+                {
+                    Some(bytes)
+                }
+                _ => Some(encode::clipboard_png(&image, &without_srgb(meta))?),
             };
             Ok::<_, String>((png, file))
         })
@@ -1255,20 +1255,21 @@ async fn copy_pixels(
 
 async fn deliver_copy(
     copy: u64,
-    png: Option<Vec<u8>>,
+    mut png: Option<Vec<u8>>,
     file: Option<PathBuf>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<bool, String> {
-    let image = match &png {
-        Some(png) if file.is_none() => Some(
-            cx.background_executor()
-                .spawn({
-                    let png = png.clone();
-                    async move { crate::platform::prepare_clipboard_image(png) }
-                })
-                .await?,
-        ),
-        _ => None,
+    let image = if file.is_none() {
+        match png.take() {
+            Some(png) => Some(
+                cx.background_executor()
+                    .spawn(async move { crate::platform::prepare_clipboard_image(png) })
+                    .await?,
+            ),
+            None => None,
+        }
+    } else {
+        None
     };
     if !clipboard::is_latest(copy) {
         return Ok(false);

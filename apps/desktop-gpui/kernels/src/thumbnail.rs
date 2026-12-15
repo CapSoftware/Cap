@@ -226,7 +226,10 @@ fn accumulate_rows_portable(columns: &mut [u16], band: &[u8]) {
 // registers and vectorize instead of one generic `get_pixel` per tap.
 // Kept out of line so inlining it doesn't slow `fit_centered`'s no-resize paths.
 #[inline(never)]
-fn resize_lanczos3(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+pub fn resize_lanczos3(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if image.width() == 0 || image.height() == 0 || width == 0 || height == 0 {
+        return RgbaImage::new(width, height);
+    }
     resize_lanczos3_at(
         image,
         width,
@@ -234,6 +237,16 @@ fn resize_lanczos3(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
         image.width() as f32 / width as f32,
         image.height() as f32 / height as f32,
     )
+}
+
+fn resize_threads(source_pixels: usize) -> usize {
+    if source_pixels < 256 * 256 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8)
 }
 
 fn resize_lanczos3_at(
@@ -244,30 +257,78 @@ fn resize_lanczos3_at(
     ratio_y: f32,
 ) -> RgbaImage {
     let source_row = image.width() as usize * 4;
-    let mut vertical = vec![0f32; source_row * height as usize];
-    vertical_pass(
-        &mut vertical,
-        image.as_raw(),
-        &lanczos3_taps_at(image.height(), height, ratio_y),
-        source_row,
-    );
+    let output_rows = height as usize;
+    let mut vertical = vec![0f32; source_row * output_rows];
+    let rows = lanczos3_taps_at(image.height(), height, ratio_y);
+    let threads = resize_threads(image.width() as usize * image.height() as usize);
+    if threads <= 1 || output_rows <= 1 {
+        vertical_pass(&mut vertical, image.as_raw(), &rows, source_row);
+    } else {
+        let chunk_rows = output_rows.div_ceil(threads);
+        let pixels = image.as_raw();
+        std::thread::scope(|scope| {
+            for (vertical_chunk, taps_chunk) in vertical
+                .chunks_mut(chunk_rows * source_row)
+                .zip(rows.chunks(chunk_rows))
+            {
+                scope.spawn(move || {
+                    vertical_pass(vertical_chunk, pixels, taps_chunk, source_row);
+                });
+            }
+        });
+    }
 
     let columns = lanczos3_taps_at(image.width(), width, ratio_x);
     let mut resized = RgbaImage::new(width, height);
     let output_row = width as usize * 4;
-    let mut outputs = resized.chunks_exact_mut(output_row * HORIZONTAL_ROWS);
-    let mut inputs = vertical.chunks_exact(source_row * HORIZONTAL_ROWS);
+    let horizontal_threads = threads.min(output_rows.div_ceil(HORIZONTAL_ROWS)).max(1);
+    if horizontal_threads <= 1 {
+        horizontal_pass_region(&mut resized, &vertical, &columns, output_row, source_row);
+    } else {
+        let rows_per_chunk = output_rows
+            .div_ceil(horizontal_threads * HORIZONTAL_ROWS)
+            .max(1)
+            * HORIZONTAL_ROWS;
+        std::thread::scope(|scope| {
+            for (output_chunk, input_chunk) in resized
+                .chunks_mut(rows_per_chunk * output_row)
+                .zip(vertical.chunks(rows_per_chunk * source_row))
+            {
+                let columns = &columns;
+                scope.spawn(move || {
+                    horizontal_pass_region(
+                        output_chunk,
+                        input_chunk,
+                        columns,
+                        output_row,
+                        source_row,
+                    );
+                });
+            }
+        });
+    }
+    resized
+}
+
+fn horizontal_pass_region(
+    output: &mut [u8],
+    input: &[f32],
+    columns: &[Taps],
+    output_row: usize,
+    source_row: usize,
+) {
+    let mut outputs = output.chunks_exact_mut(output_row * HORIZONTAL_ROWS);
+    let mut inputs = input.chunks_exact(source_row * HORIZONTAL_ROWS);
     for (output, input) in outputs.by_ref().zip(inputs.by_ref()) {
-        horizontal_pass::<HORIZONTAL_ROWS>(output, input, &columns);
+        horizontal_pass::<HORIZONTAL_ROWS>(output, input, columns);
     }
     for (output, input) in outputs
         .into_remainder()
         .chunks_exact_mut(output_row)
         .zip(inputs.remainder().chunks_exact(source_row))
     {
-        horizontal_pass::<1>(output, input, &columns);
+        horizontal_pass::<1>(output, input, columns);
     }
-    resized
 }
 
 // Each pixel's sum is one chain of dependent additions, so ROWS rows that
@@ -510,6 +571,40 @@ mod tests {
                     &source(width, height, alpha),
                     target_width,
                     target_height,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scale_to_one_x_matches_image_resize_byte_for_byte() {
+        for (width, height, target_width, target_height) in [
+            (1024, 640, 512, 320),
+            (1025, 641, 512, 320),
+            (777, 555, 389, 278),
+            (600, 600, 300, 300),
+        ] {
+            for alpha in [Some(255), None, Some(0)] {
+                let source = noise(width, height);
+                let source = if let Some(alpha) = alpha {
+                    let mut source = source;
+                    for pixel in source.pixels_mut() {
+                        pixel[3] = alpha;
+                    }
+                    source
+                } else {
+                    source
+                };
+                let expected = image::imageops::resize(
+                    &source,
+                    target_width,
+                    target_height,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                let actual = resize_lanczos3(&source, target_width, target_height);
+                assert_eq!(
+                    actual, expected,
+                    "{width}x{height} into {target_width}x{target_height}"
                 );
             }
         }
