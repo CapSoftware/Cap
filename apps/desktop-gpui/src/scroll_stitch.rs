@@ -829,39 +829,54 @@ impl FixedSides {
     fn observe(&mut self, prev: &Frame, frame: &Frame, body: std::ops::Range<usize>) {
         let width = frame.width as usize;
         self.unchanged.resize(width, true);
-        for (block, flags) in self.unchanged.chunks_mut(32).enumerate() {
-            if !flags.contains(&true) {
-                continue;
+        let mut active: Vec<usize> = self
+            .unchanged
+            .chunks(32)
+            .enumerate()
+            .filter_map(|(block, flags)| flags.contains(&true).then_some(block))
+            .collect();
+        for y in body.clone() {
+            if active.is_empty() {
+                break;
             }
-            let start = block * 32 * 4;
-            let end = start + flags.len() * 4;
-            for y in body.clone() {
-                let before = &prev.line(y)[start..end];
-                let after = &frame.line(y)[start..end];
-                if before == after
-                    || before
+            let prev_line = prev.line(y);
+            let frame_line = frame.line(y);
+            let mut kept = 0;
+            for i in 0..active.len() {
+                let block = active[i];
+                let start_col = block * 32;
+                let end_col = (start_col + 32).min(width);
+                let flags = &mut self.unchanged[start_col..end_col];
+                let start = start_col * 4;
+                let end = end_col * 4;
+                let before = &prev_line[start..end];
+                let after = &frame_line[start..end];
+                if before != after
+                    && before
                         .iter()
                         .zip(after)
                         .fold(0u8, |d, (a, b)| d.max(a.abs_diff(*b)))
-                        <= 1
+                        > 1
                 {
-                    continue;
-                }
-                for (fixed, (a, b)) in flags.iter_mut().zip(
-                    before
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(after.as_chunks::<4>().0),
-                ) {
-                    if *fixed && a[..3].iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1) {
-                        *fixed = false;
+                    for (fixed, (a, b)) in flags.iter_mut().zip(
+                        before
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(after.as_chunks::<4>().0),
+                    ) {
+                        if *fixed && a[..3].iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1) {
+                            *fixed = false;
+                        }
+                    }
+                    if !flags.contains(&true) {
+                        continue;
                     }
                 }
-                if !flags.contains(&true) {
-                    break;
-                }
+                active[kept] = block;
+                kept += 1;
             }
+            active.truncate(kept);
         }
 
         let mut ranges = [0..0, 0..0];
@@ -3605,5 +3620,315 @@ mod tests {
             preview.0, preview.1, result.width, result.height
         );
         assert_eq!(result.height as usize, 1600 + 60 * 120);
+    }
+
+    fn observe_reference(
+        fixed: &mut FixedSides,
+        prev: &Frame,
+        frame: &Frame,
+        body: std::ops::Range<usize>,
+    ) {
+        let width = frame.width as usize;
+        fixed.unchanged.resize(width, true);
+        for (block, flags) in fixed.unchanged.chunks_mut(32).enumerate() {
+            if !flags.contains(&true) {
+                continue;
+            }
+            let start = block * 32 * 4;
+            let end = start + flags.len() * 4;
+            for y in body.clone() {
+                let before = &prev.line(y)[start..end];
+                let after = &frame.line(y)[start..end];
+                if before == after
+                    || before
+                        .iter()
+                        .zip(after)
+                        .fold(0u8, |d, (a, b)| d.max(a.abs_diff(*b)))
+                        <= 1
+                {
+                    continue;
+                }
+                for (fixed, (a, b)) in flags.iter_mut().zip(
+                    before
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(after.as_chunks::<4>().0),
+                ) {
+                    if *fixed && a[..3].iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1) {
+                        *fixed = false;
+                    }
+                }
+                if !flags.contains(&true) {
+                    break;
+                }
+            }
+        }
+        let mut ranges = [0..0, 0..0];
+        let mut x = 0;
+        while x < width {
+            let first = x;
+            while x < width && fixed.unchanged[x] {
+                x += 1;
+            }
+            let span = first..x;
+            if first <= width / 16 && span.len() > ranges[0].len() {
+                ranges[0] = span.clone();
+            }
+            if x >= width - width / 16 && span.len() > ranges[1].len() {
+                ranges[1] = span;
+            }
+            x += 1;
+        }
+        let inset = body.len() / 5;
+        let body = body.start + inset..body.end - inset;
+        for (side, columns) in fixed.sides.iter_mut().zip(ranges) {
+            if columns.len() < 4 || columns.len() == width {
+                *side = None;
+                continue;
+            }
+            if side
+                .as_ref()
+                .is_some_and(|old| old.columns == columns && body.contains(&old.split))
+            {
+                continue;
+            }
+            let bytes = columns.start * 4..columns.end * 4;
+            let mut split = body.start;
+            let mut run = 1;
+            let mut longest = 1;
+            for y in body.start + 1..body.end {
+                if prev.line(y)[bytes.clone()] == prev.line(y - 1)[bytes.clone()] {
+                    run += 1;
+                    if run >= longest {
+                        split = y;
+                        longest = run;
+                    }
+                } else {
+                    run = 1;
+                }
+            }
+            *side = Some(FixedSide { columns, split });
+        }
+    }
+
+    fn assert_same_fixed_sides(actual: &FixedSides, expected: &FixedSides) {
+        assert_eq!(actual.unchanged, expected.unchanged);
+        for (actual, expected) in actual.sides.iter().zip(&expected.sides) {
+            match (actual, expected) {
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.columns, b.columns);
+                    assert_eq!(a.split, b.split);
+                }
+                (None, None) => {}
+                _ => panic!("fixed side presence mismatch"),
+            }
+        }
+    }
+
+    fn random_frame(width: usize, height: usize, seed: u64) -> Frame {
+        let mut rgba = vec![0u8; width * height * 4];
+        for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let word = noise(seed ^ index as u64);
+            pixel[..3].copy_from_slice(&[word as u8, (word >> 8) as u8, (word >> 16) as u8]);
+            pixel[3] = 255;
+        }
+        Frame::new(width as u32, height as u32, rgba).unwrap()
+    }
+
+    fn perturb_frame(base: &Frame, seed: u64) -> Frame {
+        let mut rgba = base.rgba.clone();
+        let pixels = rgba.len() / 4;
+        for index in 0..pixels {
+            let word = noise(seed ^ index as u64);
+            let pixel = &mut rgba[index * 4..index * 4 + 4];
+            match word % 8 {
+                0 => {}
+                1 => pixel[word as usize % 3] = pixel[word as usize % 3].wrapping_add(1),
+                2 => pixel[word as usize % 3] = pixel[word as usize % 3].wrapping_add(2),
+                3 => pixel[3] = 200,
+                4 => pixel[0] = pixel[0].wrapping_add(1),
+                5 => pixel[1] = pixel[1].wrapping_add(1),
+                6 => pixel[2] = pixel[2].wrapping_add(1),
+                _ => {
+                    for value in &mut pixel[..3] {
+                        *value = value.wrapping_add(3);
+                    }
+                }
+            }
+        }
+        Frame {
+            width: base.width,
+            height: base.height,
+            rgba,
+        }
+    }
+
+    #[test]
+    fn fixed_sides_observe_matches_reference() {
+        let widths = [
+            1, 2, 3, 4, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 200, 257,
+            300, 511, 512, 513, 1000, 1024,
+        ];
+        for case in 0..300u64 {
+            let width = widths[noise(case) as usize % widths.len()];
+            let height = 2 + (noise(case ^ 0x55) as usize % 24);
+            let mut next = random_frame(width, height, case ^ 0xA5A5);
+            let mut fixed = FixedSides::default();
+            let mut reference = FixedSides::default();
+            for step in 0..5u64 {
+                let current = perturb_frame(&next, case ^ (step << 8) ^ 0x1234);
+                let start = noise(case ^ (step << 4)) as usize % height;
+                let end = start + 1 + noise(case ^ (step << 9) ^ 0x99) as usize % (height - start);
+                let body = start..end;
+                fixed.observe(&next, &current, body.clone());
+                observe_reference(&mut reference, &next, &current, body);
+                assert_same_fixed_sides(&fixed, &reference);
+                next = current;
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_sides_observe_resize_matches_reference() {
+        let heights = 18;
+        let mut fixed = FixedSides::default();
+        let mut reference = FixedSides::default();
+        for (step, width) in [300usize, 1, 33, 128, 65, 400, 31].into_iter().enumerate() {
+            let mut next = random_frame(width, heights, (step as u64) << 20 ^ 0xBEEF);
+            for inner in 0..4u64 {
+                let current = perturb_frame(&next, (step as u64) << 8 ^ inner ^ 0x4321);
+                let body = (noise(step as u64 ^ inner) as usize % 4)
+                    ..heights - (noise(inner ^ 0x77) as usize % 3);
+                fixed.observe(&next, &current, body.clone());
+                observe_reference(&mut reference, &next, &current, body);
+                assert_same_fixed_sides(&fixed, &reference);
+                next = current;
+            }
+        }
+    }
+
+    fn observe_4k_frame(offset: usize, with_sidebar: bool) -> Frame {
+        let width = 3840usize;
+        let height = 2160usize;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            let row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+            for x in 0..width {
+                let pixel = &mut row[x * 4..x * 4 + 4];
+                if with_sidebar && x < 320 {
+                    let word = noise(0x51DE ^ (y * 3840 + x) as u64);
+                    let v = if word.is_multiple_of(23) { 30 } else { 232 };
+                    pixel.copy_from_slice(&[v, v, v + 4, 255]);
+                } else if with_sidebar && x >= width - 16 {
+                    pixel.copy_from_slice(&[180, 180, 180, 255]);
+                } else {
+                    let page_row = y + offset;
+                    let mut c = [245u8, 245, 243, 255];
+                    if (page_row % 28) >= 5 && (page_row % 28) <= 19 {
+                        let word = noise(0xCAFE ^ (page_row as u64) << 12 ^ (x as u64 / 6));
+                        if word.is_multiple_of(3)
+                            && noise(word ^ x as u64).is_multiple_of(2)
+                        {
+                            let v = (noise(word) % 90) as u8;
+                            c = [v, v, v, 255];
+                        }
+                    }
+                    pixel.copy_from_slice(&c);
+                }
+            }
+        }
+        Frame::new(width as u32, height as u32, rgba).unwrap()
+    }
+
+    fn observe_4k_stress_frames() -> (Frame, Frame) {
+        let width = 3840usize;
+        let height = 2160usize;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            let row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+            for x in 0..width {
+                let v = if x / 16 % 2 == 0 {
+                    ((x + y) % 251) as u8
+                } else {
+                    128
+                };
+                row[x * 4..x * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let prev = Frame::new(width as u32, height as u32, rgba.clone()).unwrap();
+        let mut next = rgba;
+        for y in 0..height {
+            let row = &mut next[y * width * 4..(y + 1) * width * 4];
+            for x in 0..width {
+                if x / 16 % 2 == 1 {
+                    row[x * 4] = row[x * 4].wrapping_add(7);
+                }
+            }
+        }
+        let frame = Frame::new(width as u32, height as u32, next).unwrap();
+        (prev, frame)
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_fixed_sides_observe_4k() {
+        let prev = observe_4k_frame(0, true);
+        let frame = observe_4k_frame(37, true);
+        let body = 120..2040;
+
+        let mut warm = FixedSides::default();
+        warm.observe(&prev, &frame, body.clone());
+        std::hint::black_box(&warm);
+
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let mut fixed = FixedSides::default();
+            let started = std::time::Instant::now();
+            fixed.observe(&prev, &frame, body.clone());
+            times.push(started.elapsed().as_secs_f64() * 1000.);
+            std::hint::black_box(&fixed);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "4k observe fresh: p50 {:.3} ms, min {:.3} ms, max {:.3} ms",
+            times[times.len() / 2],
+            times[0],
+            times[times.len() - 1]
+        );
+
+        let mut steady = FixedSides::default();
+        steady.observe(&prev, &frame, body.clone());
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let started = std::time::Instant::now();
+            steady.observe(&prev, &frame, body.clone());
+            times.push(started.elapsed().as_secs_f64() * 1000.);
+            std::hint::black_box(&steady);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "4k observe steady: p50 {:.3} ms, min {:.3} ms, max {:.3} ms",
+            times[times.len() / 2],
+            times[0],
+            times[times.len() - 1]
+        );
+
+        let (stress_prev, stress_frame) = observe_4k_stress_frames();
+        let mut times = Vec::new();
+        for _ in 0..10 {
+            let mut fixed = FixedSides::default();
+            let started = std::time::Instant::now();
+            fixed.observe(&stress_prev, &stress_frame, 0..2160);
+            times.push(started.elapsed().as_secs_f64() * 1000.);
+            std::hint::black_box(&fixed);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "4k observe stress: p50 {:.3} ms, min {:.3} ms, max {:.3} ms",
+            times[times.len() / 2],
+            times[0],
+            times[times.len() - 1]
+        );
     }
 }
