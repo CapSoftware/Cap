@@ -775,12 +775,17 @@ fn ink_height_on<F: Fn(&[u8]) -> i32>(
     let end = start + width as usize * 4;
     let (mut longest, mut run) = (0u32, 0u32);
     let y_end = y0 + height;
+    let mut previous: &[u8] = &[];
     for y in y0..y_end {
         let target = longest.max(best_so_far);
         if run + (y_end - y) <= target {
             break;
         }
         let row = &rgba[y as usize * stride..][start..end];
+        if run == 0 && row == previous {
+            continue;
+        }
+        previous = row;
         let crosses = row_crosses_text(row, &signal);
         run = if crosses { run + 1 } else { 0 };
         longest = longest.max(run);
@@ -2073,6 +2078,16 @@ mod tests {
         assert!(mask_filter(&rgba, 0, 12, (0, 0, 1, 1), true, 8.).is_none());
         assert!(mask_filter(&rgba, 16, 12, (12, 0, 8, 4), true, 8.).is_none());
         assert!(mask_filter(&rgba, 16, 12, (0, 10, 4, 5), false, 8.).is_none());
+    }
+
+    #[test]
+    fn repeated_quiet_rows_do_not_hide_or_join_strokes_at_the_crop_edge() {
+        let mut rgba = vec![255; 80 * 40 * 4];
+        for y in (4..12).chain(20..33) {
+            let start = (y * 80 + 65) * 4;
+            rgba[start..start + 3].fill(0);
+        }
+        assert_eq!(ink_height(&rgba, 80 * 4, (3, 2, 64, 36)), 13);
     }
 
     #[test]
