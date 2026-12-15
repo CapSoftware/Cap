@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     MeetingRetry, NANO_MODEL, fetch, model_path, set_download_progress, supports_nano, tr,
+    verify::{self, ExpectedFile},
 };
 
 const RELEASE: &str = "https://github.com/CapSoftware/transcription-models/releases/download/cohere-transcribe-2.0-nano-metal-v1";
@@ -65,12 +66,16 @@ fn verified(path: &Path, size: u64, expected: &str) -> bool {
     std::io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == expected
 }
 
+pub(super) fn manifest() -> Vec<ExpectedFile<'static>> {
+    FILES
+        .iter()
+        .map(|&(name, size, sha256)| ExpectedFile { name, size, sha256 })
+        .collect()
+}
+
 fn load(dir: &Path) -> Result<Model, String> {
-    for &(name, size, hash) in FILES {
-        if !verified(&dir.join(name), size, hash) {
-            return Err(format!("Failed to load Cohere Nano: invalid {name}"));
-        }
-    }
+    verify::verify_files(dir, &manifest())
+        .map_err(|name| format!("Failed to load Cohere Nano: invalid {name}"))?;
     Model::load(dir).map_err(|error| format!("Failed to load Cohere Nano: {error}"))
 }
 
@@ -322,6 +327,7 @@ pub(super) async fn download() -> Result<(), String> {
     let _guard = super::lock_transcription_worker_slot();
     release();
     install(&staging, &dir)?;
+    let _ = verify::record_verified(&dir, &manifest());
     super::hub().nano_load_failed = false;
     Ok(())
 }
@@ -518,7 +524,7 @@ mod tests {
     #[ignore = "Requires an empty temporary HOME, a Parakeet installation there and a 486 MB download"]
     async fn nano_download_caption_and_parakeet_recovery() {
         use crate::transcription::{
-            begin_download, model_available, preload_live_model, release_live_models,
+            begin_download, model_available, preload_live_model, release_live_models_now,
             run_model_delete, run_model_download, transcribe_samples_blocking, ui_snapshot,
         };
         use std::io::Write;
@@ -561,7 +567,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        release_live_models();
+        release_live_models_now();
         assert!(CONTEXT.lock().unwrap().is_none());
         fs::OpenOptions::new()
             .write(true)
@@ -584,12 +590,12 @@ mod tests {
             "After corruption, Parakeet recovered {} words",
             recovered.len()
         );
-        release_live_models();
+        release_live_models_now();
         assert!(begin_download(NANO_MODEL));
         run_model_download(NANO_MODEL.to_string()).await;
         assert_eq!(selected(), Some(NANO_MODEL));
         preload().unwrap();
-        release_live_models();
+        release_live_models_now();
         run_model_delete(NANO_MODEL);
         assert!(!path.exists());
         assert_eq!(selected(), Some("best"));

@@ -59,6 +59,8 @@ pub(crate) mod fetch;
 mod nano;
 mod refine;
 mod verbatim;
+pub(crate) mod verify;
+pub(crate) mod warm;
 
 pub use refine::{
     RefinedCaptions, RefinementRequest, apply_refined_captions, clear_refinement_request,
@@ -1267,7 +1269,18 @@ async fn download_aligner(path: &Path) -> Result<(), String> {
             ));
         }
         std::fs::rename(&staging, path)
-            .map_err(|e| format!("Failed to install the word aligner: {e}"))
+            .map_err(|e| format!("Failed to install the word aligner: {e}"))?;
+        if let Some(parent) = path.parent() {
+            let _ = verify::record_verified(
+                parent,
+                &[verify::ExpectedFile {
+                    name: ALIGNER_FILE,
+                    size: ALIGNER_BYTES,
+                    sha256: ALIGNER_SHA256,
+                }],
+            );
+        }
+        Ok(())
     }
     .await;
     if result.is_err() {
@@ -1294,6 +1307,17 @@ fn load_word_aligner(runtime: Option<&tokio::runtime::Handle>) -> Option<align::
                 tracing::warn!("{error}");
                 return None;
             }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let expected = verify::ExpectedFile {
+            name: ALIGNER_FILE,
+            size: ALIGNER_BYTES,
+            sha256: ALIGNER_SHA256,
+        };
+        if let Err(file) = verify::verify_files(parent, &[expected]) {
+            tracing::warn!(%file, "the word aligner failed verification");
+            return None;
         }
     }
     align::Acoustic::load(&path, REFINEMENT_THREADS)
@@ -1422,6 +1446,9 @@ struct CachedParakeetContext {
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 static PARAKEET_CONTEXT: LazyLock<Mutex<Option<CachedParakeetContext>>> =
     LazyLock::new(|| Mutex::new(None));
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+static PARAKEET_LOAD: Mutex<()> = Mutex::new(());
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn invalidate_parakeet_cache_for_dir(model_dir: &Path) {
@@ -2122,23 +2149,33 @@ fn cached_parakeet(model_dir: &str) -> Result<Arc<Mutex<ParakeetTDT>>, String> {
         tracing::debug!("Reusing cached Parakeet TDT model");
         return Ok(model);
     }
+    let _load = PARAKEET_LOAD.lock().unwrap_or_else(PoisonError::into_inner);
+    let cached_model = {
+        let guard = PARAKEET_CONTEXT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().and_then(|cached| {
+            if cached.model_dir == model_dir {
+                Some(Arc::clone(&cached.model))
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(model) = cached_model {
+        tracing::debug!("Reusing cached Parakeet TDT model");
+        return Ok(model);
+    }
     tracing::info!("Loading Parakeet TDT model from: {model_dir}");
     let loaded_model = Arc::new(Mutex::new(load_parakeet(model_dir, None)?));
     let mut guard = PARAKEET_CONTEXT
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if let Some(cached) = guard
-        .as_ref()
-        .filter(|cached| cached.model_dir == model_dir)
-    {
-        Ok(Arc::clone(&cached.model))
-    } else {
-        *guard = Some(CachedParakeetContext {
-            model_dir: model_dir.to_string(),
-            model: Arc::clone(&loaded_model),
-        });
-        Ok(loaded_model)
-    }
+    *guard = Some(CachedParakeetContext {
+        model_dir: model_dir.to_string(),
+        model: Arc::clone(&loaded_model),
+    });
+    Ok(loaded_model)
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -2820,34 +2857,59 @@ pub(crate) fn preload_live_model(model: &str, language: &str) {
     if !model_available(resolved) {
         return;
     }
-    let _guard = lock_transcription_worker_slot();
     let started = std::time::Instant::now();
-    let result = if resolved == NANO_MODEL {
-        nano::preload().or_else(|error| {
-            let Some(fallback) = nano_fallback(language, supports_parakeet(), model_available)
-                .filter(|m| is_parakeet_model(m))
-            else {
-                return Err(error);
-            };
-            tracing::warn!(%error, fallback, "Cohere Nano failed to preload");
+    let result = {
+        let _guard = lock_transcription_worker_slot();
+        if resolved == NANO_MODEL {
+            nano::preload().or_else(|error| {
+                let Some(fallback) = nano_fallback(language, supports_parakeet(), model_available)
+                    .filter(|m| is_parakeet_model(m))
+                else {
+                    return Err(error);
+                };
+                tracing::warn!(%error, fallback, "Cohere Nano failed to preload");
+                keep_parakeet_loaded();
+                preload_parakeet(&model_path(fallback).to_string_lossy())
+            })
+        } else if is_parakeet_model(resolved) {
             keep_parakeet_loaded();
-            preload_parakeet(&model_path(fallback).to_string_lossy())
-        })
-    } else if is_parakeet_model(resolved) {
-        keep_parakeet_loaded();
-        preload_parakeet(&model_path(resolved).to_string_lossy())
-    } else {
-        return;
+            preload_parakeet(&model_path(resolved).to_string_lossy())
+        } else {
+            return;
+        }
     };
     match result {
-        Ok(()) => tracing::info!(
-            ms = started.elapsed().as_millis() as u64,
-            "Local transcription model ready for the meeting"
-        ),
+        Ok(()) => {
+            tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                "Local transcription model ready for the meeting"
+            );
+            if LIVE_MEETINGS.load(Ordering::Acquire) == 0 {
+                LIVE_MODEL_RELEASER.arm();
+            }
+        }
         Err(error) => {
             tracing::warn!(%error, "could not load transcription model before the meeting")
         }
     }
+}
+
+pub(crate) fn preload_live_model_in_background(model: &str, language: &str) {
+    let model = model.to_string();
+    let language = language.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("cap-live-model-preload".into())
+        .spawn(move || preload_live_model(&model, &language));
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the transcription model preload");
+    }
+}
+
+pub(crate) fn prewarm_in_background(model: &str, language: &str) {
+    if !warm::retain_allowed() {
+        return;
+    }
+    preload_live_model_in_background(model, language);
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -2860,12 +2922,45 @@ fn preload_parakeet(_model_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn drop_live_models() {
+    release_whisper_context_after_transcription();
+    release_parakeet_now();
+    nano::release();
+    crate::meetings::speakers::release_warm_models();
+}
+
+static LIVE_MODEL_RELEASER: warm::IdleReleaser =
+    warm::IdleReleaser::new("cap-live-model-release", release_live_models_after_idle);
+
+fn release_live_models_after_idle() -> bool {
+    let guard = match TRANSCRIPTION_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    if LIVE_MEETINGS.load(Ordering::Acquire) > 0 {
+        return false;
+    }
+    drop_live_models();
+    drop(guard);
+    return_freed_memory();
+    tracing::info!("Released warm transcription models after the idle timeout");
+    true
+}
+
 pub(crate) fn release_live_models() {
+    if LIVE_MEETINGS.load(Ordering::Acquire) == 0 && warm::retain_allowed() {
+        LIVE_MODEL_RELEASER.arm();
+        return;
+    }
+    release_live_models_now();
+}
+
+pub(crate) fn release_live_models_now() {
+    LIVE_MODEL_RELEASER.disarm();
     {
         let _guard = lock_transcription_worker_slot();
-        release_whisper_context_after_transcription();
-        release_parakeet_now();
-        nano::release();
+        drop_live_models();
     }
     return_freed_memory();
 }
@@ -2904,14 +2999,17 @@ impl Drop for LiveMeeting {
 /// `release_live_models` without waiting: nothing happens while another
 /// transcription holds the slot (the release after the drain still runs).
 pub(crate) fn release_live_models_if_idle() -> bool {
+    if LIVE_MEETINGS.load(Ordering::Acquire) == 0 && warm::retain_allowed() {
+        LIVE_MODEL_RELEASER.arm();
+        return true;
+    }
     let guard = match TRANSCRIPTION_LOCK.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(TryLockError::WouldBlock) => return false,
     };
-    release_whisper_context_after_transcription();
-    release_parakeet_now();
-    nano::release();
+    LIVE_MODEL_RELEASER.disarm();
+    drop_live_models();
     drop(guard);
     return_freed_memory();
     true
@@ -3583,6 +3681,8 @@ mod eval;
 mod fetch_tests;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod model_bench;
 #[cfg(test)]
 mod verify_tests;
 

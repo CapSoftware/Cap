@@ -1,11 +1,19 @@
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
-use cap_diarize::VoiceProfile;
+use cap_diarize::{Embed, VoiceProfile};
 use cap_meetings::library::DocMeta;
 use serde_json::Value;
+
+use crate::transcription::{
+    verify::{self, ExpectedFile},
+    warm,
+};
 
 /// A speaker embedding model (CC BY 4.0), checked by size and hash. Without
 /// it a meeting still records and transcribes, with the user on the
@@ -94,12 +102,243 @@ pub fn nemotron_state() -> NemotronState {
     }
 }
 
-/// Loads Nemotron for one meeting when it is installed. Runs on the
-/// transcription thread; never fails the meeting (None keeps the speaker
-/// model's labels).
+static SPEAKER_IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+struct SharedEmbedder {
+    inner: Arc<Mutex<Box<dyn Embed>>>,
+    dim: usize,
+    model_id: String,
+}
+
+impl Drop for SharedEmbedder {
+    fn drop(&mut self) {
+        if SPEAKER_IN_USE.fetch_sub(1, Ordering::AcqRel) == 1 {
+            arm_speaker_release();
+        }
+    }
+}
+
+impl Embed for SharedEmbedder {
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn embed(&mut self, windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, cap_diarize::Error> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .embed(windows)
+    }
+}
+
+struct SharedNemotron {
+    inner: Arc<Mutex<Box<dyn cap_diarize::nemotron::NemoModel>>>,
+}
+
+impl Drop for SharedNemotron {
+    fn drop(&mut self) {
+        if SPEAKER_IN_USE.fetch_sub(1, Ordering::AcqRel) == 1 {
+            arm_speaker_release();
+        }
+    }
+}
+
+impl cap_diarize::nemotron::NemoModel for SharedNemotron {
+    fn step(
+        &mut self,
+        feats: &[f32],
+        cached: &[f32],
+        mask: &[i64],
+    ) -> Result<cap_diarize::nemotron::StepOut, cap_diarize::Error> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .step(feats, cached, mask)
+    }
+}
+
+struct CachedEmbedder {
+    path: PathBuf,
+    token: String,
+    dim: usize,
+    model_id: String,
+    model: Arc<Mutex<Box<dyn Embed>>>,
+}
+
+struct CachedNemotron {
+    tokens: [String; 2],
+    model: Arc<Mutex<Box<dyn cap_diarize::nemotron::NemoModel>>>,
+}
+
+static EMBEDDER_CACHE: LazyLock<Mutex<Option<CachedEmbedder>>> = LazyLock::new(|| Mutex::new(None));
+static NEMOTRON_CACHE: LazyLock<Mutex<Option<CachedNemotron>>> = LazyLock::new(|| Mutex::new(None));
+static EMBEDDER_LOAD: Mutex<()> = Mutex::new(());
+static NEMOTRON_LOAD: Mutex<()> = Mutex::new(());
+
+static SPEAKER_RELEASER: warm::IdleReleaser =
+    warm::IdleReleaser::new("cap-speaker-model-release", release_warm_models_if_idle);
+
+fn record_verified_file(path: &Path, size: u64, sha256: &'static str) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let _ = verify::record_verified(dir, &[ExpectedFile { name, size, sha256 }]);
+}
+
+fn nemotron_expected() -> Vec<ExpectedFile<'static>> {
+    NEMOTRON_FILES
+        .iter()
+        .map(|&(name, sha256, size)| ExpectedFile { name, size, sha256 })
+        .collect()
+}
+
+fn cached_embedder(path: &Path, token: &str) -> Option<Box<dyn Embed>> {
+    let guard = EMBEDDER_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let entry = guard.as_ref()?;
+    if entry.path != path || entry.token != token {
+        return None;
+    }
+    SPEAKER_IN_USE.fetch_add(1, Ordering::AcqRel);
+    Some(Box::new(SharedEmbedder {
+        inner: Arc::clone(&entry.model),
+        dim: entry.dim,
+        model_id: entry.model_id.clone(),
+    }))
+}
+
+fn cached_nemotron(tokens: &[String; 2]) -> Option<Box<dyn cap_diarize::nemotron::NemoModel>> {
+    let guard = NEMOTRON_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let entry = guard.as_ref()?;
+    if &entry.tokens != tokens {
+        return None;
+    }
+    SPEAKER_IN_USE.fetch_add(1, Ordering::AcqRel);
+    Some(Box::new(SharedNemotron {
+        inner: Arc::clone(&entry.model),
+    }))
+}
+
+fn arm_speaker_release() {
+    SPEAKER_RELEASER.arm();
+}
+
+fn take_warm_models() -> (Option<CachedEmbedder>, Option<CachedNemotron>) {
+    let embedder = EMBEDDER_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let nemotron = NEMOTRON_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    (embedder, nemotron)
+}
+
+fn release_warm_models_if_idle() -> bool {
+    if SPEAKER_IN_USE.load(Ordering::Acquire) > 0 {
+        return false;
+    }
+    let (embedder, nemotron) = take_warm_models();
+    let released = embedder.is_some() || nemotron.is_some();
+    drop(embedder);
+    drop(nemotron);
+    if released {
+        crate::transcription::return_freed_memory();
+        tracing::info!("Released warm speaker models after the idle timeout");
+    }
+    true
+}
+
+/// Drops the warm speaker models now. Called when live models are released
+/// for memory pressure or a meeting ends without warm retention.
+pub fn release_warm_models() {
+    SPEAKER_RELEASER.disarm();
+    let (embedder, nemotron) = take_warm_models();
+    drop(embedder);
+    drop(nemotron);
+    crate::transcription::return_freed_memory();
+}
+
+/// Starts loading the speaker models in the background at launch, so a
+/// meeting's first segment does not pay for ONNX Runtime sessions.
+pub fn prewarm_in_background() {
+    if cfg!(test) || !supported() || !warm::retain_allowed() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("cap-speaker-model-prewarm".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            let path = model_path();
+            if model_installed(&path) {
+                match preload_embedder(&path) {
+                    Ok(()) => tracing::info!(
+                        ms = started.elapsed().as_millis() as u64,
+                        "Warm speaker model ready"
+                    ),
+                    Err(error) => tracing::warn!(%error, "could not preload the speaker model"),
+                }
+            }
+            let dir = nemotron_dir();
+            if nemotron_installed(&dir) {
+                let started = std::time::Instant::now();
+                let model = load_nemotron();
+                if model.is_some() {
+                    tracing::info!(
+                        ms = started.elapsed().as_millis() as u64,
+                        "Warm Nemotron model ready"
+                    );
+                }
+                drop(model);
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the speaker model prewarm");
+    }
+}
+
+fn preload_embedder(path: &Path) -> Result<(), String> {
+    load_embedder(path).map(drop)
+}
+
+fn nemotron_tokens(dir: &Path) -> Option<[String; 2]> {
+    let graph = verify::metadata_token(&dir.join(NEMOTRON_FILES[0].0))?;
+    let data = verify::metadata_token(&dir.join(NEMOTRON_FILES[1].0))?;
+    Some([graph, data])
+}
+
+/// Loads Nemotron for one meeting when it is installed; never fails the
+/// meeting (None keeps the speaker model's labels). The loaded session is
+/// shared across meetings and released after the warm idle TTL.
 pub fn load_nemotron() -> Option<Box<dyn cap_diarize::nemotron::NemoModel>> {
     let dir = nemotron_dir();
-    if cfg!(test) || !supported() || !nemotron_installed(&dir) {
+    let test_without_bench = cfg!(test) && std::env::var_os("CAP_MODEL_BENCH").is_none();
+    if test_without_bench || !supported() || !nemotron_installed(&dir) {
+        return None;
+    }
+    let tokens = nemotron_tokens(&dir)?;
+    if let Some(model) = cached_nemotron(&tokens) {
+        arm_speaker_release();
+        return Some(model);
+    }
+    let _load = NEMOTRON_LOAD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(model) = cached_nemotron(&tokens) {
+        arm_speaker_release();
+        return Some(model);
+    }
+    if let Err(name) = verify::verify_files(&dir, &nemotron_expected()) {
+        tracing::warn!(%name, "Nemotron failed verification, keeping the speaker model's labels");
         return None;
     }
     if let Err(error) = cap_camera_effects::initialize_onnx_runtime() {
@@ -107,7 +346,19 @@ pub fn load_nemotron() -> Option<Box<dyn cap_diarize::nemotron::NemoModel>> {
         return None;
     }
     match cap_diarize::nemotron::OnnxNemotron::load(&dir.join(NEMOTRON_GRAPH), 2) {
-        Ok(model) => Some(Box::new(model)),
+        Ok(model) => {
+            let model: Arc<Mutex<Box<dyn cap_diarize::nemotron::NemoModel>>> =
+                Arc::new(Mutex::new(Box::new(model)));
+            *NEMOTRON_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(CachedNemotron {
+                tokens: tokens.clone(),
+                model: Arc::clone(&model),
+            });
+            SPEAKER_IN_USE.fetch_add(1, Ordering::AcqRel);
+            arm_speaker_release();
+            Some(Box::new(SharedNemotron { inner: model }))
+        }
         Err(error) => {
             tracing::warn!(%error, "Nemotron could not load, keeping the speaker model's labels");
             None
@@ -197,6 +448,7 @@ async fn download_nemotron(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to write the Nemotron licence: {e}"))?;
     std::fs::write(dir.join("NOTICE.txt"), NEMOTRON_NOTICE)
         .map_err(|e| format!("Failed to write the Nemotron notice: {e}"))?;
+    let _ = verify::record_verified(dir, &nemotron_expected());
     Ok(())
 }
 
@@ -272,12 +524,65 @@ pub fn forget_profile() -> Result<(), String> {
     VoiceProfile::delete(&profile_path()).map_err(|e| e.to_string())
 }
 
-/// Loads the model for one meeting. Runs on the transcription thread.
+fn load_embedder_cached(
+    path: &Path,
+    load: impl FnOnce(&Path) -> Result<Box<dyn Embed>, String>,
+) -> Result<Box<dyn Embed>, String> {
+    let token = verify::metadata_token(path)
+        .ok_or_else(|| format!("speaker model not found: {}", path.display()))?;
+    if let Some(embedder) = cached_embedder(path, &token) {
+        arm_speaker_release();
+        return Ok(embedder);
+    }
+    let _load = EMBEDDER_LOAD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(embedder) = cached_embedder(path, &token) {
+        arm_speaker_release();
+        return Ok(embedder);
+    }
+    let embedder = load(path)?;
+    let dim = embedder.dim();
+    let model_id = embedder.model_id().to_string();
+    let model: Arc<Mutex<Box<dyn Embed>>> = Arc::new(Mutex::new(embedder));
+    *EMBEDDER_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(CachedEmbedder {
+        path: path.to_path_buf(),
+        token,
+        dim,
+        model_id: model_id.clone(),
+        model: Arc::clone(&model),
+    });
+    SPEAKER_IN_USE.fetch_add(1, Ordering::AcqRel);
+    arm_speaker_release();
+    Ok(Box::new(SharedEmbedder {
+        inner: model,
+        dim,
+        model_id,
+    }))
+}
+
+/// Loads the model for one meeting. The loaded session is shared across
+/// meetings and released after the warm idle TTL.
 pub fn load_embedder(path: &Path) -> Result<Box<dyn cap_diarize::Embed>, String> {
-    cap_camera_effects::initialize_onnx_runtime().map_err(|error| format!("{error:#}"))?;
-    cap_diarize::OnnxEmbedder::load(path, 1, false)
-        .map(|e| Box::new(e) as Box<dyn cap_diarize::Embed>)
-        .map_err(|e| e.to_string())
+    load_embedder_cached(path, |path| {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(MODEL_FILE);
+        verify::verify_file(
+            path,
+            &ExpectedFile {
+                name,
+                size: MODEL_BYTES,
+                sha256: MODEL_SHA256,
+            },
+        )
+        .map_err(|file| format!("Failed to load speaker model: invalid {file}"))?;
+        cap_camera_effects::initialize_onnx_runtime().map_err(|error| format!("{error:#}"))?;
+        cap_diarize::OnnxEmbedder::load(path, 1, false)
+            .map(|e| Box::new(e) as Box<dyn Embed>)
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// Fetches the model in the background when it is missing, at most one
@@ -319,7 +624,9 @@ async fn download(path: &Path) -> Result<(), String> {
     )
     .await
     .map_err(|e| format!("Failed to download the speaker model: {e}"))?;
-    std::fs::rename(&staging, path).map_err(|e| format!("Failed to install the speaker model: {e}"))
+    std::fs::rename(&staging, path).map_err(|e| format!("Failed to install the speaker model: {e}"))?;
+    record_verified_file(path, MODEL_BYTES, MODEL_SHA256);
+    Ok(())
 }
 
 fn clean(name: Option<&str>) -> Option<String> {
@@ -540,4 +847,80 @@ fn app_suggestions(meta: &DocMeta) -> Vec<(u32, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct DummyEmbed;
+
+    impl Embed for DummyEmbed {
+        fn dim(&self) -> usize {
+            16
+        }
+
+        fn model_id(&self) -> &str {
+            "dummy"
+        }
+
+        fn embed(&mut self, _windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, cap_diarize::Error> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn concurrent_loaders_share_one_session_and_reload_when_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("speaker.onnx");
+        std::fs::write(&path, b"model v1").unwrap();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let path = path.clone();
+                let loads = Arc::clone(&loads);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let loaded = load_embedder_cached(&path, |_| {
+                        loads.fetch_add(1, Ordering::AcqRel);
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        Ok(Box::new(DummyEmbed) as Box<dyn Embed>)
+                    });
+                    assert!(loaded.is_ok());
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(loads.load(Ordering::Acquire), 1);
+        assert_eq!(SPEAKER_IN_USE.load(Ordering::Acquire), 0);
+
+        let warm = load_embedder_cached(&path, |_| {
+            loads.fetch_add(1, Ordering::AcqRel);
+            Ok(Box::new(DummyEmbed) as Box<dyn Embed>)
+        });
+        assert!(warm.is_ok());
+        assert_eq!(loads.load(Ordering::Acquire), 1);
+        assert_eq!(SPEAKER_IN_USE.load(Ordering::Acquire), 1);
+        drop(warm);
+        assert_eq!(SPEAKER_IN_USE.load(Ordering::Acquire), 0);
+
+        std::fs::write(&path, b"model version two").unwrap();
+        let reloaded = load_embedder_cached(&path, |_| {
+            loads.fetch_add(1, Ordering::AcqRel);
+            Ok(Box::new(DummyEmbed) as Box<dyn Embed>)
+        });
+        assert!(reloaded.is_ok());
+        assert_eq!(loads.load(Ordering::Acquire), 2);
+        drop(reloaded);
+        release_warm_models();
+    }
 }

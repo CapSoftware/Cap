@@ -133,7 +133,11 @@ fn in_document_ids(
 }
 
 enum State {
-    Unloaded(LoadEmbedder),
+    Loading {
+        embed: std::sync::mpsc::Receiver<Result<Box<dyn Embed>, String>>,
+        nemotron: std::sync::mpsc::Receiver<Option<Box<dyn cap_diarize::nemotron::NemoModel>>>,
+        fallback: std::sync::Arc<std::sync::Mutex<Option<LoadEmbedder>>>,
+    },
     Ready(Box<MeetingDiarizer>),
     Off,
 }
@@ -189,8 +193,30 @@ fn index(track: Track) -> usize {
 
 impl Voices {
     pub fn new(config: VoicesConfig) -> Self {
+        let (embed_tx, embed) = std::sync::mpsc::channel();
+        let (nem_tx, nemotron) = std::sync::mpsc::channel();
+        let fallback = std::sync::Arc::new(std::sync::Mutex::new(Some(config.load)));
+        let loader = std::sync::Arc::clone(&fallback);
+        let spawned = std::thread::Builder::new()
+            .name("cap-diarizer-preload".into())
+            .spawn(move || {
+                let loaded = match loader.lock().ok().and_then(|mut slot| slot.take()) {
+                    Some(load) => load(),
+                    None => Err("speaker model is already loading".into()),
+                };
+                let _ = embed_tx.send(loaded);
+                let model = super::speakers::load_nemotron();
+                let _ = nem_tx.send(model);
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not preload the speaker models in the background");
+        }
         Self {
-            state: State::Unloaded(config.load),
+            state: State::Loading {
+                embed,
+                nemotron,
+                fallback,
+            },
             profile: config.profile,
             id_offset: config.id_offset,
             prior_user: config.prior_user,
@@ -325,16 +351,32 @@ impl Voices {
     }
 
     fn diarizer(&mut self) -> Option<&mut MeetingDiarizer> {
-        if matches!(self.state, State::Unloaded(_)) {
-            let State::Unloaded(load) = std::mem::replace(&mut self.state, State::Off) else {
+        if matches!(self.state, State::Loading { .. }) {
+            let State::Loading {
+                embed,
+                nemotron,
+                fallback,
+            } = std::mem::replace(&mut self.state, State::Off)
+            else {
                 unreachable!()
             };
-            match load() {
+            let loaded = match embed.recv() {
+                Ok(result) => result,
+                Err(_) => match fallback.lock().ok().and_then(|mut slot| slot.take()) {
+                    Some(load) => load(),
+                    None => Err("speaker model preload failed".into()),
+                },
+            };
+            match loaded {
                 Ok(embedder) => {
+                    let nemotron = match nemotron.recv() {
+                        Ok(model) => model,
+                        Err(_) => super::speakers::load_nemotron(),
+                    };
                     let mut diarizer = MeetingDiarizer::new(Config::default(), embedder, self.profile.take());
                     // the end-of-meeting pass also asks Nemotron when it is downloaded:
                     // once, after Stop (see Schedule::for_this_machine)
-                    if let Some(model) = super::speakers::load_nemotron() {
+                    if let Some(model) = nemotron {
                         diarizer.set_nemotron_with(
                             model,
                             cap_diarize::nemotron::Schedule::for_this_machine(),
