@@ -309,51 +309,6 @@ impl KeyframeIndex {
         }
     }
 
-    pub fn nearest_keyframe_before(&self, target_frame: u32) -> Option<(u32, f64)> {
-        if self.keyframes.is_empty() {
-            return None;
-        }
-
-        let pos = self
-            .keyframes
-            .binary_search_by_key(&target_frame, |(frame, _)| *frame);
-
-        match pos {
-            Ok(i) => Some(self.keyframes[i]),
-            Err(0) => None,
-            Err(i) => Some(self.keyframes[i - 1]),
-        }
-    }
-
-    pub fn nearest_keyframe_after(&self, target_frame: u32) -> Option<(u32, f64)> {
-        if self.keyframes.is_empty() {
-            return None;
-        }
-
-        let pos = self
-            .keyframes
-            .binary_search_by_key(&target_frame, |(frame, _)| *frame);
-
-        let idx = match pos {
-            Ok(i) => {
-                if i + 1 < self.keyframes.len() {
-                    i + 1
-                } else {
-                    i
-                }
-            }
-            Err(i) => {
-                if i < self.keyframes.len() {
-                    i
-                } else {
-                    return None;
-                }
-            }
-        };
-
-        Some(self.keyframes[idx])
-    }
-
     pub fn get_strategic_positions(&self, num_positions: usize) -> Vec<f64> {
         if self.keyframes.is_empty() || num_positions == 0 {
             return vec![0.0];
@@ -559,20 +514,12 @@ impl AVAssetReaderDecoder {
         self.current_position_secs
     }
 
-    pub fn update_position(&mut self, position_secs: f32) {
-        self.current_position_secs = position_secs;
-    }
-
     pub fn path(&self) -> &PathBuf {
         &self.path
     }
 
     pub fn pixel_format(&self) -> cv::PixelFormat {
         self.pixel_format
-    }
-
-    pub fn take_keyframe_index(&mut self) -> Option<Arc<KeyframeIndex>> {
-        self.keyframe_index.take()
     }
 
     pub fn keyframe_index(&self) -> Option<&Arc<KeyframeIndex>> {

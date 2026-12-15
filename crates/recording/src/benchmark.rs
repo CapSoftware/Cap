@@ -41,11 +41,6 @@ impl FrameTiming {
             _ => None,
         }
     }
-
-    pub fn total_pipeline_latency(&self) -> Option<Duration> {
-        self.encode_end
-            .map(|end| end.duration_since(self.receive_time))
-    }
 }
 
 #[derive(Default)]
@@ -106,11 +101,6 @@ impl PipelineMetrics {
 
     pub fn record_dropped_output(&self) {
         self.frames_dropped_output.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_dropped_conversion(&self) {
-        self.frames_dropped_conversion
-            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {

@@ -182,18 +182,6 @@ impl Case {
             .or_insert(0.0) += n;
     }
 
-    /// [`Case::problem`] with one measurement of its size.
-    pub fn problem_measured(
-        &mut self,
-        class: &str,
-        metric: &str,
-        value: f64,
-        text: impl Into<String>,
-    ) {
-        self.measure(class, metric, value);
-        self.problem(class, text);
-    }
-
     /// Marks the case as impossible on this machine. With
     /// `CAP_VERIFY_REQUIRE_SUPPORTED=1` (CI) it is a failure of class
     /// `unsupported` unless the case matches one of the comma-separated globs

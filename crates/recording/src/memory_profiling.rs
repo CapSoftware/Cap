@@ -626,16 +626,3 @@ pub fn print_channel_stats(name: &str, len: usize, capacity: Option<usize>) {
         }
     }
 }
-
-pub fn print_arc_stats(name: &str, strong_count: usize, weak_count: usize) {
-    if strong_count > 1 || weak_count > 0 {
-        println!(
-            "  {name}: strong={strong_count}, weak={weak_count}{}",
-            if strong_count > 10 {
-                " *** HIGH REFCOUNT"
-            } else {
-                ""
-            }
-        );
-    }
-}

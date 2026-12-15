@@ -202,21 +202,6 @@ impl Renderer {
         )
     }
 
-    pub fn spawn_with_telemetry(
-        render_constants: Arc<RenderVideoConstants>,
-        frame_cb: EditorFrameCallback,
-        layers_rx: RendererLayersReceiver,
-        telemetry: Option<PlaybackTelemetry>,
-    ) -> Result<RendererHandle, String> {
-        Self::spawn_with_format_and_telemetry(
-            render_constants,
-            frame_cb,
-            layers_rx,
-            EditorFrameFormat::Rgba,
-            telemetry,
-        )
-    }
-
     pub fn spawn_with_format_and_telemetry(
         render_constants: Arc<RenderVideoConstants>,
         frame_cb: EditorFrameCallback,
@@ -713,29 +698,6 @@ impl RendererHandle {
                 realtime: true,
             })
             .is_err()
-            && let Some(telemetry) = &self.telemetry
-        {
-            telemetry.emit(PlaybackTelemetryEvent::RendererSendFailed { frame_number });
-        }
-    }
-
-    pub fn render_frame_blocking(
-        &self,
-        segment_frames: DecodedSegmentFrames,
-        uniforms: ProjectUniforms,
-        cursor: Arc<CursorEvents>,
-    ) {
-        let (finished_tx, _finished_rx) = oneshot::channel();
-        let frame_number = uniforms.frame_number;
-        let msg = RendererMessage::RenderFrame {
-            segment_frames,
-            uniforms,
-            finished: finished_tx,
-            cursor,
-            queued_at: Instant::now(),
-            realtime: false,
-        };
-        if self.tx.blocking_send(msg).is_err()
             && let Some(telemetry) = &self.telemetry
         {
             telemetry.emit(PlaybackTelemetryEvent::RendererSendFailed { frame_number });

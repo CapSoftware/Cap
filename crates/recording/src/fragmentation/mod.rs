@@ -60,11 +60,6 @@ impl FragmentManager {
             .join(format!("fragment_{:03}.mp4", self.current_index))
     }
 
-    pub fn current_audio_fragment_path(&self) -> PathBuf {
-        self.base_path
-            .join(format!("fragment_{:03}.m4a", self.current_index))
-    }
-
     pub fn rotate(
         &mut self,
         duration: Option<Duration>,
@@ -89,20 +84,6 @@ impl FragmentManager {
 
     pub fn complete_fragments(&self) -> Vec<&FragmentInfo> {
         self.fragments.iter().filter(|f| f.is_complete).collect()
-    }
-
-    pub fn all_fragments(&self) -> &[FragmentInfo] {
-        &self.fragments
-    }
-
-    pub fn mark_current_complete(&mut self, duration: Option<Duration>, file_size: Option<u64>) {
-        self.fragments.push(FragmentInfo {
-            path: self.current_fragment_path(),
-            index: self.current_index,
-            duration,
-            is_complete: true,
-            file_size,
-        });
     }
 
     pub fn write_manifest(&self) -> std::io::Result<()> {

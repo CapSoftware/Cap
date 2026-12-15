@@ -990,13 +990,6 @@ impl MP4Encoder {
         Ok(())
     }
 
-    pub fn finish_nowait(
-        &mut self,
-        timestamp: Option<Duration>,
-    ) -> Result<arc::R<av::AssetWriter>, FinishError> {
-        self.finish_start(timestamp)
-    }
-
     fn finish_start(
         &mut self,
         timestamp: Option<Duration>,
