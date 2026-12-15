@@ -2393,6 +2393,7 @@ pub struct EditorWindow {
     style_presets: style_preset_ui::StylePresetsState,
     caption_sync_signature: Option<u64>,
     pub(crate) export: Option<ExportUi>,
+    pub(crate) export_preview: Arc<cap_export::preview::ExportPreviewContext>,
     pub(crate) sharing: Option<cap_project::SharingMeta>,
     /// The panel's Clips tab (`ClipsSidebar.tsx`): while open, the config
     /// sidebar's place in the panel draws the clips list instead.
@@ -3128,6 +3129,7 @@ impl EditorWindow {
             style_presets: style_preset_ui::StylePresetsState::load(),
             caption_sync_signature: None,
             export: None,
+            export_preview: Arc::new(cap_export::preview::ExportPreviewContext::new()),
             clips: crate::editor_clips::ClipsState::default(),
             transcript: crate::transcript::TranscriptState::new(cx.focus_handle()),
             transcript_view,

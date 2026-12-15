@@ -11,7 +11,8 @@ use cap_export::gif::{GifExportSettings, GifQuality};
 use cap_export::mov::MovExportSettings;
 use cap_export::mp4::{ExportCompression, Mp4ExportSettings, turbo::TurboOptions};
 use cap_export::preview::{
-    ExportPreviewSettings, render_preview_with_config, render_preview_with_editor,
+    ExportPreviewRenderOptions, ExportPreviewSettings, render_encoded_preview_with_config,
+    render_encoded_preview_with_editor,
 };
 use cap_export::settings::ExportSettings;
 use cap_export::tracks::{self, TrackKind, TrackProgress};
@@ -403,6 +404,7 @@ pub struct ExportUi {
     /// Whether Format's More reveal is open; not saved.
     pub more_formats_open: bool,
     pub preview: Option<Arc<RenderImage>>,
+    pub preview_frame_key: Option<u64>,
     pub preview_stats: Option<PreviewStats>,
     pub preview_error: Option<String>,
     pub preview_task: Option<gpui::Task<()>>,
@@ -563,6 +565,7 @@ impl ExportUi {
             advanced_open: prefs.advanced_open,
             more_formats_open: false,
             preview: None,
+            preview_frame_key: None,
             preview_stats: None,
             preview_error: None,
             preview_task: None,
@@ -1199,9 +1202,11 @@ impl EditorWindow {
         let path = self.project_path.clone();
         let time = self.preview_or_playhead();
         let instance = self.instance.clone();
+        let preview_context = self.export_preview.clone();
         let Some(ui) = self.export.as_mut() else {
             return;
         };
+        let current_preview_key = ui.preview_frame_key.filter(|_| ui.preview.is_some());
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
         ui.estimate_cancel.store(true, Ordering::Release);
@@ -1239,34 +1244,66 @@ impl EditorWindow {
                 .await;
             let started = std::time::Instant::now();
             let result = gpui_tokio::Tokio::spawn(cx, async move {
-                match instance {
-                    Some(instance) => {
-                        render_preview_with_editor(&instance, project, time, settings).await
-                    }
-                    None => render_preview_with_config(path, project, time, settings, force).await,
-                }
+                let preview = match instance {
+                    Some(instance) => render_encoded_preview_with_editor(
+                        &preview_context,
+                        &instance,
+                        project,
+                        time,
+                        settings,
+                        ExportPreviewRenderOptions::display(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string()),
+                    None => render_encoded_preview_with_config(
+                        path,
+                        project,
+                        time,
+                        settings,
+                        force,
+                        ExportPreviewRenderOptions::display(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string()),
+                }?;
+                let reused = current_preview_key == Some(preview.frame_key);
+                let image = if reused {
+                    None
+                } else {
+                    decode_jpeg_bytes(&preview.jpeg)
+                };
+                Ok::<_, String>((preview, image, reused))
             })
             .await
             .ok();
-            tracing::debug!(
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "export preview rendered"
-            );
+            match &result {
+                Some(Ok((preview, _, reused))) => tracing::debug!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    cache_hit = preview.cache_hit,
+                    reused_image = *reused,
+                    jpeg_bytes = preview.jpeg.len(),
+                    image_width = preview.image_width,
+                    image_height = preview.image_height,
+                    "export preview rendered"
+                ),
+                _ => tracing::debug!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "export preview failed"
+                ),
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(ui) = this.export.as_mut() else {
                     return;
                 };
                 let updated = ui.update_preview(&request, |ui| match result {
-                    Some(Ok(preview)) => {
-                        let bytes = base64::Engine::decode(
-                            &base64::engine::general_purpose::STANDARD,
-                            preview.jpeg_base64.as_bytes(),
-                        )
-                        .ok();
-                        if let Some(image) = bytes.as_deref().and_then(decode_jpeg_bytes)
-                            && let Some(old) = ui.preview.replace(image)
-                        {
-                            let _ = window.drop_image(old);
+                    Some(Ok((preview, image, reused))) => {
+                        if let Some(image) = image {
+                            if let Some(old) = ui.preview.replace(image) {
+                                let _ = window.drop_image(old);
+                            }
+                            ui.preview_frame_key = Some(preview.frame_key);
+                        } else if reused {
+                            ui.preview_frame_key = Some(preview.frame_key);
                         }
                         ui.preview_stats = Some(PreviewStats {
                             width: preview.actual_width,
@@ -1277,7 +1314,7 @@ impl EditorWindow {
                         ui.preview_error = None;
                     }
                     Some(Err(error)) => {
-                        ui.preview_error = Some(error.to_string());
+                        ui.preview_error = Some(error);
                     }
                     None => {
                         ui.preview_error = Some(tr::editor::export::preview_unavailable().into());
