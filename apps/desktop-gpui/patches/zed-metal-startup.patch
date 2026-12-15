@@ -1,0 +1,754 @@
+diff --git a/crates/gpui_macos/src/metal_renderer.rs b/crates/gpui_macos/src/metal_renderer.rs
+index 0285c9e..1b6fc57 100644
+--- a/crates/gpui_macos/src/metal_renderer.rs
++++ b/crates/gpui_macos/src/metal_renderer.rs
+@@ -147,17 +147,7 @@ pub(crate) struct MetalRenderer {
+     /// For headless rendering, tracks whether output should be opaque
+     opaque: bool,
+     command_queue: CommandQueue,
+-    paths_rasterization_pipeline_state: metal::RenderPipelineState,
+-    path_sprites_pipeline_state: metal::RenderPipelineState,
+-    shadows_pipeline_state: metal::RenderPipelineState,
+-    backdrop_blur_pipeline_state: metal::RenderPipelineState,
+-    /// Copies the region under a blur out of the drawable, and blurs it
+-    /// there, in render passes: a blit or compute pass between a frame's
+-    /// render passes made the driver hold tens of megabytes for the window.
+-    backdrop_copy_pipeline_state: metal::RenderPipelineState,
+-    /// The gaussian's horizontal pass, into the half-float `backdrop_temp`.
+-    backdrop_gaussian_wide_pipeline_state: metal::RenderPipelineState,
+-    backdrop_gaussian_pipeline_state: metal::RenderPipelineState,
++    shared: Arc<SharedMetalState>,
+     /// Framebuffer snapshot (blit dst / gaussian src) + the blurred result the
+     /// draw samples from. Sized to the padded blur region (not the drawable),
+     /// recreated when the needed region outgrows them, and released along with
+@@ -174,13 +164,6 @@ pub(crate) struct MetalRenderer {
+     /// Last time `COMET_GPU_STATS` logged.
+     stats_last_log: Option<std::time::Instant>,
+     surface_error_last_log: Option<std::time::Instant>,
+-    quads_pipeline_state: metal::RenderPipelineState,
+-    underlines_pipeline_state: metal::RenderPipelineState,
+-    monochrome_sprites_pipeline_state: metal::RenderPipelineState,
+-    polychrome_sprites_pipeline_state: metal::RenderPipelineState,
+-    surfaces_pipeline_state: metal::RenderPipelineState,
+-    bgra_surfaces_pipeline_state: metal::RenderPipelineState,
+-    unit_vertices: metal::Buffer,
+     #[allow(clippy::arc_with_non_send_sync)]
+     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+     sprite_atlas: Arc<MetalAtlas>,
+@@ -194,6 +177,324 @@ pub(crate) struct MetalRenderer {
+     headless_render_target: Option<metal::Texture>,
+ }
+ 
++/// Device-wide state every window renders with. Pipeline states, the library
++/// and the vertex buffer are immutable once built, so one copy serves every
++/// renderer and only the first window pays to create them.
++struct SharedMetalState {
++    device: metal::Device,
++    unit_vertices: metal::Buffer,
++    paths_rasterization_pipeline_state: metal::RenderPipelineState,
++    path_sprites_pipeline_state: metal::RenderPipelineState,
++    shadows_pipeline_state: metal::RenderPipelineState,
++    backdrop_blur_pipeline_state: metal::RenderPipelineState,
++    /// Copies the region under a blur out of the drawable, and blurs it
++    /// there, in render passes: a blit or compute pass between a frame's
++    /// render passes made the driver hold tens of megabytes for the window.
++    backdrop_copy_pipeline_state: metal::RenderPipelineState,
++    /// The gaussian's horizontal pass, into the half-float `backdrop_temp`.
++    backdrop_gaussian_wide_pipeline_state: metal::RenderPipelineState,
++    backdrop_gaussian_pipeline_state: metal::RenderPipelineState,
++    quads_pipeline_state: metal::RenderPipelineState,
++    underlines_pipeline_state: metal::RenderPipelineState,
++    monochrome_sprites_pipeline_state: metal::RenderPipelineState,
++    polychrome_sprites_pipeline_state: metal::RenderPipelineState,
++    surfaces_pipeline_state: metal::RenderPipelineState,
++    bgra_surfaces_pipeline_state: metal::RenderPipelineState,
++}
++
++static SHARED_METAL_STATE: Mutex<Option<Arc<SharedMetalState>>> = Mutex::new(None);
++
++#[derive(Clone, Copy)]
++enum PipelineBlend {
++    SourceOver,
++    Premultiplied,
++    PathRasterization,
++    Replace,
++}
++
++struct PipelineSpec {
++    label: &'static str,
++    vertex_fn_name: &'static str,
++    fragment_fn_name: &'static str,
++    pixel_format: MTLPixelFormat,
++    blend: PipelineBlend,
++}
++
++impl PipelineSpec {
++    const fn new(
++        label: &'static str,
++        vertex_fn_name: &'static str,
++        fragment_fn_name: &'static str,
++        pixel_format: MTLPixelFormat,
++        blend: PipelineBlend,
++    ) -> Self {
++        Self {
++            label,
++            vertex_fn_name,
++            fragment_fn_name,
++            pixel_format,
++            blend,
++        }
++    }
++
++    fn build(
++        &self,
++        device: &metal::DeviceRef,
++        library: &metal::LibraryRef,
++    ) -> Result<metal::RenderPipelineState> {
++        let Self {
++            label,
++            vertex_fn_name,
++            fragment_fn_name,
++            pixel_format,
++            blend,
++        } = *self;
++        objc::rc::autoreleasepool(|| match blend {
++            PipelineBlend::SourceOver => build_pipeline_state(
++                device,
++                library,
++                label,
++                vertex_fn_name,
++                fragment_fn_name,
++                pixel_format,
++            ),
++            PipelineBlend::Premultiplied => build_path_sprite_pipeline_state(
++                device,
++                library,
++                label,
++                vertex_fn_name,
++                fragment_fn_name,
++                pixel_format,
++            ),
++            PipelineBlend::PathRasterization => build_path_rasterization_pipeline_state(
++                device,
++                library,
++                label,
++                vertex_fn_name,
++                fragment_fn_name,
++                pixel_format,
++                PATH_SAMPLE_COUNT,
++            ),
++            // Blending DISABLED: the blur REPLACES the region with the blurred
++            // snapshot verbatim (fragments outside the rounded rect discard).
++            PipelineBlend::Replace => build_pipeline_state_no_blend(
++                device,
++                library,
++                label,
++                vertex_fn_name,
++                fragment_fn_name,
++                pixel_format,
++            ),
++        })
++    }
++}
++
++const PIPELINE_SPECS: [PipelineSpec; 13] = [
++    PipelineSpec::new(
++        "paths_rasterization",
++        "path_rasterization_vertex",
++        "path_rasterization_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::PathRasterization,
++    ),
++    PipelineSpec::new(
++        "path_sprites",
++        "path_sprite_vertex",
++        "path_sprite_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::Premultiplied,
++    ),
++    PipelineSpec::new(
++        "shadows",
++        "shadow_vertex",
++        "shadow_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "backdrop_blur",
++        "backdrop_blur_vertex",
++        "backdrop_blur_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::Replace,
++    ),
++    PipelineSpec::new(
++        "backdrop_copy",
++        "backdrop_pass_vertex",
++        "backdrop_copy_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::Replace,
++    ),
++    PipelineSpec::new(
++        "backdrop_gaussian_wide",
++        "backdrop_pass_vertex",
++        "backdrop_gaussian_fragment",
++        MTLPixelFormat::RGBA16Float,
++        PipelineBlend::Replace,
++    ),
++    PipelineSpec::new(
++        "backdrop_gaussian",
++        "backdrop_pass_vertex",
++        "backdrop_gaussian_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::Replace,
++    ),
++    PipelineSpec::new(
++        "quads",
++        "quad_vertex",
++        "quad_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "underlines",
++        "underline_vertex",
++        "underline_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "monochrome_sprites",
++        "monochrome_sprite_vertex",
++        "monochrome_sprite_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "polychrome_sprites",
++        "polychrome_sprite_vertex",
++        "polychrome_sprite_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "surfaces",
++        "surface_vertex",
++        "surface_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++    PipelineSpec::new(
++        "bgra_surfaces",
++        "surface_vertex",
++        "surface_bgra_fragment",
++        MTLPixelFormat::BGRA8Unorm,
++        PipelineBlend::SourceOver,
++    ),
++];
++
++impl SharedMetalState {
++    fn get() -> Result<Arc<Self>> {
++        let mut shared = SHARED_METAL_STATE.lock();
++        if let Some(state) = shared.as_ref() {
++            return Ok(state.clone());
++        }
++        let state = Arc::new(Self::new(MetalRenderer::create_device()?)?);
++        *shared = Some(state.clone());
++        Ok(state)
++    }
++
++    fn new(device: metal::Device) -> Result<Self> {
++        let library = build_shader_library(&device)?;
++
++        fn to_float2_bits(point: PointF) -> u64 {
++            let mut output = point.y.to_bits() as u64;
++            output <<= 32;
++            output |= point.x.to_bits() as u64;
++            output
++        }
++
++        let unit_vertices = [
++            to_float2_bits(point(0., 0.)),
++            to_float2_bits(point(1., 0.)),
++            to_float2_bits(point(0., 1.)),
++            to_float2_bits(point(0., 1.)),
++            to_float2_bits(point(1., 0.)),
++            to_float2_bits(point(1., 1.)),
++        ];
++        let unit_vertices = device.new_buffer_with_data(
++            unit_vertices.as_ptr() as *const c_void,
++            mem::size_of_val(&unit_vertices) as u64,
++            if device.has_unified_memory() {
++                MTLResourceOptions::StorageModeShared
++                    | MTLResourceOptions::CPUCacheModeWriteCombined
++            } else {
++                MTLResourceOptions::StorageModeManaged
++            },
++        );
++
++        let [
++            paths_rasterization_pipeline_state,
++            path_sprites_pipeline_state,
++            shadows_pipeline_state,
++            backdrop_blur_pipeline_state,
++            backdrop_copy_pipeline_state,
++            backdrop_gaussian_wide_pipeline_state,
++            backdrop_gaussian_pipeline_state,
++            quads_pipeline_state,
++            underlines_pipeline_state,
++            monochrome_sprites_pipeline_state,
++            polychrome_sprites_pipeline_state,
++            surfaces_pipeline_state,
++            bgra_surfaces_pipeline_state,
++        ] = build_pipeline_states(&device, &library, &PIPELINE_SPECS)?;
++
++        Ok(Self {
++            device,
++            unit_vertices,
++            paths_rasterization_pipeline_state,
++            path_sprites_pipeline_state,
++            shadows_pipeline_state,
++            backdrop_blur_pipeline_state,
++            backdrop_copy_pipeline_state,
++            backdrop_gaussian_wide_pipeline_state,
++            backdrop_gaussian_pipeline_state,
++            quads_pipeline_state,
++            underlines_pipeline_state,
++            monochrome_sprites_pipeline_state,
++            polychrome_sprites_pipeline_state,
++            surfaces_pipeline_state,
++            bgra_surfaces_pipeline_state,
++        })
++    }
++}
++
++/// Compiling a pipeline is mostly backend shader compilation on the calling
++/// thread, and Metal allows it from any thread, so building them concurrently
++/// cuts first-window startup to roughly the slowest single pipeline.
++fn build_pipeline_states<const N: usize>(
++    device: &metal::DeviceRef,
++    library: &metal::LibraryRef,
++    specs: &[PipelineSpec; N],
++) -> Result<[metal::RenderPipelineState; N]> {
++    let states = std::thread::scope(|scope| {
++        let builds = specs
++            .iter()
++            .map(|spec| {
++                let spawned = std::thread::Builder::new()
++                    .name(format!("metal-pipeline-{}", spec.label))
++                    .spawn_scoped(scope, move || spec.build(device, library));
++                (spec, spawned)
++            })
++            .collect::<Vec<_>>();
++        builds
++            .into_iter()
++            .map(|(spec, spawned)| match spawned {
++                Ok(handle) => handle.join().unwrap_or_else(|_| {
++                    Err(anyhow::anyhow!(
++                        "Metal pipeline {} panicked while building",
++                        spec.label
++                    ))
++                }),
++                Err(_) => spec.build(device, library),
++            })
++            .collect::<Result<Vec<_>>>()
++    })?;
++    states
++        .try_into()
++        .map_err(|_| anyhow::anyhow!("Metal pipeline count mismatch"))
++}
++
+ impl Drop for MetalRenderer {
+     fn drop(&mut self) {
+         self.release_backdrop_resources();
+@@ -214,10 +515,10 @@ impl MetalRenderer {
+         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+         transparent: bool,
+     ) -> Result<Self> {
+-        let device = Self::create_device()?;
++        let shared = SharedMetalState::get()?;
+ 
+         let layer = metal::MetalLayer::new();
+-        layer.set_device(&device);
++        layer.set_device(&shared.device);
+         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+         // Support direct-to-display rendering if the window is not transparent
+         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
+@@ -235,7 +536,7 @@ impl MetalRenderer {
+             ];
+         }
+ 
+-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
++        Self::new_internal(shared, Some(layer), !transparent, instance_buffer_pool)
+     }
+ 
+     /// Creates a new headless MetalRenderer for offscreen rendering without a window.
+@@ -244,8 +545,7 @@ impl MetalRenderer {
+     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
+     #[cfg(any(test, feature = "test-support"))]
+     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
+-        let device = Self::create_device()?;
+-        Self::new_internal(device, None, true, instance_buffer_pool)
++        Self::new_internal(SharedMetalState::get()?, None, true, instance_buffer_pool)
+     }
+ 
+     fn create_device() -> Result<metal::Device> {
+@@ -269,20 +569,12 @@ impl MetalRenderer {
+     }
+ 
+     fn new_internal(
+-        device: metal::Device,
++        shared: Arc<SharedMetalState>,
+         layer: Option<metal::MetalLayer>,
+         opaque: bool,
+         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+     ) -> Result<Self> {
+-        let library = build_shader_library(&device)?;
+-
+-        fn to_float2_bits(point: PointF) -> u64 {
+-            let mut output = point.y.to_bits() as u64;
+-            output <<= 32;
+-            output |= point.x.to_bits() as u64;
+-            output
+-        }
+-
++        let device = shared.device.clone();
+         // Shared memory can be used only if CPU and GPU share the same memory space.
+         // https://developer.apple.com/documentation/metal/setting-resource-storage-modes
+         let is_unified_memory = device.has_unified_memory();
+@@ -292,133 +584,6 @@ impl MetalRenderer {
+         // https://developer.apple.com/documentation/metal/mtlgpufamily
+         let is_apple_gpu = device.supports_family(MTLGPUFamily::Apple1);
+ 
+-        let unit_vertices = [
+-            to_float2_bits(point(0., 0.)),
+-            to_float2_bits(point(1., 0.)),
+-            to_float2_bits(point(0., 1.)),
+-            to_float2_bits(point(0., 1.)),
+-            to_float2_bits(point(1., 0.)),
+-            to_float2_bits(point(1., 1.)),
+-        ];
+-        let unit_vertices = device.new_buffer_with_data(
+-            unit_vertices.as_ptr() as *const c_void,
+-            mem::size_of_val(&unit_vertices) as u64,
+-            if is_unified_memory {
+-                MTLResourceOptions::StorageModeShared
+-                    | MTLResourceOptions::CPUCacheModeWriteCombined
+-            } else {
+-                MTLResourceOptions::StorageModeManaged
+-            },
+-        );
+-
+-        let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
+-            &device,
+-            &library,
+-            "paths_rasterization",
+-            "path_rasterization_vertex",
+-            "path_rasterization_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-            PATH_SAMPLE_COUNT,
+-        )?;
+-        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
+-            &device,
+-            &library,
+-            "path_sprites",
+-            "path_sprite_vertex",
+-            "path_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let shadows_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "shadows",
+-            "shadow_vertex",
+-            "shadow_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        // Blending DISABLED: the blur REPLACES the region with the blurred
+-        // snapshot verbatim (fragments outside the rounded rect discard).
+-        let backdrop_blur_pipeline_state = build_pipeline_state_no_blend(
+-            &device,
+-            &library,
+-            "backdrop_blur",
+-            "backdrop_blur_vertex",
+-            "backdrop_blur_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let backdrop_copy_pipeline_state = build_pipeline_state_no_blend(
+-            &device,
+-            &library,
+-            "backdrop_copy",
+-            "backdrop_pass_vertex",
+-            "backdrop_copy_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let backdrop_gaussian_wide_pipeline_state = build_pipeline_state_no_blend(
+-            &device,
+-            &library,
+-            "backdrop_gaussian_wide",
+-            "backdrop_pass_vertex",
+-            "backdrop_gaussian_fragment",
+-            MTLPixelFormat::RGBA16Float,
+-        )?;
+-        let backdrop_gaussian_pipeline_state = build_pipeline_state_no_blend(
+-            &device,
+-            &library,
+-            "backdrop_gaussian",
+-            "backdrop_pass_vertex",
+-            "backdrop_gaussian_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let quads_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "quads",
+-            "quad_vertex",
+-            "quad_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let underlines_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "underlines",
+-            "underline_vertex",
+-            "underline_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let monochrome_sprites_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "monochrome_sprites",
+-            "monochrome_sprite_vertex",
+-            "monochrome_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let polychrome_sprites_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "polychrome_sprites",
+-            "polychrome_sprite_vertex",
+-            "polychrome_sprite_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let surfaces_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "surfaces",
+-            "surface_vertex",
+-            "surface_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-        let bgra_surfaces_pipeline_state = build_pipeline_state(
+-            &device,
+-            &library,
+-            "bgra_surfaces",
+-            "surface_vertex",
+-            "surface_bgra_fragment",
+-            MTLPixelFormat::BGRA8Unorm,
+-        )?;
+-
+         let command_queue = device.new_command_queue();
+         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), is_apple_gpu));
+         let core_video_texture_cache = CVMetalTextureCache::new(None, device.clone(), None)
+@@ -434,13 +599,7 @@ impl MetalRenderer {
+             is_unified_memory,
+             opaque,
+             command_queue,
+-            paths_rasterization_pipeline_state,
+-            path_sprites_pipeline_state,
+-            shadows_pipeline_state,
+-            backdrop_blur_pipeline_state,
+-            backdrop_copy_pipeline_state,
+-            backdrop_gaussian_wide_pipeline_state,
+-            backdrop_gaussian_pipeline_state,
++            shared,
+             backdrop_scratch: None,
+             backdrop_blurred: None,
+             backdrop_temp: None,
+@@ -448,13 +607,6 @@ impl MetalRenderer {
+             path_free_frames: 0,
+             stats_last_log: None,
+             surface_error_last_log: None,
+-            quads_pipeline_state,
+-            underlines_pipeline_state,
+-            monochrome_sprites_pipeline_state,
+-            polychrome_sprites_pipeline_state,
+-            surfaces_pipeline_state,
+-            bgra_surfaces_pipeline_state,
+-            unit_vertices,
+             instance_buffer_pool,
+             sprite_atlas,
+             core_video_texture_cache,
+@@ -1283,7 +1435,7 @@ impl MetalRenderer {
+         }
+ 
+         let command_encoder = command_buffer.new_render_command_encoder(render_pass_descriptor);
+-        command_encoder.set_render_pipeline_state(&self.paths_rasterization_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.paths_rasterization_pipeline_state);
+ 
+         align_offset(instance_offset);
+         let mut vertices = Vec::new();
+@@ -1460,13 +1612,13 @@ impl MetalRenderer {
+         };
+         pass(
+             scratch,
+-            &self.backdrop_copy_pipeline_state,
++            &self.shared.backdrop_copy_pipeline_state,
+             drawable,
+             origin_bytes,
+         );
+         pass(
+             temp,
+-            &self.backdrop_gaussian_wide_pipeline_state,
++            &self.shared.backdrop_gaussian_wide_pipeline_state,
+             scratch,
+             as_bytes(&Gaussian {
+                 direction: [1, 0],
+@@ -1476,7 +1628,7 @@ impl MetalRenderer {
+         );
+         pass(
+             blurred,
+-            &self.backdrop_gaussian_pipeline_state,
++            &self.shared.backdrop_gaussian_pipeline_state,
+             temp,
+             as_bytes(&Gaussian {
+                 direction: [0, 1],
+@@ -1504,10 +1656,10 @@ impl MetalRenderer {
+         }
+         align_offset(instance_offset);
+ 
+-        command_encoder.set_render_pipeline_state(&self.backdrop_blur_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.backdrop_blur_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             BackdropBlurInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -1572,10 +1724,10 @@ impl MetalRenderer {
+         }
+         align_offset(instance_offset);
+ 
+-        command_encoder.set_render_pipeline_state(&self.shadows_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.shadows_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             ShadowInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -1635,10 +1787,10 @@ impl MetalRenderer {
+         }
+         align_offset(instance_offset);
+ 
+-        command_encoder.set_render_pipeline_state(&self.quads_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.quads_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             QuadInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -1697,10 +1849,10 @@ impl MetalRenderer {
+             return false;
+         };
+ 
+-        command_encoder.set_render_pipeline_state(&self.path_sprites_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.path_sprites_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             SpriteInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_bytes(
+@@ -1784,10 +1936,10 @@ impl MetalRenderer {
+         }
+         align_offset(instance_offset);
+ 
+-        command_encoder.set_render_pipeline_state(&self.underlines_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.underlines_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             UnderlineInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -1862,10 +2014,10 @@ impl MetalRenderer {
+             DevicePixels(texture.width() as i32),
+             DevicePixels(texture.height() as i32),
+         );
+-        command_encoder.set_render_pipeline_state(&self.monochrome_sprites_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.monochrome_sprites_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             SpriteInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -1936,10 +2088,10 @@ impl MetalRenderer {
+             DevicePixels(texture.width() as i32),
+             DevicePixels(texture.height() as i32),
+         );
+-        command_encoder.set_render_pipeline_state(&self.polychrome_sprites_pipeline_state);
++        command_encoder.set_render_pipeline_state(&self.shared.polychrome_sprites_pipeline_state);
+         command_encoder.set_vertex_buffer(
+             SpriteInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_buffer(
+@@ -2002,7 +2154,7 @@ impl MetalRenderer {
+     ) -> bool {
+         command_encoder.set_vertex_buffer(
+             SurfaceInputIndex::Vertices as u64,
+-            Some(&self.unit_vertices),
++            Some(&self.shared.unit_vertices),
+             0,
+         );
+         command_encoder.set_vertex_bytes(
+@@ -2062,7 +2214,7 @@ impl MetalRenderer {
+                     continue;
+                 }
+ 
+-                command_encoder.set_render_pipeline_state(&self.surfaces_pipeline_state);
++                command_encoder.set_render_pipeline_state(&self.shared.surfaces_pipeline_state);
+                 command_encoder.set_fragment_texture(SurfaceInputIndex::YTexture as u64, unsafe {
+                     Some(metal::TextureRef::from_ptr(y_metal_texture as *mut _))
+                 });
+@@ -2098,7 +2250,8 @@ impl MetalRenderer {
+                     continue;
+                 }
+ 
+-                command_encoder.set_render_pipeline_state(&self.bgra_surfaces_pipeline_state);
++                command_encoder
++                    .set_render_pipeline_state(&self.shared.bgra_surfaces_pipeline_state);
+                 command_encoder.set_fragment_texture(SurfaceInputIndex::YTexture as u64, unsafe {
+                     Some(metal::TextureRef::from_ptr(metal_texture as *mut _))
+                 });
+@@ -2602,6 +2755,20 @@ mod renderer_hardening_tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn renderers_share_device_state() -> Result<()> {
++        if metal::Device::system_default().is_none() {
++            return Ok(());
++        }
++        let first =
++            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
++        let second =
++            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
++        assert!(Arc::ptr_eq(&first.shared, &second.shared));
++        assert!(!Arc::ptr_eq(&first.sprite_atlas, &second.sprite_atlas));
++        Ok(())
++    }
++
+     #[test]
+     fn command_buffer_resources_follow_completion_or_scope_lifetime() {
+         let Some(device) = metal::Device::system_default() else {
