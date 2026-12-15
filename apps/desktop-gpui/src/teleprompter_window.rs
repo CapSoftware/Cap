@@ -39,6 +39,9 @@ use crate::{
     ui,
 };
 
+mod playback;
+use playback::{advance_playback_position, calculate_playback_speed, count_words};
+
 /// `getTeleprompterWindowOptions`: `width: 560, height: 320`, `minWidth: 420`,
 /// `minHeight: 220`, `resizable: true`, `center: true`.
 pub const TELEPROMPTER_WIDTH: f32 = 560.;
@@ -96,37 +99,9 @@ const MAX_TICK_SECONDS: f32 = 0.05;
 
 // -- teleprompter-utils.ts --------------------------------------------------
 
-/// `countWords`: whitespace-separated, empty when the script is blank.
-pub fn count_words(text: &str) -> usize {
-    text.split_whitespace().count()
-}
-
 /// `clamp(value, minimum, maximum)`.
 pub fn clamp(value: f32, minimum: f32, maximum: f32) -> f32 {
     value.max(minimum).min(maximum)
-}
-
-/// `calculatePlaybackSpeed`: pixels per second, from how long the script takes
-/// to read at the chosen words-per-minute.
-pub fn calculate_playback_speed(
-    maximum_scroll: f32,
-    word_count: usize,
-    words_per_minute: u32,
-) -> f32 {
-    let duration_seconds = (word_count.max(1) as f32 / words_per_minute.max(1) as f32) * 60.;
-    maximum_scroll.max(0.) / duration_seconds.max(1.)
-}
-
-/// `advancePlaybackPosition`: the position never runs past the bottom, and
-/// sub-pixel movement accumulates rather than being rounded away each frame.
-pub fn advance_playback_position(
-    position: f32,
-    maximum_scroll: f32,
-    pixels_per_second: f32,
-    elapsed_seconds: f32,
-) -> f32 {
-    (position.max(0.) + pixels_per_second.max(0.) * elapsed_seconds.max(0.))
-        .min(maximum_scroll.max(0.))
 }
 
 /// `playbackPosition = element.scrollTop`, with `if (element.scrollTop >=
@@ -207,6 +182,7 @@ impl PendingSave {
 pub struct TeleprompterWindow {
     theme: Theme,
     state: TeleprompterState,
+    word_count: usize,
     settings_open: bool,
     playback_state: PlaybackState,
     /// Scroll offset in pixels from the top, positive. gpui's own offset is the
@@ -218,8 +194,7 @@ pub struct TeleprompterWindow {
     /// text wraps to the window, the element measures its own height so the
     /// scroller and the auto-scroll maths keep working unchanged, and Return
     /// inserts a newline instead of committing. `state.script` stays the
-    /// mirror because the word count, the playback maths and the debounced
-    /// store write all read it from `&self`.
+    /// mirror for the debounced store write.
     script_input: Entity<ui::TextInputState>,
     _script_events: gpui::Subscription,
     _recording_events: gpui::Subscription,
@@ -254,6 +229,7 @@ impl TeleprompterWindow {
 
     fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = TeleprompterState::load();
+        let word_count = count_words(&state.script);
         let save = Rc::new(RefCell::new(PendingSave {
             state: state.clone(),
             keys: BTreeSet::new(),
@@ -329,6 +305,7 @@ impl TeleprompterWindow {
         Self {
             theme,
             state,
+            word_count,
             settings_open: false,
             playback_state,
             position: 0.,
@@ -403,6 +380,7 @@ impl TeleprompterWindow {
         cx: &mut Context<Self>,
     ) {
         edit(&mut self.state.script);
+        self.word_count = count_words(&self.state.script);
         if !self.has_script() {
             self.stop_playback();
         }
@@ -515,11 +493,7 @@ impl TeleprompterWindow {
             return false;
         }
 
-        let speed = calculate_playback_speed(
-            maximum,
-            count_words(&self.state.script),
-            self.state.words_per_minute,
-        );
+        let speed = calculate_playback_speed(maximum, self.word_count, self.state.words_per_minute);
         self.position = advance_playback_position(self.position, maximum, speed, elapsed);
         self.apply_scroll();
 
@@ -1186,7 +1160,9 @@ mod tests {
                 cx.new(|cx| TeleprompterWindow::with_theme(Theme::light(), window, cx))
             });
             view.update_in(cx, |view, window, cx| {
+                assert_eq!(view.word_count, 2);
                 view.type_script(" New ending. 中文 👋", window, cx);
+                assert_eq!(view.word_count, 6);
                 view.change_font_size(FONT_SIZE_STEP, window, cx);
             });
             view
@@ -1203,6 +1179,44 @@ mod tests {
         assert_eq!(saved["teleprompter"]["fontSize"], 32.);
         assert_eq!(saved["teleprompter"]["futureSetting"], true);
         assert_eq!(saved["otherSection"]["keep"], true);
+    }
+
+    #[gpui::test]
+    fn script_input_edits_refresh_word_count_and_blank_edits_stop_playback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(RecordingSession::init);
+        {
+            let cx = cx.add_empty_window();
+            let view = cx.update(|window, cx| {
+                cx.new(|cx| TeleprompterWindow::with_theme(Theme::light(), window, cx))
+            });
+            let input = view.update_in(cx, |view, _, _| view.script_input.clone());
+            for (script, expected) in [
+                ("One two\nthree", 3),
+                ("中文\u{3000}👋\u{a0}hello\u{200b}world", 3),
+                ("\t\n\u{3000}\u{a0}", 0),
+                ("", 0),
+                ("Resumed script", 2),
+            ] {
+                view.update_in(cx, |view, _, _| view.playback_state.requested = true);
+                input.update_in(cx, |input, window, cx| {
+                    input.select_all_text(cx);
+                    input.replace_text_in_range(None, script, window, cx);
+                });
+                view.update_in(cx, |view, _, _| {
+                    assert_eq!(view.state.script, script);
+                    assert_eq!(view.word_count, expected);
+                    assert_eq!(view.playback_state.requested, expected > 0);
+                });
+            }
+        }
+        cx.quit();
+        store::set_test_tauri_store_path(None);
     }
 
     #[test]
@@ -1257,44 +1271,10 @@ mod tests {
         }
     }
 
-    /// `teleprompter-utils.test.ts`, translated. `countWords` splits on any
-    /// whitespace run, so a newline counts as a separator.
-    #[test]
-    fn counts_words_in_pasted_scripts() {
-        assert_eq!(count_words("  One   two\nthree "), 3);
-        assert_eq!(count_words(" "), 0);
-    }
-
     #[test]
     fn clamps_a_setting_to_its_supported_range() {
         assert_eq!(clamp(5., 10., 20.), 10.);
         assert_eq!(clamp(25., 10., 20.), 20.);
-    }
-
-    #[test]
-    fn calculates_a_positive_scroll_speed_from_reading_duration() {
-        assert_eq!(calculate_playback_speed(600., 300, 150), 5.);
-        assert_eq!(calculate_playback_speed(-10., 300, 150), 0.);
-    }
-
-    #[test]
-    fn retains_sub_pixel_movement_across_animation_frames() {
-        let mut position = 0.;
-        for _ in 0..60 {
-            position = advance_playback_position(position, 100., 10., 1. / 60.);
-        }
-        assert!((position - 10.).abs() < 0.01, "position was {position}");
-    }
-
-    /// Not in the TS suite, but the two guards the route relies on: a script
-    /// shorter than a second of reading still moves (the duration floor), and
-    /// the position never runs past the bottom.
-    #[test]
-    fn playback_is_bounded_at_both_ends() {
-        // 3 words at 350wpm is 0.51s of reading, floored to 1s.
-        assert_eq!(calculate_playback_speed(120., 3, 350), 120.);
-        assert_eq!(advance_playback_position(90., 100., 1000., 1.), 100.);
-        assert_eq!(advance_playback_position(-5., 100., 0., 1.), 0.);
     }
 
     /// Pausing keeps the scroll offset, so pressing play again picks up where
