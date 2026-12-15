@@ -704,6 +704,80 @@ async fn draw_in_one_pass(
 }
 
 #[tokio::test]
+async fn bounded_composites_match_full_draws_and_restore_the_shared_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants_with_camera(directory.path(), Some(XY::new(64, 48))).await;
+    let frames = DecodedSegmentFrames {
+        screen_frame: Some(DecodedFrame::new(
+            [230, 245, 255, 255].repeat(160 * 120),
+            160,
+            120,
+        )),
+        camera_frame: Some(DecodedFrame::new(
+            [200, 24, 40, 255].repeat(64 * 48),
+            64,
+            48,
+        )),
+        segment_has_camera: true,
+        ..frames()
+    };
+    let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+    let mut uniforms = uniforms_for(&constants, &project(), 30, XY::new(320, 240), &frames);
+    let target = wgpu::Extent3d {
+        width: uniforms.output_size.0,
+        height: uniforms.output_size.1,
+        depth_or_array_layers: 1,
+    };
+    for (left, top, border, shadow) in [
+        (100.25, 90.75, 4.0, 100.0),
+        (-8.5, 52.0, 10.0, 0.0),
+        (260.25, 210.25, 0.0, 62.5),
+        (322.0, 40.0, 0.0, 100.0),
+    ] {
+        let mut camera = uniforms.camera.unwrap();
+        camera.target_bounds = [left, top, left + 80.0, top + 70.0];
+        camera.target_size = [80.0, 70.0];
+        camera.rounding_px = 32.0;
+        camera.border_enabled = 1.0;
+        camera.border_color = [0.1, 0.5, 0.8, 1.0];
+        camera.border_width = border;
+        camera.shadow = shadow;
+        camera.shadow_size = 70.0;
+        camera.shadow_blur = 30.0;
+        camera.shadow_opacity = 80.0;
+        uniforms.camera = Some(camera);
+        layers
+            .prepare(
+                &constants,
+                &uniforms,
+                &frames,
+                &CursorEvents::default(),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let display = |pass: &mut wgpu::RenderPass<'_>| layers.display.render(pass);
+        let full = |pass: &mut wgpu::RenderPass<'_>| layers.camera.render(pass);
+        let bounded = |pass: &mut wgpu::RenderPass<'_>| camera.draw_in_bounds(pass, target, full);
+        let screen = draw_in_one_pass(&constants, &uniforms, &[&display]).await;
+        let expected = draw_in_one_pass(&constants, &uniforms, &[&display, &full]).await;
+        let actual = draw_in_one_pass(&constants, &uniforms, &[&display, &bounded]).await;
+        assert!(
+            expected != screen,
+            "camera or shadow must be visible at {left},{top}"
+        );
+        assert!(actual == expected, "clipped pixels at {left},{top}");
+        let next = draw_in_one_pass(&constants, &uniforms, &[&bounded, &display]).await;
+        let reference = draw_in_one_pass(&constants, &uniforms, &[&full, &display]).await;
+        assert!(
+            next == reference,
+            "scissor leaked into the next draw at {left},{top}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn scissored_overlays_leave_the_full_target_to_the_next_layer_in_their_pass() {
     let directory = tempfile::tempdir().unwrap();
     let constants = constants(directory.path()).await;
