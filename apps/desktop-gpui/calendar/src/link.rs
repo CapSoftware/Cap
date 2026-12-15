@@ -314,6 +314,9 @@ fn candidates(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 fn token_candidate(token: &str) -> Option<String> {
+    if !token.contains([':', '/']) {
+        return None;
+    }
     let lower = token.to_ascii_lowercase();
     if let Some(idx) = SCHEMES.iter().filter_map(|s| lower.find(s)).min() {
         return Some(token[idx..].to_string());
