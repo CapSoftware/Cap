@@ -3156,7 +3156,8 @@ mod video_encoder_choice_tests {
             get_bitrate(1920, 1080, 60.0, H264EncoderBuilder::QUALITY_BPP) as i64;
 
         let mut hw_out = format::output_as(&directory.path().join("hw-export.mp4"), "mp4").unwrap();
-        match H264EncoderBuilder::new(VideoInfo::from_raw(
+        let require_vt = std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_some();
+        let hw_available = match H264EncoderBuilder::new(VideoInfo::from_raw(
             cap_media_info::RawVideoFormat::Nv12,
             1920,
             1080,
@@ -3168,15 +3169,17 @@ mod video_encoder_choice_tests {
             Ok(encoder) => {
                 assert_eq!(encoder.codec_name(), "h264_videotoolbox");
                 assert_eq!(session_settings(&encoder), (expected_bitrate, 0, 0));
+                true
             }
             Err(H264EncoderError::VideoToolboxHwInput(error)) => {
                 assert!(
-                    std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                    !require_vt,
                     "zero-copy VideoToolbox input is required but unavailable: {error}"
                 );
+                false
             }
             Err(error) => panic!("unexpected VideoToolbox export error: {error}"),
-        }
+        };
 
         let mut sw_out = format::output_as(&directory.path().join("sw-export.mp4"), "mp4").unwrap();
         let encoder = H264EncoderBuilder::new(VideoInfo::from_raw(
@@ -3189,7 +3192,8 @@ mod video_encoder_choice_tests {
         .with_export_settings()
         .build(&mut sw_out)
         .unwrap();
-        if encoder.codec_name() == "h264_videotoolbox" {
+        if hw_available || require_vt {
+            assert_eq!(encoder.codec_name(), "h264_videotoolbox");
             assert_eq!(session_settings(&encoder), (expected_bitrate, 0, 0));
         }
     }
