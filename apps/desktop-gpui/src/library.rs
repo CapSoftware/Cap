@@ -2210,18 +2210,17 @@ impl CacheSlot {
         };
         let prefix = format!("{}-", self.prefix);
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.as_path() == keep {
-                continue;
-            }
-            let is_stale_variant = path
-                .file_name()
-                .and_then(|name| name.to_str())
+            let name = entry.file_name();
+            let is_stale_variant = name
+                .to_str()
                 .and_then(|name| name.strip_prefix(&prefix))
                 .and_then(|rest| rest.strip_suffix(".jpg"))
                 .is_some_and(|hex| u128::from_str_radix(hex, 16).is_ok());
             if is_stale_variant {
-                let _ = std::fs::remove_file(&path);
+                let path = entry.path();
+                if path.as_path() != keep {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
     }
