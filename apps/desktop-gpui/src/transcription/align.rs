@@ -138,6 +138,33 @@ fn build_states(words: &[Vec<usize>]) -> Vec<State> {
     states
 }
 
+#[inline(always)]
+fn relax_group<const K: usize>(
+    entries: &[usize],
+    preds: &[[u8; 4]],
+    score: &[f32],
+    next: &mut [f32],
+    back: &mut [u8],
+    table: &[f32],
+    emission: &[usize],
+) {
+    for &index in entries {
+        let mut best = score[index];
+        let mut step = 0u8;
+        for &pred in &preds[index][..K] {
+            let value = score[index - usize::from(pred)];
+            if value > best {
+                best = value;
+                step = pred;
+            }
+        }
+        if best > f32::NEG_INFINITY {
+            next[index] = best + table[emission[index]];
+            back[index] = step;
+        }
+    }
+}
+
 fn viterbi(
     log_probs: &[f32],
     classes: usize,
@@ -145,19 +172,6 @@ fn viterbi(
     states: &[State],
 ) -> Option<Vec<usize>> {
     let count = states.len();
-    let emission = |row: &[f32], label: Label| match label {
-        Label::Blank => row[BLANK],
-        Label::Letter(letter) => row[letter],
-        Label::Unheard => {
-            let best_letter = row
-                .iter()
-                .enumerate()
-                .filter(|(class, _)| *class != BLANK && *class != WORD_SEPARATOR)
-                .map(|(_, value)| *value)
-                .fold(f32::NEG_INFINITY, f32::max);
-            row[WORD_SEPARATOR].max(best_letter - UNHEARD_PENALTY)
-        }
-    };
     let first_letter = states
         .iter()
         .position(|state| matches!(state.label, Label::Letter(_)))
@@ -166,32 +180,109 @@ fn viterbi(
         .iter()
         .rposition(|state| matches!(state.label, Label::Letter(_)))
         .unwrap_or(0);
+    let emission_index: Vec<usize> = states
+        .iter()
+        .map(|state| match state.label {
+            Label::Blank => BLANK,
+            Label::Letter(letter) => letter,
+            Label::Unheard => classes,
+        })
+        .collect();
+    let mut preds: Vec<[u8; 4]> = Vec::with_capacity(count);
+    let mut groups: [Vec<usize>; 5] = Default::default();
+    let mut max_pred = 0usize;
+    for (index, state) in states.iter().enumerate() {
+        let mut filtered = [0u8; 4];
+        let mut len = 0usize;
+        for &pred in &state.preds {
+            let offset = usize::from(pred);
+            if pred == 0 || offset > index {
+                continue;
+            }
+            filtered[len] = pred;
+            len += 1;
+            max_pred = max_pred.max(offset);
+        }
+        preds.push(filtered);
+        groups[len].push(index);
+    }
+    let mut table = vec![0.0f32; classes + 1];
     let mut score = vec![f32::NEG_INFINITY; count];
     let mut next = vec![f32::NEG_INFINITY; count];
     let mut back = vec![0u8; frames * count];
-    let row = &log_probs[..classes];
-    for (index, state) in states.iter().enumerate().take(first_letter + 1) {
-        score[index] = emission(row, state.label);
+    let build_table = |table: &mut [f32], row: &[f32]| {
+        table[..classes].copy_from_slice(row);
+        let best_letter = row
+            .iter()
+            .enumerate()
+            .filter(|(class, _)| *class != BLANK && *class != WORD_SEPARATOR)
+            .map(|(_, value)| *value)
+            .fold(f32::NEG_INFINITY, f32::max);
+        table[classes] = row[WORD_SEPARATOR].max(best_letter - UNHEARD_PENALTY);
+    };
+    build_table(&mut table, &log_probs[..classes]);
+    for (slot, &emission) in score
+        .iter_mut()
+        .zip(&emission_index)
+        .take((first_letter + 1).min(count))
+    {
+        *slot = table[emission];
     }
+    let mut reachable = (first_letter + 1).min(count);
     for frame in 1..frames {
-        let row = &log_probs[frame * classes..(frame + 1) * classes];
+        let base = frame * classes;
+        build_table(&mut table, &log_probs[base..base + classes]);
+        let back_base = frame * count;
         next.fill(f32::NEG_INFINITY);
-        for (index, state) in states.iter().enumerate() {
-            let mut best = score[index];
-            let mut step = 0u8;
-            for &pred in state.preds.iter().filter(|pred| **pred != 0) {
-                if let Some(from) = index.checked_sub(usize::from(pred))
-                    && score[from] > best
-                {
-                    best = score[from];
-                    step = pred;
-                }
-            }
-            if best > f32::NEG_INFINITY {
-                next[index] = best + emission(row, state.label);
-                back[frame * count + index] = step;
-            }
-        }
+        reachable = (reachable + max_pred).min(count);
+        let upto: [usize; 5] =
+            std::array::from_fn(|len| groups[len].partition_point(|&index| index < reachable));
+        let back_row = &mut back[back_base..back_base + count];
+        relax_group::<0>(
+            &groups[0][..upto[0]],
+            &preds,
+            &score,
+            &mut next,
+            back_row,
+            &table,
+            &emission_index,
+        );
+        relax_group::<1>(
+            &groups[1][..upto[1]],
+            &preds,
+            &score,
+            &mut next,
+            back_row,
+            &table,
+            &emission_index,
+        );
+        relax_group::<2>(
+            &groups[2][..upto[2]],
+            &preds,
+            &score,
+            &mut next,
+            back_row,
+            &table,
+            &emission_index,
+        );
+        relax_group::<3>(
+            &groups[3][..upto[3]],
+            &preds,
+            &score,
+            &mut next,
+            back_row,
+            &table,
+            &emission_index,
+        );
+        relax_group::<4>(
+            &groups[4][..upto[4]],
+            &preds,
+            &score,
+            &mut next,
+            back_row,
+            &table,
+            &emission_index,
+        );
         std::mem::swap(&mut score, &mut next);
     }
     let mut state = (last_letter..count).max_by(|a, b| score[*a].total_cmp(&score[*b]))?;
@@ -616,5 +707,214 @@ mod tests {
         assert!((words[3].start - 1.6).abs() < 1e-5 && (words[3].end - 2.2).abs() < 1e-5);
         keep_order(&mut words);
         assert_eq!((words[1].start, words[1].end), (0.8, 1.2));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_viterbi() {
+        use std::hint::black_box;
+        use std::time::Duration;
+
+        let frames = 5_000;
+        let classes = 32;
+        let words: Vec<Vec<usize>> = (0..124).map(|index| vec![5 + index % 27]).collect();
+        let states = build_states(&words);
+        assert_eq!(states.len(), 499);
+        let mut log_probs = vec![0.0f32; frames * classes];
+        let mut seed = 0x1234_5678u32;
+        for value in &mut log_probs {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let unit = (seed >> 8) as f32 / (1u32 << 24) as f32;
+            *value = -unit * 8.0 - 0.01;
+        }
+        let mut samples: Vec<Duration> = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let path = viterbi(&log_probs, classes, frames, &states).unwrap();
+                let elapsed = started.elapsed();
+                assert_eq!(path.len(), frames);
+                black_box(&path);
+                elapsed
+            })
+            .collect();
+        samples.sort();
+        let min = samples[0].as_secs_f64() * 1000.0;
+        let median = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+        println!("BENCH viterbi: min={min:.3}ms median={median:.3}ms");
+    }
+
+    fn viterbi_reference(
+        log_probs: &[f32],
+        classes: usize,
+        frames: usize,
+        states: &[State],
+    ) -> Option<Vec<usize>> {
+        let count = states.len();
+        let emission = |row: &[f32], label: Label| match label {
+            Label::Blank => row[BLANK],
+            Label::Letter(letter) => row[letter],
+            Label::Unheard => {
+                let best_letter = row
+                    .iter()
+                    .enumerate()
+                    .filter(|(class, _)| *class != BLANK && *class != WORD_SEPARATOR)
+                    .map(|(_, value)| *value)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                row[WORD_SEPARATOR].max(best_letter - UNHEARD_PENALTY)
+            }
+        };
+        let first_letter = states
+            .iter()
+            .position(|state| matches!(state.label, Label::Letter(_)))
+            .unwrap_or(0);
+        let last_letter = states
+            .iter()
+            .rposition(|state| matches!(state.label, Label::Letter(_)))
+            .unwrap_or(0);
+        let mut score = vec![f32::NEG_INFINITY; count];
+        let mut next = vec![f32::NEG_INFINITY; count];
+        let mut back = vec![0u8; frames * count];
+        let row = &log_probs[..classes];
+        for (index, state) in states.iter().enumerate().take(first_letter + 1) {
+            score[index] = emission(row, state.label);
+        }
+        for frame in 1..frames {
+            let row = &log_probs[frame * classes..(frame + 1) * classes];
+            next.fill(f32::NEG_INFINITY);
+            for (index, state) in states.iter().enumerate() {
+                let mut best = score[index];
+                let mut step = 0u8;
+                for &pred in state.preds.iter().filter(|pred| **pred != 0) {
+                    if let Some(from) = index.checked_sub(usize::from(pred))
+                        && score[from] > best
+                    {
+                        best = score[from];
+                        step = pred;
+                    }
+                }
+                if best > f32::NEG_INFINITY {
+                    next[index] = best + emission(row, state.label);
+                    back[frame * count + index] = step;
+                }
+            }
+            std::mem::swap(&mut score, &mut next);
+        }
+        let mut state = (last_letter..count).max_by(|a, b| score[*a].total_cmp(&score[*b]))?;
+        if score[state] == f32::NEG_INFINITY {
+            return None;
+        }
+        let mut path = vec![0; frames];
+        for frame in (0..frames).rev() {
+            path[frame] = state;
+            state -= usize::from(back[frame * count + state]);
+        }
+        Some(path)
+    }
+
+    fn next_random(seed: &mut u32) -> u32 {
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *seed
+    }
+
+    #[test]
+    fn viterbi_matches_reference_on_random_cases() {
+        let mut seed = 0x9e37_79b9u32;
+        for case in 0..120 {
+            let classes = 32 + (next_random(&mut seed) as usize % 9);
+            let word_count = 1 + next_random(&mut seed) as usize % 14;
+            let mut words = Vec::with_capacity(word_count);
+            for _ in 0..word_count {
+                let length = next_random(&mut seed) as usize % 5;
+                let mut word = Vec::with_capacity(length);
+                for _ in 0..length {
+                    word.push(5 + next_random(&mut seed) as usize % 27);
+                }
+                words.push(word);
+            }
+            let states = build_states(&words);
+            let frames = 1 + next_random(&mut seed) as usize % 90;
+            let mut log_probs = Vec::with_capacity(frames * classes);
+            let tied = case % 2 == 0;
+            for _ in 0..frames * classes {
+                let draw = next_random(&mut seed);
+                let value = if tied {
+                    match draw % 7 {
+                        0 => -8.0,
+                        1 => -4.0,
+                        2 => -2.0,
+                        3 => -2.0,
+                        4 => -1.0,
+                        5 => -0.5,
+                        _ => 0.0,
+                    }
+                } else {
+                    let unit = (draw >> 8) as f32 / (1u32 << 24) as f32;
+                    -unit * 8.0 - 0.01
+                };
+                log_probs.push(if draw % 97 == 0 {
+                    f32::NEG_INFINITY
+                } else {
+                    value
+                });
+            }
+            let fast = viterbi(&log_probs, classes, frames, &states);
+            let reference = viterbi_reference(&log_probs, classes, frames, &states);
+            assert_eq!(fast, reference, "path mismatch in case {case}");
+        }
+    }
+
+    #[test]
+    fn viterbi_matches_reference_for_tied_and_unreachable_emissions() {
+        let words: Vec<Vec<usize>> = vec![
+            character_tokens("hello"),
+            Vec::new(),
+            character_tokens("ll"),
+            character_tokens("so"),
+            character_tokens("we"),
+        ];
+        let states = build_states(&words);
+        let classes = 32;
+        let frames = 60;
+        let constant: Vec<f32> = vec![0.0; frames * classes];
+        assert_eq!(
+            viterbi(&constant, classes, frames, &states),
+            viterbi_reference(&constant, classes, frames, &states)
+        );
+        let mut tied = vec![-8.0f32; frames * classes];
+        for row in tied.chunks_mut(classes) {
+            for (class, value) in row.iter_mut().enumerate() {
+                *value = if class == 4 || class == 10 {
+                    -0.5
+                } else {
+                    -1.0
+                };
+            }
+        }
+        assert_eq!(
+            viterbi(&tied, classes, frames, &states),
+            viterbi_reference(&tied, classes, frames, &states)
+        );
+        let unreachable = vec![f32::NEG_INFINITY; frames * classes];
+        assert_eq!(
+            viterbi(&unreachable, classes, frames, &states),
+            viterbi_reference(&unreachable, classes, frames, &states)
+        );
+        let empty_states = build_states(&[]);
+        let single_frame: Vec<f32> = (0..classes).map(|class| class as f32 * -0.1).collect();
+        assert_eq!(
+            viterbi(&single_frame, classes, 1, &empty_states),
+            viterbi_reference(&single_frame, classes, 1, &empty_states)
+        );
+        let few_frames = emissions(&[0, 0], classes);
+        let hello = character_tokens("hello");
+        assert_eq!(
+            viterbi(&few_frames, classes, 2, &build_states(&[hello])),
+            viterbi_reference(
+                &few_frames,
+                classes,
+                2,
+                &build_states(&[character_tokens("hello")])
+            )
+        );
     }
 }
