@@ -229,17 +229,33 @@ fn crop_bgra_to_rgb_scalar(
     rgb_stride: usize,
     len: usize,
 ) -> Vec<u8> {
-    let mut rgb = vec![0; len];
-    for (row, out) in rows.chunks(stride).zip(rgb.chunks_exact_mut(rgb_stride)) {
+    assert!(
+        stride > 0
+            && rgb_stride > 0
+            && rgb_stride == row_bytes / 4 * 3
+            && len.is_multiple_of(rgb_stride)
+            && rows.len().div_ceil(stride) >= len / rgb_stride
+    );
+    let mut rgb = Vec::with_capacity(len);
+    let spare = &mut rgb.spare_capacity_mut()[..len];
+    for (row, out) in rows.chunks(stride).zip(spare.chunks_exact_mut(rgb_stride)) {
         for (src, dst) in row[..row_bytes]
             .as_chunks::<4>()
             .0
             .iter()
             .zip(out.as_chunks_mut::<3>().0)
         {
-            *dst = [src[2], src[1], src[0]];
+            *dst = [
+                MaybeUninit::new(src[2]),
+                MaybeUninit::new(src[1]),
+                MaybeUninit::new(src[0]),
+            ];
         }
     }
+    // SAFETY: the assert gives every one of the `len / rgb_stride` output rows a source
+    // row (`row[..row_bytes]` panics if one is short), and that row's `rgb_stride / 3`
+    // pixels write all `rgb_stride` bytes of it.
+    unsafe { rgb.set_len(len) };
     rgb
 }
 
