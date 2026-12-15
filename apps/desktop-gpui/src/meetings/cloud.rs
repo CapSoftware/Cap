@@ -1067,6 +1067,7 @@ mod tests {
         assert_eq!(server.bytes.load(Ordering::Relaxed), clip_bytes * 100);
     }
 
+    #[cfg(unix)]
     fn process_cpu_ms() -> f64 {
         let mut ts = libc::timespec {
             tv_sec: 0,
@@ -1075,6 +1076,11 @@ mod tests {
         let result = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
         assert_eq!(result, 0);
         ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0
+    }
+
+    #[cfg(not(unix))]
+    fn process_cpu_ms() -> f64 {
+        0.0
     }
 
     #[test]
