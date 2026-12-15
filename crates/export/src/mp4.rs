@@ -641,11 +641,7 @@ impl Mp4ExportSettings {
                 None => None,
             };
 
-            let mut reusable_frame = ffmpeg::frame::Video::new(
-                ffmpeg::format::Pixel::NV12,
-                output_size.0,
-                output_size.1,
-            );
+            let mut reusable_frame: Option<ffmpeg::frame::Video> = None;
             let mut converted_frame: Option<ffmpeg::frame::Video> = None;
             let mut encoded_frames = 0u32;
             let encode_start = std::time::Instant::now();
@@ -666,21 +662,24 @@ impl Mp4ExportSettings {
 
                 match &input.payload {
                     ExportFramePayload::Cpu(nv12_data) => {
-                        fill_nv12_frame_direct(
-                            &mut reusable_frame,
+                        queue_cpu_nv12_frame(
                             nv12_data,
                             input.width,
                             input.height,
                             input.y_stride,
                             input.frame_number as i64,
-                        );
-                        encoder
-                            .queue_video_frame_reusable(
-                                &mut reusable_frame,
-                                &mut converted_frame,
-                                Duration::MAX,
-                            )
-                            .map_err(|err| video_failure(err.to_string()))?;
+                            output_size,
+                            &mut reusable_frame,
+                            |frame| {
+                                encoder
+                                    .queue_video_frame_reusable(
+                                        frame,
+                                        &mut converted_frame,
+                                        Duration::MAX,
+                                    )
+                                    .map_err(|err| video_failure(err.to_string()))
+                            },
+                        )?;
                     }
                     #[cfg(target_os = "macos")]
                     ExportFramePayload::Surface(surface) => {
@@ -700,8 +699,15 @@ impl Mp4ExportSettings {
                                 )
                                 .map_err(|err| video_failure(err.to_string()))?;
                         } else {
+                            let reusable = reusable_frame.get_or_insert_with(|| {
+                                ffmpeg::frame::Video::new(
+                                    ffmpeg::format::Pixel::NV12,
+                                    output_size.0,
+                                    output_size.1,
+                                )
+                            });
                             fill_nv12_frame_from_surface(
-                                &mut reusable_frame,
+                                reusable,
                                 surface,
                                 input.width,
                                 input.height,
@@ -712,7 +718,7 @@ impl Mp4ExportSettings {
                             })?;
                             encoder
                                 .queue_video_frame_reusable(
-                                    &mut reusable_frame,
+                                    reusable,
                                     &mut converted_frame,
                                     Duration::MAX,
                                 )
@@ -1735,6 +1741,107 @@ fn fill_nv12_frame_from_surface(
     })
 }
 
+unsafe extern "C" fn drop_shared_nv12_buffer(opaque: *mut std::ffi::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        unsafe {
+            drop(Box::from_raw(opaque as *mut SharedNv12Buffer));
+        }
+    }
+}
+
+fn try_wrap_nv12_frame(
+    nv12_data: &SharedNv12Buffer,
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    pts: i64,
+) -> Option<ffmpeg::frame::Video> {
+    if width == 0
+        || height == 0
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+        || y_stride < width
+    {
+        return None;
+    }
+
+    let width_i32 = i32::try_from(width).ok()?;
+    let height_i32 = i32::try_from(height).ok()?;
+    let stride_i32 = i32::try_from(y_stride).ok()?;
+
+    let y_plane_size = (y_stride as usize).checked_mul(height as usize)?;
+    let uv_plane_size = (y_stride as usize).checked_mul((height / 2) as usize)?;
+    let required_len = y_plane_size.checked_add(uv_plane_size)?;
+
+    if nv12_data.is_empty() || nv12_data.len() < required_len {
+        return None;
+    }
+
+    let owned = Box::new(nv12_data.clone());
+    let data_ptr = owned.as_ptr() as *mut u8;
+    let data_len = owned.len();
+    let opaque = Box::into_raw(owned) as *mut std::ffi::c_void;
+
+    let buf = unsafe {
+        ffmpeg::ffi::av_buffer_create(
+            data_ptr,
+            data_len,
+            Some(drop_shared_nv12_buffer),
+            opaque,
+            ffmpeg::ffi::AV_BUFFER_FLAG_READONLY,
+        )
+    };
+    if buf.is_null() {
+        unsafe {
+            drop(Box::from_raw(opaque as *mut SharedNv12Buffer));
+        }
+        return None;
+    }
+
+    let mut frame = ffmpeg::frame::Video::empty();
+    unsafe {
+        let ptr = frame.as_mut_ptr();
+        (*ptr).format = ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 as i32;
+        (*ptr).width = width_i32;
+        (*ptr).height = height_i32;
+        (*ptr).data[0] = data_ptr;
+        (*ptr).data[1] = data_ptr.add(y_plane_size);
+        (*ptr).linesize[0] = stride_i32;
+        (*ptr).linesize[1] = stride_i32;
+        (*ptr).buf[0] = buf;
+    }
+    frame.set_pts(Some(pts));
+    Some(frame)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_cpu_nv12_frame<E>(
+    nv12_data: &SharedNv12Buffer,
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    pts: i64,
+    expected_size: (u32, u32),
+    reusable_frame: &mut Option<ffmpeg::frame::Video>,
+    queue: impl FnOnce(&mut ffmpeg::frame::Video) -> Result<(), E>,
+) -> Result<(), E> {
+    if (width, height) == expected_size
+        && let Some(mut wrapped) = try_wrap_nv12_frame(nv12_data, width, height, y_stride, pts)
+    {
+        return queue(&mut wrapped);
+    }
+
+    let frame = reusable_frame.get_or_insert_with(|| {
+        ffmpeg::frame::Video::new(
+            ffmpeg::format::Pixel::NV12,
+            expected_size.0,
+            expected_size.1,
+        )
+    });
+    fill_nv12_frame_direct(frame, nv12_data, width, height, y_stride, pts);
+    queue(frame)
+}
+
 fn fill_nv12_frame_direct(
     frame: &mut ffmpeg::frame::Video,
     nv12_data: &[u8],
@@ -2737,5 +2844,289 @@ mod tests {
             savings_pct > 62.0 && savings_pct < 63.0,
             "NV12 should save ~62.5% vs RGBA, got {savings_pct:.1}%"
         );
+    }
+
+    #[test]
+    fn wrap_nv12_frame_zero_copy_plane_layout_and_readonly() {
+        ffmpeg::init().unwrap();
+
+        for (width, height, y_stride, pts) in [(16u32, 8u32, 16u32, 7i64), (14, 6, 256, 99)] {
+            let y_plane_size = (y_stride * height) as usize;
+            let uv_plane_size = (y_stride * (height / 2)) as usize;
+            let mut raw = vec![0u8; y_plane_size + uv_plane_size];
+            for row in 0..height as usize {
+                for col in 0..width as usize {
+                    raw[row * y_stride as usize + col] = ((row * 31 + col * 7) % 256) as u8;
+                }
+            }
+            for row in 0..(height / 2) as usize {
+                for col in 0..width as usize {
+                    raw[y_plane_size + row * y_stride as usize + col] =
+                        (128 + (row * 13 + col * 5) % 128) as u8;
+                }
+            }
+
+            let shared = SharedNv12Buffer::from_vec(raw.clone());
+            let base_ptr = shared.as_ptr();
+
+            let mut frame =
+                try_wrap_nv12_frame(&shared, width, height, y_stride, pts).expect("valid NV12");
+
+            assert_eq!(frame.format(), ffmpeg::format::Pixel::NV12);
+            assert_eq!(frame.width(), width);
+            assert_eq!(frame.height(), height);
+            assert_eq!(frame.pts(), Some(pts));
+            assert_eq!(frame.stride(0), y_stride as usize);
+            assert_eq!(frame.stride(1), y_stride as usize);
+            assert_eq!(frame.data(0).as_ptr(), base_ptr);
+            assert_eq!(frame.data(1).as_ptr(), unsafe {
+                base_ptr.add(y_plane_size)
+            });
+            assert_eq!(
+                unsafe { ffmpeg::ffi::av_frame_is_writable(frame.as_mut_ptr()) },
+                0
+            );
+
+            for row in 0..height as usize {
+                for col in 0..width as usize {
+                    assert_eq!(
+                        frame.data(0)[row * frame.stride(0) + col],
+                        raw[row * y_stride as usize + col]
+                    );
+                }
+            }
+            for row in 0..(height / 2) as usize {
+                for col in 0..width as usize {
+                    assert_eq!(
+                        frame.data(1)[row * frame.stride(1) + col],
+                        raw[y_plane_size + row * y_stride as usize + col]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_nv12_frame_matches_fill_nv12_frame_direct_pixels() {
+        ffmpeg::init().unwrap();
+
+        let width = 32u32;
+        let height = 16u32;
+        let y_stride = width;
+        let y_plane_size = (y_stride * height) as usize;
+        let uv_plane_size = (y_stride * (height / 2)) as usize;
+        let mut raw = vec![0u8; y_plane_size + uv_plane_size];
+        for (i, byte) in raw.iter_mut().enumerate() {
+            *byte = ((i * 17 + 23) % 256) as u8;
+        }
+
+        let shared = SharedNv12Buffer::from_vec(raw);
+
+        let mut direct_frame =
+            ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+        fill_nv12_frame_direct(&mut direct_frame, &shared, width, height, y_stride, 123);
+
+        let wrapped_frame =
+            try_wrap_nv12_frame(&shared, width, height, y_stride, 123).expect("valid NV12");
+
+        assert_eq!(wrapped_frame.format(), direct_frame.format());
+        assert_eq!(wrapped_frame.width(), direct_frame.width());
+        assert_eq!(wrapped_frame.height(), direct_frame.height());
+        assert_eq!(wrapped_frame.pts(), direct_frame.pts());
+
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                assert_eq!(
+                    wrapped_frame.data(0)[row * wrapped_frame.stride(0) + col],
+                    direct_frame.data(0)[row * direct_frame.stride(0) + col],
+                    "Y mismatch at ({col}, {row})"
+                );
+            }
+        }
+        for row in 0..(height / 2) as usize {
+            for col in 0..width as usize {
+                assert_eq!(
+                    wrapped_frame.data(1)[row * wrapped_frame.stride(1) + col],
+                    direct_frame.data(1)[row * direct_frame.stride(1) + col],
+                    "UV mismatch at ({col}, {row})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_nv12_frame_recycles_pooled_buffer_on_drop_and_av_frame_ref_drop() {
+        ffmpeg::init().unwrap();
+
+        let width = 16u32;
+        let height = 8u32;
+        let y_stride = 16u32;
+        let total_len = (y_stride * height * 3 / 2) as usize;
+
+        let pool = cap_rendering::NV12BufferPool::new(1);
+        let mut backing = pool.acquire(total_len);
+        backing.resize(total_len, 0x5A);
+        let original_ptr = backing.as_ptr();
+        let shared = pool.wrap(backing);
+
+        let frame =
+            try_wrap_nv12_frame(&shared, width, height, y_stride, 1).expect("valid pooled NV12");
+        assert_eq!(frame.data(0).as_ptr(), original_ptr);
+
+        drop(shared);
+
+        let probe_while_frame_alive = pool.acquire(total_len);
+        assert_ne!(probe_while_frame_alive.as_ptr(), original_ptr);
+        drop(probe_while_frame_alive);
+
+        let mut referenced = ffmpeg::frame::Video::empty();
+        let ref_rc = unsafe { ffmpeg::ffi::av_frame_ref(referenced.as_mut_ptr(), frame.as_ptr()) };
+        assert_eq!(ref_rc, 0);
+
+        drop(frame);
+
+        let probe_while_ref_alive = pool.acquire(total_len);
+        assert_ne!(probe_while_ref_alive.as_ptr(), original_ptr);
+        drop(probe_while_ref_alive);
+
+        assert_eq!(referenced.data(0).as_ptr(), original_ptr);
+        assert_eq!(referenced.data(0)[0], 0x5A);
+
+        drop(referenced);
+
+        let recycled = pool.acquire(total_len);
+        assert_eq!(recycled.as_ptr(), original_ptr);
+    }
+
+    #[test]
+    fn wrap_nv12_frame_rejects_invalid_invariants_and_queue_falls_back() {
+        ffmpeg::init().unwrap();
+
+        let valid = SharedNv12Buffer::from_vec(vec![42u8; 16 * 8 * 3 / 2]);
+        assert!(try_wrap_nv12_frame(&valid, 0, 8, 16, 0).is_none());
+        assert!(try_wrap_nv12_frame(&valid, 16, 0, 16, 0).is_none());
+        assert!(try_wrap_nv12_frame(&valid, 15, 8, 16, 0).is_none());
+        assert!(try_wrap_nv12_frame(&valid, 16, 7, 16, 0).is_none());
+        assert!(try_wrap_nv12_frame(&valid, 16, 8, 12, 0).is_none());
+
+        let truncated = SharedNv12Buffer::from_vec(vec![42u8; 16 * 8 * 3 / 2 - 1]);
+        assert!(try_wrap_nv12_frame(&truncated, 16, 8, 16, 0).is_none());
+
+        let empty = SharedNv12Buffer::from_vec(Vec::new());
+        assert!(try_wrap_nv12_frame(&empty, 16, 8, 16, 0).is_none());
+
+        let mut reusable = None;
+        queue_cpu_nv12_frame(&valid, 16, 8, 16, 5, (16, 8), &mut reusable, |frame| {
+            assert_eq!(frame.data(0).as_ptr(), valid.as_ptr());
+            assert_eq!(frame.pts(), Some(5));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert!(reusable.is_none());
+
+        queue_cpu_nv12_frame(&truncated, 16, 8, 16, 6, (16, 8), &mut reusable, |frame| {
+            assert_ne!(frame.data(0).as_ptr(), truncated.as_ptr());
+            assert_eq!(frame.pts(), Some(6));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert!(reusable.is_some());
+    }
+
+    #[test]
+    fn wrap_nv12_frame_encodes_with_libx264_and_recycles_buffers() {
+        ffmpeg::init().unwrap();
+
+        struct CountingSink {
+            time_base: ffmpeg::Rational,
+            packets: usize,
+            bytes: usize,
+        }
+
+        impl cap_enc_ffmpeg::PacketSink for CountingSink {
+            fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
+                self.time_base
+            }
+
+            fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+                self.packets += 1;
+                self.bytes += packet.data().map_or(0, <[u8]>::len);
+                Ok(())
+            }
+        }
+
+        let width = 64u32;
+        let height = 32u32;
+        let y_stride = 64u32;
+        let total_len = (y_stride * height * 3 / 2) as usize;
+        let video_info = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            width,
+            height,
+            30,
+        );
+
+        let pool = cap_rendering::NV12BufferPool::new(4);
+        let mut backing = pool.acquire(total_len);
+        backing.resize(total_len, 128);
+        let tracked_ptr = backing.as_ptr();
+        let tracked = pool.wrap(backing);
+
+        let mut encoder = cap_enc_ffmpeg::h264::H264Encoder::builder(video_info)
+            .build_software_detached()
+            .expect("detached libx264 encoder");
+        let mut sink = CountingSink {
+            time_base: video_info.time_base,
+            packets: 0,
+            bytes: 0,
+        };
+        let mut reusable = None;
+        let mut converted = None;
+
+        queue_cpu_nv12_frame(
+            &tracked,
+            width,
+            height,
+            y_stride,
+            0,
+            (width, height),
+            &mut reusable,
+            |frame| encoder.queue_frame_reusable(frame, &mut converted, Duration::MAX, &mut sink),
+        )
+        .unwrap();
+        drop(tracked);
+
+        for pts in 1..4i64 {
+            let mut buf = pool.acquire(total_len);
+            buf.resize(total_len, (100 + pts as u8) % 255);
+            let shared = pool.wrap(buf);
+            queue_cpu_nv12_frame(
+                &shared,
+                width,
+                height,
+                y_stride,
+                pts,
+                (width, height),
+                &mut reusable,
+                |frame| {
+                    encoder.queue_frame_reusable(frame, &mut converted, Duration::MAX, &mut sink)
+                },
+            )
+            .unwrap();
+        }
+
+        encoder.flush_to(&mut sink).unwrap();
+        drop(encoder);
+
+        assert!(reusable.is_none());
+        assert!(sink.packets > 0);
+        assert!(sink.bytes > 0);
+
+        let mut recycled_ptrs = Vec::new();
+        for _ in 0..4 {
+            let buf = pool.acquire(total_len);
+            recycled_ptrs.push(buf.as_ptr());
+        }
+        assert!(recycled_ptrs.contains(&tracked_ptr));
     }
 }

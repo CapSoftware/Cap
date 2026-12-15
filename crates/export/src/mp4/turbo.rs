@@ -260,27 +260,44 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
         })
 }
 
-fn fill_input(
+fn queue_input<S: PacketSink + ?Sized>(
+    encoder: &mut cap_enc_ffmpeg::h264::H264Encoder,
     input: &ExportFrame,
-    frame: &mut ffmpeg::frame::Video,
     pts: i64,
+    expected_size: (u32, u32),
+    reusable_frame: &mut Option<ffmpeg::frame::Video>,
+    converted: &mut Option<ffmpeg::frame::Video>,
+    sink: &mut S,
 ) -> Result<(), String> {
     match &input.payload {
-        ExportFramePayload::Cpu(nv12_data) => {
-            fill_nv12_frame_direct(
-                frame,
-                nv12_data,
-                input.width,
-                input.height,
-                input.y_stride,
-                pts,
-            );
-            Ok(())
-        }
+        ExportFramePayload::Cpu(nv12_data) => queue_cpu_nv12_frame(
+            nv12_data,
+            input.width,
+            input.height,
+            input.y_stride,
+            pts,
+            expected_size,
+            reusable_frame,
+            |frame| {
+                encoder
+                    .queue_frame_reusable(frame, converted, Duration::MAX, sink)
+                    .map_err(|error| error.to_string())
+            },
+        ),
         #[cfg(target_os = "macos")]
         ExportFramePayload::Surface(surface) => {
+            let frame = reusable_frame.get_or_insert_with(|| {
+                ffmpeg::frame::Video::new(
+                    ffmpeg::format::Pixel::NV12,
+                    expected_size.0,
+                    expected_size.1,
+                )
+            });
             fill_nv12_frame_from_surface(frame, surface, input.width, input.height, pts)
-                .ok_or_else(|| "failed to lock NV12 surface for encoding".to_string())
+                .ok_or_else(|| "failed to lock NV12 surface for encoding".to_string())?;
+            encoder
+                .queue_frame_reusable(frame, converted, Duration::MAX, sink)
+                .map_err(|error| error.to_string())
         }
     }
 }
@@ -401,11 +418,8 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
         .build_software_detached()
         .map_err(|error| error.to_string())?;
     let mut spool = Spool::new(settings.video_info.time_base).map_err(|error| error.to_string())?;
-    let mut frame = ffmpeg::frame::Video::new(
-        ffmpeg::format::Pixel::NV12,
-        settings.video_info.width,
-        settings.video_info.height,
-    );
+    let expected_size = (settings.video_info.width, settings.video_info.height);
+    let mut reusable_frame = None;
     let mut converted = None;
     for input in frames.iter() {
         if progress.stopped() {
@@ -417,10 +431,15 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
         if fail_after == Some(frame_number) {
             return Err("Injected turbo chunk failure".to_string());
         }
-        fill_input(&input, &mut frame, i64::from(frame_number))?;
-        encoder
-            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut spool)
-            .map_err(|error| error.to_string())?;
+        queue_input(
+            &mut encoder,
+            &input,
+            i64::from(frame_number),
+            expected_size,
+            &mut reusable_frame,
+            &mut converted,
+            &mut spool,
+        )?;
     }
     if progress.stopped() {
         return Err(STOPPED.to_string());
@@ -653,11 +672,8 @@ fn stitch<F: FnMut(u32) -> bool>(
         _ => None,
     };
 
-    let mut frame = ffmpeg::frame::Video::new(
-        ffmpeg::format::Pixel::NV12,
-        settings.video_info.width,
-        settings.video_info.height,
-    );
+    let expected_size = (settings.video_info.width, settings.video_info.height);
+    let mut reusable_frame = None;
     let mut converted = None;
     let mut sink = FirstPacketSink {
         output: &mut output,
@@ -678,10 +694,16 @@ fn stitch<F: FnMut(u32) -> bool>(
         if sampled && let Some(audio) = &mut audio_output {
             audio.worker.request(written, input.timeline_frame);
         }
-        fill_input(&input, &mut frame, input.frame_number as i64).map_err(failure)?;
-        encoder
-            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut sink)
-            .map_err(|error| failure(error.to_string()))?;
+        queue_input(
+            &mut encoder,
+            &input,
+            input.frame_number as i64,
+            expected_size,
+            &mut reusable_frame,
+            &mut converted,
+            &mut sink,
+        )
+        .map_err(failure)?;
         if let Some(audio) = &mut audio_output {
             audio.write_through(written, &mut *sink.output)?;
         }
