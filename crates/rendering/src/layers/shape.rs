@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use cap_project::{ShapeArrowHead, ShapeKind, arrow_head_size};
@@ -226,11 +226,11 @@ pub(crate) fn badge_label(shape: &PreparedShape) -> Option<PreparedText> {
     let top = center[1] - font_size * 0.5 + font_size * 0.09;
     Some(PreparedText {
         track: shape.track,
-        content,
+        content: content.into(),
         bounds: [center[0] - radius, top, center[0] + radius, top + font_size],
         color: shape.badge_text_color(),
         background_color: None,
-        font_family: "sans-serif".to_string(),
+        font_family: "sans-serif".into(),
         font_size,
         font_weight: 700.0,
         italic: false,
@@ -262,6 +262,8 @@ pub struct ShapeLayer {
     labels: Option<TextLayer>,
     label_texts: Vec<PreparedText>,
     output_size: [f32; 2],
+    last_shared: Option<Arc<[PreparedShape]>>,
+    last_shared_output_size: (u32, u32),
 }
 
 impl ShapeLayer {
@@ -339,6 +341,8 @@ impl ShapeLayer {
             labels: None,
             label_texts: Vec::new(),
             output_size: [0.0; 2],
+            last_shared: None,
+            last_shared_output_size: (0, 0),
         }
     }
 
@@ -352,6 +356,37 @@ impl ShapeLayer {
     }
 
     pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_size: (u32, u32),
+        shapes: &[PreparedShape],
+    ) {
+        self.last_shared = None;
+        self.prepare_inner(device, queue, output_size, shapes);
+    }
+
+    pub(crate) fn prepare_shared(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_size: (u32, u32),
+        shapes: &Arc<[PreparedShape]>,
+    ) {
+        if self.last_shared_output_size == output_size
+            && self
+                .last_shared
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, shapes))
+        {
+            return;
+        }
+        self.prepare_inner(device, queue, output_size, shapes);
+        self.last_shared = Some(Arc::clone(shapes));
+        self.last_shared_output_size = output_size;
+    }
+
+    fn prepare_inner(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -582,7 +617,7 @@ mod tests {
         badge.to = [180.0, 180.0];
         badge.fill = Some([0.94, 0.34, 0.34, 1.0]);
         let label = badge_label(&badge).unwrap();
-        assert_eq!(label.content, "3");
+        assert_eq!(label.content.as_ref(), "3");
         assert_eq!(label.track, 0);
         assert_eq!(label.bounds[0], 100.0);
         assert_eq!(label.bounds[2], 180.0);

@@ -9,7 +9,7 @@ mod color_grade;
 mod cursor;
 mod display;
 mod frame;
-mod image;
+pub(crate) mod image;
 mod keyboard;
 pub mod keycaps;
 mod mask;

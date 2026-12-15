@@ -26,6 +26,7 @@ use layers::{
 };
 use specta::Type;
 use spring_mass_damper::SpringMassDamperSimulationConfig;
+use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -59,7 +60,12 @@ pub mod linux_gpu;
 mod managed_segment;
 mod mask;
 pub mod notch_shape;
+mod overlay_index;
 mod overlay_layers;
+#[cfg(test)]
+mod overlay_probe;
+#[cfg(test)]
+mod overlay_scale_bench;
 mod project_recordings;
 mod readiness;
 mod recorded_cursor_assets;
@@ -102,6 +108,7 @@ pub use managed_segment::{
     ManagedSegmentVideoError, ManagedSegmentVideoExit, ManagedSegmentVideoInput,
     ManagedVideoTrackInput,
 };
+use overlay_index::OverlayCaches;
 use overlay_layers::{OverlayLayers, OverlayPlan};
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
@@ -240,18 +247,16 @@ mod font_family_tests {
 }
 
 pub use audio_visualizer::AudioLevels;
-use camera3d::{Camera3DFrame, interpolate_camera3d};
+use camera3d::Camera3DFrame;
 pub use cursor_interpolation::{
     CursorAnchors, CursorEventOrder, HoverChanges, PrecomputedCursorTimeline,
 };
 pub use export_activity::ExportActivity;
-use mask::interpolate_masks;
+use layers::image::PreparedImage;
 use scene::*;
 pub use shape::PreparedShape;
-use shape::prepare_shapes;
-use takeover::InterpolatedTakeover;
 pub use takeover::TakeoverDisplayMorph;
-use text::{PreparedText, prepare_texts};
+use text::PreparedText;
 use zoom::*;
 pub use zoom_spring::{CursorCropMap, ZoomTransformTimeline};
 
@@ -3140,6 +3145,7 @@ pub struct RenderVideoConstants {
     adapter_name: String,
     frozen_recorded_cursors: Option<FrozenRecordedCursorAssets>,
     project_styles: ProjectStyleCache,
+    overlay_cache: OverlayCaches,
     /// Loudness envelope an audio-only recording's visualiser draws from. Set
     /// once it is computed; until then the visualiser rests flat.
     audio_levels: std::sync::RwLock<Option<Arc<AudioLevels>>>,
@@ -3433,6 +3439,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter: shared.is_software_adapter,
@@ -3466,6 +3473,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter: shared.is_software_adapter,
@@ -3530,6 +3538,7 @@ impl RenderVideoConstants {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             is_software_adapter,
@@ -3790,11 +3799,13 @@ pub struct ProjectUniforms {
     /// inside the card, so its blur is measured with this motion added.
     pub display_motion: Option<DisplayMotionDelta>,
     pub motion_blur_amount: f32,
-    pub masks: Vec<PreparedMask>,
-    pub texts: Vec<PreparedText>,
+    pub masks: Arc<[PreparedMask]>,
+    pub texts: Arc<[PreparedText]>,
     /// Shape-track marks for this frame, drawn in output-frame space like
     /// text: zoom, crop, scenes and the 3D camera never move them.
-    pub shapes: Vec<PreparedShape>,
+    pub shapes: Arc<[PreparedShape]>,
+    pub(crate) images: Arc<[PreparedImage]>,
+    pub(crate) image_referenced: Arc<HashSet<PathBuf>>,
     pub audio_visualizer: Vec<PreparedShape>,
     /// Effective 3D camera state for this frame; `None` when the frame is
     /// outside every 3d segment (the warp and blur passes are skipped).
@@ -5354,13 +5365,11 @@ impl ProjectUniforms {
             prev_scene.screen_opacity = 0.0;
         }
 
-        let camera3d = project.timeline.as_ref().and_then(|timeline| {
-            interpolate_camera3d(
-                timeline_time,
-                &timeline.camera3d_segments,
-                output_size.0 as f64 / output_size.1.max(1) as f64,
-            )
-        });
+        let camera3d = constants.overlay_cache.camera3d.sample(
+            &styled_project,
+            timeline_time,
+            output_size.0 as f64 / output_size.1.max(1) as f64,
+        );
         // The card's flat drop shadow is baked into the warped texture, so in
         // 3D it would rotate with the plane and clip at the texture edge.
         // A floating card has no baked shadow, so fade ours out.
@@ -5505,9 +5514,10 @@ impl ProjectUniforms {
         // aside (Fullscreen) or into a padded half (Split*). None on every
         // frame without such a segment, which leaves all the math below
         // exactly as it was.
-        let takeover = project.timeline.as_ref().and_then(|timeline| {
-            InterpolatedTakeover::sample(timeline_time, &timeline.text_segments)
-        });
+        let takeover = constants
+            .overlay_cache
+            .takeover
+            .sample(&styled_project, timeline_time);
 
         let mut camera3d_zoom: Option<camera3d::Camera3DScreenZoom> = None;
         let (
@@ -6327,42 +6337,29 @@ impl ProjectUniforms {
         };
         let camera = camera.map(cutout_uniforms);
 
-        let masks = project
-            .timeline
-            .as_ref()
-            .map(|timeline| {
-                interpolate_masks(
-                    XY::new(output_size.0, output_size.1),
-                    timeline_time,
-                    &timeline.mask_segments,
-                )
-            })
-            .unwrap_or_default();
-
-        let texts = project
-            .timeline
-            .as_ref()
-            .map(|timeline| {
-                prepare_texts(
-                    XY::new(output_size.0, output_size.1),
-                    timeline_time,
-                    &timeline.text_segments,
-                    &project.hidden_text_segments,
-                )
-            })
-            .unwrap_or_default();
-
-        let shapes = project
-            .timeline
-            .as_ref()
-            .map(|timeline| {
-                prepare_shapes(
-                    XY::new(output_size.0, output_size.1),
-                    timeline_time,
-                    &timeline.shape_segments,
-                )
-            })
-            .unwrap_or_default();
+        let output_xy = XY::new(output_size.0, output_size.1);
+        let masks =
+            constants
+                .overlay_cache
+                .masks
+                .prepare(&styled_project, output_xy, timeline_time);
+        let texts =
+            constants
+                .overlay_cache
+                .texts
+                .prepare(&styled_project, output_xy, timeline_time);
+        let shapes =
+            constants
+                .overlay_cache
+                .shapes
+                .prepare(&styled_project, output_xy, timeline_time);
+        let prepared_images = constants.overlay_cache.images.prepare(
+            &styled_project,
+            output_size,
+            frame_number,
+            fps,
+            &constants.recording_meta.project_path,
+        );
 
         let audio_visualizer = match (audio_only, project.audio_visuals.as_ref()) {
             (true, Some(visuals)) if visuals.enabled && !timeline_tail => {
@@ -6413,6 +6410,8 @@ impl ProjectUniforms {
             masks,
             texts,
             shapes,
+            images: prepared_images.active,
+            image_referenced: prepared_images.referenced,
             audio_visualizer,
             camera3d,
             camera3d_zoom,
@@ -7890,6 +7889,7 @@ mod style_image_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
@@ -8531,6 +8531,7 @@ mod export_order_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
@@ -8989,6 +8990,7 @@ mod nv12_flush_tests {
             recording_meta,
             frozen_recorded_cursors: None,
             project_styles: ProjectStyleCache::default(),
+            overlay_cache: OverlayCaches::default(),
             camera_picture: Default::default(),
             audio_levels: Default::default(),
             background_textures: Arc::new(BackgroundTextureCache::default()),
@@ -10126,6 +10128,12 @@ impl RendererLayers {
         self.overlays.as_ref()?.captions.frame_box()
     }
 
+    pub fn refresh_overlay_assets(&mut self) {
+        if let Some(overlays) = &mut self.overlays {
+            overlays.images.refresh_metadata();
+        }
+    }
+
     pub fn reset_frame_state(&mut self) {
         self.display.reset_frame_state();
         self.camera.reset_frame_state();
@@ -10760,28 +10768,19 @@ impl RendererLayers {
 
         if let Some(overlays) = &mut self.overlays {
             overlays.images.prepare(constants, uniforms).await;
-            overlays.shapes.prepare(
+            overlays.shapes.prepare_shared(
                 &constants.device,
                 &constants.queue,
                 uniforms.output_size,
                 &uniforms.shapes,
             );
-
-            if !uniforms.project.has_overlay_order() {
-                overlays.text.prepare(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            } else {
-                overlays.text.prepare_mixed(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            }
+            overlays.text.prepare_shared(
+                &constants.device,
+                &constants.queue,
+                uniforms.output_size,
+                &uniforms.texts,
+                uniforms.project.has_overlay_order(),
+            );
 
             overlays.captions.prepare(
                 uniforms,
@@ -10995,28 +10994,19 @@ impl RendererLayers {
         if let Some(overlays) = &mut self.overlays {
             let start = Instant::now();
             overlays.images.prepare(constants, uniforms).await;
-            overlays.shapes.prepare(
+            overlays.shapes.prepare_shared(
                 &constants.device,
                 &constants.queue,
                 uniforms.output_size,
                 &uniforms.shapes,
             );
-
-            if !uniforms.project.has_overlay_order() {
-                overlays.text.prepare(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            } else {
-                overlays.text.prepare_mixed(
-                    &constants.device,
-                    &constants.queue,
-                    uniforms.output_size,
-                    &uniforms.texts,
-                );
-            }
+            overlays.text.prepare_shared(
+                &constants.device,
+                &constants.queue,
+                uniforms.output_size,
+                &uniforms.texts,
+                uniforms.project.has_overlay_order(),
+            );
             timings.text_prepare_duration = start.elapsed();
 
             let start = Instant::now();
@@ -11396,7 +11386,7 @@ impl RendererLayers {
 
         if !uniforms.project.has_overlay_order() {
             if parts.masks {
-                for mask in &uniforms.masks {
+                for mask in uniforms.masks.iter() {
                     self.mask
                         .get_or_insert_with(|| Self::new_mask(device))
                         .render(device, queue, session, passes.encoder(), mask);

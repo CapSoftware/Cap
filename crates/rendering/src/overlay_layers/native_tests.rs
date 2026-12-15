@@ -1335,3 +1335,92 @@ async fn the_instance_buffer_grows_once_for_a_hundred_shapes() {
     assert!(!layers.overlays.as_ref().unwrap().shapes.has_content());
     assert_ne!(first.pixels, base.pixels);
 }
+
+fn stable_uniforms(
+    constants: &RenderVideoConstants,
+    project: &std::sync::Arc<ProjectConfiguration>,
+    frame: u32,
+) -> ProjectUniforms {
+    let cursor = CursorEvents::default();
+    let zoom =
+        ZoomTransformTimeline::from_project(project, &cursor, 3.0, constants.options.screen_size);
+    ProjectUniforms::new(
+        constants,
+        project,
+        frame,
+        30,
+        XY::new(320, 240),
+        &cursor,
+        &frames(),
+        3.0,
+        &zoom,
+    )
+}
+
+async fn render_stable_project(
+    constants: &RenderVideoConstants,
+    project: &std::sync::Arc<ProjectConfiguration>,
+    layers: &mut RendererLayers,
+    frame: u32,
+) -> RenderedFrame {
+    let uniforms = stable_uniforms(constants, project, frame);
+    FrameRenderer::new(constants)
+        .render_immediate(frames(), uniforms, &CursorEvents::default(), true, layers)
+        .await
+        .expect("stable overlay frame must render")
+}
+
+#[tokio::test]
+async fn image_overlay_metadata_cache_refreshes_on_explicit_or_project_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let path = directory.path().join("overlay.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+        .save(&path)
+        .unwrap();
+    let project = std::sync::Arc::new(with_overlay("image", "overlay.png"));
+    let mut layers = RendererLayers::new_with_options(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+    );
+    let first = pixels(&render_stable_project(&constants, &project, &mut layers, 30).await);
+    assert!(layers.overlays.as_ref().unwrap().images.has_content());
+
+    let probe_counts = |layers: &RendererLayers| {
+        layers
+            .overlays
+            .as_ref()
+            .unwrap()
+            .images
+            .metadata_probe_counts()
+    };
+    assert_eq!(probe_counts(&layers), (1, 1));
+    let second = pixels(&render_stable_project(&constants, &project, &mut layers, 31).await);
+    assert_eq!(second, first);
+    assert_eq!(probe_counts(&layers), (1, 1));
+
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]))
+        .save(&path)
+        .unwrap();
+    let cached = pixels(&render_stable_project(&constants, &project, &mut layers, 32).await);
+    assert_eq!(
+        cached, first,
+        "unchanged project snapshot keeps cached image"
+    );
+    assert_eq!(probe_counts(&layers), (1, 1));
+
+    layers.refresh_overlay_assets();
+    let refreshed = pixels(&render_stable_project(&constants, &project, &mut layers, 33).await);
+    assert_ne!(refreshed, first);
+    assert_eq!(probe_counts(&layers), (2, 2));
+
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 255, 0, 255]))
+        .save(&path)
+        .unwrap();
+    let edited_project = std::sync::Arc::new((*project).clone());
+    let edited = pixels(&render_stable_project(&constants, &edited_project, &mut layers, 34).await);
+    assert_ne!(edited, refreshed);
+    assert_ne!(edited, first);
+    assert_eq!(probe_counts(&layers), (3, 3));
+}

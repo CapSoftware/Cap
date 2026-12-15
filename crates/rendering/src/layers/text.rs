@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use cap_project::{TextAlign, TextBackgroundStyle};
@@ -38,6 +38,10 @@ pub struct TextLayer {
     segment_renderers: Vec<TextRenderer>,
     background: Option<TextBackgroundResources>,
     segmented_render: bool,
+    last_shared: Option<Arc<[PreparedText]>>,
+    last_output_size: (u32, u32),
+    last_mixed: bool,
+    has_shared_prepared: bool,
 }
 
 #[repr(C)]
@@ -392,9 +396,14 @@ impl TextLayer {
             segment_renderers: Vec::new(),
             background: None,
             segmented_render: false,
+            last_shared: None,
+            last_output_size: (0, 0),
+            last_mixed: false,
+            has_shared_prepared: false,
         }
     }
 
+    #[cfg(test)]
     pub fn prepare(
         &mut self,
         device: &Device,
@@ -402,6 +411,8 @@ impl TextLayer {
         output_size: (u32, u32),
         texts: &[PreparedText],
     ) {
+        self.last_shared = None;
+        self.has_shared_prepared = false;
         self.prepare_with_mode(device, queue, output_size, texts, false);
     }
 
@@ -412,7 +423,34 @@ impl TextLayer {
         output_size: (u32, u32),
         texts: &[PreparedText],
     ) {
+        self.last_shared = None;
+        self.has_shared_prepared = false;
         self.prepare_with_mode(device, queue, output_size, texts, true);
+    }
+
+    pub(crate) fn prepare_shared(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        output_size: (u32, u32),
+        texts: &Arc<[PreparedText]>,
+        mixed: bool,
+    ) {
+        if self.has_shared_prepared
+            && self.last_mixed == mixed
+            && self.last_output_size == output_size
+            && self
+                .last_shared
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, texts))
+        {
+            return;
+        }
+        self.prepare_with_mode(device, queue, output_size, texts, mixed);
+        self.last_shared = Some(Arc::clone(texts));
+        self.last_output_size = output_size;
+        self.last_mixed = mixed;
+        self.has_shared_prepared = true;
     }
 
     fn shape(
@@ -554,7 +592,7 @@ impl TextLayer {
                 TextAlign::Right => Align::Right,
             };
 
-            let content = text.content.as_str();
+            let content = text.content.as_ref();
             let plain = self.shape(content, &attrs, align, metrics, wrap_width, None);
             let laid_out_height =
                 self.buffers[plain].layout_runs().count() as f32 * metrics.line_height;
@@ -917,11 +955,11 @@ mod gpu_tests {
     fn text(bounds: [f32; 4], color: [f32; 4]) -> PreparedText {
         PreparedText {
             track: 0,
-            content: " ".to_string(),
+            content: " ".into(),
             bounds,
             color: [1.0; 4],
             background_color: Some(color),
-            font_family: "sans-serif".to_string(),
+            font_family: "sans-serif".into(),
             font_size: 48.0,
             font_weight: 400.0,
             italic: false,
@@ -1023,7 +1061,7 @@ mod gpu_tests {
         let mut layer = TextLayer::new(&device, &queue);
         let mut overlay = text([100.0, 100.0, 600.0, 300.0], [0.0; 4]);
         overlay.background_color = None;
-        overlay.content = "A line of text near the wrap boundary".to_string();
+        overlay.content = "A line of text near the wrap boundary".into();
 
         layer.prepare(&device, &queue, (1920, 1080), &[overlay.clone()]);
         let width_1080 = layer.buffers[0].size().0.unwrap();
@@ -1044,7 +1082,7 @@ mod gpu_tests {
         words.background_color = None;
         words.color = [0.1, 0.2, 0.9, 1.0];
         words.font_size = 14.0;
-        words.content = "Cap \u{1F4A5} \u{05E9}\u{05DC}\u{05D5}\u{05DD} wraps".to_string();
+        words.content = "Cap \u{1F4A5} \u{05E9}\u{05DC}\u{05D5}\u{05DD} wraps".into();
         let mut gradient = words.clone();
         gradient.bounds = [4.0, 34.0, 60.0, 60.0];
         gradient.gradient_color = Some([0.9, 0.1, 0.1, 1.0]);
@@ -1067,7 +1105,7 @@ mod gpu_tests {
         assert_eq!(reused, fresh(&frame));
 
         let mut edited = words.clone();
-        edited.content = "Edited".to_string();
+        edited.content = "Edited".into();
         let frame = [edited, gradient];
         cached.prepare(&device, &queue, (OUTPUT, OUTPUT), &frame);
         let after_edit = render_pixels(&device, &queue, &cached);
@@ -1083,7 +1121,7 @@ mod gpu_tests {
         let base = PreparedText {
             color: [0.0, 0.0, 0.0, 1.0],
             background_color: None,
-            content: "Hi yo\ngq".to_string(),
+            content: "Hi yo\ngq".into(),
             font_size: 16.0,
             line_height: 1.25,
             ..text([4.0, 4.0, 60.0, 60.0], [0.0; 4])
@@ -1092,9 +1130,7 @@ mod gpu_tests {
         // distinct face. The cache key still has to include them: a miss leaves
         // the previous buffer unused.
         let face_edits: [Edit; 3] = [
-            ("font family", |text| {
-                text.font_family = "monospace".to_string()
-            }),
+            ("font family", |text| text.font_family = "monospace".into()),
             ("font weight", |text| text.font_weight = 800.0),
             ("italic", |text| text.italic = true),
         ];
@@ -1184,7 +1220,7 @@ mod gpu_tests {
         assert_eq!(pixel(&pixels, 12, 28), [255, 255, 255, 255]);
 
         let mut multiline = text([12.0, 8.0, 48.0, 20.0], [0.0, 0.0, 1.0, 1.0]);
-        multiline.content = "Top\ngyp\nq".to_string();
+        multiline.content = "Top\ngyp\nq".into();
         multiline.font_size = 10.0;
         layer.prepare(&device, &queue, (OUTPUT, OUTPUT), &[multiline]);
         assert_eq!(layer.buffers[0].layout_runs().count(), 3);
@@ -1201,7 +1237,7 @@ mod gpu_tests {
         PreparedText {
             color: [0.1, 0.1, 0.1, 1.0],
             background_color: None,
-            content: "Sphinx of black quartz, judge my vow".to_string(),
+            content: "Sphinx of black quartz, judge my vow".into(),
             font_size: 14.0,
             scale: 0.4 + frame as f32 * 0.004,
             ..text([2.0, 2.0, 62.0, 62.0], [0.0; 4])
@@ -1238,7 +1274,7 @@ mod gpu_tests {
             let title = PreparedText {
                 color: [1.0; 4],
                 background_color: None,
-                content: "The quick brown fox jumps over the lazy dog 0123456789".to_string(),
+                content: "The quick brown fox jumps over the lazy dog 0123456789".into(),
                 font_size: 96.0,
                 scale: 0.5 + frame as f32 * 0.0025,
                 ..text([200.0, 200.0, 3640.0, 1960.0], [0.0; 4])

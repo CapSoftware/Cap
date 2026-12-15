@@ -1,4 +1,8 @@
-use cap_project::{TextLayout, TextSegment};
+use std::sync::Arc;
+
+use cap_project::{ProjectConfiguration, TextLayout, TextSegment};
+
+use crate::overlay_index::{CacheCell, IntervalIndex, QueryScratch};
 
 /// At full takeover a Fullscreen text leaves the display card at this scale
 /// (about its center) as it fades, so the hand-off reads as a push-back
@@ -42,31 +46,9 @@ impl InterpolatedTakeover {
             if frame_time < segment.start || frame_time > segment.end {
                 continue;
             }
-            let half = ((segment.end - segment.start) / 2.0).max(MIN_TRANSITION);
-            let duration = segment.layout_transition.clamp(MIN_TRANSITION, half);
-            let progress = ((frame_time - segment.start) / duration)
-                .min((segment.end - frame_time) / duration)
-                .clamp(0.0, 1.0) as f32;
-            if progress <= 0.0 {
-                continue;
-            }
-            let replace = match best {
-                None => true,
-                Some((t, start, _)) => progress > t || (progress == t && segment.start > start),
-            };
-            if replace {
-                best = Some((progress, segment.start, segment.layout));
-            }
+            consider_takeover_segment(&mut best, segment, frame_time);
         }
-        best.map(|(progress, _, layout)| {
-            // Same cubic-bezier(0.42, 0, 0.58, 1) the scene transitions use,
-            // so display morphs feel identical across features.
-            let ease_in_out = bezier_easing::bezier_easing(0.42, 0.0, 0.58, 1.0).unwrap();
-            Self {
-                t: ease_in_out(progress),
-                layout,
-            }
-        })
+        finish_takeover(best)
     }
 
     /// The display card's rect at FULL takeover (`t == 1`); callers lerp from
@@ -121,6 +103,119 @@ impl InterpolatedTakeover {
             TextLayout::SplitLeft | TextLayout::SplitRight => self.t,
             _ => 0.0,
         }
+    }
+}
+
+fn consider_takeover_segment(
+    best: &mut Option<(f32, f64, TextLayout)>,
+    segment: &TextSegment,
+    frame_time: f64,
+) {
+    let half = ((segment.end - segment.start) / 2.0).max(MIN_TRANSITION);
+    let duration = segment.layout_transition.clamp(MIN_TRANSITION, half);
+    let progress = ((frame_time - segment.start) / duration)
+        .min((segment.end - frame_time) / duration)
+        .clamp(0.0, 1.0) as f32;
+    if progress <= 0.0 {
+        return;
+    }
+    let replace = match *best {
+        None => true,
+        Some((t, start, _)) => progress > t || (progress == t && segment.start > start),
+    };
+    if replace {
+        *best = Some((progress, segment.start, segment.layout));
+    }
+}
+
+fn finish_takeover(best: Option<(f32, f64, TextLayout)>) -> Option<InterpolatedTakeover> {
+    best.map(|(progress, _, layout)| {
+        // Same cubic-bezier(0.42, 0, 0.58, 1) the scene transitions use,
+        // so display morphs feel identical across features.
+        let ease_in_out = bezier_easing::bezier_easing(0.42, 0.0, 0.58, 1.0).unwrap();
+        InterpolatedTakeover {
+            t: ease_in_out(progress),
+            layout,
+        }
+    })
+}
+
+#[derive(Default)]
+struct TakeoverCacheState {
+    project: Option<Arc<ProjectConfiguration>>,
+    entries: Vec<usize>,
+    index: Option<IntervalIndex>,
+    active: Vec<usize>,
+    scratch: QueryScratch,
+}
+
+#[derive(Default)]
+pub(crate) struct TakeoverPrepareCache {
+    state: CacheCell<TakeoverCacheState>,
+}
+
+impl TakeoverPrepareCache {
+    pub(crate) fn sample(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        frame_time: f64,
+    ) -> Option<InterpolatedTakeover> {
+        let mut guard = self.state.lock();
+        let state = &mut *guard;
+        let matches = state
+            .project
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(cached, project));
+        if !matches {
+            let segments = project
+                .timeline
+                .as_ref()
+                .map(|timeline| timeline.text_segments.as_slice())
+                .unwrap_or(&[]);
+            #[cfg(test)]
+            crate::overlay_probe::add_scans(segments.len());
+            let entries: Vec<usize> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, segment)| segment.enabled && segment.layout != TextLayout::Overlay)
+                .map(|(index, _)| index)
+                .collect();
+            let index = IntervalIndex::inclusive(entries.iter().map(|&index| {
+                let segment = &segments[index];
+                (segment.start, segment.end)
+            }));
+            state.project = Some(Arc::clone(project));
+            state.entries = entries;
+            state.index = Some(index);
+            state.active.clear();
+        }
+        let segments = project
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.text_segments.as_slice())
+            .unwrap_or(&[]);
+        let mut best: Option<(f32, f64, TextLayout)> = None;
+        let TakeoverCacheState {
+            entries,
+            index,
+            active,
+            scratch,
+            ..
+        } = state;
+        let Some(index) = index.as_ref() else {
+            return None;
+        };
+        index.query_into(frame_time, active, scratch);
+        for &position in active.iter() {
+            let Some(&segment_index) = entries.get(position) else {
+                continue;
+            };
+            let Some(segment) = segments.get(segment_index) else {
+                continue;
+            };
+            consider_takeover_segment(&mut best, segment, frame_time);
+        }
+        finish_takeover(best)
     }
 }
 
@@ -289,5 +384,48 @@ mod tests {
         // takeover instead of being stuck near zero.
         let mid = InterpolatedTakeover::sample(0.2, &[seg]).unwrap();
         assert_eq!(mid.t, 1.0);
+    }
+
+    #[test]
+    fn cached_takeover_matches_uncached_for_overlapping_and_nonfinite_intervals() {
+        use cap_project::TimelineConfiguration;
+
+        let segments = vec![
+            segment(TextLayout::Overlay, 0.0, 10.0),
+            segment(TextLayout::Fullscreen, 0.0, 5.1),
+            segment(TextLayout::SplitLeft, 5.0, 10.0),
+            {
+                let mut seg = segment(TextLayout::SplitRight, 1.0, 3.0);
+                seg.enabled = false;
+                seg
+            },
+            segment(TextLayout::Fullscreen, 12.0, 14.0),
+        ];
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.text_segments = segments;
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        let project = Arc::new(project);
+        let cache = TakeoverPrepareCache::default();
+        let timeline_segments = &project.timeline.as_ref().unwrap().text_segments;
+        for step in -20..=180 {
+            let time = step as f64 / 10.0;
+            let expected = InterpolatedTakeover::sample(time, timeline_segments)
+                .map(|tk| (tk.t.to_bits(), tk.layout));
+            let actual = cache
+                .sample(&project, time)
+                .map(|tk| (tk.t.to_bits(), tk.layout));
+            assert_eq!(actual, expected, "time {time}");
+        }
+        for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let expected = InterpolatedTakeover::sample(time, timeline_segments)
+                .map(|tk| (tk.t.to_bits(), tk.layout));
+            let actual = cache
+                .sample(&project, time)
+                .map(|tk| (tk.t.to_bits(), tk.layout));
+            assert_eq!(actual, expected, "time {time}");
+        }
     }
 }

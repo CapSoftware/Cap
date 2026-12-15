@@ -3,15 +3,22 @@ use std::{
     fs::{File, Metadata},
     io::{BufReader, ErrorKind},
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
 use bytemuck::{Pod, Zeroable};
-use cap_project::ImageSegment;
+use cap_project::{ImageSegment, ProjectConfiguration};
 use image::{ImageDecoder, RgbaImage};
 use wgpu::util::DeviceExt;
 
-use crate::{ProjectUniforms, RenderVideoConstants};
+use crate::{
+    ProjectUniforms, RenderVideoConstants,
+    overlay_index::{CacheCell, IntervalIndex, QueryScratch},
+};
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_TEXTURES: usize = 16;
 const MAX_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
@@ -21,6 +28,25 @@ pub const MAX_IMAGE_SOURCE_DIMENSION: u32 = 32_768;
 pub const MAX_IMAGE_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 pub const MAX_IMAGE_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_IMAGE_DECODED_BYTES: u64 = 256 * 1024 * 1024;
+
+#[cfg(test)]
+static FILE_VERSION_READS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static METADATA_TASKS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_image_io_counts() {
+    FILE_VERSION_READS.store(0, Ordering::Relaxed);
+    METADATA_TASKS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn image_io_counts() -> (u64, u64) {
+    (
+        FILE_VERSION_READS.load(Ordering::Relaxed),
+        METADATA_TASKS.load(Ordering::Relaxed),
+    )
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FileVersion {
@@ -58,6 +84,8 @@ impl FileVersion {
     }
 
     fn read(path: &Path) -> Self {
+        #[cfg(test)]
+        FILE_VERSION_READS.fetch_add(1, Ordering::Relaxed);
         match std::fs::metadata(path) {
             Ok(metadata) => Self::from_metadata(&metadata),
             Err(error) => Self::Unavailable(error.kind()),
@@ -88,8 +116,8 @@ struct ActiveTexture {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
-struct ImageUniforms {
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct ImageUniforms {
     center_size: [f32; 4],
     rotation_opacity_radius: [f32; 4],
     flips: [f32; 4],
@@ -101,6 +129,230 @@ struct CachedDraw {
     group: wgpu::BindGroup,
 }
 
+fn image_uniforms(segment: &ImageSegment, output_size: (u32, u32)) -> Option<ImageUniforms> {
+    if segment.path.is_empty()
+        || !segment.opacity.is_finite()
+        || segment.opacity <= 0.0
+        || !segment.rotation.is_finite()
+        || !segment.rounding.is_finite()
+    {
+        return None;
+    }
+    let center_size = [
+        (segment.center.x * f64::from(output_size.0)) as f32,
+        (segment.center.y * f64::from(output_size.1)) as f32,
+        (segment.size.x * f64::from(output_size.0)) as f32,
+        (segment.size.y * f64::from(output_size.1)) as f32,
+    ];
+    if center_size
+        .iter()
+        .any(|value| !value.is_finite() || value.abs() > 1.0e7)
+        || center_size[2] <= 0.0
+        || center_size[3] <= 0.0
+    {
+        return None;
+    }
+    let (sin, cos) = (segment.rotation % 360.0).to_radians().sin_cos();
+    let half_width = (cos.abs() * center_size[2] + sin.abs() * center_size[3]) * 0.5;
+    let half_height = (sin.abs() * center_size[2] + cos.abs() * center_size[3]) * 0.5;
+    if center_size[0] + half_width < 0.0
+        || center_size[1] + half_height < 0.0
+        || center_size[0] - half_width > output_size.0 as f32
+        || center_size[1] - half_height > output_size.1 as f32
+    {
+        return None;
+    }
+    Some(ImageUniforms {
+        center_size,
+        rotation_opacity_radius: [
+            cos,
+            sin,
+            segment.opacity.clamp(0.0, 1.0),
+            segment.rounding.clamp(0.0, 100.0) * 0.005 * center_size[2].min(center_size[3]),
+        ],
+        flips: [
+            u8::from(segment.flip_x) as f32,
+            u8::from(segment.flip_y) as f32,
+            0.0,
+            0.0,
+        ],
+    })
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedImage {
+    pub(crate) path: PathBuf,
+    pub(crate) uniforms: ImageUniforms,
+    pub(crate) track: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedImages {
+    pub(crate) active: Arc<[PreparedImage]>,
+    pub(crate) referenced: Arc<HashSet<PathBuf>>,
+}
+
+struct ImageCacheKey {
+    project: Arc<ProjectConfiguration>,
+    output_size: (u32, u32),
+    project_path: PathBuf,
+}
+
+impl ImageCacheKey {
+    fn matches(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        output_size: (u32, u32),
+        project_path: &Path,
+    ) -> bool {
+        Arc::ptr_eq(&self.project, project)
+            && self.output_size == output_size
+            && self.project_path == project_path
+    }
+}
+
+struct ImageEntry {
+    start: f64,
+    end: f64,
+    image: PreparedImage,
+}
+
+struct ImageCacheState {
+    key: Option<ImageCacheKey>,
+    referenced: Arc<HashSet<PathBuf>>,
+    entries: Vec<ImageEntry>,
+    index: IntervalIndex,
+    scratch: QueryScratch,
+    active: Vec<usize>,
+    active_cell: Option<usize>,
+    prepared: Arc<[PreparedImage]>,
+    empty: Arc<[PreparedImage]>,
+}
+
+impl Default for ImageCacheState {
+    fn default() -> Self {
+        let empty: Arc<[PreparedImage]> = Vec::new().into();
+        Self {
+            key: None,
+            referenced: Arc::new(HashSet::new()),
+            entries: Vec::new(),
+            index: IntervalIndex::empty(true),
+            scratch: QueryScratch::default(),
+            active: Vec::new(),
+            active_cell: None,
+            prepared: Arc::clone(&empty),
+            empty,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ImagePrepareCache {
+    state: CacheCell<ImageCacheState>,
+}
+
+impl ImagePrepareCache {
+    pub(crate) fn prepare(
+        &self,
+        project: &Arc<ProjectConfiguration>,
+        output_size: (u32, u32),
+        frame_number: u32,
+        frame_rate: u32,
+        project_path: &Path,
+    ) -> PreparedImages {
+        let mut state = self.state.lock();
+        let matches = state
+            .key
+            .as_ref()
+            .is_some_and(|key| key.matches(project, output_size, project_path));
+        if !matches {
+            let segments = project
+                .timeline
+                .as_ref()
+                .map(|timeline| timeline.image_segments.as_slice())
+                .unwrap_or(&[]);
+            #[cfg(test)]
+            crate::overlay_probe::add_scans(segments.len() * 2);
+            let referenced: HashSet<PathBuf> = segments
+                .iter()
+                .filter(|segment| !segment.path.is_empty())
+                .map(|segment| project_path.join(&segment.path))
+                .collect();
+            let mut entries: Vec<(usize, ImageEntry)> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, segment)| {
+                    segment.enabled
+                        && segment.start.is_finite()
+                        && segment.end.is_finite()
+                        && segment.start >= 0.0
+                        && segment.end > segment.start
+                })
+                .filter_map(|(index, segment)| {
+                    let uniforms = image_uniforms(segment, output_size)?;
+                    Some((
+                        index,
+                        ImageEntry {
+                            start: segment.start,
+                            end: segment.end,
+                            image: PreparedImage {
+                                path: project_path.join(&segment.path),
+                                uniforms,
+                                track: segment.track,
+                            },
+                        },
+                    ))
+                })
+                .collect();
+            entries.sort_by_key(|(index, entry)| (entry.image.track, *index));
+            let entries: Vec<ImageEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
+            let index =
+                IntervalIndex::half_open(entries.iter().map(|entry| (entry.start, entry.end)));
+            state.key = Some(ImageCacheKey {
+                project: Arc::clone(project),
+                output_size,
+                project_path: project_path.to_path_buf(),
+            });
+            state.referenced = Arc::new(referenced);
+            state.entries = entries;
+            state.index = index;
+            state.active.clear();
+            state.active_cell = None;
+            state.prepared = Arc::clone(&state.empty);
+        }
+        if frame_rate == 0 || output_size.0 == 0 || output_size.1 == 0 {
+            return PreparedImages {
+                active: Arc::clone(&state.empty),
+                referenced: Arc::clone(&state.referenced),
+            };
+        }
+        let state = &mut *state;
+        let time = f64::from(frame_number) / f64::from(frame_rate);
+        let cell = state.index.cell_at(time);
+        let same_cell = cell.is_some() && state.active_cell == cell;
+        if !same_cell {
+            let index = &state.index;
+            index.query_into(time, &mut state.active, &mut state.scratch);
+            state.active_cell = cell;
+            if state.active.is_empty() {
+                state.prepared = Arc::clone(&state.empty);
+            } else {
+                let prepared: Vec<PreparedImage> = state
+                    .active
+                    .iter()
+                    .map(|&position| state.entries[position].image.clone())
+                    .collect();
+                state.prepared = prepared.into();
+            }
+        }
+        PreparedImages {
+            active: Arc::clone(&state.prepared),
+            referenced: Arc::clone(&state.referenced),
+        }
+    }
+}
+
+#[cfg(test)]
 fn visible_images(
     segments: &[ImageSegment],
     frame_number: u32,
@@ -115,60 +367,11 @@ fn visible_images(
         .iter()
         .enumerate()
         .filter_map(|(index, segment)| {
-            if !segment.is_active_at(time)
-                || segment.path.is_empty()
-                || !segment.opacity.is_finite()
-                || segment.opacity <= 0.0
-                || !segment.rotation.is_finite()
-                || !segment.rounding.is_finite()
-            {
+            if !segment.is_active_at(time) {
                 return None;
             }
-            let center_size = [
-                (segment.center.x * f64::from(output_size.0)) as f32,
-                (segment.center.y * f64::from(output_size.1)) as f32,
-                (segment.size.x * f64::from(output_size.0)) as f32,
-                (segment.size.y * f64::from(output_size.1)) as f32,
-            ];
-            if center_size
-                .iter()
-                .any(|value| !value.is_finite() || value.abs() > 1.0e7)
-                || center_size[2] <= 0.0
-                || center_size[3] <= 0.0
-            {
-                return None;
-            }
-            let (sin, cos) = (segment.rotation % 360.0).to_radians().sin_cos();
-            let half_width = (cos.abs() * center_size[2] + sin.abs() * center_size[3]) * 0.5;
-            let half_height = (sin.abs() * center_size[2] + cos.abs() * center_size[3]) * 0.5;
-            if center_size[0] + half_width < 0.0
-                || center_size[1] + half_height < 0.0
-                || center_size[0] - half_width > output_size.0 as f32
-                || center_size[1] - half_height > output_size.1 as f32
-            {
-                return None;
-            }
-            Some((
-                index,
-                segment,
-                ImageUniforms {
-                    center_size,
-                    rotation_opacity_radius: [
-                        cos,
-                        sin,
-                        segment.opacity.clamp(0.0, 1.0),
-                        segment.rounding.clamp(0.0, 100.0)
-                            * 0.005
-                            * center_size[2].min(center_size[3]),
-                    ],
-                    flips: [
-                        u8::from(segment.flip_x) as f32,
-                        u8::from(segment.flip_y) as f32,
-                        0.0,
-                        0.0,
-                    ],
-                },
-            ))
+            let uniforms = image_uniforms(segment, output_size)?;
+            Some((index, segment, uniforms))
         })
         .collect();
     images.sort_unstable_by_key(|(index, segment, _)| (segment.track, *index));
@@ -311,7 +514,22 @@ pub struct ImageLayer {
     cached_draws: Vec<CachedDraw>,
     cache: HashMap<PathBuf, CacheEntry>,
     active_textures: HashMap<PathBuf, ActiveTexture>,
+    versions: HashMap<PathBuf, CachedFileVersion>,
+    referenced: Option<Arc<HashSet<PathBuf>>>,
+    metadata_project: Option<Arc<ProjectConfiguration>>,
+    metadata_generation: u64,
+    prepared_generation: u64,
+    last_images: Option<Arc<[PreparedImage]>>,
     counter: u64,
+    #[cfg(test)]
+    metadata_tasks_run: u64,
+    #[cfg(test)]
+    metadata_paths_read: u64,
+}
+
+struct CachedFileVersion {
+    version: FileVersion,
+    generation: u64,
 }
 
 impl ImageLayer {
@@ -358,7 +576,17 @@ impl ImageLayer {
             cached_draws: Vec::new(),
             cache: HashMap::new(),
             active_textures: HashMap::new(),
+            versions: HashMap::new(),
+            referenced: None,
+            metadata_project: None,
+            metadata_generation: 0,
+            prepared_generation: 0,
+            last_images: None,
             counter: 0,
+            #[cfg(test)]
+            metadata_tasks_run: 0,
+            #[cfg(test)]
+            metadata_paths_read: 0,
         }
     }
 
@@ -535,97 +763,156 @@ impl ImageLayer {
         self.draw_tracks.push(track);
     }
 
+    pub fn refresh_metadata(&mut self) {
+        self.metadata_generation = self.metadata_generation.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn metadata_probe_counts(&self) -> (u64, u64) {
+        (self.metadata_tasks_run, self.metadata_paths_read)
+    }
+
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
+        let Some(_timeline) = &uniforms.project.timeline else {
+            self.draws.clear();
+            self.draw_tracks.clear();
+            self.cache.clear();
+            self.cached_draws.clear();
+            self.active_textures.clear();
+            self.versions.clear();
+            self.referenced = None;
+            self.metadata_project = Some(Arc::clone(&uniforms.project));
+            self.last_images = None;
+            return;
+        };
+        let referenced = &uniforms.image_referenced;
+        let referenced_changed = !self
+            .referenced
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, referenced));
+        if referenced_changed {
+            self.cache.retain(|path, _| referenced.contains(path));
+            self.referenced = Some(Arc::clone(referenced));
+        }
+        let project_changed = !self
+            .metadata_project
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &uniforms.project));
+        if project_changed {
+            self.metadata_project = Some(Arc::clone(&uniforms.project));
+            self.metadata_generation = self.metadata_generation.wrapping_add(1);
+        }
+        let images = &uniforms.images;
+        if images.is_empty() {
+            self.draws.clear();
+            self.draw_tracks.clear();
+            self.cached_draws.clear();
+            self.active_textures.clear();
+            self.last_images = Some(Arc::clone(images));
+            self.prepared_generation = self.metadata_generation;
+            return;
+        }
+        if self
+            .last_images
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, images))
+            && self.prepared_generation == self.metadata_generation
+        {
+            return;
+        }
+        let generation = self.metadata_generation;
+        let mut needs_stat: Option<HashSet<PathBuf>> = None;
+        for image in images.iter() {
+            let fresh = self
+                .versions
+                .get(&image.path)
+                .is_some_and(|cached| cached.generation == generation);
+            if !fresh {
+                needs_stat
+                    .get_or_insert_with(HashSet::new)
+                    .insert(image.path.clone());
+            }
+        }
         self.draws.clear();
         self.draw_tracks.clear();
         let mut previous_textures = std::mem::take(&mut self.active_textures);
-        let Some(timeline) = &uniforms.project.timeline else {
-            self.cache.clear();
-            self.cached_draws.clear();
-            return;
-        };
-        let project_path = &constants.recording_meta.project_path;
-        let referenced: HashSet<_> = timeline
-            .image_segments
-            .iter()
-            .filter(|segment| !segment.path.is_empty())
-            .map(|segment| project_path.join(&segment.path))
-            .collect();
-        self.cache.retain(|path, _| referenced.contains(path));
-        let images = visible_images(
-            &timeline.image_segments,
-            uniforms.frame_number,
-            uniforms.frame_rate,
-            uniforms.output_size,
-        );
-        if images.is_empty() {
-            self.cached_draws.clear();
-            return;
-        }
-        let paths: HashSet<_> = images
-            .iter()
-            .map(|(segment, _)| project_path.join(&segment.path))
-            .collect();
-        let versions = match tokio::task::spawn_blocking(move || {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let version = FileVersion::read(&path);
-                    (path, version)
-                })
-                .collect::<HashMap<_, _>>()
-        })
-        .await
-        {
-            Ok(versions) => versions,
-            Err(error) => {
-                tracing::warn!(%error, "Image overlay metadata task failed");
-                self.cached_draws.clear();
-                return;
+        if let Some(paths) = needs_stat {
+            let paths: Vec<PathBuf> = paths.into_iter().collect();
+            #[cfg(test)]
+            {
+                self.metadata_tasks_run += 1;
+                self.metadata_paths_read += paths.len() as u64;
+                METADATA_TASKS.fetch_add(1, Ordering::Relaxed);
             }
-        };
-        for (segment, image_uniforms) in images {
-            let path = project_path.join(&segment.path);
-            let Some(version) = versions.get(&path) else {
+            let versions = match tokio::task::spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let version = FileVersion::read(&path);
+                        (path, version)
+                    })
+                    .collect::<HashMap<_, _>>()
+            })
+            .await
+            {
+                Ok(versions) => versions,
+                Err(error) => {
+                    tracing::warn!(%error, "Image overlay metadata task failed");
+                    self.cached_draws.clear();
+                    self.last_images = None;
+                    return;
+                }
+            };
+            for (path, version) in versions {
+                self.versions.insert(
+                    path,
+                    CachedFileVersion {
+                        version,
+                        generation,
+                    },
+                );
+            }
+        }
+        for image in images.iter() {
+            let Some(cached) = self.versions.get(&image.path) else {
                 continue;
             };
+            let version = cached.version.clone();
+            let path = image.path.as_path();
             let reusable = self
                 .active_textures
-                .get(&path)
-                .filter(|active| active.version == *version)
+                .get(path)
+                .filter(|active| active.version == version)
                 .map(|active| active.texture.clone())
                 .or_else(|| {
                     previous_textures
-                        .remove(&path)
-                        .filter(|active| active.version == *version)
+                        .remove(path)
+                        .filter(|active| active.version == version)
                         .map(|active| active.texture)
                 });
             if let Some(texture) = self
                 .ensure_texture(
                     &constants.device,
                     &constants.queue,
-                    &path,
-                    version,
+                    path,
+                    &version,
                     reusable,
                 )
                 .await
             {
                 self.active_textures.insert(
-                    path,
+                    image.path.clone(),
                     ActiveTexture {
-                        version: version.clone(),
+                        version,
                         texture: texture.clone(),
                     },
                 );
-                self.push_draw_with_track(
-                    &constants.device,
-                    &texture,
-                    image_uniforms,
-                    segment.track,
-                );
+                self.push_draw_with_track(&constants.device, &texture, image.uniforms, image.track);
             }
         }
         self.cached_draws.truncate(self.draws.len());
+        self.last_images = Some(Arc::clone(images));
+        self.prepared_generation = generation;
     }
 
     pub fn has_content(&self) -> bool {
@@ -1176,5 +1463,84 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[test]
+    fn cached_image_selection_matches_visible_images_and_reuses_frames() {
+        use cap_project::TimelineConfiguration;
+
+        let mut segments: Vec<ImageSegment> = (0..48)
+            .map(|index| {
+                let mut segment = segment(if index % 4 == 0 {
+                    "bad.png"
+                } else if index % 4 == 1 {
+                    "red.png"
+                } else if index % 4 == 2 {
+                    ""
+                } else {
+                    "blue.png"
+                });
+                segment.track = ((index * 5) % 4) as u32;
+                segment.start = (index % 6) as f64;
+                segment.end = segment.start + 3.0;
+                segment.center = XY::new(0.1 + (index % 7) as f64 * 0.12, 0.5);
+                segment.size = XY::new(0.2, 0.2 + (index % 3) as f64 * 0.1);
+                segment.opacity = if index % 11 == 0 { 0.0 } else { 0.8 };
+                segment.rotation = (index % 5) as f32 * 30.0;
+                segment.rounding = (index % 4) as f32 * 20.0;
+                segment.flip_x = index % 2 == 0;
+                segment
+            })
+            .collect();
+        segments[1].center.x = f64::NAN;
+        segments[2].opacity = f32::NAN;
+        segments[3].size.x = -0.2;
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        timeline.image_segments = segments.clone();
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.timeline = Some(timeline);
+        let project = Arc::new(project);
+        let cache = ImagePrepareCache::default();
+        let project_path = Path::new("/tmp/overlay-index-project");
+        for output_size in [(640u32, 360u32), (0, 360), (640, 0)] {
+            for frame in 0..80u32 {
+                let expected = visible_images(&segments, frame, 10, output_size);
+                let actual = cache.prepare(&project, output_size, frame, 10, project_path);
+                let expected_paths: Vec<(PathBuf, u32)> = expected
+                    .iter()
+                    .map(|(segment, _)| (project_path.join(&segment.path), segment.track))
+                    .collect();
+                let actual_paths: Vec<(PathBuf, u32)> = actual
+                    .active
+                    .iter()
+                    .map(|image| (image.path.clone(), image.track))
+                    .collect();
+                assert_eq!(
+                    actual_paths, expected_paths,
+                    "size {output_size:?} frame {frame}"
+                );
+                for (actual, (_, uniforms)) in actual.active.iter().zip(&expected) {
+                    assert_eq!(
+                        actual.uniforms, *uniforms,
+                        "size {output_size:?} frame {frame}"
+                    );
+                }
+                let referenced: HashSet<PathBuf> = segments
+                    .iter()
+                    .filter(|segment| !segment.path.is_empty())
+                    .map(|segment| project_path.join(&segment.path))
+                    .collect();
+                assert_eq!(actual.referenced.as_ref(), &referenced);
+            }
+            let first = cache.prepare(&project, output_size, 2, 10, project_path);
+            let second = cache.prepare(&project, output_size, 3, 10, project_path);
+            if output_size.0 > 0 && output_size.1 > 0 {
+                assert!(Arc::ptr_eq(&first.active, &second.active));
+            }
+            let empty = cache.prepare(&project, output_size, 0, 0, project_path);
+            assert!(empty.active.is_empty());
+        }
     }
 }
