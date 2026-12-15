@@ -1475,6 +1475,7 @@ pub struct TimelineModel {
     pub audio: Vec<Segment>,
     pub caption: Vec<Segment>,
     pub keyboard: Vec<Segment>,
+    pub(crate) keyboard_visible_limiters: Arc<[Option<f64>]>,
     /// `clipTimelineOffsets` (`ED/clip-transitions.ts:91-106`) -- where each
     /// clip's box starts in output time, transitions subtracted.
     pub clip_boundaries: Vec<f64>,
@@ -1525,6 +1526,23 @@ impl TimelineModel {
 
     fn segments_for(&self, row: TrackRow) -> &[Segment] {
         self.segments(row.kind)
+    }
+
+    pub fn keyboard_visible_end(&self, index: usize, secs_per_pixel: f64) -> Option<f64> {
+        let segment = self.keyboard.get(index)?;
+        let limiter = if self.keyboard_visible_limiters.len() == self.keyboard.len() {
+            self.keyboard_visible_limiters[index]
+        } else {
+            keyboard_visible_limiters(&self.keyboard)
+                .get(index)
+                .copied()
+                .flatten()
+        };
+        limiter.map(|later_start| {
+            (later_start - 2.0 * secs_per_pixel)
+                .max(segment.start + 6.0 * secs_per_pixel)
+                .min(segment.end)
+        })
     }
 
     /// The drawn segments of one track, in **config index order** -- which is
@@ -1733,7 +1751,7 @@ impl TimelineModel {
             || cap_project::KeyboardSettings::default().show_typing,
             |keyboard| keyboard.settings.show_typing,
         );
-        let keyboard = timeline
+        let keyboard: Vec<Segment> = timeline
             .keyboard_segments
             .iter()
             .map(|segment| Segment {
@@ -1765,6 +1783,7 @@ impl TimelineModel {
             })
             .collect();
 
+        let keyboard_visible_limiters = keyboard_visible_limiters(&keyboard).into();
         let style = timeline
             .style_segments
             .iter()
@@ -1805,6 +1824,7 @@ impl TimelineModel {
             audio,
             caption,
             keyboard,
+            keyboard_visible_limiters,
             clip_boundaries: offsets,
             total_duration,
             mic_volume_db: config.audio.mic_volume_db as f64,
@@ -2582,22 +2602,19 @@ pub fn render_segment_glows(
     let mut glows = Vec::new();
     for (row_index, row) in model.rows.iter().enumerate() {
         let segments = model.segments_for(*row);
-        let visible_ends = if row.kind == TrackKind::Keyboard {
-            keyboard_visible_ends(segments, secs_per_pixel)
-        } else {
-            Vec::new()
-        };
         let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
         for (index, segment) in segments
             .iter()
             .enumerate()
             .filter(|(_, segment)| segment.lane == row.lane)
         {
-            let end = visible_ends
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(segment.end);
+            let end = if row.kind == TrackKind::Keyboard {
+                model
+                    .keyboard_visible_end(index, secs_per_pixel)
+                    .unwrap_or(segment.end)
+            } else {
+                segment.end
+            };
             if !view.transform.segment_visible(segment.start, end) {
                 continue;
             }
@@ -2678,52 +2695,73 @@ fn render_track_content(
         content = content.child(empty);
     }
 
-    let visible_ends = if row.kind == TrackKind::Keyboard {
-        keyboard_visible_ends(segments, secs_per_pixel)
-    } else {
-        Vec::new()
-    };
-
-    // Enumerated before the lane filter so the index stays the **config**
-    // index -- what the selection and every mutator address segments by.
-    for (index, segment) in segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.lane == row.lane)
-    {
-        // `SEGMENT_RENDER_PADDING` culling (`TL/context.ts:14, 57-68`): a
-        // segment outside the viewport plus two seconds is never built.
-        if !view.transform.segment_visible(segment.start, segment.end) {
-            continue;
-        }
-        // Key presses linger after the key goes up, so one often runs past
-        // the next press; the overlay then shows the newer one. Each is drawn
-        // only as far as `keyboard_visible_ends` puts it, so the row reads
-        // like the video.
-        let clipped = visible_ends
-            .get(index)
-            .copied()
-            .flatten()
-            .map(|end| Segment {
+    if row.kind == TrackKind::Keyboard {
+        let mut visible: Vec<(usize, f64, bool, bool)> = Vec::new();
+        for (index, segment) in segments.iter().enumerate() {
+            if segment.lane != row.lane
+                || !view.transform.segment_visible(segment.start, segment.end)
+            {
+                continue;
+            }
+            let end = model
+                .keyboard_visible_end(index, secs_per_pixel)
+                .unwrap_or(segment.end);
+            visible.push((
+                index,
                 end,
-                ..segment.clone()
-            });
-        let segment = clipped.as_ref().unwrap_or(segment);
-        content = content.child(render_segment(
-            theme,
-            model,
-            row.kind,
-            index,
-            segment,
-            view,
-            secs_per_pixel,
-            height,
-            ui.is_selected(row.kind, index),
-            ui.is_hovered(row.kind, row.lane, index),
-            ui.split_mode,
-            ui.marker_mode,
-            ui.camera3d_editing_end,
-        ));
+                ui.is_selected(row.kind, index),
+                ui.is_hovered(row.kind, row.lane, index),
+            ));
+        }
+        for (index, end, selected, hovered) in visible {
+            let segment = &segments[index];
+            content = content.child(render_segment(
+                theme,
+                model,
+                row.kind,
+                index,
+                segment,
+                end,
+                view,
+                secs_per_pixel,
+                height,
+                selected,
+                hovered,
+                ui.split_mode,
+                ui.marker_mode,
+                ui.camera3d_editing_end,
+            ));
+        }
+    } else {
+        // Enumerated before the lane filter so the index stays the **config**
+        // index -- what the selection and every mutator address segments by.
+        for (index, segment) in segments
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| segment.lane == row.lane)
+        {
+            // `SEGMENT_RENDER_PADDING` culling (`TL/context.ts:14, 57-68`): a
+            // segment outside the viewport plus two seconds is never built.
+            if !view.transform.segment_visible(segment.start, segment.end) {
+                continue;
+            }
+            content = content.child(render_segment(
+                theme,
+                model,
+                row.kind,
+                index,
+                segment,
+                segment.end,
+                view,
+                secs_per_pixel,
+                height,
+                ui.is_selected(row.kind, index),
+                ui.is_hovered(row.kind, row.lane, index),
+                ui.split_mode,
+                ui.marker_mode,
+                ui.camera3d_editing_end,
+            ));
+        }
     }
 
     if let Some((start, end, _, level)) = recording {
@@ -2985,40 +3023,175 @@ pub fn drawn_segments(
     )
 }
 
+struct KeyboardLimiterTree<'a> {
+    order: &'a [usize],
+    max_end: Vec<f64>,
+    min_index: Vec<usize>,
+    leaf_count: usize,
+}
+
+impl<'a> KeyboardLimiterTree<'a> {
+    fn new(segments: &'a [Segment], order: &'a [usize]) -> Self {
+        let leaf_count = order.len().next_power_of_two().max(1);
+        let mut max_end = vec![f64::NEG_INFINITY; leaf_count * 2];
+        let mut min_index = vec![usize::MAX; leaf_count * 2];
+        for (position, &index) in order.iter().enumerate() {
+            max_end[leaf_count + position] = segments[index].end;
+            min_index[leaf_count + position] = index;
+        }
+        for node in (1..leaf_count).rev() {
+            max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
+            min_index[node] = min_index[node * 2].min(min_index[node * 2 + 1]);
+        }
+        Self {
+            order,
+            max_end,
+            min_index,
+            leaf_count,
+        }
+    }
+
+    fn find_first(
+        &self,
+        node: usize,
+        span: (usize, usize),
+        query: (usize, usize),
+        target: (f64, usize),
+    ) -> Option<usize> {
+        let (nl, nr) = span;
+        let (ql, qr) = query;
+        if nr <= ql || qr <= nl {
+            return None;
+        }
+        if !(self.max_end[node] >= target.0 || self.min_index[node] < target.1) {
+            return None;
+        }
+        if nr - nl == 1 {
+            return (nl < self.order.len()).then_some(nl);
+        }
+        let mid = (nl + nr) / 2;
+        self.find_first(node * 2, (nl, mid), query, target)
+            .or_else(|| self.find_first(node * 2 + 1, (mid, nr), query, target))
+    }
+}
+
+fn keyboard_visible_limiters(segments: &[Segment]) -> Vec<Option<f64>> {
+    let mut limiters = vec![None; segments.len()];
+    if segments.is_empty() {
+        return limiters;
+    }
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
+    let tree = KeyboardLimiterTree::new(segments, &order);
+    for (index, segment) in segments.iter().enumerate() {
+        let lo = order.partition_point(|&later| segments[later].start <= segment.start);
+        let hi = order.partition_point(|&later| segments[later].start < segment.end);
+        if lo < hi
+            && let Some(position) =
+                tree.find_first(1, (0, tree.leaf_count), (lo, hi), (segment.end, index))
+        {
+            limiters[index] = Some(segments[order[position]].start);
+        }
+    }
+    limiters
+}
+
 /// Where each key press stops being the one on screen: just before the next
 /// press to start before its own end and outlast it. A later press that ends
 /// first hands the screen back, so it ends nothing unless this box would be
 /// painted over it. Never shorter than a few pixels, so a burst of presses
-/// stays clickable, and never past the press's own end. One sort, so hovering
-/// a long track stays cheap.
+/// stays clickable, and never past the press's own end.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
-    let mut order: Vec<usize> = (0..segments.len()).collect();
-    order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
-    let mut ends = vec![None; segments.len()];
-    let mut next = 0;
-    for (position, &index) in order.iter().enumerate() {
-        let segment = &segments[index];
-        next = next.max(position + 1);
-        while next < order.len() && segments[order[next]].start <= segment.start {
-            next += 1;
-        }
-        // A later press that ends first is painted over this one only when
-        // it also comes later in the track's order; a drag can leave it
-        // earlier, and then this box has to make way for it.
-        let ending = order[next..]
-            .iter()
-            .map(|&later| (later, &segments[later]))
-            .take_while(|(_, later)| later.start < segment.end)
-            .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
-        if let Some((_, later)) = ending {
-            ends[index] = Some(
-                (later.start - 2.0 * secs_per_pixel)
+    keyboard_visible_limiters(segments)
+        .into_iter()
+        .zip(segments)
+        .map(|(limiter, segment)| {
+            limiter.map(|later_start| {
+                (later_start - 2.0 * secs_per_pixel)
                     .max(segment.start + 6.0 * secs_per_pixel)
-                    .min(segment.end),
-            );
+                    .min(segment.end)
+            })
+        })
+        .collect()
+}
+
+pub fn hit_test_drawn(
+    model: &TimelineModel,
+    kind: TrackKind,
+    lane: u32,
+    x: f64,
+    position: f64,
+    secs_per_pixel: f64,
+) -> crate::editor_edits::Hit {
+    if kind != TrackKind::Keyboard {
+        return crate::editor_edits::hit_test(
+            model.segments(kind),
+            lane,
+            x,
+            position,
+            secs_per_pixel,
+        );
+    }
+    let segments = &model.keyboard;
+    let edges = |index: usize| {
+        let segment = &segments[index];
+        let end = model
+            .keyboard_visible_end(index, secs_per_pixel)
+            .unwrap_or(segment.end);
+        (
+            (segment.start - position) / secs_per_pixel,
+            (end - position) / secs_per_pixel,
+        )
+    };
+    let reach = crate::editor_edits::HANDLE_HIT_PX;
+    for (index, segment) in segments.iter().enumerate().rev() {
+        if segment.lane != lane {
+            continue;
+        }
+        let (left, right) = edges(index);
+        if x < left || x > right {
+            continue;
+        }
+        let from_start = x - left;
+        let from_end = right - x;
+        let start_hit = from_start <= reach;
+        let end_hit = from_end <= reach;
+        if start_hit && (!end_hit || from_start <= from_end) {
+            return crate::editor_edits::Hit::Handle { index, start: true };
+        }
+        if end_hit {
+            return crate::editor_edits::Hit::Handle {
+                index,
+                start: false,
+            };
+        }
+        break;
+    }
+    for (index, segment) in segments.iter().enumerate().rev() {
+        if segment.lane != lane {
+            continue;
+        }
+        let (left, right) = edges(index);
+        if (x - left).abs() <= reach {
+            return crate::editor_edits::Hit::Handle { index, start: true };
+        }
+        if (x - right).abs() <= reach {
+            return crate::editor_edits::Hit::Handle {
+                index,
+                start: false,
+            };
         }
     }
-    ends
+    for (index, segment) in segments.iter().enumerate().rev() {
+        if segment.lane != lane {
+            continue;
+        }
+        let (left, right) = edges(index);
+        if x >= left && x <= right {
+            return crate::editor_edits::Hit::Body { index };
+        }
+    }
+    crate::editor_edits::Hit::Empty
 }
 
 /// The 3D lane's create ghost: where a click would put a shot, and what it
@@ -3296,6 +3469,7 @@ fn render_segment(
     kind: TrackKind,
     index: usize,
     segment: &Segment,
+    drawn_end: f64,
     view: TimelineView,
     secs_per_pixel: f64,
     height: f32,
@@ -3312,9 +3486,9 @@ fn render_segment(
         kind.color()
     };
     let x = ((segment.start - view.transform.position) / secs_per_pixel) as f32;
-    let width = ((segment.end - segment.start) / secs_per_pixel) as f32;
+    let width = ((drawn_end - segment.start) / secs_per_pixel) as f32;
     let (visible_width, center_x) =
-        visible_box(segment.start, segment.end, view.transform, secs_per_pixel);
+        visible_box(segment.start, drawn_end, view.transform, secs_per_pixel);
 
     // `!segment.enabled && "opacity-60"` (text, `TL/TextTrack.tsx:365`) and
     // `"opacity-50"` (audio, `TL/AudioTrack.tsx:457`).
@@ -5507,6 +5681,143 @@ mod tests {
         assert_eq!(drawn[1].end, 0.32);
         let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
         assert!((drawn[0].end - 0.14).abs() < 1e-9);
+    }
+
+    fn reference_keyboard_visible_ends(
+        segments: &[Segment],
+        secs_per_pixel: f64,
+    ) -> Vec<Option<f64>> {
+        let mut order: Vec<usize> = (0..segments.len()).collect();
+        order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
+        let mut ends = vec![None; segments.len()];
+        let mut next = 0;
+        for (position, &index) in order.iter().enumerate() {
+            let segment = &segments[index];
+            next = next.max(position + 1);
+            while next < order.len() && segments[order[next]].start <= segment.start {
+                next += 1;
+            }
+            let ending = order[next..]
+                .iter()
+                .map(|&later| (later, &segments[later]))
+                .take_while(|(_, later)| later.start < segment.end)
+                .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
+            if let Some((_, later)) = ending {
+                ends[index] = Some(
+                    (later.start - 2.0 * secs_per_pixel)
+                        .max(segment.start + 6.0 * secs_per_pixel)
+                        .min(segment.end),
+                );
+            }
+        }
+        ends
+    }
+
+    #[test]
+    fn cached_keyboard_visible_ends_match_the_reference_sort_and_scan() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let mut segments = Vec::new();
+        let mut state = 0x1234_5678_u64;
+        let mut next_unit = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as f64 / (1u64 << 31) as f64
+        };
+        for index in 0..400 {
+            let start = if index % 7 == 0 {
+                (index / 7) as f64 * 0.5
+            } else {
+                next_unit() * 60.
+            };
+            let duration = 0.05 + next_unit() * 4.0;
+            segments.push(press(start, start + duration));
+        }
+        segments.extend([press(5., 10.), press(5., 10.), press(5., 3.), press(8., 4.)]);
+        for secs_per_pixel in [0.001, 0.01, 0.1, 1.5] {
+            let expected = reference_keyboard_visible_ends(&segments, secs_per_pixel);
+            let actual = keyboard_visible_ends(&segments, secs_per_pixel);
+            assert_eq!(actual, expected);
+            let model = TimelineModel {
+                keyboard: segments.clone(),
+                ..TimelineModel::default()
+            };
+            for index in 0..segments.len() {
+                assert_eq!(
+                    model.keyboard_visible_end(index, secs_per_pixel),
+                    expected[index]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_visible_ends_are_cached_once_when_the_model_is_built() {
+        let advancements: Vec<_> = (0..80)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("k{index}"),
+                    "start": index as f64 * 0.25,
+                    "end": index as f64 * 0.25 + 1.5,
+                    "displayText": "a"
+                })
+            })
+            .collect();
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [],
+                "keyboardSegments": advancements
+            },
+            "keyboard": { "settings": { "enabled": true } }
+        }))
+        .unwrap();
+        let model = TimelineModel::build(&config, false, false);
+        assert_eq!(model.keyboard_visible_limiters.len(), model.keyboard.len());
+        let expected = reference_keyboard_visible_ends(&model.keyboard, 0.02);
+        for index in 0..model.keyboard.len() {
+            assert_eq!(model.keyboard_visible_end(index, 0.02), expected[index]);
+        }
+    }
+
+    #[test]
+    fn keyboard_hit_testing_without_segment_clones_matches_drawn_segments() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let segments = vec![press(0., 5.), press(1., 6.), press(0.5, 2.), press(4., 9.)];
+        let model = TimelineModel {
+            keyboard: segments.clone(),
+            ..TimelineModel::default()
+        };
+        let secs_per_pixel = 0.01;
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, secs_per_pixel);
+        for step in 0..1600 {
+            let x = step as f64 * 0.5;
+            for position in [0., 0.7, 3.2] {
+                let expected =
+                    crate::editor_edits::hit_test(&drawn, 0, x, position, secs_per_pixel);
+                let actual =
+                    hit_test_drawn(&model, TrackKind::Keyboard, 0, x, position, secs_per_pixel);
+                assert_eq!(actual, expected, "x={x} position={position}");
+            }
+        }
     }
 
     // -- Labels -------------------------------------------------------------
