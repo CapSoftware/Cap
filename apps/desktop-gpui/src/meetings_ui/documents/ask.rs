@@ -20,7 +20,7 @@ mod select;
 mod tests;
 mod thinking;
 
-pub(super) use select::{AnswerDoc, Pos, answer_doc};
+pub(super) use select::{AnswerDoc, IncrementalDoc, Pos, answer_doc};
 
 use super::{ASK_THREAD_CONTEXT, AskCopy, AskSelectAll, glass, style::Palette};
 use crate::{
@@ -112,6 +112,7 @@ struct Exchange {
     left_out: String,
     started_at: Option<Instant>,
     thought_for: Option<Duration>,
+    answer_rev: u64,
 }
 
 impl Exchange {
@@ -154,6 +155,51 @@ fn stays_still(reduced_motion: bool, specs: Option<&gpui::GpuSpecs>) -> bool {
 
 const COPIED_FOR: Duration = Duration::from_millis(1600);
 const DRAG_SLOP: f32 = 3.;
+const PROGRESS_FLUSH: Duration = Duration::from_millis(16);
+
+#[cfg(test)]
+pub(super) mod stats {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ANSWER_DOC_CALLS: Cell<u64> = const { Cell::new(0) };
+        static LINES_PARSED: Cell<u64> = const { Cell::new(0) };
+        static LINES_SHAPED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Snapshot {
+        pub answer_doc_calls: u64,
+        pub lines_parsed: u64,
+        pub lines_shaped: u64,
+    }
+
+    pub fn reset() {
+        ANSWER_DOC_CALLS.set(0);
+        LINES_PARSED.set(0);
+        LINES_SHAPED.set(0);
+    }
+
+    pub fn snapshot() -> Snapshot {
+        Snapshot {
+            answer_doc_calls: ANSWER_DOC_CALLS.get(),
+            lines_parsed: LINES_PARSED.get(),
+            lines_shaped: LINES_SHAPED.get(),
+        }
+    }
+
+    pub(super) fn answer_doc_call() {
+        ANSWER_DOC_CALLS.set(ANSWER_DOC_CALLS.get() + 1);
+    }
+
+    pub(super) fn line_parsed() {
+        LINES_PARSED.set(LINES_PARSED.get() + 1);
+    }
+
+    pub(super) fn line_shaped() {
+        LINES_SHAPED.set(LINES_SHAPED.get() + 1);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Granularity {
@@ -208,6 +254,7 @@ pub struct AskPanel {
     sheet: bool,
     live: Option<LiveLine>,
     links: HashMap<usize, AnswerLinks>,
+    links_rev: u64,
     /// Focused by a click in the answers, so the copy keys reach them.
     answer_focus: FocusHandle,
     selection: Option<Selection>,
@@ -215,6 +262,10 @@ pub struct AskPanel {
     /// Each answer's laid-out lines from the last frame, to find the
     /// character under the pointer.
     layouts: RefCell<HashMap<usize, Vec<TextLayout>>>,
+    render_cache: RefCell<HashMap<usize, ExchangeRenderCache>>,
+    render_width: Cell<f32>,
+    pending_delta: String,
+    pending_flush: Option<Task<()>>,
     hover_stamp: bool,
     copied: Option<usize>,
     software_render: Option<bool>,
@@ -266,10 +317,10 @@ impl AskPanel {
         if let Some(meetings) = Meetings::try_global(cx) {
             subscriptions.push(
                 cx.subscribe(&meetings, |this, _, event: &MeetingEvent, cx| {
-                    if let MeetingEvent::AskProgress { doc_id, answer } = event
+                    if let MeetingEvent::AskProgress { doc_id, delta } = event
                         && Some(doc_id) == this.doc_id.as_ref()
                     {
-                        this.progress(answer, cx);
+                        this.queue_progress(delta, cx);
                     }
                 }),
             );
@@ -292,10 +343,15 @@ impl AskPanel {
             sheet: false,
             live: None,
             links: HashMap::new(),
+            links_rev: 0,
             answer_focus: cx.focus_handle(),
             selection: None,
             drag: None,
             layouts: RefCell::new(HashMap::new()),
+            render_cache: RefCell::new(HashMap::new()),
+            render_width: Cell::new(0.),
+            pending_delta: String::new(),
+            pending_flush: None,
             hover_stamp: false,
             copied: None,
             software_render: None,
@@ -304,7 +360,36 @@ impl AskPanel {
         }
     }
 
-    fn progress(&mut self, answer: &str, cx: &mut Context<Self>) {
+    fn queue_progress(&mut self, delta: &str, cx: &mut Context<Self>) {
+        let active = self
+            .thread
+            .last()
+            .is_some_and(|last| !last.done && !last.canceled);
+        if !active || delta.is_empty() {
+            return;
+        }
+        self.pending_delta.push_str(delta);
+        if self.pending_flush.is_none() {
+            self.pending_flush = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PROGRESS_FLUSH).await;
+                this.update(cx, |this, cx| {
+                    this.pending_flush = None;
+                    let delta = std::mem::take(&mut this.pending_delta);
+                    if !delta.is_empty() {
+                        this.progress(&delta, cx);
+                    }
+                })
+                .ok();
+            }));
+        }
+    }
+
+    fn cancel_pending_progress(&mut self) {
+        self.pending_flush = None;
+        self.pending_delta.clear();
+    }
+
+    fn progress(&mut self, delta: &str, cx: &mut Context<Self>) {
         let Some(last) = self
             .thread
             .last_mut()
@@ -312,8 +397,8 @@ impl AskPanel {
         else {
             return;
         };
-        last.answer.clear();
-        last.answer.push_str(answer);
+        last.answer.push_str(delta);
+        last.answer_rev = last.answer_rev.wrapping_add(1);
         last.first_words(Instant::now());
         if self.drag.is_none() {
             self.scroll.scroll_to_bottom();
@@ -415,6 +500,7 @@ impl AskPanel {
         if self.selection.is_some_and(|s| s.exchange == index) {
             self.clear_selection();
         }
+        self.links_rev = self.links_rev.wrapping_add(1);
         self.links.insert(index, links);
         cx.notify();
     }
@@ -425,10 +511,22 @@ impl AskPanel {
         self.hover_stamp = false;
     }
 
+    fn clear_render_state(&mut self) {
+        self.render_cache.get_mut().clear();
+        self.layouts.get_mut().clear();
+    }
+
+    fn invalidate_exchange(&mut self, index: usize) {
+        self.render_cache.get_mut().remove(&index);
+        self.layouts.get_mut().remove(&index);
+    }
+
     fn reset_answers(&mut self) {
         self.clear_selection();
         self.copied = None;
         self._copied_task = None;
+        self.cancel_pending_progress();
+        self.clear_render_state();
     }
 
     pub fn set_doc(&mut self, doc_id: Option<String>, cx: &mut Context<Self>) {
@@ -436,6 +534,7 @@ impl AskPanel {
             self.doc_id = doc_id;
             self.reset_answers();
             self.links.clear();
+            self.links_rev = self.links_rev.wrapping_add(1);
             self.thread.clear();
             self.task = None;
             self.input.update(cx, |input, cx| input.set_text("", cx));
@@ -507,6 +606,7 @@ impl AskPanel {
         self.reset_answers();
         self.thread.clear();
         self.links.clear();
+        self.links_rev = self.links_rev.wrapping_add(1);
         self.task = None;
         cx.notify();
     }
@@ -533,6 +633,7 @@ impl AskPanel {
         let Some(meetings) = Meetings::try_global(cx) else {
             return;
         };
+        self.cancel_pending_progress();
         let history: Vec<AskTurn> = self
             .thread
             .iter()
@@ -557,6 +658,8 @@ impl AskPanel {
             self.serial += 1;
         }
         if let Some(lock) = self.lock() {
+            let index = self.thread.len();
+            self.invalidate_exchange(index);
             self.thread.push(Exchange {
                 question,
                 answer: String::new(),
@@ -575,6 +678,8 @@ impl AskPanel {
         if let Some(prev) = self.thread.last_mut().filter(|prev| !prev.done) {
             prev.canceled = true;
         }
+        let index = self.thread.len();
+        self.invalidate_exchange(index);
         self.thread.push(Exchange {
             question: question.clone(),
             answer: String::new(),
@@ -593,12 +698,14 @@ impl AskPanel {
                 if this.doc_id.as_deref() != Some(doc_id.as_str()) {
                     return;
                 }
+                this.cancel_pending_progress();
                 let index = this.thread.len().saturating_sub(1);
                 if let Some(last) = this.thread.last_mut() {
                     last.done = true;
                     match result {
                         Ok(answer) => {
                             last.answer = answer.text;
+                            last.answer_rev = last.answer_rev.wrapping_add(1);
                             last.left_out = answer.left_out;
                             last.first_words(Instant::now());
                             cx.emit(AskEvent::Answered(index));
@@ -636,24 +743,10 @@ fn marked_lines(text: &str) -> Vec<(AnswerLine, String, bool)> {
     let mut out = Vec::new();
     let mut gap = false;
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            gap = !out.is_empty();
-            continue;
+        match select::classify_line(line) {
+            Some((kind, rest)) => out.push((kind, rest, std::mem::take(&mut gap))),
+            None => gap = !out.is_empty(),
         }
-        let indent = (line.len() - line.trim_start().len()) / 2;
-        let (kind, rest) = if let Some(rest) = trimmed
-            .strip_prefix("- [ ] ")
-            .or_else(|| trimmed.strip_prefix("- "))
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            (AnswerLine::Bullet(indent), rest)
-        } else if let Some(rest) = trimmed.strip_prefix('#') {
-            (AnswerLine::Heading, rest.trim_start_matches('#').trim())
-        } else {
-            (AnswerLine::Text, trimmed)
-        };
-        out.push((kind, rest.to_string(), std::mem::take(&mut gap)));
     }
     out
 }
@@ -768,6 +861,248 @@ fn block_highlights(
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ShapeContext {
+    dark: bool,
+    accent: Hsla,
+    width_bits: u32,
+}
+
+struct ShapedBlock {
+    text: SharedString,
+    bold: Vec<Range<usize>>,
+    stamps: Vec<Range<usize>>,
+    base: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+impl ShapedBlock {
+    fn shape(block: &select::Block, palette: &Palette) -> Self {
+        #[cfg(test)]
+        stats::line_shaped();
+        Self {
+            text: SharedString::from(block.text.clone()),
+            bold: block.bold.clone(),
+            stamps: block.stamps.clone(),
+            base: block_highlights(block, None, palette),
+        }
+    }
+
+    fn matches(&self, block: &select::Block) -> bool {
+        self.text.as_ref() == block.text && self.bold == block.bold && self.stamps == block.stamps
+    }
+}
+
+enum CachedDoc {
+    Streaming(IncrementalDoc),
+    Settled(Rc<AnswerDoc>),
+}
+
+impl CachedDoc {
+    fn doc(&self) -> &AnswerDoc {
+        match self {
+            Self::Streaming(doc) => doc.doc(),
+            Self::Settled(doc) => doc,
+        }
+    }
+
+    fn rc(&self) -> Rc<AnswerDoc> {
+        match self {
+            Self::Streaming(doc) => doc.doc_rc(),
+            Self::Settled(doc) => doc.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ExchangeRenderCache {
+    answer_len: usize,
+    answer_rev: u64,
+    settled: bool,
+    links_key: Option<(usize, u64)>,
+    doc: Option<CachedDoc>,
+    shaped: Vec<ShapedBlock>,
+    shape_ctx: Option<ShapeContext>,
+}
+
+fn sync_answer_cache(
+    cache: &mut ExchangeRenderCache,
+    exchange: &Exchange,
+    links: Option<&AnswerLinks>,
+    link_key: Option<(usize, u64)>,
+    palette: &Palette,
+    ctx: ShapeContext,
+) {
+    let settled = exchange.done || exchange.canceled;
+    let mut shape_from = usize::MAX;
+    if cache.doc.is_none() {
+        cache.doc = Some(if !settled && links.is_none() {
+            CachedDoc::Streaming(IncrementalDoc::from_text(&exchange.answer))
+        } else {
+            CachedDoc::Settled(Rc::new(answer_doc(&exchange.answer, links)))
+        });
+        cache.settled = settled;
+        cache.links_key = link_key;
+        cache.answer_rev = exchange.answer_rev;
+        cache.answer_len = exchange.answer.len();
+        shape_from = 0;
+    } else if cache.links_key != link_key {
+        let doc = answer_doc(&exchange.answer, links);
+        cache.doc = Some(CachedDoc::Settled(Rc::new(doc)));
+        cache.settled = settled;
+        cache.links_key = link_key;
+        cache.answer_rev = exchange.answer_rev;
+        cache.answer_len = exchange.answer.len();
+        shape_from = 0;
+    } else if settled {
+        if !cache.settled
+            || cache.answer_rev != exchange.answer_rev
+            || cache.answer_len != exchange.answer.len()
+        {
+            let doc = answer_doc(&exchange.answer, links);
+            cache.doc = Some(CachedDoc::Settled(Rc::new(doc)));
+            cache.settled = true;
+            cache.answer_rev = exchange.answer_rev;
+            cache.answer_len = exchange.answer.len();
+            shape_from = 0;
+        }
+    } else if cache.settled {
+        cache.doc = Some(CachedDoc::Streaming(IncrementalDoc::from_text(
+            &exchange.answer,
+        )));
+        cache.settled = false;
+        cache.links_key = link_key;
+        cache.answer_rev = exchange.answer_rev;
+        cache.answer_len = exchange.answer.len();
+        shape_from = 0;
+    } else if cache.answer_rev != exchange.answer_rev || cache.answer_len != exchange.answer.len() {
+        match cache.doc.as_mut() {
+            Some(CachedDoc::Streaming(stream)) => {
+                shape_from = if exchange.answer.len() >= cache.answer_len {
+                    stream.push(&exchange.answer[cache.answer_len..])
+                } else {
+                    *stream = IncrementalDoc::from_text(&exchange.answer);
+                    0
+                };
+            }
+            _ => {
+                cache.doc = Some(CachedDoc::Streaming(IncrementalDoc::from_text(
+                    &exchange.answer,
+                )));
+                shape_from = 0;
+            }
+        }
+        cache.answer_rev = exchange.answer_rev;
+        cache.answer_len = exchange.answer.len();
+    }
+    if cache.shape_ctx != Some(ctx) {
+        cache.shape_ctx = Some(ctx);
+        cache.shaped.clear();
+        shape_from = 0;
+    }
+    let Some(doc) = cache.doc.as_ref() else {
+        return;
+    };
+    let blocks = &doc.doc().blocks;
+    if cache.shaped.len() > blocks.len() {
+        cache.shaped.truncate(blocks.len());
+    }
+    let mut i = if shape_from == usize::MAX {
+        cache.shaped.len()
+    } else {
+        shape_from.min(cache.shaped.len())
+    };
+    while i < blocks.len() {
+        if let Some(existing) = cache.shaped.get(i)
+            && existing.matches(&blocks[i])
+        {
+            i += 1;
+            continue;
+        }
+        let shaped = ShapedBlock::shape(&blocks[i], palette);
+        if i < cache.shaped.len() {
+            cache.shaped[i] = shaped;
+        } else {
+            cache.shaped.truncate(i);
+            cache.shaped.push(shaped);
+        }
+        i += 1;
+    }
+}
+
+fn selected_highlights(
+    base: &[(Range<usize>, HighlightStyle)],
+    span: Range<usize>,
+    tint: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = base
+        .iter()
+        .flat_map(|(range, _)| [range.start, range.end])
+        .chain([span.start, span.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|pair| {
+            let slice = pair[0]..pair[1];
+            let base_style = base
+                .iter()
+                .find(|(range, _)| range.start <= slice.start && slice.end <= range.end)
+                .map(|(_, style)| *style);
+            let inside = span.start <= slice.start && slice.end <= span.end;
+            match (base_style, inside) {
+                (Some(style), true) => Some((slice, style.highlight(tint))),
+                (Some(style), false) => Some((slice, style)),
+                (None, true) => Some((slice, tint)),
+                (None, false) => None,
+            }
+        })
+        .collect()
+}
+
+fn render_doc_cached(
+    doc: &AnswerDoc,
+    shaped: &[ShapedBlock],
+    palette: &Palette,
+    selected: Option<&Range<Pos>>,
+) -> (Div, Vec<TextLayout>) {
+    let mut blocks = div().flex().flex_col().gap(px(6.));
+    let mut layouts = Vec::with_capacity(doc.blocks.len());
+    let tint = HighlightStyle {
+        background_color: Some(selection_tint(palette)),
+        ..Default::default()
+    };
+    for (ix, block) in doc.blocks.iter().enumerate() {
+        let cached = &shaped[ix];
+        let highlights = match selected.and_then(|range| doc.span_in(ix, range)) {
+            Some(span) => selected_highlights(&cached.base, span, tint),
+            None => cached.base.clone(),
+        };
+        let text = StyledText::new(cached.text.clone()).with_highlights(highlights);
+        layouts.push(text.layout().clone());
+        blocks = blocks.child(match block.kind {
+            AnswerLine::Bullet(indent) => div()
+                .pl(px(4. + indent as f32 * 14.))
+                .flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(palette.muted)
+                        .flex_shrink_0(),
+                )
+                .child(div().flex_1().min_w_0().child(text)),
+            AnswerLine::Heading => div()
+                .pt(px(4.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text),
+            AnswerLine::Text => div().child(text),
+        });
+    }
+    (blocks, layouts)
+}
+
 /// An answer as text that can be selected, with each line's layout for
 /// finding the character under the pointer.
 pub(super) fn render_doc(
@@ -807,13 +1142,22 @@ pub(super) fn render_doc(
 }
 
 impl AskPanel {
-    fn doc(&self, exchange: usize) -> Option<AnswerDoc> {
+    fn doc(&self, exchange: usize) -> Option<Rc<AnswerDoc>> {
         let e = self
             .thread
             .get(exchange)
             .filter(|e| e.error.is_none() && e.locked.is_none() && !e.answer.is_empty())?;
         let links = self.links.get(&exchange).filter(|_| e.done);
-        Some(answer_doc(&e.answer, links))
+        let link_key = links.map(|links| (Rc::as_ptr(links) as usize, self.links_rev));
+        let ctx = ShapeContext {
+            dark: self.palette.dark,
+            accent: self.palette.accent,
+            width_bits: self.render_width.get().to_bits(),
+        };
+        let mut caches = self.render_cache.borrow_mut();
+        let cache = caches.entry(exchange).or_default();
+        sync_answer_cache(cache, e, links, link_key, &self.palette, ctx);
+        Some(cache.doc.as_ref()?.rc())
     }
 
     fn selected_range(&self, exchange: usize, doc: &AnswerDoc) -> Option<Range<Pos>> {
@@ -856,7 +1200,10 @@ impl AskPanel {
     }
 
     pub(super) fn copy_answer(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(text) = self.answer(index).map(|a| answer_doc(a, None).plain()) else {
+        if self.answer(index).is_none() {
+            return;
+        }
+        let Some(text) = self.doc(index).map(|doc| doc.plain()) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1030,14 +1377,36 @@ impl AskPanel {
     }
 
     fn render_selectable(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(doc) = self.doc(i) else {
+        let Some(exchange) = self
+            .thread
+            .get(i)
+            .filter(|e| e.error.is_none() && e.locked.is_none() && !e.answer.is_empty())
+        else {
             return div().into_any_element();
         };
-        let selected = self.selected_range(i, &doc);
-        let (blocks, layouts) = render_doc(&doc, &self.palette, selected.as_ref());
+        let links = self.links.get(&i).filter(|_| exchange.done);
+        let link_key = links.map(|links| (Rc::as_ptr(links) as usize, self.links_rev));
+        let ctx = ShapeContext {
+            dark: self.palette.dark,
+            accent: self.palette.accent,
+            width_bits: self.render_width.get().to_bits(),
+        };
+        let (blocks, layouts) = {
+            let mut caches = self.render_cache.borrow_mut();
+            let cache = caches.entry(i).or_default();
+            sync_answer_cache(cache, exchange, links, link_key, &self.palette, ctx);
+            let Some(doc) = cache.doc.as_ref().map(CachedDoc::rc) else {
+                return div().into_any_element();
+            };
+            let selected = self.selected_range(i, &doc);
+            let (blocks, layouts) =
+                render_doc_cached(&doc, &cache.shaped, &self.palette, selected.as_ref());
+            (blocks, layouts)
+        };
         self.layouts.borrow_mut().insert(i, layouts);
         div()
             .id(("ask-answer", i))
+            .debug_selector(move || format!("ask-answer-{i}"))
             .cursor(if self.hover_stamp {
                 CursorStyle::PointingHand
             } else {
@@ -1484,7 +1853,8 @@ impl AskPanel {
 impl Render for AskPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
-        self.layouts.get_mut().clear();
+        self.render_width
+            .set(f32::from(window.viewport_size().width));
         let palette = self.palette;
         let theme = Theme::new(if palette.dark {
             Appearance::Dark
@@ -1740,6 +2110,8 @@ impl AskPanel {
         links: Option<AnswerLinks>,
         cx: &mut Context<Self>,
     ) {
+        let index = self.thread.len();
+        self.invalidate_exchange(index);
         self.thread.push(Exchange {
             question: question.to_string(),
             answer: answer.to_string(),
@@ -1751,6 +2123,7 @@ impl AskPanel {
             ..Default::default()
         });
         if let Some(links) = links {
+            self.links_rev = self.links_rev.wrapping_add(1);
             self.links.insert(self.thread.len() - 1, links);
         }
         cx.notify();
@@ -1758,6 +2131,8 @@ impl AskPanel {
 
     /// A question just sent, its answer not started.
     pub(super) fn waiting(&mut self, question: &str, cx: &mut Context<Self>) {
+        let index = self.thread.len();
+        self.invalidate_exchange(index);
         self.thread.push(Exchange {
             question: question.to_string(),
             started_at: Some(Instant::now()),
@@ -1777,6 +2152,8 @@ impl AskPanel {
     /// A question the server refused with an upgrade, as an answer that
     /// comes back with one leaves it.
     pub(super) fn refused_by_server(&mut self, question: &str) {
+        let index = self.thread.len();
+        self.invalidate_exchange(index);
         self.thread.push(Exchange {
             question: question.to_string(),
             answer: String::new(),
@@ -1807,6 +2184,7 @@ impl AskPanel {
         self.serial += 1;
         self.reset_answers();
         self.links.clear();
+        self.links_rev = self.links_rev.wrapping_add(1);
         self.thread = vec![Exchange {
             question: question.to_string(),
             answer: answer.to_string(),
@@ -1823,6 +2201,8 @@ impl AskPanel {
     pub fn debug_thread(&mut self, cx: &mut Context<Self>) {
         self.serial += 1;
         self.reset_answers();
+        self.links.clear();
+        self.links_rev = self.links_rev.wrapping_add(1);
         self.thread = vec![Exchange {
             question: suggestions()[1].to_string(),
             answer: "### Action items\n\n- Ana: share the onboarding designs by Thursday\n- Ben: follow up with legal about the contract\n- You: write down the pricing decision".into(),
