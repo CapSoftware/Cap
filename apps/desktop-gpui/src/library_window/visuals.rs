@@ -37,13 +37,13 @@ pub struct Visual {
     pub frame: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Hash)]
 pub struct Job {
     pub key: ItemKey,
     source: Source,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Hash)]
 enum Source {
     Meeting {
         dir: PathBuf,
@@ -598,11 +598,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 /// or still holds what `previous` (the visual applied before) put there, so a
 /// newer visual for a changed file replaces the older one; a value the item
 /// has from its own data is never touched.
-pub fn apply(
-    items: &mut [Item],
-    visuals: &HashMap<ItemKey, Visual>,
-    previous: &HashMap<ItemKey, Visual>,
-) -> bool {
+pub fn apply_one(item: &mut Item, v: &Visual, old: Option<&Visual>) -> bool {
     fn take<T: Clone + PartialEq>(
         field: &mut Option<T>,
         old: Option<&Option<T>>,
@@ -616,20 +612,48 @@ pub fn apply(
         false
     }
     let mut changed = false;
+    changed |= take(
+        &mut item.duration_ms,
+        old.map(|o| &o.duration_ms),
+        &v.duration_ms,
+    );
+    changed |= take(&mut item.excerpt, old.map(|o| &o.excerpt), &v.excerpt);
+    if item.kind == ItemKind::Recording {
+        changed |= take(&mut item.thumbnail, old.map(|o| &o.frame), &v.frame);
+    }
+    changed
+}
+
+pub fn apply_arc(
+    items: &mut [Arc<Item>],
+    visuals: &HashMap<ItemKey, Visual>,
+    previous: &HashMap<ItemKey, Visual>,
+) -> bool {
+    let mut changed = false;
     for item in items {
         let Some(v) = visuals.get(&item.key) else {
             continue;
         };
         let old = previous.get(&item.key);
-        changed |= take(
-            &mut item.duration_ms,
-            old.map(|o| &o.duration_ms),
-            &v.duration_ms,
-        );
-        changed |= take(&mut item.excerpt, old.map(|o| &o.excerpt), &v.excerpt);
-        if item.kind == ItemKind::Recording {
-            changed |= take(&mut item.thumbnail, old.map(|o| &o.frame), &v.frame);
+        if apply_one(Arc::make_mut(item), v, old) {
+            changed = true;
         }
+    }
+    changed
+}
+
+#[cfg(test)]
+pub fn apply(
+    items: &mut [Item],
+    visuals: &HashMap<ItemKey, Visual>,
+    previous: &HashMap<ItemKey, Visual>,
+) -> bool {
+    let mut changed = false;
+    for item in items {
+        let Some(v) = visuals.get(&item.key) else {
+            continue;
+        };
+        changed |= apply_one(item, v, previous.get(&item.key));
     }
     changed
 }

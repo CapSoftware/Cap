@@ -399,3 +399,321 @@ fn a_date_rule_puts_a_summer_meeting_on_its_own_local_day() {
     };
     assert!(rule.matches(&item, &in_london));
 }
+
+#[test]
+fn incremental_member_updates_match_full_reevaluation_under_random_batches() {
+    use std::sync::Arc;
+
+    let smart = vec![
+        SmartFolder {
+            id: "title".into(),
+            name: "Title".into(),
+            matching: Matching::All,
+            rules: vec![Rule::Title {
+                op: TextOp::Contains,
+                value: "standup".into(),
+            }],
+            extra: Default::default(),
+        },
+        SmartFolder {
+            id: "person".into(),
+            name: "Person".into(),
+            matching: Matching::All,
+            rules: vec![Rule::Person {
+                op: TextOp::Is,
+                value: "Ana Pérez".into(),
+            }],
+            extra: Default::default(),
+        },
+        SmartFolder {
+            id: "long".into(),
+            name: "Long".into(),
+            matching: Matching::All,
+            rules: vec![
+                Rule::Kind {
+                    op: IsOp::Is,
+                    value: ItemKind::Meeting,
+                },
+                Rule::Length {
+                    op: LengthOp::LongerThan,
+                    minutes: 30,
+                },
+            ],
+            extra: Default::default(),
+        },
+        SmartFolder {
+            id: "pinned".into(),
+            name: "Pinned".into(),
+            matching: Matching::All,
+            rules: vec![Rule::Pinned { value: true }],
+            extra: Default::default(),
+        },
+        SmartFolder {
+            id: "folder".into(),
+            name: "Folder".into(),
+            matching: Matching::Any,
+            rules: vec![
+                Rule::Folder {
+                    op: IsOp::Is,
+                    id: "f1".into(),
+                },
+                Rule::Has {
+                    what: Content::Notes,
+                    value: true,
+                },
+            ],
+            extra: Default::default(),
+        },
+    ];
+    let mut items: Vec<Arc<Item>> = (0..200)
+        .map(|i| {
+            let kind = match i % 4 {
+                0 => ItemKind::Meeting,
+                1 => ItemKind::Note,
+                2 => ItemKind::Recording,
+                _ => ItemKind::Screenshot,
+            };
+            let title = if i % 5 == 0 {
+                format!("Standup {i}")
+            } else {
+                format!("Item {i}")
+            };
+            Arc::new(Item::new(
+                if kind.is_doc() {
+                    ItemKey::Doc(format!("doc-{i}"))
+                } else {
+                    ItemKey::Path(format!("/r/{i}.cap").into())
+                },
+                kind,
+                title,
+                Utc.with_ymd_and_hms(2026, 11, 1 + (i % 20) as u32, 12, 0, 0)
+                    .unwrap(),
+                ItemFacts {
+                    duration_ms: Some((i as u64 % 90) * 60_000),
+                    people: if i % 3 == 0 {
+                        vec!["Ana Pérez".into()]
+                    } else {
+                        vec!["Bo Chen".into()]
+                    },
+                    has_transcript: i % 2 == 0,
+                    has_notes: i % 5 == 0,
+                    pinned: i % 7 == 0,
+                    trashed: i % 23 == 0,
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect();
+    let folders = smart;
+    let compiled = compile_folders(&folders, today());
+    let holds = |id: &str, item: &Item| {
+        id == "f1" && matches!(item.key, ItemKey::Path(_)) && item.title.ends_with('3')
+    };
+    let context = EvalContext {
+        today: today(),
+        local_day: &utc_day,
+        in_folder: &holds,
+    };
+    let mut members = evaluate_all(&folders, &items, &context);
+    let mut state: u64 = 0x1234_5678_9abc_def0;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    for round in 0..40 {
+        let batch = 1 + next() % 7;
+        let mut changed = Vec::new();
+        for _ in 0..batch {
+            let index = next() % items.len();
+            let item = Arc::make_mut(&mut items[index]);
+            match round % 3 {
+                0 => {
+                    item.duration_ms = if item.duration_ms.is_some() {
+                        None
+                    } else {
+                        Some((next() as u64 % 120) * 60_000)
+                    };
+                }
+                1 => {
+                    let names = if round % 2 == 0 {
+                        vec!["Ana Pérez".to_string(), "Sam".to_string()]
+                    } else {
+                        vec!["Bo Chen".to_string()]
+                    };
+                    item.set_heard(&names);
+                }
+                _ => {
+                    item.pinned = !item.pinned;
+                    item.has_notes = !item.has_notes;
+                }
+            }
+            changed.push(index as u32);
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        update_members(&compiled, &items, &mut members, &changed, &context);
+        let full = evaluate_all(&folders, &items, &context);
+        assert_eq!(members, full, "round {round}");
+    }
+}
+
+#[test]
+#[ignore]
+fn benchmark_incremental_visual_batch_against_full_apply_and_reevaluate() {
+    use crate::library_window::visuals::{self, Visual};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let item_count = 6000usize;
+    let folder_count = 20usize;
+    let batches = 400usize;
+    let items: Vec<Arc<Item>> = (0..item_count)
+        .map(|i| {
+            let kind = match i % 4 {
+                0 => ItemKind::Meeting,
+                1 => ItemKind::Note,
+                2 => ItemKind::Recording,
+                _ => ItemKind::Screenshot,
+            };
+            let title = if i % 9 == 0 {
+                format!("Standup {i}")
+            } else {
+                format!("Item {i}")
+            };
+            Arc::new(Item::new(
+                if kind.is_doc() {
+                    ItemKey::Doc(format!("doc-{i}"))
+                } else {
+                    ItemKey::Path(format!("/r/{i}.cap").into())
+                },
+                kind,
+                title,
+                Utc.with_ymd_and_hms(2026, 11, 1 + (i % 20) as u32, 12, 0, 0)
+                    .unwrap(),
+                ItemFacts {
+                    duration_ms: None,
+                    people: vec!["Ana Pérez".into(), "Bo Chen".into()],
+                    has_transcript: i % 2 == 0,
+                    has_notes: i % 5 == 0,
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect();
+    let folders: Vec<SmartFolder> = (0..folder_count)
+        .map(|f| SmartFolder {
+            id: format!("f-{f}"),
+            name: format!("Folder {f}"),
+            matching: Matching::All,
+            rules: match f % 5 {
+                0 => vec![Rule::Title {
+                    op: TextOp::Contains,
+                    value: format!("standup {}", f),
+                }],
+                1 => vec![Rule::Person {
+                    op: TextOp::Is,
+                    value: "Ana Pérez".into(),
+                }],
+                2 => vec![Rule::Length {
+                    op: LengthOp::LongerThan,
+                    minutes: 10 + f as u32,
+                }],
+                3 => vec![Rule::Pinned { value: false }],
+                _ => vec![Rule::Has {
+                    what: Content::Transcript,
+                    value: true,
+                }],
+            },
+            extra: Default::default(),
+        })
+        .collect();
+    let context = EvalContext {
+        today: today(),
+        local_day: &utc_day,
+        in_folder: &no_folders,
+    };
+    let mut old_owned: Vec<Item> = items.iter().map(|item| (**item).clone()).collect();
+    let mut previous: HashMap<ItemKey, Visual> = HashMap::new();
+    let mut compiled = compile_folders(&folders, today());
+    let mut members = evaluate_all(&folders, &items, &context);
+    let mut index_map: HashMap<ItemKey, u32> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.key.clone(), i as u32))
+        .collect();
+    let mut new_items = items.clone();
+    let mut new_previous: HashMap<ItemKey, Visual> = HashMap::new();
+
+    let mut old_total = std::time::Duration::ZERO;
+    let mut new_total = std::time::Duration::ZERO;
+    let mut batches_done = 0usize;
+    let mut state = 7u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    for round in 0..batches {
+        let batch_size = 1 + next() % 4;
+        let mut updates: HashMap<ItemKey, Visual> = HashMap::new();
+        for _ in 0..batch_size {
+            let index = next() % item_count;
+            updates.insert(
+                items[index].key.clone(),
+                Visual {
+                    duration_ms: Some(((round * 37 + index) as u64 % 120) * 60_000 + 1),
+                    excerpt: Some(format!("excerpt {round} {index}")),
+                    ..Default::default()
+                },
+            );
+        }
+        let started = Instant::now();
+        let mut cloned = old_owned.clone();
+        visuals::apply(&mut cloned, &updates, &previous);
+        let old_members = evaluate_all(&folders, &cloned, &context);
+        let _old_counts = crate::library_window::index::counts(
+            &cloned,
+            &[],
+            &old_members,
+            &crate::library_window::index::Membership::default(),
+        );
+        old_total += started.elapsed();
+        old_owned = cloned;
+        previous.extend(updates.clone());
+
+        let started = Instant::now();
+        let mut changed = Vec::new();
+        for (key, visual) in &updates {
+            if let Some(&index) = index_map.get(key) {
+                let previous = new_previous.get(key);
+                let item = &mut new_items[index as usize];
+                if visuals::apply_one(Arc::make_mut(item), visual, previous) {
+                    changed.push(index);
+                }
+            }
+        }
+        new_previous.extend(updates);
+        if !changed.is_empty() {
+            changed.sort_unstable();
+            changed.dedup();
+            let affected = update_members(&compiled, &new_items, &mut members, &changed, &context);
+            let _ = affected.len();
+        }
+        new_total += started.elapsed();
+
+        let full = evaluate_all(&folders, &new_items, &context);
+        assert_eq!(members, full);
+        batches_done += 1;
+        let _ = (&mut index_map, &mut compiled);
+    }
+    let old_us = old_total.as_secs_f64() * 1e6 / batches_done as f64;
+    let new_us = new_total.as_secs_f64() * 1e6 / batches_done as f64;
+    eprintln!(
+        "incremental batch bench: items={item_count} folders={folder_count} batches={batches_done} old={old_us:.1}us/batch new={new_us:.1}us/batch speedup={:.1}x",
+        old_us / new_us.max(0.001)
+    );
+}

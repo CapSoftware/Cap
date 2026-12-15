@@ -29,6 +29,7 @@ use cap_project::{
 };
 use cap_recording::{ProjectEditLock, recovery::RecoveryManager, upload_resume::UploadLock};
 use gpui::{App, RenderImage};
+use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
 use crate::instant_integrity::Loss;
@@ -171,7 +172,7 @@ fn scan_recordings(dirs: &[PathBuf], out: &mut Vec<RecentItem>) {
 // ---------------------------------------------------------------------------
 
 /// `RecordingMode`, i.e. `RecordingMetaWithMetadata::mode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RecordingMode {
     Studio,
     Instant,
@@ -208,7 +209,7 @@ impl RecordingMode {
 /// `StudioRecordingStatus` as the page reads it -- the enum is shared by both
 /// modes in `RecordingMetaWithMetadata` (an instant recording's own
 /// `InProgress` / `Failed` / `Complete` is mapped onto it).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RecordingStatus {
     InProgress,
     NeedsRemux,
@@ -236,7 +237,7 @@ impl RecordingStatus {
 
 /// One `(path, RecordingMetaWithMetadata)` pair out of `list_recordings`,
 /// carrying only the fields `recordings.tsx` reads.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordingItem {
     /// The `.cap` bundle -- the `path` half of the tuple, and what every row
     /// action takes.
@@ -1678,7 +1679,7 @@ fn overwrite_existing_screenshot(source: std::fs::File, dest: &Path) -> std::io:
 }
 
 /// One `(png_path, ScreenshotMetaWithMetadata)` pair out of `list_screenshots`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScreenshotItem {
     /// The PNG inside the `.cap` bundle -- the listed path the Tauri command
     /// returns, and what copy / save / the screenshot editor take.
@@ -1738,28 +1739,38 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
     bundles
         .into_iter()
         .filter_map(|(bundle, png, sort_time_millis)| {
-            let meta = RecordingMeta::load_for_project(&bundle).ok()?;
-            // An edit drawn before redactions followed the text shows no
-            // thumbnail until it is drawn again.
-            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
-                crate::screenshot_canvas::stale_edit::request(&bundle);
-                None
-            } else {
-                Some(
-                    crate::screenshot_canvas::output::edited_image(&bundle)
-                        .unwrap_or_else(|| png.clone()),
-                )
-            };
-            Some(ScreenshotItem {
-                hdr_original: crate::screenshot::hdr_original_path(&png),
-                path: png,
-                pretty_name: meta.pretty_name,
-                sort_time_millis,
-                thumbnail_version: thumbnail.as_deref().and_then(source_version),
-                thumbnail,
-                bundle,
-            })
+            screenshot_item_from(bundle, png, sort_time_millis)
         })
+}
+
+fn screenshot_item_from(
+    bundle: PathBuf,
+    png: PathBuf,
+    sort_time_millis: f64,
+) -> Option<ScreenshotItem> {
+    let meta = RecordingMeta::load_for_project(&bundle).ok()?;
+    // An edit drawn before redactions followed the text shows no thumbnail
+    // until it is drawn again.
+    let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+        crate::screenshot_canvas::stale_edit::request(&bundle);
+        None
+    } else {
+        Some(crate::screenshot_canvas::output::edited_image(&bundle).unwrap_or_else(|| png.clone()))
+    };
+    Some(ScreenshotItem {
+        hdr_original: crate::screenshot::hdr_original_path(&png),
+        path: png,
+        pretty_name: meta.pretty_name,
+        sort_time_millis,
+        thumbnail_version: thumbnail.as_deref().and_then(source_version),
+        thumbnail,
+        bundle,
+    })
+}
+
+pub(crate) fn screenshot_item_at(bundle: &Path) -> Option<ScreenshotItem> {
+    let (png, sort_time_millis) = screenshot_png(bundle)?;
+    screenshot_item_from(bundle.to_path_buf(), png, sort_time_millis)
 }
 
 pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
@@ -2049,7 +2060,7 @@ pub(crate) fn thumbnail_cache_dir() -> PathBuf {
     )
 }
 
-fn source_mtime_nanos(path: &Path) -> Option<u128> {
+pub(crate) fn source_mtime_nanos(path: &Path) -> Option<u128> {
     path.metadata()
         .ok()?
         .modified()

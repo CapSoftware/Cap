@@ -5,6 +5,7 @@
 //! folder; now a frame only looks numbers up.
 
 use std::{
+    borrow::Borrow,
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
@@ -66,8 +67,8 @@ impl Membership {
 }
 
 /// Every sidebar count in one pass over the items.
-pub fn counts(
-    items: &[Item],
+pub fn counts<T: Borrow<Item>>(
+    items: &[T],
     folders: &[Folder],
     smart: &HashMap<String, Vec<u32>>,
     membership: &Membership,
@@ -76,6 +77,7 @@ pub fn counts(
     let known: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
     let mut by_folder: HashMap<&str, usize> = HashMap::new();
     for item in items {
+        let item = item.borrow();
         if item.trashed {
             *out.entry(Section::Trash).or_default() += 1;
             continue;

@@ -1,17 +1,19 @@
 //! Building the item list from disk, off the main thread.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cap_meetings::apps::{self, AppInfo, AppKind};
 use cap_meetings::library::{DocKind, DocMeta, Folder, Library, MeetingDetails};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use serde::Deserialize;
 
 use super::items::{EventFacts, Item, ItemFacts, ItemKey, ItemKind, sort_newest_first};
 use super::visuals;
 
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
-    pub items: Vec<Item>,
+    pub items: Vec<Arc<Item>>,
     pub folders: Vec<Folder>,
     /// The notes library opened and its folder list was read, so `folders`
     /// is the whole truth. False means "unknown", never "none".
@@ -29,28 +31,24 @@ pub struct Scan {
 /// not change on disk give the same one. Worked out with the scan, off the
 /// main thread.
 pub fn fingerprint(scan: &Scan) -> u64 {
-    use std::hash::Hasher as _;
-    struct Hasher(std::collections::hash_map::DefaultHasher);
-    impl std::fmt::Write for Hasher {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            self.0.write(s.as_bytes());
-            Ok(())
-        }
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for item in &scan.items {
+        item.hash_facts(&mut hasher);
     }
-    let mut hasher = Hasher(Default::default());
-    let _ = std::fmt::Write::write_fmt(
-        &mut hasher,
-        format_args!(
-            "{:?}{:?}{}{:?}",
-            scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs
-        ),
-    );
-    std::hash::Hash::hash(&scan.thumb_versions, &mut hasher.0);
-    std::hash::Hash::hash(&scan.uploads, &mut hasher.0);
-    hasher.0.finish()
+    if let Ok(folders) = serde_json::to_vec(&scan.folders) {
+        folders.hash(&mut hasher);
+    } else {
+        scan.folders.len().hash(&mut hasher);
+    }
+    scan.folders_loaded.hash(&mut hasher);
+    scan.visual_jobs.hash(&mut hasher);
+    scan.thumb_versions.hash(&mut hasher);
+    scan.uploads.hash(&mut hasher);
+    hasher.finish()
 }
 
-fn millis_to_utc(ms: f64) -> DateTime<Utc> {
+pub(crate) fn millis_to_utc(ms: f64) -> DateTime<Utc> {
     Utc.timestamp_millis_opt(ms as i64)
         .single()
         .unwrap_or_else(Utc::now)
@@ -128,32 +126,144 @@ const NOTE_EXCERPT_MAX_FILE: u64 = 256 * 1024;
 const NOTE_EXCERPT_CHARS: usize = 220;
 
 /// The first lines of a note, as one line of text: headings and blocks
-/// joined, cut on a word.
+/// joined, cut on a word. Stops reading as soon as the card's 220 characters
+/// are fixed instead of deserializing and normalizing the whole document.
 pub fn note_excerpt(json: &str) -> Option<String> {
-    let doc = cap_notes::Document::from_json(json).ok()?;
-    let mut text = String::new();
-    for block in &doc.blocks {
-        let line = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.is_empty() {
-            continue;
-        }
-        if !text.is_empty() {
-            text.push_str(" \u{00b7} ");
-        }
-        text.push_str(&line);
-        if text.chars().count() > NOTE_EXCERPT_CHARS {
-            break;
+    let mut de = serde_json::Deserializer::from_str(json);
+    let doc = <StreamedDocument as serde::Deserialize>::deserialize(&mut de).ok()?;
+    doc.excerpt.finish()
+}
+
+struct ExcerptBuilder {
+    text: String,
+    chars: usize,
+    done: bool,
+}
+
+impl ExcerptBuilder {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            chars: 0,
+            done: false,
         }
     }
-    if text.is_empty() {
-        return None;
+
+    fn push_block(&mut self, raw: &str) {
+        let mut first = true;
+        for word in raw.split_whitespace() {
+            if self.done {
+                return;
+            }
+            if first {
+                if !self.text.is_empty() {
+                    self.text.push_str(" \u{00b7} ");
+                    self.chars += 3;
+                }
+                first = false;
+            } else {
+                self.text.push(' ');
+                self.chars += 1;
+            }
+            self.text.push_str(word);
+            self.chars += word.chars().count();
+            if self.chars > NOTE_EXCERPT_CHARS {
+                self.done = true;
+            }
+        }
     }
-    if text.chars().count() <= NOTE_EXCERPT_CHARS {
-        return Some(text);
+
+    fn finish(self) -> Option<String> {
+        if self.text.is_empty() {
+            return None;
+        }
+        if self.chars <= NOTE_EXCERPT_CHARS {
+            return Some(self.text);
+        }
+        let cut: String = self.text.chars().take(NOTE_EXCERPT_CHARS).collect();
+        let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+        Some(format!("{}\u{2026}", cut.trim_end()))
     }
-    let cut: String = text.chars().take(NOTE_EXCERPT_CHARS).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    Some(format!("{}\u{2026}", cut.trim_end()))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StreamedBlock {
+    kind: serde_json::Value,
+    text: String,
+}
+
+impl StreamedBlock {
+    fn is_rule(&self) -> bool {
+        match &self.kind {
+            serde_json::Value::String(tag) => tag == "rule",
+            serde_json::Value::Object(fields) => {
+                fields.get("type").and_then(serde_json::Value::as_str) == Some("rule")
+            }
+            _ => false,
+        }
+    }
+}
+
+struct StreamedDocument {
+    excerpt: ExcerptBuilder,
+}
+
+impl<'de> serde::Deserialize<'de> for StreamedDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DocVisitor;
+        impl<'de> serde::de::Visitor<'de> for DocVisitor {
+            type Value = StreamedDocument;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a notes document")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut excerpt = ExcerptBuilder::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "blocks" && !excerpt.done {
+                        map.next_value_seed(BlocksSeed(&mut excerpt))?;
+                        if excerpt.done {
+                            break;
+                        }
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(StreamedDocument { excerpt })
+            }
+        }
+        deserializer.deserialize_map(DocVisitor)
+    }
+}
+
+struct BlocksSeed<'a>(&'a mut ExcerptBuilder);
+
+impl<'de> serde::de::DeserializeSeed<'de> for BlocksSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct BlocksVisitor<'a>(&'a mut ExcerptBuilder);
+        impl<'de> serde::de::Visitor<'de> for BlocksVisitor<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("blocks")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while !self.0.done {
+                    let Some(block) = seq.next_element::<StreamedBlock>()? else {
+                        break;
+                    };
+                    if !block.is_rule() {
+                        self.0.push_block(&block.text);
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_seq(BlocksVisitor(self.0))
+    }
 }
 
 /// The app the meeting ran in, for its icon. A call in a browser counts as
@@ -226,116 +336,27 @@ pub fn read_folders_once<E>(read: impl FnOnce() -> Result<Vec<Folder>, E>) -> (V
 /// Everything on disk. Each source is read independently: one failing (a
 /// missing notes library, an unreadable recordings folder) leaves the others.
 pub fn scan(library: Option<Library>) -> Scan {
-    let mut items = Vec::new();
-    let mut visual_jobs = Vec::new();
-    let mut thumb_versions = Vec::new();
-    let mut uploads = std::collections::BTreeMap::new();
-    for rec in crate::library::list_recordings() {
-        if rec.mode == crate::library::RecordingMode::Instant
-            && let Some(loss) = rec
-                .status
-                .error()
-                .and_then(crate::instant_integrity::Loss::from_message)
-        {
-            uploads.insert(rec.path.clone(), loss.local_warning());
-        } else if let Some(upload) = &rec.upload
-            && upload.label() != crate::i18n::tr::upload::status::uploaded()
-        {
-            let note = upload.last_error.as_deref().map_or_else(
-                || upload.label().to_string(),
-                crate::i18n::messages::localize,
-            );
-            uploads.insert(rec.path.clone(), note);
-        }
-        let at = millis_to_utc(rec.sort_time_millis);
-        // The listing's own version is the mtime alone; a preview rewritten
-        // with its mtime kept still changes length.
-        if let Some(path) = &rec.thumbnail
-            && let Some(version) = crate::library::source_version(path)
-        {
-            thumb_versions.push((path.clone(), version));
-        }
-        visual_jobs.push(visuals::recording_job(
-            ItemKey::Path(rec.path.clone()),
-            rec.path.clone(),
-            rec.thumbnail.is_some() || rec.audio_only,
-        ));
-        items.push(Item::new(
-            ItemKey::Path(rec.path.clone()),
-            ItemKind::Recording,
-            rec.pretty_name.clone(),
-            at,
-            ItemFacts {
-                thumbnail: rec.thumbnail.clone(),
-                recording_mode: Some(rec.mode),
-                ..Default::default()
-            },
-        ));
-    }
-    for shot in crate::library::list_screenshots() {
-        if let Some(version) = shot.thumbnail_version {
-            let picture = shot.thumbnail.as_ref().unwrap_or(&shot.path);
-            thumb_versions.push((picture.clone(), version));
-        }
-
-        items.push(Item::new(
-            ItemKey::Path(shot.bundle.clone()),
-            ItemKind::Screenshot,
-            shot.pretty_name.clone(),
-            millis_to_utc(shot.sort_time_millis),
-            ItemFacts {
-                // Never the capture itself in place of an edit still being
-                // drawn again: that would show what the edit redacts.
-                thumbnail: shot
-                    .thumbnail
-                    .clone()
-                    .or_else(|| crate::screenshot_canvas::output::display_image(&shot.bundle)),
-                ..Default::default()
-            },
-        ));
-    }
-    let mut folders = Vec::new();
-    let mut folders_loaded = false;
-    if let Some(library) = library.as_ref() {
-        let snapshot = crate::meetings_ui::documents::store::load_snapshot(library);
-        for meta in snapshot.docs.iter().chain(snapshot.trashed.iter()) {
-            let item = doc_item(Some(library), meta);
-            if let Some(meeting) = meta.meeting.as_ref()
-                && let Ok(dir) = library.doc_dir(&meta.id)
-                && let Some(job) = visuals::meeting_job(
-                    item.key.clone(),
-                    dir,
-                    meeting,
-                    item.excerpt.is_none() && meeting.transcript_chars > 0,
-                )
-            {
-                visual_jobs.push(job);
-            }
-            items.push(item);
-        }
-        // One read of the folder list feeds both the list and whether it is
-        // the whole truth. (`load_snapshot` reads it leniently: an error there
-        // looks like "no folders", which must never drive pruning.)
-        (folders, folders_loaded) = read_folders_once(|| library.folders());
-    }
-    let mut seed_visuals = Default::default();
+    let mut scan = super::catalog::scan(library, &super::catalog::default_path());
     if let Some(seed) = seed_from_env() {
-        items.extend(seed.items);
-        seed_visuals = seed.seed_visuals;
-        if folders.is_empty() {
-            folders = seed.folders;
-        }
+        scan.items.extend(seed.items);
+        scan.folders = if scan.folders.is_empty() {
+            seed.folders
+        } else {
+            std::mem::take(&mut scan.folders)
+        };
+        scan.seed_visuals = seed.seed_visuals;
+        sort_newest_first(&mut scan.items);
     }
-    sort_newest_first(&mut items);
-    Scan {
-        items,
-        folders,
-        folders_loaded,
-        visual_jobs,
-        seed_visuals,
-        thumb_versions,
-        uploads,
+    scan
+}
+
+/// The last catalog snapshot, rebuilt into a scan without validating it
+/// against disk. The caller swaps in the validated scan when it lands.
+pub fn warm_scan(library: Option<Library>) -> Option<Scan> {
+    if std::env::var_os("CAP_GPUI_LIBRARY_SEED").is_some() {
+        return None;
     }
+    super::catalog::warm(library, &super::catalog::default_path())
 }
 
 /// `CAP_GPUI_LIBRARY_SEED=<count>`: a made-up library for screenshots and
@@ -577,7 +598,7 @@ pub fn seed(count: usize, images: &[PathBuf], now: DateTime<Utc>) -> Scan {
                 },
             );
         }
-        items.push(item);
+        items.push(Arc::new(item));
     }
     Scan {
         items,
@@ -671,16 +692,88 @@ mod tests {
     }
 
     #[test]
+    fn streamed_excerpt_matches_parsing_the_whole_document() {
+        let docs = [
+            cap_notes::Document::from_markdown(
+                "# Heading\n\nFirst block with a lot of words that goes past the card limit and needs cutting on a word boundary somewhere near the end of the line.\n\nSecond block.",
+            )
+            .to_json(),
+            cap_notes::Document::from_markdown("Short one.\n\nShort two.\n\nShort three.").to_json(),
+            cap_notes::Document::from_markdown(&"word ".repeat(120)).to_json(),
+            serde_json::json!({
+                "schema": 1,
+                "kind": "doc",
+                "blocks": [
+                    {"id": 1, "kind": {"type": "paragraph"}, "text": "Before rule"},
+                    {"id": 2, "kind": {"type": "rule"}, "text": "rule text is cleared"},
+                    {"id": 3, "kind": {"type": "code", "language": "rs"}, "text": "line one\nline two"},
+                    {"id": 4, "kind": {"type": "paragraph"}, "text": "\n  spaced   words  \n"},
+                ]
+            })
+            .to_string(),
+            serde_json::json!({
+                "schema": 1,
+                "kind": "doc",
+                "blocks": [
+                    {"id": 1, "kind": "rule", "text": "cleared"},
+                    {"id": 2, "kind": "paragraph", "text": ""},
+                ]
+            })
+            .to_string(),
+            "{}".to_string(),
+            "not json".to_string(),
+        ];
+        for json in docs {
+            let expected = cap_notes::Document::from_json(&json)
+                .ok()
+                .map(|doc| {
+                    let mut text = String::new();
+                    for block in &doc.blocks {
+                        let line = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if !text.is_empty() {
+                            text.push_str(" \u{00b7} ");
+                        }
+                        text.push_str(&line);
+                        if text.chars().count() > NOTE_EXCERPT_CHARS {
+                            break;
+                        }
+                    }
+                    if text.is_empty() {
+                        return None;
+                    }
+                    if text.chars().count() <= NOTE_EXCERPT_CHARS {
+                        return Some(text);
+                    }
+                    let cut: String = text.chars().take(NOTE_EXCERPT_CHARS).collect();
+                    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+                    Some(format!("{}\u{2026}", cut.trim_end()))
+                })
+                .flatten();
+            assert_eq!(note_excerpt(&json), expected, "{json}");
+            if json.starts_with('{') && !json.is_empty() {
+                if let Ok(doc) = cap_notes::Document::from_json(&json) {
+                    let mut changed = doc.to_json();
+                    changed.push_str("   ");
+                    assert_eq!(note_excerpt(&changed), expected, "trailing whitespace");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_rescan_of_an_unchanged_library_has_the_same_fingerprint() {
         let at = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
         let scan = |title: &str, bundle: &str| Scan {
-            items: vec![Item::new(
+            items: vec![Arc::new(Item::new(
                 ItemKey::Path(bundle.into()),
                 ItemKind::Recording,
                 title,
                 at,
                 ItemFacts::default(),
-            )],
+            ))],
             visual_jobs: vec![visuals::recording_job(
                 ItemKey::Path(bundle.into()),
                 bundle.into(),

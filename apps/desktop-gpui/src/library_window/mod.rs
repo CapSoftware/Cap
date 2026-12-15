@@ -6,6 +6,7 @@ mod actions;
 #[doc(hidden)]
 pub mod app_icons;
 pub mod bench;
+pub mod catalog;
 pub mod index;
 pub mod items;
 pub mod load;
@@ -19,9 +20,11 @@ pub mod thumbs;
 pub mod visuals;
 
 use std::{
+    borrow::Borrow,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -379,6 +382,8 @@ pub struct LibraryWindow {
     file: store::LibraryFile,
     outcome: store::LoadOutcome,
     smart_members: HashMap<String, Vec<u32>>,
+    smart_compiled: Vec<(String, rules::Compiled)>,
+    scan_index: HashMap<ItemKey, u32>,
     membership: index::Membership,
     sidebar: Entity<sidebar::SidebarView>,
     counts: HashMap<Section, usize>,
@@ -428,6 +433,8 @@ pub struct LibraryWindow {
     /// Kept across scans so a rescan puts them straight back on the new
     /// items instead of flashing the bare tiles.
     visuals: HashMap<ItemKey, visuals::Visual>,
+    pending_visuals: HashMap<ItemKey, visuals::Visual>,
+    visuals_flush_task: Option<Task<()>>,
     visuals_task: Option<Task<()>>,
     wave_images: std::cell::RefCell<visuals::WaveImages>,
     _subscriptions: Vec<Subscription>,
@@ -675,9 +682,10 @@ fn open_new(cx: &mut App) -> bool {
     {
         handle
             .update(cx, |root, _, cx| {
-                root._subscriptions.push(cx.observe(&main_entity, |_, _, cx| {
-                    clear_hid_main_if_main_shown(cx);
-                }));
+                root._subscriptions
+                    .push(cx.observe(&main_entity, |_, _, cx| {
+                        clear_hid_main_if_main_shown(cx);
+                    }));
             })
             .ok();
     }
@@ -842,39 +850,41 @@ fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Op
     (next != index).then(|| sections[next].clone())
 }
 
-fn section_item_indexes(
-    items: &[Item],
+fn section_item_indexes<T: Borrow<Item>>(
+    items: &[T],
     section: &Section,
     recording_filter: RecordingModeFilter,
     membership: &index::Membership,
     smart_members: &HashMap<String, Vec<u32>>,
 ) -> Vec<u32> {
-    let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].trashed);
+    let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].borrow().trashed);
     match section {
         Section::Home => all().collect(),
         Section::Kind(kind) => all()
             .filter(|i| {
-                let item = &items[*i as usize];
+                let item = items[*i as usize].borrow();
                 kind.holds(item.kind)
                     && (*kind != KindView::Recordings
                         || recording_filter.matches(item.recording_mode))
             })
             .collect(),
-        Section::Pinned => all().filter(|i| items[*i as usize].pinned).collect(),
+        Section::Pinned => all()
+            .filter(|i| items[*i as usize].borrow().pinned)
+            .collect(),
         Section::Folder(id) => all()
-            .filter(|i| membership.holds(id, &items[*i as usize]))
+            .filter(|i| membership.holds(id, items[*i as usize].borrow()))
             .collect(),
         Section::Smart(id) => smart_members.get(id).cloned().unwrap_or_default(),
         Section::Trash => (0..items.len() as u32)
-            .filter(|i| items[*i as usize].trashed)
+            .filter(|i| items[*i as usize].borrow().trashed)
             .collect(),
     }
 }
 
-fn filter_visible(items: &[Item], indexes: Vec<u32>, folded_query: &str) -> Vec<u32> {
+fn filter_visible<T: Borrow<Item>>(items: &[T], indexes: Vec<u32>, folded_query: &str) -> Vec<u32> {
     indexes
         .into_iter()
-        .filter(|i| items[*i as usize].matches_query(folded_query))
+        .filter(|i| items[*i as usize].borrow().matches_query(folded_query))
         .collect()
 }
 
@@ -901,14 +911,12 @@ fn empty_state(
                 tr::settings::recordings::empty::instant_matching(),
                 tr::library::no_matches_body(),
             ),
-            (RecordingModeFilter::All, true) => (
-                tr::library::no_matches(),
-                tr::library::no_matches_body(),
-            ),
-            (RecordingModeFilter::All, false) => (
-                tr::library::nothing_yet(),
-                tr::library::nothing_yet_body(),
-            ),
+            (RecordingModeFilter::All, true) => {
+                (tr::library::no_matches(), tr::library::no_matches_body())
+            }
+            (RecordingModeFilter::All, false) => {
+                (tr::library::nothing_yet(), tr::library::nothing_yet_body())
+            }
         }
     } else if has_query {
         (tr::library::no_matches(), tr::library::no_matches_body())
@@ -941,6 +949,8 @@ impl LibraryWindow {
         });
         let dir = crate::store::app_data_dir();
         let loaded = store::load(&dir);
+        let warm_library = crate::meetings_ui::documents::store::library(cx);
+        let warm = load::warm_scan(warm_library);
         let sidebar = cx.new(|_| {
             sidebar::SidebarView::new(sidebar::Model {
                 rows: Vec::new(),
@@ -983,14 +993,16 @@ impl LibraryWindow {
                     .try_global::<crate::app_windows::AppWindows>()
                     .map(|windows| windows.main_hidden_by_app);
                 if let Some(main_hidden_by_app) = main_hidden_by_app
-                    && cx.try_global::<LibraryMainRestore>().is_some_and(|restore| {
-                        restore.hid_main
-                            && should_clear_library_hid_main(
-                                window.is_window_active(),
-                                main_hidden_by_app,
-                                restore.hide_settled,
-                            )
-                    })
+                    && cx
+                        .try_global::<LibraryMainRestore>()
+                        .is_some_and(|restore| {
+                            restore.hid_main
+                                && should_clear_library_hid_main(
+                                    window.is_window_active(),
+                                    main_hidden_by_app,
+                                    restore.hide_settled,
+                                )
+                        })
                 {
                     cx.global_mut::<LibraryMainRestore>().hid_main = false;
                 }
@@ -1045,6 +1057,8 @@ impl LibraryWindow {
             file: loaded.file,
             outcome: loaded.outcome,
             smart_members: HashMap::new(),
+            smart_compiled: Vec::new(),
+            scan_index: HashMap::new(),
             membership: index::Membership::default(),
             sidebar: sidebar.clone(),
             counts: HashMap::new(),
@@ -1078,10 +1092,19 @@ impl LibraryWindow {
             list_scroll: gpui::UniformListScrollHandle::new(),
             grid_scroll: gpui::UniformListScrollHandle::new(),
             visuals: HashMap::new(),
+            pending_visuals: HashMap::new(),
+            visuals_flush_task: None,
             visuals_task: None,
             wave_images: Default::default(),
             _subscriptions: subscriptions,
         };
+        if let Some(warm_scan) = warm {
+            let print = load::fingerprint(&warm_scan);
+            this.scan_print = Some(print);
+            this.scan = Rc::new(warm_scan);
+            this.rebuild_scan_index();
+            this.reevaluate(cx);
+        }
         this.reload(cx);
         this.ensure_demo_smart_folders(cx);
         this
@@ -1143,8 +1166,9 @@ impl LibraryWindow {
                     this.thumbs.set_versions(versions);
                     this.scan_print = Some(print);
                     this.visuals.extend(std::mem::take(&mut scan.seed_visuals));
-                    visuals::apply(&mut scan.items, &this.visuals, &HashMap::new());
+                    visuals::apply_arc(&mut scan.items, &this.visuals, &HashMap::new());
                     this.scan = Rc::new(scan);
+                    this.rebuild_scan_index();
                 }
                 this.load_visuals(jobs, cx);
                 if plan.reevaluate {
@@ -1256,13 +1280,46 @@ impl LibraryWindow {
             return;
         }
         drop(current);
-        let Some(items) = with_people(&self.scan.items, names) else {
+        let changed: Vec<(u32, String)> = self
+            .scan
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| match &item.key {
+                ItemKey::Doc(id) => names
+                    .get(id)
+                    .filter(|found| item.heard_differs(found))
+                    .map(|_| (index as u32, id.clone())),
+                ItemKey::Path(_) => None,
+            })
+            .collect();
+        if changed.is_empty() {
             return;
-        };
-        let mut next = (*self.scan).clone();
-        next.items = items;
-        self.scan = Rc::new(next);
-        self.reevaluate(cx);
+        }
+        if Rc::get_mut(&mut self.scan).is_none() {
+            let next = (*self.scan).clone();
+            self.scan = Rc::new(next);
+        }
+        if let Some(scan) = Rc::get_mut(&mut self.scan) {
+            for (index, id) in &changed {
+                if let Some(found) = names.get(id) {
+                    let item = Arc::make_mut(&mut scan.items[*index as usize]);
+                    item.set_heard(found);
+                }
+            }
+        }
+        let indexes: Vec<u32> = changed.iter().map(|(index, _)| *index).collect();
+        self.apply_changed_items(&indexes, true, cx);
+    }
+
+    fn rebuild_scan_index(&mut self) {
+        self.scan_index = self
+            .scan
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.key.clone(), index as u32))
+            .collect();
     }
 
     fn load_up_next(&mut self, cx: &mut Context<Self>) {
@@ -1334,7 +1391,7 @@ impl LibraryWindow {
                 .await;
             let hits = known.len();
             if this
-                .update(cx, |this, cx| this.merge_visuals(known, cx))
+                .update(cx, |this, cx| this.queue_visuals(known, cx))
                 .is_err()
             {
                 return;
@@ -1361,7 +1418,7 @@ impl LibraryWindow {
                         .collect();
                     done.extend(batch);
                     if this
-                        .update(cx, |this, cx| this.merge_visuals(found, cx))
+                        .update(cx, |this, cx| this.queue_visuals(found, cx))
                         .is_err()
                     {
                         return;
@@ -1379,10 +1436,35 @@ impl LibraryWindow {
         }));
     }
 
-    fn merge_visuals(&mut self, found: HashMap<ItemKey, visuals::Visual>, cx: &mut Context<Self>) {
-        let merging = Instant::now();
+    fn queue_visuals(&mut self, found: HashMap<ItemKey, visuals::Visual>, cx: &mut Context<Self>) {
+        if found.is_empty() {
+            return;
+        }
+        self.pending_visuals.extend(found);
+        if self.visuals_flush_task.is_some() {
+            return;
+        }
+        self.visuals_flush_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(4))
+                .await;
+            this.update(cx, |this, cx| {
+                this.visuals_flush_task = None;
+                let found = std::mem::take(&mut this.pending_visuals);
+                let started = Instant::now();
+                this.merge_visuals_timed(found, cx);
+                this.bench_main_us += started.elapsed().as_secs_f64() * 1e6;
+            })
+            .ok();
+        }));
+    }
+
+    fn flush_visuals(&mut self, cx: &mut Context<Self>) {
+        self.visuals_flush_task = None;
+        let found = std::mem::take(&mut self.pending_visuals);
+        let started = Instant::now();
         self.merge_visuals_timed(found, cx);
-        self.bench_main_us += merging.elapsed().as_secs_f64() * 1e6;
+        self.bench_main_us += started.elapsed().as_secs_f64() * 1e6;
     }
 
     fn merge_visuals_timed(
@@ -1395,14 +1477,150 @@ impl LibraryWindow {
         if found.is_empty() {
             return;
         }
-        let mut next = (*self.scan).clone();
-        let changed = visuals::apply(&mut next.items, &found, &self.visuals);
-        self.visuals.extend(found);
-        if changed {
+        if Rc::get_mut(&mut self.scan).is_none() {
+            let next = (*self.scan).clone();
             self.scan = Rc::new(next);
-            self.reevaluate(cx);
+        }
+        let mut changed: Vec<u32> = Vec::new();
+        for (key, visual) in &found {
+            let Some(&index) = self.scan_index.get(key) else {
+                continue;
+            };
+            let previous = self.visuals.get(key);
+            let Some(scan) = Rc::get_mut(&mut self.scan) else {
+                break;
+            };
+            let item = Arc::make_mut(&mut scan.items[index as usize]);
+            if visuals::apply_one(item, visual, previous) {
+                changed.push(index);
+            }
+        }
+        self.visuals.extend(found);
+        if !changed.is_empty() {
+            changed.sort_unstable();
+            changed.dedup();
+            self.apply_changed_items(&changed, false, cx);
         }
         cx.notify();
+    }
+
+    fn apply_changed_items(
+        &mut self,
+        changed: &[u32],
+        search_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if changed.is_empty() {
+            return;
+        }
+        if self.evaluated_on != Some(today()) {
+            self.reevaluate(cx);
+            return;
+        }
+        let mut members = std::mem::take(&mut self.smart_members);
+        let affected = {
+            let holds = |id: &str, item: &Item| self.in_folder(id, item);
+            let ctx = EvalContext {
+                today: today(),
+                local_day: &crate::meetings_ui::documents::store::local_day,
+                in_folder: &holds,
+            };
+            rules::update_members(
+                &self.smart_compiled,
+                &self.scan.items,
+                &mut members,
+                changed,
+                &ctx,
+            )
+        };
+        self.smart_members = members;
+        for id in &affected {
+            let count = self.smart_members.get(id).map_or(0, Vec::len);
+            self.counts.insert(Section::Smart(id.clone()), count);
+        }
+        if self.editor.is_some() {
+            self.refresh_editor_count(cx);
+        }
+        self.update_visible_after_change(changed, &affected, search_changed);
+        cx.notify();
+    }
+
+    fn item_in_section(&self, index: u32, item: &Item) -> bool {
+        match &self.section {
+            Section::Home => !item.trashed,
+            Section::Kind(kind) => {
+                !item.trashed
+                    && kind.holds(item.kind)
+                    && (*kind != KindView::Recordings
+                        || self.recording_filter.matches(item.recording_mode))
+            }
+            Section::Pinned => !item.trashed && item.pinned,
+            Section::Folder(id) => !item.trashed && self.membership.holds(id, item),
+            Section::Smart(id) => self
+                .smart_members
+                .get(id)
+                .is_some_and(|members| members.binary_search(&index).is_ok()),
+            Section::Trash => item.trashed,
+        }
+    }
+
+    fn update_visible_after_change(
+        &mut self,
+        changed: &[u32],
+        affected: &[String],
+        search_changed: bool,
+    ) {
+        if let Section::Smart(id) = &self.section {
+            if affected.iter().any(|folder| folder == id) {
+                let indexes = self.smart_members.get(id).cloned().unwrap_or_default();
+                let visible = filter_visible(&self.scan.items, indexes, &self.query);
+                self.visible = Rc::new(visible);
+                return;
+            }
+            if !search_changed || self.query.is_empty() {
+                return;
+            }
+            let Some(members) = self.smart_members.get(id) else {
+                return;
+            };
+            let mut visible = (*self.visible).clone();
+            for &index in changed {
+                let in_folder = members.binary_search(&index).is_ok();
+                let show = in_folder
+                    && self
+                        .scan
+                        .items
+                        .get(index as usize)
+                        .is_some_and(|item| item.matches_query(&self.query));
+                match visible.binary_search(&index) {
+                    Ok(position) if !show => {
+                        visible.remove(position);
+                    }
+                    Err(position) if show => visible.insert(position, index),
+                    _ => {}
+                }
+            }
+            self.visible = Rc::new(visible);
+            return;
+        }
+        if !search_changed || self.query.is_empty() {
+            return;
+        }
+        let mut visible = (*self.visible).clone();
+        for &index in changed {
+            let Some(item) = self.scan.items.get(index as usize) else {
+                continue;
+            };
+            let show = self.item_in_section(index, item) && item.matches_query(&self.query);
+            match visible.binary_search(&index) {
+                Ok(position) if !show => {
+                    visible.remove(position);
+                }
+                Err(position) if show => visible.insert(position, index),
+                _ => {}
+            }
+        }
+        self.visible = Rc::new(visible);
     }
 
     /// Decodes the thumbnails the last render asked for, off the main thread,
@@ -1492,6 +1710,7 @@ impl LibraryWindow {
         self.evaluated_on = Some(today());
         self.membership = index::Membership::from_file(&self.file);
         let folders = self.file.smart_folders.clone();
+        self.smart_compiled = rules::compile_folders(&folders, today());
         let members = {
             let holds = |id: &str, item: &Item| self.in_folder(id, item);
             let ctx = EvalContext {
@@ -4529,6 +4748,7 @@ impl Render for LibraryWindow {
 /// smart folders under the old name, and names from a meeting's saved guests
 /// and attendees stay. `None` when nothing changes: after a rescan that
 /// found nothing new, nothing is copied.
+#[cfg(test)]
 fn with_people(items: &[Item], names: &HashMap<String, Vec<String>>) -> Option<Vec<Item>> {
     let heard = |item: &Item| match &item.key {
         items::ItemKey::Doc(id) => names.get(id),
@@ -4859,7 +5079,10 @@ mod save_tests {
                 LibraryKeyAction::SelectSection(section)
             );
         }
-        assert_eq!(library_key_action(&key("cmd-5"), mac), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(&key("cmd-5"), mac),
+            LibraryKeyAction::None
+        );
         assert_eq!(
             library_key_action(
                 &key("cmd-1"),
@@ -4890,10 +5113,7 @@ mod save_tests {
                 ..Default::default()
             };
             for digit in ["1", "2", "3", "4"] {
-                assert_eq!(
-                    library_key_action(&key(digit), ctx),
-                    LibraryKeyAction::None
-                );
+                assert_eq!(library_key_action(&key(digit), ctx), LibraryKeyAction::None);
             }
         }
     }
@@ -5014,7 +5234,10 @@ mod save_tests {
             ),
             LibraryKeyAction::None
         );
-        assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(&key("escape"), base),
+            LibraryKeyAction::None
+        );
     }
 
     #[test]

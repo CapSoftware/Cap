@@ -6,6 +6,7 @@
 //! byte and never matches, so an older build can open a newer file without
 //! losing anything.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -401,22 +402,27 @@ fn rule_matches(rule: &CompiledRule, item: &Item, cx: &EvalContext<'_>) -> bool 
     }
 }
 
+pub fn compile_folders(folders: &[SmartFolder], today: NaiveDate) -> Vec<(String, Compiled)> {
+    folders
+        .iter()
+        .map(|folder| (folder.id.clone(), folder.compile(today)))
+        .collect()
+}
+
 /// Counts and members for every smart folder in one pass over the items.
 /// Members are item indexes, newest first because items are.
-pub fn evaluate_all(
+pub fn evaluate_all<T: Borrow<Item>>(
     folders: &[SmartFolder],
-    items: &[Item],
+    items: &[T],
     cx: &EvalContext<'_>,
 ) -> HashMap<String, Vec<u32>> {
-    let compiled: Vec<(String, Compiled)> = folders
-        .iter()
-        .map(|f| (f.id.clone(), f.compile(cx.today)))
-        .collect();
+    let compiled = compile_folders(folders, cx.today);
     let mut out: HashMap<String, Vec<u32>> = compiled
         .iter()
         .map(|(id, _)| (id.clone(), Vec::new()))
         .collect();
     for (index, item) in items.iter().enumerate() {
+        let item = item.borrow();
         for (id, rules) in &compiled {
             if rules.matches(item, cx)
                 && let Some(members) = out.get_mut(id)
@@ -426,6 +432,44 @@ pub fn evaluate_all(
         }
     }
     out
+}
+
+/// Re-evaluates only the items whose facts changed, keeping each folder's
+/// member list sorted by item index. Returns the folders whose membership
+/// changed.
+pub fn update_members<T: Borrow<Item>>(
+    compiled: &[(String, Compiled)],
+    items: &[T],
+    members: &mut HashMap<String, Vec<u32>>,
+    changed: &[u32],
+    cx: &EvalContext<'_>,
+) -> Vec<String> {
+    let mut affected: Vec<String> = Vec::new();
+    for &index in changed {
+        let Some(item) = items.get(index as usize).map(Borrow::borrow) else {
+            continue;
+        };
+        for (id, rules) in compiled {
+            let matches = rules.matches(item, cx);
+            let list = members.entry(id.clone()).or_default();
+            match list.binary_search(&index) {
+                Ok(position) if !matches => {
+                    list.remove(position);
+                    if !affected.contains(id) {
+                        affected.push(id.clone());
+                    }
+                }
+                Err(position) if matches => {
+                    list.insert(position, index);
+                    if !affected.contains(id) {
+                        affected.push(id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    affected
 }
 
 #[cfg(test)]

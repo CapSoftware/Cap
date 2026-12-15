@@ -29,7 +29,7 @@ impl ItemKind {
 
 /// Stable identity across rescans: the doc id for notes, the bundle path for
 /// recordings and screenshots.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ItemKey {
     Doc(String),
     Path(PathBuf),
@@ -46,7 +46,7 @@ impl ItemKey {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub key: ItemKey,
     pub kind: ItemKind,
@@ -72,6 +72,7 @@ pub struct Item {
     /// A short line of body text for note cards.
     pub excerpt: Option<String>,
     /// The meeting app, when Cap knows it: its icon is read from the system.
+    #[serde(skip)]
     pub meeting_app: Option<&'static AppInfo>,
     /// The calendar event the note was taken for. Boxed: every smart folder
     /// and search walks all items, so the item stays small.
@@ -80,7 +81,7 @@ pub struct Item {
 }
 
 /// What a calendar note shows of its event.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventFacts {
     pub start: DateTime<Utc>,
     pub end: Option<DateTime<Utc>>,
@@ -92,7 +93,7 @@ pub struct EventFacts {
 /// A search keystroke walks every item, so each item's text is one
 /// allocation read by one `contains`. Folded parts never hold a NUL, so no
 /// match can run from one part into the next.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub(crate) struct Folded {
     text: String,
     title_end: u32,
@@ -285,6 +286,38 @@ impl Item {
         self.folded.app()
     }
 
+    pub(crate) fn hash_facts(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash as _;
+        self.key.hash(hasher);
+        self.kind.hash(hasher);
+        self.title.hash(hasher);
+        self.at.hash(hasher);
+        self.duration_ms.hash(hasher);
+        self.recording_mode.hash(hasher);
+        self.people.hash(hasher);
+        self.app.hash(hasher);
+        (
+            self.has_transcript,
+            self.has_summary,
+            self.has_notes,
+            self.pinned,
+            self.trashed,
+            self.damaged,
+        )
+            .hash(hasher);
+        self.notes_folder.hash(hasher);
+        self.thumbnail.hash(hasher);
+        self.excerpt.hash(hasher);
+        self.meeting_app
+            .map(|app| app as *const AppInfo as usize)
+            .hash(hasher);
+        self.event
+            .as_deref()
+            .map(|e| (e.start, e.end, e.calendar.clone()))
+            .hash(hasher);
+        self.folded.hash(hasher);
+    }
+
     /// Whether a search query (already folded) finds this item: title,
     /// people or app.
     pub fn matches_query(&self, folded_query: &str) -> bool {
@@ -296,7 +329,7 @@ impl Item {
 }
 
 /// Newest first, ties broken by key so the order never flickers.
-pub fn sort_newest_first(items: &mut [Item]) {
+pub fn sort_newest_first(items: &mut [std::sync::Arc<Item>]) {
     items.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.key.cmp(&b.key)));
 }
 
