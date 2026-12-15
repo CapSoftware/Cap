@@ -3266,6 +3266,7 @@ fn bench_cleanup_render_5k_lines() {
         (fillers.len(), counts, listed.len(), pauses.len(), saved)
     };
 
+    let ignored: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let first_started = Instant::now();
     let fresh = fresh_render(&doc, &edl, Some(&energy), longer_than, keep, &ignored);
     let fresh_time = first_started.elapsed();
@@ -3399,7 +3400,6 @@ fn bench_cleanup_render_many_cuts() {
     let report = apply_source_cuts(timeline_mut(&mut project), &durations, &word_cuts);
     assert!(report.applied >= 390, "{report:?}");
     let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    let ignored = std::collections::HashSet::new();
     let longer_than = 1.0;
     let keep = 0.5;
     println!(
