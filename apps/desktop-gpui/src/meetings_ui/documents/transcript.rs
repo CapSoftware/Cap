@@ -211,9 +211,9 @@ pub fn build_rows(
     self_name: Option<&str>,
     hidden: &HashSet<String>,
 ) -> Vec<TRow> {
+    let colours = SpeakerColours::new(transcript, self_name);
     let filtered = filtered_transcript(transcript, hidden);
     let transcript = filtered.as_ref().unwrap_or(transcript);
-    let colours = SpeakerColours::new(transcript, self_name);
     let mut rows = Vec::new();
     let mut last_minute = None;
     transcript.visit_turns(|turn| {
