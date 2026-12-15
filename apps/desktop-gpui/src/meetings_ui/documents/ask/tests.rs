@@ -39,6 +39,67 @@ fn draft_panel(cx: &mut TestAppContext) -> (Entity<super::AskPanel>, &mut Visual
     (ask, cx)
 }
 
+const LONG_ANSWER: &str = "### Action items\n\nThe team agreed that **Ana** ships the onboarding designs by Thursday and Ben follows up with legal about the contract. Sam sends the copy after review.\n\n- Ana owns the rollout checklist and the launch note for the team, which is quite a long line that has to wrap at the panel width.\n  - Nested item with more words to wrap around the narrow column.\n- Ben confirms the legal wording before Friday afternoon.\n\n- https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+struct AnswerHeightHost {
+    ask: Entity<super::AskPanel>,
+    palette: Palette,
+    doc: super::AnswerDoc,
+}
+
+impl gpui::Render for AnswerHeightHost {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div, px};
+        let (reference, _) = super::render_doc(&self.doc, &self.palette, None);
+        div()
+            .flex()
+            .size_full()
+            .child(div().w(px(400.)).child(self.ask.clone()))
+            .child(
+                div()
+                    .w(px(400.))
+                    .pl(px(14.))
+                    .pr(px(34.))
+                    .text_size(px(13.5))
+                    .line_height(px(20.))
+                    .text_color(self.palette.text)
+                    .child(
+                        div()
+                            .debug_selector(|| "ref-answer".into())
+                            .child(reference),
+                    ),
+            )
+    }
+}
+
+#[gpui::test]
+fn rendered_answer_height_matches_the_reference_doc(cx: &mut TestAppContext) {
+    let palette = Palette::new(&Theme::light());
+    let links = draft_links();
+    for (text, links) in [(DRAFT, Some(links)), (LONG_ANSWER, None)] {
+        let doc = super::answer_doc(text, links.as_ref());
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ask = cx.new(|cx| super::AskPanel::new(palette, window, cx));
+            AnswerHeightHost { ask, palette, doc }
+        });
+        let ask = host.read_with(cx, |h, _| h.ask.clone());
+        ask.update(cx, |a, cx| a.answered("Draft it", text, links, cx));
+        cx.run_until_parked();
+        let rendered = cx
+            .debug_bounds("ask-answer-0")
+            .expect("Ask answer is drawn");
+        let reference = cx.debug_bounds("ref-answer").expect("reference is drawn");
+        assert_eq!(
+            rendered.size.height, reference.size.height,
+            "custom answer layout matches StyledText wrapping for {text:?}"
+        );
+    }
+}
+
 fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
@@ -71,7 +132,11 @@ fn a_selected_answer_copies_its_words_without_the_times() {
     let from = Pos::new(2, line.find("designs").unwrap());
     let to = Pos::new(2, line.find("Ben").unwrap() + 3);
     assert_eq!(doc.text(from..to), "designs. Ben");
-    assert_eq!(doc.text(to..from), "designs. Ben", "a backwards drag copies the same");
+    assert_eq!(
+        doc.text(to..from),
+        "designs. Ben",
+        "a backwards drag copies the same"
+    );
 
     let word = doc.word_at(Pos::new(1, 11));
     assert_eq!(doc.text(word), "thanks", "a double click takes the word");
@@ -81,7 +146,11 @@ fn a_selected_answer_copies_its_words_without_the_times() {
         Pos::new(2, stamp.start)..Pos::new(2, stamp.end),
         "a double click on a time takes the whole time"
     );
-    assert_eq!(doc.text(doc.block_range(3)), "- Sam sends the copy.", "a triple click");
+    assert_eq!(
+        doc.text(doc.block_range(3)),
+        "- Sam sends the copy.",
+        "a triple click"
+    );
 
     let across = Pos::new(1, doc.blocks[1].text.find("today").unwrap())..Pos::new(3, 3);
     assert_eq!(
@@ -105,11 +174,19 @@ fn the_copy_button_copies_the_answer_and_says_copied_for_a_moment(cx: &mut TestA
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(clipboard_text(cx).as_deref(), Some(DRAFT_PLAIN));
-    assert_eq!(ask.read_with(cx, |a, _| a.copied()), Some(0), "it says Copied");
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.copied()),
+        Some(0),
+        "it says Copied"
+    );
     let later = std::time::Duration::from_millis(1700);
     cx.executor().advance_clock(later);
     cx.run_until_parked();
-    assert_eq!(ask.read_with(cx, |a, _| a.copied()), None, "then Copy again");
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.copied()),
+        None,
+        "then Copy again"
+    );
 }
 
 #[gpui::test]
@@ -133,7 +210,10 @@ fn copy_keys_copy_the_selection_and_select_all_takes_the_answer(cx: &mut TestApp
     assert_eq!(clipboard_text(cx).as_deref(), Some("designs. Ben"));
 
     cx.simulate_keystrokes("secondary-a");
-    assert_eq!(ask.read_with(cx, |a, _| a.selected_text()).as_deref(), Some(DRAFT_PLAIN));
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.selected_text()).as_deref(),
+        Some(DRAFT_PLAIN)
+    );
     cx.simulate_keystrokes("secondary-c");
     assert_eq!(clipboard_text(cx).as_deref(), Some(DRAFT_PLAIN));
 }
@@ -170,12 +250,22 @@ fn a_click_on_a_time_shows_its_lines_and_a_drag_across_it_selects(cx: &mut TestA
     events.borrow_mut().clear();
     ask.update(cx, |a, cx| {
         a.press(0, press_at(on_time, 100.), cx);
-        a.drag_to(Pos::new(2, line.text.len()), gpui::point(gpui::px(180.), gpui::px(10.)), cx);
+        a.drag_to(
+            Pos::new(2, line.text.len()),
+            gpui::point(gpui::px(180.), gpui::px(10.)),
+            cx,
+        );
         a.release(cx);
     });
     cx.run_until_parked();
-    assert!(events.borrow().is_empty(), "a drag never jumps to the lines");
-    assert_eq!(ask.read_with(cx, |a, _| a.selected_text()).as_deref(), Some(" Ben checks legal."));
+    assert!(
+        events.borrow().is_empty(),
+        "a drag never jumps to the lines"
+    );
+    assert_eq!(
+        ask.read_with(cx, |a, _| a.selected_text()).as_deref(),
+        Some(" Ben checks legal.")
+    );
 }
 
 struct AskHost {
@@ -216,7 +306,10 @@ fn escape_still_closes_ask_from_a_focused_answer(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("secondary-a");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(!ask.read_with(cx, |a, _| a.is_open()), "Escape still dismisses Ask");
+    assert!(
+        !ask.read_with(cx, |a, _| a.is_open()),
+        "Escape still dismisses Ask"
+    );
     assert_eq!(ask.read_with(cx, |a, _| a.selected_text()), None);
 }
 
@@ -383,8 +476,14 @@ fn software_renderers_keep_thinking_still() {
     };
     assert!(!stays_still(false, None));
     assert!(stays_still(true, None));
-    assert!(stays_still(false, Some(&specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)"))));
-    assert!(stays_still(false, Some(&specs(false, "Microsoft Basic Render Driver"))));
+    assert!(stays_still(
+        false,
+        Some(&specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)"))
+    ));
+    assert!(stays_still(
+        false,
+        Some(&specs(false, "Microsoft Basic Render Driver"))
+    ));
     assert!(!stays_still(false, Some(&specs(false, "Apple M3 Max"))));
 }
 
@@ -562,6 +661,14 @@ fn progress_shapes_only_the_changed_line_and_completed_exchanges_shape_zero(
         first.lines_shaped, 1,
         "only the streaming line shapes on its first frame"
     );
+    assert_eq!(
+        first.blocks_shaped, 1,
+        "only the streaming block lays out on its first frame"
+    );
+    assert_eq!(
+        first.answers_reused, 5,
+        "completed answers reuse their prepared blocks with no work"
+    );
 
     stats::reset();
     ask.update(cx, |a, cx| a.progress(" world", cx));
@@ -578,6 +685,14 @@ fn progress_shapes_only_the_changed_line_and_completed_exchanges_shape_zero(
     assert_eq!(
         appended.lines_shaped, 1,
         "only the changed last line reshapes"
+    );
+    assert_eq!(
+        appended.blocks_shaped, 1,
+        "only the changed last block lays out"
+    );
+    assert_eq!(
+        appended.answers_reused, 5,
+        "completed answers stay idle on every streaming frame"
     );
     assert_eq!(
         ask.read_with(cx, |a, _| a.thread.last().unwrap().answer.clone()),
@@ -597,6 +712,10 @@ fn progress_shapes_only_the_changed_line_and_completed_exchanges_shape_zero(
         ended.lines_shaped, 0,
         "finishing an unchanged line reshapes nothing"
     );
+    assert_eq!(
+        ended.blocks_shaped, 0,
+        "finishing an unchanged line lays out nothing"
+    );
 
     stats::reset();
     ask.update(cx, |a, cx| a.progress("- next", cx));
@@ -605,6 +724,10 @@ fn progress_shapes_only_the_changed_line_and_completed_exchanges_shape_zero(
     assert_eq!(next_line.answer_doc_calls, 0);
     assert_eq!(next_line.lines_parsed, 1, "only the new open line parses");
     assert_eq!(next_line.lines_shaped, 1, "only the new open line shapes");
+    assert_eq!(
+        next_line.blocks_shaped, 1,
+        "only the new open block lays out"
+    );
 }
 
 #[gpui::test]
@@ -734,7 +857,11 @@ fn bench_chunks(text: &str, chars_per_chunk: usize) -> Vec<String> {
 #[gpui::test]
 #[ignore]
 fn bench_ask_streaming_render(cx: &mut TestAppContext) {
-    use std::{hint::black_box, time::Instant};
+    use super::stats;
+    use std::{
+        hint::black_box,
+        time::{Duration, Instant},
+    };
     let script = bench_script();
     let chunks = bench_chunks(&script, 4);
     println!(
@@ -744,6 +871,7 @@ fn bench_ask_streaming_render(cx: &mut TestAppContext) {
     );
     for prior in [0usize, 5] {
         let (ask, cx) = ask_panel(cx);
+        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
         ask.update(cx, |a, cx| {
             for k in 0..prior {
                 a.answered(&format!("Earlier question {k}"), &script, None, cx);
@@ -751,27 +879,40 @@ fn bench_ask_streaming_render(cx: &mut TestAppContext) {
             a.waiting("What did we decide?", cx);
         });
         cx.run_until_parked();
+        stats::reset();
         let chunks_len = chunks.len() as u32;
-        let wall_start = Instant::now();
-        let mut total = std::time::Duration::ZERO;
+        let mut total = Duration::ZERO;
+        let mut max_frame = Duration::ZERO;
         for chunk in &chunks {
             let started = Instant::now();
-            ask.update(cx, |a, cx| {
-                a.progress(chunk, cx);
-                for i in 0..a.thread.len() {
-                    black_box(a.render_selectable(i, cx));
-                }
-            });
-            total += started.elapsed();
+            ask.update(cx, |a, cx| a.progress(chunk, cx));
+            cx.run_until_parked();
+            let elapsed = started.elapsed();
+            total += elapsed;
+            if elapsed > max_frame {
+                max_frame = elapsed;
+            }
         }
-        let wall = wall_start.elapsed();
+        let snap = stats::snapshot();
+        let mode = if std::env::var_os("CAP_ASK_BENCH_LEGACY").is_some() {
+            "legacy"
+        } else {
+            "answer_blocks"
+        };
         println!(
-            "bench_ask_streaming exchanges={} chunks={} total_ms={:.3} per_delta_us={:.2} wall_ms={:.3}",
+            "bench_ask_streaming exchanges={} chunks={} total_ms={:.3} per_delta_us={:.2} max_frame_us={:.2} avg_frame_ms={:.3} answer_docs={} parsed={} shaped={} blocks={} reused={} mode={}",
             prior + 1,
             chunks.len(),
             total.as_secs_f64() * 1e3,
             total.as_secs_f64() * 1e6 / f64::from(chunks_len),
-            wall.as_secs_f64() * 1e3
+            max_frame.as_secs_f64() * 1e6,
+            total.as_secs_f64() * 1e3 / f64::from(chunks_len),
+            snap.answer_doc_calls,
+            snap.lines_parsed,
+            snap.lines_shaped,
+            snap.blocks_shaped,
+            snap.answers_reused,
+            mode
         );
         black_box(&ask);
     }

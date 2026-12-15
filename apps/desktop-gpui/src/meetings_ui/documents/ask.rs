@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -7,12 +8,14 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    Animation, AnimationExt, AnyElement, App, AppContext as _, AvailableSpace, Bounds,
+    ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Element, ElementId, Entity,
+    EventEmitter, FocusHandle, FontWeight, GlobalElementId, HighlightStyle, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription,
-    Task, TextLayout, WeakEntity, Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
+    TextAlign, TextLayout, TextStyle, WeakEntity, Window, WrappedLine, div, ease_out_quint, fill,
+    point, prelude::FluentBuilder, px, relative, size, svg,
 };
 
 mod select;
@@ -165,6 +168,8 @@ pub(super) mod stats {
         static ANSWER_DOC_CALLS: Cell<u64> = const { Cell::new(0) };
         static LINES_PARSED: Cell<u64> = const { Cell::new(0) };
         static LINES_SHAPED: Cell<u64> = const { Cell::new(0) };
+        static BLOCKS_SHAPED: Cell<u64> = const { Cell::new(0) };
+        static ANSWERS_REUSED: Cell<u64> = const { Cell::new(0) };
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,12 +177,16 @@ pub(super) mod stats {
         pub answer_doc_calls: u64,
         pub lines_parsed: u64,
         pub lines_shaped: u64,
+        pub blocks_shaped: u64,
+        pub answers_reused: u64,
     }
 
     pub fn reset() {
         ANSWER_DOC_CALLS.set(0);
         LINES_PARSED.set(0);
         LINES_SHAPED.set(0);
+        BLOCKS_SHAPED.set(0);
+        ANSWERS_REUSED.set(0);
     }
 
     pub fn snapshot() -> Snapshot {
@@ -185,6 +194,8 @@ pub(super) mod stats {
             answer_doc_calls: ANSWER_DOC_CALLS.get(),
             lines_parsed: LINES_PARSED.get(),
             lines_shaped: LINES_SHAPED.get(),
+            blocks_shaped: BLOCKS_SHAPED.get(),
+            answers_reused: ANSWERS_REUSED.get(),
         }
     }
 
@@ -198,6 +209,14 @@ pub(super) mod stats {
 
     pub(super) fn line_shaped() {
         LINES_SHAPED.set(LINES_SHAPED.get() + 1);
+    }
+
+    pub(super) fn block_shaped() {
+        BLOCKS_SHAPED.set(BLOCKS_SHAPED.get() + 1);
+    }
+
+    pub(super) fn answer_reused() {
+        ANSWERS_REUSED.set(ANSWERS_REUSED.get() + 1);
     }
 }
 
@@ -259,10 +278,7 @@ pub struct AskPanel {
     answer_focus: FocusHandle,
     selection: Option<Selection>,
     drag: Option<Drag>,
-    /// Each answer's laid-out lines from the last frame, to find the
-    /// character under the pointer.
-    layouts: RefCell<HashMap<usize, Vec<TextLayout>>>,
-    render_cache: RefCell<HashMap<usize, ExchangeRenderCache>>,
+    render_cache: RefCell<HashMap<usize, Rc<RefCell<ExchangeRenderCache>>>>,
     render_width: Cell<f32>,
     pending_delta: String,
     pending_flush: Option<Task<()>>,
@@ -347,7 +363,6 @@ impl AskPanel {
             answer_focus: cx.focus_handle(),
             selection: None,
             drag: None,
-            layouts: RefCell::new(HashMap::new()),
             render_cache: RefCell::new(HashMap::new()),
             render_width: Cell::new(0.),
             pending_delta: String::new(),
@@ -513,12 +528,10 @@ impl AskPanel {
 
     fn clear_render_state(&mut self) {
         self.render_cache.get_mut().clear();
-        self.layouts.get_mut().clear();
     }
 
     fn invalidate_exchange(&mut self, index: usize) {
         self.render_cache.get_mut().remove(&index);
-        self.layouts.get_mut().remove(&index);
     }
 
     fn reset_answers(&mut self) {
@@ -922,6 +935,376 @@ struct ExchangeRenderCache {
     doc: Option<CachedDoc>,
     shaped: Vec<ShapedBlock>,
     shape_ctx: Option<ShapeContext>,
+    doc_version: u64,
+    prepared: PreparedAnswer,
+}
+
+#[derive(Default)]
+struct PreparedAnswer {
+    version: Option<u64>,
+    selection: Option<Range<Pos>>,
+    tint: Option<Hsla>,
+    style: Option<TextStyle>,
+    font_size: Pixels,
+    line_height: Pixels,
+    width: Pixels,
+    blocks: Vec<PreparedBlock>,
+    total_height: Pixels,
+    #[cfg(test)]
+    touched: bool,
+}
+
+struct PreparedBlock {
+    kind: AnswerLine,
+    text: String,
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    selected: Option<Range<usize>>,
+    width: Pixels,
+    text_height: Pixels,
+    height: Pixels,
+    lines: SmallVec<[WrappedLine; 1]>,
+    bounds: Bounds<Pixels>,
+    bullet: Option<Bounds<Pixels>>,
+    text_len: usize,
+}
+
+fn push_runs(
+    runs: &mut Vec<gpui::TextRun>,
+    text: &str,
+    style: &TextStyle,
+    highlights: &[(Range<usize>, HighlightStyle)],
+) {
+    let mut ix = 0;
+    for (range, highlight) in highlights {
+        if ix < range.start {
+            runs.push(style.to_run(range.start - ix));
+        }
+        runs.push(style.clone().highlight(*highlight).to_run(range.len()));
+        ix = range.end;
+    }
+    if ix < text.len() {
+        runs.push(style.to_run(text.len() - ix));
+    }
+}
+
+struct PrepareCtx<'a> {
+    doc: &'a AnswerDoc,
+    shaped: &'a [ShapedBlock],
+    selected: Option<&'a Range<Pos>>,
+    palette: &'a Palette,
+    version: u64,
+    text_style: &'a TextStyle,
+    font_size: Pixels,
+    line_height: Pixels,
+    width: Pixels,
+}
+
+impl PreparedAnswer {
+    fn clear(
+        &mut self,
+        text_style: &TextStyle,
+        font_size: Pixels,
+        line_height: Pixels,
+        width: Pixels,
+    ) {
+        self.version = None;
+        self.selection = None;
+        self.tint = None;
+        self.style = Some(text_style.clone());
+        self.font_size = font_size;
+        self.line_height = line_height;
+        self.width = width;
+        self.blocks.clear();
+        self.total_height = px(0.);
+    }
+
+    fn prepare(&mut self, ctx: PrepareCtx, window: &mut Window) {
+        let PrepareCtx {
+            doc,
+            shaped,
+            selected,
+            palette,
+            version,
+            text_style,
+            font_size,
+            line_height,
+            width,
+        } = ctx;
+        let tint_color = selection_tint(palette);
+        if self.version == Some(version)
+            && self.selection.as_ref() == selected
+            && self.tint == Some(tint_color)
+            && self.style.as_ref() == Some(text_style)
+            && self.font_size == font_size
+            && self.line_height == line_height
+            && self.width == width
+            && self.blocks.len() == doc.blocks.len()
+        {
+            #[cfg(test)]
+            if !self.touched {
+                self.touched = true;
+                stats::answer_reused();
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.touched = true;
+        }
+        let restyled = self.style.as_ref() != Some(text_style)
+            || self.font_size != font_size
+            || self.line_height != line_height
+            || self.width != width
+            || self.blocks.len() > doc.blocks.len();
+        if restyled {
+            self.style = Some(text_style.clone());
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.width = width;
+            self.blocks.clear();
+        }
+        self.version = Some(version);
+        self.selection = selected.cloned();
+        self.tint = Some(tint_color);
+        let tint = HighlightStyle {
+            background_color: Some(tint_color),
+            ..Default::default()
+        };
+        let mut total = px(0.);
+        for (ix, block) in doc.blocks.iter().enumerate() {
+            let Some(shaped) = shaped.get(ix) else {
+                continue;
+            };
+            let base = &shaped.base;
+            let span = selected.and_then(|range| doc.span_in(ix, range));
+            let text_width = match block.kind {
+                AnswerLine::Bullet(indent) => {
+                    (width - px(4. + indent as f32 * 14. + 12.)).max(px(0.))
+                }
+                _ => width,
+            };
+            let reuse = self.blocks.get(ix).is_some_and(|prepared| {
+                prepared.kind == block.kind
+                    && prepared.text == block.text
+                    && prepared.base.as_slice() == base.as_slice()
+                    && prepared.selected == span
+                    && prepared.width == text_width
+            });
+            if !reuse {
+                #[cfg(test)]
+                stats::block_shaped();
+                let mut runs = Vec::new();
+                let effective = if block.kind == AnswerLine::Heading {
+                    text_style.clone().highlight(FontWeight::SEMIBOLD)
+                } else {
+                    text_style.clone()
+                };
+                if let Some(span) = span.clone() {
+                    let highlights = selected_highlights(base, span, tint);
+                    push_runs(&mut runs, &block.text, &effective, &highlights);
+                } else {
+                    push_runs(&mut runs, &block.text, &effective, base);
+                }
+                let text: SharedString = SharedString::from(block.text.clone());
+                let lines = window
+                    .text_system()
+                    .shape_text(text, font_size, &runs, Some(text_width), None)
+                    .unwrap_or_default();
+                let text_height = lines
+                    .iter()
+                    .fold(px(0.), |sum, line| sum + line.size(line_height).height);
+                let height = match block.kind {
+                    AnswerLine::Heading => text_height + px(4.),
+                    AnswerLine::Bullet(_) => text_height.max(px(12.)),
+                    AnswerLine::Text => text_height,
+                };
+                let prepared = PreparedBlock {
+                    kind: block.kind,
+                    text: block.text.clone(),
+                    base: base.clone(),
+                    selected: span,
+                    width: text_width,
+                    text_height,
+                    height,
+                    lines,
+                    bounds: Bounds::default(),
+                    bullet: None,
+                    text_len: block.text.len(),
+                };
+                if ix < self.blocks.len() {
+                    self.blocks[ix] = prepared;
+                } else {
+                    self.blocks.push(prepared);
+                }
+            }
+            total += self.blocks[ix].height;
+        }
+        self.blocks.truncate(doc.blocks.len());
+        let gaps = px(6. * self.blocks.len().saturating_sub(1) as f32);
+        self.total_height = total + gaps;
+    }
+
+    fn place(&mut self, origin: Point<Pixels>) {
+        let mut y = origin.y;
+        for (ix, block) in self.blocks.iter_mut().enumerate() {
+            if ix > 0 {
+                y += px(6.);
+            }
+            let (text_x, text_y, bullet) = match block.kind {
+                AnswerLine::Heading => (origin.x, y + px(4.), None),
+                AnswerLine::Bullet(indent) => {
+                    let left = 4. + indent as f32 * 14.;
+                    let dot =
+                        Bounds::new(point(origin.x + px(left), y + px(8.)), size(px(4.), px(4.)));
+                    (origin.x + px(left + 12.), y, Some(dot))
+                }
+                AnswerLine::Text => (origin.x, y, None),
+            };
+            block.bounds = Bounds::new(point(text_x, text_y), size(block.width, block.text_height));
+            block.bullet = bullet;
+            y += block.height;
+        }
+    }
+}
+
+struct AnswerBlocks {
+    cache: Rc<RefCell<ExchangeRenderCache>>,
+    selected: Option<Range<Pos>>,
+    palette: Palette,
+}
+
+impl IntoElement for AnswerBlocks {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for AnswerBlocks {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let text_style = window.text_style();
+        let rem_size = window.rem_size();
+        let font_size = text_style.font_size.to_pixels(rem_size);
+        let line_height =
+            window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), rem_size));
+        let cache = self.cache.clone();
+        #[cfg(test)]
+        {
+            cache.borrow_mut().prepared.touched = false;
+        }
+        let selected = self.selected.clone();
+        let palette = self.palette;
+        let mut style = gpui::Style::default();
+        style.size.width = relative(1.).into();
+        let layout_id =
+            window.request_measured_layout(style, move |known, available, window, _| {
+                let width = known
+                    .width
+                    .or_else(|| match available.width {
+                        AvailableSpace::Definite(width) => Some(width),
+                        _ => None,
+                    })
+                    .unwrap_or(px(0.));
+                let mut cache = cache.borrow_mut();
+                let ExchangeRenderCache {
+                    doc,
+                    shaped,
+                    doc_version,
+                    prepared,
+                    ..
+                } = &mut *cache;
+                if let Some(doc) = doc.as_ref().map(CachedDoc::doc) {
+                    prepared.prepare(
+                        PrepareCtx {
+                            doc,
+                            shaped: shaped.as_slice(),
+                            selected: selected.as_ref(),
+                            palette: &palette,
+                            version: *doc_version,
+                            text_style: &text_style,
+                            font_size,
+                            line_height,
+                            width,
+                        },
+                        window,
+                    );
+                } else {
+                    prepared.clear(&text_style, font_size, line_height, width);
+                }
+                size(width, prepared.total_height)
+            });
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) -> Self::PrepaintState {
+        self.cache.borrow_mut().prepared.place(bounds.origin);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let cache = self.cache.borrow();
+        let prepared = &cache.prepared;
+        let line_height = prepared.line_height;
+        let align = prepared
+            .style
+            .as_ref()
+            .map_or(TextAlign::Left, |style| style.text_align);
+        let clip = window.content_mask().bounds;
+        for block in &prepared.blocks {
+            if let Some(dot) = block.bullet
+                && dot.bottom() + px(8.) >= clip.top()
+                && dot.top() - px(8.) <= clip.bottom()
+            {
+                window.paint_quad(fill(dot, self.palette.muted).corner_radii(px(2.)));
+            }
+            let bounds = block.bounds;
+            let mut origin = bounds.origin;
+            for line in &block.lines {
+                let height = line.size(line_height).height;
+                if origin.y + height + px(32.) >= clip.top() && origin.y - px(32.) <= clip.bottom()
+                {
+                    let _ =
+                        line.paint_background(origin, line_height, align, Some(bounds), window, cx);
+                    let _ = line.paint(origin, line_height, align, Some(bounds), window, cx);
+                }
+                origin.y += height;
+            }
+        }
+    }
 }
 
 fn sync_answer_cache(
@@ -1027,6 +1410,9 @@ fn sync_answer_cache(
         }
         i += 1;
     }
+    if shape_from != usize::MAX {
+        cache.doc_version = cache.doc_version.wrapping_add(1);
+    }
 }
 
 fn selected_highlights(
@@ -1057,50 +1443,6 @@ fn selected_highlights(
             }
         })
         .collect()
-}
-
-fn render_doc_cached(
-    doc: &AnswerDoc,
-    shaped: &[ShapedBlock],
-    palette: &Palette,
-    selected: Option<&Range<Pos>>,
-) -> (Div, Vec<TextLayout>) {
-    let mut blocks = div().flex().flex_col().gap(px(6.));
-    let mut layouts = Vec::with_capacity(doc.blocks.len());
-    let tint = HighlightStyle {
-        background_color: Some(selection_tint(palette)),
-        ..Default::default()
-    };
-    for (ix, block) in doc.blocks.iter().enumerate() {
-        let cached = &shaped[ix];
-        let highlights = match selected.and_then(|range| doc.span_in(ix, range)) {
-            Some(span) => selected_highlights(&cached.base, span, tint),
-            None => cached.base.clone(),
-        };
-        let text = StyledText::new(cached.text.clone()).with_highlights(highlights);
-        layouts.push(text.layout().clone());
-        blocks = blocks.child(match block.kind {
-            AnswerLine::Bullet(indent) => div()
-                .pl(px(4. + indent as f32 * 14.))
-                .flex()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .size(px(4.))
-                        .rounded_full()
-                        .bg(palette.muted)
-                        .flex_shrink_0(),
-                )
-                .child(div().flex_1().min_w_0().child(text)),
-            AnswerLine::Heading => div()
-                .pt(px(4.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text),
-            AnswerLine::Text => div().child(text),
-        });
-    }
-    (blocks, layouts)
 }
 
 /// An answer as text that can be selected, with each line's layout for
@@ -1141,6 +1483,81 @@ pub(super) fn render_doc(
     (blocks, layouts)
 }
 
+#[cfg(test)]
+fn render_doc_legacy(
+    doc: &AnswerDoc,
+    shaped: &[ShapedBlock],
+    palette: &Palette,
+    selected: Option<&Range<Pos>>,
+) -> Div {
+    let mut blocks = div().flex().flex_col().gap(px(6.));
+    let tint = HighlightStyle {
+        background_color: Some(selection_tint(palette)),
+        ..Default::default()
+    };
+    for (ix, block) in doc.blocks.iter().enumerate() {
+        let cached = &shaped[ix];
+        let highlights = match selected.and_then(|range| doc.span_in(ix, range)) {
+            Some(span) => selected_highlights(&cached.base, span, tint),
+            None => cached.base.clone(),
+        };
+        let text = StyledText::new(cached.text.clone()).with_highlights(highlights);
+        blocks = blocks.child(match block.kind {
+            AnswerLine::Bullet(indent) => div()
+                .pl(px(4. + indent as f32 * 14.))
+                .flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(palette.muted)
+                        .flex_shrink_0(),
+                )
+                .child(div().flex_1().min_w_0().child(text)),
+            AnswerLine::Heading => div()
+                .pt(px(4.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text),
+            AnswerLine::Text => div().child(text),
+        });
+    }
+    blocks
+}
+
+#[cfg(test)]
+fn bench_legacy_render() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::var_os("CAP_ASK_BENCH_LEGACY").is_some())
+}
+
+fn block_index_for_position(
+    block: &PreparedBlock,
+    line_height: Pixels,
+    at: Point<Pixels>,
+) -> Result<usize, usize> {
+    let bounds = block.bounds;
+    if at.y < bounds.top() {
+        return Err(0);
+    }
+    let mut line_origin = bounds.origin;
+    let mut line_start_ix = 0;
+    for line in &block.lines {
+        let line_bottom = line_origin.y + line.size(line_height).height;
+        if at.y > line_bottom {
+            line_origin.y = line_bottom;
+            line_start_ix += line.len() + 1;
+        } else {
+            let result = line.index_for_position(at - line_origin, line_height);
+            return result
+                .map(|index| line_start_ix + index)
+                .map_err(|index| line_start_ix + index);
+        }
+    }
+    Err(line_start_ix.saturating_sub(1))
+}
+
 impl AskPanel {
     fn doc(&self, exchange: usize) -> Option<Rc<AnswerDoc>> {
         let e = self
@@ -1154,9 +1571,14 @@ impl AskPanel {
             accent: self.palette.accent,
             width_bits: self.render_width.get().to_bits(),
         };
-        let mut caches = self.render_cache.borrow_mut();
-        let cache = caches.entry(exchange).or_default();
-        sync_answer_cache(cache, e, links, link_key, &self.palette, ctx);
+        let cache = self
+            .render_cache
+            .borrow_mut()
+            .entry(exchange)
+            .or_default()
+            .clone();
+        let mut cache = cache.borrow_mut();
+        sync_answer_cache(&mut cache, e, links, link_key, &self.palette, ctx);
         Some(cache.doc.as_ref()?.rc())
     }
 
@@ -1220,11 +1642,13 @@ impl AskPanel {
     }
 
     fn hit(&self, exchange: usize, at: Point<Pixels>) -> Option<(Pos, bool)> {
-        let layouts = self.layouts.borrow();
-        let layouts = layouts.get(&exchange)?;
-        let last = layouts.len().checked_sub(1)?;
-        for (ix, layout) in layouts.iter().enumerate() {
-            let bounds = layout.bounds();
+        let cache = self.render_cache.borrow().get(&exchange)?.clone();
+        let cache = cache.borrow();
+        let prepared = &cache.prepared;
+        let blocks = &prepared.blocks;
+        let last = blocks.len().checked_sub(1)?;
+        for (ix, block) in blocks.iter().enumerate() {
+            let bounds = block.bounds;
             if at.y < bounds.top() {
                 return Some((Pos::new(ix, 0), false));
             }
@@ -1232,12 +1656,14 @@ impl AskPanel {
                 continue;
             }
             if at.y > bounds.bottom() {
-                return Some((Pos::new(ix, layout.len()), false));
+                return Some((Pos::new(ix, block.text_len), false));
             }
-            return Some(match layout.index_for_position(at) {
-                Ok(i) => (Pos::new(ix, i), true),
-                Err(i) => (Pos::new(ix, i), false),
-            });
+            return Some(
+                match block_index_for_position(block, prepared.line_height, at) {
+                    Ok(i) => (Pos::new(ix, i), true),
+                    Err(i) => (Pos::new(ix, i), false),
+                },
+            );
         }
         None
     }
@@ -1391,19 +1817,36 @@ impl AskPanel {
             accent: self.palette.accent,
             width_bits: self.render_width.get().to_bits(),
         };
-        let (blocks, layouts) = {
-            let mut caches = self.render_cache.borrow_mut();
-            let cache = caches.entry(i).or_default();
-            sync_answer_cache(cache, exchange, links, link_key, &self.palette, ctx);
+        let cache = self.render_cache.borrow_mut().entry(i).or_default().clone();
+        let doc = {
+            let mut cache = cache.borrow_mut();
+            sync_answer_cache(&mut cache, exchange, links, link_key, &self.palette, ctx);
             let Some(doc) = cache.doc.as_ref().map(CachedDoc::rc) else {
                 return div().into_any_element();
             };
-            let selected = self.selected_range(i, &doc);
-            let (blocks, layouts) =
-                render_doc_cached(&doc, &cache.shaped, &self.palette, selected.as_ref());
-            (blocks, layouts)
+            doc
         };
-        self.layouts.borrow_mut().insert(i, layouts);
+        let selected = self.selected_range(i, &doc);
+        #[cfg(test)]
+        let blocks: AnyElement = if bench_legacy_render() {
+            let cache = cache.borrow();
+            render_doc_legacy(&doc, &cache.shaped, &self.palette, selected.as_ref())
+                .into_any_element()
+        } else {
+            AnswerBlocks {
+                cache: cache.clone(),
+                selected,
+                palette: self.palette,
+            }
+            .into_any_element()
+        };
+        #[cfg(not(test))]
+        let blocks: AnyElement = AnswerBlocks {
+            cache: cache.clone(),
+            selected,
+            palette: self.palette,
+        }
+        .into_any_element();
         div()
             .id(("ask-answer", i))
             .debug_selector(move || format!("ask-answer-{i}"))
@@ -1621,7 +2064,10 @@ impl AskPanel {
             (None, true) => thinking::render(
                 &palette,
                 i,
-                exchange.started_at.map(|at| at.elapsed()).unwrap_or_default(),
+                exchange
+                    .started_at
+                    .map(|at| at.elapsed())
+                    .unwrap_or_default(),
                 still || !exchange.thinking(),
             ),
             (None, false) => {
