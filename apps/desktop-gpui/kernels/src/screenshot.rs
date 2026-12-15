@@ -77,18 +77,17 @@ fn blend_pixel_over(dst: &mut [u8], src: [u8; 4]) {
     dst[3] = (oa * 255.).round() as u8;
 }
 
-// Source-over onto an opaque destination. `oa` is exactly 1.0 for every
-// 8-bit source alpha, so the divide drops out and the result is the integer
-// rounding of `(s*a + d*(255-a)) / 255`, which is bit-identical to the float
-// path for all 16.6M (src, dst, alpha) combinations.
+// The weights sum to 255, so the largest rounded numerator is
+// 255 * 255 + 127 = 65,152. Both alpha operands are 255 after extracting
+// the weight, which keeps the result opaque and lets all four lanes blend alike.
 fn blend_pixel_over_opaque(dst: &mut [u8], src: [u8; 4]) {
-    let alpha = u32::from(src[3]);
+    let alpha = u16::from(src[3]);
     let inverse = 255 - alpha;
-    for channel in 0..3 {
-        dst[channel] = ((u32::from(src[channel]) * alpha + u32::from(dst[channel]) * inverse + 127)
+    let src = [src[0], src[1], src[2], 255];
+    for channel in 0..4 {
+        dst[channel] = ((u16::from(src[channel]) * alpha + u16::from(dst[channel]) * inverse + 127)
             / 255) as u8;
     }
-    dst[3] = 255;
 }
 
 pub fn blit_over(canvas: &mut [u8], size: (u32, u32), region: &image::RgbaImage, at: (u32, u32)) {
@@ -143,28 +142,21 @@ enum Backdrop {
     Mixed,
 }
 
-// One pass over the destination alpha bytes instead of two predicate scans.
 fn classify_backdrop(rgba: &[u8]) -> Backdrop {
-    const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
-    let (mut transparent, mut opaque) = (true, true);
-    let mut blocks = rgba.chunks_exact(16);
-    for block in blocks.by_ref() {
-        let alpha = u128::from_le_bytes(block.try_into().unwrap()) & ALPHA_MASK;
-        transparent &= alpha == 0;
-        opaque &= alpha == ALPHA_MASK;
-        if !transparent && !opaque {
-            return Backdrop::Mixed;
-        }
-    }
-    for &alpha in blocks.remainder().iter().skip(3).step_by(4) {
-        transparent &= alpha == 0;
-        opaque &= alpha == 255;
-    }
-    match (transparent, opaque) {
-        (true, _) => Backdrop::Transparent,
-        (_, true) => Backdrop::Opaque,
+    match rgba.get(3) {
+        Some(255) if is_opaque(rgba) => Backdrop::Opaque,
+        Some(0) if is_transparent(rgba) => Backdrop::Transparent,
         _ => Backdrop::Mixed,
     }
+}
+
+fn is_transparent(rgba: &[u8]) -> bool {
+    const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
+    let (blocks, rest) = rgba.as_chunks::<16>();
+    blocks
+        .iter()
+        .all(|block| u128::from_le_bytes(*block) & ALPHA_MASK == 0)
+        && rest.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0)
 }
 
 #[inline(never)]
@@ -180,27 +172,24 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
             }
         }
         Backdrop::Opaque => {
-            // Blocks of four pixels: a fully opaque block is a straight copy,
-            // anything else takes the branchless integer blend so the common
-            // run of opaque pixels never pays for per-pixel branching.
-            const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
-            let mut targets = target.chunks_exact_mut(16);
-            let mut sources = source.chunks_exact(16);
-            for (target, source) in targets.by_ref().zip(sources.by_ref()) {
-                if u128::from_le_bytes(source.try_into().unwrap()) & ALPHA_MASK == ALPHA_MASK {
-                    target.copy_from_slice(source);
+            // One 64-byte scan in is_opaque, with enough pixels for the
+            // compiler to vectorize the blend when the block is mixed.
+            const BLOCK_PIXELS: usize = 16;
+            let (targets, _) = target.as_chunks_mut::<4>();
+            let (sources, _) = source.as_chunks::<4>();
+            let (targets, target_tail) = targets.as_chunks_mut::<BLOCK_PIXELS>();
+            let (sources, source_tail) = sources.as_chunks::<BLOCK_PIXELS>();
+            for (dst, src) in targets.iter_mut().zip(sources) {
+                if is_opaque(src.as_flattened()) {
+                    dst.copy_from_slice(src);
                     continue;
                 }
-                for (target, source) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
-                    blend_pixel_over_opaque(target, source.try_into().unwrap());
+                for (target, &source) in dst.iter_mut().zip(src) {
+                    blend_pixel_over_opaque(target, source);
                 }
             }
-            for (target, source) in targets
-                .into_remainder()
-                .chunks_exact_mut(4)
-                .zip(sources.remainder().chunks_exact(4))
-            {
-                blend_pixel_over_opaque(target, source.try_into().unwrap());
+            for (target, &source) in target_tail.iter_mut().zip(source_tail) {
+                blend_pixel_over_opaque(target, source);
             }
         }
         Backdrop::Mixed => {
@@ -1897,8 +1886,6 @@ mod tests {
 
     #[test]
     fn uniform_backdrops_match_scalar_source_over() {
-        // Widths either side of the four-pixel block stride the opaque
-        // backdrop path copies through.
         for width in [1, 3, 4, 5, 7, 8, 15, 16, 17, 31, 32, 33] {
             let size = (width, 3);
             let src: Vec<u8> = (0..width * 3)
@@ -1926,7 +1913,7 @@ mod tests {
                 [11, 22, 33, 0],
                 [11, 22, 33, 128],
             ] {
-                for stray in [None, Some(0usize), Some(1), Some(4), Some(7)] {
+                for stray in [None, Some(0usize), Some(1), Some(4), Some(7), Some(16)] {
                     let mut initial: Vec<u8> = (0..width * 3).flat_map(|_| backdrop).collect();
                     // A single differing alpha must drop the row out of the
                     // uniform fast paths and back onto the general blend.
@@ -1995,11 +1982,13 @@ mod tests {
         for changed in 0..66 {
             let mut src = vec![255; 33 * 2 * 4];
             src[changed * 4 + 3] = 127;
-            let mut expected = vec![61; src.len()];
-            let mut actual = expected.clone();
-            reference_blit(&mut expected, size, &src, size, (0, 0));
-            blit_over_offset(&mut actual, size, &src, size, (0, 0));
-            assert_eq!(actual, expected);
+            for alpha in [61, 255] {
+                let mut expected = [61, 61, 61, alpha].repeat(src.len() / 4);
+                let mut actual = expected.clone();
+                reference_blit(&mut expected, size, &src, size, (0, 0));
+                blit_over_offset(&mut actual, size, &src, size, (0, 0));
+                assert_eq!(actual, expected, "{changed}, {alpha}");
+            }
         }
     }
 
