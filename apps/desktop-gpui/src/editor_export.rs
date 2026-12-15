@@ -3234,10 +3234,11 @@ impl EditorWindow {
         if dest == ExportDestination::Link && (transparent || ui.cursor_only) {
             return;
         }
-        let keep_preview = ui.can_keep_preview(dest);
+        let mut keep_preview = ui.can_keep_preview(dest);
         ui.set_destination(dest);
         if dest == ExportDestination::Link && ui.format == ExportFormatKind::Gif {
             ui.format = ExportFormatKind::Mp4;
+            keep_preview = false;
         }
         normalize_export_options(ui, transparent);
         ui.persist();
