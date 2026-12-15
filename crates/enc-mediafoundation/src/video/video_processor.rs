@@ -27,10 +27,12 @@ use windows::{
 use windows_numerics::Vector2;
 
 const INPUT_VIEW_CACHE_CAPACITY: usize = 8;
+const INPUT_VIEW_CACHE_MAX_IDLE_FRAMES: u64 = 64;
 
 #[derive(Clone)]
 struct CachedInputView<V> {
     texture_key: usize,
+    last_used_frame: u64,
     view: V,
 }
 
@@ -38,6 +40,7 @@ struct CachedInputView<V> {
 struct InputViewCache<V> {
     entries: Vec<CachedInputView<V>>,
     capacity: usize,
+    frame_counter: u64,
 }
 
 impl<V: Clone> InputViewCache<V> {
@@ -45,6 +48,7 @@ impl<V: Clone> InputViewCache<V> {
         Self {
             entries: Vec::with_capacity(capacity),
             capacity,
+            frame_counter: 0,
         }
     }
 
@@ -52,11 +56,17 @@ impl<V: Clone> InputViewCache<V> {
     where
         F: FnOnce() -> Option<V>,
     {
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        let now = self.frame_counter;
+        self.entries
+            .retain(|entry| now.wrapping_sub(entry.last_used_frame) < INPUT_VIEW_CACHE_MAX_IDLE_FRAMES);
+
         if let Some(pos) = self
             .entries
             .iter()
             .position(|entry| entry.texture_key == texture_key)
         {
+            self.entries[pos].last_used_frame = now;
             if pos != 0 {
                 self.entries[..=pos].rotate_right(1);
             }
@@ -72,6 +82,7 @@ impl<V: Clone> InputViewCache<V> {
                 0,
                 CachedInputView {
                     texture_key,
+                    last_used_frame: now,
                     view: view.clone(),
                 },
             );
@@ -828,5 +839,33 @@ mod tests {
         processor.process_texture(&staging_tex).unwrap();
         assert_eq!(processor.input_view_cache.entries.len(), 2);
         assert!(read_output_center_luma(&device, processor.output_texture(), 64, 64) > 200);
+    }
+
+    #[test]
+    fn input_view_cache_prunes_stale_entries_after_capture_restart() {
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+
+        // Old capture pool of 2 textures.
+        assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
+        assert_eq!(cache.get_or_try_insert(2, || Some(102usize)), Some(102));
+        assert_eq!(cache.entries.len(), 2);
+
+        // Simulate capture restart: 2 new pool textures cycle without hitting capacity 8.
+        for i in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
+            let key = if i % 2 == 0 { 10 } else { 11 };
+            assert!(cache.get_or_try_insert(key, || Some(key + 100)).is_some());
+        }
+
+        // Old capture pool entries must have been pruned even though total textures < capacity.
+        let keys: Vec<usize> = cache.entries.iter().map(|e| e.texture_key).collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&10));
+        assert!(keys.contains(&11));
+
+        // Simulate resize/fallback (create returns None) for another idle window: all entries drop.
+        for _ in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
+            assert_eq!(cache.get_or_try_insert(99, || None), None);
+        }
+        assert!(cache.entries.is_empty());
     }
 }
