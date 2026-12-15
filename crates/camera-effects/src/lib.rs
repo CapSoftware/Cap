@@ -848,6 +848,7 @@ impl BlurProcessor {
         let output_texture =
             create_rgba_texture("Blur Output", width, height, self.output_format, tex_usage);
         let mask_texture = create_mask_texture(device, self.mask_dimensions);
+        let mask_view = mask_texture.create_view(&Default::default());
 
         self.textures = Some(ProcessorTextures {
             width,
@@ -859,9 +860,9 @@ impl BlurProcessor {
             _blurred_texture: blurred,
             blur_intermediate_view: blur_inter.create_view(&Default::default()),
             _blur_intermediate: blur_inter,
-            mask_view: mask_texture.create_view(&Default::default()),
+            matte: MatteTextures::new(device, width, height, &mask_view),
+            mask_view,
             mask_texture,
-            matte: MatteTextures::new(device, width, height),
             output_view: output_texture.create_view(&Default::default()),
             output_texture,
         });
