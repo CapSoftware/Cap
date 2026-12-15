@@ -615,7 +615,7 @@ impl H264EncoderBuilder {
                 self.bpp,
             );
             encoder.set_bit_rate(bitrate);
-            if session == VideoToolboxHwInputSession::Realtime {
+            if should_set_max_bit_rate(codec.name(), &encoder_options) {
                 encoder.set_max_bit_rate(bitrate * 3 / 2);
             }
 
@@ -1100,7 +1100,9 @@ fn open_video_encoder_inner(
                 bpp,
             );
             encoder.set_bit_rate(bitrate);
-            encoder.set_max_bit_rate(bitrate * 3 / 2);
+            if should_set_max_bit_rate(codec.name(), &encoder_options) {
+                encoder.set_max_bit_rate(bitrate * 3 / 2);
+            }
         }
 
         encoder.open_as_with(codec, encoder_options)
@@ -2104,6 +2106,13 @@ fn get_codec_and_options(
     }
 
     encoders
+}
+
+// Setting rc_max_rate causes FFmpeg's videotoolboxenc to configure
+// kVTCompressionPropertyKey_DataRateLimits, which throttles offline
+// Apple Silicon H.264 encodes by roughly 1.7x-2x.
+fn should_set_max_bit_rate(codec_name: &str, encoder_options: &Dictionary<'_>) -> bool {
+    !(codec_name == "h264_videotoolbox" && encoder_options.get("realtime") == Some("false"))
 }
 
 fn videotoolbox_recording_options(realtime: bool) -> Dictionary<'static> {
@@ -3126,6 +3135,63 @@ mod video_encoder_choice_tests {
         }
         past.flush_to(&mut sink).unwrap();
         assert_eq!(sink.take().len() as u64, frames);
+    }
+
+    #[test]
+    fn export_opens_videotoolbox_without_a_peak_bitrate() {
+        let mut export_opts = Dictionary::new();
+        export_opts.set("realtime", "false");
+        let mut realtime_opts = Dictionary::new();
+        realtime_opts.set("realtime", "true");
+        assert!(!should_set_max_bit_rate("h264_videotoolbox", &export_opts));
+        assert!(should_set_max_bit_rate("h264_videotoolbox", &realtime_opts));
+        assert!(should_set_max_bit_rate("libx264", &export_opts));
+
+        if force_software_encoder() {
+            return;
+        }
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let expected_bitrate =
+            get_bitrate(1920, 1080, 60.0, H264EncoderBuilder::QUALITY_BPP) as i64;
+
+        let mut hw_out = format::output_as(&directory.path().join("hw-export.mp4"), "mp4").unwrap();
+        match H264EncoderBuilder::new(VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            1920,
+            1080,
+            60,
+        ))
+        .with_export_settings()
+        .build_videotoolbox_hw_input(&mut hw_out)
+        {
+            Ok(encoder) => {
+                assert_eq!(encoder.codec_name(), "h264_videotoolbox");
+                assert_eq!(session_settings(&encoder), (expected_bitrate, 0, 0));
+            }
+            Err(H264EncoderError::VideoToolboxHwInput(error)) => {
+                assert!(
+                    std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                    "zero-copy VideoToolbox input is required but unavailable: {error}"
+                );
+            }
+            Err(error) => panic!("unexpected VideoToolbox export error: {error}"),
+        }
+
+        let mut sw_out = format::output_as(&directory.path().join("sw-export.mp4"), "mp4").unwrap();
+        let encoder = H264EncoderBuilder::new(VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            1920,
+            1080,
+            60,
+        ))
+        .with_export_priority()
+        .with_export_settings()
+        .build(&mut sw_out)
+        .unwrap();
+        if encoder.codec_name() == "h264_videotoolbox" {
+            assert_eq!(session_settings(&encoder), (expected_bitrate, 0, 0));
+        }
     }
 
     #[test]
