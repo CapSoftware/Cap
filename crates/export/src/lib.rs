@@ -353,6 +353,7 @@ impl ExporterBuilder {
             user_cancellation,
             sample_windows: None,
             sample_timing: None,
+            disable_auto_turbo: false,
             #[cfg(feature = "test-hooks")]
             video_encoder_failure_at: None,
             #[cfg(feature = "test-hooks")]
@@ -663,6 +664,11 @@ impl Mp4ExporterBase {
         self.0.streaming_audio.is_some()
     }
 
+    pub fn with_auto_turbo(mut self, enabled: bool) -> Self {
+        self.0.disable_auto_turbo = !enabled;
+        self
+    }
+
     #[cfg(feature = "test-hooks")]
     pub fn fail_video_encoder_at(&mut self, frames: u32) {
         self.0.fail_video_encoder_at(frames);
@@ -691,6 +697,7 @@ pub struct ExporterBase {
     user_cancellation: Option<Arc<AtomicBool>>,
     sample_windows: Option<cap_rendering::FrameWindows>,
     sample_timing: Option<Arc<estimates::SampleTiming>>,
+    disable_auto_turbo: bool,
     #[cfg(feature = "test-hooks")]
     video_encoder_failure_at: Option<u32>,
     #[cfg(feature = "test-hooks")]
@@ -698,6 +705,11 @@ pub struct ExporterBase {
 }
 
 impl ExporterBase {
+    pub fn with_auto_turbo(mut self, enabled: bool) -> Self {
+        self.disable_auto_turbo = !enabled;
+        self
+    }
+
     fn finish_video_output(
         &self,
         output: PathBuf,

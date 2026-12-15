@@ -426,7 +426,6 @@ fn nv12_4k_plane_copy_benchmark() {
 fn linux_decodes_on_vaapi_only_when_asked() {
     use ffmpeg::sys::AVHWDeviceType::{AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI};
 
-    // Software stays the default, with or without an Intel or AMD GPU.
     assert_eq!(linux_hw_device_type(None, true), None);
     assert_eq!(linux_hw_device_type(None, false), None);
     assert_eq!(linux_hw_device_type(Some(""), true), None);
@@ -435,7 +434,6 @@ fn linux_decodes_on_vaapi_only_when_asked() {
         Some(AV_HWDEVICE_TYPE_VAAPI)
     );
     assert_eq!(linux_hw_device_type(Some("vaapi"), false), None);
-    // Render farm workers opt in to NVDEC.
     assert_eq!(
         linux_hw_device_type(Some("cuda"), true),
         Some(AV_HWDEVICE_TYPE_CUDA)

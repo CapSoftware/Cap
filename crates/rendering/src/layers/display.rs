@@ -325,6 +325,7 @@ impl DisplayLayer {
                     );
                 self.frame_texture_views[next_texture] =
                     self.frame_textures[next_texture].create_view(&Default::default());
+                self.yuv_converter.invalidate_external_target(next_texture);
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,
@@ -745,6 +746,7 @@ impl DisplayLayer {
                     );
                 self.frame_texture_views[next_texture] =
                     self.frame_textures[next_texture].create_view(&Default::default());
+                self.yuv_converter.invalidate_external_target(next_texture);
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,
@@ -957,33 +959,21 @@ impl DisplayLayer {
                             let y_stride = screen_frame.y_stride();
                             let uv_stride = screen_frame.uv_stride();
 
-                            let convert_result = self.yuv_converter.convert_nv12_to_encoder(
-                                device,
-                                queue,
-                                encoder,
-                                y_data,
-                                uv_data,
-                                source_size.x,
-                                source_size.y,
-                                y_stride,
-                                uv_stride,
-                            );
-
-                            match convert_result {
-                                Ok(_) => {
-                                    if self.yuv_converter.output_texture().is_some() {
-                                        self.pending_copy = Some(PendingTextureCopy {
-                                            width: source_size.x,
-                                            height: source_size.y,
-                                            dst_texture_index: next_texture,
-                                        });
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                Err(_) => false,
-                            }
+                            self.yuv_converter
+                                .convert_nv12_to_encoder_into(
+                                    device,
+                                    queue,
+                                    encoder,
+                                    y_data,
+                                    uv_data,
+                                    source_size.x,
+                                    source_size.y,
+                                    y_stride,
+                                    uv_stride,
+                                    &self.frame_texture_views[next_texture],
+                                    next_texture,
+                                )
+                                .is_ok()
                         } else {
                             false
                         }
@@ -1029,8 +1019,8 @@ impl DisplayLayer {
 
                     if let (Some(y_data), Some(u_data), Some(v_data)) = (y_plane, u_plane, v_plane)
                     {
-                        let convert_result = if self.prefer_cpu_conversion {
-                            self.yuv_converter.convert_yuv420p_cpu(
+                        if self.prefer_cpu_conversion {
+                            match self.yuv_converter.convert_yuv420p_cpu(
                                 device,
                                 queue,
                                 y_data,
@@ -1040,36 +1030,38 @@ impl DisplayLayer {
                                 source_size.y,
                                 screen_frame.y_stride(),
                                 screen_frame.uv_stride(),
-                            )
-                        } else {
-                            self.yuv_converter.convert_yuv420p_to_encoder(
-                                device,
-                                queue,
-                                encoder,
-                                y_data,
-                                u_data,
-                                v_data,
-                                source_size.x,
-                                source_size.y,
-                                screen_frame.y_stride(),
-                                screen_frame.uv_stride(),
-                            )
-                        };
-
-                        match convert_result {
-                            Ok(_) => {
-                                if self.yuv_converter.output_texture().is_some() {
-                                    self.pending_copy = Some(PendingTextureCopy {
-                                        width: source_size.x,
-                                        height: source_size.y,
-                                        dst_texture_index: next_texture,
-                                    });
-                                    true
-                                } else {
-                                    false
+                            ) {
+                                Ok(_) => {
+                                    if self.yuv_converter.output_texture().is_some() {
+                                        self.pending_copy = Some(PendingTextureCopy {
+                                            width: source_size.x,
+                                            height: source_size.y,
+                                            dst_texture_index: next_texture,
+                                        });
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 }
+                                Err(_) => false,
                             }
-                            Err(_) => false,
+                        } else {
+                            self.yuv_converter
+                                .convert_yuv420p_to_encoder_into(
+                                    device,
+                                    queue,
+                                    encoder,
+                                    y_data,
+                                    u_data,
+                                    v_data,
+                                    source_size.x,
+                                    source_size.y,
+                                    screen_frame.y_stride(),
+                                    screen_frame.uv_stride(),
+                                    &self.frame_texture_views[next_texture],
+                                    next_texture,
+                                )
+                                .is_ok()
                         }
                     } else {
                         false

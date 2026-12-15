@@ -2022,6 +2022,290 @@ fn return_pooled_layers(device: wgpu::Device, key: String, layers: RendererLayer
     }
 }
 
+fn export_project_allows_static_dedup(project: &ProjectConfiguration) -> bool {
+    let animated_background = match &project.background.source {
+        cap_project::BackgroundSource::AnimatedGradient { .. } => true,
+        cap_project::BackgroundSource::Gradient { animated, .. } => animated.unwrap_or(false),
+        _ => false,
+    };
+    if animated_background
+        || project.camera.background_blur.is_active()
+        || project
+            .keyboard
+            .as_ref()
+            .is_some_and(|k| k.settings.enabled)
+    {
+        return false;
+    }
+    if project
+        .captions
+        .as_ref()
+        .is_some_and(|captions| !captions.segments.is_empty())
+    {
+        return false;
+    }
+    if let Some(timeline) = &project.timeline
+        && (!timeline.caption_segments.is_empty()
+            || !timeline.image_segments.is_empty()
+            || !timeline.text_segments.is_empty()
+            || !timeline.shape_segments.is_empty()
+            || !timeline.mask_segments.is_empty()
+            || !timeline.keyboard_segments.is_empty())
+    {
+        return false;
+    }
+    true
+}
+
+struct ExportStaticFrameKey {
+    segment_clip_index: usize,
+    render_display: bool,
+    display_placeholder: bool,
+    camera_is_picture: bool,
+    timeline_tail: bool,
+    black_background: bool,
+    output_size: (u32, u32),
+    resolution_base: (u32, u32),
+    cursor_size_bits: u32,
+    cursor_tilt_bits: u32,
+    cursor_visibility_bits: u32,
+    cursor_opacity_bits: u32,
+    cursor_click_scale_bits: u32,
+    motion_blur_amount_bits: u32,
+    display_outer_bounds_bits: [u32; 4],
+    zoom_bits: (u64, [u64; 4]),
+    scene_bits: (u64, u64, u64),
+    screen_enhance_bits: (u32, u32, u32, bool),
+    quality: RenderQuality,
+    screen_identity: Option<decoder::DecodedFrameStorageIdentity>,
+    camera_identity: Option<decoder::DecodedFrameStorageIdentity>,
+    screen_color_grade: Vec<u8>,
+    display_uniforms: Vec<u8>,
+    camera_uniforms: Option<Vec<u8>>,
+    camera_only_uniforms: Option<Vec<u8>>,
+    cursor: Option<([u64; 2], [u32; 2], String)>,
+    prev_cursor: Option<([u64; 2], [u32; 2], String)>,
+}
+
+impl ExportStaticFrameKey {
+    fn cursor_snapshot(
+        cursor: Option<&InterpolatedCursorPosition>,
+    ) -> Option<([u64; 2], [u32; 2], String)> {
+        cursor.map(|c| {
+            (
+                [c.position.coord.x.to_bits(), c.position.coord.y.to_bits()],
+                [c.velocity.x.to_bits(), c.velocity.y.to_bits()],
+                c.cursor_id.clone(),
+            )
+        })
+    }
+
+    fn normalize_video_uniforms(mut u: CompositeVideoFrameUniforms) -> Vec<u8> {
+        if u.grain_params[0] <= 0.0 || u.grain_params[2] < 0.5 {
+            u.grain_params[1] = 0.0;
+        }
+        bytemuck::bytes_of(&u).to_vec()
+    }
+
+    fn normalize_color_grade(mut grade: ColorGradeUniformParams) -> Vec<u8> {
+        if grade.grain_params[0] <= 0.0 || grade.grain_params[2] < 0.5 {
+            grade.grain_params[1] = 0.0;
+        }
+        let mut out = Vec::with_capacity(48);
+        for v in grade
+            .color_adjust_a
+            .into_iter()
+            .chain(grade.color_adjust_b)
+            .chain(grade.grain_params)
+        {
+            out.extend_from_slice(&v.to_bits().to_ne_bytes());
+        }
+        out
+    }
+
+    fn has_active_grain(u: &CompositeVideoFrameUniforms) -> bool {
+        u.grain_params[0] > 0.0 && u.grain_params[2] >= 0.5
+    }
+
+    fn from_frame(
+        segment_clip_index: usize,
+        render_display: bool,
+        segment_frames: &DecodedSegmentFrames,
+        cursor_events: &CursorEvents,
+        uniforms: &ProjectUniforms,
+    ) -> Option<Self> {
+        let ProjectUniforms {
+            timeline_tail,
+            black_background,
+            output_size,
+            cursor_size,
+            cursor_x_axis_tilt_radians,
+            frame_rate: _,
+            frame_number: _,
+            recording_time: _,
+            display,
+            camera,
+            camera_only,
+            camera_is_picture,
+            frame_chrome,
+            notch,
+            screen_color_grade,
+            display_outer_bounds,
+            interpolated_cursor,
+            prev_cursor,
+            cursor_clip_visibility,
+            click_ripples,
+            cursor_event_order: _,
+            project: _,
+            zoom,
+            scene,
+            split,
+            takeover,
+            resolution_base,
+            display_motion,
+            motion_blur_amount,
+            masks,
+            texts,
+            shapes,
+            audio_visualizer,
+            camera3d,
+            camera3d_zoom,
+            screen_enhance,
+            quality,
+        } = uniforms;
+
+        if !masks.is_empty()
+            || !texts.is_empty()
+            || !shapes.is_empty()
+            || !audio_visualizer.is_empty()
+            || !click_ripples.is_empty()
+            || camera3d.is_some()
+            || camera3d_zoom.is_some()
+            || takeover.is_some()
+            || split.is_some()
+            || frame_chrome.is_some()
+            || notch.is_some()
+            || display_motion.as_ref().is_some_and(|m| {
+                m.start_delta.x.abs() > 1e-5
+                    || m.start_delta.y.abs() > 1e-5
+                    || m.size_delta.x.abs() > 1e-5
+                    || m.size_delta.y.abs() > 1e-5
+            })
+            || (screen_color_grade.grain_params[0] > 0.0
+                && screen_color_grade.grain_params[2] >= 0.5)
+            || Self::has_active_grain(display)
+            || camera.as_ref().is_some_and(Self::has_active_grain)
+            || camera_only.as_ref().is_some_and(Self::has_active_grain)
+        {
+            return None;
+        }
+        let (cursor_opacity, cursor_click_scale) = layers::evaluate_cursor_dynamic_state(
+            uniforms,
+            cursor_events,
+            segment_frames.recording_time,
+        );
+        Some(Self {
+            segment_clip_index,
+            render_display,
+            display_placeholder: segment_frames.display_placeholder,
+            camera_is_picture: *camera_is_picture,
+            timeline_tail: *timeline_tail,
+            black_background: *black_background,
+            output_size: *output_size,
+            resolution_base: (resolution_base.x, resolution_base.y),
+            cursor_size_bits: cursor_size.to_bits(),
+            cursor_tilt_bits: cursor_x_axis_tilt_radians.to_bits(),
+            cursor_visibility_bits: cursor_clip_visibility.to_bits(),
+            cursor_opacity_bits: cursor_opacity.to_bits(),
+            cursor_click_scale_bits: cursor_click_scale.to_bits(),
+            motion_blur_amount_bits: motion_blur_amount.to_bits(),
+            display_outer_bounds_bits: display_outer_bounds.map(f32::to_bits),
+            zoom_bits: (
+                zoom.t.to_bits(),
+                [
+                    zoom.bounds.top_left.x.to_bits(),
+                    zoom.bounds.top_left.y.to_bits(),
+                    zoom.bounds.bottom_right.x.to_bits(),
+                    zoom.bounds.bottom_right.y.to_bits(),
+                ],
+            ),
+            scene_bits: (
+                scene.screen_opacity.to_bits(),
+                scene.camera_opacity.to_bits(),
+                scene.camera_only_zoom.to_bits(),
+            ),
+            screen_enhance_bits: (
+                screen_enhance.deband_threshold.to_bits(),
+                screen_enhance.deband_iterations,
+                screen_enhance.upscale_strength.to_bits(),
+                screen_enhance.detail_downscale,
+            ),
+            quality: *quality,
+            screen_identity: segment_frames
+                .screen_frame
+                .as_ref()
+                .map(|frame| frame.storage_identity()),
+            camera_identity: segment_frames
+                .camera_frame
+                .as_ref()
+                .map(|frame| frame.storage_identity()),
+            screen_color_grade: Self::normalize_color_grade(*screen_color_grade),
+            display_uniforms: Self::normalize_video_uniforms(*display),
+            camera_uniforms: camera.map(Self::normalize_video_uniforms),
+            camera_only_uniforms: camera_only.map(Self::normalize_video_uniforms),
+            cursor: Self::cursor_snapshot(interpolated_cursor.as_ref()),
+            prev_cursor: Self::cursor_snapshot(prev_cursor.as_ref()),
+        })
+    }
+
+    fn identity_matches(
+        a: Option<&decoder::DecodedFrameStorageIdentity>,
+        b: Option<&decoder::DecodedFrameStorageIdentity>,
+    ) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.matches(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.segment_clip_index == other.segment_clip_index
+            && self.render_display == other.render_display
+            && self.display_placeholder == other.display_placeholder
+            && self.camera_is_picture == other.camera_is_picture
+            && self.timeline_tail == other.timeline_tail
+            && self.black_background == other.black_background
+            && self.output_size == other.output_size
+            && self.resolution_base == other.resolution_base
+            && self.cursor_size_bits == other.cursor_size_bits
+            && self.cursor_tilt_bits == other.cursor_tilt_bits
+            && self.cursor_visibility_bits == other.cursor_visibility_bits
+            && self.cursor_opacity_bits == other.cursor_opacity_bits
+            && self.cursor_click_scale_bits == other.cursor_click_scale_bits
+            && self.motion_blur_amount_bits == other.motion_blur_amount_bits
+            && self.display_outer_bounds_bits == other.display_outer_bounds_bits
+            && self.zoom_bits == other.zoom_bits
+            && self.scene_bits == other.scene_bits
+            && self.screen_enhance_bits == other.screen_enhance_bits
+            && self.quality == other.quality
+            && Self::identity_matches(
+                self.screen_identity.as_ref(),
+                other.screen_identity.as_ref(),
+            )
+            && Self::identity_matches(
+                self.camera_identity.as_ref(),
+                other.camera_identity.as_ref(),
+            )
+            && self.screen_color_grade == other.screen_color_grade
+            && self.display_uniforms == other.display_uniforms
+            && self.camera_uniforms == other.camera_uniforms
+            && self.camera_only_uniforms == other.camera_only_uniforms
+            && self.cursor == other.cursor
+            && self.prev_cursor == other.prev_cursor
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel_nv12(
     constants: &RenderVideoConstants,
@@ -2172,6 +2456,8 @@ pub async fn render_video_to_channel_nv12(
     let mut stopped_after_frame_limit = false;
 
     let mut record_first_frame_nv12_phases = startup_breakdown_ms.is_some();
+    let project_allows_static_dedup = export_project_allows_static_dedup(project);
+    let mut last_rendered_static_key: Option<ExportStaticFrameKey> = None;
 
     loop {
         let Some(current_frame_number) = next_frame else {
@@ -2313,7 +2599,7 @@ pub async fn render_video_to_channel_nv12(
             .with_quality(RenderQuality::Export);
 
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
-            let prefetch_future = if let Some(next_frame_number) = next_frame
+            let mut prefetch_future = if let Some(next_frame_number) = next_frame
                 && next_frame_number == current_frame_number + 1
             {
                 if let Some((next_seg_time, next_segment)) =
@@ -2347,6 +2633,71 @@ pub async fn render_video_to_channel_nv12(
             } else {
                 None
             };
+
+            #[cfg(test)]
+            let readback_fault_injected = frame_pipeline::readback_delay::has_any()
+                || frame_pipeline::readback_allocation_failure::has_any();
+            #[cfg(not(test))]
+            let readback_fault_injected = false;
+
+            let current_static_key = if project_allows_static_dedup
+                && !readback_fault_injected
+                && transition_mapping.is_none()
+                && !record_first_frame_nv12_phases
+            {
+                ExportStaticFrameKey::from_frame(
+                    segment_clip_index,
+                    render_segment.render_display,
+                    &segment_frames,
+                    &render_segment.cursor,
+                    &uniforms,
+                )
+            } else {
+                None
+            };
+
+            if let (Some(current_key), Some(prev_key)) =
+                (&current_static_key, &last_rendered_static_key)
+                && current_key.matches(prev_key)
+            {
+                let prefetched = if let Some(prefetch) = prefetch_future.take() {
+                    Some(prefetch.await)
+                } else {
+                    None
+                };
+                if let (Some((next_frame_number, next_seg_time, next_clip_index)), Some(decoded)) =
+                    (next_prefetch_meta, prefetched)
+                {
+                    prefetched_decode =
+                        Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                }
+
+                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                    && frame.width > 0
+                    && frame.height > 0
+                {
+                    last_successful_frame = Some(frame.clone_metadata_with_data());
+                    sender.send((frame, current_frame_number)).await?;
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                }
+
+                if let Some(ref last_frame) = last_successful_frame {
+                    let held = last_frame.held_as(current_frame_number, fps);
+                    sender.send((held, current_frame_number)).await?;
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            last_rendered_static_key = current_static_key;
 
             let (
                 render_result,
@@ -2393,8 +2744,8 @@ pub async fn render_video_to_channel_nv12(
                             let decoded = prefetch.await;
                             (started.elapsed(), decoded)
                         };
-                        let ((render_elapsed, render), (prefetch_elapsed, decoded)) =
-                            tokio::join!(render_fut, prefetch_fut);
+                        let ((prefetch_elapsed, decoded), (render_elapsed, render)) =
+                            tokio::join!(prefetch_fut, render_fut);
                         if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                             next_prefetch_meta
                         {
@@ -2408,7 +2759,7 @@ pub async fn render_video_to_channel_nv12(
                             Some(join_wall_start.elapsed().as_millis() as u64),
                         )
                     } else {
-                        let (render, decoded) = tokio::join!(render_future, prefetch);
+                        let (decoded, render) = tokio::join!(prefetch, render_future);
                         if let Some((next_frame_number, next_seg_time, next_clip_index)) =
                             next_prefetch_meta
                         {
@@ -2448,8 +2799,8 @@ pub async fn render_video_to_channel_nv12(
                         let d = prefetch.await;
                         (t0.elapsed(), d)
                     };
-                    let ((render_elapsed, render), (prefetch_elapsed, decoded)) =
-                        tokio::join!(render_fut, prefetch_fut);
+                    let ((prefetch_elapsed, decoded), (render_elapsed, render)) =
+                        tokio::join!(prefetch_fut, render_fut);
                     loop_stats::add(&loop_stats::RENDER, render_elapsed);
                     loop_stats::add(&loop_stats::PREFETCH, prefetch_elapsed);
                     loop_stats::add(&loop_stats::JOIN, join_wall_start.elapsed());
@@ -2466,7 +2817,8 @@ pub async fn render_video_to_channel_nv12(
                         Some(join_wall_start.elapsed().as_millis() as u64),
                     )
                 } else {
-                    let (render, decoded) = tokio::join!(
+                    let (decoded, render) = tokio::join!(
+                        prefetch,
                         frame_renderer.render_nv12(
                             segment_frames,
                             uniforms,
@@ -2474,7 +2826,6 @@ pub async fn render_video_to_channel_nv12(
                             render_segment.render_display,
                             &mut layers,
                         ),
-                        prefetch
                     );
 
                     if let Some((next_frame_number, next_seg_time, next_clip_index)) =
@@ -2590,6 +2941,7 @@ pub async fn render_video_to_channel_nv12(
                 Ok(None) => in_flight.rendered(current_frame_number, None)?,
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
+                    last_rendered_static_key = None;
                     tracing::error!(
                         frame_number = current_frame_number,
                         error = %e,
@@ -2763,6 +3115,7 @@ impl ExportFrame for Nv12RenderedFrame {
         let mut held = self.clone_metadata_with_data();
         held.frame_number = frame_number;
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
+        held.is_held_duplicate = true;
         held
     }
 }
@@ -9949,6 +10302,7 @@ impl<'a> FrameRenderer<'a> {
             surface: None,
             #[cfg(target_os = "linux")]
             gpu: None,
+            is_held_duplicate: false,
         }
     }
 

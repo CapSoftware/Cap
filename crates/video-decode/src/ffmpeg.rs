@@ -276,9 +276,11 @@ fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: 
     // throughput stops improving at 4 threads while editor seeks keep slowing;
     // only 3840x2160 and larger sources still gain random-access speed up to 8.
     let thread_count = if pixel_count >= 3840 * 2160 {
+        cpu_count.clamp(2, 12) as i32
+    } else if pixel_count >= 1920 * 1080 {
         cpu_count.clamp(2, 8) as i32
     } else {
-        cpu_count.clamp(2, 4) as i32
+        cpu_count.clamp(2, 6) as i32
     };
 
     let thread_type = ffmpeg::sys::FF_THREAD_FRAME | ffmpeg::sys::FF_THREAD_SLICE;
@@ -361,6 +363,40 @@ impl DecoderInput {
             Self::Segmented(input) => input.seek(position),
             #[cfg(feature = "scripted")]
             Self::Scripted(demuxer) => demuxer.seek(position),
+        }
+    }
+
+    fn seek_file_exact(
+        &mut self,
+        stream_index: usize,
+        requested_time: f32,
+    ) -> Option<Result<(), ffmpeg::Error>> {
+        let Self::File(input) = self else {
+            return None;
+        };
+        let stream = input.stream(stream_index)?;
+        let tb = stream.time_base();
+        if tb.numerator() <= 0 || tb.denominator() <= 0 {
+            return None;
+        }
+        const SEEK_MARGIN_SECS: f64 = 0.002;
+        let target_secs = (f64::from(requested_time) - SEEK_MARGIN_SECS).max(0.0);
+        let target_pts =
+            (target_secs * f64::from(tb.denominator()) / f64::from(tb.numerator())).floor() as i64;
+        let ret = unsafe {
+            ffmpeg::ffi::avformat_seek_file(
+                input.as_mut_ptr(),
+                stream_index as i32,
+                i64::MIN,
+                target_pts,
+                target_pts,
+                0,
+            )
+        };
+        if ret < 0 {
+            Some(Err(ffmpeg::Error::from(ret)))
+        } else {
+            Some(Ok(()))
         }
     }
 
@@ -635,6 +671,14 @@ impl FFmpegDecoder {
         // avformat rounds the target to the stream's tick, so a request just
         // before a keyframe landed on that keyframe, past the request. The
         // reader decodes forward to the request from wherever the seek lands.
+        self.pending.clear();
+        self.decoder.flush();
+        if let Some(Ok(())) = self
+            .input
+            .seek_file_exact(self.stream_index, requested_time)
+        {
+            return Ok(());
+        }
         const SEEK_MARGIN_US: i64 = 2_000;
         self.seek_us((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US)
     }

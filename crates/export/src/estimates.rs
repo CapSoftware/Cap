@@ -318,6 +318,7 @@ async fn estimate(
         user_cancellation: None,
         sample_windows: Some(windows.clone()),
         sample_timing: Some(timing.clone()),
+        disable_auto_turbo: true,
         #[cfg(feature = "test-hooks")]
         video_encoder_failure_at: None,
         #[cfg(feature = "test-hooks")]

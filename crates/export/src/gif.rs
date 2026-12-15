@@ -78,7 +78,7 @@ impl GifExportSettings {
     ) -> Result<PathBuf, String> {
         let meta = &base.studio_meta;
 
-        let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(RenderedFrame, u32)>(4);
+        let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(RenderedFrame, u32)>(8);
 
         let fps = self.fps;
 
@@ -135,25 +135,37 @@ impl GifExportSettings {
             let _output_guard = encoder_output;
             let _reserved_encoder_guard = reserved_encoder_path;
             let mut gif_encoder = gif_encoder;
-            let mut frame_count = 0;
+            let mut frame_count = 0u32;
+            let row_bytes = (output_size.0 as usize).saturating_mul(4);
+            let height = output_size.1 as usize;
+            let dedup_enabled = sample_timing.is_none();
+            let mut dedup = GifFrameDeduplicator::new(fps, row_bytes, height);
 
             while let Some((frame, _frame_number)) = video_rx.blocking_recv() {
                 if !(on_progress)(frame_count) {
                     return Err(ExportError::Other("Export cancelled".to_string()));
                 }
 
-                let add_result = match Arc::try_unwrap(frame.data) {
-                    Ok(data) => {
-                        gif_encoder.add_frame_owned(data, frame.padded_bytes_per_row as usize)
+                let stride = frame.padded_bytes_per_row as usize;
+                if dedup_enabled {
+                    dedup.push(frame_count, frame.data, stride, |data, stride, pts| {
+                        gif_encoder
+                            .add_frame_at_pts(data, stride, pts)
+                            .map_err(|e| {
+                                ExportError::Other(format!("Failed to add frame to GIF: {e}"))
+                            })
+                    })?;
+                } else {
+                    let pts = f64::from(frame_count) / f64::from(fps);
+                    let add_result = match Arc::try_unwrap(frame.data) {
+                        Ok(data) => gif_encoder.add_frame_owned_at_pts(data, stride, pts),
+                        Err(shared) => gif_encoder.add_frame_at_pts(&shared, stride, pts),
+                    };
+                    if let Err(e) = add_result {
+                        return Err(ExportError::Other(format!(
+                            "Failed to add frame to GIF: {e}"
+                        )));
                     }
-                    Err(shared) => {
-                        gif_encoder.add_frame(&shared, frame.padded_bytes_per_row as usize)
-                    }
-                };
-                if let Err(e) = add_result {
-                    return Err(ExportError::Other(format!(
-                        "Failed to add frame to GIF: {e}"
-                    )));
                 }
 
                 if sample_timing
@@ -166,6 +178,16 @@ impl GifExportSettings {
                 if let Some(timing) = &sample_timing {
                     timing.record_frame(frame.frame_number);
                 }
+            }
+
+            if dedup_enabled {
+                dedup.finish(|data, stride, pts| {
+                    gif_encoder
+                        .add_frame_at_pts(data, stride, pts)
+                        .map_err(|e| {
+                            ExportError::Other(format!("Failed to add final frame to GIF: {e}"))
+                        })
+                })?;
             }
 
             if let Err(e) = gif_encoder.finish() {
@@ -207,5 +229,224 @@ impl GifExportSettings {
         encoder?;
         render?;
         base.finish_video_output(gif_output_path, temporary_output)
+    }
+}
+
+struct GifRunState {
+    first_idx: u32,
+    last_idx: u32,
+    data: Arc<Vec<u8>>,
+    stride: usize,
+}
+
+struct GifFrameDeduplicator {
+    fps: u32,
+    row_bytes: usize,
+    height: usize,
+    prev_emitted: Option<(u32, Arc<Vec<u8>>, usize)>,
+    current_run: Option<GifRunState>,
+}
+
+impl GifFrameDeduplicator {
+    fn new(fps: u32, row_bytes: usize, height: usize) -> Self {
+        Self {
+            fps: fps.max(1),
+            row_bytes,
+            height,
+            prev_emitted: None,
+            current_run: None,
+        }
+    }
+
+    fn pts(&self, frame_idx: u32) -> f64 {
+        f64::from(frame_idx) / f64::from(self.fps)
+    }
+
+    fn push<E>(
+        &mut self,
+        frame_idx: u32,
+        data: Arc<Vec<u8>>,
+        stride: usize,
+        mut emit: impl FnMut(&[u8], usize, f64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Some(run) = self.current_run.as_mut() {
+            if rgba_frames_equal(
+                &run.data,
+                run.stride,
+                &data,
+                stride,
+                self.row_bytes,
+                self.height,
+            ) {
+                run.last_idx = frame_idx;
+                return Ok(());
+            }
+            let finished = self.current_run.take().unwrap();
+            emit(
+                &finished.data,
+                finished.stride,
+                self.pts(finished.first_idx),
+            )?;
+            self.prev_emitted = Some((finished.first_idx, finished.data, finished.stride));
+        }
+        self.current_run = Some(GifRunState {
+            first_idx: frame_idx,
+            last_idx: frame_idx,
+            data,
+            stride,
+        });
+        Ok(())
+    }
+
+    fn finish<E>(
+        &mut self,
+        mut emit: impl FnMut(&[u8], usize, f64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Some(run) = self.current_run.take() else {
+            return Ok(());
+        };
+        // gifski derives the final frame's delay from the preceding timestamp
+        // interval, so emit a penultimate anchor 1/fps before the last frame
+        // whenever deduplication collapsed frames immediately before the tail.
+        if run.last_idx > run.first_idx {
+            emit(&run.data, run.stride, self.pts(run.first_idx))?;
+            if run.first_idx + 1 < run.last_idx {
+                emit(&run.data, run.stride, self.pts(run.last_idx - 1))?;
+            }
+            emit(&run.data, run.stride, self.pts(run.last_idx))?;
+        } else {
+            if let Some((prev_idx, ref prev_data, prev_stride)) = self.prev_emitted
+                && prev_idx + 1 < run.first_idx
+            {
+                emit(prev_data, prev_stride, self.pts(run.first_idx - 1))?;
+            }
+            emit(&run.data, run.stride, self.pts(run.first_idx))?;
+        }
+        Ok(())
+    }
+}
+
+fn rgba_frames_equal(
+    a: &Arc<Vec<u8>>,
+    a_stride: usize,
+    b: &Arc<Vec<u8>>,
+    b_stride: usize,
+    row_bytes: usize,
+    height: usize,
+) -> bool {
+    if Arc::ptr_eq(a, b) && a_stride == b_stride {
+        return true;
+    }
+    if height == 0 || row_bytes == 0 {
+        return true;
+    }
+    let a_min = a_stride
+        .saturating_mul(height.saturating_sub(1))
+        .saturating_add(row_bytes);
+    let b_min = b_stride
+        .saturating_mul(height.saturating_sub(1))
+        .saturating_add(row_bytes);
+    if a.len() < a_min || b.len() < b_min {
+        return false;
+    }
+    if a_stride == row_bytes && b_stride == row_bytes {
+        return a[..row_bytes * height] == b[..row_bytes * height];
+    }
+    for y in 0..height {
+        let a_start = y * a_stride;
+        let b_start = y * b_stride;
+        if a[a_start..a_start + row_bytes] != b[b_start..b_start + row_bytes] {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::AnimationDecoder;
+    use std::io::BufReader;
+
+    fn solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Arc<Vec<u8>> {
+        let mut buf = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..(width * height) {
+            buf.extend_from_slice(&rgba);
+        }
+        Arc::new(buf)
+    }
+
+    fn decode_gif_duration_ms(path: &std::path::Path) -> u64 {
+        let file = std::fs::File::open(path).unwrap();
+        let decoder = image::codecs::gif::GifDecoder::new(BufReader::new(file)).unwrap();
+        decoder
+            .into_frames()
+            .collect_frames()
+            .unwrap()
+            .into_iter()
+            .map(|frame| {
+                let (num, den) = frame.delay().numer_denom_ms();
+                u64::from(num) / u64::from(den.max(1))
+            })
+            .sum()
+    }
+
+    #[test]
+    fn dedup_preserves_duration_for_static_tail_and_unique_final_frame() {
+        let width = 16u32;
+        let height = 16u32;
+        let fps = 30u32;
+        let stride = (width * 4) as usize;
+        let red = solid_rgba(width, height, [220, 40, 40, 255]);
+        let blue = solid_rgba(width, height, [40, 80, 220, 255]);
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let static_path = dir.path().join("static-tail.gif");
+        let mut enc =
+            cap_enc_gif::GifEncoderWrapper::new(&static_path, width, height, fps).unwrap();
+        let mut dedup = GifFrameDeduplicator::new(fps, stride, height as usize);
+        for idx in 0..30u32 {
+            dedup
+                .push(idx, red.clone(), stride, |data, s, pts| {
+                    enc.add_frame_at_pts(data, s, pts)
+                })
+                .unwrap();
+        }
+        dedup
+            .finish(|data, s, pts| enc.add_frame_at_pts(data, s, pts))
+            .unwrap();
+        enc.finish().unwrap();
+        let static_ms = decode_gif_duration_ms(&static_path);
+        assert!(
+            (950..=1050).contains(&static_ms),
+            "expected ~1000ms for 30 static frames at 30fps, got {static_ms}ms"
+        );
+
+        let unique_end_path = dir.path().join("unique-end.gif");
+        let mut enc =
+            cap_enc_gif::GifEncoderWrapper::new(&unique_end_path, width, height, fps).unwrap();
+        let mut dedup = GifFrameDeduplicator::new(fps, stride, height as usize);
+        for idx in 0..29u32 {
+            dedup
+                .push(idx, red.clone(), stride, |data, s, pts| {
+                    enc.add_frame_at_pts(data, s, pts)
+                })
+                .unwrap();
+        }
+        dedup
+            .push(29, blue, stride, |data, s, pts| {
+                enc.add_frame_at_pts(data, s, pts)
+            })
+            .unwrap();
+        dedup
+            .finish(|data, s, pts| enc.add_frame_at_pts(data, s, pts))
+            .unwrap();
+        enc.finish().unwrap();
+        let unique_end_ms = decode_gif_duration_ms(&unique_end_path);
+        assert!(
+            (950..=1050).contains(&unique_end_ms),
+            "expected ~1000ms for 29 held + 1 unique final frame at 30fps, got {unique_end_ms}ms"
+        );
     }
 }

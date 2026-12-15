@@ -1360,7 +1360,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, format).unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, format).unwrap();
         scaler
     }
 
@@ -1398,8 +1398,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::BICUBIC,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRA, Pixel::YUV420P)
-            .unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRA, Pixel::YUV420P).unwrap();
         let mut bgra = frame::Video::new(Pixel::BGRA, 32, 16);
         for (index, byte) in bgra.data_mut(0).iter_mut().enumerate() {
             *byte = (index % 251) as u8;
@@ -1635,8 +1634,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::BICUBIC,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, Pixel::YUV420P)
-            .unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, Pixel::YUV420P).unwrap();
         convert_or_scale(&scaled_src, &mut via, &mut scaler).unwrap();
         scalar_box_frame(&scaled_src, &mut scalar_dst);
         assert_max_diff(&via, &scalar_dst, 0);
@@ -1686,8 +1684,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::BICUBIC,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRA, Pixel::YUV420P)
-            .unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRA, Pixel::YUV420P).unwrap();
         let mut via = frame::Video::new(Pixel::YUV420P, 24, 18);
         let mut direct = frame::Video::new(Pixel::YUV420P, 24, 18);
         assert!(!try_convert(&small, &mut via));
@@ -1871,9 +1868,6 @@ mod tests {
         for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
             bench_conversion(width, height);
         }
-        for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
-            bench_queue_frame(width, height);
-        }
     }
 
     fn bench_conversion(width: u32, height: u32) {
@@ -1891,8 +1885,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, Pixel::YUV420P)
-            .unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, Pixel::YUV420P).unwrap();
         let sws = time_median(5, 31, || {
             scaler.run(&src, &mut sws_dst).unwrap();
             std::hint::black_box(sws_dst.data(0).as_ptr());
@@ -1910,54 +1903,6 @@ mod tests {
             "{width}x{height} bt709_kernel median {:.3} ms n=31 speedup {:.2}x",
             kernel / 1_000_000.0,
             sws / kernel
-        );
-    }
-
-    fn bench_queue_frame(width: u32, height: u32) {
-        let info = cap_media_info::VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, width, height, 30);
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("bench.mp4");
-        let mut output = ffmpeg::format::output_as(&path, "mp4").unwrap();
-        let mut encoder = super::super::h264::H264Encoder::builder(info)
-            .with_preset(super::super::h264::H264Preset::Ultrafast)
-            .with_encoder_priority_override(&["libx264"])
-            .build(&mut output)
-            .unwrap();
-        let mut sink = crate::PacketQueue::new(ffmpeg::Rational(1, 90_000));
-        let mut frames = Vec::new();
-        for _ in 0..11 {
-            let mut frame = frame::Video::new(Pixel::BGRZ, width, height);
-            fill_gradient(&mut frame);
-            frames.push(frame);
-        }
-        for index in 0..2 {
-            encoder
-                .queue_frame_to(
-                    frames.pop().unwrap(),
-                    std::time::Duration::from_millis(index * 33),
-                    &mut sink,
-                )
-                .unwrap();
-            sink.take();
-        }
-        let mut samples = Vec::with_capacity(9);
-        for index in 0..9 {
-            let frame = frames.pop().unwrap();
-            let started = std::time::Instant::now();
-            encoder
-                .queue_frame_to(
-                    frame,
-                    std::time::Duration::from_millis((index + 2) * 33),
-                    &mut sink,
-                )
-                .unwrap();
-            samples.push(started.elapsed().as_nanos());
-            sink.take();
-        }
-        samples.sort_unstable();
-        println!(
-            "{width}x{height} queue_frame_to_libx264_ultrafast median {:.3} ms n=9",
-            samples[samples.len() / 2] as f64 / 1_000_000.0
         );
     }
 
@@ -2062,8 +2007,7 @@ mod tests {
             ffmpeg::software::scaling::flag::Flags::BICUBIC,
         )
         .unwrap();
-        super::super::colour::use_bt709_for_rgb_input(&mut bicubic, Pixel::BGRZ, Pixel::YUV420P)
-            .unwrap();
+        crate::simd::use_bt709_for_rgb_input(&mut bicubic, Pixel::BGRZ, Pixel::YUV420P).unwrap();
 
         let sws_ns = time_spread(5, 31, || {
             bicubic.run(&src, &mut sws).unwrap();

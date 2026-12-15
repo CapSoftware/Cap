@@ -27,7 +27,9 @@ pub struct SwscaleConverter {
 
 impl SwscaleConverter {
     pub fn new(config: ConversionConfig) -> Result<Self, ConvertError> {
-        Self::create_context(&config)?;
+        if !crate::simd::supports(&config) {
+            Self::create_context(&config)?;
+        }
 
         Ok(Self {
             contexts: ThreadLocal::new(),
@@ -45,7 +47,7 @@ impl SwscaleConverter {
             scaling::flag::Flags::FAST_BILINEAR
         };
 
-        scaling::Context::get(
+        let mut context = scaling::Context::get(
             config.input_format,
             config.input_width,
             config.input_height,
@@ -54,7 +56,15 @@ impl SwscaleConverter {
             config.output_height,
             flags,
         )
-        .map_err(|_| ConvertError::UnsupportedFormat(config.input_format, config.output_format))
+        .map_err(|_| ConvertError::UnsupportedFormat(config.input_format, config.output_format))?;
+
+        let _ = crate::simd::use_bt709_for_rgb_input(
+            &mut context,
+            config.input_format,
+            config.output_format,
+        );
+
+        Ok(context)
     }
 
     fn get_or_create_context(&self) -> Result<&SendableContext, ConvertError> {
@@ -77,6 +87,11 @@ impl FrameConverter for SwscaleConverter {
         output: &mut frame::Video,
     ) -> Result<(), ConvertError> {
         let pts = input.pts();
+
+        if crate::simd::try_convert(&input, output) {
+            output.set_pts(pts);
+            return Ok(());
+        }
 
         let context = self.get_or_create_context()?;
         context

@@ -1,3 +1,5 @@
+pub mod simd;
+
 mod swscale;
 pub use swscale::*;
 

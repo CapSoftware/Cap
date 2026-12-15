@@ -125,6 +125,15 @@ const YUV420P_ENTRY_POINT: &str = "main";
 #[cfg(not(target_os = "linux"))]
 const YUV420P_PIXELS_PER_WORKGROUP: u32 = 8;
 
+#[cfg(target_os = "linux")]
+const NV12_ENTRY_POINT: &str = "main_block";
+#[cfg(target_os = "linux")]
+const NV12_PIXELS_PER_WORKGROUP: u32 = 16;
+#[cfg(not(target_os = "linux"))]
+const NV12_ENTRY_POINT: &str = "main";
+#[cfg(not(target_os = "linux"))]
+const NV12_PIXELS_PER_WORKGROUP: u32 = 8;
+
 fn align_dimension(dim: u32) -> u32 {
     dim.div_ceil(TEXTURE_SIZE_PADDING) * TEXTURE_SIZE_PADDING
 }
@@ -162,6 +171,8 @@ fn validate_dimensions(
 struct BindGroupCache {
     nv12_bind_groups: [Option<wgpu::BindGroup>; 2],
     yuv420p_bind_groups: [Option<wgpu::BindGroup>; 2],
+    external_nv12_bind_groups: [Option<wgpu::BindGroup>; 2],
+    external_yuv420p_bind_groups: [Option<wgpu::BindGroup>; 2],
     cached_width: u32,
     cached_height: u32,
 }
@@ -171,6 +182,8 @@ impl BindGroupCache {
         Self {
             nv12_bind_groups: [None, None],
             yuv420p_bind_groups: [None, None],
+            external_nv12_bind_groups: [None, None],
+            external_yuv420p_bind_groups: [None, None],
             cached_width: 0,
             cached_height: 0,
         }
@@ -179,8 +192,112 @@ impl BindGroupCache {
     fn invalidate(&mut self) {
         self.nv12_bind_groups = [None, None];
         self.yuv420p_bind_groups = [None, None];
+        self.external_nv12_bind_groups = [None, None];
+        self.external_yuv420p_bind_groups = [None, None];
         self.cached_width = 0;
         self.cached_height = 0;
+    }
+
+    fn invalidate_external(&mut self, slot: usize) {
+        if slot < self.external_nv12_bind_groups.len() {
+            self.external_nv12_bind_groups[slot] = None;
+            self.external_yuv420p_bind_groups[slot] = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_external_nv12(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        y_view: &wgpu::TextureView,
+        uv_view: &wgpu::TextureView,
+        output_view: &wgpu::TextureView,
+        output_index: usize,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::BindGroup {
+        if self.cached_width != width || self.cached_height != height {
+            self.invalidate();
+            self.cached_width = width;
+            self.cached_height = height;
+        }
+
+        if self.external_nv12_bind_groups[output_index].is_none() {
+            self.external_nv12_bind_groups[output_index] =
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("NV12 Converter External Bind Group (Cached)"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(y_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(uv_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(output_view),
+                        },
+                    ],
+                }));
+        }
+
+        self.external_nv12_bind_groups[output_index]
+            .as_ref()
+            .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_external_yuv420p(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        y_view: &wgpu::TextureView,
+        u_view: &wgpu::TextureView,
+        v_view: &wgpu::TextureView,
+        output_view: &wgpu::TextureView,
+        output_index: usize,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::BindGroup {
+        if self.cached_width != width || self.cached_height != height {
+            self.invalidate();
+            self.cached_width = width;
+            self.cached_height = height;
+        }
+
+        if self.external_yuv420p_bind_groups[output_index].is_none() {
+            self.external_yuv420p_bind_groups[output_index] =
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("YUV420P Converter External Bind Group (Cached)"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(y_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(u_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(v_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(output_view),
+                        },
+                    ],
+                }));
+        }
+
+        self.external_yuv420p_bind_groups[output_index]
+            .as_ref()
+            .unwrap()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -458,7 +575,7 @@ impl YuvConverterPipelines {
             "NV12 Converter Pipeline",
             nv12_pipeline_layout,
             nv12_shader,
-            "main",
+            NV12_ENTRY_POINT,
         );
         let yuv420p = MatrixPipelines::new(
             device,
@@ -953,7 +1070,11 @@ impl YuvToRgbaConverter {
             });
             compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
             compute_pass.set_bind_group(0, bind_group, &[]);
-            compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                height.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                1,
+            );
         }
         queue.submit(std::iter::once(encoder.finish()));
         let released = std::sync::Arc::clone(&slot);
@@ -1237,7 +1358,11 @@ impl YuvToRgbaConverter {
             });
             compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
             compute_pass.set_bind_group(0, bind_group, &[]);
-            compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                height.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                1,
+            );
         }
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -1323,10 +1448,106 @@ impl YuvToRgbaConverter {
             });
             compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
             compute_pass.set_bind_group(0, bind_group, &[]);
-            compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                height.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                1,
+            );
         }
 
         Ok(self.current_output_view())
+    }
+
+    pub fn invalidate_external_target(&mut self, slot: usize) {
+        self.bind_group_cache.invalidate_external(slot);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_nv12_to_encoder_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        uv_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+        target_view: &wgpu::TextureView,
+        target_slot: usize,
+    ) -> Result<(), YuvConversionError> {
+        let (effective_width, effective_height, _downscaled) =
+            validate_dimensions(width, height, self.gpu_max_texture_size)?;
+        self.ensure_texture_size(device, effective_width, effective_height);
+
+        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
+
+        let half_height = height.div_ceil(2);
+        let uv_row_bytes = width.div_ceil(2) * 2;
+        if uv_stride < uv_row_bytes {
+            return Err(YuvConversionError::PlaneStrideTooSmall {
+                plane: "UV",
+                expected: uv_row_bytes,
+                actual: uv_stride,
+            });
+        }
+
+        let expected_uv_size = (uv_stride * half_height) as usize;
+        if uv_data.len() < expected_uv_size {
+            return Err(YuvConversionError::PlaneSizeMismatch {
+                plane: "UV",
+                expected: expected_uv_size,
+                actual: uv_data.len(),
+            });
+        }
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.uv_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            uv_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(uv_stride),
+                rows_per_image: Some(half_height),
+            },
+            wgpu::Extent3d {
+                width: width.div_ceil(2),
+                height: half_height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let bind_group = self.bind_group_cache.get_or_create_external_nv12(
+            device,
+            &self.pipelines.nv12_bind_group_layout,
+            &self.y_view,
+            &self.uv_view,
+            target_view,
+            target_slot,
+            self.allocated_width,
+            self.allocated_height,
+        );
+
+        {
+            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("NV12 Direct Conversion Pass"),
+                ..Default::default()
+            });
+            compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
+            compute_pass.set_bind_group(0, bind_group, &[]);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                height.div_ceil(NV12_PIXELS_PER_WORKGROUP),
+                1,
+            );
+        }
+
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -1607,6 +1828,79 @@ impl YuvToRgbaConverter {
         }
 
         Ok(self.current_output_view())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_yuv420p_to_encoder_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        u_data: &[u8],
+        v_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+        target_view: &wgpu::TextureView,
+        target_slot: usize,
+    ) -> Result<(), YuvConversionError> {
+        let (effective_width, effective_height, _downscaled) =
+            validate_dimensions(width, height, self.gpu_max_texture_size)?;
+        self.ensure_texture_size(device, effective_width, effective_height);
+
+        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
+
+        let half_width = width.div_ceil(2);
+        let half_height = height.div_ceil(2);
+
+        upload_plane_with_stride(
+            queue,
+            &self.u_texture,
+            u_data,
+            half_width,
+            half_height,
+            uv_stride,
+            "U",
+        )?;
+        upload_plane_with_stride(
+            queue,
+            &self.v_texture,
+            v_data,
+            half_width,
+            half_height,
+            uv_stride,
+            "V",
+        )?;
+
+        let bind_group = self.bind_group_cache.get_or_create_external_yuv420p(
+            device,
+            &self.pipelines.yuv420p_bind_group_layout,
+            &self.y_view,
+            &self.u_view,
+            &self.v_view,
+            target_view,
+            target_slot,
+            self.allocated_width,
+            self.allocated_height,
+        );
+
+        {
+            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("YUV420P Direct Conversion Pass"),
+                ..Default::default()
+            });
+            compute_pass.set_pipeline(self.pipelines.yuv420p.get(self.matrix));
+            compute_pass.set_bind_group(0, bind_group, &[]);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                height.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                1,
+            );
+        }
+
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]

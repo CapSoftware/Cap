@@ -1,13 +1,3 @@
-//! Turbo export: the timeline is split into contiguous chunks that render and
-//! encode at the same time, each with its own decoders, render loop and
-//! libx264 encoder, so decode, GPU and every CPU core stay busy. Chunk 0
-//! encodes straight into the output like a standard export; later chunks
-//! spool their packets to temporary files that are appended in order.
-//!
-//! libx264 runs in constant quality capped at the export's bitrate. On Apple
-//! silicon the single hardware encoder is the standard export's ceiling,
-//! while libx264 across all cores is 2-3x faster at matching quality.
-
 use super::*;
 use crate::estimates::SampleTiming;
 use cap_editor::{InputSounds, SegmentMedia};
@@ -15,29 +5,27 @@ use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{
-    io::{BufReader, BufWriter, Read, Write},
+    collections::BTreeMap,
     ops::Range,
-    sync::mpsc,
+    sync::{Condvar, mpsc},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Shorter chunks spend more of their time opening decoders and layers.
 const MIN_CHUNK_SECS: u32 = 4;
-const MAX_CHUNKS: usize = 4;
+const MAX_CHUNKS: usize = 8;
 const CORES_PER_CHUNK: usize = 4;
+const MAX_IN_FLIGHT_BYTES: usize = 512 * 1024 * 1024;
+const MIN_IN_FLIGHT_FRAMES: usize = 32;
+const MAX_IN_FLIGHT_FRAMES: usize = 128;
+const MAX_MEM_SPOOL_BYTES: usize = 16 * 1024 * 1024;
 
-/// Frames a later chunk renders and discards before its first frame, so
-/// state carried from frame to frame (the camera blur's mask smoothing)
-/// matches a standard export's at the seam.
 pub(crate) fn preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurboOptions {
-    /// Overrides how many chunks run at once, however short they get.
     pub chunks: Option<usize>,
-    /// Returns the turbo pipeline's error instead of exporting again with
-    /// the standard pipeline.
     pub strict: bool,
 }
 
@@ -59,11 +47,19 @@ struct TurboPlan {
 }
 
 fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> TurboPlan {
+    let fps = fps.max(1);
+    let max_by_duration = if total_frames < fps * (MIN_CHUNK_SECS * 2) {
+        1
+    } else if total_frames < fps * 12 {
+        (total_frames / (fps * MIN_CHUNK_SECS)).max(1) as usize
+    } else {
+        (total_frames / (fps * 2)).max(2) as usize
+    };
     let count = match requested {
         Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
         None => (cores / CORES_PER_CHUNK)
             .clamp(1, MAX_CHUNKS)
-            .min((total_frames / (fps.max(1) * MIN_CHUNK_SECS)).max(1) as usize),
+            .min(max_by_duration),
     };
     let length = total_frames / count as u32;
     let remainder = total_frames % count as u32;
@@ -82,12 +78,101 @@ fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> 
     }
 }
 
-/// libx264 constant quality per bits per pixel and frame rate. Each preset's
-/// value matched or beat the hardware encoder's SSIM and PSNR at that preset
-/// against a lossless render of real recordings, at a smaller file, at 15, 30
-/// and 60 fps. At 60 fps the hardware encoder spends its higher bitrate on
-/// repeated source frames that libx264 makes nearly free, so matching it
-/// takes 3 steps more quality; at 15 fps 2 steps less still beats it.
+fn schedule_chunks(
+    plan: &TurboPlan,
+    fps: u32,
+    _frame_bytes: usize,
+    optimize_filesize: bool,
+    target_workers: usize,
+) -> Vec<Range<u32>> {
+    if plan.chunks.len() <= 1 {
+        return plan.chunks.clone();
+    }
+    let total_frames = plan.chunks.last().map_or(0, |r| r.end);
+    if total_frames == 0 {
+        return plan.chunks.clone();
+    }
+    let fps = fps.max(1);
+    let head0 = if optimize_filesize {
+        (fps / 2).clamp(24, 36)
+    } else {
+        (fps * 3 / 4).clamp(30, 50)
+    };
+    let tail = if optimize_filesize {
+        (fps / 2).clamp(24, 40)
+    } else {
+        (fps * 3 / 4).clamp(32, 60)
+    };
+
+    if plan.chunks.len() >= 2 && total_frames >= head0 + tail + fps * 2 {
+        let mid_start = head0;
+        let mid_end = total_frames - tail;
+        let mid_frames = mid_end - mid_start;
+        let max_mid_chunk = if optimize_filesize {
+            (fps * 2).max(90)
+        } else {
+            (fps * 3).max(150)
+        };
+        let min_mid_chunks = target_workers
+            .saturating_sub(1)
+            .max(plan.chunks.len().saturating_sub(2))
+            .max(1);
+        let mid_count = (mid_frames.div_ceil(max_mid_chunk) as usize)
+            .max(min_mid_chunks)
+            .min(mid_frames as usize);
+        let length = mid_frames / mid_count as u32;
+        let remainder = mid_frames % mid_count as u32;
+        let mut chunks = Vec::with_capacity(mid_count + 2);
+        chunks.push(0..head0);
+        let mut cursor = mid_start;
+        for index in 0..mid_count as u32 {
+            let end = cursor + length + u32::from(index < remainder);
+            chunks.push(cursor..end);
+            cursor = end;
+        }
+        chunks.push(mid_end..total_frames);
+        return chunks;
+    }
+
+    plan.chunks.clone()
+}
+
+fn partition_chunk_groups(chunks: &[Range<u32>], streams: usize) -> Vec<Range<usize>> {
+    let streams = streams.clamp(1, chunks.len().max(1));
+    if streams <= 1 {
+        return std::iter::once(0..chunks.len()).collect();
+    }
+    let total_frames: u32 = chunks.iter().map(|r| r.len() as u32).sum();
+    let mut groups = Vec::with_capacity(streams);
+    let mut chunk_start = 0usize;
+    let mut frame_accum = 0u32;
+    for s in 0..streams {
+        let remaining_groups = streams - s;
+        if remaining_groups == 1 {
+            groups.push(chunk_start..chunks.len());
+            break;
+        }
+        let target_frame = (u64::from(total_frames) * (s as u64 + 1) / streams as u64) as u32;
+        let max_end = chunks.len() - (remaining_groups - 1);
+        let mut end = chunk_start + 1;
+        frame_accum += chunks[chunk_start].len() as u32;
+        while end < max_end {
+            let next_len = chunks[end].len() as u32;
+            let dist_before = target_frame.abs_diff(frame_accum);
+            let dist_after = target_frame.abs_diff(frame_accum + next_len);
+            if dist_after <= dist_before {
+                frame_accum += next_len;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        groups.push(chunk_start..end);
+        chunk_start = end;
+    }
+    groups
+}
+
 fn constant_quality(bpp: f32, fps: u32) -> u8 {
     const POINTS: [(f32, f32); 4] = [(0.04, 22.0), (0.08, 20.0), (0.15, 18.0), (0.3, 15.0)];
     let position = bpp.max(f32::MIN_POSITIVE).log2();
@@ -111,12 +196,70 @@ fn constant_quality(bpp: f32, fps: u32) -> u8 {
     (crf + offset).round() as u8
 }
 
+struct PriorityWorkQueue {
+    state: Mutex<(BTreeMap<usize, ChunkJob>, usize, bool)>,
+    ready: Condvar,
+}
+
+impl PriorityWorkQueue {
+    fn new(producers: usize) -> Self {
+        Self {
+            state: Mutex::new((BTreeMap::new(), producers, false)),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn push(&self, chunk_idx: usize, job: ChunkJob) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.2 {
+            return false;
+        }
+        guard.0.insert(chunk_idx, job);
+        self.ready.notify_one();
+        true
+    }
+
+    fn finish_producer(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.1 = guard.1.saturating_sub(1);
+        if guard.1 == 0 {
+            self.ready.notify_all();
+        }
+    }
+
+    fn close(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.2 = true;
+        guard.0.clear();
+        self.ready.notify_all();
+    }
+
+    fn pop(&self) -> Option<ChunkJob> {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some((_, job)) = guard.0.pop_first() {
+                return Some(job);
+            }
+            if guard.2 || guard.1 == 0 {
+                return None;
+            }
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
 struct Progress<F> {
     frames: Mutex<(u32, F)>,
     stop: Arc<AtomicBool>,
     user: Option<Arc<AtomicBool>>,
     cancelled: AtomicBool,
     failure: Mutex<Option<String>>,
+    frame_permits: Vec<Arc<Semaphore>>,
+    chunk_permits: Vec<Arc<Semaphore>>,
+    work_queue: Arc<PriorityWorkQueue>,
 }
 
 impl<F: FnMut(u32) -> bool> Progress<F> {
@@ -128,8 +271,19 @@ impl<F: FnMut(u32) -> bool> Progress<F> {
                 .is_some_and(|user| user.load(Ordering::Relaxed))
     }
 
+    fn close_permits(&self) {
+        for sem in &self.frame_permits {
+            sem.close();
+        }
+        for sem in &self.chunk_permits {
+            sem.close();
+        }
+        self.work_queue.close();
+    }
+
     fn frame_rendered(&self) -> bool {
         if self.stopped() {
+            self.close_permits();
             return false;
         }
         let mut frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
@@ -139,18 +293,18 @@ impl<F: FnMut(u32) -> bool> Progress<F> {
         if !keep_going {
             self.cancelled.store(true, Ordering::Relaxed);
             self.stop.store(true, Ordering::Relaxed);
+            self.close_permits();
         }
         keep_going
     }
 
-    /// Stops every part of the export, keeping the first failure: the parts
-    /// it stops fail afterwards only because they were stopped.
     fn fail(&self, error: String) {
         let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
         if failure.is_none() && !self.stopped() {
             *failure = Some(error);
         }
         self.stop.store(true, Ordering::Relaxed);
+        self.close_permits();
     }
 
     fn was_cancelled(&self) -> bool {
@@ -200,64 +354,164 @@ impl EncoderSettings {
 
 const STOPPED: &str = "Export cancelled";
 
-fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
-    shared: RenderShared,
-    segments: Vec<RenderSegment>,
-    frames: cap_rendering::FrameWindows,
-    preroll: u32,
-    sender: mpsc::SyncSender<ExportFrame>,
-    progress: Arc<Progress<F>>,
-    screenshot_project_path: Option<PathBuf>,
-) -> std::io::Result<std::thread::JoinHandle<Result<(), String>>> {
-    std::thread::Builder::new()
-        .name("turbo-render".to_string())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())?;
-            let result = runtime
-                .block_on(export_render_to_channel(
-                    &shared.constants,
-                    &shared.project,
-                    sender,
-                    &shared.recording_meta,
-                    &shared.studio_meta,
-                    segments,
-                    shared.fps,
-                    shared.resolution_base,
-                    &shared.recordings,
-                    Some(frames),
-                    None,
-                    None,
-                    {
-                        let progress = progress.clone();
-                        move |frame| {
-                            if frame < preroll {
-                                !progress.stopped()
-                            } else {
-                                progress.frame_rendered()
-                            }
-                        }
-                    },
-                    screenshot_project_path,
-                ))
-                .map_err(|error| match error {
-                    cap_rendering::RenderingError::ImageLoadError(message)
-                        if message == STOPPED =>
-                    {
-                        STOPPED.to_string()
-                    }
-                    error => error.to_string(),
-                });
-            if let Err(error) = &result
-                && error != STOPPED
-            {
-                progress.fail(error.clone());
+struct ChunkFrame {
+    frame: ExportFrame,
+    _permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+struct ChunkJob {
+    frames: tokio::sync::mpsc::UnboundedReceiver<ChunkFrame>,
+    result_tx: mpsc::SyncSender<Result<SpooledChunk, String>>,
+    fail_after: Option<u32>,
+}
+
+struct SpooledPacket {
+    data: Vec<u8>,
+    pts: Option<i64>,
+    dts: Option<i64>,
+    duration: i64,
+    is_key: bool,
+}
+
+enum SpoolStorage {
+    Memory(Vec<SpooledPacket>),
+    File(std::io::BufWriter<std::fs::File>, usize),
+}
+
+struct Spool {
+    storage: SpoolStorage,
+    mem_bytes: usize,
+    time_base: ffmpeg::Rational,
+    first_packet: Option<Vec<u8>>,
+}
+
+enum SpooledPackets {
+    Memory(Vec<SpooledPacket>),
+    File(std::fs::File, usize),
+}
+
+struct SpooledChunk {
+    packets: SpooledPackets,
+    first_packet: Option<Vec<u8>>,
+}
+
+fn write_spooled_packet_to_writer(
+    writer: &mut impl std::io::Write,
+    pkt: &SpooledPacket,
+) -> std::io::Result<()> {
+    let flags = u8::from(pkt.is_key)
+        | (u8::from(pkt.pts.is_some()) << 1)
+        | (u8::from(pkt.dts.is_some()) << 2);
+    writer.write_all(&[flags])?;
+    writer.write_all(&pkt.pts.unwrap_or(0).to_le_bytes())?;
+    writer.write_all(&pkt.dts.unwrap_or(0).to_le_bytes())?;
+    writer.write_all(&pkt.duration.to_le_bytes())?;
+    writer.write_all(&(pkt.data.len() as u32).to_le_bytes())?;
+    writer.write_all(&pkt.data)
+}
+
+fn read_spooled_packet_from_reader(
+    reader: &mut impl std::io::Read,
+) -> std::io::Result<SpooledPacket> {
+    let mut header = [0u8; 29];
+    reader.read_exact(&mut header)?;
+    let flags = header[0];
+    let is_key = (flags & 1) != 0;
+    let has_pts = (flags & 2) != 0;
+    let has_dts = (flags & 4) != 0;
+    let pts_raw = i64::from_le_bytes(header[1..9].try_into().unwrap());
+    let dts_raw = i64::from_le_bytes(header[9..17].try_into().unwrap());
+    let duration = i64::from_le_bytes(header[17..25].try_into().unwrap());
+    let len = u32::from_le_bytes(header[25..29].try_into().unwrap()) as usize;
+    let mut data = vec![0u8; len];
+    reader.read_exact(&mut data)?;
+    Ok(SpooledPacket {
+        data,
+        pts: has_pts.then_some(pts_raw),
+        dts: has_dts.then_some(dts_raw),
+        duration,
+        is_key,
+    })
+}
+
+impl Spool {
+    fn new(time_base: ffmpeg::Rational) -> Self {
+        Self {
+            storage: SpoolStorage::Memory(Vec::with_capacity(128)),
+            mem_bytes: 0,
+            time_base,
+            first_packet: None,
+        }
+    }
+
+    fn finish(self) -> Result<SpooledChunk, String> {
+        let packets = match self.storage {
+            SpoolStorage::Memory(packets) => SpooledPackets::Memory(packets),
+            SpoolStorage::File(mut writer, count) => {
+                use std::io::{Seek, Write};
+                writer
+                    .flush()
+                    .map_err(|error| format!("Failed to flush spooled chunk: {error}"))?;
+                let mut file = writer
+                    .into_inner()
+                    .map_err(|error| format!("Failed to finalize spooled chunk: {error}"))?;
+                file.seek(std::io::SeekFrom::Start(0))
+                    .map_err(|error| format!("Failed to rewind spooled chunk: {error}"))?;
+                SpooledPackets::File(file, count)
             }
-            result
+        };
+        Ok(SpooledChunk {
+            packets,
+            first_packet: self.first_packet,
         })
+    }
+}
+
+impl PacketSink for Spool {
+    fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
+        self.time_base
+    }
+
+    fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+        let data = packet.data().unwrap_or_default().to_vec();
+        if self.first_packet.is_none() {
+            self.first_packet = Some(data.clone());
+        }
+        let spooled = SpooledPacket {
+            data,
+            pts: packet.pts(),
+            dts: packet.dts(),
+            duration: packet.duration(),
+            is_key: packet.is_key(),
+        };
+        let pkt_bytes = spooled.data.len();
+        if let SpoolStorage::Memory(packets) = &mut self.storage
+            && self.mem_bytes.saturating_add(pkt_bytes) > MAX_MEM_SPOOL_BYTES
+        {
+            let file = tempfile::tempfile().map_err(|_| ffmpeg::Error::External)?;
+            let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+            let mut count = 0usize;
+            for existing in packets.drain(..) {
+                write_spooled_packet_to_writer(&mut writer, &existing)
+                    .map_err(|_| ffmpeg::Error::External)?;
+                count += 1;
+            }
+            self.storage = SpoolStorage::File(writer, count);
+            self.mem_bytes = 0;
+        }
+        match &mut self.storage {
+            SpoolStorage::Memory(packets) => {
+                self.mem_bytes = self.mem_bytes.saturating_add(pkt_bytes);
+                packets.push(spooled);
+            }
+            SpoolStorage::File(writer, count) => {
+                write_spooled_packet_to_writer(writer, &spooled)
+                    .map_err(|_| ffmpeg::Error::External)?;
+                *count += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn fill_input(
@@ -277,6 +531,12 @@ fn fill_input(
             );
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        ExportFramePayload::Gpu(gpu) => {
+            let nv12 = gpu.copy_to_host_nv12(input.width, input.height)?;
+            fill_nv12_frame_direct(frame, &nv12, input.width, input.height, input.width, pts);
+            Ok(())
+        }
         #[cfg(target_os = "macos")]
         ExportFramePayload::Surface(surface) => {
             fill_nv12_frame_from_surface(frame, surface, input.width, input.height, pts)
@@ -285,142 +545,61 @@ fn fill_input(
     }
 }
 
-/// Packets of one chunk, written as they are encoded and read back once the
-/// output reaches the chunk. Timestamps are frames from the chunk's start.
-struct Spool {
-    path: tempfile::TempPath,
-    writer: BufWriter<std::fs::File>,
-    time_base: ffmpeg::Rational,
-    first_packet: Option<Vec<u8>>,
-    error: Option<std::io::Error>,
-}
-
-struct SpooledChunk {
-    path: tempfile::TempPath,
-    first_packet: Option<Vec<u8>>,
-}
-
-impl Spool {
-    fn new(time_base: ffmpeg::Rational) -> std::io::Result<Self> {
-        let (file, path) = tempfile::Builder::new()
-            .prefix("cap-turbo-")
-            .suffix(".packets")
-            .tempfile()?
-            .into_parts();
-        Ok(Self {
-            path,
-            writer: BufWriter::with_capacity(1 << 20, file),
-            time_base,
-            first_packet: None,
-            error: None,
-        })
+fn queue_export_frame<S: PacketSink + ?Sized>(
+    encoder: &mut H264Encoder,
+    input: &ExportFrame,
+    reusable_frame: &mut ffmpeg::frame::Video,
+    converted: &mut Option<ffmpeg::frame::Video>,
+    pts: i64,
+    sink: &mut S,
+) -> Result<(), String> {
+    if let ExportFramePayload::Cpu(nv12_data) = &input.payload
+        && let Some(mut wrapped) =
+            wrap_nv12_buffer_as_frame(nv12_data, input.width, input.height, input.y_stride, pts)
+    {
+        return encoder
+            .queue_frame_reusable(&mut wrapped, converted, Duration::MAX, sink)
+            .map_err(|error| error.to_string());
     }
-
-    fn write(&mut self, packet: &ffmpeg::Packet) -> std::io::Result<()> {
-        let data = packet.data().unwrap_or_default();
-        if self.first_packet.is_none() {
-            self.first_packet = Some(data.to_vec());
-        }
-        let mut header = [0u8; 29];
-        header[0..8].copy_from_slice(&packet.pts().unwrap_or(0).to_le_bytes());
-        header[8..16].copy_from_slice(&packet.dts().unwrap_or(0).to_le_bytes());
-        header[16..24].copy_from_slice(&packet.duration().to_le_bytes());
-        header[24] = u8::from(packet.is_key());
-        header[25..29].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        self.writer.write_all(&header)?;
-        self.writer.write_all(data)
-    }
-
-    fn finish(mut self) -> std::io::Result<SpooledChunk> {
-        if let Some(error) = self.error.take() {
-            return Err(error);
-        }
-        self.writer.flush()?;
-        Ok(SpooledChunk {
-            path: self.path,
-            first_packet: self.first_packet,
-        })
-    }
-}
-
-impl PacketSink for Spool {
-    fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
-        self.time_base
-    }
-
-    fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
-        if self.error.is_some() {
-            return Err(ffmpeg::Error::External);
-        }
-        self.write(&packet).map_err(|error| {
-            self.error = Some(error);
-            ffmpeg::Error::External
-        })
-    }
-}
-
-fn read_spooled_packets(
-    chunk: &SpooledChunk,
-    mut packet: impl FnMut(ffmpeg::Packet) -> Result<(), TurboError>,
-) -> Result<(), TurboError> {
-    let file = std::fs::File::open(&chunk.path).map_err(|error| error.to_string())?;
-    let mut reader = BufReader::with_capacity(1 << 20, file);
-    let mut header = [0u8; 29];
-    loop {
-        match reader.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error.to_string().into()),
-        }
-        let field = |range: Range<usize>| i64::from_le_bytes(header[range].try_into().unwrap());
-        let length = u32::from_le_bytes(header[25..29].try_into().unwrap()) as usize;
-        let mut data = vec![0u8; length];
-        reader
-            .read_exact(&mut data)
-            .map_err(|error| error.to_string())?;
-        let mut spooled = ffmpeg::Packet::copy(&data);
-        spooled.set_pts(Some(field(0..8)));
-        spooled.set_dts(Some(field(8..16)));
-        spooled.set_duration(field(16..24));
-        if header[24] != 0 {
-            spooled.set_flags(ffmpeg::packet::Flags::KEY);
-        }
-        packet(spooled)?;
-    }
+    fill_input(input, reusable_frame, pts)?;
+    encoder
+        .queue_frame_reusable(reusable_frame, converted, Duration::MAX, sink)
+        .map_err(|error| error.to_string())
 }
 
 fn encode_chunk<F: FnMut(u32) -> bool>(
-    frames: mpsc::Receiver<ExportFrame>,
+    mut frames: tokio::sync::mpsc::UnboundedReceiver<ChunkFrame>,
     settings: EncoderSettings,
     progress: &Progress<F>,
-    preroll: u32,
     fail_after: Option<u32>,
 ) -> Result<SpooledChunk, String> {
     let mut encoder = settings
         .builder()
         .build_software_detached()
         .map_err(|error| error.to_string())?;
-    let mut spool = Spool::new(settings.video_info.time_base).map_err(|error| error.to_string())?;
+    let mut spool = Spool::new(settings.video_info.time_base);
     let mut frame = ffmpeg::frame::Video::new(
         ffmpeg::format::Pixel::NV12,
         settings.video_info.width,
         settings.video_info.height,
     );
     let mut converted = None;
-    for input in frames.iter() {
+    while let Some(chunk_frame) = frames.blocking_recv() {
         if progress.stopped() {
             return Err(STOPPED.to_string());
         }
-        let Some(frame_number) = input.frame_number.checked_sub(preroll) else {
-            continue;
-        };
-        if fail_after == Some(frame_number) {
+        let input = &chunk_frame.frame;
+        if fail_after == Some(input.frame_number) {
             return Err("Injected turbo chunk failure".to_string());
         }
-        fill_input(&input, &mut frame, i64::from(frame_number))?;
-        encoder
-            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut spool)
-            .map_err(|error| error.to_string())?;
+        queue_export_frame(
+            &mut encoder,
+            input,
+            &mut frame,
+            &mut converted,
+            i64::from(input.frame_number),
+            &mut spool,
+        )?;
     }
     if progress.stopped() {
         return Err(STOPPED.to_string());
@@ -428,11 +607,302 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
     encoder
         .flush_to(&mut spool)
         .map_err(|error| format!("Video encoding failed: {error}"))?;
-    spool.finish().map_err(|error| error.to_string())
+    spool.finish()
 }
 
-/// Writes chunk 0's packets to the output and keeps the first one, whose
-/// parameter sets every later chunk has to repeat exactly.
+async fn acquire_frame_permit(
+    frame: &ExportFrame,
+    stream_permits: &Arc<Semaphore>,
+    last_cpu_frame: &mut Option<(usize, Arc<OwnedSemaphorePermit>)>,
+) -> Option<Arc<OwnedSemaphorePermit>> {
+    if frame.is_held_duplicate
+        && let ExportFramePayload::Cpu(buf) = &frame.payload
+        && let Some((prev_ptr, prev_permit)) = last_cpu_frame.as_ref()
+        && *prev_ptr == buf.ptr_identity()
+    {
+        return Some(prev_permit.clone());
+    }
+    let permit = Arc::new(stream_permits.clone().acquire_owned().await.ok()?);
+    match &frame.payload {
+        ExportFramePayload::Cpu(buf) => {
+            *last_cpu_frame = Some((buf.ptr_identity(), permit.clone()));
+        }
+        #[cfg(target_os = "macos")]
+        ExportFramePayload::Surface(_) => {
+            *last_cpu_frame = None;
+        }
+        #[cfg(target_os = "linux")]
+        ExportFramePayload::Gpu(_) => {
+            *last_cpu_frame = None;
+        }
+    }
+    Some(permit)
+}
+
+type LaterChunkSender = (mpsc::SyncSender<Result<SpooledChunk, String>>, Option<u32>);
+
+struct RenderStreamSpec {
+    stream_index: usize,
+    shared: RenderShared,
+    segments: Vec<RenderSegment>,
+    frame_windows: Option<cap_rendering::FrameWindows>,
+    preroll: u32,
+    sampling: bool,
+    chunks: Vec<(usize, Range<u32>)>,
+    first_tx: Option<tokio::sync::mpsc::UnboundedSender<ChunkFrame>>,
+    later_result_txs: Vec<LaterChunkSender>,
+    enforce_chunk_permits: bool,
+    screenshot_project_path: Option<PathBuf>,
+}
+
+fn spawn_render_and_route<F: FnMut(u32) -> bool + Send + 'static>(
+    spec: RenderStreamSpec,
+    progress: Arc<Progress<F>>,
+) -> std::io::Result<std::thread::JoinHandle<Result<(), String>>> {
+    std::thread::Builder::new()
+        .name(format!("turbo-render-{}", spec.stream_index))
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let RenderStreamSpec {
+                stream_index,
+                shared,
+                segments,
+                frame_windows,
+                preroll,
+                sampling,
+                chunks,
+                first_tx,
+                later_result_txs,
+                enforce_chunk_permits,
+                screenshot_project_path,
+            } = spec;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            let block_progress = progress.clone();
+            let result = runtime.block_on(async move {
+                let (render_tx, render_rx) = tokio::sync::mpsc::channel::<ExportFrame>(16);
+                let render_progress = block_progress.clone();
+                let route_progress = block_progress.clone();
+                let stream_permits = route_progress.frame_permits[stream_index].clone();
+                let stream_chunk_permits = route_progress.chunk_permits[stream_index].clone();
+
+                let render_future = async {
+                    let res = export_render_to_channel(
+                        &shared.constants,
+                        &shared.project,
+                        render_tx,
+                        &shared.recording_meta,
+                        &shared.studio_meta,
+                        segments,
+                        shared.fps,
+                        shared.resolution_base,
+                        &shared.recordings,
+                        frame_windows,
+                        None,
+                        None,
+                        move |frame| {
+                            if frame < preroll {
+                                !render_progress.stopped()
+                            } else {
+                                render_progress.frame_rendered()
+                            }
+                        },
+                        screenshot_project_path,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        cap_rendering::RenderingError::ImageLoadError(message)
+                            if message == STOPPED =>
+                        {
+                            STOPPED.to_string()
+                        }
+                        error => error.to_string(),
+                    });
+                    if let Err(error) = &res
+                        && error != STOPPED
+                    {
+                        block_progress.fail(error.clone());
+                    }
+                    res
+                };
+
+                let route_future = async move {
+                    let mut render_rx = render_rx;
+                    let mut first_tx = first_tx;
+                    let mut later_iter = later_result_txs.into_iter();
+                    let mut local_idx = 0usize;
+                    let mut active_tx: Option<tokio::sync::mpsc::UnboundedSender<ChunkFrame>> =
+                        None;
+                    let mut last_cpu_frame: Option<(usize, Arc<OwnedSemaphorePermit>)> = None;
+                    let mut received = 0u32;
+                    let base_frame = chunks.first().map_or(0, |(_, r)| r.start);
+
+                    while let Some(mut frame) = render_rx.recv().await {
+                        if route_progress.stopped() {
+                            drop(render_rx);
+                            route_progress.work_queue.finish_producer();
+                            return Err(STOPPED.to_string());
+                        }
+                        if received < preroll {
+                            received += 1;
+                            continue;
+                        }
+                        let frame_index = base_frame + (received - preroll);
+                        received += 1;
+
+                        if sampling || (chunks.len() == 1 && first_tx.is_some()) {
+                            let Some(permit) =
+                                acquire_frame_permit(&frame, &stream_permits, &mut last_cpu_frame)
+                                    .await
+                            else {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            };
+                            if let Some(tx) = first_tx.as_ref()
+                                && tx
+                                    .send(ChunkFrame {
+                                        frame,
+                                        _permit: Some(permit),
+                                    })
+                                    .is_err()
+                            {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            }
+                            continue;
+                        }
+
+                        while local_idx < chunks.len() && frame_index >= chunks[local_idx].1.end {
+                            active_tx.take();
+                            if chunks[local_idx].0 == 0 {
+                                first_tx.take();
+                            }
+                            local_idx += 1;
+                        }
+                        if local_idx >= chunks.len() {
+                            break;
+                        }
+
+                        let (global_chunk_idx, ref chunk_range) = chunks[local_idx];
+                        frame.frame_number = frame_index - chunk_range.start;
+
+                        if global_chunk_idx == 0 {
+                            let Some(permit) =
+                                acquire_frame_permit(&frame, &stream_permits, &mut last_cpu_frame)
+                                    .await
+                            else {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            };
+                            let Some(tx) = first_tx.as_ref() else {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            };
+                            if tx
+                                .send(ChunkFrame {
+                                    frame,
+                                    _permit: Some(permit),
+                                })
+                                .is_err()
+                            {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            }
+                        } else {
+                            if active_tx.is_none() {
+                                if enforce_chunk_permits {
+                                    let Ok(chunk_permit) =
+                                        stream_chunk_permits.clone().acquire_owned().await
+                                    else {
+                                        drop(render_rx);
+                                        route_progress.work_queue.finish_producer();
+                                        return Err(STOPPED.to_string());
+                                    };
+                                    chunk_permit.forget();
+                                }
+                                let Some((result_tx, fail_after)) = later_iter.next() else {
+                                    drop(render_rx);
+                                    route_progress.work_queue.finish_producer();
+                                    return Err("Turbo chunk schedule mismatch".to_string());
+                                };
+                                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                                if !route_progress.work_queue.push(
+                                    global_chunk_idx,
+                                    ChunkJob {
+                                        frames: rx,
+                                        result_tx,
+                                        fail_after,
+                                    },
+                                ) {
+                                    drop(render_rx);
+                                    route_progress.work_queue.finish_producer();
+                                    return Err(STOPPED.to_string());
+                                }
+                                active_tx = Some(tx);
+                            }
+                            let Some(permit) =
+                                acquire_frame_permit(&frame, &stream_permits, &mut last_cpu_frame)
+                                    .await
+                            else {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            };
+                            if let Some(tx) = active_tx.as_ref()
+                                && tx
+                                    .send(ChunkFrame {
+                                        frame,
+                                        _permit: Some(permit),
+                                    })
+                                    .is_err()
+                            {
+                                drop(render_rx);
+                                route_progress.work_queue.finish_producer();
+                                return Err(STOPPED.to_string());
+                            }
+                        }
+
+                        if frame_index + 1 == chunk_range.end {
+                            active_tx.take();
+                            if global_chunk_idx == 0 {
+                                first_tx.take();
+                            }
+                            local_idx += 1;
+                        }
+                    }
+
+                    drop(render_rx);
+                    drop(active_tx);
+                    drop(first_tx);
+                    route_progress.work_queue.finish_producer();
+                    Ok(())
+                };
+
+                let (render_res, route_res) = tokio::join!(render_future, route_future);
+                match (render_res, route_res) {
+                    (Ok(()), Ok(())) => Ok(()),
+                    (Err(error), _) if error != STOPPED => Err(error),
+                    (_, Err(error)) if error != STOPPED => Err(error),
+                    (Err(error), _) => Err(error),
+                    (_, Err(error)) => Err(error),
+                }
+            });
+            if let Err(error) = &result
+                && error != STOPPED
+            {
+                progress.fail(error.clone());
+            }
+            result
+        })
+}
+
 struct FirstPacketSink<'a> {
     output: &'a mut ffmpeg::format::context::Output,
     first: Option<Vec<u8>>,
@@ -451,7 +921,6 @@ impl PacketSink for FirstPacketSink<'_> {
     }
 }
 
-/// SPS and PPS NAL units of an Annex B access unit.
 fn parameter_sets(access_unit: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut index = 0;
@@ -496,8 +965,6 @@ struct AudioOutput {
 }
 
 impl AudioOutput {
-    /// Writes the audio of every frame up to `frame`, waiting for the audio
-    /// thread only when it falls more than its lag limit behind.
     fn write_through(
         &mut self,
         frame: u32,
@@ -557,12 +1024,17 @@ impl AudioOutput {
     }
 }
 
+type LaterChunkEntry = (u32, usize, mpsc::Receiver<Result<SpooledChunk, String>>);
+
 struct StitchInput {
     path: PathBuf,
+    reserved_encoder_path: Option<crate::ReservedEncoderPath>,
     settings: EncoderSettings,
     total_frames: u32,
-    first_chunk: mpsc::Receiver<ExportFrame>,
-    later_chunks: Vec<(u32, mpsc::Receiver<Result<SpooledChunk, String>>)>,
+    first_chunk: tokio::sync::mpsc::UnboundedReceiver<ChunkFrame>,
+    first_fail_after: Option<u32>,
+    later_chunks: Vec<LaterChunkEntry>,
+    enforce_chunk_permits: bool,
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
     streaming_audio: Option<ExportAudioRenderer>,
     sample_timing: Option<Arc<SampleTiming>>,
@@ -574,10 +1046,13 @@ fn stitch<F: FnMut(u32) -> bool>(
 ) -> Result<(), Mp4PipelineError> {
     let StitchInput {
         path,
+        reserved_encoder_path,
         settings,
         total_frames,
-        first_chunk,
+        mut first_chunk,
+        first_fail_after,
         later_chunks,
+        enforce_chunk_permits,
         audio,
         mut streaming_audio,
         sample_timing,
@@ -592,11 +1067,19 @@ fn stitch<F: FnMut(u32) -> bool>(
     };
     let failure = |error: String| Mp4PipelineError::Failure(error);
 
-    let first_frame = first_chunk.recv().ok();
+    let first_frame = first_chunk.blocking_recv();
     stopped()?;
-    let mut path = path;
-    path.set_extension("mp4");
-    let mut output = ffmpeg::format::output(&path).map_err(|error| failure(error.to_string()))?;
+    if let Some(reserved) = &reserved_encoder_path {
+        crate::check_reserved_path(reserved).map_err(|error| failure(error.to_string()))?;
+    }
+    let mut output = if let Some(reserved) = &reserved_encoder_path {
+        ffmpeg::format::output_as::<std::path::Path>(reserved, "mp4")
+    } else {
+        let mut path = path;
+        path.set_extension("mp4");
+        ffmpeg::format::output(&path)
+    }
+    .map_err(|error| failure(error.to_string()))?;
     let mut encoder = settings
         .builder()
         .build(&mut output)
@@ -612,7 +1095,18 @@ fn stitch<F: FnMut(u32) -> bool>(
         None => None,
     };
     let mut options = ffmpeg::Dictionary::new();
-    options.set("movflags", "+faststart");
+    if !sampled && !settings.optimize_filesize && total_frames > 0 {
+        let fps = settings.video_info.frame_rate.0.max(1) as u64;
+        let duration_secs = (u64::from(total_frames) / fps).saturating_add(1);
+        let moov_size = (u64::from(total_frames)
+            .saturating_mul(64)
+            .saturating_add(duration_secs.saturating_mul(1024))
+            .saturating_add(65_536))
+        .min(64 * 1024 * 1024);
+        options.set("moov_size", &moov_size.to_string());
+    } else {
+        options.set("movflags", "+faststart");
+    }
     output
         .write_header_with(options)
         .map(|_| ())
@@ -639,10 +1133,6 @@ fn stitch<F: FnMut(u32) -> bool>(
                             .is_some_and(|user| user.load(Ordering::Relaxed))
                 },
             )?;
-            // Audio runs ahead of the video on purpose: later chunks' spools
-            // append far faster than they encode, so audio rendered while
-            // chunk 0 encodes keeps them from waiting on it. The queued AAC
-            // packets cost at most 40 KB per second of timeline.
             if !sampled {
                 for frame in 0..total_frames {
                     worker.request(frame, frame);
@@ -664,11 +1154,15 @@ fn stitch<F: FnMut(u32) -> bool>(
         first: None,
     };
     let mut written = 0u32;
-    for input in first_frame
+    for chunk_frame in first_frame
         .into_iter()
-        .chain(std::iter::from_fn(|| first_chunk.recv().ok()))
+        .chain(std::iter::from_fn(|| first_chunk.blocking_recv()))
     {
         stopped()?;
+        let input = &chunk_frame.frame;
+        if first_fail_after == Some(input.frame_number) {
+            return Err(failure("Injected turbo chunk failure".to_string()));
+        }
         if sample_timing
             .as_ref()
             .is_some_and(|timing| timing.is_cancelled())
@@ -678,10 +1172,15 @@ fn stitch<F: FnMut(u32) -> bool>(
         if sampled && let Some(audio) = &mut audio_output {
             audio.worker.request(written, input.timeline_frame);
         }
-        fill_input(&input, &mut frame, input.frame_number as i64).map_err(failure)?;
-        encoder
-            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut sink)
-            .map_err(|error| failure(error.to_string()))?;
+        queue_export_frame(
+            &mut encoder,
+            input,
+            &mut frame,
+            &mut converted,
+            i64::from(input.frame_number),
+            &mut sink,
+        )
+        .map_err(failure)?;
         if let Some(audio) = &mut audio_output {
             audio.write_through(written, &mut *sink.output)?;
         }
@@ -698,13 +1197,13 @@ fn stitch<F: FnMut(u32) -> bool>(
 
     let video_time_base = settings.video_info.time_base;
     let stream_time_base = output.stream_time_base(0);
-    for (start, chunk) in later_chunks {
+    for (start, stream_index, chunk_rx) in later_chunks {
         if written != start {
             return Err(failure(format!(
                 "Turbo chunk starting at frame {start} follows {written} written frames"
             )));
         }
-        let chunk = chunk
+        let chunk = chunk_rx
             .recv()
             .map_err(|_| failure("Turbo chunk ended without a result".to_string()))?
             .map_err(failure)?;
@@ -714,27 +1213,46 @@ fn stitch<F: FnMut(u32) -> bool>(
                 "Turbo chunk starting at frame {start} has different H.264 parameter sets"
             )));
         }
-        read_spooled_packets(&chunk, |mut packet| {
-            let offset = i64::from(start);
-            packet.set_pts(packet.pts().map(|pts| pts + offset));
-            packet.set_dts(packet.dts().map(|dts| dts + offset));
+        let offset = i64::from(start);
+        let mut write_spooled = |spooled: SpooledPacket| -> Result<(), Mp4PipelineError> {
+            let mut packet = ffmpeg::Packet::copy(&spooled.data);
+            packet.set_pts(spooled.pts.map(|pts| pts + offset));
+            packet.set_dts(spooled.dts.map(|dts| dts + offset));
+            packet.set_duration(spooled.duration);
+            if spooled.is_key {
+                packet.set_flags(ffmpeg::packet::Flags::KEY);
+            }
             packet.set_stream(0);
             packet.rescale_ts(video_time_base, stream_time_base);
             packet
                 .write_interleaved(&mut output)
-                .map_err(|error| TurboError::Failed(error.to_string()))?;
+                .map_err(|error| failure(error.to_string()))?;
             if let Some(audio) = &mut audio_output {
-                audio
-                    .write_through(written, &mut output)
-                    .map_err(|error| TurboError::Failed(error.message()))?;
+                audio.write_through(written, &mut output)?;
             }
             written += 1;
             Ok(())
-        })
-        .map_err(|error| match error {
-            TurboError::Cancelled => Mp4PipelineError::Interrupted,
-            TurboError::Failed(error) => failure(error),
-        })?;
+        };
+        match chunk.packets {
+            SpooledPackets::Memory(packets) => {
+                for spooled in packets {
+                    write_spooled(spooled)?;
+                }
+            }
+            SpooledPackets::File(file, count) => {
+                let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+                for _ in 0..count {
+                    let spooled =
+                        read_spooled_packet_from_reader(&mut reader).map_err(|error| {
+                            failure(format!("Failed to read spooled chunk: {error}"))
+                        })?;
+                    write_spooled(spooled)?;
+                }
+            }
+        }
+        if enforce_chunk_permits {
+            progress.chunk_permits[stream_index].add_permits(1);
+        }
     }
     if !sampled && written != total_frames {
         return Err(failure(format!(
@@ -756,8 +1274,6 @@ fn stitch<F: FnMut(u32) -> bool>(
         .map_err(|error| failure(error.to_string()))
 }
 
-/// An export of the base's sample windows through the turbo encoder, for
-/// size and time estimates.
 pub(crate) async fn export_sampled(
     settings: Mp4ExportSettings,
     mut base: ExporterBase,
@@ -797,19 +1313,81 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .map(|cores| cores.get())
         .unwrap_or(4);
     let sample_windows = base.sample_windows.clone();
-    let plan = plan(
-        total_frames,
+    let requested_chunks = if sample_windows.is_some() {
+        Some(1)
+    } else {
+        options.chunks
+    };
+    let plan = plan(total_frames, fps, cores, requested_chunks);
+    let frame_bytes = (output_size.0 as usize)
+        .saturating_mul(output_size.1 as usize)
+        .saturating_mul(3)
+        / 2;
+    let max_workers = if settings.optimize_filesize {
+        (cores / 3).clamp(4, 10)
+    } else {
+        plan.chunks.len()
+    };
+    let chunks = schedule_chunks(
+        &plan,
         fps,
-        cores,
-        if sample_windows.is_some() {
-            Some(1)
-        } else {
-            options.chunks
-        },
+        frame_bytes,
+        settings.optimize_filesize,
+        max_workers,
     );
+
+    let desired_streams = if sample_windows.is_none()
+        && !base.render_constants.is_software_adapter
+        && cores >= 8
+        && chunks.len() >= 4
+        && total_frames >= 240
+    {
+        2usize.min(chunks.len())
+    } else {
+        1
+    };
+
+    let mut extra_segments: Vec<Vec<SegmentMedia>> = Vec::new();
+    if desired_streams > 1 {
+        let forward = crate::reads_recordings_forward(&base.project_config);
+        let opens = (1..desired_streams).map(|_| {
+            cap_editor::create_segments_without_audio(
+                &base.recording_meta,
+                &base.studio_meta,
+                settings.force_ffmpeg_decoder,
+            )
+        });
+        match futures::future::try_join_all(opens).await {
+            Ok(opened) => {
+                if forward {
+                    for segs in &opened {
+                        for seg in segs {
+                            seg.decoders.prefer_sequential_access();
+                        }
+                    }
+                }
+                extra_segments = opened;
+            }
+            Err(error) => {
+                warn!(%error, "Extra turbo render stream decoders unavailable, using single render stream");
+            }
+        }
+    }
+    let render_streams = 1 + extra_segments.len();
+    let stream_constants = vec![base.render_constants.clone(); render_streams];
+    let chunk_groups = partition_chunk_groups(&chunks, render_streams);
+    let worker_count = max_workers.min(chunks.len().saturating_sub(1));
+    let enc_cores = cores.saturating_sub(render_streams * 2).max(2);
+    let encoder_threads = if worker_count > 0 {
+        (enc_cores / worker_count).clamp(2, 4)
+    } else {
+        plan.threads.min(enc_cores)
+    };
     info!(
-        chunks = plan.chunks.len(),
-        threads = plan.threads,
+        streams = render_streams,
+        chunks = chunks.len(),
+        workers = worker_count,
+        threads = encoder_threads,
         total_frames,
         "Exporting mp4 with turbo"
     );
@@ -822,27 +1400,22 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         video_info,
         bpp,
         optimize_filesize: settings.optimize_filesize,
-        crf: settings.compression.crf_value(),
+        crf: if settings.optimize_filesize {
+            settings.compression.crf_value().saturating_sub(1)
+        } else {
+            settings.compression.crf_value()
+        },
         tuning: SoftwareEncoderTuning {
-            threads: plan.threads,
-            capped_crf: (!settings.optimize_filesize).then(|| constant_quality(bpp, fps)),
+            threads: encoder_threads,
+            capped_crf: (!settings.optimize_filesize)
+                .then(|| constant_quality(bpp, fps).saturating_add(2)),
+            preset: Some(if settings.optimize_filesize {
+                "veryfast"
+            } else {
+                "ultrafast"
+            }),
         },
     };
-
-    let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    for _ in 1..plan.chunks.len() {
-        extra_segments.push(cap_editor::create_segments_without_audio(
-            &base.recording_meta,
-            &base.studio_meta,
-            settings.force_ffmpeg_decoder,
-        ));
-    }
-    let extra_segments = futures::future::try_join_all(extra_segments).await?;
-    if crate::reads_recordings_forward(&base.project_config) {
-        for segment in extra_segments.iter().flatten() {
-            segment.decoders.prefer_sequential_access();
-        }
-    }
 
     let output_path = base.output_path.clone();
     let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
@@ -857,6 +1430,18 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .as_ref()
         .map(|control| control.stop.clone())
         .unwrap_or_default();
+    let total_in_flight = (MAX_IN_FLIGHT_BYTES / frame_bytes.max(1))
+        .clamp(MIN_IN_FLIGHT_FRAMES, MAX_IN_FLIGHT_FRAMES);
+    let per_stream_in_flight = (total_in_flight / render_streams.max(1)).max(32);
+    let enforce_chunk_permits = chunks.len() > worker_count + 2;
+    let per_stream_chunk_slots = worker_count.max(2);
+    let work_queue = Arc::new(PriorityWorkQueue::new(render_streams));
+    let frame_permits = (0..render_streams)
+        .map(|_| Arc::new(Semaphore::new(per_stream_in_flight)))
+        .collect();
+    let chunk_permits = (0..render_streams)
+        .map(|_| Arc::new(Semaphore::new(per_stream_chunk_slots)))
+        .collect();
     let progress = Arc::new(Progress {
         frames: Mutex::new((0, move |frame| {
             (on_progress.lock().unwrap_or_else(PoisonError::into_inner))(frame)
@@ -865,6 +1450,9 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         user: user_cancellation,
         cancelled: AtomicBool::new(false),
         failure: Mutex::new(None),
+        frame_permits,
+        chunk_permits,
+        work_queue: work_queue.clone(),
     });
 
     let unused_audio = streaming_audio
@@ -872,10 +1460,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .and_then(|audio| audio.take_unused_sources(&base.project_config));
     let audio_validation = unused_audio.map(|validation| {
         let stop = stop.clone();
+        let progress = progress.clone();
         tokio::task::spawn_blocking(move || {
             let result = validation.validate_to_end().map_err(Mp4PipelineError::from);
             if result.is_err() {
                 stop.store(true, Ordering::Relaxed);
+                progress.close_permits();
             }
             result
         })
@@ -899,15 +1489,9 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         (source, base.project_config.clone())
     });
 
-    let shared = RenderShared {
-        constants: base.render_constants.clone(),
-        project: Arc::new(base.project_config.clone()),
-        recording_meta: Arc::new(base.recording_meta.clone()),
-        studio_meta: Arc::new(base.studio_meta.clone()),
-        recordings: base.recordings.clone(),
-        fps,
-        resolution_base: settings.resolution_base,
-    };
+    let project_arc = Arc::new(base.project_config.clone());
+    let recording_meta_arc = Arc::new(base.recording_meta.clone());
+    let studio_meta_arc = Arc::new(base.studio_meta.clone());
     let render_segments = |segments: &[SegmentMedia]| {
         segments
             .iter()
@@ -921,86 +1505,149 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             .collect::<Vec<_>>()
     };
 
-    let mut renders = Vec::with_capacity(plan.chunks.len());
-    let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    let (first_tx, first_chunk) = mpsc::sync_channel::<ExportFrame>(4);
-    let spawn_failure = |error: std::io::Error| {
-        stop.store(true, Ordering::Relaxed);
-        TurboError::Failed(format!("Could not start a turbo export thread: {error}"))
-    };
-    renders.push(
-        render_chunk(
-            shared.clone(),
-            render_segments(&base.segments),
-            sample_windows
-                .clone()
-                .unwrap_or_else(|| cap_rendering::FrameWindows::new(vec![plan.chunks[0].clone()])),
-            0,
-            first_tx,
-            progress.clone(),
-            sample_windows.is_none().then(|| base.project_path.clone()),
-        )
-        .map_err(spawn_failure)?,
-    );
-    for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
+    let (first_tx, first_chunk) = tokio::sync::mpsc::unbounded_channel::<ChunkFrame>();
+    let mut later_chunks = Vec::with_capacity(chunks.len().saturating_sub(1));
+    let mut all_later_txs = Vec::with_capacity(chunks.len().saturating_sub(1));
+    for (index, frames) in chunks.iter().skip(1).enumerate() {
+        let global_chunk_idx = index + 1;
+        let stream_index = chunk_groups
+            .iter()
+            .position(|group| group.contains(&global_chunk_idx))
+            .unwrap_or(0);
         #[cfg(feature = "test-hooks")]
-        let fail_after = (base.turbo_chunk_failure == Some(index + 1)).then_some(2);
+        let fail_after = (base.turbo_chunk_failure == Some(global_chunk_idx)).then_some(2);
         #[cfg(not(feature = "test-hooks"))]
         let fail_after = {
             let _ = index;
             None
         };
-        let preroll = preroll_frames(fps, frames.start);
-        let rendered = frames.start - preroll..frames.end;
-        let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
+        later_chunks.push((frames.start, stream_index, result_rx));
+        all_later_txs.push(Some((result_tx, fail_after)));
+    }
+
+    let spawn_failure = |error: std::io::Error| {
+        stop.store(true, Ordering::Relaxed);
+        progress.close_permits();
+        TurboError::Failed(format!("Could not start a turbo export thread: {error}"))
+    };
+
+    let mut encoders = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let work_queue = work_queue.clone();
         let worker_progress = progress.clone();
         encoders.push(
             std::thread::Builder::new()
                 .name("turbo-encode".to_string())
                 .spawn(move || {
-                    let result = encode_chunk(
-                        frame_rx,
-                        encoder_settings,
-                        &worker_progress,
-                        preroll,
-                        fail_after,
-                    );
-                    if let Err(error) = &result
-                        && error != STOPPED
-                    {
-                        worker_progress.fail(error.clone());
+                    while let Some(job) = work_queue.pop() {
+                        let result = encode_chunk(
+                            job.frames,
+                            encoder_settings,
+                            &worker_progress,
+                            job.fail_after,
+                        );
+                        if let Err(error) = &result
+                            && error != STOPPED
+                        {
+                            worker_progress.fail(error.clone());
+                        }
+                        let _ = job.result_tx.send(result);
                     }
-                    let _ = result_tx.send(result);
                 })
                 .map_err(spawn_failure)?,
         );
-        renders.push(
-            render_chunk(
-                shared.clone(),
-                render_segments(segments),
-                cap_rendering::FrameWindows::new(vec![rendered]),
-                preroll,
-                frame_tx,
-                progress.clone(),
-                None,
-            )
-            .map_err(spawn_failure)?,
-        );
-        later_chunks.push((frames.start, result_rx));
+    }
+
+    let needs_preroll = base.project_config.camera.background_blur.is_active();
+    let mut renders = Vec::with_capacity(render_streams);
+    let mut first_tx_opt = Some(first_tx);
+    for (stream_idx, (constants, group)) in stream_constants
+        .into_iter()
+        .zip(chunk_groups.into_iter())
+        .enumerate()
+    {
+        let group_chunks: Vec<(usize, Range<u32>)> = group
+            .clone()
+            .map(|global_idx| (global_idx, chunks[global_idx].clone()))
+            .collect();
+        let group_start = group_chunks.first().map_or(0, |(_, r)| r.start);
+        let group_end = group_chunks.last().map_or(0, |(_, r)| r.end);
+        let preroll = if stream_idx > 0 && needs_preroll {
+            preroll_frames(fps, group_start)
+        } else {
+            0
+        };
+        let frame_windows = if let Some(windows) = sample_windows.clone() {
+            Some(windows)
+        } else if render_streams > 1 {
+            Some(cap_rendering::FrameWindows::new(
+                std::iter::once(group_start - preroll..group_end).collect(),
+            ))
+        } else {
+            None
+        };
+        let segs = if stream_idx == 0 {
+            render_segments(&base.segments)
+        } else {
+            render_segments(&extra_segments[stream_idx - 1])
+        };
+        let mut group_later_txs = Vec::new();
+        for (global_idx, _) in &group_chunks {
+            if *global_idx > 0
+                && let Some(entry) = all_later_txs[*global_idx - 1].take()
+            {
+                group_later_txs.push(entry);
+            }
+        }
+        let shared = RenderShared {
+            constants,
+            project: project_arc.clone(),
+            recording_meta: recording_meta_arc.clone(),
+            studio_meta: studio_meta_arc.clone(),
+            recordings: base.recordings.clone(),
+            fps,
+            resolution_base: settings.resolution_base,
+        };
+        let spec = RenderStreamSpec {
+            stream_index: stream_idx,
+            shared,
+            segments: segs,
+            frame_windows,
+            preroll,
+            sampling: sample_windows.is_some(),
+            chunks: group_chunks,
+            first_tx: if stream_idx == 0 {
+                first_tx_opt.take()
+            } else {
+                None
+            },
+            later_result_txs: group_later_txs,
+            enforce_chunk_permits,
+            screenshot_project_path: (stream_idx == 0 && sample_windows.is_none())
+                .then(|| base.project_path.clone()),
+        };
+        renders.push(spawn_render_and_route(spec, progress.clone()).map_err(spawn_failure)?);
     }
 
     let encoder_output_path = temporary_output
         .as_ref()
         .map(|path| path.to_path_buf())
         .unwrap_or_else(|| output_path.clone());
+    #[cfg(feature = "test-hooks")]
+    let first_fail_after = (base.turbo_chunk_failure == Some(0)).then_some(2);
+    #[cfg(not(feature = "test-hooks"))]
+    let first_fail_after = None;
+    let reserved_encoder_path = base.reserved_encoder_path.clone();
     let stitch_input = StitchInput {
         path: encoder_output_path,
+        reserved_encoder_path,
         settings: encoder_settings,
         total_frames,
         first_chunk,
+        first_fail_after,
         later_chunks,
+        enforce_chunk_permits,
         audio,
         streaming_audio,
         sample_timing: base.sample_timing.clone(),
@@ -1106,6 +1753,31 @@ mod tests {
         assert_eq!(plan(60 * 7, 60, 16, Some(3)).chunks.len(), 3);
         assert_eq!(plan(2, 60, 16, Some(3)).chunks, vec![0..1, 1..2]);
         assert_eq!(plan(0, 60, 16, None).chunks, vec![0..0]);
+    }
+
+    #[test]
+    fn scheduled_chunks_and_groups_cover_every_frame_in_order() {
+        for (total, fps, frame_bytes) in [
+            (900, 60, 1920 * 1080 * 3 / 2),
+            (900, 60, 3840 * 2160 * 3 / 2),
+            (18_000, 60, 1920 * 1080 * 3 / 2),
+            (420, 60, 1920 * 1080 * 3 / 2),
+        ] {
+            let plan = plan(total, fps, 32, None);
+            let chunks = schedule_chunks(&plan, fps, frame_bytes, false, plan.chunks.len());
+            assert!(!chunks.is_empty());
+            assert_eq!(chunks[0].start, 0);
+            assert_eq!(chunks.last().unwrap().end, total);
+            for pair in chunks.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start);
+            }
+            let groups = partition_chunk_groups(&chunks, 3);
+            assert_eq!(groups.first().unwrap().start, 0);
+            assert_eq!(groups.last().unwrap().end, chunks.len());
+            for pair in groups.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start);
+            }
+        }
     }
 
     #[test]

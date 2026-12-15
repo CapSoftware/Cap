@@ -67,6 +67,10 @@ pub(crate) mod readback_delay {
         DELAYS.with(|delays| delays.borrow_mut().insert(frame_number, delay));
     }
 
+    pub(crate) fn has_any() -> bool {
+        DELAYS.with(|delays| !delays.borrow().is_empty())
+    }
+
     pub(super) fn injected(frame_number: u32) -> Duration {
         DELAYS.with(|delays| {
             delays
@@ -122,10 +126,29 @@ async fn wait_for_map(
             device.poll(wgpu::PollType::Poll)
         })
         .await
-    } else if wait_for_submission(device, submission, started, frame_number, timeout).await {
-        mapped_result(rx, started, frame_number, timeout).await
     } else {
-        rx.try_recv().ok().filter(Result::is_err)
+        let mut ready = None;
+        if readback_waited(started, frame_number) <= timeout {
+            for attempt in 0..4 {
+                let _ = device.poll(wgpu::PollType::Poll);
+                if let Ok(result) = rx.try_recv() {
+                    if readback_waited(started, frame_number) <= timeout {
+                        ready = Some(result);
+                    }
+                    break;
+                }
+                if attempt < 3 {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+        if ready.is_some() {
+            ready
+        } else if wait_for_submission(device, submission, started, frame_number, timeout).await {
+            mapped_result(rx, started, frame_number, timeout).await
+        } else {
+            rx.try_recv().ok().filter(Result::is_err)
+        }
     };
     mapped
         .ok_or(RenderingError::BufferMapWaitingFailed)?
@@ -190,10 +213,13 @@ pub struct NV12BufferPool {
     buffers: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
-const MAX_POOLED_BUFFERS: usize = 8;
+pub const NV12_TAIL_PADDING: usize = 64;
+const MAX_POOLED_BUFFERS: usize = 64;
+const MAX_POOLED_BYTES: usize = 512 * 1024 * 1024;
 
 struct PooledNv12Buffer {
     data: Vec<u8>,
+    logical_len: usize,
     pool: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
 }
 
@@ -206,10 +232,13 @@ impl Drop for PooledNv12Buffer {
         let mut data = std::mem::take(&mut self.data);
         data.clear();
 
-        if let Ok(mut buffers) = pool.lock()
-            && buffers.len() < MAX_POOLED_BUFFERS
-        {
-            buffers.push(data);
+        if let Ok(mut buffers) = pool.lock() {
+            let current_bytes: usize = buffers.iter().map(Vec::capacity).sum();
+            if buffers.len() < MAX_POOLED_BUFFERS
+                && current_bytes.saturating_add(data.capacity()) <= MAX_POOLED_BYTES
+            {
+                buffers.push(data);
+            }
         }
     }
 }
@@ -218,32 +247,47 @@ impl Drop for PooledNv12Buffer {
 pub struct SharedNv12Buffer(Arc<PooledNv12Buffer>);
 
 impl SharedNv12Buffer {
-    fn new(data: Vec<u8>, pool: Option<Arc<Mutex<Vec<Vec<u8>>>>>) -> Self {
-        Self(Arc::new(PooledNv12Buffer { data, pool }))
+    fn new(data: Vec<u8>, logical_len: usize, pool: Option<Arc<Mutex<Vec<Vec<u8>>>>>) -> Self {
+        Self(Arc::new(PooledNv12Buffer {
+            data,
+            logical_len,
+            pool,
+        }))
     }
 
     pub fn from_vec(data: Vec<u8>) -> Self {
-        Self::new(data, None)
+        let logical_len = data.len();
+        Self::new(data, logical_len, None)
     }
 
     pub fn from_arc_vec(data: Arc<Vec<u8>>) -> Self {
         Self::from_vec(Arc::unwrap_or_clone(data))
     }
 
+    pub fn as_padded_slice(&self) -> &[u8] {
+        &self.0.data
+    }
+
+    pub fn ptr_identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn into_vec(self) -> Vec<u8> {
         match Arc::try_unwrap(self.0) {
             Ok(mut inner) => {
                 inner.pool = None;
-                std::mem::take(&mut inner.data)
+                let mut data = std::mem::take(&mut inner.data);
+                data.truncate(inner.logical_len);
+                data
             }
-            Err(shared) => shared.data.clone(),
+            Err(shared) => shared.data[..shared.logical_len].to_vec(),
         }
     }
 }
 
 impl AsRef<[u8]> for SharedNv12Buffer {
     fn as_ref(&self) -> &[u8] {
-        &self.0.data
+        &self.0.data[..self.0.logical_len]
     }
 }
 
@@ -251,7 +295,7 @@ impl Deref for SharedNv12Buffer {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        &self.0.data
+        &self.0.data[..self.0.logical_len]
     }
 }
 
@@ -263,19 +307,26 @@ impl NV12BufferPool {
     }
 
     pub fn acquire(&self, size: usize) -> Vec<u8> {
+        let needed = size.saturating_add(NV12_TAIL_PADDING);
         if let Ok(mut buffers) = self.buffers.lock()
-            && let Some(pos) = buffers.iter().position(|b| b.capacity() >= size)
+            && let Some(pos) = buffers.iter().position(|b| b.capacity() >= needed)
         {
             let mut buf = buffers.swap_remove(pos);
             buf.clear();
             return buf;
         }
 
-        Vec::with_capacity(size)
+        Vec::with_capacity(needed)
     }
 
     pub fn wrap(&self, data: Vec<u8>) -> SharedNv12Buffer {
-        SharedNv12Buffer::new(data, Some(Arc::clone(&self.buffers)))
+        let logical_len = data.len();
+        SharedNv12Buffer::new(data, logical_len, Some(Arc::clone(&self.buffers)))
+    }
+
+    pub fn wrap_padded(&self, mut data: Vec<u8>, logical_len: usize) -> SharedNv12Buffer {
+        data.resize(logical_len.saturating_add(NV12_TAIL_PADDING), 0);
+        SharedNv12Buffer::new(data, logical_len, Some(Arc::clone(&self.buffers)))
     }
 }
 
@@ -1143,6 +1194,7 @@ impl RgbaToNv12Converter {
                 self.pending = Some(PendingNv12Output::External(PendingNv12External {
                     slot: Some(slot),
                     completed: None,
+                    submission: None,
                     width,
                     height,
                     y_stride,
@@ -1223,6 +1275,7 @@ impl RgbaToNv12Converter {
                     callback_completed.store(true, Ordering::Release);
                 });
                 pending.completed = Some(completed);
+                pending.submission = Some(submission.clone());
             }
             None => {}
         }
@@ -1246,6 +1299,7 @@ pub enum PendingNv12Output {
 pub struct PendingNv12External {
     slot: Option<Arc<crate::linux_gpu::RingSlot>>,
     completed: Option<Arc<AtomicBool>>,
+    submission: Option<wgpu::SubmissionIndex>,
     width: u32,
     height: u32,
     y_stride: u32,
@@ -1272,22 +1326,41 @@ impl PendingNv12External {
         };
         let started = Instant::now();
         let timeout_duration = gpu_buffer_wait_timeout(self.export_deadlines);
-        let mut poll_count = 0u32;
-        loop {
-            if readback_waited(started, self.frame_number) > timeout_duration {
-                return Err(RenderingError::BufferMapWaitingFailed);
-            }
-            if completed.load(Ordering::Acquire) {
-                break;
-            }
+        if readback_waited(started, self.frame_number) > timeout_duration {
+            return Err(RenderingError::BufferMapWaitingFailed);
+        }
+        if !completed.load(Ordering::Acquire) {
             device.poll(wgpu::PollType::Poll)?;
-            poll_count += 1;
-            if poll_count < 10 {
-                tokio::task::yield_now().await;
-            } else if poll_count < 100 {
-                tokio::time::sleep(std::time::Duration::from_micros(100)).await;
-            } else {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        if !completed.load(Ordering::Acquire) {
+            if let Some(submission) = self.submission.as_ref() {
+                if !wait_for_submission(
+                    device,
+                    submission,
+                    started,
+                    self.frame_number,
+                    timeout_duration,
+                )
+                .await
+                {
+                    return Err(RenderingError::BufferMapWaitingFailed);
+                }
+                if !completed.load(Ordering::Acquire) {
+                    device.poll(wgpu::PollType::Poll)?;
+                }
+            }
+            let mut poll_count = 0u32;
+            while !completed.load(Ordering::Acquire) {
+                if readback_waited(started, self.frame_number) > timeout_duration {
+                    return Err(RenderingError::BufferMapWaitingFailed);
+                }
+                device.poll(wgpu::PollType::Poll)?;
+                poll_count += 1;
+                if poll_count < 10 {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_micros(100)).await;
+                }
             }
         }
         let slot = self
@@ -1310,6 +1383,7 @@ impl PendingNv12External {
                 uv_offset: u64::from(self.y_stride) * u64::from(self.height),
                 uv_stride: self.y_stride,
             })),
+            is_held_duplicate: false,
         })
     }
 }
@@ -1380,6 +1454,7 @@ impl PendingNv12Surface {
             surface: Some(Nv12Surface(self.pixel_buffer)),
             #[cfg(target_os = "linux")]
             gpu: None,
+            is_held_duplicate: false,
         })
     }
 }
@@ -1440,9 +1515,12 @@ impl PendingNv12Readback {
         let nv12_data = if let Some(pool) = buffer_pool {
             let mut buf = pool.acquire(data_len);
             buf.extend_from_slice(&data);
-            pool.wrap(buf)
+            pool.wrap_padded(buf, data_len)
         } else {
-            SharedNv12Buffer::from_vec(data.to_vec())
+            let mut buf = Vec::with_capacity(data_len.saturating_add(NV12_TAIL_PADDING));
+            buf.extend_from_slice(&data);
+            buf.resize(data_len.saturating_add(NV12_TAIL_PADDING), 0);
+            SharedNv12Buffer::new(buf, data_len, None)
         };
 
         drop(data);
@@ -1463,6 +1541,7 @@ impl PendingNv12Readback {
             surface: None,
             #[cfg(target_os = "linux")]
             gpu: None,
+            is_held_duplicate: false,
         })
     }
 }
@@ -1495,6 +1574,7 @@ pub struct Nv12RenderedFrame {
     /// empty (Linux GPU render hosts, NVENC input).
     #[cfg(target_os = "linux")]
     pub gpu: Option<Arc<crate::linux_gpu::GpuNv12Output>>,
+    pub is_held_duplicate: bool,
 }
 
 impl Nv12RenderedFrame {
@@ -1511,6 +1591,7 @@ impl Nv12RenderedFrame {
             surface: self.surface.clone(),
             #[cfg(target_os = "linux")]
             gpu: self.gpu.clone(),
+            is_held_duplicate: self.is_held_duplicate,
         }
     }
 
@@ -1950,6 +2031,10 @@ pub(crate) mod readback_allocation_failure {
 
     pub(crate) fn inject(frame_number: u32) {
         FRAME.set(Some(frame_number));
+    }
+
+    pub(crate) fn has_any() -> bool {
+        FRAME.get().is_some()
     }
 
     pub(super) fn capacity(frame_number: u32, capacity: usize) -> usize {
@@ -2601,6 +2686,7 @@ pub async fn finish_encoder_nv12_pooled(
             surface: None,
             #[cfg(target_os = "linux")]
             gpu: None,
+            is_held_duplicate: false,
         }));
     }
 

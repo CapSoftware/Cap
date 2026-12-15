@@ -519,7 +519,7 @@ impl ExportUi {
             force_ffmpeg_decoder: false,
             advanced_open: false,
             organization_id: None,
-            turbo: false,
+            turbo: default_turbo_enabled(),
             gif_quality: None,
             excluded_tracks: None,
             resolution_from_source: true,
@@ -4808,10 +4808,24 @@ fn force_ffmpeg_description() -> Option<&'static str> {
     }
 }
 
-/// Turbo trades the hardware encoder for libx264 on every core, which is
-/// only measured faster on macOS so far.
+fn linux_gpu_enabled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        cap_rendering::linux_gpu::enabled()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 fn turbo_available() -> bool {
-    cfg!(target_os = "macos")
+    std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8) || linux_gpu_enabled()
+}
+
+fn default_turbo_enabled() -> bool {
+    cfg!(target_os = "linux")
+        && !linux_gpu_enabled()
         && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 8)
 }
 
@@ -5047,7 +5061,9 @@ pub(crate) async fn run_export(
                     .export_prepared_turbo(base, TurboOptions::default(), progress)
                     .await
             } else {
-                settings.export_prepared(base, progress).await
+                settings
+                    .export_prepared(base.with_auto_turbo(false), progress)
+                    .await
             }
         }
     }

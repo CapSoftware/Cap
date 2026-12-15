@@ -230,6 +230,52 @@ impl Statics {
     }
 }
 
+pub(crate) fn evaluate_cursor_dynamic_state(
+    uniforms: &ProjectUniforms,
+    cursor: &CursorEvents,
+    recording_time: f32,
+) -> (f32, f32) {
+    let mut cursor_opacity = 1.0f32;
+    if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
+        let hide_delay_secs = uniforms
+            .project
+            .cursor
+            .hide_when_idle_delay
+            .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
+        let hide_delay_ms = (hide_delay_secs as f64 * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
+        cursor_opacity = compute_cursor_idle_opacity(
+            cursor,
+            recording_time as f64 * 1000.0,
+            hide_delay_ms,
+            uniforms.cursor_event_order.moves,
+        );
+        if cursor_opacity <= f32::EPSILON {
+            cursor_opacity = 0.0;
+        }
+    }
+    cursor_opacity *= uniforms.cursor_clip_visibility;
+
+    let time_ms = (recording_time as f64) * 1000.0;
+    let cursor_config = &uniforms.project.cursor;
+    let click_scale_factor = match cursor_config.press_animation {
+        CursorPressAnimation::Quick => {
+            let click_t = get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
+            click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
+        }
+        CursorPressAnimation::Held => held_press_scale(
+            &cursor.clicks,
+            time_ms,
+            uniforms.cursor_event_order.clicks,
+            (!cursor_config.raw).then_some(PressSpring {
+                tension: f64::from(cursor_config.tension),
+                mass: f64::from(cursor_config.mass),
+                friction: f64::from(cursor_config.friction),
+            }),
+        ),
+    };
+    (cursor_opacity, click_scale_factor)
+}
+
 impl CursorLayer {
     pub fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
         let statics = Statics::new(device, software_gl_preview);

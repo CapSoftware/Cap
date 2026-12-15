@@ -1654,12 +1654,33 @@ pub(crate) fn camera_preview_image(
         None => return None,
     };
 
-    let mut converted = ffmpeg::frame::Video::empty();
-    let source = if frame.format() == ffmpeg::format::Pixel::BGRA
-        && width == source_width
-        && height == source_height
-    {
-        frame
+    let same_size = width == source_width && height == source_height;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+
+    let pixels = if same_size && frame.format() == ffmpeg::format::Pixel::BGRA {
+        cap_gpui_kernels::frame::copy_rows(
+            frame.data(0),
+            width_usize.checked_mul(4)?,
+            frame.stride(0),
+            height_usize,
+            mirrored,
+        )?
+    } else if same_size && frame.format() == ffmpeg::format::Pixel::RGBA {
+        let mut bgra = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
+            frame.data(0),
+            width_usize,
+            frame.stride(0),
+            height_usize,
+        )?;
+        if mirrored {
+            let row_bytes = width_usize * 4;
+            for row in bgra.chunks_exact_mut(row_bytes) {
+                let (pixels_u32, _) = row.as_chunks_mut::<4>();
+                pixels_u32.reverse();
+            }
+        }
+        bgra
     } else {
         let definition = scaler.as_ref().map(|context| context.input());
         let output = scaler.as_ref().map(|context| context.output());
@@ -1669,6 +1690,11 @@ pub(crate) fn camera_preview_image(
                 || input.height != source_height
         }) || output.is_none_or(|output| output.width != width || output.height != height)
         {
+            let flags = if same_size {
+                ffmpeg::software::scaling::Flags::FAST_BILINEAR
+            } else {
+                ffmpeg::software::scaling::Flags::BILINEAR
+            };
             *scaler = Some(
                 ffmpeg::software::scaling::Context::get(
                     frame.format(),
@@ -1677,29 +1703,39 @@ pub(crate) fn camera_preview_image(
                     ffmpeg::format::Pixel::BGRA,
                     width,
                     height,
-                    ffmpeg::software::scaling::Flags::BILINEAR,
+                    flags,
                 )
                 .ok()?,
             );
         }
-        scaler.as_mut()?.run(frame, &mut converted).ok()?;
-        &converted
+        thread_local! {
+            static CONVERTED_FRAME: std::cell::RefCell<ffmpeg::frame::Video> =
+                std::cell::RefCell::new(ffmpeg::frame::Video::empty());
+        }
+        CONVERTED_FRAME.with(|cell| {
+            let mut converted = cell.borrow_mut();
+            if converted.format() != ffmpeg::format::Pixel::BGRA
+                || converted.width() != width
+                || converted.height() != height
+            {
+                *converted = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, width, height);
+            }
+            scaler.as_mut()?.run(frame, &mut converted).ok()?;
+            cap_gpui_kernels::frame::copy_rows(
+                converted.data(0),
+                width_usize.checked_mul(4)?,
+                converted.stride(0),
+                height_usize,
+                mirrored,
+            )
+        })?
     };
 
-    let width = width as usize;
-    let height = height as usize;
-    let pixels = cap_gpui_kernels::frame::copy_rows(
-        source.data(0),
-        width.checked_mul(4)?,
-        source.stride(0),
-        height,
-        mirrored,
-    )?;
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+    let image = image::RgbaImage::from_raw(width, height, pixels)?;
     let image = Arc::new(gpui::RenderImage::new(smallvec::smallvec![
         image::Frame::new(image)
     ]));
-    Some((image, (width, height)))
+    Some((image, (width_usize, height_usize)))
 }
 
 /// The quietest level any meter draws: `bar_level` bottoms out at -60 dB and
@@ -2419,7 +2455,15 @@ mod tests {
             image.as_bytes(0).unwrap(),
             &[30, 20, 10, 255, 60, 50, 40, 128]
         );
-        assert!(scaler.is_some());
+        assert!(scaler.is_none());
+
+        let (mirrored, dims) = camera_preview_image(&frame, &mut scaler, true, None).unwrap();
+        assert_eq!(dims, (2, 1));
+        assert_eq!(
+            mirrored.as_bytes(0).unwrap(),
+            &[60, 50, 40, 128, 30, 20, 10, 255]
+        );
+        assert!(scaler.is_none());
     }
 
     #[cfg(target_os = "linux")]

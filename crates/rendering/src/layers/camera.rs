@@ -486,22 +486,20 @@ impl CameraLayer {
                             self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
                         } else if let (Some(y_data), Some(uv_data)) =
                             (camera_frame.y_plane(), camera_frame.uv_plane())
-                            && self
-                                .yuv_converter
-                                .convert_nv12_to_encoder(
-                                    device,
-                                    queue,
-                                    encoder,
-                                    y_data,
-                                    uv_data,
-                                    frame_size.x,
-                                    frame_size.y,
-                                    camera_frame.y_stride(),
-                                    camera_frame.uv_stride(),
-                                )
-                                .is_ok()
                         {
-                            self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
+                            let _ = self.yuv_converter.convert_nv12_to_encoder_into(
+                                device,
+                                queue,
+                                encoder,
+                                y_data,
+                                uv_data,
+                                frame_size.x,
+                                frame_size.y,
+                                camera_frame.y_stride(),
+                                camera_frame.uv_stride(),
+                                &self.frame_texture_views[next_texture],
+                                next_texture,
+                            );
                         }
                     }
                 }
@@ -519,9 +517,8 @@ impl CameraLayer {
                         camera_frame.y_plane(),
                         camera_frame.u_plane(),
                         camera_frame.v_plane(),
-                    ) && self
-                        .yuv_converter
-                        .convert_yuv420p_to_encoder(
+                    ) {
+                        let _ = self.yuv_converter.convert_yuv420p_to_encoder_into(
                             device,
                             queue,
                             encoder,
@@ -532,10 +529,9 @@ impl CameraLayer {
                             frame_size.y,
                             camera_frame.y_stride(),
                             camera_frame.uv_stride(),
-                        )
-                        .is_ok()
-                    {
-                        self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
+                            &self.frame_texture_views[next_texture],
+                            next_texture,
+                        );
                     }
                 }
             }
@@ -645,6 +641,7 @@ impl CameraLayer {
             CompositeVideoFramePipeline::create_frame_texture(device, width, height);
         self.frame_texture_views[index] =
             self.frame_textures[index].create_view(&Default::default());
+        self.yuv_converter.invalidate_external_target(index);
         self.bind_groups[index] = Some(self.pipeline.bind_group(
             device,
             self.uniforms_buffer.buffer(),

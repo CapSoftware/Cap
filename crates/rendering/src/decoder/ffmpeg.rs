@@ -165,10 +165,10 @@ struct PendingRequest {
     reply: oneshot::Sender<DecodedFrame>,
 }
 
-const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_FRAME_CACHE_BYTES: usize = 192 * 1024 * 1024;
 /// Cache weight of a frame still on the GPU (it pins an NVDEC surface).
 #[cfg(target_os = "linux")]
-const CUDA_FRAME_CACHE_WEIGHT: usize = 16 * 1024 * 1024;
+const CUDA_FRAME_CACHE_WEIGHT: usize = 24 * 1024 * 1024;
 
 static BORROWED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static BORROWED_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -474,7 +474,7 @@ enum CachedFrame {
 impl CachedFrame {
     fn estimated_bytes(&self) -> usize {
         // Frames still on the GPU pin an NVDEC surface each; weighting them
-        // at 16 MB caps the 128 MB cache at 8 surfaces, inside the pool.
+        // at 24 MB caps the 192 MB cache at 8 surfaces, inside the pool.
         #[cfg(target_os = "linux")]
         match self {
             Self::Raw { frame, .. } if frame.format() == format::Pixel::CUDA => {
@@ -544,18 +544,25 @@ fn insert_cached_frame(
     while !cache.is_empty()
         && (cache.len() >= FRAME_CACHE_SIZE || cache_bytes.saturating_add(frame_bytes) > max_bytes)
     {
-        let Some(last_active_frame) = last_active_frame else {
-            cache.clear();
-            break;
-        };
         let first = *cache.keys().next().unwrap();
         let last = *cache.keys().next_back().unwrap();
-        let evicted = if requested_frame > last_active_frame {
-            first
-        } else if requested_frame < last_active_frame || number <= last {
-            last
-        } else {
-            first
+        let evicted = match last_active_frame {
+            Some(last_active_frame) => {
+                if requested_frame > last_active_frame {
+                    first
+                } else if requested_frame < last_active_frame || number <= last {
+                    last
+                } else {
+                    first
+                }
+            }
+            None => {
+                if requested_frame.abs_diff(first) >= requested_frame.abs_diff(last) {
+                    first
+                } else {
+                    last
+                }
+            }
         };
         if let Some(frame) = cache.remove(&evicted) {
             cache_bytes = cache_bytes.saturating_sub(frame.estimated_bytes());
@@ -820,6 +827,9 @@ impl FfmpegDecoder {
                     hw_decode_env.as_deref() == Some("vaapi")
                         && !cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty(),
                 );
+                if device == Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA) {
+                    let _ = crate::linux_gpu::init();
+                }
                 #[cfg(test)]
                 let device = test_forced_device(&input).or(device);
                 device
@@ -1616,7 +1626,11 @@ impl FfmpegDecoder {
         // playback keeps its on-demand behaviour.
         // More than the cache holds would evict the frames just decoded ahead.
         #[cfg(target_os = "linux")]
-        let readahead_limit = (MAX_FRAME_CACHE_BYTES / CUDA_FRAME_CACHE_WEIGHT) as u32;
+        let readahead_limit = if hardware {
+            (MAX_FRAME_CACHE_BYTES / CUDA_FRAME_CACHE_WEIGHT) as u32
+        } else {
+            FRAME_CACHE_SIZE as u32
+        };
         #[cfg(not(target_os = "linux"))]
         let readahead_limit = FRAME_CACHE_SIZE as u32;
         let readahead = std::env::var("CAP_DECODER_READAHEAD")
@@ -1626,6 +1640,7 @@ impl FfmpegDecoder {
             .min(readahead_limit);
         let mut clips = ClipSamples::new(first_ever_frame.borrow().as_ref(), cache.values().next());
         let mut readahead_exhausted = false;
+        let mut consecutive_sequential: u32 = 0;
         loop {
             let r = if readahead > 0 {
                 match rx.try_recv() {
@@ -1639,7 +1654,10 @@ impl FfmpegDecoder {
                             .as_ref()
                             .map(|sent| sent.number)
                             .or(last_active_frame);
-                        if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
+                        if consecutive_sequential >= 2
+                            && !readahead_exhausted
+                            && wants_readahead(&cache, anchor, readahead)
+                        {
                             clips.leave();
                             if managed_stopped(managed.as_ref()) {
                                 return;
@@ -1667,7 +1685,7 @@ impl FfmpegDecoder {
                                             current_frame,
                                             cache_frame,
                                             current_frame,
-                                            last_active_frame,
+                                            last_active_frame.or(anchor),
                                             MAX_FRAME_CACHE_BYTES,
                                         );
                                     } else {
@@ -1783,6 +1801,15 @@ impl FfmpegDecoder {
                     }
                     continue;
                 }
+                let prev_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
+                if prev_sent_number
+                    .is_some_and(|prev| requested_frame == prev || requested_frame == prev + 1)
+                {
+                    consecutive_sequential = consecutive_sequential.saturating_add(1);
+                } else {
+                    consecutive_sequential = 0;
+                }
+
                 if let Some(cached) = cache.get_mut(&requested_frame) {
                     let data = cached.produce(&mut converter);
 
@@ -1792,6 +1819,7 @@ impl FfmpegDecoder {
                         );
                     }
                     *last_sent_frame.borrow_mut() = Some(data);
+                    last_active_frame = Some(requested_frame);
                     continue;
                 }
 
@@ -2074,7 +2102,9 @@ impl FfmpegDecoder {
                     }
 
                     {
-                        cache_frame.produce(&mut converter);
+                        if hardware || current_frame >= requested_frame {
+                            cache_frame.produce(&mut converter);
+                        }
 
                         insert_cached_frame(
                             &mut cache,

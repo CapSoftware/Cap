@@ -297,13 +297,76 @@ impl Mp4ExportSettings {
 
     async fn export_inner(
         self,
-        base: ExporterBase,
+        mut base: ExporterBase,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
         info!("Exporting mp4 with settings: {:?}", &self);
-        info!("Expected to render {} frames", base.total_frames(self.fps));
+        let total_frames = base.total_frames(self.fps);
+        info!("Expected to render {} frames", total_frames);
 
         let fps = self.fps;
+        let cores = std::thread::available_parallelism()
+            .map(|cores| cores.get())
+            .unwrap_or(1);
+        let parallel_disabled = std::env::var("CAP_DISABLE_PARALLEL_EXPORT").as_deref() == Ok("1");
+        #[cfg(target_os = "linux")]
+        let linux_gpu_enabled = cap_rendering::linux_gpu::enabled();
+        #[cfg(not(target_os = "linux"))]
+        let linux_gpu_enabled = false;
+        #[cfg(feature = "test-hooks")]
+        let has_test_hook = base.video_encoder_failure_at.is_some();
+        #[cfg(not(feature = "test-hooks"))]
+        let has_test_hook = false;
+
+        if cfg!(target_os = "linux")
+            && !linux_gpu_enabled
+            && !parallel_disabled
+            && !base.disable_auto_turbo
+            && !has_test_hook
+            && cores >= 8
+            && total_frames >= fps.max(1) * 8
+            && base.sample_windows.is_none()
+        {
+            let on_progress = Arc::new(Mutex::new(on_progress));
+            let user_cancellation = base
+                .audio_cancellation
+                .as_ref()
+                .map(|control| control.user.clone());
+            base.stage_mp4_output()?;
+            match turbo::export(
+                self,
+                &mut base,
+                turbo::TurboOptions::default(),
+                on_progress.clone(),
+            )
+            .await
+            {
+                Ok(path) => {
+                    return base.finish_mp4_output(path);
+                }
+                Err(turbo::TurboError::Cancelled) => return Err("Export cancelled".to_string()),
+                Err(turbo::TurboError::Failed(error)) => {
+                    warn!(%error, "Parallel export failed, falling back to single-stream pipeline");
+                    base.reopen_streaming(user_cancellation).await?;
+                    let output_size = ProjectUniforms::get_output_size(
+                        &base.render_constants.options,
+                        &base.project_config,
+                        self.resolution_base,
+                    );
+                    return self
+                        .export_nv12(
+                            base,
+                            output_size,
+                            fps,
+                            move |frame| {
+                                (on_progress.lock().unwrap_or_else(PoisonError::into_inner))(frame)
+                            },
+                            ExportNv12Mode::default(),
+                        )
+                        .await;
+                }
+            }
+        }
 
         let output_size = ProjectUniforms::get_output_size(
             &base.render_constants.options,
@@ -482,7 +545,7 @@ impl Mp4ExportSettings {
             .unwrap_or_else(|| output_path.clone());
         let meta = &base.studio_meta;
 
-        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<ExportFrame>(4);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(8);
 
         let mut video_info =
             VideoInfo::from_raw(RawVideoFormat::Nv12, output_size.0, output_size.1, fps);
@@ -517,7 +580,7 @@ impl Mp4ExportSettings {
             // produces, so the first frame decides: IOSurface frames open
             // VideoToolbox for zero-copy hardware input (falling back to
             // software frames if that fails), CPU frames keep today's path.
-            let first_frame = frame_rx.recv().ok();
+            let first_frame = frame_rx.blocking_recv();
             if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
                 return Err(Mp4PipelineError::Interrupted);
             }
@@ -528,10 +591,17 @@ impl Mp4ExportSettings {
                     first_frame.as_ref().map(|frame| &frame.payload),
                     Some(ExportFramePayload::Surface(_))
                 );
+            #[cfg(target_os = "linux")]
+            let want_hw_input = !self.optimize_filesize
+                && !software_encoder
+                && matches!(
+                    first_frame.as_ref().map(|frame| &frame.payload),
+                    Some(ExportFramePayload::Gpu(_))
+                );
 
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let mut encoder_is_hw = false;
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let encoder_is_hw = false;
 
             let mut detached_audio = None;
@@ -561,6 +631,24 @@ impl Mp4ExportSettings {
                             Err(error) => info!(
                                 %error,
                                 "Zero-copy VideoToolbox export input unavailable, using software frames"
+                            ),
+                        }
+                    }
+
+                    #[cfg(target_os = "linux")]
+                    if want_hw_input {
+                        match H264Encoder::builder(video_info)
+                            .with_bpp(self.effective_bpp())
+                            .with_export_settings()
+                            .build_cuda_hw_input(o)
+                        {
+                            Ok(encoder) => {
+                                encoder_is_hw = true;
+                                return Ok(encoder);
+                            }
+                            Err(error) => info!(
+                                %error,
+                                "Zero-copy CUDA export input unavailable, using software frames"
                             ),
                         }
                     }
@@ -652,7 +740,7 @@ impl Mp4ExportSettings {
 
             let frames = first_frame
                 .into_iter()
-                .chain(std::iter::from_fn(|| frame_rx.recv().ok()));
+                .chain(std::iter::from_fn(|| frame_rx.blocking_recv()));
             for input in frames {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
@@ -666,21 +754,111 @@ impl Mp4ExportSettings {
 
                 match &input.payload {
                     ExportFramePayload::Cpu(nv12_data) => {
-                        fill_nv12_frame_direct(
-                            &mut reusable_frame,
+                        #[cfg(target_os = "linux")]
+                        if encoder_is_hw {
+                            let mut surface = if let Some(wrapped) = wrap_nv12_buffer_as_frame(
+                                nv12_data,
+                                input.width,
+                                input.height,
+                                input.y_stride,
+                                input.frame_number as i64,
+                            ) {
+                                encoder
+                                    .video_encoder()
+                                    .upload_cuda_surface(&wrapped)
+                                    .map_err(|err| video_failure(err.to_string()))?
+                            } else {
+                                fill_nv12_frame_direct(
+                                    &mut reusable_frame,
+                                    nv12_data,
+                                    input.width,
+                                    input.height,
+                                    input.y_stride,
+                                    input.frame_number as i64,
+                                );
+                                encoder
+                                    .video_encoder()
+                                    .upload_cuda_surface(&reusable_frame)
+                                    .map_err(|err| video_failure(err.to_string()))?
+                            };
+                            encoder
+                                .queue_video_frame_reusable(
+                                    &mut surface,
+                                    &mut converted_frame,
+                                    Duration::MAX,
+                                )
+                                .map_err(|err| video_failure(err.to_string()))?;
+                            continue;
+                        }
+                        if let Some(mut wrapped) = wrap_nv12_buffer_as_frame(
                             nv12_data,
                             input.width,
                             input.height,
                             input.y_stride,
                             input.frame_number as i64,
-                        );
-                        encoder
-                            .queue_video_frame_reusable(
+                        ) {
+                            encoder
+                                .queue_video_frame_reusable(
+                                    &mut wrapped,
+                                    &mut converted_frame,
+                                    Duration::MAX,
+                                )
+                                .map_err(|err| video_failure(err.to_string()))?;
+                        } else {
+                            fill_nv12_frame_direct(
                                 &mut reusable_frame,
-                                &mut converted_frame,
-                                Duration::MAX,
-                            )
-                            .map_err(|err| video_failure(err.to_string()))?;
+                                nv12_data,
+                                input.width,
+                                input.height,
+                                input.y_stride,
+                                input.frame_number as i64,
+                            );
+                            encoder
+                                .queue_video_frame_reusable(
+                                    &mut reusable_frame,
+                                    &mut converted_frame,
+                                    Duration::MAX,
+                                )
+                                .map_err(|err| video_failure(err.to_string()))?;
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    ExportFramePayload::Gpu(gpu) => {
+                        if encoder_is_hw {
+                            let mut surface = encoder
+                                .video_encoder()
+                                .allocate_cuda_surface()
+                                .map_err(|err| video_failure(err.to_string()))?;
+                            copy_gpu_nv12_to_cuda_frame(gpu, &mut surface, input.width, input.height)
+                                .map_err(video_failure)?;
+                            surface.set_pts(Some(input.frame_number as i64));
+                            encoder
+                                .queue_video_frame_reusable(
+                                    &mut surface,
+                                    &mut converted_frame,
+                                    Duration::MAX,
+                                )
+                                .map_err(|err| video_failure(err.to_string()))?;
+                        } else {
+                            let nv12 = gpu
+                                .copy_to_host_nv12(input.width, input.height)
+                                .map_err(video_failure)?;
+                            fill_nv12_frame_direct(
+                                &mut reusable_frame,
+                                &nv12,
+                                input.width,
+                                input.height,
+                                input.width,
+                                input.frame_number as i64,
+                            );
+                            encoder
+                                .queue_video_frame_reusable(
+                                    &mut reusable_frame,
+                                    &mut converted_frame,
+                                    Duration::MAX,
+                                )
+                                .map_err(|err| video_failure(err.to_string()))?;
+                        }
                     }
                     #[cfg(target_os = "macos")]
                     ExportFramePayload::Surface(surface) => {
@@ -907,6 +1085,8 @@ enum ExportFramePayload {
     Cpu(SharedNv12Buffer),
     #[cfg(target_os = "macos")]
     Surface(cap_rendering::Nv12Surface),
+    #[cfg(target_os = "linux")]
+    Gpu(Arc<cap_rendering::linux_gpu::GpuNv12Output>),
 }
 
 struct ExportFrame {
@@ -916,6 +1096,7 @@ struct ExportFrame {
     y_stride: u32,
     frame_number: u32,
     timeline_frame: u32,
+    is_held_duplicate: bool,
 }
 
 impl ExportFrame {
@@ -924,6 +1105,11 @@ impl ExportFrame {
     fn materialize_nv12(&self) -> Option<(Vec<u8>, u32)> {
         match &self.payload {
             ExportFramePayload::Cpu(data) => Some((data.as_ref().to_vec(), self.y_stride)),
+            #[cfg(target_os = "linux")]
+            ExportFramePayload::Gpu(gpu) => gpu
+                .copy_to_host_nv12(self.width, self.height)
+                .ok()
+                .map(|data| (data, self.width)),
             #[cfg(target_os = "macos")]
             ExportFramePayload::Surface(surface) => {
                 surface.with_locked_planes(|y_plane, y_stride, uv_plane, uv_stride| {
@@ -951,6 +1137,7 @@ struct FirstFrameNv12 {
 }
 
 fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
+    let is_held_duplicate = frame.is_held_duplicate;
     #[cfg(target_os = "macos")]
     if let Some(surface) = frame.surface {
         return ExportFrame {
@@ -960,6 +1147,20 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
             frame_number: frame.frame_number,
             timeline_frame: frame.frame_number,
             payload: ExportFramePayload::Surface(surface),
+            is_held_duplicate,
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(gpu) = frame.gpu {
+        return ExportFrame {
+            width: frame.width,
+            height: frame.height,
+            y_stride: frame.y_stride,
+            frame_number: frame.frame_number,
+            timeline_frame: frame.frame_number,
+            payload: ExportFramePayload::Gpu(gpu),
+            is_held_duplicate,
         };
     }
 
@@ -971,6 +1172,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
             frame_number: frame.frame_number,
             timeline_frame: frame.frame_number,
             payload: ExportFramePayload::Cpu(frame.data),
+            is_held_duplicate,
         };
     }
 
@@ -1045,6 +1247,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
                 y_stride: width,
                 frame_number: frame.frame_number,
                 timeline_frame: frame.frame_number,
+                is_held_duplicate: false,
             };
         }
     }
@@ -1066,6 +1269,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
         y_stride: width,
         frame_number: frame.frame_number,
         timeline_frame: frame.frame_number,
+        is_held_duplicate: false,
     }
 }
 
@@ -1735,6 +1939,73 @@ fn fill_nv12_frame_from_surface(
     })
 }
 
+fn wrap_nv12_buffer_as_frame(
+    buffer: &SharedNv12Buffer,
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    pts: i64,
+) -> Option<ffmpeg::frame::Video> {
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return None;
+    }
+    if y_stride < width {
+        return None;
+    }
+    let y_size = (y_stride as usize).checked_mul(height as usize)?;
+    let uv_size = (y_stride as usize).checked_mul((height as usize) / 2)?;
+    let required = y_size.checked_add(uv_size)?;
+    let padded = buffer.as_padded_slice();
+    if buffer.len() < required || padded.len() < required.saturating_add(64) {
+        return None;
+    }
+    let linesize = i32::try_from(y_stride).ok()?;
+
+    unsafe extern "C" fn release_shared_nv12(opaque: *mut std::ffi::c_void, _data: *mut u8) {
+        if !opaque.is_null() {
+            drop(unsafe { Box::from_raw(opaque.cast::<SharedNv12Buffer>()) });
+        }
+    }
+
+    let boxed = Box::new(buffer.clone());
+    let data_ptr = boxed.as_padded_slice().as_ptr().cast_mut();
+    let data_len = boxed.as_padded_slice().len();
+    let opaque = Box::into_raw(boxed).cast::<std::ffi::c_void>();
+
+    // SAFETY: `SharedNv12Buffer` keeps the backing `Vec<u8>` immutable and pinned
+    // behind an `Arc` until `release_shared_nv12` runs when FFmpeg drops the
+    // final `AVBufferRef`, and includes 64 bytes of initialized tail padding.
+    let buf_ref = unsafe {
+        ffmpeg::ffi::av_buffer_create(
+            data_ptr,
+            data_len,
+            Some(release_shared_nv12),
+            opaque,
+            ffmpeg::ffi::AV_BUFFER_FLAG_READONLY,
+        )
+    };
+    if buf_ref.is_null() {
+        drop(unsafe { Box::from_raw(opaque.cast::<SharedNv12Buffer>()) });
+        return None;
+    }
+
+    let mut frame = ffmpeg::frame::Video::empty();
+    frame.set_format(ffmpeg::format::Pixel::NV12);
+    frame.set_width(width);
+    frame.set_height(height);
+    frame.set_pts(Some(pts));
+    unsafe {
+        let raw = frame.as_mut_ptr();
+        (*raw).data[0] = data_ptr;
+        (*raw).data[1] = data_ptr.add(y_size);
+        (*raw).linesize[0] = linesize;
+        (*raw).linesize[1] = linesize;
+        (*raw).buf[0] = buf_ref;
+        (*raw).extended_data = std::ptr::addr_of_mut!((*raw).data).cast();
+    }
+    Some(frame)
+}
+
 fn fill_nv12_frame_direct(
     frame: &mut ffmpeg::frame::Video,
     nv12_data: &[u8],
@@ -1881,11 +2152,41 @@ const FRAME_RECEIVE_INITIAL_TIMEOUT_SECS: u64 = 120;
 const FRAME_RECEIVE_STEADY_TIMEOUT_SECS: u64 = 90;
 const MAX_CONSECUTIVE_FRAME_TIMEOUTS: u32 = 3;
 
+#[cfg(target_os = "linux")]
+fn copy_gpu_nv12_to_cuda_frame(
+    gpu: &cap_rendering::linux_gpu::GpuNv12Output,
+    surface: &mut ffmpeg::frame::Video,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    unsafe {
+        let raw = surface.as_mut_ptr();
+        let source = gpu.cuda_ptr();
+        cap_rendering::linux_gpu::copy_plane(
+            source,
+            gpu.y_stride as usize,
+            (*raw).data[0] as u64,
+            (*raw).linesize[0] as usize,
+            width as usize,
+            height as usize,
+        )?;
+        cap_rendering::linux_gpu::copy_plane(
+            source + gpu.uv_offset,
+            gpu.uv_stride as usize,
+            (*raw).data[1] as u64,
+            (*raw).linesize[1] as usize,
+            width as usize,
+            height as usize / 2,
+        )?;
+        cap_rendering::linux_gpu::synchronize()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn export_render_to_channel(
     constants: &RenderVideoConstants,
     project: &ProjectConfiguration,
-    sender: std::sync::mpsc::SyncSender<ExportFrame>,
+    sender: tokio::sync::mpsc::Sender<ExportFrame>,
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     render_segments: Vec<RenderSegment>,
@@ -1986,7 +2287,7 @@ async fn export_render_to_channel(
                 }
 
                 let send_started = std::time::Instant::now();
-                let sent = sender.send(export_frame);
+                let sent = sender.send(export_frame).await;
                 encoder_blocked += send_started.elapsed();
                 if sent.is_err() {
                     warn!("Encoder dropped, stopping render forwarding");
@@ -2705,6 +3006,7 @@ mod tests {
             surface: None,
             #[cfg(target_os = "linux")]
             gpu: None,
+            is_held_duplicate: false,
         };
 
         let result = nv12_from_rendered_frame(frame);

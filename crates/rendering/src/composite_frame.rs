@@ -355,15 +355,9 @@ mod plain_pipeline_gate_tests {
             ),
             (Dx12, DiscreteGpu, 0x1002, "AMD Radeon PRO V710 MxGPU", true),
             (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", true),
-            (
-                Vulkan,
-                DiscreteGpu,
-                0x10de,
-                "NVIDIA GeForce RTX 4090",
-                false,
-            ),
-            (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", false),
-            (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", false),
+            (Vulkan, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", true),
+            (Vulkan, DiscreteGpu, 0x1002, "AMD Radeon RX 7900 XTX", true),
+            (Vulkan, IntegratedGpu, 0x8086, "Intel(R) Arc", true),
             (Gl, DiscreteGpu, 0x10de, "NVIDIA GeForce RTX 4090", false),
             (Dx12, Other, 0x5143, "Qualcomm Adreno X1-85", true),
         ];
@@ -930,6 +924,7 @@ pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     match (adapter.backend, adapter.device_type) {
         (wgpu::Backend::Dx12 | wgpu::Backend::Metal, _) => true,
         (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
+        (wgpu::Backend::Vulkan, _) => !adapter.name.contains("SwiftShader"),
         _ => false,
     }
 }
@@ -1389,6 +1384,7 @@ impl CompositeVideoFramePipeline {
             | wgpu::TextureUsages::COPY_DST;
         #[cfg(not(target_os = "macos"))]
         let usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_DST;
         device.create_texture(

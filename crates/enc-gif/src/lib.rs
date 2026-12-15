@@ -85,7 +85,7 @@ impl GifEncoderWrapper {
         let output_path = path.as_ref().to_path_buf();
         let writer_thread = thread::spawn(move || {
             let file = File::create(output_path).map_err(GifEncodingError::Io)?;
-            write_gif(writer, BufWriter::new(file))
+            write_gif(writer, BufWriter::with_capacity(256 * 1024, file))
         });
 
         Ok(Self {
@@ -103,6 +103,16 @@ impl GifEncoderWrapper {
         &mut self,
         frame_data: &[u8],
         bytes_per_row: usize,
+    ) -> Result<(), GifEncodingError> {
+        let pts = (self.frame_index as f64) / (self.fps as f64);
+        self.add_frame_at_pts(frame_data, bytes_per_row, pts)
+    }
+
+    pub fn add_frame_at_pts(
+        &mut self,
+        frame_data: &[u8],
+        bytes_per_row: usize,
+        pts: f64,
     ) -> Result<(), GifEncodingError> {
         if self.finished {
             return Err(GifEncodingError::EncoderFinished);
@@ -133,13 +143,23 @@ impl GifEncoderWrapper {
             imgref::Img::new(rgba_pixels, w, h)
         };
 
-        self.submit_frame(img)
+        self.submit_frame_at_pts(img, pts)
     }
 
     pub fn add_frame_owned(
         &mut self,
         frame_data: Vec<u8>,
         bytes_per_row: usize,
+    ) -> Result<(), GifEncodingError> {
+        let pts = (self.frame_index as f64) / (self.fps as f64);
+        self.add_frame_owned_at_pts(frame_data, bytes_per_row, pts)
+    }
+
+    pub fn add_frame_owned_at_pts(
+        &mut self,
+        frame_data: Vec<u8>,
+        bytes_per_row: usize,
+        pts: f64,
     ) -> Result<(), GifEncodingError> {
         if self.finished {
             return Err(GifEncodingError::EncoderFinished);
@@ -148,7 +168,7 @@ impl GifEncoderWrapper {
         self.validate_frame(frame_data.len(), bytes_per_row)?;
 
         if bytes_per_row % 4 != 0 || frame_data.len() % 4 != 0 || frame_data.capacity() % 4 != 0 {
-            return self.add_frame(&frame_data, bytes_per_row);
+            return self.add_frame_at_pts(&frame_data, bytes_per_row, pts);
         }
 
         let w = self.width as usize;
@@ -166,7 +186,10 @@ impl GifEncoderWrapper {
         // validate_frame guarantees the buffer covers every row at this stride.
         let pixels = unsafe { Vec::from_raw_parts(ptr.cast::<RGBA8>(), len / 4, capacity / 4) };
 
-        self.submit_frame(imgref::Img::new_stride(pixels, w, h, bytes_per_row / 4))
+        self.submit_frame_at_pts(
+            imgref::Img::new_stride(pixels, w, h, bytes_per_row / 4),
+            pts,
+        )
     }
 
     fn validate_frame(
@@ -187,13 +210,15 @@ impl GifEncoderWrapper {
         Ok(())
     }
 
-    fn submit_frame(&mut self, img: imgref::ImgVec<RGBA8>) -> Result<(), GifEncodingError> {
+    fn submit_frame_at_pts(
+        &mut self,
+        img: imgref::ImgVec<RGBA8>,
+        pts: f64,
+    ) -> Result<(), GifEncodingError> {
         let collector = self
             .collector
             .as_mut()
             .ok_or(GifEncodingError::EncoderFinished)?;
-
-        let pts = (self.frame_index as f64) / (self.fps as f64);
 
         collector
             .add_frame_rgba(self.frame_index as usize, img, pts)

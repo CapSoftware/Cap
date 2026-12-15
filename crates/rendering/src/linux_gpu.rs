@@ -77,6 +77,7 @@ struct ExternalMemoryBufferDesc {
     reserved: [u32; 16],
 }
 
+const CU_MEMORYTYPE_HOST: u32 = 1;
 const CU_MEMORYTYPE_DEVICE: u32 = 2;
 const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: u32 = 1;
 const CUDA_EXTERNAL_MEMORY_DEDICATED: u32 = 1;
@@ -214,6 +215,58 @@ pub fn copy_plane(
             (cuda.memcpy_2d_async)(&copy, thread_stream(cuda)?),
             "cuMemcpy2DAsync",
         )
+    })
+}
+
+pub fn copy_plane_to_host(
+    src: CuDevicePtr,
+    src_pitch: usize,
+    dst: &mut [u8],
+    dst_pitch: usize,
+    width_bytes: usize,
+    rows: usize,
+) -> Result<(), String> {
+    if rows == 0 || width_bytes == 0 {
+        return Ok(());
+    }
+    if src_pitch < width_bytes || dst_pitch < width_bytes {
+        return Err(format!(
+            "CUDA plane copy pitch too small: src_pitch={src_pitch}, dst_pitch={dst_pitch}, width_bytes={width_bytes}"
+        ));
+    }
+    let required = dst_pitch
+        .checked_mul(rows - 1)
+        .and_then(|v| v.checked_add(width_bytes))
+        .ok_or_else(|| "CUDA plane copy size overflow".to_string())?;
+    if dst.len() < required {
+        return Err(format!(
+            "CUDA plane copy destination buffer too small: {} < {required}",
+            dst.len()
+        ));
+    }
+    let cuda = cuda()?;
+    let copy = CudaMemcpy2d {
+        src_x_in_bytes: 0,
+        src_y: 0,
+        src_memory_type: CU_MEMORYTYPE_DEVICE,
+        src_host: std::ptr::null(),
+        src_device: src,
+        src_array: std::ptr::null_mut(),
+        src_pitch,
+        dst_x_in_bytes: 0,
+        dst_y: 0,
+        dst_memory_type: CU_MEMORYTYPE_HOST,
+        dst_host: dst.as_mut_ptr() as *mut c_void,
+        dst_device: 0,
+        dst_array: std::ptr::null_mut(),
+        dst_pitch,
+        width_in_bytes: width_bytes,
+        height: rows,
+    };
+    cuda.with_context(|| unsafe {
+        let stream = thread_stream(cuda)?;
+        check((cuda.memcpy_2d_async)(&copy, stream), "cuMemcpy2DAsync")?;
+        check((cuda.stream_synchronize)(stream), "cuStreamSynchronize")
     })
 }
 
@@ -650,6 +703,35 @@ pub struct GpuNv12Output {
 impl GpuNv12Output {
     pub fn cuda_ptr(&self) -> CuDevicePtr {
         self.slot.shared.cuda_ptr
+    }
+
+    pub fn copy_to_host_nv12(&self, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let w = width as usize;
+        let h = height as usize;
+        let uv_h = h / 2;
+        let y_bytes = w
+            .checked_mul(h)
+            .ok_or_else(|| "NV12 Y plane size overflow".to_string())?;
+        let uv_bytes = w
+            .checked_mul(uv_h)
+            .ok_or_else(|| "NV12 UV plane size overflow".to_string())?;
+        let total = y_bytes
+            .checked_add(uv_bytes)
+            .ok_or_else(|| "NV12 host buffer size overflow".to_string())?;
+        let mut data = vec![0u8; total];
+        let (y_dst, uv_dst) = data.split_at_mut(y_bytes);
+        let src = self.cuda_ptr();
+        copy_plane_to_host(src, self.y_stride as usize, y_dst, w, w, h)?;
+        copy_plane_to_host(
+            src.checked_add(self.uv_offset)
+                .ok_or_else(|| "NV12 UV device pointer overflow".to_string())?,
+            self.uv_stride as usize,
+            uv_dst,
+            w,
+            w,
+            uv_h,
+        )?;
+        Ok(data)
     }
 }
 

@@ -196,8 +196,9 @@ fn rounded_corner_norm(p: vec2<f32>, rounding_type: f32) -> f32 {
         return length(p);
     }
 
-    let power = 4.0;
-    return superellipse_norm(p, power);
+    let x2 = p.x * p.x;
+    let y2 = p.y * p.y;
+    return sqrt(sqrt(x2 * x2 + y2 * y2));
 }
 
 // Radius for the corner of the quadrant `p` (center-relative) falls in.
@@ -665,6 +666,19 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let upscale_ratio = max(target_size.x / source_size.x, target_size.y / source_size.y);
         let is_upscaling = upscale_ratio > 1.05;
 
+        if is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
+            let reach = scale_ratio / uniforms.frame_size * 0.25;
+            let p0 = clamp(cropped_uv - reach, safe_min, safe_max);
+            let p1 = clamp(cropped_uv + reach, safe_min, safe_max);
+            let p2 = clamp(cropped_uv + vec2<f32>(reach.x, -reach.y), safe_min, safe_max);
+            let p3 = clamp(cropped_uv + vec2<f32>(-reach.x, reach.y), safe_min, safe_max);
+            let box_sum = textureSample(frame_texture, frame_sampler, p0).rgb
+                + textureSample(frame_texture, frame_sampler, p1).rgb
+                + textureSample(frame_texture, frame_sampler, p2).rgb
+                + textureSample(frame_texture, frame_sampler, p3).rgb;
+            return vec4(box_sum * 0.25, 1.0);
+        }
+
         let center_sample = textureSample(frame_texture, frame_sampler, cropped_uv);
         let center_color = center_sample.rgb;
         let out_alpha = select(1.0, center_sample.a, uniforms.preserve_source_alpha > 0.5);
@@ -708,21 +722,13 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
             let p2 = clamp(cropped_uv + vec2<f32>(reach.x, -reach.y), safe_min, safe_max);
             let p3 = clamp(cropped_uv + vec2<f32>(-reach.x, reach.y), safe_min, safe_max);
 
-            if uniforms.preserve_source_alpha > 0.5 {
-                // Straight-alpha sources (background removal, transparent
-                // images) keep their old colour under transparent texels. A
-                // hardware bilinear tap mixes that colour in, so these taps
-                // interpolate premultiplied texels instead.
-                let sum = sample_premultiplied(p0) + sample_premultiplied(p1)
-                    + sample_premultiplied(p2) + sample_premultiplied(p3);
-                return vec4(sum.rgb / max(sum.a, 0.0001), sum.a * 0.25);
-            }
-
-            let box_sum = textureSample(frame_texture, frame_sampler, p0).rgb
-                + textureSample(frame_texture, frame_sampler, p1).rgb
-                + textureSample(frame_texture, frame_sampler, p2).rgb
-                + textureSample(frame_texture, frame_sampler, p3).rgb;
-            return vec4(box_sum * 0.25, out_alpha);
+            // Straight-alpha sources (background removal, transparent
+            // images) keep their old colour under transparent texels. A
+            // hardware bilinear tap mixes that colour in, so these taps
+            // interpolate premultiplied texels instead.
+            let sum = sample_premultiplied(p0) + sample_premultiplied(p1)
+                + sample_premultiplied(p2) + sample_premultiplied(p3);
+            return vec4(sum.rgb / max(sum.a, 0.0001), sum.a * 0.25);
         }
 
         if is_upscaling {

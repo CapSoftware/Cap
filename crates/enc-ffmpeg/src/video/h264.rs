@@ -13,6 +13,8 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::base::{EncoderBase, PacketSink};
 use crate::video::HwUpload;
+#[cfg(target_os = "linux")]
+use crate::video::cuda_hw::CudaHwFrames;
 use crate::video::h264_packet::H264PacketEncoder;
 use crate::video::hardware_crash::{self, HardwareEncoderSession};
 use crate::video::isolated_self_test;
@@ -53,6 +55,7 @@ pub struct H264EncoderBuilder {
 pub struct SoftwareEncoderTuning {
     pub threads: usize,
     pub capped_crf: Option<u8>,
+    pub preset: Option<&'static str>,
 }
 
 impl SoftwareEncoderTuning {
@@ -61,6 +64,9 @@ impl SoftwareEncoderTuning {
             return;
         }
         options.set("threads", &self.threads.max(1).to_string());
+        if let Some(preset) = self.preset {
+            options.set("preset", preset);
+        }
         if let Some(crf) = self.capped_crf {
             options.set("crf", &crf.to_string());
             options.set("maxrate", &max_bitrate.to_string());
@@ -118,6 +124,8 @@ pub enum H264EncoderError {
     SelfTest(String),
     #[error("VideoToolbox hardware input unavailable: {0}")]
     VideoToolboxHwInput(String),
+    #[error("CUDA hardware input unavailable: {0}")]
+    CudaHwInput(String),
     #[error("VA-API: {0}")]
     Vaapi(String),
 }
@@ -440,6 +448,8 @@ impl H264EncoderBuilder {
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
+            #[cfg(target_os = "linux")]
+            cuda_hw: None,
             software_fallback: None,
             #[cfg(test)]
             injected_failure: None,
@@ -484,6 +494,8 @@ impl H264EncoderBuilder {
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
+            #[cfg(target_os = "linux")]
+            cuda_hw: None,
             software_fallback: None,
             #[cfg(test)]
             injected_failure: None,
@@ -536,6 +548,139 @@ impl H264EncoderBuilder {
             self.external_conversion,
             self.crf,
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_cuda_hw_encoder(
+        &self,
+    ) -> Result<(Codec, encoder::Video, Arc<CudaHwFrames>, u32, u32), H264EncoderError> {
+        if hardware_crash::hardware_encoder_disabled("h264_nvenc") {
+            return Err(H264EncoderError::CudaHwInput(
+                "h264_nvenc is disabled after an earlier crash".to_string(),
+            ));
+        }
+        let input_config = self.input_config;
+        if input_config.pixel_format != ffmpeg::format::Pixel::NV12 {
+            return Err(H264EncoderError::CudaHwInput(format!(
+                "input pixel format {:?} is not NV12",
+                input_config.pixel_format
+            )));
+        }
+        if let Some((width, height)) = self.output_size
+            && (width != input_config.width || height != input_config.height)
+        {
+            return Err(H264EncoderError::CudaHwInput(format!(
+                "scaling {}x{} -> {}x{} requires the software input path",
+                input_config.width, input_config.height, width, height
+            )));
+        }
+        let output_width = input_config.width;
+        let output_height = input_config.height;
+        if !output_width.is_multiple_of(2) || !output_height.is_multiple_of(2) {
+            return Err(H264EncoderError::InvalidOutputDimensions {
+                width: output_width,
+                height: output_height,
+            });
+        }
+        let (codec, encoder_options) = get_codec_and_options(
+            &input_config,
+            self.preset,
+            Some(&["h264_nvenc"]),
+            self.is_export,
+            self.crf,
+        )
+        .into_iter()
+        .next()
+        .ok_or(H264EncoderError::CodecNotFound)?;
+
+        let hw_frames = Arc::new(
+            CudaHwFrames::new(output_width, output_height)
+                .map_err(|e| H264EncoderError::CudaHwInput(e.to_string()))?,
+        );
+
+        let encoder = {
+            let encoder_ctx = context::Context::new_with_codec(codec);
+            let mut encoder = encoder_ctx.encoder().video()?;
+
+            encoder.set_width(output_width);
+            encoder.set_height(output_height);
+            encoder.set_format(ffmpeg::format::Pixel::CUDA);
+            encoder.set_time_base(input_config.time_base);
+            encoder.set_frame_rate(Some(input_config.frame_rate));
+            encoder.set_colorspace(color::Space::BT709);
+            encoder.set_color_range(color::Range::MPEG);
+            unsafe {
+                (*encoder.as_mut_ptr()).color_primaries =
+                    ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                (*encoder.as_mut_ptr()).color_trc =
+                    ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            }
+
+            let bitrate = get_bitrate(
+                output_width,
+                output_height,
+                input_config.frame_rate.0 as f32 / input_config.frame_rate.1 as f32,
+                self.bpp,
+            );
+            encoder.set_bit_rate(bitrate);
+            encoder.set_max_bit_rate(bitrate);
+
+            unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) };
+
+            encoder.open_as_with(codec, encoder_options)?
+        };
+
+        Ok((codec, encoder, hw_frames, output_width, output_height))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn build_cuda_hw_input(
+        self,
+        output: &mut format::context::Output,
+    ) -> Result<H264Encoder, H264EncoderError> {
+        let input_config = self.input_config;
+        let software_fallback = Box::new(self.clone());
+        let hardware_session = HardwareEncoderSession::begin("h264_nvenc");
+        let (codec, encoder, hw_frames, output_width, output_height) =
+            self.open_cuda_hw_encoder()?;
+
+        let mut output_stream = output.add_stream(codec)?;
+        let stream_index = output_stream.index();
+        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
+        output_stream.set_rate(input_config.frame_rate);
+        output_stream.set_parameters(&encoder);
+
+        info!(
+            width = output_width,
+            height = output_height,
+            fps = input_config.frame_rate.0 as f32 / input_config.frame_rate.1.max(1) as f32,
+            "Selected hardware H264 encoder with zero-copy CUDA input"
+        );
+
+        Ok(H264Encoder {
+            base: EncoderBase::new(stream_index),
+            encoder,
+            converter: None,
+            output_format: ffmpeg::format::Pixel::CUDA,
+            output_width,
+            output_height,
+            input_format: input_config.pixel_format,
+            input_width: input_config.width,
+            input_height: input_config.height,
+            converted_frame_pool: None,
+            hw_upload: HwUpload::default(),
+            #[cfg(target_os = "macos")]
+            videotoolbox_hw: None,
+            #[cfg(target_os = "linux")]
+            cuda_hw: Some(hw_frames),
+            software_fallback: Some(software_fallback),
+            #[cfg(test)]
+            injected_failure: None,
+            #[cfg(test)]
+            handover_drain_failure: None,
+            hardware_session: Some(hardware_session),
+            past_ceiling_hardware: false,
+        })
     }
 
     /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
@@ -1194,6 +1339,8 @@ pub struct H264Encoder {
     hw_upload: HwUpload,
     #[cfg(target_os = "macos")]
     videotoolbox_hw: Option<Arc<VideoToolboxHwFrames>>,
+    #[cfg(target_os = "linux")]
+    cuda_hw: Option<Arc<CudaHwFrames>>,
     software_fallback: Option<Box<H264EncoderBuilder>>,
     #[cfg(test)]
     injected_failure: Option<InjectedCodecFailure>,
@@ -1268,6 +1415,33 @@ impl H264Encoder {
         })?;
         unsafe { hw_frames.wrap_pixel_buffer(pixel_buffer) }
             .map_err(|e| H264EncoderError::VideoToolboxHwInput(e.to_string()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn allocate_cuda_surface(&self) -> Result<frame::Video, H264EncoderError> {
+        let hw_frames = self.cuda_hw.as_ref().ok_or_else(|| {
+            H264EncoderError::CudaHwInput(
+                "encoder was not built for CUDA hardware input".to_string(),
+            )
+        })?;
+        hw_frames
+            .allocate_surface()
+            .map_err(|e| H264EncoderError::CudaHwInput(e.to_string()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn upload_cuda_surface(
+        &self,
+        src: &frame::Video,
+    ) -> Result<frame::Video, H264EncoderError> {
+        let hw_frames = self.cuda_hw.as_ref().ok_or_else(|| {
+            H264EncoderError::CudaHwInput(
+                "encoder was not built for CUDA hardware input".to_string(),
+            )
+        })?;
+        hw_frames
+            .upload_frame(src)
+            .map_err(|e| H264EncoderError::CudaHwInput(e.to_string()))
     }
 
     /// Whether the selected codec is a hardware encoder, which can fail at
