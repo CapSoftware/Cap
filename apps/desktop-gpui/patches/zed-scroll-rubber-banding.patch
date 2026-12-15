@@ -24,7 +24,7 @@ index 268fa89..920ebe2 100644
      }
  
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index c02bd16..d0cb5df 100644
+index 44e26fc..820308e 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -43,6 +43,33 @@ use std::{
@@ -107,7 +107,7 @@ index c02bd16..d0cb5df 100644
      /// Capture the given action, before normal action dispatch can fire.
      /// The fluent API equivalent to [`Interactivity::capture_action`].
      ///
-@@ -1419,6 +1485,7 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+@@ -1426,6 +1492,7 @@ pub trait StatefulInteractiveElement: InteractiveElement {
      fn overflow_scroll(mut self) -> Self {
          self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
          self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
@@ -115,7 +115,7 @@ index c02bd16..d0cb5df 100644
          self
      }
  
-@@ -1963,6 +2030,10 @@ pub struct Interactivity {
+@@ -1971,6 +2038,10 @@ pub struct Interactivity {
      pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
      pub(crate) scroll_anchor: Option<ScrollAnchor>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
@@ -126,7 +126,7 @@ index c02bd16..d0cb5df 100644
      pub(crate) group: Option<SharedString>,
      /// The base style of the element, before any modifications are applied
      /// by focus, active, etc.
-@@ -2097,6 +2168,18 @@ impl Interactivity {
+@@ -2105,6 +2176,18 @@ impl Interactivity {
                      );
                  }
  
@@ -145,7 +145,7 @@ index c02bd16..d0cb5df 100644
                  let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
                  let layout_id = f(style, window, cx);
                  (layout_id, element_state)
-@@ -2269,13 +2352,84 @@ impl Interactivity {
+@@ -2277,13 +2360,84 @@ impl Interactivity {
                  .max(&Default::default());
              // Clamp scroll offset in case scroll max is smaller now (e.g., if children
              // were removed or the bounds became larger).
@@ -234,7 +234,7 @@ index c02bd16..d0cb5df 100644
              }
  
              if let Some(mut scroll_handle_state) = tracked_scroll_handle {
-@@ -2406,6 +2560,12 @@ impl Interactivity {
+@@ -2414,6 +2568,12 @@ impl Interactivity {
                                              }
                                          }
  
@@ -247,7 +247,7 @@ index c02bd16..d0cb5df 100644
                                          f(&style, window, cx);
  
                                          if let Some(_hitbox) = hitbox {
-@@ -3091,17 +3251,35 @@ impl Interactivity {
+@@ -3099,17 +3259,35 @@ impl Interactivity {
              let line_height = window.line_height();
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
@@ -284,7 +284,7 @@ index c02bd16..d0cb5df 100644
                              delta_x = delta.y;
                          }
                      }
-@@ -3109,19 +3287,250 @@ impl Interactivity {
+@@ -3117,19 +3295,250 @@ impl Interactivity {
                      if overflow.y == Overflow::Scroll {
                          if !delta.y.is_zero() {
                              delta_y = delta.y;
@@ -541,7 +541,7 @@ index c02bd16..d0cb5df 100644
                      if *scroll_offset != old_scroll_offset {
                          cx.notify(current_view);
                      }
-@@ -3360,6 +3769,8 @@ pub struct InteractiveElementState {
+@@ -3371,6 +3780,8 @@ pub struct InteractiveElementState {
      /// blur). `None` means no activation key is pending.
      pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
@@ -551,7 +551,7 @@ index c02bd16..d0cb5df 100644
  }
  
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index a143fab..2b8f282 100644
+index b666cae..d746c44 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
 @@ -45,6 +45,8 @@ pub mod profiler;
@@ -1986,25 +1986,230 @@ index 0000000..fcbbcee
 +    }
 +}
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index c52fd34..766a2bd 100644
+index 6d4942c..229066a 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -2298,6 +2298,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -98,8 +98,8 @@ use gpui::{
+     ForegroundExecutor, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+     Pixels, PlatformDisplay, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+-    ScrollDelta, ScrollWheelEvent, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
+-    WindowParams, point, profiler, px, size,
++    ScrollDelta, ScrollPhase, ScrollWheelEvent, SharedString, Size, TouchPhase, WindowButtonLayout,
++    WindowKind, WindowParams, point, profiler, px, size,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+@@ -342,6 +342,10 @@ pub(crate) struct WaylandClientState {
+     vertical_modifier: f32,
+     horizontal_modifier: f32,
+     scroll_event_received: bool,
++    finger_scroll_began: bool,
++    finger_scroll_active_x: bool,
++    finger_scroll_active_y: bool,
++    finger_scroll_stop_received: bool,
+     enter_token: Option<()>,
+     button_pressed: Option<MouseButton>,
+     mouse_focused_window: Option<WaylandWindowStatePtr>,
+@@ -936,6 +940,10 @@ impl WaylandClient {
+             },
+             capslock: Capslock { on: false },
+             scroll_event_received: false,
++            finger_scroll_began: false,
++            finger_scroll_active_x: false,
++            finger_scroll_active_y: false,
++            finger_scroll_stop_received: false,
+             axis_source: AxisSource::Wheel,
+             mouse_location: None,
+             continuous_scroll_delta: None,
+@@ -2174,11 +2182,29 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                let cancel_scroll = state.finger_scroll_began;
++                state.finger_scroll_began = false;
++                state.finger_scroll_active_x = false;
++                state.finger_scroll_active_y = false;
++                state.finger_scroll_stop_received = false;
++
+                 if let Some(focused_window) = state.mouse_focused_window.clone() {
++                    let position = state.mouse_location.unwrap();
++                    let modifiers = state.modifiers;
++                    let cancel_input = cancel_scroll.then(|| {
++                        PlatformInput::ScrollWheel(ScrollWheelEvent {
++                            position,
++                            delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
++                            modifiers,
++                            touch_phase: TouchPhase::Ended,
++                            scroll_phase: ScrollPhase::Cancelled,
++                            momentum_phase: ScrollPhase::None,
++                        })
++                    });
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+-                        position: state.mouse_location.unwrap(),
++                        position,
+                         pressed_button: state.button_pressed,
+-                        modifiers: state.modifiers,
++                        modifiers,
+                     });
+                     state.mouse_focused_window = None;
+                     state.mouse_location = None;
+@@ -2186,6 +2212,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     state.cursor_hidden_window = None;
+ 
+                     drop(state);
++                    if let Some(cancel_input) = cancel_input {
++                        focused_window.handle_input(cancel_input);
++                    }
+                     focused_window.handle_input(input);
+                     focused_window.set_hovered(false);
+                 }
+@@ -2344,6 +2373,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 if state.axis_source == AxisSource::Wheel {
+                     return;
+                 }
++                if state.axis_source == AxisSource::Finger {
++                    match axis {
++                        wl_pointer::Axis::VerticalScroll => state.finger_scroll_active_y = true,
++                        wl_pointer::Axis::HorizontalScroll => state.finger_scroll_active_x = true,
++                        _ => {}
++                    }
++                }
+                 let axis = if state.modifiers.shift {
+                     wl_pointer::Axis::HorizontalScroll
+                 } else {
+@@ -2424,33 +2460,125 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     _ => unreachable!(),
+                 }
+             }
++            wl_pointer::Event::AxisStop {
++                axis: WEnum::Value(axis),
++                ..
++            } => {
++                match axis {
++                    wl_pointer::Axis::VerticalScroll => state.finger_scroll_active_y = false,
++                    wl_pointer::Axis::HorizontalScroll => state.finger_scroll_active_x = false,
++                    _ => {}
++                }
++                if state.finger_scroll_began || state.axis_source == AxisSource::Finger {
++                    state.finger_scroll_stop_received = true;
++                    state.scroll_event_received = true;
++                }
++            }
+             wl_pointer::Event::Frame => {
+                 if state.scroll_event_received {
+                     state.scroll_event_received = false;
+                     let continuous = state.continuous_scroll_delta.take();
+                     let discrete = state.discrete_scroll_delta.take();
++                    let stop_received = std::mem::take(&mut state.finger_scroll_stop_received);
+                     if let Some(continuous) = continuous {
+-                        if let Some(window) = state.mouse_focused_window.clone() {
++                        let is_finger = state.axis_source == AxisSource::Finger;
++                        let (touch_phase, scroll_phase, end_after) = if is_finger {
++                            let (touch, phase) = if !state.finger_scroll_began {
++                                state.finger_scroll_began = true;
++                                (TouchPhase::Started, ScrollPhase::Began)
++                            } else {
++                                (TouchPhase::Moved, ScrollPhase::Changed)
++                            };
++                            let end_after = stop_received
++                                && !state.finger_scroll_active_x
++                                && !state.finger_scroll_active_y;
++                            if end_after {
++                                state.finger_scroll_began = false;
++                            }
++                            (touch, phase, end_after)
++                        } else {
++                            (TouchPhase::Moved, ScrollPhase::None, false)
++                        };
++                        if let Some(window) = state.mouse_focused_window.clone()
++                            && let Some(position) = state.mouse_location
++                        {
++                            let modifiers = state.modifiers;
+                             let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
+-                                position: state.mouse_location.unwrap(),
++                                position,
                                  delta: ScrollDelta::Pixels(continuous),
-                                 modifiers: state.modifiers,
-                                 touch_phase: TouchPhase::Moved,
-+                                ..Default::default()
+-                                modifiers: state.modifiers,
+-                                touch_phase: TouchPhase::Moved,
++                                modifiers,
++                                touch_phase,
++                                scroll_phase,
++                                momentum_phase: ScrollPhase::None,
++                            });
++                            let end_input = end_after.then(|| {
++                                PlatformInput::ScrollWheel(ScrollWheelEvent {
++                                    position,
++                                    delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
++                                    modifiers,
++                                    touch_phase: TouchPhase::Ended,
++                                    scroll_phase: ScrollPhase::Ended,
++                                    momentum_phase: ScrollPhase::None,
++                                })
                              });
                              drop(state);
                              window.handle_input(input);
-@@ -2310,6 +2311,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
++                            if let Some(end_input) = end_input {
++                                window.handle_input(end_input);
++                            }
+                         }
+                     } else if let Some(discrete) = discrete
+                         && let Some(window) = state.mouse_focused_window.clone()
++                        && let Some(position) = state.mouse_location
+                     {
++                        let modifiers = state.modifiers;
++                        let end_input = if state.finger_scroll_began {
++                            state.finger_scroll_began = false;
++                            state.finger_scroll_active_x = false;
++                            state.finger_scroll_active_y = false;
++                            Some(PlatformInput::ScrollWheel(ScrollWheelEvent {
++                                position,
++                                delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
++                                modifiers,
++                                touch_phase: TouchPhase::Ended,
++                                scroll_phase: ScrollPhase::Ended,
++                                momentum_phase: ScrollPhase::None,
++                            }))
++                        } else {
++                            None
++                        };
+                         let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
+-                            position: state.mouse_location.unwrap(),
++                            position,
                              delta: ScrollDelta::Lines(discrete),
-                             modifiers: state.modifiers,
+-                            modifiers: state.modifiers,
++                            modifiers,
                              touch_phase: TouchPhase::Moved,
 +                            ..Default::default()
                          });
                          drop(state);
++                        if let Some(end_input) = end_input {
++                            window.handle_input(end_input);
++                        }
                          window.handle_input(input);
++                    } else if stop_received
++                        && state.finger_scroll_began
++                        && !state.finger_scroll_active_x
++                        && !state.finger_scroll_active_y
++                    {
++                        state.finger_scroll_began = false;
++                        if let Some(window) = state.mouse_focused_window.clone()
++                            && let Some(position) = state.mouse_location
++                        {
++                            let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
++                                position,
++                                delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
++                                modifiers: state.modifiers,
++                                touch_phase: TouchPhase::Ended,
++                                scroll_phase: ScrollPhase::Ended,
++                                momentum_phase: ScrollPhase::None,
++                            });
++                            drop(state);
++                            window.handle_input(input);
++                        }
+                     }
+                 }
+             }
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
 index 701ae28..9dea289 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
