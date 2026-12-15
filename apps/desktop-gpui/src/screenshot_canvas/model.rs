@@ -405,7 +405,7 @@ pub fn render(
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
-        cap_gpui_kernels::screenshot::copy_overlap(
+        let _ = cap_gpui_kernels::screenshot::copy_overlap(
             canvas.as_mut(),
             (bounds.width as usize, bounds.height as usize),
             original.as_raw(),
@@ -1430,24 +1430,20 @@ mod tests {
         }
 
         let bg = Rgba([30, 40, 50, 255]);
-        // Uniform images (including empty and SIMD boundary widths 1..=40)
         assert_eq!(content_bounds(&RgbaImage::new(0, 0), bg), None);
         for w in 1u32..=40 {
             let uniform = RgbaImage::from_pixel(w, 3, bg);
             assert_eq!(content_bounds(&uniform, bg), None);
 
-            // Within tolerance (abs_diff == 24) must still be treated as background.
             let mut tol = uniform.clone();
             tol.put_pixel(w / 2, 1, Rgba([54, 16, 74, 231]));
             assert_eq!(content_bounds(&tol, bg), None);
 
-            // Single pixel differing by 25 on alpha channel only.
             let mut single = uniform;
             single.put_pixel(w - 1, 2, Rgba([30, 40, 50, 230]));
             assert_eq!(content_bounds(&single, bg), reference(&single, bg));
         }
 
-        // Pseudo-random multi-pixel layouts across odd/even/wide dimensions.
         let mut seed = 0x1234_5678_9abc_def0u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -1479,26 +1475,26 @@ mod tests {
             *p = Rgba([(x * 11) as u8, (y * 13) as u8, (x + y) as u8, 255]);
         }
 
-        let rects = [
-            IRect::new(0, 0, 23, 17),   // identity
-            IRect::new(4, 3, 12, 9),    // pure crop
-            IRect::new(-5, -4, 33, 25), // full expand (inset)
-            IRect::new(-3, 5, 15, 18),  // partial overlap (left + bottom expand)
-            IRect::new(10, -2, 20, 12), // partial overlap (top + right expand)
-            IRect::new(50, 50, 10, 10), // completely disjoint
-            IRect::new(-50, -50, 8, 8), // completely disjoint negative
-            IRect::new(5, 5, 0, 0),     // zero-sized clamps to 1x1
+        let cases = [
+            ("identity", IRect::new(0, 0, 23, 17)),
+            ("pure crop", IRect::new(4, 3, 12, 9)),
+            ("full expand", IRect::new(-5, -4, 33, 25)),
+            ("left and bottom expand", IRect::new(-3, 5, 15, 18)),
+            ("top and right expand", IRect::new(10, -2, 20, 12)),
+            ("disjoint positive", IRect::new(50, 50, 10, 10)),
+            ("disjoint negative", IRect::new(-50, -50, 8, 8)),
+            ("zero sized clamps to 1x1", IRect::new(5, 5, 0, 0)),
         ];
         let fills = [Rgba([0, 0, 0, 0]), Rgba([12, 34, 56, 255])];
 
         for fill in fills {
-            for rect in rects {
+            for (name, rect) in cases {
                 let actual = crop_or_expand(&src, rect, fill);
                 let mut expected =
                     RgbaImage::from_pixel(rect.width.max(1), rect.height.max(1), fill);
                 imageops::replace(&mut expected, &src, -rect.x, -rect.y);
-                assert_eq!(actual.dimensions(), expected.dimensions());
-                assert_eq!(actual.as_raw(), expected.as_raw());
+                assert_eq!(actual.dimensions(), expected.dimensions(), "{name}");
+                assert_eq!(actual.as_raw(), expected.as_raw(), "{name}");
             }
         }
     }
