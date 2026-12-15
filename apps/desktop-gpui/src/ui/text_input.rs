@@ -538,9 +538,7 @@ pub struct TextInputState {
     layout: Rc<RefCell<Option<InputLayout>>>,
     /// Bounds of the *text* (inside the field's padding), in window space.
     text_bounds: Option<Bounds<Pixels>>,
-    /// Painted mirrored about the text's centre (`Window::with_mirrored_x`),
-    /// so pointer positions are reflected back before they are mapped.
-    mirrored: bool,
+    mirror: Option<Rc<RefCell<gpui::MirroredText>>>,
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
     scroll_x: Pixels,
@@ -581,7 +579,7 @@ impl TextInputState {
             disabled: false,
             layout: Rc::new(RefCell::new(None)),
             text_bounds: None,
-            mirrored: false,
+            mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
             drag: None,
@@ -645,15 +643,16 @@ impl TextInputState {
         self.content.is_empty()
     }
 
-    /// For a field painted inside `Window::with_mirrored_x` about its own
-    /// centre: clicks, drags and the IME's candidate window follow the
-    /// mirrored text.
     pub fn set_mirrored(&mut self, mirrored: bool) {
-        self.mirrored = mirrored;
+        if mirrored {
+            self.mirror.get_or_insert_with(Default::default);
+        } else {
+            self.mirror = None;
+        }
     }
 
     fn reflect_x(&self, x: Pixels, bounds: Bounds<Pixels>) -> Pixels {
-        if self.mirrored {
+        if self.mirror.is_some() {
             bounds.left() + bounds.right() - x
         } else {
             x
@@ -1471,7 +1470,7 @@ impl EntityInputHandler for TextInputState {
         let end_x = bounds.left() + align + layout.x_for_offset(range.end, self.line_height)
             - self.scroll_x;
         let top = bounds.top() + self.line_height * row as f32;
-        let (start_x, end_x) = if self.mirrored {
+        let (start_x, end_x) = if self.mirror.is_some() {
             (
                 self.reflect_x(end_x, bounds),
                 self.reflect_x(start_x, bounds),
@@ -2290,6 +2289,73 @@ impl TextBody {
         });
         size
     }
+
+    fn paint_contents(
+        &self,
+        bounds: Bounds<Pixels>,
+        prepaint: &mut BodyPrepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for quad in prepaint.selection.drain(..) {
+            window.paint_quad(quad);
+        }
+
+        if let Some(placeholder) = prepaint.placeholder.take() {
+            let x = match self.align {
+                TextAlign::Left => bounds.left(),
+                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
+                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
+            };
+            placeholder
+                .paint(
+                    point(x, bounds.top()),
+                    self.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        } else {
+            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
+            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
+            // whole paint rather than lifted out of the cell one line at a
+            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
+            // and not inside the entity.
+            let layout = self.layout.borrow();
+            if let Some(layout) = layout.as_ref() {
+                let clip = window.content_mask().bounds;
+                for line in layout.lines.iter() {
+                    let height = line.size(self.line_height).height;
+                    if layout.key.marked.is_some()
+                        || paragraph_is_visible(
+                            line,
+                            origin.y,
+                            self.line_height,
+                            layout.max_glyph_height,
+                            clip,
+                        )
+                    {
+                        line.paint(
+                            origin,
+                            self.line_height,
+                            self.align,
+                            Some(bounds),
+                            window,
+                            cx,
+                        )
+                        .ok();
+                    }
+                    origin.y += height;
+                }
+            }
+        }
+
+        if let Some(caret) = prepaint.caret.take() {
+            window.paint_quad(caret);
+        }
+    }
 }
 
 fn intrinsic_text_size(lines: &[WrappedLine], line_height: Pixels) -> Size<Pixels> {
@@ -2544,63 +2610,14 @@ impl Element for TextBody {
             }
         });
 
-        for quad in prepaint.selection.drain(..) {
-            window.paint_quad(quad);
-        }
-
-        if let Some(placeholder) = prepaint.placeholder.take() {
-            let x = match self.align {
-                TextAlign::Left => bounds.left(),
-                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
-                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
-            };
-            placeholder
-                .paint(
-                    point(x, bounds.top()),
-                    self.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
+        if let Some(mirror) = self.state.read(cx).mirror.clone() {
+            mirror
+                .borrow_mut()
+                .paint(bounds.center().x, window, |window| {
+                    self.paint_contents(bounds, prepaint, window, cx);
+                });
         } else {
-            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
-            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
-            // whole paint rather than lifted out of the cell one line at a
-            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
-            // and not inside the entity.
-            let layout = self.layout.borrow();
-            if let Some(layout) = layout.as_ref() {
-                let clip = window.content_mask().bounds;
-                for line in layout.lines.iter() {
-                    let height = line.size(self.line_height).height;
-                    if layout.key.marked.is_some()
-                        || paragraph_is_visible(
-                            line,
-                            origin.y,
-                            self.line_height,
-                            layout.max_glyph_height,
-                            clip,
-                        )
-                    {
-                        line.paint(
-                            origin,
-                            self.line_height,
-                            self.align,
-                            Some(bounds),
-                            window,
-                            cx,
-                        )
-                        .ok();
-                    }
-                    origin.y += height;
-                }
-            }
-        }
-
-        if let Some(caret) = prepaint.caret.take() {
-            window.paint_quad(caret);
+            self.paint_contents(bounds, prepaint, window, cx);
         }
 
         // Drag-select keeps tracking outside the field's own bounds, which a
