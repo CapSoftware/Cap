@@ -1884,14 +1884,14 @@ fn fill_nv12_frame_direct(
 
     let uv_height = height / 2;
     let dst_uv_stride = frame.stride(1);
-    if dst_uv_stride == width {
+    if dst_uv_stride == y_stride {
         let copy_len = uv_src.len().min(frame.data_mut(1).len());
         frame.data_mut(1)[..copy_len].copy_from_slice(&uv_src[..copy_len]);
     } else {
         for row in 0..uv_height {
-            let src_start = row * width;
+            let src_start = row * y_stride;
             let dst_start = row * dst_uv_stride;
-            let copy_width = width.min(dst_uv_stride);
+            let copy_width = width.min(y_stride).min(dst_uv_stride);
             if src_start + copy_width <= uv_src.len()
                 && dst_start + copy_width <= frame.data_mut(1).len()
             {
@@ -2949,6 +2949,71 @@ mod tests {
                     wrapped_frame.data(1)[row * wrapped_frame.stride(1) + col],
                     direct_frame.data(1)[row * direct_frame.stride(1) + col],
                     "UV mismatch at ({col}, {row})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_nv12_frame_matches_fill_nv12_frame_direct_with_padded_uv_stride() {
+        ffmpeg::init().unwrap();
+
+        let width = 18u32;
+        let height = 12u32;
+        let y_stride = (width + 3) & !3;
+        assert_eq!(y_stride, 20);
+        let y_plane_size = (y_stride * height) as usize;
+        let uv_plane_size = (y_stride * (height / 2)) as usize;
+        let mut raw = vec![0xAAu8; y_plane_size + uv_plane_size];
+
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                raw[row * y_stride as usize + col] = ((row * 19 + col * 7 + 1) % 251) as u8;
+            }
+        }
+        for row in 0..(height / 2) as usize {
+            for col in 0..width as usize {
+                raw[y_plane_size + row * y_stride as usize + col] =
+                    ((row * 31 + col * 11 + 5) % 251) as u8;
+            }
+        }
+
+        let shared = SharedNv12Buffer::from_vec(raw.clone());
+
+        let mut direct_frame =
+            ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+        fill_nv12_frame_direct(&mut direct_frame, &shared, width, height, y_stride, 456);
+
+        let wrapped_frame =
+            try_wrap_nv12_frame(&shared, width, height, y_stride, 456).expect("valid NV12");
+
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                let expected = raw[row * y_stride as usize + col];
+                assert_eq!(
+                    wrapped_frame.data(0)[row * wrapped_frame.stride(0) + col],
+                    expected,
+                    "wrapped Y mismatch at ({col}, {row})"
+                );
+                assert_eq!(
+                    direct_frame.data(0)[row * direct_frame.stride(0) + col],
+                    expected,
+                    "direct Y mismatch at ({col}, {row})"
+                );
+            }
+        }
+        for row in 0..(height / 2) as usize {
+            for col in 0..width as usize {
+                let expected = raw[y_plane_size + row * y_stride as usize + col];
+                assert_eq!(
+                    wrapped_frame.data(1)[row * wrapped_frame.stride(1) + col],
+                    expected,
+                    "wrapped UV mismatch at ({col}, {row})"
+                );
+                assert_eq!(
+                    direct_frame.data(1)[row * direct_frame.stride(1) + col],
+                    expected,
+                    "direct UV mismatch at ({col}, {row})"
                 );
             }
         }
