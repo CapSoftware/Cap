@@ -1359,7 +1359,7 @@ fn random_query(rng: &mut Rng) -> String {
     };
     if rng.chance(25) {
         query.push(' ');
-        query.push_str(rng.pick(RANDOM_TOKENS));
+        query.push_str(*rng.pick(RANDOM_TOKENS));
     }
     if rng.chance(20) {
         let chars: Vec<char> = query.chars().collect();
