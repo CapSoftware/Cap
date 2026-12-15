@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -49,9 +49,13 @@ pub struct Capabilities {
 pub enum CloudError {
     NotSignedIn,
     UpgradeRequired,
-    RateLimited { retry_after_secs: u64 },
+    RateLimited {
+        retry_after_secs: u64,
+    },
     /// The account's cloud audio for the day is used up until the reset.
-    DailyLimit { retry_after_secs: u64 },
+    DailyLimit {
+        retry_after_secs: u64,
+    },
     NotConfigured,
     Offline(String),
     Failed(String),
@@ -145,18 +149,69 @@ pub fn credentials() -> Result<(String, String), CloudError> {
     Ok((crate::auth::server_url(), token))
 }
 
-pub fn client(total: Option<Duration>) -> Result<reqwest::Client, CloudError> {
-    // A long request waits for its answer as long as it may take in all.
-    let read = total.map_or(Duration::from_secs(60), |t| t.max(Duration::from_secs(60)));
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(read);
-    if let Some(total) = total {
-        builder = builder.timeout(total);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+static POOLED_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static STREAM_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+#[cfg(test)]
+static CLIENT_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn build_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
+    #[cfg(test)]
+    CLIENT_BUILDS.fetch_add(1, Ordering::Relaxed);
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn pooled_client() -> Result<reqwest::Client, String> {
+    POOLED_CLIENT
+        .get_or_init(|| {
+            build_client(
+                reqwest::Client::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .pool_idle_timeout(POOL_IDLE_TIMEOUT),
+            )
+        })
+        .clone()
+}
+
+/// A pooled client shared across clips, lanes, meetings and other cloud calls.
+/// Callers that bound a whole request pass its deadline to [`request`].
+pub fn client() -> Result<reqwest::Client, CloudError> {
+    pooled_client().map_err(CloudError::Failed)
+}
+
+pub fn stream_client() -> Result<reqwest::Client, CloudError> {
+    STREAM_CLIENT
+        .get_or_init(|| {
+            build_client(
+                reqwest::Client::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .read_timeout(STREAM_READ_TIMEOUT),
+            )
+        })
+        .clone()
+        .map_err(CloudError::Failed)
+}
+
+pub fn request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: String,
+    total: Option<Duration>,
+) -> reqwest::RequestBuilder {
+    let request = client.request(method, url);
+    match total {
+        Some(total) => request.timeout(total),
+        None => request,
     }
-    builder
-        .build()
-        .map_err(|e| CloudError::Failed(e.to_string()))
+}
+
+#[cfg(test)]
+fn client_builds() -> usize {
+    CLIENT_BUILDS.load(Ordering::Relaxed)
 }
 
 pub fn request_error(error: reqwest::Error) -> CloudError {
@@ -238,8 +293,17 @@ pub struct RepairAccess {
     account: String,
     enabled: Arc<AtomicBool>,
     session: Arc<AtomicBool>,
+    account_cache: Arc<Mutex<Option<AccountCache>>>,
+    #[cfg(test)]
+    account_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     simulated_auth: Option<crate::store::AuthSnapshot>,
+}
+
+struct AccountCache {
+    server: String,
+    user: String,
+    digest: String,
 }
 
 const SUMMARY_ACCOUNT: &str = "autoNotesAccount";
@@ -252,9 +316,7 @@ pub fn update_permission(enabled: &mut Arc<AtomicBool>, on: bool) {
 }
 
 impl RepairAccess {
-    fn account(auth: &crate::store::AuthSnapshot) -> Option<String> {
-        use sha2::{Digest, Sha256};
-
+    fn account_key(auth: &crate::store::AuthSnapshot) -> Option<(String, String)> {
         let server = crate::auth::normalize_server_url(&auth.server_url);
         let user = auth.user_id.as_deref()?;
         if server.trim().is_empty()
@@ -266,20 +328,34 @@ impl RepairAccess {
         {
             return None;
         }
+        Some((server, user.to_string()))
+    }
+
+    fn digest(server: &str, user: &str) -> String {
+        use sha2::{Digest, Sha256};
+
         let digest = Sha256::new()
             .chain_update(server)
             .chain_update([0])
             .chain_update(user)
             .finalize();
-        Some(format!("{digest:x}"))
+        format!("{digest:x}")
     }
 
     fn new(auth: &crate::store::AuthSnapshot, enabled: &Arc<AtomicBool>) -> Option<Self> {
-        let account = Self::account(auth)?;
+        let (server, user) = Self::account_key(auth)?;
+        let account = Self::digest(&server, &user);
         enabled.load(Ordering::Acquire).then(|| Self {
-            account,
+            account: account.clone(),
             enabled: enabled.clone(),
             session: crate::store::watch_auth_session(),
+            account_cache: Arc::new(Mutex::new(Some(AccountCache {
+                server,
+                user,
+                digest: account,
+            }))),
+            #[cfg(test)]
+            account_hashes: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             #[cfg(test)]
             simulated_auth: None,
         })
@@ -331,10 +407,36 @@ impl RepairAccess {
         Some(access)
     }
 
+    fn same_account(&self, auth: &crate::store::AuthSnapshot) -> bool {
+        let Some((server, user)) = Self::account_key(auth) else {
+            return false;
+        };
+        let mut cache = self
+            .account_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.as_ref()
+            && cached.server == server
+            && cached.user == user
+        {
+            return cached.digest == self.account;
+        }
+        let digest = Self::digest(&server, &user);
+        #[cfg(test)]
+        self.account_hashes.fetch_add(1, Ordering::Relaxed);
+        let matches = digest == self.account;
+        *cache = Some(AccountCache {
+            server,
+            user,
+            digest,
+        });
+        matches
+    }
+
     fn same_owner(&self, auth: &crate::store::AuthSnapshot) -> bool {
         self.session.load(Ordering::Acquire)
             && self.enabled.load(Ordering::Acquire)
-            && Self::account(auth).as_ref() == Some(&self.account)
+            && self.same_account(auth)
     }
 
     fn allows(&self, auth: &crate::store::AuthSnapshot) -> bool {
@@ -412,23 +514,28 @@ pub fn finish_capture(
 pub async fn transcribe(
     wav: Vec<u8>,
     language: &str,
-    vocabulary: &[String],
+    keywords: Option<&str>,
     speakers: Option<&SpeakerSession>,
     timeout: Duration,
     (server, token): (String, String),
 ) -> Result<CloudTranscript, CloudError> {
-    let client = client(Some(timeout))?;
-    let mut request = client
-        .post(format!("{server}/api/desktop/meetings/transcribe"))
-        .query(&[("language", language)]);
+    let client = client()?;
+    let mut request = request(
+        &client,
+        reqwest::Method::POST,
+        format!("{server}/api/desktop/meetings/transcribe"),
+        Some(timeout),
+    )
+    .query(&[("language", language)]);
     if let Some(s) = speakers {
-        request = request.query(&[("session", s.session.as_str()), ("seq", &s.seq.to_string())]);
+        let seq = s.seq.to_string();
+        request = request.query(&[("session", s.session.as_str()), ("seq", seq.as_str())]);
     }
     let mut request = request
         .header("Content-Type", "audio/wav")
         .bearer_auth(token)
         .body(wav);
-    if let Some(keywords) = keywords_header(vocabulary) {
+    if let Some(keywords) = keywords {
         request = request.header(KEYWORDS_HEADER, keywords);
     }
     let response = crate::auth::apply_desktop_headers(request)
@@ -460,7 +567,19 @@ pub fn percent_encode(term: &str) -> String {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    static KEYWORD_HEADER_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn keyword_header_builds() -> usize {
+    KEYWORD_HEADER_BUILDS.with(std::cell::Cell::get)
+}
+
 pub fn keywords_header(vocabulary: &[String]) -> Option<String> {
+    #[cfg(test)]
+    KEYWORD_HEADER_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let mut header = String::new();
     let mut count = 0usize;
     for term in vocabulary {
@@ -618,20 +737,180 @@ impl Batcher {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::{SocketAddr, TcpListener, TcpStream},
+        sync::atomic::AtomicUsize,
+        thread,
+    };
+
+    pub(super) struct MockCloud {
+        addr: SocketAddr,
+        accepted: Arc<AtomicUsize>,
+        requests: Arc<AtomicUsize>,
+        bytes: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        accept: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockCloud {
+        pub(super) fn start(status: u16, response: &'static str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let requests = Arc::new(AtomicUsize::new(0));
+            let bytes = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let accept = {
+                let accepted = accepted.clone();
+                let requests = requests.clone();
+                let bytes = bytes.clone();
+                let stop = stop.clone();
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Acquire) {
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                if stop.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                stream.set_nonblocking(false).unwrap();
+                                stream
+                                    .set_read_timeout(Some(Duration::from_millis(50)))
+                                    .unwrap();
+                                accepted.fetch_add(1, Ordering::Relaxed);
+                                let requests = requests.clone();
+                                let bytes = bytes.clone();
+                                let stop = stop.clone();
+                                thread::spawn(move || {
+                                    serve_connection(
+                                        stream, status, response, stop, requests, bytes,
+                                    );
+                                });
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                })
+            };
+            Self {
+                addr,
+                accepted,
+                requests,
+                bytes,
+                stop,
+                accept: Some(accept),
+            }
+        }
+
+        pub(super) fn url(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+    }
+
+    impl Drop for MockCloud {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Ok(wake) = TcpStream::connect(self.addr) {
+                drop(wake);
+            }
+            if let Some(accept) = self.accept.take() {
+                let _ = accept.join();
+            }
+        }
+    }
+
+    fn read_request_line(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<String> {
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => return None,
+                Ok(_) => return Some(line),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn serve_connection(
+        stream: TcpStream,
+        status: u16,
+        response: &'static str,
+        stop: Arc<AtomicBool>,
+        requests: Arc<AtomicUsize>,
+        bytes: Arc<AtomicUsize>,
+    ) {
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        while let Some(request) = read_request_line(&mut reader, &stop) {
+            if request.trim().is_empty() {
+                continue;
+            }
+            let mut length = 0usize;
+            loop {
+                let Some(line) = read_request_line(&mut reader, &stop) else {
+                    return;
+                };
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; length];
+            if reader.read_exact(&mut body).is_err() {
+                return;
+            }
+            requests.fetch_add(1, Ordering::Relaxed);
+            bytes.fetch_add(length, Ordering::Relaxed);
+            let reply = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{response}",
+                response.len()
+            );
+            if writer.write_all(reply.as_bytes()).is_err() || writer.flush().is_err() {
+                return;
+            }
+        }
+    }
 
     #[test]
     fn only_a_refused_account_or_a_missing_route_is_final() {
         assert_eq!(classify_status(401, "", None), CloudError::NotSignedIn);
         assert_eq!(classify_status(402, "", None), CloudError::UpgradeRequired);
         assert_eq!(
-            classify_status(429, r#"{"error":"daily_audio_limit","retryAfterSeconds":43200}"#, None),
+            classify_status(
+                429,
+                r#"{"error":"daily_audio_limit","retryAfterSeconds":43200}"#,
+                None
+            ),
             CloudError::DailyLimit {
                 retry_after_secs: 43_200
             }
         );
         assert_eq!(
-            classify_status(429, r#"{"error":"rate_limited","retryAfterSeconds":43200}"#, None),
+            classify_status(
+                429,
+                r#"{"error":"rate_limited","retryAfterSeconds":43200}"#,
+                None
+            ),
             CloudError::RateLimited {
                 retry_after_secs: 3_600
             }
@@ -642,18 +921,32 @@ mod tests {
             classify_status(503, r#"{"error":"not_configured"}"#, None),
             CloudError::NotConfigured
         );
-        assert!(matches!(classify_status(503, "Service Unavailable", None), CloudError::Failed(_)));
-        assert!(matches!(classify_status(502, r#"{"error":"transcription_failed"}"#, None), CloudError::Failed(_)));
-        assert!(matches!(classify_status(408, "", None), CloudError::Failed(_)));
+        assert!(matches!(
+            classify_status(503, "Service Unavailable", None),
+            CloudError::Failed(_)
+        ));
+        assert!(matches!(
+            classify_status(502, r#"{"error":"transcription_failed"}"#, None),
+            CloudError::Failed(_)
+        ));
+        assert!(matches!(
+            classify_status(408, "", None),
+            CloudError::Failed(_)
+        ));
         assert_eq!(
             classify_status(429, "", Some(7)),
-            CloudError::RateLimited { retry_after_secs: 7 }
+            CloudError::RateLimited {
+                retry_after_secs: 7
+            }
         );
     }
 
     #[test]
     fn farm_letters_are_voice_numbers() {
-        let w = |s: Option<&str>| CloudWord { speaker: s.map(str::to_string), ..Default::default() };
+        let w = |s: Option<&str>| CloudWord {
+            speaker: s.map(str::to_string),
+            ..Default::default()
+        };
         assert_eq!(w(Some("A")).voice(), Some(0));
         assert_eq!(w(Some("C")).voice(), Some(2));
         assert_eq!(w(None).voice(), None);
@@ -663,7 +956,9 @@ mod tests {
 
     #[test]
     fn a_word_without_a_speaker_field_still_parses() {
-        let t: CloudTranscript = serde_json::from_str(r#"{"text":"hi","words":[{"text":"hi","startMs":1,"endMs":2}]}"#).unwrap();
+        let t: CloudTranscript =
+            serde_json::from_str(r#"{"text":"hi","words":[{"text":"hi","startMs":1,"endMs":2}]}"#)
+                .unwrap();
         assert_eq!(t.words[0].speaker, None);
         assert_eq!(t.language, None);
         let t: CloudTranscript =
@@ -674,8 +969,112 @@ mod tests {
 
     #[test]
     fn session_names_keep_only_what_the_server_accepts() {
-        assert_eq!(SpeakerSession::name("20261118T215402519Z-0y136b", "mic"), "20261118T215402519Z-0y136b:mic");
+        assert_eq!(
+            SpeakerSession::name("20261118T215402519Z-0y136b", "mic"),
+            "20261118T215402519Z-0y136b:mic"
+        );
         assert_eq!(SpeakerSession::name("a b/c", "system"), "abc:system");
+    }
+
+    #[test]
+    fn shared_client_reuses_connections_across_clips_without_rebuilding() {
+        let server = MockCloud::start(
+            200,
+            r#"{"text":"hello","language":"en","words":[{"text":"hello","startMs":10,"endMs":50}]}"#,
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        drop(client().unwrap());
+        let builds = client_builds();
+        let keywords = keywords_header(&["Cap Pro".into()]);
+        for _ in 0..8 {
+            let transcript = runtime
+                .block_on(transcribe(
+                    wav_bytes(&[0.1; 1_600]),
+                    "en",
+                    keywords.as_deref(),
+                    None,
+                    Duration::from_secs(30),
+                    (server.url(), "token".into()),
+                ))
+                .unwrap();
+            assert_eq!(transcript.text, "hello");
+        }
+        assert_eq!(server.requests.load(Ordering::Relaxed), 8);
+        assert_eq!(
+            server.accepted.load(Ordering::Relaxed),
+            1,
+            "one TCP/TLS connection serves every clip"
+        );
+        assert_eq!(client_builds(), builds, "the shared client was not rebuilt");
+    }
+
+    #[test]
+    #[ignore = "release benchmark: run with --ignored --nocapture"]
+    fn bench_cloud_transport_100_clips() {
+        let server = MockCloud::start(
+            200,
+            r#"{"text":"hello","language":"en","words":[{"text":"hello","startMs":10,"endMs":50}]}"#,
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let samples = vec![0.1f32; 28 * RATE as usize];
+        let wav = wav_bytes(&samples);
+        let clip_bytes = wav.len();
+        let vocabulary: Vec<String> = (0..40)
+            .map(|i| match i % 4 {
+                0 => format!("Cap Meeting Terms {i}"),
+                1 => format!("naïve café item {i}"),
+                _ => format!("Term{i}"),
+            })
+            .collect();
+        let keywords = keywords_header(&vocabulary);
+        assert_eq!(keywords.as_deref().map(|k| k.len() > 100), Some(true));
+        let builds_before = client_builds();
+        let cpu_before = process_cpu_ms();
+        let started = Instant::now();
+        for _ in 0..100 {
+            runtime
+                .block_on(transcribe(
+                    wav.clone(),
+                    "en",
+                    keywords.as_deref(),
+                    None,
+                    Duration::from_secs(95),
+                    (server.url(), "token".into()),
+                ))
+                .unwrap();
+        }
+        let elapsed = started.elapsed();
+        let cpu_ms = (process_cpu_ms() - cpu_before).max(0.0);
+        println!(
+            "BENCH cloud_transport clips=100 clip_bytes={clip_bytes} wall_ms={:.1} per_clip_ms={:.2} connections={} requests={} body_bytes={} client_builds={} cpu_ms={:.1}",
+            elapsed.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 1000.0 / 100.0,
+            server.accepted.load(Ordering::Relaxed),
+            server.requests.load(Ordering::Relaxed),
+            server.bytes.load(Ordering::Relaxed),
+            client_builds().saturating_sub(builds_before),
+            cpu_ms,
+        );
+        assert_eq!(server.requests.load(Ordering::Relaxed), 100);
+        assert_eq!(server.accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(server.bytes.load(Ordering::Relaxed), clip_bytes * 100);
+    }
+
+    fn process_cpu_ms() -> f64 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        assert_eq!(result, 0);
+        ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0
     }
 
     #[test]
@@ -683,8 +1082,16 @@ mod tests {
         let clip = Clip {
             samples: vec![0.0; 16_000 * 3],
             parts: vec![
-                ClipPart { source_start_sample: 160_000, clip_offset_samples: 0, len: 16_000 },
-                ClipPart { source_start_sample: 480_000, clip_offset_samples: 19_200, len: 16_000 },
+                ClipPart {
+                    source_start_sample: 160_000,
+                    clip_offset_samples: 0,
+                    len: 16_000,
+                },
+                ClipPart {
+                    source_start_sample: 480_000,
+                    clip_offset_samples: 19_200,
+                    len: 16_000,
+                },
             ],
             jobs: Vec::new(),
             repair: None,
@@ -814,6 +1221,48 @@ mod repair_tests {
         select("");
         assert!(access.transcription_credentials().is_err());
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
+    fn account_digest_is_cached_across_attempts_and_rehashes_on_identity_change() {
+        let auth = account("one");
+        let permission = RepairAccess::for_live(&auth, &Arc::new(AtomicBool::new(true)))
+            .unwrap()
+            .simulate(auth.clone());
+        assert!(permission.allows(&auth));
+        let base = permission.account_hashes.load(Ordering::Relaxed);
+        for _ in 0..100 {
+            assert!(permission.allows(&auth));
+            assert!(permission.transcription_credentials().is_ok());
+            assert!(permission.summary_credentials().is_ok());
+        }
+        assert_eq!(permission.account_hashes.load(Ordering::Relaxed), base);
+        let refreshed = AuthSnapshot {
+            token: Some("refreshed".into()),
+            ..auth.clone()
+        };
+        assert!(permission.allows(&refreshed));
+        assert_eq!(permission.account_hashes.load(Ordering::Relaxed), base);
+        let other_user = account("two");
+        assert!(!permission.allows(&other_user));
+        let after_user = permission.account_hashes.load(Ordering::Relaxed);
+        assert_eq!(after_user, base + 1);
+        assert!(!permission.allows(&other_user));
+        assert_eq!(
+            permission.account_hashes.load(Ordering::Relaxed),
+            after_user,
+            "a rejected identity stays cached until the snapshot changes"
+        );
+        let other_server = AuthSnapshot {
+            server_url: "https://other.invalid".into(),
+            ..auth.clone()
+        };
+        assert!(!permission.allows(&other_server));
+        assert_eq!(permission.account_hashes.load(Ordering::Relaxed), base + 2);
+        assert!(permission.allows(&auth));
+        assert_eq!(permission.account_hashes.load(Ordering::Relaxed), base + 3);
+        assert!(permission.transcription_credentials().is_ok());
+        assert_eq!(permission.account_hashes.load(Ordering::Relaxed), base + 3);
     }
 
     #[test]

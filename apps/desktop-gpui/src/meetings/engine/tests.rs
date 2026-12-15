@@ -113,7 +113,11 @@ fn words_at_end(
         let offset = samples.len() as f32 / 16_000.0 - seconds;
         Ok(caption_words(texts)
             .into_iter()
-            .map(|w| CaptionWord { start: w.start + offset, end: w.end + offset, ..w })
+            .map(|w| CaptionWord {
+                start: w.start + offset,
+                end: w.end + offset,
+                ..w
+            })
             .collect())
     })
 }
@@ -415,7 +419,11 @@ fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
         let offset = (samples.len() as f32 / 16_000.0 - span).max(0.0);
         Ok(words
             .into_iter()
-            .map(|w| CaptionWord { start: w.start + offset, end: w.end + offset, ..w })
+            .map(|w| CaptionWord {
+                start: w.start + offset,
+                end: w.end + offset,
+                ..w
+            })
             .collect())
     }));
     if audio {
@@ -442,12 +450,14 @@ fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
                 words: offsets
                     .iter()
                     .flat_map(|offset| {
-                        caption_words(texts).into_iter().map(move |w| cloud::CloudWord {
-                            text: w.text,
-                            start_ms: offset + f64::from(w.start) * 1000.0,
-                            end_ms: offset + f64::from(w.end) * 1000.0,
-                            speaker: None,
-                        })
+                        caption_words(texts)
+                            .into_iter()
+                            .map(move |w| cloud::CloudWord {
+                                text: w.text,
+                                start_ms: offset + f64::from(w.start) * 1000.0,
+                                end_ms: offset + f64::from(w.end) * 1000.0,
+                                speaker: None,
+                            })
                     })
                     .collect(),
             }
@@ -488,32 +498,155 @@ fn cloud_mode() -> EngineMode {
 const LOCAL: &[&str] = &["hello", "from", "here"];
 const CLOUD: &[&str] = &["hello", "from", "the", "cloud"];
 
+fn cloud_transcript(texts: &[&str]) -> cloud::CloudTranscript {
+    cloud::CloudTranscript {
+        language: Some("en".into()),
+        text: texts.join(" "),
+        words: caption_words(texts)
+            .into_iter()
+            .map(|w| cloud::CloudWord {
+                text: w.text,
+                start_ms: f64::from(w.start) * 1000.0,
+                end_ms: f64::from(w.end) * 1000.0,
+                speaker: None,
+            })
+            .collect(),
+    }
+}
+
+fn cloud_bench_worker() -> Bench {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let enabled = Arc::new(AtomicBool::new(true));
+    b.worker.config.cloud_live = test_cloud_access(&enabled);
+    b.worker.config.cloud_repair = test_cloud_access(&enabled);
+    b.worker.config.fallback = Some(local_model());
+    b.worker.set_mode(cloud_mode(), None);
+    b
+}
+
 #[test]
-fn cloud_shows_local_words_first_then_replaces_them_in_place() {
-    let ran = run(
-        cloud_mode(),
-        true,
-        LOCAL,
-        Some(Answer::Words(CLOUD)),
-        Vec::new(),
-        vec![job()],
+fn a_slow_cloud_gets_local_provisional_words_after_the_deadline_then_cloud_replaces_them() {
+    let mut b = cloud_bench_worker();
+    let local_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = local_calls.clone();
+    b.worker.hooks.local = Some(Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(caption_words(LOCAL))
+    }));
+    b.worker.hooks.cloud = Some(Arc::new(|_| Ok(cloud_transcript(CLOUD))));
+    let id = utterance_id(Source::Mic, START);
+    let saved = || {
+        Transcript::load_jsonl(&b.path)
+            .unwrap()
+            .0
+            .get(&id)
+            .map(|u| u.text.clone())
+    };
+    b.worker.final_segment(job());
+    assert_eq!(local_calls.load(Ordering::SeqCst), 0);
+    b.worker.flush_batches(true);
+    b.worker.provision_overdue(Instant::now());
+    assert_eq!(
+        local_calls.load(Ordering::SeqCst),
+        0,
+        "healthy cloud inside the deadline runs no local provisional"
     );
+    b.worker
+        .provision_overdue(Instant::now() + Duration::from_secs(60));
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(saved().as_deref(), Some("hello from here"));
+    b.worker
+        .provision_overdue(Instant::now() + Duration::from_secs(120));
+    assert_eq!(
+        local_calls.load(Ordering::SeqCst),
+        1,
+        "the deadline only provisions a clip once"
+    );
+    b.worker.await_cloud();
+    b.worker
+        .provision_overdue(Instant::now() + Duration::from_secs(120));
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(saved().as_deref(), Some("hello from the cloud"));
+    let updates: Vec<_> = b
+        ._events
+        .try_iter()
+        .filter_map(|event| match event {
+            EngineEvent::Utterance { utterance, .. } if utterance.id == id => {
+                Some((utterance.text, utterance.is_final))
+            }
+            EngineEvent::Removed { ids, .. } if ids.contains(&id) => Some(("-".into(), false)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            ("hello from here".to_string(), true),
+            ("hello from the cloud".to_string(), true),
+        ]
+    );
+}
+
+#[test]
+fn a_cloud_clip_that_never_answers_keeps_its_pending_local_words() {
+    let mut b = cloud_bench_worker();
+    let local_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = local_calls.clone();
+    b.worker.hooks.local = Some(Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(caption_words(LOCAL))
+    }));
+    let (entered_tx, entered_rx) = flume::unbounded();
+    let (release_tx, release_rx) = flume::bounded::<()>(1);
+    b.worker.hooks.cloud = Some(Arc::new(move |_| {
+        entered_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        Err(CloudError::Offline("never answered".into()))
+    }));
+    b.worker.final_segment(job());
+    b.worker.flush_batches(true);
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    b.worker.cloud_lost();
+    let id = utterance_id(Source::Mic, START);
+    let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
+    assert_eq!(
+        transcript.get(&id).map(|u| u.text.as_str()),
+        Some("hello from here")
+    );
+    assert!(
+        transcript
+            .gaps()
+            .iter()
+            .all(|gap| gap.source != Source::Mic)
+    );
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    release_tx.send(()).unwrap();
+}
+
+#[test]
+fn healthy_cloud_skips_local_provisional_and_its_words_are_authoritative() {
+    let heard: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
+    let ran = run_opts(Opts {
+        fallback: true,
+        cloud: Some(Answer::Words(CLOUD)),
+        segments: vec![job()],
+        heard: Some(heard.clone()),
+        ..Opts::default()
+    });
     let id = utterance_id(Source::Mic, START);
     assert_eq!(
         ran.lines(),
-        vec![
-            (id.clone(), "hello from here".into(), true),
-            (id.clone(), "hello from the cloud".into(), true),
-        ],
-        "one line, local words first, the cloud's words in the same place"
+        vec![(id.clone(), "hello from the cloud".into(), true)],
+        "the cloud's line only: the local model did not run for the closed segment"
     );
+    assert!(heard.lock().unwrap().is_empty());
     assert!(ran.removed().is_empty());
     assert_eq!(ran.saved(), vec![(id, "hello from the cloud".into())]);
     assert!(ran.drained());
 }
 
 #[test]
-fn a_segment_the_cloud_heard_nothing_in_loses_its_local_line() {
+fn a_segment_the_cloud_heard_nothing_in_saves_nothing() {
     let ran = run(
         cloud_mode(),
         true,
@@ -522,8 +655,8 @@ fn a_segment_the_cloud_heard_nothing_in_loses_its_local_line() {
         Vec::new(),
         vec![job()],
     );
-    let id = utterance_id(Source::Mic, START);
-    assert_eq!(ran.removed(), vec![id]);
+    assert!(ran.removed().is_empty());
+    assert!(ran.lines().is_empty());
     assert!(ran.saved().is_empty(), "{:?}", ran.saved());
 }
 
@@ -541,7 +674,11 @@ fn a_failed_clip_keeps_the_local_words_and_the_meeting_stays_on_cloud() {
     assert!(ran.removed().is_empty());
     assert_eq!(ran.saved(), vec![(id, "hello from here".into())]);
     let status = ran.last_status().unwrap();
-    assert_eq!(status.kind, EngineKind::Cloud, "one failure never downgrades the meeting");
+    assert_eq!(
+        status.kind,
+        EngineKind::Cloud,
+        "one failure never downgrades the meeting"
+    );
     assert_eq!(status.cloud, CloudState::Down { local: true });
     assert_eq!(status.gaps, 0, "no words were lost");
     assert!(ran.transcript.gaps().is_empty());
@@ -561,7 +698,10 @@ fn a_used_up_day_says_so_and_this_computer_transcribes() {
     assert_eq!(ran.saved(), vec![(id, "hello from here".into())]);
     let status = ran.last_status().unwrap();
     assert_eq!(status.cloud, CloudState::DailyLimit { local: true });
-    assert_eq!(status.issue.as_deref(), Some("Today's cloud transcription is used up"));
+    assert_eq!(
+        status.issue.as_deref(),
+        Some("Today's cloud transcription is used up")
+    );
     assert!(
         !ran.events.iter().any(|e| matches!(
             e,
@@ -585,7 +725,11 @@ fn a_used_up_day_without_a_model_keeps_the_audio_for_later() {
         )),
         "the clip waits in the ledger"
     );
-    assert_eq!(ran.transcript.gaps().len(), 1, "the audio is kept for after the reset");
+    assert_eq!(
+        ran.transcript.gaps().len(),
+        1,
+        "the audio is kept for after the reset"
+    );
     assert!(matches!(ran.events.last(), Some(EngineEvent::Drained {
         wait: Some(RepairWait::DailyLimit(until)), ..
     }) if *until > chrono::Utc::now().timestamp()));
@@ -710,7 +854,10 @@ fn a_used_up_day_stays_used_up_when_the_other_track_then_fails() {
     });
     let status = ran.last_status().unwrap();
     assert_eq!(status.cloud, CloudState::DailyLimit { local: true });
-    assert_eq!(status.issue.as_deref(), Some("Today's cloud transcription is used up"));
+    assert_eq!(
+        status.issue.as_deref(),
+        Some("Today's cloud transcription is used up")
+    );
 }
 
 #[test]
@@ -783,7 +930,10 @@ fn a_full_queue_is_transcribed_from_the_saved_audio_after_stop() {
         saved,
         vec![
             (utterance_id(Source::Mic, START), "hello from here".into()),
-            (utterance_id(Source::System, 64_000), "hello from here".into()),
+            (
+                utterance_id(Source::System, 64_000),
+                "hello from here".into()
+            ),
         ]
     );
     assert!(ran.transcript.gaps().is_empty());
@@ -845,7 +995,9 @@ fn a_gap_from_before_is_repaired_when_the_meeting_ends() {
         vec![(utterance_id(Source::Mic, 160_000), "hello from here".into())]
     );
     assert!(
-        ran.events.iter().any(|e| matches!(e, EngineEvent::Status { status, .. } if status.gaps == 0)),
+        ran.events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Status { status, .. } if status.gaps == 0)),
         "the repair closed it"
     );
 }
@@ -863,11 +1015,18 @@ fn lines_wait_in_memory_while_the_disk_is_full() {
         ..Opts::default()
     });
     assert!(
-        ran.events.iter().any(|e| matches!(e, EngineEvent::Status { status, .. } if status.disk_failed)),
+        ran.events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Status { status, .. } if status.disk_failed)),
         "the full disk was reported"
     );
     assert!(!ran.last_status().unwrap().disk_failed, "and cleared");
-    assert_eq!(ran.saved().len(), 2, "both lines reached the file: {:?}", ran.saved());
+    assert_eq!(
+        ran.saved().len(),
+        2,
+        "both lines reached the file: {:?}",
+        ran.saved()
+    );
 }
 
 #[test]
@@ -875,12 +1034,21 @@ fn no_pro_falls_back_to_this_computer_for_good() {
     let ran = run_opts(Opts {
         fallback: true,
         cloud: Some(Answer::Upgrade),
-        segments: vec![job(), SegmentJob { start_sample: START * 40, ..job() }],
+        segments: vec![
+            job(),
+            SegmentJob {
+                start_sample: START * 40,
+                ..job()
+            },
+        ],
         ..Opts::default()
     });
     assert_eq!(ran.saved().len(), 2, "both keep this computer's words");
     let status = ran.last_status().unwrap();
-    assert!(matches!(status.kind, EngineKind::Local { .. }), "{status:?}");
+    assert!(
+        matches!(status.kind, EngineKind::Local { .. }),
+        "{status:?}"
+    );
     assert!(ran.transcript.gaps().is_empty());
 }
 
@@ -891,11 +1059,20 @@ fn backoff_doubles_within_a_fifth_either_way_and_honours_the_server() {
     for attempt in 1..=8u32 {
         let wait = policy.backoff(attempt, &offline);
         let base = Duration::from_secs(1u64 << (attempt - 1)).min(Duration::from_secs(30));
-        assert!(wait >= base.mul_f64(0.8) && wait <= base.mul_f64(1.2), "{attempt}: {wait:?}");
+        assert!(
+            wait >= base.mul_f64(0.8) && wait <= base.mul_f64(1.2),
+            "{attempt}: {wait:?}"
+        );
     }
-    let limited = CloudError::RateLimited { retry_after_secs: 45 };
+    let limited = CloudError::RateLimited {
+        retry_after_secs: 45,
+    };
     assert!(policy.backoff(1, &limited) >= Duration::from_secs(45));
-    assert_eq!(request_timeout(28_000), Duration::from_secs(95), "past the server's 90 s");
+    assert_eq!(
+        request_timeout(28_000),
+        Duration::from_secs(95),
+        "past the server's 90 s"
+    );
     assert_eq!(request_timeout(110_000), Duration::from_secs(180));
 }
 
@@ -960,7 +1137,7 @@ fn a_caption_whose_segment_has_no_words_goes_cloud() {
 }
 
 #[test]
-fn a_silent_local_pass_clears_the_caption_before_cloud_words_arrive() {
+fn a_caption_is_replaced_in_place_by_cloud_words_without_a_local_pass() {
     let ran = caption_then_silence(cloud_mode(), Some(Answer::Words(CLOUD)));
     let id = utterance_id(Source::Mic, START);
     let updates: Vec<_> = ran
@@ -974,8 +1151,73 @@ fn a_silent_local_pass_clears_the_caption_before_cloud_words_arrive() {
             _ => None,
         })
         .collect();
-    assert_eq!(updates, [Some("yeah"), None, Some("hello from the cloud")]);
+    assert_eq!(updates, [Some("yeah"), Some("hello from the cloud")]);
     assert_eq!(ran.saved(), vec![(id, "hello from the cloud".into())]);
+}
+
+#[test]
+fn a_silent_local_provisional_pass_clears_the_caption_before_cloud_words_arrive() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let enabled = Arc::new(AtomicBool::new(true));
+    b.worker.config.cloud_live = test_cloud_access(&enabled);
+    b.worker.config.fallback = Some(local_model());
+    b.worker.set_mode(cloud_mode(), None);
+    let local_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = local_calls.clone();
+    b.worker.hooks.local = Some(Arc::new(move |_| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(caption_words(&["yeah"]))
+        } else {
+            Ok(Vec::new())
+        }
+    }));
+    b.worker.hooks.cloud = Some(Arc::new(|_| {
+        Ok(cloud::CloudTranscript {
+            language: Some("en".into()),
+            text: CLOUD.join(" "),
+            words: caption_words(CLOUD)
+                .into_iter()
+                .map(|w| cloud::CloudWord {
+                    text: w.text,
+                    start_ms: f64::from(w.start) * 1000.0,
+                    end_ms: f64::from(w.end) * 1000.0,
+                    speaker: None,
+                })
+                .collect(),
+        })
+    }));
+    b.worker.partial_segment(job());
+    b.worker.final_segment(job());
+    b.worker.flush_batches(true);
+    b.worker
+        .provision_overdue(Instant::now() + Duration::from_secs(60));
+    b.worker.await_cloud();
+    let id = utterance_id(Source::Mic, START);
+    let updates: Vec<_> = b
+        ._events
+        .try_iter()
+        .filter_map(|event| match event {
+            EngineEvent::Utterance { utterance, .. } if utterance.id == id => {
+                Some(Some(utterance.text.clone()))
+            }
+            EngineEvent::Removed { ids, .. } if ids.contains(&id) => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            Some("yeah".to_string()),
+            None,
+            Some("hello from the cloud".to_string())
+        ]
+    );
+    let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
+    assert_eq!(
+        transcript.get(&id).map(|u| (u.id.clone(), u.text.clone())),
+        Some((id, "hello from the cloud".into()))
+    );
+    assert_eq!(local_calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -1082,10 +1324,14 @@ fn a_slow_computer_without_pro_falls_back_to_local_finals_without_captions() {
 #[test]
 fn a_slow_computer_that_turned_captions_on_gets_cloud_as_before() {
     let heard: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
+    let open = SegmentJob {
+        start_sample: START * 100,
+        ..job()
+    };
     let ran = run_opts(Opts {
         fallback: true,
         cloud: Some(Answer::Words(CLOUD)),
-        partials: vec![job()],
+        partials: vec![open.clone()],
         segments: vec![job()],
         heard: Some(heard.clone()),
         slow_cloud_live: Some(true),
@@ -1094,7 +1340,7 @@ fn a_slow_computer_that_turned_captions_on_gets_cloud_as_before() {
     let before = run_opts(Opts {
         fallback: true,
         cloud: Some(Answer::Words(CLOUD)),
-        partials: vec![job()],
+        partials: vec![open],
         segments: vec![job()],
         ..Opts::default()
     });
@@ -1167,6 +1413,128 @@ fn the_dictionary_spells_live_and_final_words_the_same() {
         ran.saved(),
         vec![(id, "I think Cap is great, nice cap.".into())]
     );
+}
+
+#[test]
+#[ignore = "release benchmark: run with --ignored --nocapture"]
+fn bench_worker_provisional_cost() {
+    const SEGMENTS: usize = 10;
+    const LOCAL_MS: u64 = 60;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (events_tx, events_rx) = flume::unbounded();
+    let (segments_tx, segments_rx) = flume::bounded(32);
+    let (partials_tx, partials_rx) = flume::bounded(32);
+    let (commands_tx, commands_rx) = flume::unbounded();
+    let (missed_tx, missed_rx) = flume::unbounded();
+    let enabled = Arc::new(AtomicBool::new(true));
+    let config = EngineConfig {
+        doc_id: "doc".into(),
+        transcript_path: path.clone(),
+        mode: cloud_mode(),
+        fallback: Some(local_model()),
+        dictionary: LiveDictionary::new(&[]),
+        live: true,
+        slow_cloud_live: None,
+        voices: None,
+        audio: Vec::new(),
+        cloud_live: test_cloud_access(&enabled),
+        cloud_repair: test_cloud_access(&enabled),
+        gaps: Vec::new(),
+        excluded: Vec::new(),
+        runtime: runtime.handle().clone(),
+        events: events_tx,
+    };
+    let mut worker = Worker::new(
+        config,
+        segments_rx,
+        partials_rx,
+        missed_rx,
+        commands_rx,
+        Arc::new(AtomicBool::new(false)),
+    );
+    worker.policy = RetryPolicy {
+        first: Duration::from_millis(1),
+        max: Duration::from_millis(2),
+        budget: Duration::from_millis(100),
+        stop_budget: Duration::from_millis(100),
+        probe_first: Duration::ZERO,
+        probe_jitter: Duration::ZERO,
+        probe_max: Duration::ZERO,
+    };
+    let local_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let busy_nanos = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let calls = local_calls.clone();
+    let busy = busy_nanos.clone();
+    worker.hooks.local = Some(Arc::new(move |_| {
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(LOCAL_MS));
+        busy.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(caption_words(LOCAL))
+    }));
+    worker.hooks.cloud = Some(Arc::new(|_| Ok(cloud_transcript(CLOUD))));
+    let partial_start = START * 100;
+    for i in 0..SEGMENTS {
+        segments_tx
+            .send(SegmentJob {
+                source: Source::Mic,
+                start_sample: START + i as u64 * 32_000,
+                samples: vec![0.0; 32_000],
+                speech_ms: 2_000,
+            })
+            .unwrap();
+    }
+    partials_tx
+        .send(SegmentJob {
+            source: Source::Mic,
+            start_sample: partial_start,
+            samples: vec![0.0; 32_000],
+            speech_ms: 2_000,
+        })
+        .unwrap();
+    let started = Instant::now();
+    let running = std::thread::spawn(move || worker.run());
+    let first_partial_ms = loop {
+        let event = events_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if let EngineEvent::Utterance { utterance, .. } = event
+            && !utterance.is_final
+        {
+            break started.elapsed().as_secs_f64() * 1000.0;
+        }
+    };
+    commands_tx.send(EngineCommand::Finish).unwrap();
+    drop((segments_tx, partials_tx, commands_tx, missed_tx));
+    running.join().unwrap();
+    let calls = local_calls.load(Ordering::Relaxed);
+    let busy_ms = busy_nanos.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+    println!(
+        "BENCH worker_provisional segments={SEGMENTS} local_calls={calls} worker_local_busy_ms={busy_ms:.1} time_to_first_partial_ms={first_partial_ms:.1}"
+    );
+    assert!(calls >= 1);
+}
+
+#[test]
+fn a_dictionary_revision_prepares_its_keywords_once() {
+    let before = cloud::keyword_header_builds();
+    let dictionary = LiveDictionary::new(&[Entry::new("Cap Pro"), Entry::new("naïve, café")]);
+    let first = dictionary.current();
+    let _ = dictionary.current();
+    assert_eq!(
+        first.keywords_header.as_deref(),
+        Some("Cap%20Pro,na%C3%AFve%2C%20caf%C3%A9")
+    );
+    assert_eq!(cloud::keyword_header_builds().saturating_sub(before), 1);
+    dictionary.update(&[Entry::new("Newton")]);
+    let second = dictionary.current();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(second.keywords_header.as_deref(), Some("Newton"));
+    assert_eq!(cloud::keyword_header_builds().saturating_sub(before), 2);
 }
 
 #[test]
@@ -1267,9 +1635,12 @@ fn late_cloud_results_and_local_fallback_use_the_updated_dictionary() {
                 .text
                 .clone()
         };
-        assert_eq!(saved(), "local NewTone.");
         let previous = dictionary.current();
+        let (entered_tx, entered_rx) = flume::unbounded();
+        let (release_tx, release_rx) = flume::bounded::<()>(1);
         b.worker.hooks.cloud = Some(Arc::new(move |_| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
             dictionary.update(&[Entry::new("Newton").with_sounds_like(&["newtone"])]);
             if !cloud_answers {
                 return Err(CloudError::UpgradeRequired);
@@ -1293,6 +1664,11 @@ fn late_cloud_results_and_local_fallback_use_the_updated_dictionary() {
             })
         }));
         b.worker.flush_batches(true);
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        b.worker
+            .provision_overdue(Instant::now() + Duration::from_secs(60));
+        assert_eq!(saved(), "local NewTone.");
+        release_tx.send(()).unwrap();
         b.worker.await_cloud();
         assert_eq!(previous.vocabulary, ["NewTone"]);
         assert_eq!(b.worker.config.dictionary.current().vocabulary, ["Newton"]);
@@ -1327,7 +1703,11 @@ fn an_empty_dictionary_leaves_words_as_heard() {
 fn levels(loud: &[(usize, usize)], frames: usize) -> Vec<(u64, f32)> {
     (0..frames)
         .map(|i| {
-            let db = if loud.iter().any(|(a, b)| (*a..*b).contains(&i)) { -30.0 } else { -70.0 };
+            let db = if loud.iter().any(|(a, b)| (*a..*b).contains(&i)) {
+                -30.0
+            } else {
+                -70.0
+            };
             ((i * SWEEP_FRAME) as u64, db)
         })
         .collect()
@@ -1353,15 +1733,23 @@ fn the_sweep_finds_speech_no_line_covers() {
 fn the_sweep_leaves_the_call_heard_in_the_room_and_waiting_gaps_alone() {
     let track = levels(&[(100, 160)], 300);
     let call = [(frame_ms(90), frame_ms(170))];
-    assert!(sweep_missing(&track, &[], &call, &[]).is_empty(), "the mic heard the call");
-    assert!(sweep_missing(&track, &[], &[], &call).is_empty(), "a gap already waits for it");
+    assert!(
+        sweep_missing(&track, &[], &call, &[]).is_empty(),
+        "the mic heard the call"
+    );
+    assert!(
+        sweep_missing(&track, &[], &[], &call).is_empty(),
+        "a gap already waits for it"
+    );
 }
 
 #[test]
 fn the_sweep_ignores_clicks_and_silence() {
     // 5 loud frames (150 ms) is a click, not speech; digital silence has no level.
     assert!(sweep_missing(&levels(&[(100, 105)], 300), &[], &[], &[]).is_empty());
-    let silent: Vec<(u64, f32)> = (0..300).map(|i| ((i * SWEEP_FRAME) as u64, -120.0)).collect();
+    let silent: Vec<(u64, f32)> = (0..300)
+        .map(|i| ((i * SWEEP_FRAME) as u64, -120.0))
+        .collect();
     assert!(sweep_missing(&silent, &[], &[], &[]).is_empty());
 }
 
@@ -1390,11 +1778,23 @@ fn a_repair_never_writes_words_a_line_already_has() {
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcript.jsonl");
-    let mut line = utterance(Source::Mic, 0, vec![Word { text: "hello".into(), start_ms: 1_000, end_ms: 1_300 }], true).unwrap();
+    let mut line = utterance(
+        Source::Mic,
+        0,
+        vec![Word {
+            text: "hello".into(),
+            start_ms: 1_000,
+            end_ms: 1_300,
+        }],
+        true,
+    )
+    .unwrap();
     line.id = "m0".into();
     append_jsonl(&path, &[LogLine::Upsert { utterance: line }]).unwrap();
     let (events_tx, events_rx) = flume::unbounded();
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     let (_s, segments_rx) = flume::bounded(1);
     let (_p, partials_rx) = flume::bounded(1);
     let (_m, missed_rx) = flume::unbounded();
@@ -1439,12 +1839,22 @@ fn a_repair_never_writes_words_a_line_already_has() {
 fn a_segment_lost_inside_continuous_speech_is_found_between_its_heard_neighbours() {
     // 9 s of unbroken speech; lines cover the first and last 3 s only.
     let track = levels(&[(100, 400)], 600);
-    let heard = [(frame_ms(100), frame_ms(200)), (frame_ms(300), frame_ms(400))];
+    let heard = [
+        (frame_ms(100), frame_ms(200)),
+        (frame_ms(300), frame_ms(400)),
+    ];
     let missing = sweep_missing(&track, &heard, &[], &[]);
     assert_eq!(missing.len(), 1, "{missing:?}");
     let (start, len) = missing[0];
-    let (a, b) = (timeline::samples_to_ms(start), timeline::samples_to_ms(start + len));
-    assert!(a >= frame_ms(200) + SWEEP_HEARD_SLACK_MS - 250 - 1 && b <= frame_ms(300) - SWEEP_HEARD_SLACK_MS + 250 + 1, "{a}..{b}");
+    let (a, b) = (
+        timeline::samples_to_ms(start),
+        timeline::samples_to_ms(start + len),
+    );
+    assert!(
+        a >= frame_ms(200) + SWEEP_HEARD_SLACK_MS - 250 - 1
+            && b <= frame_ms(300) - SWEEP_HEARD_SLACK_MS + 250 + 1,
+        "{a}..{b}"
+    );
 }
 
 #[test]
@@ -1460,7 +1870,10 @@ fn words_with_ordinary_pauses_count_as_heard() {
 
 #[test]
 fn a_refused_sign_in_that_works_again_is_tried_again_and_its_audio_repaired() {
-    let later = SegmentJob { start_sample: START * 40, ..job() };
+    let later = SegmentJob {
+        start_sample: START * 40,
+        ..job()
+    };
     let ran = run_opts(Opts {
         cloud: Some(Answer::AuthThen(1, CLOUD)),
         budget: Duration::ZERO,
@@ -1474,7 +1887,12 @@ fn a_refused_sign_in_that_works_again_is_tried_again_and_its_audio_repaired() {
         )),
         "the refused sign-in was said"
     );
-    assert_eq!(ran.saved().len(), 2, "both segments got their words: {:?}", ran.saved());
+    assert_eq!(
+        ran.saved().len(),
+        2,
+        "both segments got their words: {:?}",
+        ran.saved()
+    );
     assert!(ran.transcript.gaps().is_empty());
     assert_eq!(ran.last_status().unwrap().cloud, CloudState::Ok);
 }
@@ -1724,7 +2142,10 @@ fn sweep_stretches_stop_where_the_saved_audio_ends() {
     let track = levels(&[(700, 846)], 846);
     let missing = sweep_missing(&track, &[], &[], &[]);
     let reach = missing.iter().map(|(s, l)| s + l).max().unwrap();
-    assert!(reach > end, "the frame grid alone reaches past the audio: {reach}");
+    assert!(
+        reach > end,
+        "the frame grid alone reaches past the audio: {reach}"
+    );
     let kept = within_track(missing, end);
     assert_eq!(kept.iter().map(|(s, l)| s + l).max(), Some(end));
     assert!(within_track(vec![(end, 100), (end + 10, 100)], end).is_empty());
@@ -1750,7 +2171,9 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
     let path = dir.path().join("transcript.jsonl");
     append_jsonl(&path, &[LogLine::Gap { gap: gap.clone() }]).unwrap();
     let (events_tx, events_rx) = flume::unbounded();
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     let (s, segments_rx) = flume::bounded(1);
     let (p, partials_rx) = flume::bounded(1);
     let (m, missed_rx) = flume::unbounded();
@@ -1780,7 +2203,14 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
         Arc::new(AtomicBool::new(false)),
     );
     worker.hooks.local = Some(Arc::new(|_| Ok(caption_words(LOCAL))));
-    Bench { worker, path, _dir: dir, _runtime: runtime, _senders: (s, p, m, c), _events: events_rx }
+    Bench {
+        worker,
+        path,
+        _dir: dir,
+        _runtime: runtime,
+        _senders: (s, p, m, c),
+        _events: events_rx,
+    }
 }
 
 fn tail_gap(start: u64, len: u64) -> Gap {
@@ -2143,8 +2573,14 @@ fn after_stop_a_track_that_ends_early_is_repaired_with_what_it_holds() {
     b.worker.finishing = true;
     b.worker.repair_after_stop();
     let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
-    assert!(transcript.gaps().is_empty(), "the gap closed: {:?}", transcript.gaps());
-    let line = transcript.get(&utterance_id(Source::System, START)).expect("the tail got its words");
+    assert!(
+        transcript.gaps().is_empty(),
+        "the gap closed: {:?}",
+        transcript.gaps()
+    );
+    let line = transcript
+        .get(&utterance_id(Source::System, START))
+        .expect("the tail got its words");
     assert_eq!(line.text, "hello from here");
 }
 
@@ -2153,9 +2589,15 @@ fn while_recording_a_short_read_waits_for_the_rest() {
     let gap = tail_gap(START, 19_360);
     let mut b = bench(gap.clone(), Vec::new());
     b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize - 90])));
-    assert!(b.worker.gap_jobs(&gap).is_none(), "the file is still being written");
+    assert!(
+        b.worker.gap_jobs(&gap).is_none(),
+        "the file is still being written"
+    );
     b.worker.finishing = true;
-    let jobs = b.worker.gap_jobs(&gap).expect("after Stop the file is complete");
+    let jobs = b
+        .worker
+        .gap_jobs(&gap)
+        .expect("after Stop the file is complete");
     assert_eq!(jobs[0].samples.len(), 19_360 - 90);
     // Nothing at all is still nothing to repair.
     b.worker.hooks.audio = Some(Arc::new(|_, _, _| Some(Vec::new())));
@@ -2186,7 +2628,11 @@ fn a_tail_across_a_clock_jump_is_transcribed_on_both_sides_of_the_hole() {
         let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
         writer.write(&file(40)).unwrap();
         writer.finish().unwrap();
-        parts.push(AudioPart { source: Source::System, path, offset_samples: offset });
+        parts.push(AudioPart {
+            source: Source::System,
+            path,
+            offset_samples: offset,
+        });
     }
     let gap = Gap {
         id: Gap::id_for(Source::System, 0),
@@ -2200,8 +2646,14 @@ fn a_tail_across_a_clock_jump_is_transcribed_on_both_sides_of_the_hole() {
     b.worker.finishing = true;
     let jobs = b.worker.gap_jobs(&gap).expect("the saved audio");
     let starts: Vec<u64> = jobs.iter().map(|j| j.start_sample / 16_000).collect();
-    assert!(starts.iter().any(|s| *s < 40), "speech before the jump: {starts:?}");
-    assert!(starts.iter().any(|s| *s >= 130), "speech after the jump: {starts:?}");
+    assert!(
+        starts.iter().any(|s| *s < 40),
+        "speech before the jump: {starts:?}"
+    );
+    assert!(
+        starts.iter().any(|s| *s >= 130),
+        "speech after the jump: {starts:?}"
+    );
     b.worker.repairing.clear();
 
     b.worker.repair_after_stop();
@@ -2213,8 +2665,14 @@ fn a_tail_across_a_clock_jump_is_transcribed_on_both_sides_of_the_hole() {
         .map(|u| u.start_ms / 1000)
         .collect();
     assert!(heard.iter().any(|s| *s < 40), "{heard:?}");
-    assert!(heard.iter().any(|s| *s >= 130), "the words after the jump: {heard:?}");
-    assert!(transcript.gaps().is_empty(), "closed once both sides were heard");
+    assert!(
+        heard.iter().any(|s| *s >= 130),
+        "the words after the jump: {heard:?}"
+    );
+    assert!(
+        transcript.gaps().is_empty(),
+        "closed once both sides were heard"
+    );
 }
 
 #[test]
@@ -2228,7 +2686,11 @@ fn after_stop_the_saved_audio_is_read_again_from_the_finished_file() {
     writer.write(&tone[..16_000 * 3]).unwrap();
     // 2 s .. 3.5 s: not all written yet while the meeting runs.
     let gap = tail_gap(32_000, 24_000);
-    let part = AudioPart { source: Source::System, path: file.clone(), offset_samples: 0 };
+    let part = AudioPart {
+        source: Source::System,
+        path: file.clone(),
+        offset_samples: 0,
+    };
     let mut b = bench(gap.clone(), vec![part]);
     let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = heard.clone();
@@ -2252,7 +2714,9 @@ fn after_stop_the_saved_audio_is_read_again_from_the_finished_file() {
     );
     let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
     assert!(transcript.gaps().is_empty());
-    let line = transcript.get(&utterance_id(Source::System, 32_000)).expect("the stretch got its words");
+    let line = transcript
+        .get(&utterance_id(Source::System, 32_000))
+        .expect("the stretch got its words");
     assert_eq!(line.text, "hello from here");
 }
 
@@ -2265,7 +2729,17 @@ fn a_short_tail_gap_the_model_cannot_hear_alone_gets_no_guessed_words() {
     let start = START * 10;
     let gap = tail_gap(start, 19_360);
     let mut b = bench(gap, Vec::new());
-    let mut line = utterance(Source::System, 0, vec![Word { text: "his".into(), start_ms: 9_200, end_ms: 9_500 }], true).unwrap();
+    let mut line = utterance(
+        Source::System,
+        0,
+        vec![Word {
+            text: "his".into(),
+            start_ms: 9_200,
+            end_ms: 9_500,
+        }],
+        true,
+    )
+    .unwrap();
     line.id = "s0".into();
     append_jsonl(&b.path, &[LogLine::Upsert { utterance: line }]).unwrap();
     b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
@@ -2274,14 +2748,27 @@ fn a_short_tail_gap_the_model_cannot_hear_alone_gets_no_guessed_words() {
         if secs < 2.0 {
             return Ok(Vec::new());
         }
-        let at = |text: &str, from: f32, to: f32| CaptionWord { text: text.into(), start: secs + from, end: secs + to };
+        let at = |text: &str, from: f32, to: f32| CaptionWord {
+            text: text.into(),
+            start: secs + from,
+            end: secs + to,
+        };
         // "his" is context (heard already), the rest is the gap's own.
-        Ok(vec![at("his", -2.8, -2.5), at("revelation", -1.3, -0.6), at("lighted", -0.5, -0.1)])
+        Ok(vec![
+            at("his", -2.8, -2.5),
+            at("revelation", -1.3, -0.6),
+            at("lighted", -0.5, -0.1),
+        ])
     }));
     b.worker.finishing = true;
     b.worker.repair_after_stop();
     let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
-    assert!(transcript.get(&utterance_id(Source::System, start)).is_none(), "nothing is guessed");
+    assert!(
+        transcript
+            .get(&utterance_id(Source::System, start))
+            .is_none(),
+        "nothing is guessed"
+    );
     assert!(transcript.gaps().is_empty(), "{:?}", transcript.gaps());
 }
 
@@ -2293,12 +2780,19 @@ fn split_track(dir: &std::path::Path) -> Vec<AudioPart> {
             .collect()
     };
     let mut parts = Vec::new();
-    for (name, offset, hz) in [("others.ogg", 0u64, 440.0), ("others-2.ogg", 64_000u64, 660.0)] {
+    for (name, offset, hz) in [
+        ("others.ogg", 0u64, 440.0),
+        ("others-2.ogg", 64_000u64, 660.0),
+    ] {
         let path = dir.join("audio").join(name);
         let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
         writer.write(&tone(hz, 3)).unwrap();
         writer.finish().unwrap();
-        parts.push(AudioPart { source: Source::System, path, offset_samples: offset });
+        parts.push(AudioPart {
+            source: Source::System,
+            path,
+            offset_samples: offset,
+        });
     }
     parts
 }
@@ -2323,11 +2817,18 @@ fn a_segment_just_after_a_new_audio_file_is_repaired_from_that_file() {
     }));
     b.worker.finishing = true;
     b.worker.repair_after_stop();
-    assert_eq!(heard.load(Ordering::SeqCst), 16_000, "the segment alone, nothing from the first file");
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        16_000,
+        "the segment alone, nothing from the first file"
+    );
     let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
     assert!(transcript.gaps().is_empty(), "{:?}", transcript.gaps());
     assert_eq!(
-        transcript.get(&utterance_id(Source::System, 72_000)).unwrap().text,
+        transcript
+            .get(&utterance_id(Source::System, 72_000))
+            .unwrap()
+            .text,
         "hello from here"
     );
 }
@@ -2343,7 +2844,10 @@ fn a_segment_across_the_unsaved_stretch_reads_on_into_the_next_file() {
     let jobs = b.worker.gap_jobs(&gap).expect("readable while recording");
     let samples = &jobs[0].samples;
     assert_eq!(samples.len(), 24_000);
-    assert!(samples[..8_000].iter().all(|x| *x == 0.0), "the unsaved stretch is silence");
+    assert!(
+        samples[..8_000].iter().all(|x| *x == 0.0),
+        "the unsaved stretch is silence"
+    );
     let loud = samples[8_000..].iter().map(|x| x * x).sum::<f32>() / 16_000.0;
     assert!(loud > 0.01, "the second file's audio follows: {loud}");
     b.worker.repairing.clear();
@@ -2353,7 +2857,10 @@ fn a_segment_across_the_unsaved_stretch_reads_on_into_the_next_file() {
     let (transcript, _) = Transcript::load_jsonl(&b.path).unwrap();
     assert!(transcript.gaps().is_empty(), "{:?}", transcript.gaps());
     assert_eq!(
-        transcript.get(&utterance_id(Source::System, 56_000)).unwrap().text,
+        transcript
+            .get(&utterance_id(Source::System, 56_000))
+            .unwrap()
+            .text,
         "hello from here"
     );
 }
@@ -2397,11 +2904,20 @@ fn a_long_tail_is_read_in_fixed_pieces_and_finds_the_same_speech() {
     let mut expected = segmenter.push(START, &whole);
     expected.extend(segmenter.flush());
     assert!(expected.len() >= 10, "{} segments", expected.len());
-    let got: Vec<_> = jobs.iter().map(|j| (j.start_sample, j.samples.clone())).collect();
-    let want: Vec<_> = expected.into_iter().map(|s| (s.start_sample, s.samples)).collect();
+    let got: Vec<_> = jobs
+        .iter()
+        .map(|j| (j.start_sample, j.samples.clone()))
+        .collect();
+    let want: Vec<_> = expected
+        .into_iter()
+        .map(|s| (s.start_sample, s.samples))
+        .collect();
     assert_eq!(got, want);
     let reads = reads.lock().unwrap();
-    assert!(reads.iter().all(|len| *len <= SWEEP_READ_SAMPLES), "{reads:?}");
+    assert!(
+        reads.iter().all(|len| *len <= SWEEP_READ_SAMPLES),
+        "{reads:?}"
+    );
 }
 
 #[test]
