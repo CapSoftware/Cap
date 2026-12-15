@@ -22,27 +22,34 @@ fn fs_preview(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let taps = select(1, select(PATH_MOVE_TAPS, select(13, PATH_ZOOM_TAPS, kernel), zoom), moving);
     let phase = select(0.0, interleaved_noise(p), moving && (zoom || kernel));
+    if !moving {
+        var color: vec4<f32>;
+        if kernel {
+            color = own_path_blurred(input.uv, velocity_uv, own_phase);
+        } else {
+            color = own_blurred(input.uv, velocity_uv);
+        }
+        return apply_color_grade(
+            color * screen_bounds_mask(p) * uniforms.motion_vector_strength.w,
+            p,
+        );
+    }
+    let combined_uv = sprite_uv_offset(ray, cursor_rotation()) + velocity_uv;
     var sum = vec4<f32>(0.0);
     var weights = 0.0;
     for (var i = 0; i < taps; i = i + 1) {
         let t = (f32(i) + phase) / f32(taps);
-        let offset = select(vec2<f32>(0.0), ray * t, moving);
-        let uv = input.uv + px_to_sprite_uv(offset);
-        var color: vec4<f32>;
-        if kernel {
-            color = own_path_blurred(uv, velocity_uv, own_phase);
-        } else {
-            color = own_blurred(uv, velocity_uv);
-        }
+        let offset = ray * t;
+        let uv = input.uv + combined_uv * t;
         var weight = 1.0;
-        if moving && !kernel {
+        if !kernel {
             if zoom {
                 weight = 4.0 * (t - t * t);
             } else if i == 0 {
                 weight = 2.0;
             }
         }
-        sum += color * screen_bounds_mask(p + offset) * weight;
+        sum += sample_cursor(uv) * screen_bounds_mask(p + offset) * weight;
         weights += weight;
     }
     return apply_color_grade((sum / max(weights, 1e-4)) * uniforms.motion_vector_strength.w, p);

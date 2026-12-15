@@ -65,19 +65,33 @@ fn cursor_velocity_uv() -> vec2<f32> {
     return raw_velocity_uv * min(1.0, MAX_CURSOR_BLUR_UV / raw_vel_len);
 }
 
-// An offset on the frame (output px, y down) in the sprite's own UV, through
-// the inverse of the vertex transform, so the screen's blur keeps its
-// direction however the cursor tilts.
-fn px_to_sprite_uv(offset: vec2<f32>) -> vec2<f32> {
+struct CursorRotation {
+    size: vec2<f32>,
+    sin_angle: f32,
+    cos_angle: f32,
+}
+
+fn cursor_rotation() -> CursorRotation {
     let size = max(uniforms.position_size.zw, vec2<f32>(1.0));
     let angle = clamp(uniforms.rotation_params.z, -MAX_ROTATION_RADIANS, MAX_ROTATION_RADIANS)
         + uniforms.rotation_params.y;
-    let s = sin(angle);
-    let c = cos(angle);
+    return CursorRotation(size, sin(angle), cos(angle));
+}
+
+// An offset on the frame (output px, y down) in the sprite's own UV, through
+// the inverse of the vertex transform, so the screen's blur keeps its
+// direction however the cursor tilts.
+fn sprite_uv_offset(offset: vec2<f32>, rotation: CursorRotation) -> vec2<f32> {
     return vec2<f32>(
-        c * offset.x / size.x - s * offset.y / size.y,
-        s * offset.x / size.x + c * offset.y / size.y
+        rotation.cos_angle * offset.x / rotation.size.x
+            - rotation.sin_angle * offset.y / rotation.size.y,
+        rotation.sin_angle * offset.x / rotation.size.x
+            + rotation.cos_angle * offset.y / rotation.size.y
     );
+}
+
+fn px_to_sprite_uv(offset: vec2<f32>) -> vec2<f32> {
+    return sprite_uv_offset(offset, cursor_rotation());
 }
 
 // The screen's directional smear in sprite UV; zero unless it is moving.
@@ -263,11 +277,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         color = own_blurred(input.uv, velocity_uv) * screen_bounds_mask(p);
     } else if (mode < 1.5) {
         let smear_px = uniforms.screen_blur.yz;
-        color = own_blurred(input.uv, velocity_uv) * screen_bounds_mask(p) * 2.0;
-        for (var i = 1; i < 20; i = i + 1) {
-            let offset_px = smear_px * (f32(i) / 20.0);
-            color += own_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv)
-                * screen_bounds_mask(p + offset_px);
+        let screen_uv = sprite_uv_offset(smear_px, cursor_rotation());
+        let combined_uv = screen_uv + velocity_uv;
+        for (var i = 0; i < 20; i = i + 1) {
+            let t = f32(i) / 20.0;
+            let offset_px = smear_px * t;
+            let sample_uv = input.uv + combined_uv * t;
+            let weight = select(1.0, 2.0, i == 0);
+            color += sample_cursor(sample_uv) * screen_bounds_mask(p + offset_px) * weight;
         }
         color /= 21.0;
     } else {
@@ -284,14 +301,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         } else {
             let ray_px = dir / dist * min(dist * amount, MAX_ZOOM_RAY_UV) * card_size
                 * ray_sign;
+            let ray_uv = sprite_uv_offset(ray_px, cursor_rotation());
+            let combined_uv = ray_uv + velocity_uv;
             let dither = interleaved_noise(p);
             var weight_sum = 0.0;
             for (var i = 0; i < 13; i = i + 1) {
                 let percent = (f32(i) + dither) / 13.0;
                 let weight = 4.0 * (percent - percent * percent);
                 let offset_px = ray_px * percent;
-                color += own_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv)
-                    * screen_bounds_mask(p + offset_px) * weight;
+                let sample_uv = input.uv + combined_uv * percent;
+                color += sample_cursor(sample_uv) * screen_bounds_mask(p + offset_px) * weight;
                 weight_sum += weight;
             }
             color /= max(weight_sum, 1e-4);
@@ -323,7 +342,6 @@ fn own_blurred(uv: vec2<f32>, velocity_uv: vec2<f32>) -> vec4<f32> {
     return color / 21.0;
 }
 
-
 // The cursor's own smear with the path kernel: equal taps over its whole
 // move since the previous frame, starting at a per-pixel phase.
 fn own_path_blurred(uv: vec2<f32>, velocity_uv: vec2<f32>, phase: f32) -> vec4<f32> {
@@ -353,10 +371,12 @@ fn fs_path(input: VertexOutput) -> vec4<f32> {
         color = own_path_blurred(input.uv, velocity_uv, own_phase) * screen_bounds_mask(p);
     } else if (mode < 1.5) {
         let smear_px = uniforms.screen_blur.yz;
+        let combined_uv = sprite_uv_offset(smear_px, cursor_rotation()) + velocity_uv;
         for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-            let offset_px = smear_px * ((f32(i) + phase) / f32(PATH_MOVE_TAPS));
-            color += own_path_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv, own_phase)
-                * screen_bounds_mask(p + offset_px);
+            let t = (f32(i) + phase) / f32(PATH_MOVE_TAPS);
+            let offset_px = smear_px * t;
+            let sample_uv = input.uv + combined_uv * t;
+            color += sample_cursor(sample_uv) * screen_bounds_mask(p + offset_px);
         }
         color /= f32(PATH_MOVE_TAPS);
     } else {
@@ -371,10 +391,12 @@ fn fs_path(input: VertexOutput) -> vec4<f32> {
         } else {
             let ray_px = dir / dist * min(dist * amount, MAX_ZOOM_RAY_UV) * card_size
                 * ray_sign;
+            let combined_uv = sprite_uv_offset(ray_px, cursor_rotation()) + velocity_uv;
             for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-                let offset_px = ray_px * ((f32(i) + phase) / f32(PATH_ZOOM_TAPS));
-                color += own_path_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv, own_phase)
-                    * screen_bounds_mask(p + offset_px);
+                let t = (f32(i) + phase) / f32(PATH_ZOOM_TAPS);
+                let offset_px = ray_px * t;
+                let sample_uv = input.uv + combined_uv * t;
+                color += sample_cursor(sample_uv) * screen_bounds_mask(p + offset_px);
             }
             color /= f32(PATH_ZOOM_TAPS);
         }
