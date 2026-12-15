@@ -190,6 +190,137 @@ impl CursorTimelineMemo {
     }
 }
 
+struct CachedZoomTimeline {
+    project: ProjectConfiguration,
+    cursor: Arc<CursorEvents>,
+    duration_secs: f64,
+    screen_size: XY<u32>,
+    camera_size: Option<XY<u32>>,
+    timeline: ZoomTransformTimeline,
+}
+
+impl CachedZoomTimeline {
+    fn matches(
+        &self,
+        project: &ProjectConfiguration,
+        cursor: &Arc<CursorEvents>,
+        duration_secs: f64,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+    ) -> bool {
+        self.screen_size == screen_size
+            && self.camera_size == camera_size
+            && self.duration_secs.to_bits() == duration_secs.to_bits()
+            && Arc::ptr_eq(&self.cursor, cursor)
+            && ZoomTransformTimeline::project_inputs_match(
+                &self.project,
+                project,
+                screen_size,
+                camera_size,
+            )
+    }
+}
+
+#[derive(Default)]
+struct ZoomTimelineCacheState {
+    entries: HashMap<(u32, bool), CachedZoomTimeline>,
+    #[cfg(test)]
+    builds: u64,
+}
+
+#[derive(Default)]
+pub struct ZoomTimelineCache {
+    state: std::sync::Mutex<ZoomTimelineCacheState>,
+}
+
+pub struct ZoomTimelineRequest<'a> {
+    pub project: &'a ProjectConfiguration,
+    pub cursor: &'a Arc<CursorEvents>,
+    pub duration_secs: f64,
+    pub screen_size: XY<u32>,
+    pub camera_size: Option<XY<u32>>,
+    pub recording_clip: u32,
+    pub outgoing: bool,
+    pub timeline_secs: f32,
+}
+
+impl ZoomTimelineCache {
+    pub fn with_timeline<R>(
+        &self,
+        request: ZoomTimelineRequest<'_>,
+        render: impl FnOnce(&ZoomTransformTimeline) -> R,
+    ) -> R {
+        let ZoomTimelineRequest {
+            project,
+            cursor,
+            duration_secs,
+            screen_size,
+            camera_size,
+            recording_clip,
+            outgoing,
+            timeline_secs,
+        } = request;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (recording_clip, outgoing);
+        let valid = state.entries.get(&key).is_some_and(|entry| {
+            entry.matches(project, cursor, duration_secs, screen_size, camera_size)
+        });
+        if !valid {
+            let timeline = if outgoing {
+                ZoomTransformTimeline::from_project_for_outgoing_clip(
+                    project,
+                    cursor,
+                    duration_secs,
+                    screen_size,
+                    camera_size,
+                    recording_clip,
+                )
+            } else {
+                ZoomTransformTimeline::from_project_for_clip(
+                    project,
+                    cursor,
+                    duration_secs,
+                    screen_size,
+                    camera_size,
+                    recording_clip,
+                )
+            };
+            state.entries.insert(
+                key,
+                CachedZoomTimeline {
+                    project: project.clone(),
+                    cursor: Arc::clone(cursor),
+                    duration_secs,
+                    screen_size,
+                    camera_size,
+                    timeline,
+                },
+            );
+            #[cfg(test)]
+            {
+                state.builds += 1;
+            }
+        }
+        let entry = state
+            .entries
+            .get_mut(&key)
+            .expect("zoom timeline cache entry was just inserted");
+        entry.timeline.ensure_precomputed_until(timeline_secs);
+        render(&entry.timeline)
+    }
+
+    #[cfg(test)]
+    fn builds(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .builds
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PreviewCursorCache {
     entries: Vec<PreviewCursorCacheEntry>,
@@ -414,6 +545,7 @@ pub struct EditorInstance {
     pub export_preview_active: Arc<AtomicBool>,
     pub export_active: AtomicBool,
     pub preview_layers: std::sync::Mutex<Option<RendererLayers>>,
+    pub preview_zoom_timelines: ZoomTimelineCache,
     runtime_handle: tokio::runtime::Handle,
     audio_output: Arc<crate::AudioOutput>,
     preview_speed: crate::PreviewSpeedHandle,
@@ -874,6 +1006,7 @@ impl EditorInstance {
             export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
+            preview_zoom_timelines: ZoomTimelineCache::default(),
             playback_epoch: AtomicU64::new(0),
             runtime_handle: tokio::runtime::Handle::current(),
             audio_output,
@@ -1124,6 +1257,7 @@ impl EditorInstance {
             export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
+            preview_zoom_timelines: ZoomTimelineCache::default(),
             runtime_handle: self.runtime_handle.clone(),
             audio_output: self.audio_output.clone(),
             preview_speed: self.preview_speed.clone(),
@@ -3453,5 +3587,195 @@ mod initial_clip_configuration_tests {
             ],
             [0.0; 3]
         );
+    }
+
+    fn zoom_cache_fixture() -> (ProjectConfiguration, Arc<CursorEvents>) {
+        use cap_project::CursorMoveEvent;
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "screenMotionVersion": 1,
+            "timeline": {
+                "segments": [{"recordingSegment": 0, "start": 0.0, "end": 30.0, "timescale": 1.0}],
+                "zoomSegments": [
+                    {"start": 2.0, "end": 8.0, "amount": 2.0, "mode": "auto"},
+                    {"start": 12.0, "end": 20.0, "amount": 1.5, "mode": "auto"}
+                ]
+            }
+        }))
+        .unwrap();
+        let cursor = Arc::new(CursorEvents {
+            moves: (0..300)
+                .map(|index| {
+                    let time_ms = index as f64 * 100.0;
+                    CursorMoveEvent {
+                        active_modifiers: Vec::new(),
+                        cursor_id: "arrow".to_string(),
+                        time_ms,
+                        x: 0.5 + 0.3 * (time_ms / 700.0).sin(),
+                        y: 0.5 + 0.2 * (time_ms / 900.0).cos(),
+                    }
+                })
+                .collect(),
+            clicks: Vec::new(),
+        });
+        (project, cursor)
+    }
+
+    fn assert_zoom_bits(
+        actual: &ZoomTransformTimeline,
+        expected: &ZoomTransformTimeline,
+        times: &[f32],
+    ) {
+        for &time in times {
+            let actual = actual.sample(time);
+            let expected = expected.sample(time);
+            assert_eq!(actual.t.to_bits(), expected.t.to_bits(), "t at {time}");
+            for (actual, expected) in [
+                (actual.bounds.top_left.x, expected.bounds.top_left.x),
+                (actual.bounds.top_left.y, expected.bounds.top_left.y),
+                (actual.bounds.bottom_right.x, expected.bounds.bottom_right.x),
+                (actual.bounds.bottom_right.y, expected.bounds.bottom_right.y),
+            ] {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "bounds at {time}");
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_timeline_cache_reuses_hits_and_invalidates_every_input() {
+        let (mut project, cursor) = zoom_cache_fixture();
+        let cache = ZoomTimelineCache::default();
+        let screen = XY::new(1920, 1080);
+        let duration = 30.0;
+        let times = [0.0, 1.0, 5.0, 10.0, 16.0, 25.0];
+        let render = |cache: &ZoomTimelineCache,
+                      project: &ProjectConfiguration,
+                      cursor: &Arc<CursorEvents>,
+                      duration: f64,
+                      screen: XY<u32>,
+                      camera: Option<XY<u32>>,
+                      outgoing: bool| {
+            cache.with_timeline(
+                ZoomTimelineRequest {
+                    project,
+                    cursor,
+                    duration_secs: duration,
+                    screen_size: screen,
+                    camera_size: camera,
+                    recording_clip: 0,
+                    outgoing,
+                    timeline_secs: 25.0,
+                },
+                |cached| {
+                    let mut fresh = if outgoing {
+                        ZoomTransformTimeline::from_project_for_outgoing_clip(
+                            project, cursor, duration, screen, camera, 0,
+                        )
+                    } else {
+                        ZoomTransformTimeline::from_project_for_clip(
+                            project, cursor, duration, screen, camera, 0,
+                        )
+                    };
+                    fresh.ensure_precomputed_until(25.0);
+                    assert_zoom_bits(cached, &fresh, &times);
+                    cached.sample(5.0).bounds.top_left.x.to_bits()
+                },
+            )
+        };
+
+        let first = render(&cache, &project, &cursor, duration, screen, None, false);
+        assert_eq!(cache.builds(), 1);
+        let repeated = render(&cache, &project, &cursor, duration, screen, None, false);
+        assert_eq!(cache.builds(), 1);
+        assert_eq!(first, repeated);
+
+        project.background.padding += 1.0;
+        render(&cache, &project, &cursor, duration, screen, None, false);
+        assert_eq!(cache.builds(), 1);
+
+        project.timeline.as_mut().unwrap().zoom_segments[0].amount += 0.5;
+        render(&cache, &project, &cursor, duration, screen, None, false);
+        assert_eq!(cache.builds(), 2);
+
+        project.screen_movement_spring.stiffness += 25.0;
+        render(&cache, &project, &cursor, duration, screen, None, false);
+        assert_eq!(cache.builds(), 3);
+
+        let replaced_cursor = Arc::new((*cursor).clone());
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            duration,
+            screen,
+            None,
+            false,
+        );
+        assert_eq!(cache.builds(), 4);
+
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            duration,
+            XY::new(1280, 720),
+            None,
+            false,
+        );
+        assert_eq!(cache.builds(), 5);
+
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            duration,
+            XY::new(1280, 720),
+            Some(XY::new(640, 480)),
+            false,
+        );
+        assert_eq!(cache.builds(), 6);
+
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            29.0,
+            XY::new(1280, 720),
+            Some(XY::new(640, 480)),
+            false,
+        );
+        assert_eq!(cache.builds(), 7);
+
+        project.timeline.as_mut().unwrap().segments[0].end = 25.0;
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            29.0,
+            XY::new(1280, 720),
+            Some(XY::new(640, 480)),
+            false,
+        );
+        assert_eq!(cache.builds(), 8);
+
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            29.0,
+            XY::new(1280, 720),
+            Some(XY::new(640, 480)),
+            true,
+        );
+        assert_eq!(cache.builds(), 9);
+        render(
+            &cache,
+            &project,
+            &replaced_cursor,
+            29.0,
+            XY::new(1280, 720),
+            Some(XY::new(640, 480)),
+            true,
+        );
+        assert_eq!(cache.builds(), 9);
     }
 }

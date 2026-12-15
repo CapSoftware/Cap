@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cap_editor::EditorInstance;
+use cap_editor::{CursorTimelineMemo, EditorInstance, ZoomTimelineCache, ZoomTimelineRequest};
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, TimelineFrameMapping, XY};
 use cap_rendering::{
     FrameRenderer, FrameWindows, PrecomputedCursorTimeline, ProjectUniforms,
@@ -224,12 +224,30 @@ struct PreviewSource<'a> {
     segments: Vec<PreviewSegment<'a>>,
     total_duration: f64,
     layers_cache: Option<&'a std::sync::Mutex<Option<RendererLayers>>>,
+    zoom_cache: Option<&'a ZoomTimelineCache>,
 }
 
 struct PreviewSegment<'a> {
     decoders: &'a RecordingSegmentDecoders,
-    cursor: &'a CursorEvents,
+    cursor: &'a Arc<CursorEvents>,
     hover_changes: &'a cap_rendering::HoverChanges,
+    cursor_timelines: Option<&'a Arc<CursorTimelineMemo>>,
+}
+
+impl PreviewSegment<'_> {
+    fn cursor_timeline(
+        &self,
+        project_config: &ProjectConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        match self.cursor_timelines {
+            Some(memo) => memo.get(self.cursor, self.hover_changes, &project_config.cursor),
+            None => Arc::new(PrecomputedCursorTimeline::from_project(
+                self.cursor,
+                &self.hover_changes.times_ms(),
+                project_config,
+            )),
+        }
+    }
 }
 
 async fn render_preview_with_base(
@@ -253,10 +271,12 @@ async fn render_preview_with_base(
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
                 hover_changes: &segment.hover_changes,
+                cursor_timelines: None,
             })
             .collect(),
         total_duration,
         layers_cache: None,
+        zoom_cache: None,
     };
     render_preview_frame(source, frame_time, settings).await
 }
@@ -309,10 +329,12 @@ pub async fn render_preview_with_editor(
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
                 hover_changes: &segment.hover_changes,
+                cursor_timelines: Some(&segment.cursor_timelines),
             })
             .collect(),
         total_duration,
         layers_cache: Some(&editor.preview_layers),
+        zoom_cache: Some(&editor.preview_zoom_timelines),
     };
     render_preview_frame(source, frame_time, settings).await
 }
@@ -349,6 +371,7 @@ async fn render_preview_frame(
         segments,
         total_duration,
         layers_cache,
+        zoom_cache,
     } = source;
     if !frame_time.is_finite()
         || frame_time < 0.
@@ -406,37 +429,70 @@ async fn render_preview_frame(
         cap_rendering::DecodedSegmentFrames::timeline_tail(render_constants.options.screen_size)
     };
 
-    let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
-        project_config,
-        segment_media.cursor,
-        total_duration,
-        render_constants.options.screen_size,
-        render_constants
-            .options
-            .camera_size
-            .filter(|_| segment_media.decoders.has_camera()),
-        recording_clip,
-    );
-    zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
-
-    let cursor_timeline = PrecomputedCursorTimeline::from_project(
-        segment_media.cursor,
-        &segment_media.hover_changes.times_ms(),
-        project_config,
-    );
-    let uniforms = ProjectUniforms::new_with_precomputed_cursor(
-        render_constants,
-        project_config,
-        frame_number,
-        settings.fps,
-        settings.resolution_base,
-        segment_media.cursor,
-        &segment_frames,
-        total_duration,
-        &zoom_timeline,
-        &cursor_timeline,
-    )
-    .with_quality(RenderQuality::Export);
+    let timeline_secs = (frame_number as f32 + 1.0) / settings.fps as f32;
+    let cursor_timeline = segment_media.cursor_timeline(project_config);
+    let build_uniforms = |zoom_timeline: &ZoomTransformTimeline,
+                          cursor_events: &CursorEvents,
+                          frames: &cap_rendering::DecodedSegmentFrames,
+                          cursor: &PrecomputedCursorTimeline| {
+        ProjectUniforms::new_with_precomputed_cursor(
+            render_constants,
+            project_config,
+            frame_number,
+            settings.fps,
+            settings.resolution_base,
+            cursor_events,
+            frames,
+            total_duration,
+            zoom_timeline,
+            cursor,
+        )
+        .with_quality(RenderQuality::Export)
+    };
+    let uniforms = if let Some(zoom_cache) = zoom_cache {
+        zoom_cache.with_timeline(
+            ZoomTimelineRequest {
+                project: project_config,
+                cursor: segment_media.cursor,
+                duration_secs: total_duration,
+                screen_size: render_constants.options.screen_size,
+                camera_size: render_constants
+                    .options
+                    .camera_size
+                    .filter(|_| segment_media.decoders.has_camera()),
+                recording_clip,
+                outgoing: false,
+                timeline_secs,
+            },
+            |zoom_timeline| {
+                build_uniforms(
+                    zoom_timeline,
+                    segment_media.cursor,
+                    &segment_frames,
+                    &cursor_timeline,
+                )
+            },
+        )
+    } else {
+        let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
+            project_config,
+            segment_media.cursor,
+            total_duration,
+            render_constants.options.screen_size,
+            render_constants
+                .options
+                .camera_size
+                .filter(|_| segment_media.decoders.has_camera()),
+            recording_clip,
+        );
+        zoom_timeline.ensure_precomputed_until(timeline_secs);
+        build_uniforms(
+            &zoom_timeline,
+            segment_media.cursor,
+            &segment_frames,
+            &cursor_timeline,
+        )
+    };
 
     let mut frame_renderer = FrameRenderer::new(render_constants);
     let mut layers = layers_cache
@@ -482,55 +538,71 @@ async fn render_preview_frame(
             )
             .await
             .ok_or_else(|| ExportError::Other("Failed to decode outgoing frame".to_string()))?;
-        let mut outgoing_zoom = ZoomTransformTimeline::from_project_for_outgoing_clip(
-            project_config,
-            outgoing_media.cursor,
-            total_duration,
-            render_constants.options.screen_size,
-            render_constants
-                .options
-                .camera_size
-                .filter(|_| outgoing_media.decoders.has_camera()),
-            outgoing.segment.recording_clip,
-        );
-        outgoing_zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
         let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
-            Some(PrecomputedCursorTimeline::from_project(
-                outgoing_media.cursor,
-                &outgoing_media.hover_changes.times_ms(),
-                project_config,
-            ))
+            Some(outgoing_media.cursor_timeline(project_config))
         };
-        let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
-            render_constants,
-            project_config,
-            frame_number,
-            settings.fps,
-            settings.resolution_base,
-            outgoing_media.cursor,
-            &outgoing_frames,
-            total_duration,
-            &outgoing_zoom,
-            outgoing_cursor_timeline
-                .as_ref()
-                .unwrap_or(&cursor_timeline),
-        )
-        .with_quality(RenderQuality::Export);
+        let outgoing_cursor = outgoing_cursor_timeline
+            .as_ref()
+            .unwrap_or(&cursor_timeline);
+        let outgoing_uniforms = if let Some(zoom_cache) = zoom_cache {
+            zoom_cache.with_timeline(
+                ZoomTimelineRequest {
+                    project: project_config,
+                    cursor: outgoing_media.cursor,
+                    duration_secs: total_duration,
+                    screen_size: render_constants.options.screen_size,
+                    camera_size: render_constants
+                        .options
+                        .camera_size
+                        .filter(|_| outgoing_media.decoders.has_camera()),
+                    recording_clip: outgoing.segment.recording_clip,
+                    outgoing: true,
+                    timeline_secs,
+                },
+                |outgoing_zoom| {
+                    build_uniforms(
+                        outgoing_zoom,
+                        outgoing_media.cursor,
+                        &outgoing_frames,
+                        outgoing_cursor,
+                    )
+                },
+            )
+        } else {
+            let mut outgoing_zoom = ZoomTransformTimeline::from_project_for_outgoing_clip(
+                project_config,
+                outgoing_media.cursor,
+                total_duration,
+                render_constants.options.screen_size,
+                render_constants
+                    .options
+                    .camera_size
+                    .filter(|_| outgoing_media.decoders.has_camera()),
+                outgoing.segment.recording_clip,
+            );
+            outgoing_zoom.ensure_precomputed_until(timeline_secs);
+            build_uniforms(
+                &outgoing_zoom,
+                outgoing_media.cursor,
+                &outgoing_frames,
+                outgoing_cursor,
+            )
+        };
 
         frame_renderer
             .render_transition_immediate(
                 TransitionRenderInput {
                     segment_frames: outgoing_frames,
                     uniforms: outgoing_uniforms,
-                    cursor: outgoing_media.cursor,
+                    cursor: outgoing_media.cursor.as_ref(),
                     render_display: !settings.cursor_only,
                 },
                 TransitionRenderInput {
                     segment_frames,
                     uniforms,
-                    cursor: segment_media.cursor,
+                    cursor: segment_media.cursor.as_ref(),
                     render_display: !settings.cursor_only,
                 },
                 kind,
@@ -543,7 +615,7 @@ async fn render_preview_frame(
             .render_immediate(
                 segment_frames,
                 uniforms,
-                segment_media.cursor,
+                segment_media.cursor.as_ref(),
                 !settings.cursor_only,
                 &mut layers,
             )
@@ -1509,5 +1581,443 @@ mod video_only_preview_tests {
         .await
         .unwrap();
         assert_same_preview(actual, &expected);
+    }
+}
+
+#[cfg(test)]
+mod preview_cache_benchmark {
+    use super::*;
+    use cap_editor::{CursorTimelineMemo, ZoomTimelineCache, ZoomTimelineRequest};
+    use cap_project::{CursorClickEvent, CursorEvents, CursorMoveEvent};
+    use cap_rendering::{HoverChanges, ProjectRecordingsMeta, SegmentRecordings, Video};
+    use std::{hint::black_box, sync::Arc, time::Instant};
+
+    pub(super) struct PreviewBenchmarkFixture {
+        pub(super) project: ProjectConfiguration,
+        pub(super) recording_meta: RecordingMeta,
+        pub(super) recordings: ProjectRecordingsMeta,
+        pub(super) cursor: Arc<CursorEvents>,
+        pub(super) hover_changes: HoverChanges,
+        pub(super) durations: Vec<f64>,
+        pub(super) frame_number: u32,
+        pub(super) fps: u32,
+    }
+
+    impl PreviewBenchmarkFixture {
+        pub(super) fn new() -> Self {
+            let duration = 3600.0;
+            let text_segments: Vec<_> = (0..100)
+                .map(|index| {
+                    let start = 10.0 + index as f64 * 35.0;
+                    serde_json::json!({"start": start, "end": start + 1.0, "layout": "fullscreen"})
+                })
+                .collect();
+            let zoom_segments: Vec<_> = (0..60)
+                .map(|index| {
+                    let start = 20.0 + index as f64 * 50.0;
+                    serde_json::json!({"start": start, "end": start + 8.0, "amount": 2.0, "mode": "auto"})
+                })
+                .collect();
+            let timeline: cap_project::TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{"recordingSegment": 0, "start": 0.0, "end": duration, "timescale": 1.0}],
+                    "zoomSegments": zoom_segments,
+                    "textSegments": text_segments
+                }))
+                .unwrap();
+            let captions: Vec<cap_project::CaptionSegment> = (0..1000)
+                .map(|index| {
+                    let start = index as f32 * 3.5;
+                    let words: Vec<_> = (0..10)
+                        .map(|word| {
+                            let word_start = start + word as f32 * 0.33;
+                            cap_project::CaptionWord {
+                                text: "word".to_string(),
+                                start: word_start,
+                                end: word_start + 0.3,
+                            }
+                        })
+                        .collect();
+                    cap_project::CaptionSegment {
+                        id: format!("caption-{index}"),
+                        start,
+                        end: words.last().map_or(start + 3.3, |word| word.end),
+                        text: "spoken words here".to_string(),
+                        words,
+                        recording_clip: None,
+                    }
+                })
+                .collect();
+            let mut project = ProjectConfiguration {
+                timeline: Some(timeline),
+                captions: Some(cap_project::CaptionsData {
+                    segments: captions,
+                    source_timed: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let durations = vec![duration];
+            cap_project::synchronize_captions(&mut project, &durations);
+            let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+                "pretty_name": "preview benchmark",
+                "segments": [{"display": {"path": "display.mp4", "fps": 30}}]
+            }))
+            .unwrap();
+            let recordings = ProjectRecordingsMeta {
+                segments: vec![SegmentRecordings {
+                    display: Video {
+                        duration,
+                        width: 1920,
+                        height: 1080,
+                        fps: 30,
+                        start_time: 0.0,
+                    },
+                    camera: None,
+                    mic: None,
+                    system_audio: None,
+                }],
+            };
+            let moves: Vec<_> = (0..180_000)
+                .map(|index| {
+                    let time_ms = index as f64 * 20.0;
+                    let phase = time_ms / 1000.0;
+                    CursorMoveEvent {
+                        active_modifiers: Vec::new(),
+                        cursor_id: "default".to_string(),
+                        time_ms,
+                        x: 0.5 + 0.4 * (phase * 0.7).sin(),
+                        y: 0.5 + 0.3 * (phase * 1.1).cos(),
+                    }
+                })
+                .collect();
+            let clicks: Vec<_> = (0..360)
+                .flat_map(|index| {
+                    let time_ms = index as f64 * 10_000.0 + 2_000.0;
+                    [
+                        CursorClickEvent {
+                            active_modifiers: Vec::new(),
+                            cursor_num: 0,
+                            cursor_id: "default".to_string(),
+                            time_ms,
+                            down: true,
+                        },
+                        CursorClickEvent {
+                            active_modifiers: Vec::new(),
+                            cursor_num: 0,
+                            cursor_id: "default".to_string(),
+                            time_ms: time_ms + 80.0,
+                            down: false,
+                        },
+                    ]
+                })
+                .collect();
+            let fps = 30;
+            let frame_number = (3599.0 * f64::from(fps)).floor() as u32;
+            Self {
+                project,
+                recording_meta,
+                recordings,
+                cursor: Arc::new(CursorEvents { moves, clicks }),
+                hover_changes: HoverChanges::new(Vec::new()),
+                durations,
+                frame_number,
+                fps,
+            }
+        }
+    }
+
+    fn legacy_synchronize_captions(project: &mut ProjectConfiguration, durations: &[f64]) {
+        let derived = {
+            let (Some(captions), Some(timeline)) = (&project.captions, &project.timeline) else {
+                return;
+            };
+            if durations.is_empty() || timeline.segments.is_empty() {
+                return;
+            }
+            cap_project::derive_caption_track_segments(&captions.segments, timeline, durations)
+        };
+        if let Some(timeline) = project.timeline.as_mut() {
+            timeline.caption_segments = derived;
+        }
+    }
+
+    fn legacy_preview_tick(fixture: &mut PreviewBenchmarkFixture) -> (f64, f64, f64) {
+        let project = &mut fixture.project;
+        let sync_started = Instant::now();
+        synthesize_default_timeline(project, &fixture.recordings);
+        cap_project::synchronize_legacy_keyboard(&fixture.recording_meta, project);
+        legacy_synchronize_captions(project, &fixture.durations);
+        let total_duration = cap_rendering::get_duration(
+            &fixture.recordings,
+            &fixture.recording_meta,
+            fixture.recording_meta.studio_meta().unwrap(),
+            project,
+        );
+        let sync_seconds = sync_started.elapsed().as_secs_f64();
+
+        let frame_time = f64::from(fixture.frame_number) / f64::from(fixture.fps);
+        let zoom_started = Instant::now();
+        let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
+            project,
+            &fixture.cursor,
+            total_duration,
+            XY::new(1920, 1080),
+            None,
+            0,
+        );
+        zoom_timeline
+            .ensure_precomputed_until((fixture.frame_number as f32 + 1.0) / fixture.fps as f32);
+        let zoom_seconds = zoom_started.elapsed().as_secs_f64();
+
+        let cursor_started = Instant::now();
+        let cursor_timeline = PrecomputedCursorTimeline::from_project(
+            &fixture.cursor,
+            &fixture.hover_changes.times_ms(),
+            project,
+        );
+        let cursor_seconds = cursor_started.elapsed().as_secs_f64();
+
+        black_box(zoom_timeline.sample(frame_time as f32));
+        black_box(cursor_timeline.interpolate(frame_time as f32));
+        (sync_seconds, zoom_seconds, cursor_seconds)
+    }
+
+    fn cached_preview_tick(
+        fixture: &mut PreviewBenchmarkFixture,
+        zoom_cache: &ZoomTimelineCache,
+        cursor_cache: &CursorTimelineMemo,
+    ) -> (f64, f64, f64) {
+        let project = &mut fixture.project;
+        let sync_started = Instant::now();
+        synthesize_default_timeline(project, &fixture.recordings);
+        cap_project::synchronize_legacy_keyboard(&fixture.recording_meta, project);
+        cap_project::synchronize_captions(project, &fixture.durations);
+        let total_duration = cap_rendering::get_duration(
+            &fixture.recordings,
+            &fixture.recording_meta,
+            fixture.recording_meta.studio_meta().unwrap(),
+            project,
+        );
+        let sync_seconds = sync_started.elapsed().as_secs_f64();
+
+        let frame_time = f64::from(fixture.frame_number) / f64::from(fixture.fps);
+        let zoom_started = Instant::now();
+        let zoom_sample = zoom_cache.with_timeline(
+            ZoomTimelineRequest {
+                project,
+                cursor: &fixture.cursor,
+                duration_secs: total_duration,
+                screen_size: XY::new(1920, 1080),
+                camera_size: None,
+                recording_clip: 0,
+                outgoing: false,
+                timeline_secs: (fixture.frame_number as f32 + 1.0) / fixture.fps as f32,
+            },
+            |zoom_timeline| zoom_timeline.sample(frame_time as f32),
+        );
+        let zoom_seconds = zoom_started.elapsed().as_secs_f64();
+
+        let cursor_started = Instant::now();
+        let cursor_timeline =
+            cursor_cache.get(&fixture.cursor, &fixture.hover_changes, &project.cursor);
+        let cursor_seconds = cursor_started.elapsed().as_secs_f64();
+
+        black_box(zoom_sample);
+        black_box(cursor_timeline.interpolate(frame_time as f32));
+        (sync_seconds, zoom_seconds, cursor_seconds)
+    }
+
+    fn process_cpu_seconds() -> Option<f64> {
+        #[cfg(unix)]
+        {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: `getrusage` initializes the provided `rusage` on success.
+            let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+            if status != 0 {
+                return None;
+            }
+            // SAFETY: initialized by a successful `getrusage` call above.
+            let usage = unsafe { usage.assume_init() };
+            let seconds =
+                |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1_000_000.0;
+            Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    fn benchmark_rows(
+        rows: Vec<(f64, f64, f64, Option<f64>)>,
+    ) -> (Vec<f64>, f64, f64, f64, Option<f64>) {
+        let mut totals: Vec<f64> = rows
+            .iter()
+            .map(|(s, z, c, _)| (s + z + c) * 1000.0)
+            .collect();
+        totals.sort_by(f64::total_cmp);
+        let sync = median_of(rows.iter().map(|(s, _, _, _)| *s * 1000.0));
+        let zoom = median_of(rows.iter().map(|(_, z, _, _)| *z * 1000.0));
+        let cursor = median_of(rows.iter().map(|(_, _, c, _)| *c * 1000.0));
+        let cpu = rows
+            .iter()
+            .filter_map(|(_, _, _, cpu)| *cpu)
+            .collect::<Vec<_>>();
+        let cpu = (!cpu.is_empty()).then(|| median_of(cpu.into_iter()) * 1000.0);
+        (totals, sync, zoom, cursor, cpu)
+    }
+
+    fn timed_tick(
+        fixture: &mut PreviewBenchmarkFixture,
+        tick: impl FnOnce(&mut PreviewBenchmarkFixture) -> (f64, f64, f64),
+    ) -> (f64, f64, f64, Option<f64>) {
+        let cpu = process_cpu_seconds();
+        let (sync, zoom, cursor) = tick(fixture);
+        let cpu = cpu
+            .zip(process_cpu_seconds())
+            .map(|(before, after)| (after - before).max(0.0));
+        (sync, zoom, cursor, cpu)
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_preview_timeline_cache() {
+        let mut fixture = PreviewBenchmarkFixture::new();
+        let zoom_cache = ZoomTimelineCache::default();
+        let cursor_cache = CursorTimelineMemo::default();
+        for _ in 0..2 {
+            legacy_preview_tick(&mut fixture);
+            cached_preview_tick(&mut fixture, &zoom_cache, &cursor_cache);
+        }
+        let samples = 5;
+        let mut legacy_rows = Vec::with_capacity(samples);
+        let mut cached_rows = Vec::with_capacity(samples);
+        for sample in 0..samples {
+            if sample % 2 == 0 {
+                legacy_rows.push(timed_tick(&mut fixture, legacy_preview_tick));
+                cached_rows.push(timed_tick(&mut fixture, |fixture| {
+                    cached_preview_tick(fixture, &zoom_cache, &cursor_cache)
+                }));
+            } else {
+                cached_rows.push(timed_tick(&mut fixture, |fixture| {
+                    cached_preview_tick(fixture, &zoom_cache, &cursor_cache)
+                }));
+                legacy_rows.push(timed_tick(&mut fixture, legacy_preview_tick));
+            }
+        }
+        let (legacy_totals, legacy_sync, legacy_zoom, legacy_cursor, legacy_cpu) =
+            benchmark_rows(legacy_rows);
+        let (cached_totals, cached_sync, cached_zoom, cached_cursor, cached_cpu) =
+            benchmark_rows(cached_rows);
+        let legacy_median = legacy_totals[legacy_totals.len() / 2];
+        let cached_median = cached_totals[cached_totals.len() / 2];
+        println!(
+            "PREVIEW_BENCH legacy_median_ms={legacy_median:.3} legacy_cpu_ms={legacy_cpu:?} legacy_sync_ms={legacy_sync:.3} legacy_zoom_ms={legacy_zoom:.3} legacy_cursor_ms={legacy_cursor:.3} legacy_samples_ms={legacy_totals:?}"
+        );
+        println!(
+            "PREVIEW_BENCH cached_median_ms={cached_median:.3} cached_cpu_ms={cached_cpu:?} cached_sync_ms={cached_sync:.3} cached_zoom_ms={cached_zoom:.3} cached_cursor_ms={cached_cursor:.3} cached_samples_ms={cached_totals:?}"
+        );
+        println!(
+            "PREVIEW_BENCH wall_speedup={:.2}",
+            legacy_median / cached_median.max(f64::MIN_POSITIVE)
+        );
+        if let (Some(legacy_cpu), Some(cached_cpu)) = (legacy_cpu, cached_cpu) {
+            println!(
+                "PREVIEW_BENCH cpu_speedup={:.2}",
+                legacy_cpu / cached_cpu.max(f64::MIN_POSITIVE)
+            );
+        }
+    }
+
+    #[test]
+    fn cached_preview_timelines_match_fresh_bits() {
+        let mut fixture = PreviewBenchmarkFixture::new();
+        let project = &mut fixture.project;
+        synthesize_default_timeline(project, &fixture.recordings);
+        cap_project::synchronize_captions(project, &fixture.durations);
+        let total_duration = cap_rendering::get_duration(
+            &fixture.recordings,
+            &fixture.recording_meta,
+            fixture.recording_meta.studio_meta().unwrap(),
+            project,
+        );
+        let frame_time = f64::from(fixture.frame_number) / f64::from(fixture.fps);
+        let until = (fixture.frame_number as f32 + 1.0) / fixture.fps as f32;
+        let mut fresh_zoom = ZoomTransformTimeline::from_project_for_clip(
+            project,
+            &fixture.cursor,
+            total_duration,
+            XY::new(1920, 1080),
+            None,
+            0,
+        );
+        fresh_zoom.ensure_precomputed_until(until);
+        let zoom_cache = ZoomTimelineCache::default();
+        let zoom_times = [0.0f32, 5.0, 20.0, 100.0, 1000.0, frame_time as f32];
+        zoom_cache.with_timeline(
+            ZoomTimelineRequest {
+                project,
+                cursor: &fixture.cursor,
+                duration_secs: total_duration,
+                screen_size: XY::new(1920, 1080),
+                camera_size: None,
+                recording_clip: 0,
+                outgoing: false,
+                timeline_secs: until,
+            },
+            |cached| {
+                for time in zoom_times {
+                    let actual = cached.sample(time);
+                    let expected = fresh_zoom.sample(time);
+                    assert_eq!(actual.t.to_bits(), expected.t.to_bits(), "{time}");
+                    for (actual, expected) in [
+                        (actual.bounds.top_left.x, expected.bounds.top_left.x),
+                        (actual.bounds.top_left.y, expected.bounds.top_left.y),
+                        (actual.bounds.bottom_right.x, expected.bounds.bottom_right.x),
+                        (actual.bounds.bottom_right.y, expected.bounds.bottom_right.y),
+                    ] {
+                        assert_eq!(actual.to_bits(), expected.to_bits(), "{time}");
+                    }
+                }
+            },
+        );
+
+        let fresh_cursor = PrecomputedCursorTimeline::from_project(
+            &fixture.cursor,
+            &fixture.hover_changes.times_ms(),
+            project,
+        );
+        let cursor_cache = CursorTimelineMemo::default();
+        let cached_cursor =
+            cursor_cache.get(&fixture.cursor, &fixture.hover_changes, &project.cursor);
+        for time in [0.0f32, 1.0, 60.0, 1800.0, 3599.0] {
+            match (
+                cached_cursor.interpolate(time),
+                fresh_cursor.interpolate(time),
+            ) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(
+                        actual.position.coord.x.to_bits(),
+                        expected.position.coord.x.to_bits()
+                    );
+                    assert_eq!(
+                        actual.position.coord.y.to_bits(),
+                        expected.position.coord.y.to_bits()
+                    );
+                    assert_eq!(actual.velocity.x.to_bits(), expected.velocity.x.to_bits());
+                    assert_eq!(actual.velocity.y.to_bits(), expected.velocity.y.to_bits());
+                    assert_eq!(actual.cursor_id, expected.cursor_id);
+                }
+                (None, None) => {}
+                _ => panic!("cursor presence differed at {time}"),
+            }
+        }
+    }
+
+    pub(super) fn median_of(values: impl Iterator<Item = f64>) -> f64 {
+        let mut values: Vec<_> = values.collect();
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
     }
 }
