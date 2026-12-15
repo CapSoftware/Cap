@@ -426,6 +426,11 @@ mod tests {
         let path = dir.path().join("weights.bin");
         let mut file = OpenOptions::new().write(true).open(&path).unwrap();
         file.write_all(&[2u8; 16]).unwrap();
+        // Coarse filesystem clocks (ext4/NTFS test filesystems) can keep the
+        // same mtime for an immediate same-size rewrite; advance it explicitly
+        // so this exercises fingerprint invalidation deterministically.
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
         drop(file);
         reset_hash_stats();
         assert!(verify_files(dir.path(), &files).is_err());
