@@ -282,15 +282,12 @@ pub(super) fn voiced_fraction(samples: &[f32], rate: u32, span: (f64, f64)) -> f
         let energy: f32 = window.iter().map(|s| s * s).sum();
         if energy.sqrt() / (frame as f32).sqrt() > peak * 0.05 {
             audible += 1;
-            let best = (min_lag..=max_lag)
-                .map(|lag| {
-                    let shifted = &audio[start + lag..start + lag + frame];
-                    let cross: f32 = window.iter().zip(shifted).map(|(a, b)| a * b).sum();
-                    let shifted_energy: f32 = shifted.iter().map(|s| s * s).sum();
-                    cross / (energy * shifted_energy).sqrt().max(1e-9)
-                })
-                .fold(f32::NEG_INFINITY, f32::max);
-            if best > 0.6 {
+            if (min_lag..=max_lag).any(|lag| {
+                let shifted = &audio[start + lag..start + lag + frame];
+                let cross: f32 = window.iter().zip(shifted).map(|(a, b)| a * b).sum();
+                let shifted_energy: f32 = shifted.iter().map(|s| s * s).sum();
+                cross / (energy * shifted_energy).sqrt().max(1e-9) > 0.6
+            }) {
                 voiced += 1;
             }
         }
@@ -574,6 +571,18 @@ mod tests {
         assert!(voiced_fraction(&breath, 16_000, (0.0, 1.0)) < 0.1);
         assert_eq!(voiced_fraction(&voiced, 16_000, (0.5, 0.51)), 0.0);
         assert_eq!(voiced_fraction(&[], 16_000, (0.0, 1.0)), 0.0);
+    }
+
+    #[test]
+    fn voicing_accepts_periods_at_both_ends_of_the_lag_range() {
+        let rate = 16_000;
+        for period in [rate / 400, rate / 60] {
+            let mut samples = vec![0.0; rate / 25 + rate / 60];
+            for sample in samples.iter_mut().step_by(period) {
+                *sample = 1.0;
+            }
+            assert_eq!(span_voicing(&samples, rate as u32, (0.0, 0.06)), Some(1.0));
+        }
     }
 
     #[test]
