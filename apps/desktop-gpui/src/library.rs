@@ -2412,7 +2412,11 @@ pub fn thumbnail_rgba(path: &Path) -> Option<image::RgbaImage> {
     };
 
     if let Some(cache) = &cache {
-        cache.store_if_current(&rgba, Some(path));
+        if is_bundle_display(path) {
+            cache.store(&rgba);
+        } else {
+            cache.store_if_current(&rgba, Some(path));
+        }
     }
     Some(rgba)
 }
@@ -5983,6 +5987,27 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn recording_thumbnails_stay_in_their_own_bundles() {
+        let root = tempfile::tempdir().unwrap();
+        for (bundle, color) in [("one.cap", [220, 20, 30]), ("two.cap", [20, 220, 30])] {
+            let dir = root.path().join(bundle).join("screenshots");
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in ["display.jpg", "preview.jpg"] {
+                let source = dir.join(name);
+                image::RgbImage::from_pixel(16, 12, image::Rgb(color))
+                    .save(&source)
+                    .unwrap();
+                let slot = CacheSlot::for_source(&source).unwrap();
+                assert_eq!(slot.dir, dir);
+                thumbnail_rgba(&source).unwrap();
+                let pixel = slot.load_rgba().unwrap().get_pixel(0, 0).0;
+                assert!(pixel[..3].iter().zip(color).all(|(a, b)| a.abs_diff(b) < 5));
+            }
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        }
     }
 
     #[test]
