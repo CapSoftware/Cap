@@ -1,11 +1,11 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { users, videos } from "@cap/database/schema";
+import { users } from "@cap/database/schema";
 import type { VideoMetadata } from "@cap/database/types";
-import { provideOptionalAuth, VideosPolicy } from "@cap/web-backend";
-import { Policy, type Video } from "@cap/web-domain";
+import { provideOptionalAuth, Videos } from "@cap/web-backend";
+import type { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Option } from "effect";
 import type { NextRequest } from "next/server";
 import { startAiGeneration } from "@/lib/generate-ai";
 import {
@@ -35,30 +35,21 @@ export async function GET(request: NextRequest) {
 		}
 
 		const exit = await Effect.gen(function* () {
-			const videosPolicy = yield* VideosPolicy;
-
-			return yield* Effect.promise(() =>
-				db().select().from(videos).where(eq(videos.id, videoId)),
-			).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
+			const videosService = yield* Videos;
+			return yield* videosService.getByIdForViewing(videoId);
 		}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
-		if (Exit.isFailure(exit)) {
+		if (Exit.isFailure(exit) || Option.isNone(exit.value)) {
 			return Response.json(
 				{ error: true, message: "Video not found" },
 				{ status: 404 },
 			);
 		}
 
-		const result = exit.value;
-		if (result.length === 0 || !result[0]) {
-			return Response.json(
-				{ error: true, message: "Video not found" },
-				{ status: 404 },
-			);
-		}
-
-		const video = result[0];
-		const metadata: VideoMetadata = (video.metadata as VideoMetadata) || {};
+		const [video] = exit.value.value;
+		const metadata: VideoMetadata =
+			(Option.getOrNull(video.metadata) as VideoMetadata) || {};
+		const transcriptionStatus = Option.getOrNull(video.transcriptionStatus);
 
 		if (metadata.summary || metadata.chapters) {
 			console.log(
@@ -120,11 +111,11 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
-		if (video.transcriptionStatus !== "COMPLETE") {
+		if (transcriptionStatus !== "COMPLETE") {
 			return Response.json(
 				{
 					processing: false,
-					message: `Cannot generate AI metadata - transcription status: ${video.transcriptionStatus || "unknown"}`,
+					message: `Cannot generate AI metadata - transcription status: ${transcriptionStatus || "unknown"}`,
 					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
 				},
 				{ status: 200 },
