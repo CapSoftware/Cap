@@ -192,7 +192,6 @@ fn copy_scaled_clamped(input: &[f32], out: &mut [f32], gain: f32) {
                 index += 1;
             }
         }
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     for (output, input) in out.iter_mut().zip(input) {
@@ -227,7 +226,6 @@ fn mono_scaled_clamped(input: &[f32], out: &mut [f32], gain: f32) {
                 index += 1;
             }
         }
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     for (sample, frame) in input.iter().zip(out.chunks_exact_mut(2)) {
@@ -253,7 +251,6 @@ fn clamp_samples(samples: &mut [f32]) {
                 index += 1;
             }
         }
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     for sample in samples {
@@ -365,7 +362,6 @@ fn mix_stereo_slice(
             }
             index += 1;
         }
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     match mode {
