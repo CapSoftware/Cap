@@ -35,6 +35,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
+#[cfg(unix)]
 fn cpu_ns() -> u64 {
     unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
@@ -47,6 +48,11 @@ fn cpu_ns() -> u64 {
             usage.ru_stime.tv_sec as u64 * 1_000_000_000 + usage.ru_stime.tv_usec as u64 * 1000;
         user + sys
     }
+}
+
+#[cfg(not(unix))]
+fn cpu_ns() -> u64 {
+    0
 }
 
 struct Measured {
