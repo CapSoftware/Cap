@@ -8,6 +8,7 @@ pub mod fragmented_mp4;
 pub mod mov;
 pub mod mp4;
 pub mod ogg;
+pub mod progressive_sink;
 pub mod segmented_audio;
 pub mod segmented_stream;
 pub(crate) mod write_behind;

@@ -6,12 +6,15 @@ use std::{
 
 use cap_enc_ffmpeg::RelocatableSource;
 use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
+use cap_enc_ffmpeg::progressive_sink::{
+    ProgressiveMarker, progressive_marker_path, read_ready_marker,
+};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
     concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
-    merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file,
+    merge_video_audio, open_input_without_rate_analysis, probe_media_valid, probe_video_can_decode,
+    probe_video_seek_points, remux_file,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -484,6 +487,12 @@ impl RecoveryManager {
             let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
                 return Ok(false);
             };
+            if meta
+                .studio_meta()
+                .is_some_and(|studio| Self::should_check_for_recovery(&studio.status()))
+            {
+                discard_progressive_scratch(project_path);
+            }
             meta.studio_meta()
                 .filter(|studio| Self::should_check_for_recovery(&studio.status()))
                 .and_then(|_| Self::analyze_incomplete(project_path, &meta))
@@ -494,6 +503,10 @@ impl RecoveryManager {
 
         if !incomplete.is_audio_only() && !incomplete.has_recorded_picture() {
             return Ok(false);
+        }
+
+        if Self::finalize_progressive_stopped(&incomplete)?.is_some() {
+            return Ok(true);
         }
 
         // Unless a preparing editor was handed the originals, nothing reads
@@ -1721,6 +1734,13 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         job: PreparingStudioJob,
     ) -> Result<RecoveredRecording, RecoveryError> {
+        if let Some(meta) = Self::finalize_progressive_stopped(recording)? {
+            drop(job);
+            return Ok(RecoveredRecording {
+                project_path: recording.project_path.clone(),
+                meta,
+            });
+        }
         Self::finalize_with_publication(
             recording,
             RecoveryPurpose::Finalize,
@@ -1730,6 +1750,343 @@ impl RecoveryManager {
             RecoveryLock::acquire,
             Some(job),
         )
+    }
+
+    fn finalize_progressive_stopped(
+        recording: &IncompleteRecording,
+    ) -> Result<Option<StudioRecordingMeta>, RecoveryError> {
+        let project = &recording.project_path;
+        let Some(StudioRecordingMeta::MultipleSegments { inner }) = recording.meta.studio_meta()
+        else {
+            return Ok(None);
+        };
+        if !matches!(inner.status, Some(StudioRecordingStatus::NeedsRemux))
+            || inner.audio_only
+            || inner.segments.is_empty()
+            || inner.segments.len() != recording.recoverable_segments.len()
+            || recording
+                .recoverable_segments
+                .iter()
+                .enumerate()
+                .any(|(position, segment)| segment.index != position as u32)
+        {
+            return Ok(None);
+        }
+        let _lock = RecoveryLock::acquire(project)?;
+        let current = RecordingMeta::load_for_project(project)
+            .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+        if serde_json::to_value(&current)? != serde_json::to_value(&recording.meta)? {
+            return Ok(None);
+        }
+        discard_progressive_scratch(project);
+
+        let uuid = uuid::Uuid::new_v4();
+        let mut segments = Vec::with_capacity(inner.segments.len());
+        for (index, segment) in inner.segments.iter().enumerate() {
+            let segment_dir = project.join(format!("content/segments/segment-{index}"));
+            let display_mp4 = segment_dir.join("display.mp4");
+            let Some(marker) = read_ready_marker(&display_mp4) else {
+                return Ok(None);
+            };
+            let display_dir = segment_dir.join("display");
+            if !display_dir.is_dir() {
+                return Ok(None);
+            }
+            if let Some(camera) = &segment.camera {
+                let path = camera.path.to_path(project);
+                if path.is_dir() || !path.is_file() {
+                    return Ok(None);
+                }
+            }
+            let mut audio = Vec::new();
+            for (stem, meta) in [
+                ("audio-input", segment.mic.as_ref().map(|track| &track.path)),
+                (
+                    "system_audio",
+                    segment.system_audio.as_ref().map(|track| &track.path),
+                ),
+            ] {
+                let Some(relative) = meta else {
+                    continue;
+                };
+                let path = relative.to_path(project);
+                let expected = segment_dir.join(format!("{stem}.m4a"));
+                if path != expected || !path.is_file() {
+                    return Ok(None);
+                }
+                let temp = segment_dir.join(format!("{stem}.progressive.tmp-{uuid}.m4a"));
+                audio.push((path, temp));
+            }
+            segments.push(ProgressiveSegmentStage {
+                index: index as u32,
+                segment_dir,
+                display_dir,
+                display_mp4,
+                marker,
+                audio,
+            });
+        }
+
+        for segment in &segments {
+            let expected = Self::expected_display_duration_from_config(project, segment.index);
+            if let Err(reason) =
+                validate_progressive_display(&segment.display_mp4, expected, &segment.marker)
+            {
+                warn!(
+                    path = %segment.display_mp4.display(),
+                    %reason,
+                    "Progressive display failed stop-time validation; remuxing fragments"
+                );
+                for segment in &segments {
+                    let _ = std::fs::remove_file(progressive_marker_path(&segment.display_mp4));
+                }
+                return Ok(None);
+            }
+        }
+
+        let mut audio_stages: Vec<ProgressiveAudioStage> = Vec::new();
+        for segment in &segments {
+            for (path, temp) in &segment.audio {
+                if let Err(error) = remux_file(path, temp) {
+                    warn!(
+                        path = %path.display(),
+                        %error,
+                        "Progressive audio pre-finalization failed; remuxing fragments"
+                    );
+                    cleanup_progressive_temps(&audio_stages, &segments);
+                    return Ok(None);
+                }
+                if let Err(reason) = validate_progressive_audio(temp) {
+                    warn!(
+                        path = %temp.display(),
+                        %reason,
+                        "Progressive audio failed stop-time validation; remuxing fragments"
+                    );
+                    cleanup_progressive_temps(&audio_stages, &segments);
+                    return Ok(None);
+                }
+                audio_stages.push(ProgressiveAudioStage {
+                    path: path.clone(),
+                    temp: temp.clone(),
+                    backup: path.with_file_name(format!(
+                        "{}.progressive-orig-{uuid}",
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("audio")
+                    )),
+                });
+            }
+        }
+
+        let mut media_durations = Vec::with_capacity(segments.len());
+        for segment in &segments {
+            let Some(duration) = get_media_duration(&segment.display_mp4) else {
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            };
+            if duration.is_zero() {
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            }
+            media_durations.push(duration.as_secs_f64());
+        }
+
+        let config_path = project.join("project-config.json");
+        let old_config = std::fs::read(&config_path).ok();
+        let mut config = match ProjectConfiguration::load(project) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!(%error, "Progressive finalize could not read project config; remuxing fragments");
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            }
+        };
+        let Some(timeline) = config.timeline.as_mut() else {
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        };
+        if timeline.segments.len() != segments.len() {
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        }
+        for (timeline_segment, duration) in timeline.segments.iter_mut().zip(&media_durations) {
+            timeline_segment.start = 0.0;
+            timeline_segment.end = *duration;
+        }
+        if config.validate().is_err() {
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        }
+
+        let mut new_meta = recording.meta.clone();
+        let RecordingMetaInner::Studio(studio) = &mut new_meta.inner else {
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        };
+        let StudioRecordingMeta::MultipleSegments {
+            inner: new_segments,
+        } = studio.as_mut()
+        else {
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        };
+        new_segments.status = Some(StudioRecordingStatus::Complete);
+        for (index, segment) in new_segments.segments.iter_mut().enumerate() {
+            segment.display.path =
+                RelativePathBuf::from(format!("content/segments/segment-{index}/display.mp4"));
+            if segment.display.fps == 0 {
+                let path = segments[index].display_mp4.clone();
+                segment.display.fps = get_video_base_fps(&path).unwrap_or(30);
+            }
+        }
+
+        let mut retired_dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for segment in &segments {
+            let retired = segment
+                .segment_dir
+                .join(format!("display.fragments-retired-{uuid}"));
+            if let Err(error) = std::fs::rename(&segment.display_dir, &retired) {
+                warn!(
+                    path = %segment.display_dir.display(),
+                    %error,
+                    "Progressive finalize could not retire fragments; remuxing fragments"
+                );
+                if rollback_progressive_stage(
+                    &mut retired_dirs,
+                    &mut audio_stages,
+                    &config_path,
+                    None,
+                )
+                .is_err()
+                {
+                    return Err(RecoveryError::Validation(
+                        "Progressive finalize rollback failed".into(),
+                    ));
+                }
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            }
+            retired_dirs.push((segment.display_dir.clone(), retired));
+        }
+        let audio_commit: Vec<(PathBuf, PathBuf, PathBuf)> = audio_stages
+            .iter()
+            .map(|stage| (stage.path.clone(), stage.temp.clone(), stage.backup.clone()))
+            .collect();
+        for (path, temp, backup) in audio_commit {
+            if let Err(error) = std::fs::rename(&path, &backup) {
+                warn!(
+                    path = %path.display(),
+                    %error,
+                    "Progressive finalize could not stage audio; remuxing fragments"
+                );
+                if rollback_progressive_stage(
+                    &mut retired_dirs,
+                    &mut audio_stages,
+                    &config_path,
+                    old_config.as_deref(),
+                )
+                .is_err()
+                {
+                    return Err(RecoveryError::Validation(
+                        "Progressive finalize rollback failed".into(),
+                    ));
+                }
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            }
+            if let Err(error) = std::fs::rename(&temp, &path) {
+                warn!(
+                    path = %path.display(),
+                    %error,
+                    "Progressive finalize could not publish audio; remuxing fragments"
+                );
+                let _ = std::fs::rename(&backup, &path);
+                if rollback_progressive_stage(
+                    &mut retired_dirs,
+                    &mut audio_stages,
+                    &config_path,
+                    old_config.as_deref(),
+                )
+                .is_err()
+                {
+                    return Err(RecoveryError::Validation(
+                        "Progressive finalize rollback failed".into(),
+                    ));
+                }
+                cleanup_progressive_temps(&audio_stages, &segments);
+                return Ok(None);
+            }
+        }
+        if let Err(error) = config.write(project) {
+            warn!(%error, "Progressive finalize could not update project config; remuxing fragments");
+            if rollback_progressive_stage(
+                &mut retired_dirs,
+                &mut audio_stages,
+                &config_path,
+                old_config.as_deref(),
+            )
+            .is_err()
+            {
+                return Err(RecoveryError::Validation(
+                    "Progressive finalize rollback failed".into(),
+                ));
+            }
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        }
+        if let Err(error) = new_meta.save_for_project_with_retry() {
+            warn!(
+                ?error,
+                "Progressive finalize could not save metadata; remuxing fragments"
+            );
+            if rollback_progressive_stage(
+                &mut retired_dirs,
+                &mut audio_stages,
+                &config_path,
+                old_config.as_deref(),
+            )
+            .is_err()
+            {
+                return Err(RecoveryError::Validation(
+                    "Progressive finalize rollback failed".into(),
+                ));
+            }
+            cleanup_progressive_temps(&audio_stages, &segments);
+            return Ok(None);
+        }
+
+        for (_, retired) in &retired_dirs {
+            if let Err(error) = std::fs::remove_dir_all(retired) {
+                warn!(
+                    path = %retired.display(),
+                    %error,
+                    "Could not remove retired progressive display fragments"
+                );
+            }
+        }
+        for stage in &audio_stages {
+            if let Err(error) = std::fs::remove_file(&stage.backup) {
+                warn!(
+                    path = %stage.backup.display(),
+                    %error,
+                    "Could not remove retired progressive audio original"
+                );
+            }
+        }
+        for segment in &segments {
+            let _ = std::fs::remove_file(progressive_marker_path(&segment.display_mp4));
+            let _ = std::fs::remove_file(
+                progressive_marker_path(&segment.display_mp4).with_extension("json.tmp"),
+            );
+            if let Ok(dir) = std::fs::File::open(&segment.segment_dir) {
+                let _ = dir.sync_all();
+            }
+        }
+        tracing::info!(
+            segments = segments.len(),
+            "Finalized progressive Studio recording without remuxing fragments"
+        );
+        Ok(new_meta.studio_meta().cloned())
     }
 
     pub fn finalize_with_relocatable_source(
@@ -1795,6 +2152,7 @@ impl RecoveryManager {
         }
         let project = &recording.project_path;
         let lock = HeldRecoveryLock::new(acquire(project)?, preparing.is_some());
+        discard_progressive_scratch(project);
         let mut retired_diagnostics = if purpose.keeps_failed_tracks_out() {
             RetiredDiagnostics::default()
         } else {
@@ -2306,6 +2664,7 @@ impl RecoveryManager {
                 debug!("Failed to clean up display dir {:?}: {e}", display_dir);
             }
         }
+        let _ = std::fs::remove_file(progressive_marker_path(&display_output));
 
         // Sync invariant: the remuxed display track must match the media
         // span the recorder persisted from its capture timestamps.
@@ -6223,6 +6582,157 @@ fn publish_recovery_with(
         return Err(error.into());
     }
     finish_recovery_publication(project, workspace, &publication)?;
+    Ok(())
+}
+
+struct ProgressiveSegmentStage {
+    index: u32,
+    segment_dir: PathBuf,
+    display_dir: PathBuf,
+    display_mp4: PathBuf,
+    marker: ProgressiveMarker,
+    audio: Vec<(PathBuf, PathBuf)>,
+}
+
+struct ProgressiveAudioStage {
+    path: PathBuf,
+    temp: PathBuf,
+    backup: PathBuf,
+}
+
+fn discard_progressive_scratch(project: &Path) {
+    let Ok(segments) = std::fs::read_dir(project.join("content/segments")) else {
+        return;
+    };
+    for segment in segments.flatten() {
+        let path = segment.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".mp4.part")
+                || name.ends_with(".progressive.json.tmp")
+                || name.contains(".progressive.tmp-")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn cleanup_progressive_temps(
+    stages: &[ProgressiveAudioStage],
+    segments: &[ProgressiveSegmentStage],
+) {
+    for stage in stages {
+        let _ = std::fs::remove_file(&stage.temp);
+    }
+    for segment in segments {
+        for (_, temp) in &segment.audio {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+}
+
+fn rollback_progressive_stage(
+    retired_dirs: &mut Vec<(PathBuf, PathBuf)>,
+    audio_stages: &mut Vec<ProgressiveAudioStage>,
+    config_path: &Path,
+    old_config: Option<&[u8]>,
+) -> Result<(), RecoveryError> {
+    let mut first_error = None;
+    for (original, retired) in retired_dirs.drain(..).rev() {
+        if retired.exists()
+            && let Err(error) = std::fs::rename(&retired, &original)
+        {
+            first_error.get_or_insert(error);
+        }
+    }
+    for stage in audio_stages.iter().rev() {
+        if stage.backup.exists() {
+            if stage.path.exists() {
+                let _ = std::fs::remove_file(&stage.path);
+            }
+            if let Err(error) = std::fs::rename(&stage.backup, &stage.path) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if stage.temp.exists() {
+            let _ = std::fs::remove_file(&stage.temp);
+        }
+    }
+    if let Some(bytes) = old_config
+        && let Err(error) = write_atomic_bytes(config_path, bytes)
+    {
+        first_error.get_or_insert(error);
+    }
+    match first_error {
+        Some(error) => Err(RecoveryError::Io(error)),
+        None => Ok(()),
+    }
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_file_name(format!(
+        ".{}.rollback.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("config")
+    ));
+    let mut file = std::fs::File::create(&temp)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temp, path)
+}
+
+fn validate_progressive_audio(path: &Path) -> Result<(), String> {
+    let input = open_input_without_rate_analysis(path).map_err(|error| error.to_string())?;
+    let stream = input
+        .streams()
+        .best(ffmpeg::media::Type::Audio)
+        .ok_or_else(|| "missing audio stream".to_string())?;
+    if stream.parameters().id() != ffmpeg::codec::Id::AAC {
+        return Err("audio stream is not AAC".into());
+    }
+    if input.duration() <= 0 {
+        return Err("audio track has no duration".into());
+    }
+    Ok(())
+}
+
+fn validate_progressive_display(
+    path: &Path,
+    expected: Option<Duration>,
+    marker: &ProgressiveMarker,
+) -> Result<(), String> {
+    let input = open_input_without_rate_analysis(path).map_err(|error| error.to_string())?;
+    if input.streams().best(ffmpeg::media::Type::Video).is_none() {
+        return Err("missing video stream".into());
+    }
+    let duration_us = input.duration();
+    if duration_us <= 0 {
+        return Err("video track has no duration".into());
+    }
+    drop(input);
+    if !probe_video_can_decode(path)? {
+        return Err("no decodable video frame".into());
+    }
+    probe_video_seek_points(path, EXPORT_SEEK_PROBE_SAMPLE_COUNT)?;
+    if let Some(expected) = expected
+        && crate::output_validation::check_display_sync_span(path, expected).is_some()
+    {
+        return Err("display duration is shorter than the recorded span".into());
+    }
+    let container_secs = duration_us as f64 / 1_000_000.0;
+    let marker_secs = marker.duration_us as f64 / 1_000_000.0;
+    if (container_secs - marker_secs).abs() > (container_secs * 0.05).max(0.5) {
+        return Err("progressive marker duration disagrees with container".into());
+    }
     Ok(())
 }
 

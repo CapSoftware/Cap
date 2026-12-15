@@ -1,4 +1,7 @@
 use super::fragment_metadata::read_fragment_metadata;
+use super::progressive_sink::{
+    DEFAULT_PROGRESSIVE_BUDGET_BYTES, ProgressiveSink, ProgressiveStream, progressive_final_path,
+};
 use super::write_behind::{MuxSink, MuxTarget, PendingFinish};
 use cap_media_info::VideoInfo;
 use ffmpeg::{format, frame};
@@ -324,6 +327,7 @@ impl Drop for VideoCompletion {
 struct SegmentMux {
     inline_video: Option<VideoCompletion>,
     output: format::context::Output,
+    progressive: Option<ProgressiveSink>,
     frames_since_segment_scan: u32,
     bookkeeping: Bookkeeping,
     initial_manifest_pending: bool,
@@ -362,6 +366,12 @@ impl MuxTarget for SegmentMux {
 
     fn writer_started(&mut self) {
         self.write_initial_manifest();
+    }
+
+    fn tap_packet(&mut self, packet: &ffmpeg::Packet) {
+        if let Some(sink) = &mut self.progressive {
+            sink.submit(packet);
+        }
     }
 
     fn packet_written(&mut self) {
@@ -763,6 +773,8 @@ pub struct SegmentedVideoEncoderConfig {
     /// to the software-frame path. Ignored on other platforms.
     pub prefer_videotoolbox_hw_input: bool,
     pub video_encoder: VideoEncoderChoice,
+    pub progressive_output: bool,
+    pub progressive_budget_bytes: Option<usize>,
 }
 
 impl Default for SegmentedVideoEncoderConfig {
@@ -774,6 +786,8 @@ impl Default for SegmentedVideoEncoderConfig {
             output_size: None,
             prefer_videotoolbox_hw_input: false,
             video_encoder: VideoEncoderChoice::Automatic,
+            progressive_output: false,
+            progressive_budget_bytes: None,
         }
     }
 }
@@ -932,10 +946,28 @@ impl SegmentedVideoEncoder {
             "Initialized segmented video encoder with FFmpeg DASH muxer (init.mp4 + m4s segments)"
         );
 
+        let progressive = if config.progressive_output {
+            let streams = ProgressiveStream::from_output(&output);
+            let final_path = progressive_final_path(&base_path);
+            let budget = config
+                .progressive_budget_bytes
+                .unwrap_or(DEFAULT_PROGRESSIVE_BUDGET_BYTES);
+            match ProgressiveSink::start(final_path, &streams, budget) {
+                Ok(sink) => Some(sink),
+                Err(error) => {
+                    tracing::warn!(%error, "Progressive MP4 sink unavailable; fragments will be remuxed at stop");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let segment_tx = SegmentSender::default();
         let mux = SegmentMux {
             inline_video: None,
             output,
+            progressive,
             frames_since_segment_scan: 0,
             bookkeeping: Bookkeeping::Inline(SegmentLedger {
                 base_path: base_path.clone(),
@@ -1478,6 +1510,43 @@ impl SegmentMux {
         bookkeeping_limit: Duration,
         lost: u64,
     ) -> Result<(), FinishError> {
+        let result = self.finish_dash(flush_result, bookkeeping_limit, lost);
+        match result {
+            Ok(()) => {
+                if let Some(sink) = self.progressive.take() {
+                    let path = sink.final_path().to_path_buf();
+                    match sink.finish() {
+                        Ok(report) => tracing::info!(
+                            path = %path.display(),
+                            bytes = report.bytes,
+                            packets = report.packets,
+                            duration_us = report.duration_us,
+                            "Progressive MP4 finalized during stop"
+                        ),
+                        Err(error) => tracing::warn!(
+                            path = %path.display(),
+                            %error,
+                            "Progressive MP4 sink did not finalize; stop will remux fragments"
+                        ),
+                    }
+                }
+            }
+            Err(error) => {
+                if let Some(sink) = self.progressive.take() {
+                    sink.abort();
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_dash(
+        &mut self,
+        flush_result: Result<(), ffmpeg::Error>,
+        bookkeeping_limit: Duration,
+        lost: u64,
+    ) -> Result<(), FinishError> {
         let trailer_result = self.output.write_trailer().inspect_err(|error| {
             tracing::warn!(%error, "Video trailer publication failed");
         });
@@ -1511,6 +1580,14 @@ impl SegmentMux {
             .inspect_err(|_| ledger.write_in_progress_manifest())?;
 
         Ok(())
+    }
+}
+
+impl Drop for SegmentMux {
+    fn drop(&mut self) {
+        if let Some(sink) = self.progressive.take() {
+            sink.abort();
+        }
     }
 }
 
@@ -4554,5 +4631,198 @@ mod tests {
         let mut probe = SinkProbe::new(&mut rejecting);
         assert!(probe.write_packet(ffmpeg::Packet::copy(b"no")).is_err());
         assert!(probe.failed);
+    }
+}
+
+#[cfg(test)]
+mod progressive_tests {
+    use super::*;
+    use crate::mux::progressive_sink::{
+        progressive_final_path, progressive_marker_path, progressive_part_path, read_ready_marker,
+    };
+    use ffmpeg::{codec as avcodec, frame};
+
+    fn info() -> VideoInfo {
+        VideoInfo {
+            pixel_format: cap_media_info::Pixel::NV12,
+            width: 320,
+            height: 240,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        }
+    }
+
+    fn make_frame(index: u32) -> frame::Video {
+        let mut frame = frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+        let luma = frame.data_mut(0);
+        for (position, byte) in luma.iter_mut().enumerate() {
+            *byte = ((position as u32 / 17 + index * 13) % 251) as u8;
+        }
+        frame.data_mut(1).fill((64 + index % 128) as u8);
+        frame
+    }
+
+    fn frame_hashes(path: &Path) -> (Vec<f64>, Vec<(u32, u32, u64)>) {
+        let mut input = format::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let time_base = f64::from(stream.time_base());
+        let context = avcodec::Context::from_parameters(stream.parameters()).unwrap();
+        let mut decoder = context.decoder().video().unwrap();
+        let mut frame = frame::Video::empty();
+        let mut pts = Vec::new();
+        let mut hashes = Vec::new();
+        let mut hash_frame = |frame: &frame::Video| {
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for plane in 0..frame.planes() {
+                for byte in frame.data(plane) {
+                    hash ^= u64::from(*byte);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            if let Some(value) = frame.pts() {
+                pts.push(value as f64 * time_base);
+            }
+            hashes.push((frame.width(), frame.height(), hash));
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() != stream_index {
+                continue;
+            }
+            decoder.send_packet(&packet).unwrap();
+            while decoder.receive_frame(&mut frame).is_ok() {
+                hash_frame(&frame);
+            }
+        }
+        decoder.send_eof().unwrap();
+        while decoder.receive_frame(&mut frame).is_ok() {
+            hash_frame(&frame);
+        }
+        (pts, hashes)
+    }
+
+    fn record_progressive(
+        directory: &Path,
+        write_behind: bool,
+        budget: Option<usize>,
+        frames: u32,
+    ) -> (PathBuf, PathBuf) {
+        let base_path = directory.join("display");
+        let mut encoder = SegmentedVideoEncoder::init_with_options(
+            base_path.clone(),
+            info(),
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_secs(2),
+                progressive_output: true,
+                progressive_budget_bytes: budget,
+                ..Default::default()
+            },
+            true,
+            write_behind,
+            Some(&["libx264"]),
+        )
+        .unwrap();
+        for index in 0..frames {
+            encoder
+                .queue_frame(
+                    make_frame(index),
+                    Duration::from_nanos(u64::from(index) * 33_333_333),
+                )
+                .unwrap();
+        }
+        encoder.finish().unwrap();
+        (base_path.clone(), progressive_final_path(&base_path))
+    }
+
+    #[test]
+    fn progressive_output_matches_fragment_remux_and_is_finalized_at_stop() {
+        ffmpeg::init().unwrap();
+        for write_behind in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let frames = 120;
+            let (base_path, display_mp4) =
+                record_progressive(directory.path(), write_behind, None, frames);
+            assert!(display_mp4.is_file());
+            assert!(!progressive_part_path(&display_mp4).exists());
+            let marker = read_ready_marker(&display_mp4).expect("ready marker");
+            assert_eq!(marker.bytes, std::fs::metadata(&display_mp4).unwrap().len());
+            assert_eq!(marker.packets, u64::from(frames));
+            assert!(
+                !progressive_marker_path(&display_mp4)
+                    .with_extension("json.tmp")
+                    .exists()
+            );
+
+            let mut fragments: Vec<PathBuf> = std::fs::read_dir(&base_path)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+                .collect();
+            fragments.sort();
+            assert!(
+                fragments.len() >= 2,
+                "expected multiple fragments, got {}",
+                fragments.len()
+            );
+            let reference = directory.path().join("reference.mp4");
+            crate::remux::concatenate_m4s_segments_with_init(
+                &base_path.join(INIT_SEGMENT_NAME),
+                &fragments,
+                &reference,
+            )
+            .unwrap();
+
+            let (pts, frames_out) = frame_hashes(&display_mp4);
+            let (reference_pts, reference_frames) = frame_hashes(&reference);
+            assert_eq!(
+                frames_out.len(),
+                frames as usize,
+                "write_behind={write_behind}"
+            );
+            assert_eq!(frames_out, reference_frames);
+            assert_eq!(pts.len(), reference_pts.len());
+            for (left, right) in pts.iter().zip(&reference_pts) {
+                assert!((left - right).abs() < 1e-3, "{left} vs {right}");
+            }
+            let duration = crate::remux::get_media_duration(&display_mp4).unwrap();
+            let reference_duration = crate::remux::get_media_duration(&reference).unwrap();
+            assert!(duration.as_secs_f64() > 2.0);
+            assert!(
+                (duration.as_secs_f64() - reference_duration.as_secs_f64()).abs() < 0.05,
+                "{duration:?} vs {reference_duration:?}"
+            );
+            assert!(crate::remux::probe_video_can_decode(&display_mp4).unwrap());
+            crate::remux::probe_video_seek_points(&display_mp4, 8).unwrap();
+        }
+    }
+
+    #[test]
+    fn stalled_progressive_sink_leaves_fragments_for_remux_without_failing_recording() {
+        ffmpeg::init().unwrap();
+        for write_behind in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (base_path, display_mp4) =
+                record_progressive(directory.path(), write_behind, Some(1), 45);
+            assert!(!display_mp4.exists());
+            assert!(!progressive_part_path(&display_mp4).exists());
+            assert!(read_ready_marker(&display_mp4).is_none());
+            let mut fragments: Vec<PathBuf> = std::fs::read_dir(&base_path)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+                .collect();
+            fragments.sort();
+            assert!(!fragments.is_empty());
+            let reference = directory.path().join("reference.mp4");
+            crate::remux::concatenate_m4s_segments_with_init(
+                &base_path.join(INIT_SEGMENT_NAME),
+                &fragments,
+                &reference,
+            )
+            .unwrap();
+            assert!(crate::remux::probe_video_can_decode(&reference).unwrap());
+        }
     }
 }

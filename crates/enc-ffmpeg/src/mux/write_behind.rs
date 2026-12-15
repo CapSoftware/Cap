@@ -79,6 +79,8 @@ pub(crate) trait MuxTarget: Send + 'static {
 
     fn packet_written(&mut self) {}
 
+    fn tap_packet(&mut self, _packet: &Packet) {}
+
     fn inline_write_failed(&mut self) {}
 
     /// The marker to raise around this target's writes, when someone waits
@@ -295,6 +297,7 @@ impl<M: MuxTarget> PacketSink for MuxSink<M> {
     fn write_packet(&mut self, packet: Packet) -> Result<(), ffmpeg::Error> {
         match self {
             Self::Direct(target) => {
+                target.tap_packet(&packet);
                 #[cfg(windows)]
                 if let Some(call) = target.storage_call() {
                     call.set(true);
@@ -783,6 +786,7 @@ fn run_writer<M: MuxTarget>(shared: &Shared<M>, label: &'static str) {
             if shared.abandoned.load(Ordering::Acquire) {
                 None
             } else {
+                target.tap_packet(&packet);
                 let result = packet.write_interleaved(target.output_mut());
                 if !shared.abandoned.load(Ordering::Acquire) {
                     target.packet_written();

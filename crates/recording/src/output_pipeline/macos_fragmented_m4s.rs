@@ -627,6 +627,8 @@ impl MacOSFragmentedM4SMuxer {
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: true,
             video_encoder: self.video_encoder,
+            progressive_output: self.timed_fragments,
+            ..Default::default()
         };
 
         let mut encoder = SegmentedVideoEncoder::init_write_behind(
