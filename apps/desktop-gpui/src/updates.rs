@@ -730,15 +730,30 @@ fn shown_reason(reason: String) -> String {
     }
 }
 
+fn download_ready(version: Version, manual: bool, cx: &mut App) {
+    set_status(UpdateStatus::Ready { version }, cx);
+    match cx.global::<UpdateScheduler>().download_policy {
+        UpdateDownloadPolicy::AutoInstall if !manual => automatic::schedule(cx),
+        UpdateDownloadPolicy::Never if !manual => {}
+        _ => prompt_restart(cx),
+    }
+}
+
+fn quiet_failure(manual: bool, cx: &App) -> bool {
+    !manual
+        && matches!(
+            cx.global::<UpdateScheduler>().download_policy,
+            UpdateDownloadPolicy::AutoInstall | UpdateDownloadPolicy::Never
+        )
+}
+
 fn start_download(release: Release, manual: bool, cx: &mut App) {
-    let quiet = !manual
-        && cx.global::<UpdateScheduler>().download_policy == UpdateDownloadPolicy::AutoInstall;
     let kind = match installer::update_platform()
         .and_then(|platform| ArtifactKind::for_platform(&platform))
     {
         Ok(kind) => kind,
         Err(error) => {
-            update_failed(&shown_reason(error), quiet, cx);
+            update_failed(&shown_reason(error), quiet_failure(manual, cx), cx);
             return;
         }
     };
@@ -806,17 +821,11 @@ fn start_download(release: Release, manual: bool, cx: &mut App) {
                     tracing::info!(%version, path = %package.display(), "update downloaded and verified");
                     cx.global_mut::<UpdateScheduler>().staged =
                         Some(StagedUpdate { kind, package, signature });
-                    set_status(UpdateStatus::Ready { version }, cx);
-                    let policy = cx.global::<UpdateScheduler>().download_policy;
-                    if !manual && policy == UpdateDownloadPolicy::AutoInstall {
-                        automatic::schedule(cx);
-                    } else if manual || (!quiet && policy != UpdateDownloadPolicy::Never) {
-                        prompt_restart(cx);
-                    }
+                    download_ready(version, manual, cx);
                 }
                 Err(error) => {
                     tracing::warn!(%version, "update download failed: {error}");
-                    update_failed(&tr::dialog::update::download_failed(&version, error), quiet, cx);
+                    update_failed(&tr::dialog::update::download_failed(&version, error), quiet_failure(manual, cx), cx);
                 }
             }
         });
@@ -1278,6 +1287,43 @@ mod tests {
             );
             assert_eq!(next_check_delay(channel, UpdateDownloadPolicy::Never), None);
         }
+    }
+
+    #[gpui::test]
+    fn changing_policy_during_download_uses_the_new_policy_when_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            schedule_startup_check(cx);
+            let _capture = crate::screenshot::CaptureActivity::begin(cx);
+            for policy in [UpdateDownloadPolicy::Never, UpdateDownloadPolicy::Auto] {
+                update_download_policy_changed(UpdateDownloadPolicy::AutoInstall, cx);
+                let version = Version::new(8, 1, 2);
+                set_status(
+                    UpdateStatus::Downloading {
+                        version: version.clone(),
+                        fraction: Some(0.5),
+                    },
+                    cx,
+                );
+                update_download_policy_changed(policy, cx);
+                download_ready(version, false, cx);
+                let scheduler = cx.global::<UpdateScheduler>();
+                assert!(scheduler.automatic_install.is_none());
+                assert_eq!(
+                    matches!(scheduler.restart_prompt.prompt, RestartPrompt::Waiting(_)),
+                    policy == UpdateDownloadPolicy::Auto
+                );
+                assert_eq!(
+                    quiet_failure(false, cx),
+                    policy == UpdateDownloadPolicy::Never
+                );
+                assert!(!quiet_failure(true, cx));
+            }
+        });
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[gpui::test]
