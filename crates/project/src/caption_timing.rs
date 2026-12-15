@@ -813,6 +813,44 @@ mod tests {
     }
 
     #[test]
+    fn resync_after_a_cut_reuses_storage_but_not_the_removed_caption_style() {
+        let mut project = project(true, 1.0, 2.0);
+        let source = &mut project.captions.as_mut().unwrap().segments;
+        source.push(CaptionSegment {
+            id: "second".into(),
+            start: 8.0,
+            end: 9.0,
+            text: "bye".into(),
+            words: vec![CaptionWord {
+                text: "bye".into(),
+                start: 8.0,
+                end: 9.0,
+            }],
+            recording_clip: None,
+        });
+        synchronize_captions(&mut project, &[10.0]);
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.caption_segments[0].color_override = Some("#123456".into());
+        timeline.caption_segments[1].color_override = Some("#abcdef".into());
+        let first_buffer = timeline.caption_segments[0].words.as_ptr();
+        timeline.segments.remove(0);
+        let source = &project.captions.as_ref().unwrap().segments;
+        let expected = derive_caption_track_segments(source, timeline, &[10.0]);
+
+        synchronize_captions(&mut project, &[10.0]);
+
+        let track = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].words.as_ptr(), first_buffer);
+        assert_eq!(track[0].id, "second");
+        assert_eq!(track[0].color_override.as_deref(), Some("#abcdef"));
+        assert_eq!(
+            serde_json::to_vec(track).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
+
+    #[test]
     fn legacy_caption_migration_accounts_for_fullscreen_holds() {
         let mut project = project(false, 9.0, 10.0);
         project.timeline.as_mut().unwrap().text_segments.push(
