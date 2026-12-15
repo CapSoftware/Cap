@@ -24,7 +24,7 @@ index 268fa89..920ebe2 100644
      }
  
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 44e26fc..0afde3b 100644
+index 44e26fc..848b45f 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -43,6 +43,49 @@ use std::{
@@ -196,7 +196,7 @@ index 44e26fc..0afde3b 100644
 +                    rb.x.spring = None;
 +                } else if rb.is_springing() {
 +                    let config = crate::rubber_band_config();
-+                    let now = std::time::Instant::now();
++                    let now = crate::rubber_band_now();
 +                    let mut keep_animating = false;
 +
 +                    if let Some((x_val, x_active)) =
@@ -305,7 +305,7 @@ index 44e26fc..0afde3b 100644
 +                                rb.chain_to_parent_y = None;
 +                            }
 +                            let config = crate::rubber_band_config();
-+                            let now = std::time::Instant::now();
++                            let now = crate::rubber_band_now();
 +                            let (sx, sy) = rb.start_springs(now, &config);
 +                            if gesture_ended {
 +                                if sx {
@@ -400,7 +400,7 @@ index 44e26fc..0afde3b 100644
 +                            rb.reset_motion();
 +                        }
 +                        let config = crate::rubber_band_config();
-+                        let now = std::time::Instant::now();
++                        let now = crate::rubber_band_now();
 +                        let dt = rb
 +                            .last_event_at
 +                            .map(|last| now.saturating_duration_since(last).as_secs_f32())
@@ -719,16 +719,30 @@ index 1feee49..1c95a05 100644
  impl Sealed for ScrollWheelEvent {}
 diff --git a/crates/gpui/src/rubber_band.rs b/crates/gpui/src/rubber_band.rs
 new file mode 100644
-index 0000000..816ec7f
+index 0000000..890dcc5
 --- /dev/null
 +++ b/crates/gpui/src/rubber_band.rs
-@@ -0,0 +1,1577 @@
+@@ -0,0 +1,1620 @@
 +use std::f32::consts::PI;
 +#[cfg(feature = "scroll-rubber-banding-tuning")]
 +use std::sync::RwLock;
 +use std::time::Instant;
 +
 +use crate::{Pixels, Point, Size};
++
++#[cfg(test)]
++thread_local! {
++    static TEST_CLOCK_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
++}
++
++#[inline]
++pub(crate) fn rubber_band_now() -> Instant {
++    #[cfg(test)]
++    if let Some(now) = TEST_CLOCK_NOW.get() {
++        return now;
++    }
++    Instant::now()
++}
 +
 +/// Controls whether a scrollable container bounces past its scroll bounds and
 +/// whether scroll gestures chain to scrollable ancestors.
@@ -2183,6 +2197,26 @@ index 0000000..816ec7f
 +            }
 +        }
 +
++        struct TestClock(Instant);
++        impl TestClock {
++            fn start() -> Self {
++                let now = Instant::now();
++                TEST_CLOCK_NOW.set(Some(now));
++                Self(now)
++            }
++            fn advance(&mut self, delta: Duration) {
++                self.0 += delta;
++                TEST_CLOCK_NOW.set(Some(self.0));
++            }
++        }
++        impl Drop for TestClock {
++            fn drop(&mut self) {
++                TEST_CLOCK_NOW.set(None);
++            }
++        }
++
++        let mut clock = TestClock::start();
++
 +        let (view, cx) = cx.add_window_view(|_, _| SmallScrollBox {
 +            scroll: ScrollHandle::new(),
 +        });
@@ -2212,13 +2246,22 @@ index 0000000..816ec7f
 +            momentum_phase: ScrollPhase::None,
 +        });
 +
-+        std::thread::sleep(Duration::from_millis(80));
++        clock.advance(Duration::from_millis(80));
 +        view.update(cx, |_, cx| cx.notify());
 +        cx.run_until_parked();
 +        let after_y = view.read_with(cx, |v, _| f32::from(v.scroll.offset().y));
 +        assert!(
 +            after_y < stretched_y,
 +            "spring must start and pull back even when Ended fires outside hitbox: stretched={stretched_y}, after={after_y}"
++        );
++
++        clock.advance(Duration::from_secs(2));
++        view.update(cx, |_, cx| cx.notify());
++        cx.run_until_parked();
++        let settled_y = view.read_with(cx, |v, _| f32::from(v.scroll.offset().y));
++        assert!(
++            settled_y.abs() < 0.01,
++            "spring must settle back to 0.0, got {settled_y}"
 +        );
 +    }
 +
