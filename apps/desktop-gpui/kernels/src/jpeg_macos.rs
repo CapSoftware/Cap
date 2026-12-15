@@ -129,7 +129,7 @@ struct CfGuard(CFTypeRef);
 
 impl CfGuard {
     fn new(ptr: CFTypeRef) -> Option<Self> {
-        (!ptr.is_null()).then_some(Self(ptr))
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 
     fn as_ptr(&self) -> CFTypeRef {
@@ -147,7 +147,7 @@ struct ColorSpaceGuard(CGColorSpaceRef);
 
 impl ColorSpaceGuard {
     fn new(ptr: CGColorSpaceRef) -> Option<Self> {
-        (!ptr.is_null()).then_some(Self(ptr))
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 }
 
@@ -161,7 +161,7 @@ struct DataProviderGuard(CGDataProviderRef);
 
 impl DataProviderGuard {
     fn new(ptr: CGDataProviderRef) -> Option<Self> {
-        (!ptr.is_null()).then_some(Self(ptr))
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 }
 
@@ -175,7 +175,7 @@ struct ImageGuard(CGImageRef);
 
 impl ImageGuard {
     fn new(ptr: CGImageRef) -> Option<Self> {
-        (!ptr.is_null()).then_some(Self(ptr))
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 }
 
@@ -403,5 +403,13 @@ mod tests {
         assert!(encode_rgba_skip_alpha(&[0u8; 4], 2, 2, 90).is_none());
         assert!(encode_rgb(&[], 0, 10, 90).is_none());
         assert!(encode_rgb(&[0u8; 3], 2, 2, 90).is_none());
+    }
+
+    #[test]
+    fn null_guard_constructors_return_none_without_releasing() {
+        assert!(CfGuard::new(ptr::null()).is_none());
+        assert!(ColorSpaceGuard::new(ptr::null()).is_none());
+        assert!(DataProviderGuard::new(ptr::null()).is_none());
+        assert!(ImageGuard::new(ptr::null()).is_none());
     }
 }
