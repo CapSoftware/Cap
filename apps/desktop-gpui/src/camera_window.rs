@@ -538,28 +538,26 @@ mod frame {
     ///
     /// Mirroring is a second hardware pass: the conversion lands in a single
     /// scratch buffer and a `VTPixelRotationSession` with
-    /// `FlipHorizontalOrientation` flips it into the ring. Both passes are
+    /// `FlipHorizontalOrientation` flips it into the destination. Both passes are
     /// synchronous, so the unflipped scratch is never painted and one buffer
     /// covers it. This is the preview-only mirror the Tauri bubble has --
     /// its shader flips the sampling UV (`camera.wgsl:97-100`), its legacy
     /// page flips the canvas with `scaleX(-1)` (`camera.tsx:869`), and
     /// neither touches the recorded camera track.
     ///
-    /// The fixed rings keep a buffer alive while gpui's scene still references
-    /// the previous one. Conversion runs on the `camera-preview-convert`
-    /// thread, so besides the painted frame and the previous scene's, one
-    /// converted frame can wait for the main thread, one can sit with the blur
-    /// worker, and one is being written: six slots cover all of them.
+    /// Raw previews can return a buffer to Core Video as soon as the scene
+    /// and its in-flight Metal textures release it. The blur worker caches
+    /// imported textures by pixel-buffer address, so it still needs a fixed
+    /// ring of IOSurfaces for the lifetime of each generation.
     pub struct FrameConverter {
         session: arc::R<vt::PixelTransferSession>,
         /// `None` when unmirrored, or when the rotation session could not be
         /// created (the preview then degrades to unmirrored, logged once).
         flip_session: Option<FlipSession>,
-        ring: Vec<arc::R<cv::PixelBuf>>,
+        outputs: OutputBuffers,
         scratch: Option<arc::R<cv::PixelBuf>>,
-        next: usize,
         src_dims: (usize, usize),
-        dst_dims: (usize, usize),
+        blur_dims: Option<(usize, usize)>,
         mirrored: bool,
         generation: u64,
     }
@@ -569,21 +567,95 @@ mod frame {
 
     const RING_SIZE: usize = 6;
 
+    enum OutputBuffers {
+        Preview {
+            pool: arc::R<cv::PixelBufPool>,
+            limit: arc::R<cf::Dictionary>,
+        },
+        Ring {
+            buffers: Vec<arc::R<cv::PixelBuf>>,
+            next: usize,
+        },
+    }
+
+    impl OutputBuffers {
+        fn preview(width: usize, height: usize) -> Option<Self> {
+            let mut attrs = surface_attributes()?;
+            attrs.insert(
+                cv::pixel_buffer::keys::width(),
+                &cf::Number::from_usize(width),
+            );
+            attrs.insert(
+                cv::pixel_buffer::keys::height(),
+                &cf::Number::from_usize(height),
+            );
+            attrs.insert(
+                cv::pixel_buffer::keys::pixel_format(),
+                &cv::PixelFormat::_32_BGRA.to_cf_number(),
+            );
+            let mut pool = None;
+            // Check CVReturn directly. The pinned cidre converts errors to a
+            // Result via transmute, which can abort on a negative status.
+            // SAFETY: Core Video writes a retained pool to this local output.
+            let status =
+                unsafe { cv::PixelBufPool::create_in(None, Some(&attrs), &mut pool, None) };
+            if status.is_err() {
+                return None;
+            }
+            let pool = pool?;
+            let limit = cf::Dictionary::with_keys_values(
+                &[cv::pixel_buffer_pool::aux_attr_keys::allocation_threashold()],
+                &[&cf::Number::from_usize(RING_SIZE)],
+            )?;
+            let mut buffers = Self::Preview { pool, limit };
+            // Pool creation alone does not verify it can issue an IOSurface.
+            buffers.acquire()?;
+            Some(buffers)
+        }
+
+        fn acquire(&mut self) -> Option<arc::R<cv::PixelBuf>> {
+            match self {
+                Self::Preview { pool, limit } => {
+                    let mut buffer = None;
+                    // SAFETY: the pool and limit outlive the call. The local
+                    // output receives a retained buffer on success.
+                    let status = unsafe {
+                        pool.create_pixel_buf_with_aux_attributes_in(None, Some(limit), &mut buffer)
+                    };
+                    // At the limit, skip this preview frame and retry on the next.
+                    if status.is_err() {
+                        return None;
+                    }
+                    buffer.filter(|buffer| buffer.io_surf().is_some())
+                }
+                Self::Ring { buffers, next } => {
+                    let buffer = buffers[*next].clone();
+                    *next = (*next + 1) % buffers.len();
+                    Some(buffer)
+                }
+            }
+        }
+    }
+
+    fn surface_attributes() -> Option<arc::R<cf::DictionaryMut>> {
+        let mut attrs = cf::DictionaryMut::with_capacity_in(None, 5)?;
+        attrs.insert(
+            cv::pixel_buffer::keys::io_surf_props(),
+            &cf::Dictionary::new(),
+        );
+        attrs.insert(
+            cv::pixel_buffer::keys::metal_compatibility(),
+            cf::Boolean::value_true(),
+        );
+        Some(attrs)
+    }
+
     fn bgra_buffers(
         count: usize,
         width: usize,
         height: usize,
     ) -> Option<Vec<arc::R<cv::PixelBuf>>> {
-        let io_surface_properties = cf::Dictionary::new();
-        let keys: [&cf::Type; 2] = [
-            cv::pixel_buffer::keys::io_surf_props().as_ref(),
-            cv::pixel_buffer::keys::metal_compatibility().as_ref(),
-        ];
-        let values: [&cf::Type; 2] = [
-            io_surface_properties.as_ref(),
-            cf::Boolean::value_true().as_ref(),
-        ];
-        let attrs = cf::Dictionary::with_keys_values(&keys, &values)?;
+        let attrs = surface_attributes()?;
         (0..count)
             .map(|_| {
                 cv::PixelBuf::new(width, height, cv::PixelFormat::_32_BGRA, Some(&attrs))
@@ -610,7 +682,7 @@ mod frame {
     impl FrameConverter {
         fn new(
             src_dims: (usize, usize),
-            dst_dims: (usize, usize),
+            blur_dims: Option<(usize, usize)>,
             mirrored: bool,
             generation: u64,
         ) -> Option<Self> {
@@ -629,9 +701,19 @@ mod frame {
                 None
             };
 
-            let ring = bgra_buffers(RING_SIZE, dst_dims.0, dst_dims.1)?;
+            let (width, height) = blur_dims.unwrap_or(src_dims);
+            let outputs = if blur_dims.is_none()
+                && let Some(pool) = OutputBuffers::preview(width, height)
+            {
+                pool
+            } else {
+                OutputBuffers::Ring {
+                    buffers: bgra_buffers(RING_SIZE, width, height)?,
+                    next: 0,
+                }
+            };
             let scratch = if flip_session.is_some() {
-                Some(bgra_buffers(1, dst_dims.0, dst_dims.1)?.pop()?)
+                Some(bgra_buffers(1, width, height)?.pop()?)
             } else {
                 None
             };
@@ -639,11 +721,10 @@ mod frame {
             Some(Self {
                 session,
                 flip_session,
-                ring,
+                outputs,
                 scratch,
-                next: 0,
                 src_dims,
-                dst_dims,
+                blur_dims,
                 mirrored,
                 generation,
             })
@@ -651,8 +732,8 @@ mod frame {
 
         /// The frame as a BGRA IOSurface-backed pixel buffer, downscaled to
         /// fit `max_dims` when given and horizontally flipped when
-        /// `mirrored`. Recreates the rings when the camera's frame size, the
-        /// target size or the mirror toggle changes, or when `force_rebuild`
+        /// `mirrored`. Recreates the outputs when the camera's frame size, the
+        /// blur target or the mirror toggle changes, or when `force_rebuild`
         /// asks for a fresh rotation session (keeping the generation count
         /// rising so no earlier ring can alias a new one).
         pub fn convert(
@@ -664,20 +745,20 @@ mod frame {
         ) -> Option<Converted> {
             let src = frame.sample_buf.image_buf()?;
             let src_dims = (src.width(), src.height());
-            let dst_dims = max_dims.map_or(src_dims, |max| fit_within(src_dims, max));
+            let blur_dims = max_dims.map(|max| fit_within(src_dims, max));
             if force_rebuild
                 || this.as_ref().is_none_or(|converter| {
                     converter.src_dims != src_dims
-                        || converter.dst_dims != dst_dims
+                        || converter.blur_dims != blur_dims
                         || converter.mirrored != mirrored
                 })
             {
                 let generation = this.as_ref().map_or(0, |c| c.generation + 1);
-                *this = Self::new(src_dims, dst_dims, mirrored, generation);
+                *this = Some(Self::new(src_dims, blur_dims, mirrored, generation)?);
             }
             let converter = this.as_mut()?;
 
-            let mut out = converter.ring[converter.next].clone();
+            let mut out = converter.outputs.acquire()?;
             let flipped = match (&converter.flip_session, &converter.scratch) {
                 (Some(flip), Some(scratch)) => {
                     converter.session.transfer(src, scratch).ok()?;
@@ -694,13 +775,98 @@ mod frame {
                 converter.scratch = None;
                 converter.session.transfer(src, &out).ok()?;
             }
-            converter.next = (converter.next + 1) % RING_SIZE;
             Some(Converted {
                 buffer: out,
-                dims: converter.dst_dims,
+                dims: converter.blur_dims.unwrap_or(converter.src_dims),
                 generation: converter.generation,
                 mirrored: converter.flip_session.is_some(),
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn preview_pool_never_recycles_held_buffers_or_exceeds_the_limit() {
+            let mut outputs = OutputBuffers::preview(320, 180).unwrap();
+            let mut held: Vec<_> = (0..RING_SIZE).map(|_| outputs.acquire().unwrap()).collect();
+            let ids: std::collections::HashSet<_> = held
+                .iter()
+                .map(|buffer| buffer.io_surf().unwrap().id())
+                .collect();
+            assert_eq!(ids.len(), RING_SIZE);
+            assert!(outputs.acquire().is_none());
+            drop(held.pop());
+            let next = outputs.acquire().unwrap();
+            assert!(
+                held.iter()
+                    .all(|other| other.io_surf().unwrap().id() != next.io_surf().unwrap().id())
+            );
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn in_flight_metal_textures_keep_preview_surfaces_out_of_the_pool() {
+            use cidre::mtl;
+            let device = mtl::Device::sys_default().unwrap();
+            let cache = cv::MetalTextureCache::create(None, &device, None).unwrap();
+            let mut outputs = OutputBuffers::preview(320, 180).unwrap();
+            let mut textures: Vec<_> = (0..RING_SIZE)
+                .map(|_| {
+                    let buffer = outputs.acquire().unwrap();
+                    cache
+                        .texture(&buffer, None, mtl::PixelFormat::Bgra8UNorm, 320, 180, 0)
+                        .unwrap()
+                })
+                .collect();
+            assert!(outputs.acquire().is_none());
+            drop(textures.pop());
+            assert!(outputs.acquire().is_some());
+        }
+
+        #[test]
+        fn unscaled_blur_still_gets_a_fresh_ring_generation() {
+            use cidre::cm;
+            let pixels = bgra_buffers(1, 320, 180).unwrap().pop().unwrap();
+            let format = cm::VideoFormatDesc::with_image_buf(&pixels).unwrap();
+            let timing = cm::SampleTimingInfo {
+                duration: cm::Time::new(1, 30),
+                pts: cm::Time::new(0, 30),
+                dts: cm::Time::invalid(),
+            };
+            let frame = cap_recording::NativeCameraFrame {
+                sample_buf: cm::SampleBuf::with_image_buf(
+                    &pixels,
+                    true,
+                    None,
+                    std::ptr::null(),
+                    &format,
+                    &timing,
+                )
+                .unwrap(),
+                timestamp: cap_timestamp::Timestamp::Instant(std::time::Instant::now()),
+            };
+            let mut converter = None;
+            for (target, expected) in [
+                (None, 0),
+                (Some((1280, 720)), 1),
+                (Some((1280, 720)), 1),
+                (None, 2),
+            ] {
+                let output =
+                    FrameConverter::convert(&mut converter, &frame, target, false, false).unwrap();
+                assert_eq!(output.dims, (320, 180));
+                assert_eq!(output.generation, expected);
+                assert_eq!(
+                    matches!(
+                        converter.as_ref().unwrap().outputs,
+                        OutputBuffers::Ring { .. }
+                    ),
+                    target.is_some()
+                );
+            }
         }
     }
 }
@@ -1771,7 +1937,7 @@ fn run_preview_conversion(
             force_rebuild,
         );
         // Blocks while the main thread still holds the previous result, so the
-        // ring never gets more than one frame ahead of what it painted.
+        // converter never gets more than one frame ahead of what it painted.
         if converted.send((result, settings)).is_err() {
             return;
         }
