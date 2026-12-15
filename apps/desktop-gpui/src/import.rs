@@ -4929,9 +4929,37 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn hardware_videotoolbox_available() -> bool {
+        let Some(codec) = avcodec::encoder::find_by_name("h264_videotoolbox") else {
+            return false;
+        };
+        let Ok(mut encoder) = avcodec::Context::new_with_codec(codec).encoder().video() else {
+            return false;
+        };
+        encoder.set_width(320);
+        encoder.set_height(180);
+        encoder.set_format(avformat::Pixel::NV12);
+        encoder.set_time_base((1, 30));
+        encoder.set_frame_rate(Some((30, 1)));
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("allow_sw", "0");
+        encoder.open_as_with(codec, options).is_ok()
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn videotoolbox_import_uses_offline_unthrottled_session() {
         ffmpeg::init().unwrap();
+        let require_vt = std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_some();
+        let hw_available = hardware_videotoolbox_available();
+        assert!(
+            hw_available || !require_vt,
+            "h264_videotoolbox hardware is required but unavailable"
+        );
+        if !hw_available {
+            return;
+        }
+
         let root = temp_dir("vt-import-opts");
         let path = root.join("display.mp4");
         let mut output = avformat::output(&path).unwrap();
@@ -4950,24 +4978,23 @@ mod tests {
             .codec()
             .map(|codec| codec.name().to_string())
             .unwrap_or_default();
-        if codec_name == "h264_videotoolbox" {
-            let mut realtime = -1;
-            let (rc_max_rate, gop_size) = unsafe {
-                let context = encoder.encoder.as_ptr();
-                assert!(
-                    ffmpeg::ffi::av_opt_get_int(
-                        (*context).priv_data,
-                        c"realtime".as_ptr(),
-                        0,
-                        &mut realtime
-                    ) >= 0
-                );
-                ((*context).rc_max_rate, (*context).gop_size)
-            };
-            assert_eq!(realtime, 0);
-            assert_eq!(rc_max_rate, 0);
-            assert_eq!(gop_size, (KEYFRAME_INTERVAL_SECS * 60) as i32);
-        }
+        assert_eq!(codec_name, "h264_videotoolbox");
+        let mut realtime = -1;
+        let (rc_max_rate, gop_size) = unsafe {
+            let context = encoder.encoder.as_ptr();
+            assert!(
+                ffmpeg::ffi::av_opt_get_int(
+                    (*context).priv_data,
+                    c"realtime".as_ptr(),
+                    0,
+                    &mut realtime
+                ) >= 0
+            );
+            ((*context).rc_max_rate, (*context).gop_size)
+        };
+        assert_eq!(realtime, 0);
+        assert_eq!(rc_max_rate, 0);
+        assert_eq!(gop_size, (KEYFRAME_INTERVAL_SECS * 60) as i32);
         drop(encoder);
         drop(output);
         std::fs::remove_dir_all(root).unwrap();
