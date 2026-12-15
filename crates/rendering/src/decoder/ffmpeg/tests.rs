@@ -93,33 +93,210 @@ pub(super) fn with_software_decoder<const CACHE_BYTES: usize>(
     fps: u32,
     check: impl FnOnce(&dyn Fn(u32) -> DecodedFrame),
 ) {
-    let (sender, receiver) = mpsc::channel();
-    let (ready_tx, ready_rx) = oneshot::channel();
-    let worker = std::thread::spawn(move || {
-        FfmpegDecoder::run::<CACHE_BYTES>(
-            "scrub-test",
-            DecoderInput::Ordinary(path),
+    let decoder = ScriptedDecoder::spawn::<CACHE_BYTES>(path, fps);
+    check(&|number| decoder.read(number));
+}
+
+struct ScriptedDecoder {
+    sender: Option<mpsc::Sender<VideoDecoderMessage>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    fps: u32,
+}
+
+impl ScriptedDecoder {
+    fn spawn<const CACHE_BYTES: usize>(path: PathBuf, fps: u32) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let worker = std::thread::spawn(move || {
+            FfmpegDecoder::run::<CACHE_BYTES>(
+                "scrub-test",
+                DecoderInput::Ordinary(path),
+                fps,
+                receiver,
+                ready_tx,
+                false,
+                None,
+            );
+        });
+        ready_rx.blocking_recv().unwrap().unwrap();
+        Self {
+            sender: Some(sender),
+            worker: Some(worker),
             fps,
-            receiver,
-            ready_tx,
-            false,
-            None,
-        );
-    });
-    ready_rx.blocking_recv().unwrap().unwrap();
-    check(&|number| {
+        }
+    }
+
+    fn start(&self, number: u32) -> oneshot::Receiver<DecodedFrame> {
         let (reply, result) = oneshot::channel();
-        sender
+        self.sender
+            .as_ref()
+            .unwrap()
             .send(VideoDecoderMessage::GetFrame(
-                number as f32 / fps as f32,
+                number as f32 / self.fps as f32,
                 crate::decoder::FrameRequest::new(0),
                 reply,
             ))
             .unwrap();
-        result.blocking_recv().unwrap()
-    });
-    drop(sender);
-    worker.join().unwrap();
+        result
+    }
+
+    fn read(&self, number: u32) -> DecodedFrame {
+        self.start(number).blocking_recv().unwrap()
+    }
+}
+
+impl Drop for ScriptedDecoder {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            worker.join().unwrap();
+        }
+    }
+}
+
+fn scripted_series(length: i64, gop: i64) -> cap_video_decode::scripted::Registration {
+    use cap_video_decode::scripted::{self, Script, ScriptFrame};
+
+    scripted::register(Script {
+        time_base: (1, 30),
+        frames: (0..length)
+            .map(|pts| ScriptFrame {
+                pts,
+                keyframe: pts % gop == 0,
+            })
+            .collect(),
+        last_duration: 1,
+    })
+}
+
+fn scripted_identity(frame: &DecodedFrame) -> Option<u32> {
+    cap_video_decode::scripted::frame_id(frame.y_plane()?)
+}
+
+fn abandon_after_first_vend(
+    registration: &cap_video_decode::scripted::Registration,
+    receiver: oneshot::Receiver<DecodedFrame>,
+    delay_after_vend: std::time::Duration,
+) -> Vec<u32> {
+    let mut vended = Vec::new();
+    for _ in 0..200 {
+        let batch = registration.take_vended();
+        if !batch.is_empty() {
+            vended.extend(batch);
+            std::thread::sleep(delay_after_vend);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !vended.is_empty(),
+        "decoder did not vend a frame before abandoning request"
+    );
+    drop(receiver);
+    vended
+}
+
+#[test]
+fn backward_seek_past_cache_size_seeks_once() {
+    let registration = scripted_series(240, 60);
+    let decoder =
+        ScriptedDecoder::spawn::<MAX_FRAME_CACHE_BYTES>(registration.path().to_path_buf(), 30);
+    assert_eq!(scripted_identity(&decoder.read(200)), Some(200));
+    let before = registration.seeks();
+    assert_eq!(scripted_identity(&decoder.read(130)), Some(130));
+    assert_eq!(registration.seeks() - before, 1);
+}
+
+#[test]
+fn abandoned_request_stops_reading_early() {
+    use std::time::Duration;
+
+    let registration = scripted_series(900, 600);
+    let decoder =
+        ScriptedDecoder::spawn::<MAX_FRAME_CACHE_BYTES>(registration.path().to_path_buf(), 30);
+    registration.take_vended();
+    registration.set_vend_delay(Duration::from_millis(2));
+    let mut vended =
+        abandon_after_first_vend(&registration, decoder.start(550), Duration::from_millis(30));
+    registration.set_vend_delay(Duration::ZERO);
+    assert_eq!(scripted_identity(&decoder.read(620)), Some(620));
+    vended.extend(registration.take_vended());
+    let read = vended.into_iter().filter(|&n| n < 600).count();
+    assert!(
+        (1..450).contains(&read),
+        "read {read} frames towards the abandoned request"
+    );
+}
+
+#[test]
+fn abandoned_request_preserves_vfr_hold() {
+    use cap_video_decode::scripted::{self, Script, ScriptFrame};
+    use std::time::Duration;
+
+    for abandon_after_ms in [20_u64, 75] {
+        let registration = scripted::register(Script {
+            time_base: (1, 30),
+            frames: [0, 40, 200]
+                .into_iter()
+                .map(|pts| ScriptFrame {
+                    pts,
+                    keyframe: pts == 0,
+                })
+                .collect(),
+            last_duration: 1,
+        });
+        let decoder =
+            ScriptedDecoder::spawn::<MAX_FRAME_CACHE_BYTES>(registration.path().to_path_buf(), 30);
+        assert_eq!(scripted_identity(&decoder.read(0)), Some(0));
+
+        registration.set_vend_delay(Duration::from_millis(50));
+        let pending = decoder.start(90);
+        std::thread::sleep(Duration::from_millis(abandon_after_ms));
+        drop(pending);
+
+        registration.set_vend_delay(Duration::ZERO);
+        assert_eq!(
+            scripted_identity(&decoder.read(60)),
+            Some(1),
+            "abandon_after_ms={abandon_after_ms} should preserve sample at pts 40"
+        );
+    }
+}
+
+#[test]
+fn abandoned_forward_request_continues_without_reset() {
+    use std::time::Duration;
+
+    let registration = scripted_series(240, 120);
+    let decoder =
+        ScriptedDecoder::spawn::<MAX_FRAME_CACHE_BYTES>(registration.path().to_path_buf(), 30);
+    assert_eq!(scripted_identity(&decoder.read(30)), Some(30));
+
+    let seeks_before = registration.seeks();
+    registration.take_vended();
+    registration.set_vend_delay(Duration::from_millis(40));
+    let mut vended =
+        abandon_after_first_vend(&registration, decoder.start(45), Duration::from_millis(15));
+    registration.set_vend_delay(Duration::ZERO);
+
+    assert_eq!(scripted_identity(&decoder.read(50)), Some(50));
+    vended.extend(registration.take_vended());
+    assert_eq!(registration.seeks(), seeks_before);
+    assert_eq!(vended, (31..=50).collect::<Vec<_>>());
+
+    assert_eq!(scripted_identity(&decoder.read(200)), Some(200));
+
+    let seeks_before_backward = registration.seeks();
+    registration.take_vended();
+    registration.set_vend_delay(Duration::from_millis(40));
+    let mut backward_vended =
+        abandon_after_first_vend(&registration, decoder.start(145), Duration::from_millis(15));
+    registration.set_vend_delay(Duration::ZERO);
+
+    assert_eq!(scripted_identity(&decoder.read(150)), Some(150));
+    backward_vended.extend(registration.take_vended());
+    assert_eq!(registration.seeks() - seeks_before_backward, 1);
+    assert_eq!(backward_vended, (120..=150).collect::<Vec<_>>());
 }
 
 #[test]

@@ -613,13 +613,104 @@ fn preserve_hold_candidate(
     hold_candidate: &mut Option<(u32, CachedFrame)>,
     cache: &mut BTreeMap<u32, CachedFrame>,
     converter: &mut FrameConverter,
+    requested_frame: u32,
     last_active_frame: Option<u32>,
     max_bytes: usize,
 ) {
     if let Some((number, mut frame)) = hold_candidate.take() {
+        if cache.range(number..).next().is_some() {
+            return;
+        }
         frame.produce(converter);
-        insert_cached_frame(cache, number, frame, number, last_active_frame, max_bytes);
+        insert_cached_frame(
+            cache,
+            number,
+            frame,
+            requested_frame,
+            last_active_frame,
+            max_bytes,
+        );
     }
+}
+
+fn needs_position_reset(requested_frame: u32, reader_at: Option<u32>) -> bool {
+    reader_at.is_none_or(|at| {
+        requested_frame <= at || requested_frame.saturating_sub(at) > FRAME_CACHE_SIZE as u32
+    })
+}
+
+struct AbandonedDecodeState<'a> {
+    time_base: ffmpeg::Rational,
+    fps: u32,
+    requested_frame: u32,
+    last_active_frame: Option<u32>,
+    max_bytes: usize,
+    cache: &'a mut BTreeMap<u32, CachedFrame>,
+    converter: &'a mut FrameConverter,
+    hold_candidate: &'a mut Option<(u32, CachedFrame)>,
+    pts_holes: &'a mut BTreeMap<u32, u32>,
+    prev_vended: &'a mut Option<u32>,
+    reader_at: &'a mut Option<u32>,
+    decode_error: &'a mut bool,
+    first_ever_frame: &'a RefCell<Option<OutputFrame>>,
+}
+
+fn retain_abandoned_frame(
+    frame: Result<frame::Video, ffmpeg::Error>,
+    state: AbandonedDecodeState<'_>,
+) {
+    let Ok(frame) = frame else {
+        *state.prev_vended = None;
+        *state.reader_at = None;
+        *state.decode_error = true;
+        return;
+    };
+    let Some(pts) = frame.pts() else {
+        *state.prev_vended = None;
+        *state.reader_at = None;
+        return;
+    };
+
+    let current_frame = pts_to_frame(pts, state.time_base, state.fps);
+    let current_secs = super::pts_secs(pts, state.time_base);
+
+    if let Some(prev) = *state.prev_vended
+        && current_frame > prev + 1
+    {
+        record_pts_hole(state.pts_holes, prev, current_frame);
+    }
+    *state.prev_vended = Some(current_frame);
+    *state.reader_at = Some(current_frame);
+
+    // Preserve any pending pre-window VFR hold before caching `current_frame`
+    // so both survive when the budget allows, while `current_frame` at
+    // `reader_at` still wins under tight budgets.
+    preserve_hold_candidate(
+        state.hold_candidate,
+        state.cache,
+        state.converter,
+        state.requested_frame,
+        state.last_active_frame,
+        state.max_bytes,
+    );
+
+    let mut cache_frame = CachedFrame::Raw {
+        frame,
+        number: current_frame,
+        presentation_secs: current_secs,
+    };
+    let output = cache_frame.produce(state.converter);
+    if state.first_ever_frame.borrow().is_none() {
+        *state.first_ever_frame.borrow_mut() = Some(output);
+    }
+    insert_cached_frame(
+        state.cache,
+        current_frame,
+        cache_frame,
+        state.requested_frame,
+        state.last_active_frame,
+        state.max_bytes,
+    );
 }
 
 enum DecoderInput {
@@ -1283,31 +1374,7 @@ impl FfmpegDecoder {
                     let cache_min = requested_frame.saturating_sub(FRAME_CACHE_SIZE as u32 / 2);
                     let cache_max = requested_frame.saturating_add(FRAME_CACHE_SIZE as u32 / 2);
 
-                    // The reader has already passed this uncached frame: it fell
-                    // outside the cache window, or the last sent frame was a cache
-                    // hit away from the reader. Reading on cannot reach it.
-                    let behind_reader = sw_reader_at.is_some_and(|at| requested_frame <= at);
-
-                    let is_far_forward = sw_last_sent_frame.borrow().as_ref().map_or_else(
-                        || {
-                            if sw_first_ever_frame.borrow().is_some() {
-                                let first_frame_num = sw_first_ever_frame
-                                    .borrow()
-                                    .as_ref()
-                                    .map(|f| f.number)
-                                    .unwrap_or(0);
-                                requested_frame.saturating_sub(first_frame_num)
-                                    > FRAME_CACHE_SIZE as u32
-                            } else {
-                                requested_frame != 0
-                            }
-                        },
-                        |last| {
-                            requested_frame.saturating_sub(last.number) > FRAME_CACHE_SIZE as u32
-                        },
-                    );
-
-                    if !did_reset && (is_far_forward || behind_reader) {
+                    if !did_reset && needs_position_reset(requested_frame, sw_reader_at) {
                         if let Err(error) = sw_this.reset(requested_time)
                             && let Some(control) = &managed
                         {
@@ -1372,13 +1439,24 @@ impl FfmpegDecoder {
                         if reply_is_closed() {
                             abandoned = true;
                             respond.take();
-                            // The frame just pulled is discarded: it breaks
-                            // the vend continuity that hole discovery relies
-                            // on, and the next uncached request must seek so
-                            // a discarded VFR hold frame is never skipped.
-                            sw_prev_vended = None;
-                            sw_reader_at = Some(u32::MAX);
-                            sw_decode_error |= frame.is_err();
+                            retain_abandoned_frame(
+                                frame,
+                                AbandonedDecodeState {
+                                    time_base: sw_time_base,
+                                    fps,
+                                    requested_frame,
+                                    last_active_frame: sw_last_active_frame,
+                                    max_bytes: CACHE_BYTES,
+                                    cache: &mut sw_cache,
+                                    converter: &mut sw_converter,
+                                    hold_candidate: &mut hold_candidate,
+                                    pts_holes: &mut sw_pts_holes,
+                                    prev_vended: &mut sw_prev_vended,
+                                    reader_at: &mut sw_reader_at,
+                                    decode_error: &mut sw_decode_error,
+                                    first_ever_frame: &sw_first_ever_frame,
+                                },
+                            );
                             break;
                         }
 
@@ -1487,6 +1565,9 @@ impl FfmpegDecoder {
                             sw_last_active_frame,
                             CACHE_BYTES,
                         );
+                        if current_frame <= requested_frame {
+                            hold_candidate = None;
+                        }
                         if current_frame >= requested_frame
                             && let Some(respond) = respond.take()
                         {
@@ -1502,6 +1583,7 @@ impl FfmpegDecoder {
                             &mut hold_candidate,
                             &mut sw_cache,
                             &mut sw_converter,
+                            requested_frame,
                             sw_last_active_frame,
                             CACHE_BYTES,
                         );
@@ -1626,13 +1708,11 @@ impl FfmpegDecoder {
                     Ok(message) => message,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     Err(mpsc::TryRecvError::Empty) => {
-                        // Cache hits don't touch `last_active_frame`; the
-                        // last frame actually sent is the renderer's position.
-                        let anchor = last_sent_frame
-                            .borrow()
-                            .as_ref()
-                            .map(|sent| sent.number)
-                            .or(last_active_frame);
+                        // Cache hits don't touch `last_active_frame`; the last
+                        // frame actually sent is the renderer's position, and
+                        // an abandoned reset leaves `last_sent_frame` empty so
+                        // idle read-ahead does not chase a pre-reset anchor.
+                        let anchor = last_sent_frame.borrow().as_ref().map(|sent| sent.number);
                         if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
                             clips.leave();
                             if managed_stopped(managed.as_ref()) {
@@ -1908,29 +1988,7 @@ impl FfmpegDecoder {
                 let cache_min = requested_frame.saturating_sub(FRAME_CACHE_SIZE as u32 / 2);
                 let cache_max = requested_frame.saturating_add(FRAME_CACHE_SIZE as u32 / 2);
 
-                // The reader has already passed this uncached frame: it fell
-                // outside the cache window, or the last sent frame was a cache
-                // hit away from the reader. Reading on cannot reach it.
-                let behind_reader = reader_at.is_some_and(|at| requested_frame <= at);
-
-                let is_far_forward = last_sent_frame.borrow().as_ref().map_or_else(
-                    || {
-                        if first_ever_frame.borrow().is_some() {
-                            let first_frame_num = first_ever_frame
-                                .borrow()
-                                .as_ref()
-                                .map(|f| f.number)
-                                .unwrap_or(0);
-                            requested_frame.saturating_sub(first_frame_num)
-                                > FRAME_CACHE_SIZE as u32
-                        } else {
-                            requested_frame != 0
-                        }
-                    },
-                    |last| requested_frame.saturating_sub(last.number) > FRAME_CACHE_SIZE as u32,
-                );
-
-                if !did_reset && (is_far_forward || behind_reader) {
+                if !did_reset && needs_position_reset(requested_frame, reader_at) {
                     if let Err(error) = this.reset(requested_time)
                         && let Some(control) = &managed
                     {
@@ -1996,13 +2054,24 @@ impl FfmpegDecoder {
                     if reply_is_closed() {
                         abandoned = true;
                         respond.take();
-                        // The frame just pulled is discarded: it breaks the
-                        // vend continuity that hole discovery relies on, and
-                        // the next uncached request must seek so a discarded
-                        // VFR hold frame is never skipped.
-                        prev_vended = None;
-                        reader_at = Some(u32::MAX);
-                        decode_error |= frame.is_err();
+                        retain_abandoned_frame(
+                            frame,
+                            AbandonedDecodeState {
+                                time_base,
+                                fps,
+                                requested_frame,
+                                last_active_frame,
+                                max_bytes: CACHE_BYTES,
+                                cache: &mut cache,
+                                converter: &mut converter,
+                                hold_candidate: &mut hold_candidate,
+                                pts_holes: &mut pts_holes,
+                                prev_vended: &mut prev_vended,
+                                reader_at: &mut reader_at,
+                                decode_error: &mut decode_error,
+                                first_ever_frame: &first_ever_frame,
+                            },
+                        );
                         break;
                     }
 
@@ -2119,6 +2188,9 @@ impl FfmpegDecoder {
                         last_active_frame,
                         CACHE_BYTES,
                     );
+                    if current_frame <= requested_frame {
+                        hold_candidate = None;
+                    }
                     if current_frame >= requested_frame
                         && let Some(respond) = respond.take()
                     {
@@ -2134,6 +2206,7 @@ impl FfmpegDecoder {
                         &mut hold_candidate,
                         &mut cache,
                         &mut converter,
+                        requested_frame,
                         last_active_frame,
                         CACHE_BYTES,
                     );
@@ -2316,6 +2389,7 @@ mod cache_tests {
                 &mut hold_candidate,
                 &mut cache,
                 &mut converter,
+                90,
                 Some(0),
                 max_bytes,
             );
@@ -2336,6 +2410,31 @@ mod cache_tests {
             .expect("expected preserved hold frame");
             assert_eq!(output.number, 40);
         }
+    }
+
+    #[test]
+    fn preserve_hold_candidate_skips_when_newer_frame_is_cached() {
+        let mut converter = FrameConverter::new();
+        let mut cache = BTreeMap::from([(69, frame(69, 6)), (70, frame(70, 6))]);
+        let mut hold_candidate = Some((40, frame(40, 6)));
+        preserve_hold_candidate(
+            &mut hold_candidate,
+            &mut cache,
+            &mut converter,
+            90,
+            Some(30),
+            12,
+        );
+        assert!(hold_candidate.is_none());
+        assert!(cache.keys().copied().eq([69, 70]));
+    }
+
+    #[test]
+    fn needs_position_reset_handles_unknown_and_nearby_reader_positions() {
+        assert!(needs_position_reset(15, None));
+        assert!(needs_position_reset(31, Some(31)));
+        assert!(!needs_position_reset(40, Some(31)));
+        assert!(needs_position_reset(130, Some(31)));
     }
 
     #[test]
