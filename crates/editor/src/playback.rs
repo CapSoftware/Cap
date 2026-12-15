@@ -465,11 +465,9 @@ impl PrefetchControl {
             let time = f64::from(number) / self.fps;
             previous.skip_camera(time, false) && !next.skip_camera(time, false)
         };
-        let stale = |number, frames: &DecodedSegmentFrames| {
+        cache.evict_if(|number, (frames, _, _)| {
             frames.segment_has_camera && frames.camera_frame.is_none() && revealed(number)
-        };
-        cache.evict_if(|number, frames| stale(number, &frames.0));
-        buffer.retain(|p| !stale(p.frame_number, &p.segment_frames));
+        });
 
         // A producer holding the old plan can only schedule through its
         // position's lookahead, including a batch started at a faster speed.
@@ -477,9 +475,12 @@ impl PrefetchControl {
         let horizon = previous
             .frame
             .saturating_add((MAX_PREFETCH_BUFFER_SIZE as f64 * fastest.as_f64()).ceil() as u32);
-        let reset = (frame..=horizon).any(revealed);
+        let first_reveal = (frame..=horizon).find(|&number| revealed(number));
         self.positions.send_replace(next);
-        if reset {
+        if let Some(first_reveal) = first_reveal {
+            // Keeping a later frame across the gap would make playback jump
+            // to it instead of waiting for the first newly visible frame.
+            buffer.retain(|p| p.frame_number < first_reveal);
             *generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
             let _ = self.requests.send((*generation, frame));
         }
@@ -3242,7 +3243,34 @@ mod tests {
     }
 
     #[test]
-    fn revealing_the_camera_rejects_only_stale_cached_and_buffered_frames() {
+    fn a_reveal_keeps_the_ready_prefix_without_a_gap_to_jump_over() {
+        for frame in [180, 175] {
+            let mut project = camera_project();
+            let (prefetch, producer) = camera_prefetch(&project);
+            prefetch.set_position(frame);
+            let mut generation = 0;
+            let mut cache = FrameCache::new(2, 32);
+            let mut buffer = (frame..=210)
+                .map(|number| {
+                    let mut queued = prefetched_frame(0, number);
+                    queued.segment_frames.segment_has_camera = true;
+                    if number == 210 {
+                        queued.segment_frames.camera_frame =
+                            Some(DecodedFrame::new(vec![0; 4], 1, 1));
+                    }
+                    queued
+                })
+                .collect();
+
+            project.timeline.as_mut().unwrap().scene_segments[0].end = 7.0;
+            prefetch.refresh_camera(&project, frame, &mut generation, &mut buffer, &mut cache);
+            assert_eq!(*producer.borrow(), (1, frame));
+            assert!(buffer.iter().map(|p| p.frame_number).eq(frame..180));
+        }
+    }
+
+    #[test]
+    fn revealing_the_camera_rejects_stale_cached_and_in_flight_frames() {
         let mut project = camera_project();
         let (prefetch, mut producer) = camera_prefetch(&project);
         let mut generation = 0;
@@ -3259,8 +3287,7 @@ mod tests {
         prefetch.refresh_camera(&project, 90, &mut generation, &mut buffer, &mut cache);
         assert_eq!(*producer.borrow_and_update(), (1, 90));
         assert!(!prefetch.positions.borrow().skip_camera(3.0, false));
-        assert_eq!(buffer.len(), 1);
-        assert_eq!(buffer[0].frame_number, 92);
+        assert!(buffer.is_empty());
         assert!(cache.get(90).is_none());
         assert!(cache.get(89).is_some());
         assert_eq!(cache.cache_bytes, 4);
