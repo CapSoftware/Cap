@@ -77,6 +77,10 @@ impl EventSource {
         })
     }
 
+    fn rx(&self) -> Option<flume::Receiver<Notice>> {
+        Some(self.rx.clone())
+    }
+
     fn seed(&mut self, held: &[Keycode]) {
         self.backend.seed(held);
     }
@@ -96,6 +100,10 @@ struct EventSource;
 #[cfg(not(any(target_os = "macos", windows)))]
 impl EventSource {
     fn start(_keyboard_capture: bool) -> Option<Self> {
+        None
+    }
+
+    fn rx(&self) -> Option<flume::Receiver<Notice>> {
         None
     }
 
@@ -204,7 +212,7 @@ pub(crate) struct InputDriver {
 impl InputDriver {
     pub(crate) fn start(keyboard_capture: bool) -> Self {
         let source = EventSource::start(keyboard_capture);
-        let rx = source.as_ref().map(|source| source.rx.clone());
+        let rx = source.as_ref().and_then(EventSource::rx);
         Self {
             source,
             rx,
