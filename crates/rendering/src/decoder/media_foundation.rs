@@ -13,6 +13,25 @@ use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, Vide
 
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+#[derive(Clone)]
+enum MfSample {
+    Cpu(cap_video_decode::NV12Sample),
+    Gpu {
+        planes: std::sync::Arc<cap_video_decode::FrameTextures>,
+        pts: i64,
+        duration_100ns: i64,
+    },
+}
+
+impl MfSample {
+    fn pts(&self) -> i64 {
+        match self {
+            Self::Cpu(sample) => sample.pts,
+            Self::Gpu { pts, .. } => *pts,
+        }
+    }
+}
+
 struct DecoderHealthMonitor {
     consecutive_errors: u32,
     total_frames_decoded: u64,
@@ -187,8 +206,16 @@ impl MFDecoder {
                 30
             };
             let mut requests = FrameRequests::new(readahead_frames);
-            let answer = |sender: oneshot::Sender<DecodedFrame>,
-                          frame: Option<cap_video_decode::NV12Sample>| {
+            // Frames stay on the GPU for the renderer to import. Reading each one back to the
+            // CPU and uploading it again cost a GPU round trip and a copy per frame.
+            let gpu_frames = match decoder.enable_gpu_frames() {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(name, %error, "MediaFoundation GPU frames unavailable, reading frames back");
+                    false
+                }
+            };
+            let answer = |sender: oneshot::Sender<DecodedFrame>, frame: Option<MfSample>| {
                 let _ = sender.send(frame.map_or_else(
                     || {
                         DecodedFrame::new(
@@ -198,19 +225,40 @@ impl MFDecoder {
                         )
                     },
                     |sample| {
-                        let data = sample.data;
-                        DecodedFrame::new_nv12_with_arc(
-                            data.data,
-                            video_width,
-                            video_height,
-                            data.y_stride,
-                            data.uv_stride,
-                        )
-                        .with_matrix(matrix)
-                        .with_presentation_secs(sample.pts as f64 / 10_000_000.0)
-                        .with_sample_duration(sample.duration_100ns as f64 / 10_000_000.0)
+                        match sample {
+                            MfSample::Cpu(sample) => {
+                                let data = sample.data;
+                                DecodedFrame::new_nv12_with_arc(
+                                    data.data,
+                                    video_width,
+                                    video_height,
+                                    data.y_stride,
+                                    data.uv_stride,
+                                )
+                                .with_matrix(matrix)
+                                .with_presentation_secs(sample.pts as f64 / 10_000_000.0)
+                                .with_sample_duration(sample.duration_100ns as f64 / 10_000_000.0)
+                            }
+                            MfSample::Gpu {
+                                planes,
+                                pts,
+                                duration_100ns,
+                            } => DecodedFrame::new_nv12_with_d3d11_planes(
+                                video_width,
+                                video_height,
+                                planes,
+                            )
+                            .with_matrix(matrix)
+                            .with_presentation_secs(pts as f64 / 10_000_000.0)
+                            .with_sample_duration(duration_100ns as f64 / 10_000_000.0),
+                        }
                     },
                 ));
+            };
+            let recycle = |decoder: &mut cap_video_decode::MediaFoundationDecoder,
+                           retired: MfSample| match retired {
+                MfSample::Cpu(sample) => decoder.recycle_nv12_buffer(sample.data.data),
+                MfSample::Gpu { planes, .. } => decoder.recycle_textures(planes),
             };
 
             loop {
@@ -256,7 +304,7 @@ impl MFDecoder {
                         Ok(()) => {
                             requests.seeked(frame);
                             for retired in requests.take_retired() {
-                                decoder.recycle_nv12_buffer(retired.data.data);
+                                recycle(&mut decoder, retired);
                             }
                             Vec::new()
                         }
@@ -267,17 +315,39 @@ impl MFDecoder {
                     },
                     Step::Decode => {
                         let decode_start = Instant::now();
-                        match decoder.read_nv12() {
-                            Ok(Some(sample)) => {
+                        let read = if gpu_frames {
+                            decoder.read_sample().map(|sample| {
+                                sample.map(|sample| {
+                                    // The NV12 copy and its split Y and UV planes.
+                                    let bytes = (video_width * video_height * 3) as usize;
+                                    (
+                                        MfSample::Gpu {
+                                            planes: sample.textures,
+                                            pts: sample.pts,
+                                            duration_100ns: sample.duration_100ns,
+                                        },
+                                        bytes,
+                                    )
+                                })
+                            })
+                        } else {
+                            decoder.read_nv12().map(|sample| {
+                                sample.map(|sample| {
+                                    let bytes = sample.data.data.len();
+                                    (MfSample::Cpu(sample), bytes)
+                                })
+                            })
+                        };
+                        match read {
+                            Ok(Some((sample, bytes))) => {
                                 health.record_success(decode_start.elapsed());
-                                let bytes = sample.data.data.len();
                                 let answers = requests.decoded(
-                                    pts_100ns_to_frame(sample.pts, fps),
+                                    pts_100ns_to_frame(sample.pts(), fps),
                                     sample,
                                     bytes,
                                 );
                                 for retired in requests.take_retired() {
-                                    decoder.recycle_nv12_buffer(retired.data.data);
+                                    recycle(&mut decoder, retired);
                                 }
                                 answers
                             }

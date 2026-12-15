@@ -88,6 +88,8 @@ pub struct SendableD3D11Texture {
     shared_handle: Option<HANDLE>,
     y_handle: Option<HANDLE>,
     uv_handle: Option<HANDLE>,
+    planes: Option<Arc<cap_video_decode::FrameTextures>>,
+    raw_data: std::sync::OnceLock<Vec<u8>>,
 }
 
 #[cfg(target_os = "windows")]
@@ -103,6 +105,8 @@ impl SendableD3D11Texture {
             shared_handle: None,
             y_handle: None,
             uv_handle: None,
+            planes: None,
+            raw_data: std::sync::OnceLock::new(),
         }
     }
 
@@ -112,7 +116,32 @@ impl SendableD3D11Texture {
             shared_handle,
             y_handle: None,
             uv_handle: None,
+            planes: None,
+            raw_data: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn from_planes(planes: Arc<cap_video_decode::FrameTextures>) -> Self {
+        Self {
+            texture: planes.nv12.texture.clone(),
+            shared_handle: None,
+            y_handle: Some(planes.y.handle),
+            uv_handle: Some(planes.uv.handle),
+            planes: Some(planes),
+            raw_data: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn raw_data(&self) -> &[u8] {
+        self.raw_data.get_or_init(|| {
+            let Some(planes) = &self.planes else {
+                return Vec::new();
+            };
+            planes.read_back_nv12().unwrap_or_else(|error| {
+                tracing::warn!(%error, "Could not read a decoded frame back from the GPU");
+                Vec::new()
+            })
+        })
     }
 
     pub fn inner(&self) -> &ID3D11Texture2D {
@@ -557,6 +586,28 @@ impl DecodedFrame {
     }
 
     #[cfg(target_os = "windows")]
+    pub fn new_nv12_with_d3d11_planes(
+        width: u32,
+        height: u32,
+        planes: Arc<cap_video_decode::FrameTextures>,
+    ) -> Self {
+        Self {
+            data: Arc::new(Vec::new()),
+            width,
+            height,
+            format: PixelFormat::Nv12,
+            matrix: YuvMatrix::Bt601,
+            y_stride: width,
+            uv_stride: width,
+            ffmpeg_backing: None,
+            #[cfg(target_os = "macos")]
+            image_buf_backing: None,
+            d3d11_texture_backing: Some(Arc::new(SendableD3D11Texture::from_planes(planes))),
+            presentation: None,
+        }
+    }
+
+    #[cfg(target_os = "windows")]
     pub fn new_nv12_with_d3d11_texture_and_handle(
         width: u32,
         height: u32,
@@ -618,6 +669,13 @@ impl DecodedFrame {
         #[cfg(target_os = "macos")]
         if self.data.is_empty()
             && let Some(backing) = &self.image_buf_backing
+        {
+            return backing.raw_data();
+        }
+
+        #[cfg(target_os = "windows")]
+        if self.data.is_empty()
+            && let Some(backing) = &self.d3d11_texture_backing
         {
             return backing.raw_data();
         }

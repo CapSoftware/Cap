@@ -281,12 +281,8 @@ mod windows_impl {
     }
 
     pub struct D3D11WgpuInterop {
-        cached_width: u32,
-        cached_height: u32,
         y_wgpu_texture: Option<wgpu::Texture>,
         uv_wgpu_texture: Option<wgpu::Texture>,
-        last_y_handle: Option<isize>,
-        last_uv_handle: Option<isize>,
     }
 
     unsafe impl Send for D3D11WgpuInterop {}
@@ -301,12 +297,8 @@ mod windows_impl {
     impl D3D11WgpuInterop {
         pub fn new() -> Self {
             Self {
-                cached_width: 0,
-                cached_height: 0,
                 y_wgpu_texture: None,
                 uv_wgpu_texture: None,
-                last_y_handle: None,
-                last_uv_handle: None,
             }
         }
 
@@ -318,46 +310,25 @@ mod windows_impl {
             width: u32,
             height: u32,
         ) -> Result<(&wgpu::Texture, &wgpu::Texture), D3DTextureError> {
-            let y_handle_value = y_handle.0 as isize;
-            let uv_handle_value = uv_handle.0 as isize;
-
-            let need_recreate = self.cached_width != width
-                || self.cached_height != height
-                || self.last_y_handle != Some(y_handle_value)
-                || self.last_uv_handle != Some(uv_handle_value)
-                || self.y_wgpu_texture.is_none()
-                || self.uv_wgpu_texture.is_none();
-
-            if need_recreate {
-                self.y_wgpu_texture = Some(import_d3d11_texture_to_wgpu(
-                    device,
-                    y_handle,
-                    wgpu::TextureFormat::R8Unorm,
-                    width,
-                    height,
-                    Some("D3D11 Y Plane Zero-Copy"),
-                )?);
-
-                self.uv_wgpu_texture = Some(import_d3d11_texture_to_wgpu(
-                    device,
-                    uv_handle,
-                    wgpu::TextureFormat::Rg8Unorm,
-                    width / 2,
-                    height / 2,
-                    Some("D3D11 UV Plane Zero-Copy"),
-                )?);
-
-                self.cached_width = width;
-                self.cached_height = height;
-                self.last_y_handle = Some(y_handle_value);
-                self.last_uv_handle = Some(uv_handle_value);
-
-                tracing::debug!(
-                    width = width,
-                    height = height,
-                    "Created zero-copy NV12 textures from D3D11 shared handles"
-                );
-            }
+            // Every frame is imported again: a decoder closes a dropped frame's NT handle, and
+            // Windows can hand the same value to the next frame's texture, so a handle value
+            // does not identify a texture.
+            self.y_wgpu_texture = Some(import_d3d11_texture_to_wgpu(
+                device,
+                y_handle,
+                wgpu::TextureFormat::R8Unorm,
+                width,
+                height,
+                Some("D3D11 Y Plane Zero-Copy"),
+            )?);
+            self.uv_wgpu_texture = Some(import_d3d11_texture_to_wgpu(
+                device,
+                uv_handle,
+                wgpu::TextureFormat::Rg8Unorm,
+                width / 2,
+                height / 2,
+                Some("D3D11 UV Plane Zero-Copy"),
+            )?);
 
             Ok((
                 self.y_wgpu_texture.as_ref().unwrap(),
@@ -368,8 +339,6 @@ mod windows_impl {
         pub fn invalidate(&mut self) {
             self.y_wgpu_texture = None;
             self.uv_wgpu_texture = None;
-            self.last_y_handle = None;
-            self.last_uv_handle = None;
         }
     }
 }
