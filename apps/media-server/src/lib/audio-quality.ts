@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { type BigIntStats, createReadStream } from "node:fs";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -22,12 +22,16 @@ const streamSchema = z.object({
 	duration: z.string().optional(),
 	start_time: z.string().optional(),
 });
+type ProbedStream = z.infer<typeof streamSchema>;
 const probeSchema = z.object({ streams: z.array(streamSchema) });
 const loudnessSchema = z.object({
 	input_i: z.string(),
 	input_tp: z.string(),
 	input_lra: z.string(),
 });
+
+// FFmpeg's ebur128 LRA histogram clamps LRA low to the -20 LU relative gate when fewer than 5 short-term blocks exist (<3.4s).
+const EBUR128_MIN_DURATION_SECONDS = 4;
 
 const localInputOptions = [
 	"-protocol_whitelist",
@@ -91,23 +95,62 @@ async function run(
 	}
 }
 
-async function fingerprint(path: string, signal: AbortSignal) {
-	const before = await lstat(path, { bigint: true });
-	if (!before.isFile())
-		throw new Error("Audio quality requires a regular file");
+function sameFileIdentity(before: BigIntStats, after: BigIntStats) {
+	return (
+		before.ino === after.ino &&
+		before.dev === after.dev &&
+		before.size === after.size &&
+		before.mtimeNs === after.mtimeNs &&
+		before.ctimeNs === after.ctimeNs
+	);
+}
+
+async function statRegularFile(path: string, signal: AbortSignal) {
+	signal.throwIfAborted();
+	const stats = await lstat(path, { bigint: true });
+	if (!stats.isFile()) throw new Error("Audio quality requires a regular file");
+	return stats;
+}
+
+async function fingerprint(
+	path: string,
+	signal: AbortSignal,
+	expectedBefore?: BigIntStats,
+) {
+	const before = await statRegularFile(path, signal);
+	if (expectedBefore && !sameFileIdentity(expectedBefore, before))
+		throw new Error("Audio quality source changed during processing");
 	const hash = createHash("sha256");
 	for await (const chunk of createReadStream(path, { signal }))
 		hash.update(chunk);
 	const after = await lstat(path, { bigint: true });
-	if (
-		before.ino !== after.ino ||
-		before.dev !== after.dev ||
-		before.size !== after.size ||
-		before.mtimeNs !== after.mtimeNs ||
-		before.ctimeNs !== after.ctimeNs
-	)
+	if (!sameFileIdentity(before, after))
 		throw new Error("Audio quality source changed during hashing");
 	return hash.digest("hex");
+}
+
+async function allWithAbort<T extends readonly unknown[]>(
+	signal: AbortSignal,
+	tasks: { [K in keyof T]: (linkedSignal: AbortSignal) => Promise<T[K]> },
+): Promise<T> {
+	const controller = new AbortController();
+	const linkedSignal = AbortSignal.any([signal, controller.signal]);
+	let firstError: unknown;
+	let hasError = false;
+	const results = await Promise.all(
+		tasks.map((task) =>
+			task(linkedSignal).catch((error) => {
+				if (!hasError) {
+					hasError = true;
+					firstError = error;
+					controller.abort(error);
+				}
+				return undefined;
+			}),
+		),
+	);
+	if (hasError) throw firstError;
+	return results as unknown as T;
 }
 
 async function probe(path: string, signal: AbortSignal) {
@@ -169,21 +212,76 @@ async function hasContinuousAudioTimeline(
 	return samples === measurements.sampleCount;
 }
 
-export async function measureAudioQuality(
+function parseFfmpegNumber(value: string): number {
+	const normalized = value.trim().toLowerCase();
+	if (normalized === "-inf") return Number.NEGATIVE_INFINITY;
+	if (normalized === "inf" || normalized === "+inf")
+		return Number.POSITIVE_INFINITY;
+	if (normalized === "nan" || normalized === "-nan" || normalized === "+nan")
+		return Number.NaN;
+	return Number(normalized);
+}
+
+function parseSampleCount(stderr: string): number {
+	const matches = [
+		...stderr.matchAll(
+			/\[Parsed_astats_\d+ @ [^\]]+\]\s*Number of samples:\s*(\d+)/g,
+		),
+	];
+	const last = matches.at(-1)?.[1];
+	return last ? Number(last) : Number.NaN;
+}
+
+export function parseEbur128Summary(stderr: string): {
+	lufs: number;
+	truePeak: number;
+	lra: number;
+} {
+	const matches = [
+		...stderr.matchAll(/\[Parsed_ebur128_\d+ @ [^\]]+\]\s*Summary:/g),
+	];
+	const start = matches.at(-1)?.index;
+	if (start === undefined)
+		throw new Error("Audio quality ebur128 summary missing");
+	const summary = stderr.slice(start);
+	const integrated = summary.match(
+		/Integrated loudness:\s*\r?\n\s*I:\s*([+-]?(?:\d+(?:\.\d+)?|inf|nan))\s*LUFS/i,
+	)?.[1];
+	const range = summary.match(
+		/Loudness range:\s*\r?\n\s*LRA:\s*([+-]?(?:\d+(?:\.\d+)?|inf|nan))\s*LU/i,
+	)?.[1];
+	const peak = summary.match(
+		/True peak:\s*\r?\n\s*Peak:\s*([+-]?(?:\d+(?:\.\d+)?|inf|nan))\s*dBFS/i,
+	)?.[1];
+	if (!integrated || !range || !peak)
+		throw new Error("Audio quality ebur128 summary incomplete");
+	return {
+		lufs: parseFfmpegNumber(integrated),
+		truePeak: parseFfmpegNumber(peak),
+		lra: parseFfmpegNumber(range),
+	};
+}
+
+function shouldUseEbur128(duration: number): boolean {
+	return Number.isFinite(duration) && duration >= EBUR128_MIN_DURATION_SECONDS;
+}
+
+async function measureAudioStream(
 	path: string,
+	stream: ProbedStream,
 	signal: AbortSignal,
+	options: { useEbur128: boolean; strictDecode?: boolean },
 ): Promise<AudioQualityMeasurements> {
-	const streams = await probe(path, signal);
-	const audio = streams.filter((stream) => stream.codec_type === "audio");
-	const stream = audio[0];
-	if (audio.length !== 1 || !stream)
-		throw new Error("Audio quality requires exactly one audio stream");
+	const filter = options.useEbur128
+		? "astats=measure_perchannel=none:measure_overall=Number_of_samples,ebur128=peak=true:dualmono=true:framelog=quiet"
+		: "astats=measure_perchannel=none:measure_overall=Number_of_samples,loudnorm=I=-16:TP=-2:LRA=11:dual_mono=true:print_format=json";
 	const result = await run(
 		[
 			"ffmpeg",
 			"-hide_banner",
 			"-nostdin",
 			"-nostats",
+			...(options.strictDecode ? ["-xerror"] : []),
 			"-filter_threads",
 			"1",
 			"-threads",
@@ -194,27 +292,65 @@ export async function measureAudioQuality(
 			"-map",
 			"0:a:0",
 			"-af",
-			"astats=measure_perchannel=none:measure_overall=Number_of_samples,loudnorm=I=-16:TP=-2:LRA=11:dual_mono=true:print_format=json",
+			filter,
 			"-f",
 			"null",
 			"-",
 		],
 		signal,
 	);
-	const start = result.stderr.lastIndexOf("{");
-	const end = result.stderr.lastIndexOf("}");
-	const values = loudnessSchema.parse(
-		JSON.parse(result.stderr.slice(start, end + 1)),
-	);
+	let lufs: number;
+	let truePeak: number;
+	let lra: number;
+	if (options.useEbur128) {
+		({ lufs, truePeak, lra } = parseEbur128Summary(result.stderr));
+	} else {
+		const start = result.stderr.lastIndexOf("{");
+		const end = result.stderr.lastIndexOf("}");
+		const values = loudnessSchema.parse(
+			JSON.parse(result.stderr.slice(start, end + 1)),
+		);
+		lufs = Number(values.input_i);
+		truePeak = Number(values.input_tp);
+		lra = Number(values.input_lra);
+	}
 	return {
-		lufs: Number(values.input_i),
-		truePeak: Number(values.input_tp),
-		lra: Number(values.input_lra),
+		lufs,
+		truePeak,
+		lra,
 		duration: Number(stream.duration),
 		channels: stream.channels ?? 0,
 		sampleRate: Number(stream.sample_rate),
-		sampleCount: Number(result.stderr.match(/Number of samples: (\d+)/)?.[1]),
+		sampleCount: parseSampleCount(result.stderr),
 	};
+}
+
+async function probeAndMeasureAudio(
+	path: string,
+	signal: AbortSignal,
+	options: { useEbur128?: boolean; strictDecode?: boolean } = {},
+) {
+	const streams = await probe(path, signal);
+	const audio = streams.filter((stream) => stream.codec_type === "audio");
+	const stream = audio[0];
+	if (audio.length !== 1 || !stream)
+		throw new Error("Audio quality requires exactly one audio stream");
+	const useEbur128 =
+		options.useEbur128 ?? shouldUseEbur128(Number(stream.duration));
+	const measurements = await measureAudioStream(path, stream, signal, {
+		useEbur128,
+		strictDecode: options.strictDecode,
+	});
+	return { streams, audioStream: stream, measurements };
+}
+
+export async function measureAudioQuality(
+	path: string,
+	signal: AbortSignal,
+	options: { strictDecode?: boolean } = {},
+): Promise<AudioQualityMeasurements> {
+	const { measurements } = await probeAndMeasureAudio(path, signal, options);
+	return measurements;
 }
 
 export type AudioQualityResult =
@@ -260,45 +396,45 @@ export async function createAudioQualityCandidate(
 	const started = performance.now();
 	let directory: string | undefined;
 	try {
-		const sourceSha256 = await fingerprint(sourcePath, signal);
+		const initialStat = await statRegularFile(sourcePath, signal);
 		const streams = await probe(sourcePath, signal);
 		const audioStreams = streams.filter((s) => s.codec_type === "audio");
 		const videoStreams = streams.filter((s) => s.codec_type === "video");
+		const audioStream = audioStreams[0];
 		if (
 			audioStreams.length !== 1 ||
+			!audioStream ||
 			videoStreams.length > 1 ||
 			streams.some((s) => !["audio", "video"].includes(s.codec_type))
 		)
 			return { status: "unchanged", reason: "unsupported-streams" };
-		if (audioStreams[0]?.codec_name !== "aac")
+		if (audioStream.codec_name !== "aac")
 			return { status: "unchanged", reason: "unsupported-audio-codec" };
-		const input = await measureAudioQuality(sourcePath, signal);
-		if (input.duration > (options.maxDurationSeconds ?? 3600))
+		const maxDurationSeconds = options.maxDurationSeconds ?? 3600;
+		const sourceDuration = Number(audioStream.duration);
+		if (sourceDuration > maxDurationSeconds)
+			return { status: "unchanged", reason: "duration" };
+		const useEbur128 = shouldUseEbur128(sourceDuration);
+		const input = await measureAudioStream(sourcePath, audioStream, signal, {
+			useEbur128,
+		});
+		if (input.duration > maxDurationSeconds)
 			return { status: "unchanged", reason: "duration" };
 		const plan = planAudioQuality(input, options);
 		if (plan.kind === "skip")
 			return { status: "unchanged", reason: plan.reason };
 		const videoDuration = Number(videoStreams[0]?.duration);
-		const sourceStart = Number(audioStreams[0]?.start_time);
+		const sourceStart = Number(audioStream.start_time);
 		if (!Number.isFinite(sourceStart))
 			return { status: "unchanged", reason: "unknown-source-start" };
 		if (sourceStart !== 0)
 			return { status: "unchanged", reason: "source-start-offset" };
 		if (
-			!(await hasContinuousAudioTimeline(
-				sourcePath,
-				input,
-				sourceStart,
-				signal,
-			))
-		)
-			return { status: "unchanged", reason: "source-timeline-discontinuous" };
-		if (
 			videoStreams.length &&
 			(!Number.isFinite(videoDuration) || videoDuration <= 0)
 		)
 			return { status: "unchanged", reason: "unknown-video-duration" };
-		if (videoDuration > (options.maxDurationSeconds ?? 3600))
+		if (videoDuration > maxDurationSeconds)
 			return { status: "unchanged", reason: "duration" };
 		// Capture tracks can stop independently; level correction preserves each original timeline.
 		if (
@@ -307,6 +443,18 @@ export async function createAudioQualityCandidate(
 			Math.abs(videoDuration - input.duration) > 0.1
 		)
 			return { status: "unchanged", reason: "source-duration-mismatch" };
+		const [sourceContinuous, sourceSha256] = await allWithAbort(signal, [
+			(linkedSignal) =>
+				hasContinuousAudioTimeline(
+					sourcePath,
+					input,
+					sourceStart,
+					linkedSignal,
+				),
+			(linkedSignal) => fingerprint(sourcePath, linkedSignal, initialStat),
+		]);
+		if (!sourceContinuous)
+			return { status: "unchanged", reason: "source-timeline-discontinuous" };
 		await ensureTempDir();
 		directory = await mkdtemp(join(getTempDir(), "audio-quality-"));
 		let path = join(directory, "candidate.mp4");
@@ -351,10 +499,16 @@ export async function createAudioQualityCandidate(
 			path,
 		];
 		await run(renderArgs, signal);
-		let output = await measureAudioQuality(path, signal);
+		let measuredOutput = await probeAndMeasureAudio(path, signal, {
+			useEbur128,
+			strictDecode: true,
+		});
 		let peakCorrectionDb = 0;
-		if (Number.isFinite(output.truePeak) && output.truePeak > -1) {
-			const correction = -2 - output.truePeak;
+		if (
+			Number.isFinite(measuredOutput.measurements.truePeak) &&
+			measuredOutput.measurements.truePeak > -1
+		) {
+			const correction = -2 - measuredOutput.measurements.truePeak;
 			if (correction >= -6) {
 				peakCorrectionDb = correction;
 				path = join(directory, "candidate-limited.mp4");
@@ -363,54 +517,41 @@ export async function createAudioQualityCandidate(
 				args[filterIndex] += `,volume=${correction.toFixed(6)}dB`;
 				args[args.length - 1] = path;
 				await run(args, signal);
-				output = await measureAudioQuality(path, signal);
+				measuredOutput = await probeAndMeasureAudio(path, signal, {
+					useEbur128,
+					strictDecode: true,
+				});
 			}
 		}
-		await run(
-			[
-				"ffmpeg",
-				"-v",
-				"error",
-				"-xerror",
-				"-nostdin",
-				"-filter_threads",
-				"1",
-				"-threads",
-				"1",
-				...localInputOptions,
-				"-i",
-				path,
-				"-map",
-				"0:a:0",
-				"-f",
-				"null",
-				"-",
-			],
-			signal,
-		);
+		const output = measuredOutput.measurements;
 		const validationFailures = validateAudioQualityMeasurements(
 			input,
 			output,
 			plan.profile,
 		);
-		const outputStreams = await probe(path, signal);
-		const inputStart = Number(audioStreams[0]?.start_time);
-		const outputStart = Number(
-			outputStreams.find((s) => s.codec_type === "audio")?.start_time,
-		);
+		const inputStart = Number(audioStream.start_time);
+		const outputStart = Number(measuredOutput.audioStream.start_time);
 		if (
 			!Number.isFinite(inputStart) ||
 			!Number.isFinite(outputStart) ||
 			Math.abs(inputStart - outputStart) > 1 / input.sampleRate
 		)
 			validationFailures.push("audio-start-changed");
-		if (!(await hasContinuousAudioTimeline(path, output, outputStart, signal)))
+		const [outputContinuous, , finalSourceSha256, outputSha256] =
+			await allWithAbort(signal, [
+				(linkedSignal) =>
+					hasContinuousAudioTimeline(path, output, outputStart, linkedSignal),
+				(linkedSignal) =>
+					videoStreams.length
+						? proveRecordingPackets(sourcePath, null, path, linkedSignal)
+						: Promise.resolve(),
+				(linkedSignal) => fingerprint(sourcePath, linkedSignal),
+				(linkedSignal) => fingerprint(path, linkedSignal),
+			]);
+		if (!outputContinuous)
 			validationFailures.push("output-timeline-discontinuous");
-		if (videoStreams.length)
-			await proveRecordingPackets(sourcePath, null, path, signal);
-		if ((await fingerprint(sourcePath, signal)) !== sourceSha256)
+		if (finalSourceSha256 !== sourceSha256)
 			throw new Error("Audio quality source changed during processing");
-		const outputSha256 = await fingerprint(path, signal);
 		const retainedDirectory = directory;
 		directory = undefined;
 		return {

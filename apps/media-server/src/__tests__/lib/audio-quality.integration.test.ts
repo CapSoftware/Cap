@@ -302,4 +302,116 @@ describe("audio quality derivative", () => {
 		).rejects.toThrow();
 		expect(await readFile(source)).toEqual(before);
 	}, 30_000);
+
+	test.each([
+		{ name: "equiv-mono-5s", channels: 1, rate: 48000 },
+		{ name: "equiv-stereo-5s", channels: 2, rate: 44100 },
+	])(
+		"matches loudnorm loudness and true peak measurements on %j",
+		async ({ name, channels, rate }) => {
+			const source = await fixture(name, rate, channels, {
+				duration: 5,
+				videoDuration: 5,
+			});
+			const measured = await measureAudioQuality(
+				source,
+				AbortSignal.timeout(30_000),
+			);
+			const proc = Bun.spawn(
+				[
+					"ffmpeg",
+					"-hide_banner",
+					"-nostdin",
+					"-nostats",
+					"-filter_threads",
+					"1",
+					"-threads",
+					"1",
+					"-i",
+					source,
+					"-map",
+					"0:a:0",
+					"-af",
+					"astats=measure_perchannel=none:measure_overall=Number_of_samples,loudnorm=I=-16:TP=-2:LRA=11:dual_mono=true:print_format=json",
+					"-f",
+					"null",
+					"-",
+				],
+				{ stdout: "pipe", stderr: "pipe" },
+			);
+			const [stderr, code] = await Promise.all([
+				new Response(proc.stderr).text(),
+				proc.exited,
+			]);
+			expect(code).toBe(0);
+			const ref = JSON.parse(
+				stderr.slice(stderr.lastIndexOf("{"), stderr.lastIndexOf("}") + 1),
+			) as { input_i: string; input_tp: string; input_lra: string };
+			const refSamples = Number(stderr.match(/Number of samples: (\d+)/)?.[1]);
+			expect(Math.abs(measured.lufs - Number(ref.input_i))).toBeLessThanOrEqual(
+				0.2,
+			);
+			expect(
+				Math.abs(measured.truePeak - Number(ref.input_tp)),
+			).toBeLessThanOrEqual(0.1);
+			expect(
+				Math.abs(measured.lra - Number(ref.input_lra)),
+			).toBeLessThanOrEqual(0.5);
+			expect(measured.sampleCount).toBe(refSamples);
+		},
+	);
+
+	test.each([3, 5])(
+		"rejects corrupted and truncated audio streams under strict decode at %ss",
+		async (duration) => {
+			const source = await fixture(`strict-good-${duration}`, 48000, 1, {
+				duration,
+				videoDuration: duration,
+			});
+			const faststart = join(directory, `strict-fast-${duration}.mp4`);
+			await command([
+				"ffmpeg",
+				"-v",
+				"error",
+				"-i",
+				source,
+				"-vn",
+				"-c:a",
+				"copy",
+				"-movflags",
+				"+faststart",
+				faststart,
+			]);
+			const bytes = await readFile(faststart);
+			const corrupt = join(directory, `strict-corrupt-${duration}.mp4`);
+			const corruptBytes = Buffer.from(bytes);
+			const mdat = corruptBytes.indexOf("mdat");
+			expect(mdat).toBeGreaterThan(-1);
+			const midpoint = mdat + Math.floor((corruptBytes.length - mdat) / 2);
+			corruptBytes.fill(
+				0xff,
+				midpoint,
+				Math.min(corruptBytes.length, midpoint + 1024),
+			);
+			await writeFile(corrupt, corruptBytes);
+			const truncated = join(directory, `strict-trunc-${duration}.mp4`);
+			await writeFile(truncated, bytes.subarray(0, midpoint + 17));
+
+			await expect(
+				measureAudioQuality(faststart, AbortSignal.timeout(30_000), {
+					strictDecode: true,
+				}),
+			).resolves.toMatchObject({ channels: 1, sampleRate: 48000 });
+			await expect(
+				measureAudioQuality(corrupt, AbortSignal.timeout(30_000), {
+					strictDecode: true,
+				}),
+			).rejects.toThrow();
+			await expect(
+				measureAudioQuality(truncated, AbortSignal.timeout(30_000), {
+					strictDecode: true,
+				}),
+			).rejects.toThrow();
+		},
+	);
 });
