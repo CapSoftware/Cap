@@ -1190,7 +1190,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         store::set_test_tauri_store_path(Some(directory.path().join("store")));
         cx.update(RecordingSession::init);
-        {
+        let view = {
             let cx = cx.add_empty_window();
             let view = cx.update(|window, cx| {
                 cx.new(|cx| TeleprompterWindow::with_theme(Theme::light(), window, cx))
@@ -1214,8 +1214,10 @@ mod tests {
                     assert_eq!(view.playback_state.requested, expected > 0);
                 });
             }
-        }
+            view
+        };
         cx.quit();
+        drop(view);
         store::set_test_tauri_store_path(None);
     }
 
