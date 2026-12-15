@@ -13,7 +13,9 @@ use crate::estimates::SampleTiming;
 use cap_editor::{InputSounds, SegmentMedia};
 use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
-use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
+use cap_rendering::{
+    ProjectRecordingsMeta, RecordingSegmentDecoders, RenderVideoConstants, SegmentVideoPaths,
+};
 use std::{
     io::{BufReader, BufWriter, Read, Write},
     ops::Range,
@@ -756,6 +758,59 @@ fn stitch<F: FnMut(u32) -> bool>(
         .map_err(|error| failure(error.to_string()))
 }
 
+fn render_segment(segment: &SegmentMedia, decoders: RecordingSegmentDecoders) -> RenderSegment {
+    RenderSegment {
+        cursor: segment.cursor.clone(),
+        hover_changes: segment.hover_changes.clone(),
+        keyboard: segment.keyboard.clone(),
+        decoders,
+        render_display: true,
+    }
+}
+
+// Each chunk seeks independently, but should see the same cursor, keyboard
+// and hover events even if the files change while the export is starting.
+async fn extra_chunk_segments(
+    recording: &RecordingMeta,
+    studio: &StudioRecordingMeta,
+    segments: &[SegmentMedia],
+    force_ffmpeg: bool,
+) -> Result<Vec<RenderSegment>, String> {
+    let count = match studio {
+        StudioRecordingMeta::SingleSegment { .. } => 1,
+        StudioRecordingMeta::MultipleSegments { inner } => inner.segments.len(),
+    };
+    if count != segments.len() {
+        return Err("Turbo export segment count does not match the recording".into());
+    }
+    futures::future::try_join_all(
+        segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| async move {
+                let (display, camera) = match studio {
+                    StudioRecordingMeta::SingleSegment { segment } => {
+                        (&segment.display, &segment.camera)
+                    }
+                    StudioRecordingMeta::MultipleSegments { inner } => {
+                        let source = &inner.segments[index];
+                        (&source.display, &source.camera)
+                    }
+                };
+                let paths = SegmentVideoPaths {
+                    display: recording.path(&display.path),
+                    camera: camera.as_ref().map(|source| recording.path(&source.path)),
+                };
+                let decoders =
+                    RecordingSegmentDecoders::new(recording, studio, paths, index, force_ffmpeg)
+                        .await
+                        .map_err(|error| format!("Turbo segment {index} / {error}"))?;
+                Ok(render_segment(segment, decoders))
+            }),
+    )
+    .await
+}
+
 /// An export of the base's sample windows through the turbo encoder, for
 /// size and time estimates.
 pub(crate) async fn export_sampled(
@@ -831,9 +886,10 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
     for _ in 1..plan.chunks.len() {
-        extra_segments.push(cap_editor::create_segments_without_audio(
+        extra_segments.push(extra_chunk_segments(
             &base.recording_meta,
             &base.studio_meta,
+            &base.segments,
             settings.force_ffmpeg_decoder,
         ));
     }
@@ -908,19 +964,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         fps,
         resolution_base: settings.resolution_base,
     };
-    let render_segments = |segments: &[SegmentMedia]| {
-        segments
-            .iter()
-            .map(|segment| RenderSegment {
-                cursor: segment.cursor.clone(),
-                hover_changes: segment.hover_changes.clone(),
-                keyboard: segment.keyboard.clone(),
-                decoders: segment.decoders.clone(),
-                render_display: true,
-            })
-            .collect::<Vec<_>>()
-    };
-
     let mut renders = Vec::with_capacity(plan.chunks.len());
     let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
     let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
@@ -932,7 +975,10 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     renders.push(
         render_chunk(
             shared.clone(),
-            render_segments(&base.segments),
+            base.segments
+                .iter()
+                .map(|s| render_segment(s, s.decoders.clone()))
+                .collect(),
             sample_windows
                 .clone()
                 .unwrap_or_else(|| cap_rendering::FrameWindows::new(vec![plan.chunks[0].clone()])),
@@ -943,7 +989,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         )
         .map_err(spawn_failure)?,
     );
-    for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
+    for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(extra_segments).enumerate() {
         #[cfg(feature = "test-hooks")]
         let fail_after = (base.turbo_chunk_failure == Some(index + 1)).then_some(2);
         #[cfg(not(feature = "test-hooks"))]
@@ -979,7 +1025,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         renders.push(
             render_chunk(
                 shared.clone(),
-                render_segments(segments),
+                segments,
                 cap_rendering::FrameWindows::new(vec![rendered]),
                 preroll,
                 frame_tx,
@@ -1047,7 +1093,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             .err(),
         None => None,
     };
-    drop(extra_segments);
 
     let mut errors = result.into_iter().flatten().chain(validation);
     let error = errors.find(|error| !matches!(error, Mp4PipelineError::Interrupted));
@@ -1077,6 +1122,46 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn chunks_share_event_snapshots_in_recording_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        std::fs::write(
+            path.join("display.mp4"),
+            include_bytes!("../../../video-decode/tests/fixtures/h264-no-reordering.mp4"),
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("recording-meta.json"),
+            r#"{"pretty_name":"Turbo test","segments":[
+                {"display":{"path":"display.mp4"}},
+                {"display":{"path":"display.mp4"},"camera":{"path":"display.mp4"}}
+            ]}"#,
+        )
+        .unwrap();
+        let recording = RecordingMeta::load_for_project(path).unwrap();
+        let studio = recording.studio_meta().unwrap();
+        let original = cap_editor::create_segments_without_audio(&recording, studio, true)
+            .await
+            .unwrap();
+        let next = extra_chunk_segments(&recording, studio, &original, true)
+            .await
+            .unwrap();
+        assert_eq!(next.len(), 2);
+        assert!(!next[0].decoders.has_camera());
+        assert!(next[1].decoders.has_camera());
+        for (a, b) in original.iter().zip(&next) {
+            assert!(Arc::ptr_eq(&a.cursor, &b.cursor));
+            assert!(Arc::ptr_eq(&a.keyboard, &b.keyboard));
+            assert!(Arc::ptr_eq(&a.hover_changes, &b.hover_changes));
+        }
+        assert!(
+            extra_chunk_segments(&recording, studio, &original[..1], true)
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn plans_cover_every_frame_in_order() {
