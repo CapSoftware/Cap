@@ -33,33 +33,51 @@ pub fn clip_envelope(tracks: &[EnvelopeTrack<'_>], duration: f64) -> Vec<f32> {
     let hops = ((duration.max(0.0) * SAMPLE_RATE).ceil() as i64 + hop - 1) / hop;
     let mut sums = vec![0.0f64; hops.max(0) as usize];
     let mut counts = vec![0u32; sums.len()];
+    let hop = hop as usize;
     for track in tracks {
         let channels = usize::from(track.channels.max(1));
         let offset = (track.offset_seconds * SAMPLE_RATE).round() as i64;
-        let mut frame: i64 = 0;
-        let mut channel = 0usize;
-        let mut mixed = 0.0f64;
-        'slices: for slice in &track.slices {
-            for sample in *slice {
-                mixed += f64::from(*sample);
-                channel += 1;
-                if channel < channels {
-                    continue;
-                }
-                let source = frame - offset;
-                frame += 1;
-                channel = 0;
-                let mono = mixed / channels as f64;
-                mixed = 0.0;
-                if source < 0 {
-                    continue;
-                }
-                let index = (source / hop) as usize;
-                if index >= sums.len() {
+        let mut skip_samples = (offset.max(0) as usize).saturating_mul(channels);
+        let mut source_frame = offset.saturating_neg().max(0) as usize;
+        let mut partial_channels = 0;
+        let mut mixed = 0.0;
+        'slices: for &slice in &track.slices {
+            let skipped = skip_samples.min(slice.len());
+            skip_samples -= skipped;
+            let mut data = &slice[skipped..];
+            while !data.is_empty() {
+                let index = source_frame / hop;
+                let Some(sum) = sums.get_mut(index) else {
                     break 'slices;
+                };
+                let remaining_samples = (hop - source_frame % hop) * channels - partial_channels;
+                let (window, rest) = data.split_at(remaining_samples.min(data.len()));
+                let frames = (partial_channels + window.len()) / channels;
+                if channels == 1 {
+                    for &sample in window {
+                        let mono = f64::from(sample);
+                        *sum += mono * mono;
+                    }
+                } else if channels == 2 && partial_channels == 0 && window.len().is_multiple_of(2) {
+                    for &[left, right] in window.as_chunks::<2>().0 {
+                        let mono = (f64::from(left) + f64::from(right)) * 0.5;
+                        *sum += mono * mono;
+                    }
+                } else {
+                    for &sample in window {
+                        mixed += f64::from(sample);
+                        partial_channels += 1;
+                        if partial_channels == channels {
+                            let mono = mixed / channels as f64;
+                            *sum += mono * mono;
+                            mixed = 0.0;
+                            partial_channels = 0;
+                        }
+                    }
                 }
-                sums[index] += mono * mono;
-                counts[index] += 1;
+                counts[index] += frames as u32;
+                source_frame += frames;
+                data = rest;
             }
         }
     }
