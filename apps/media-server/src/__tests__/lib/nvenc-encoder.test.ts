@@ -1054,6 +1054,7 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 	];
 	let directory: string;
 	let resizing: string;
+	let wobble: string;
 
 	beforeAll(() => {
 		directory = mkdtempSync(join(tmpdir(), "nvenc-resize-"));
@@ -1096,6 +1097,53 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 			"-y",
 			resizing,
 		]);
+		wobble = join(directory, "wobble.webm");
+		const wobbleParts = [
+			"1736x982",
+			"1734x980",
+			"1736x982",
+			"1920x1062",
+			"878x512",
+			"1734x980",
+		].map((size, index) => {
+			const part = join(directory, `wobble-${index}.webm`);
+			execFileSync("ffmpeg", [
+				"-v",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				`testsrc2=s=${size}:r=30:d=0.5`,
+				"-c:v",
+				"libvpx-vp9",
+				"-deadline",
+				"realtime",
+				"-cpu-used",
+				"8",
+				"-y",
+				part,
+			]);
+			return part;
+		});
+		const wobbleList = join(directory, "wobble.txt");
+		writeFileSync(
+			wobbleList,
+			wobbleParts.map((part) => `file '${part}'`).join("\n"),
+		);
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-f",
+			"concat",
+			"-safe",
+			"0",
+			"-i",
+			wobbleList,
+			"-c",
+			"copy",
+			"-y",
+			wobble,
+		]);
 	});
 
 	afterAll(() => rmSync(directory, { recursive: true, force: true }));
@@ -1129,50 +1177,6 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 	test.skipIf(!hasNvenc)(
 		"keeps NVENC when a capture shrinks by two pixels and grows back",
 		async () => {
-			const wobble = join(directory, "wobble.webm");
-			const parts = [
-				"1736x982",
-				"1734x980",
-				"1736x982",
-				"1920x1062",
-				"878x512",
-				"1734x980",
-			].map((size, index) => {
-				const part = join(directory, `wobble-${index}.webm`);
-				execFileSync("ffmpeg", [
-					"-v",
-					"error",
-					"-f",
-					"lavfi",
-					"-i",
-					`testsrc2=s=${size}:r=30:d=1`,
-					"-c:v",
-					"libvpx-vp9",
-					"-deadline",
-					"realtime",
-					"-cpu-used",
-					"8",
-					"-y",
-					part,
-				]);
-				return part;
-			});
-			const list = join(directory, "wobble.txt");
-			writeFileSync(list, parts.map((part) => `file '${part}'`).join("\n"));
-			execFileSync("ffmpeg", [
-				"-v",
-				"error",
-				"-f",
-				"concat",
-				"-safe",
-				"0",
-				"-i",
-				list,
-				"-c",
-				"copy",
-				"-y",
-				wobble,
-			]);
 			const metadata = await probeVideo(`file://${wobble}`);
 			const before = getVideoEncoderStatus(enabled).nvenc;
 			const previous = process.env.CAP_MEDIA_VIDEO_ENCODER;
@@ -1199,7 +1203,7 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 					.toString()
 					.trim()
 					.split("\n");
-				expect(frames).toHaveLength(180);
+				expect(frames).toHaveLength(90);
 				expect(new Set(frames)).toEqual(new Set(["1736,982"]));
 			} finally {
 				await output?.cleanup();
@@ -1207,7 +1211,6 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 				else process.env.CAP_MEDIA_VIDEO_ENCODER = previous;
 			}
 		},
-		120_000,
 	);
 
 	test.skipIf(!hasNvenc)(
@@ -1250,6 +1253,5 @@ describe("nvenc jobs on hosts with an NVENC device", () => {
 				else process.env.CAP_MEDIA_VIDEO_ENCODER = previous;
 			}
 		},
-		60_000,
 	);
 });

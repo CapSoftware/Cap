@@ -2252,7 +2252,12 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 		source.width > 0 &&
 		source.height > 0 &&
 		(input.videoCodec === "vp8" || input.videoCodec === "vp9")
-			? fitWithinEven(source.width, source.height, opts.maxWidth, opts.maxHeight)
+			? fitWithinEven(
+					source.width,
+					source.height,
+					opts.maxWidth,
+					opts.maxHeight,
+				)
 			: null;
 	const nvencScaleFilter = nvencFixedSize
 		? `${cpuScaleFilter},scale=${nvencFixedSize.width}:${nvencFixedSize.height},setsar=1`
