@@ -2009,3 +2009,223 @@ fn id_index_stays_consistent_across_upserts_removals_and_reassignments() {
     assert_eq!(t.len(), 1);
     assert_eq!(t.get("u-18").unwrap().speaker_id, Some(10));
 }
+
+#[test]
+fn stale_partials_uses_the_partial_index_and_matches_a_full_scan() {
+    let mut t = Transcript::new();
+    t.upsert(utt("m1", Source::Mic, 0, 100, "one", true));
+    t.upsert(utt("m2", Source::Mic, 1_000, 1_500, "two", false));
+    t.upsert(utt("m3", Source::Mic, 2_000, 2_200, "three", false));
+    t.upsert(utt("s1", Source::System, 500, 900, "call", false));
+    let naive = |t: &Transcript, source: Source, end: u64, except: &str| -> Vec<String> {
+        t.utterances()
+            .iter()
+            .filter(|u| !u.is_final && u.source == source && u.start_ms < end && u.id != except)
+            .map(|u| u.id.clone())
+            .collect()
+    };
+    for (source, end, except) in [
+        (Source::Mic, 2_100, "m3"),
+        (Source::Mic, 3_000, ""),
+        (Source::System, 1_000, "nope"),
+    ] {
+        assert_eq!(
+            t.stale_partials(source, end, except),
+            naive(&t, source, end, except)
+        );
+    }
+    t.upsert(utt("m3", Source::Mic, 2_000, 2_200, "three", true));
+    assert_eq!(
+        t.stale_partials(Source::Mic, 3_000, ""),
+        naive(&t, Source::Mic, 3_000, "")
+    );
+    t.retract_partials(Source::Mic);
+    assert_eq!(
+        t.stale_partials(Source::Mic, 3_000, ""),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        t.stale_partials(Source::System, 1_000, ""),
+        vec!["s1".to_string()]
+    );
+    t.remove(&["s1"]);
+    assert_eq!(
+        t.stale_partials(Source::System, 1_000, ""),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn change_log_tracks_edits_and_falls_back_after_overflow() {
+    let mut t = Transcript::new();
+    let identity = t.identity();
+    assert_eq!(t.revision(), 0);
+    assert_eq!(t.changes_since(0).map(<[Change]>::len), Some(0));
+    t.upsert(utt("a", Source::Mic, 0, 100, "one", false));
+    let rev1 = t.revision();
+    t.upsert(utt("a", Source::Mic, 0, 100, "one two", false));
+    let changes = t.changes_since(rev1).unwrap();
+    assert_eq!(changes.len(), 1);
+    match &changes[0] {
+        Change::Utterance { id, old, new } => {
+            assert_eq!(id, "a");
+            assert_eq!(old.as_ref().unwrap().speaker_id, None);
+            assert!(new.is_some());
+        }
+        Change::Reset => panic!("expected an utterance change"),
+    }
+    assert!(t.upsert(utt("a", Source::Mic, 0, 100, "late", true)));
+    let rev = t.revision();
+    t.rename_speaker("Nobody", "Someone");
+    assert_eq!(t.revision(), rev, "no-op renames do not bump the log");
+    t.set_speaker_label_for_source(Source::System, Some("Call".into()));
+    assert!(matches!(t.changes_since(rev).unwrap(), [Change::Reset]));
+    let cloned = t.clone();
+    assert_ne!(cloned.identity(), identity);
+    assert_eq!(cloned.utterances(), t.utterances());
+    assert_eq!(cloned.changes_since(rev), t.changes_since(rev));
+    let mut burst = Transcript::new();
+    for n in 0..700u64 {
+        burst.upsert(utt(
+            &format!("b{n}"),
+            Source::Mic,
+            n * 100,
+            n * 100 + 50,
+            "word",
+            true,
+        ));
+    }
+    assert!(burst.changes_since(0).is_none());
+    let recent = burst.revision();
+    burst.upsert(utt("tail", Source::Mic, 900_000, 900_100, "end", true));
+    assert_eq!(burst.changes_since(recent).map(<[Change]>::len), Some(1));
+    assert!(burst.changes_since(burst.revision() + 1).is_none());
+}
+
+#[test]
+fn store_mutations_keep_indexes_and_speaking_order_exact() {
+    let mut state = 17u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 33
+    };
+    let mut t = Transcript::new();
+    let mut id = 0usize;
+    let texts = ["alpha", "beta", "  ", "gamma delta", "epsilon"];
+    let naive_speaking = |t: &Transcript| -> Vec<u32> {
+        let mut ids = Vec::new();
+        for u in t.utterances() {
+            if let Some(speaker) = u.speaker_id
+                && !u.text.trim().is_empty()
+                && !ids.contains(&speaker)
+            {
+                ids.push(speaker);
+            }
+        }
+        ids
+    };
+    let check = |t: &Transcript| {
+        let mut previous: Option<(u64, Source, &str)> = None;
+        for (index, u) in t.utterances().iter().enumerate() {
+            let key = (u.start_ms, u.source, u.id.as_str());
+            if let Some(prev) = previous {
+                assert!(prev <= key, "utterances stay sorted");
+            }
+            previous = Some(key);
+            assert_eq!(t.index_of(&u.id), Some(index));
+            assert_eq!(
+                t.get(&u.id).map(|found| found as *const _),
+                Some(u as *const _)
+            );
+        }
+    };
+    for step in 0..600 {
+        match next() % 10 {
+            0..=4 => {
+                let name = if next() % 3 == 0 {
+                    format!("e{}", next() % 40)
+                } else {
+                    t.utterances()
+                        .get((next() as usize) % t.utterances().len().max(1))
+                        .map_or_else(|| format!("new{step}"), |u| u.id.clone())
+                };
+                let mut line = utt(
+                    &name,
+                    if next() % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    },
+                    (next() % 50) * 700,
+                    0,
+                    texts[(next() as usize) % texts.len()],
+                    next() % 3 != 0,
+                );
+                line.start_ms += next() % 300;
+                line.end_ms = line.start_ms + 100 + next() % 900;
+                line.speaker = (next() % 3 == 0).then(|| "Dana".to_string());
+                line.speaker_id = (next() % 4 != 0).then(|| 1 + (next() % 5) as u32);
+                t.upsert(line);
+                id += 1;
+            }
+            5 => {
+                let count = t.len();
+                if count > 0 {
+                    let pick = t.utterances()[(next() as usize) % count].id.clone();
+                    t.upsert(utt(&pick, Source::Mic, 0, 10, "moved", true));
+                }
+            }
+            6 => {
+                let count = t.len();
+                if count > 0 {
+                    let pick = t.utterances()[(next() as usize) % count].id.clone();
+                    t.remove(&[pick]);
+                }
+            }
+            7 => {
+                t.retract_partials(if next() % 2 == 0 {
+                    Source::Mic
+                } else {
+                    Source::System
+                });
+            }
+            8 => {
+                let mut assign = Vec::new();
+                for u in t.utterances() {
+                    if next() % 7 == 0 {
+                        assign.push((u.id.clone(), 1 + (next() % 4) as u32));
+                    }
+                }
+                t.assign_speakers(&assign);
+            }
+            _ => {
+                let pick = t
+                    .utterances()
+                    .get((next() as usize) % t.utterances().len().max(1))
+                    .map(|u| u.id.clone())
+                    .unwrap_or_else(|| format!("gone{id}"));
+                let source = if next() % 2 == 0 {
+                    Source::Mic
+                } else {
+                    Source::System
+                };
+                let end = (next() % 50) * 700;
+                let except = if next() % 2 == 0 { pick.as_str() } else { "" };
+                let found = t.stale_partials(source, end, except);
+                let naive: Vec<String> = t
+                    .utterances()
+                    .iter()
+                    .filter(|u| {
+                        !u.is_final && u.source == source && u.start_ms < end && u.id != except
+                    })
+                    .map(|u| u.id.clone())
+                    .collect();
+                assert_eq!(found, naive);
+            }
+        }
+        check(&t);
+        assert_eq!(t.speaking_ids(), naive_speaking(&t));
+    }
+}

@@ -199,7 +199,12 @@ fn utterance(id: &str, source: Source, start_ms: u64, text: &str, is_final: bool
     }
 }
 
-fn voice(id: u32, track: cap_diarize::Track, first_ms: u64, is_user: bool) -> cap_diarize::SpeakerInfo {
+fn voice(
+    id: u32,
+    track: cap_diarize::Track,
+    first_ms: u64,
+    is_user: bool,
+) -> cap_diarize::SpeakerInfo {
     cap_diarize::SpeakerInfo {
         id: cap_diarize::SpeakerId(id),
         track,
@@ -217,7 +222,13 @@ fn voiced(id: &str, source: Source, start_ms: u64, text: &str, speaker: u32) -> 
     LogLine::Upsert { utterance }
 }
 
-fn named_line(id: &str, source: Source, start_ms: u64, name: &str, speaker: Option<u32>) -> LogLine {
+fn named_line(
+    id: &str,
+    source: Source,
+    start_ms: u64,
+    name: &str,
+    speaker: Option<u32>,
+) -> LogLine {
     let LogLine::Upsert { mut utterance } = utterance(id, source, start_ms, "Words.", true) else {
         unreachable!()
     };
@@ -324,22 +335,42 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
     };
     // Live, before the voices are told apart.
     say(&mut live, utterance("m1", Source::Mic, 0, "Morning.", true));
-    say(&mut live, utterance("s1", Source::System, 5_000, "Hi, Dana here.", true));
-    say(&mut live, utterance("s2", Source::System, 10_000, "And Sam", false));
+    say(
+        &mut live,
+        utterance("s1", Source::System, 5_000, "Hi, Dana here.", true),
+    );
+    say(
+        &mut live,
+        utterance("s2", Source::System, 10_000, "And Sam", false),
+    );
     let early = colours(&live);
     assert_eq!(early[0].2, None, "the user is the accent");
     // The voices arrive.
     say(&mut live, voiced("m1", Source::Mic, 0, "Morning.", 1));
-    say(&mut live, voiced("s1", Source::System, 5_000, "Hi, Dana here.", 2));
-    say(&mut live, voiced("s2", Source::System, 10_000, "And Sam.", 3));
-    say(&mut live, voiced("s3", Source::System, 15_000, "Back to Dana.", 2));
+    say(
+        &mut live,
+        voiced("s1", Source::System, 5_000, "Hi, Dana here.", 2),
+    );
+    say(
+        &mut live,
+        voiced("s2", Source::System, 10_000, "And Sam.", 3),
+    );
+    say(
+        &mut live,
+        voiced("s3", Source::System, 15_000, "Back to Dana.", 2),
+    );
     let mut names = SpeakerNames::new(None);
     names.observe(&[
         info(1, Track::Mic, 0, true),
         info(2, Track::System, 5_000, false),
         info(3, Track::System, 10_000, false),
     ]);
-    say(&mut live, LogLine::SpeakerNames { names: names.clone() });
+    say(
+        &mut live,
+        LogLine::SpeakerNames {
+            names: names.clone(),
+        },
+    );
     let voices = colours(&live);
     assert_eq!(voices[1].1, "Person 1");
     let person_1 = colour_of(&voices, 2);
@@ -358,7 +389,10 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
     // Relaunch: the same note read back from disk, as the live log was
     // written and as a compacted log.
     let dir = tempfile::tempdir().unwrap();
-    for (name, lines) in [("live.jsonl", log.clone()), ("compact.jsonl", live.to_log_lines())] {
+    for (name, lines) in [
+        ("live.jsonl", log.clone()),
+        ("compact.jsonl", live.to_log_lines()),
+    ] {
         let path = dir.path().join(name);
         let text: String = lines
             .iter()
@@ -377,8 +411,8 @@ fn speaker_colours_are_the_same_live_and_after_a_relaunch() {
 
 #[test]
 fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
-    use cap_diarize::{FinalPass, SpeakerId, SpeakerNames, Track};
     use super::style::SPEAKER_COLOURS;
+    use cap_diarize::{FinalPass, SpeakerId, SpeakerNames, Track};
 
     // Live: the computer's audio arrives as "Others" first, then one to
     // eight told-apart voices.
@@ -423,7 +457,13 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
     });
     let mut t = Transcript::new();
     for id in [2u32, 5, 6, 7, 8] {
-        t.apply(voiced(&format!("s{id}"), Source::System, u64::from(id) * 1_000, "Words.", id));
+        t.apply(voiced(
+            &format!("s{id}"),
+            Source::System,
+            u64::from(id) * 1_000,
+            "Words.",
+            id,
+        ));
     }
     t.apply(LogLine::SpeakerNames { names });
     let after = speaker_colours(&t, None);
@@ -2513,7 +2553,11 @@ fn drawn_pane<'a>(
     let mut ids = Vec::new();
     for (i, (kind, notes, summary)) in docs.iter().enumerate() {
         let mut meta = library
-            .create(kind.clone(), now - ChronoDuration::minutes(i as i64), i as u64)
+            .create(
+                kind.clone(),
+                now - ChronoDuration::minutes(i as i64),
+                i as u64,
+            )
             .unwrap();
         // A note written "untitled: ..." is left without a title.
         let (title, notes) = match notes.strip_prefix("untitled: ") {
@@ -2898,8 +2942,20 @@ fn the_real_page_header_and_summary_float_over_the_lines(cx: &mut TestAppContext
     }
     library.write_enhanced(&meta.id, &summary.to_json()).unwrap();
     let mut lines = Transcript::new();
-    lines.apply(utterance("u1", Source::Mic, 0, "We shipped the page today.", true));
-    lines.apply(utterance("u2", Source::System, 4_000, "Great work, everyone.", true));
+    lines.apply(utterance(
+        "u1",
+        Source::Mic,
+        0,
+        "We shipped the page today.",
+        true,
+    ));
+    lines.apply(utterance(
+        "u2",
+        Source::System,
+        4_000,
+        "Great work, everyone.",
+        true,
+    ));
     let lib = library.clone();
     let (host, cx) = cx.add_window_view(|window, cx| {
         let store = cx.new(|cx| DocStore::with_library(Some(lib), cx));
@@ -3017,7 +3073,9 @@ fn a_title_typed_just_before_quitting_is_saved(cx: &mut TestAppContext) {
     let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
     let title = f.pane.read_with(cx, |p, _| p.title.clone());
     cx.update(|window, cx| {
-        title.update(cx, |t, cx| t.replace_text_in_range(None, " renamed", window, cx))
+        title.update(cx, |t, cx| {
+            t.replace_text_in_range(None, " renamed", window, cx)
+        })
     });
     // Quit lands inside the title's debounce: only the flush runs.
     f.pane.update_in(cx, |p, _, cx| p.flush_saves(cx));
@@ -4858,4 +4916,831 @@ fn live_captions_clear_stacked_dock_lines() {
     assert_eq!(base, 76.);
     assert_eq!(with_banner, 114.);
     assert!(with_banner > 100.);
+}
+
+#[test]
+fn incremental_projection_matches_full_build_over_randomized_edits() {
+    use super::transcript::{RowProjection, matched_rows, splice_matches};
+    use cap_meetings::transcript::{Utterance, Voice, Word};
+
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    fn utterance(
+        id: &str,
+        source: Source,
+        start: u64,
+        end: u64,
+        text: &str,
+        is_final: bool,
+        speaker: Option<&str>,
+        speaker_id: Option<u32>,
+    ) -> Utterance {
+        Utterance {
+            id: id.into(),
+            source,
+            speaker: speaker.map(str::to_string),
+            speaker_id,
+            start_ms: start,
+            end_ms: end,
+            text: text.into(),
+            is_final,
+            words: Vec::new(),
+        }
+    }
+
+    let started_at = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).single();
+    let names = ["Dana", "Sam", "Lee", "dana", "Richie"];
+    let texts = [
+        "alpha beta",
+        "mid gamma",
+        "delta",
+        "  ",
+        "Alpha road",
+        "zeta",
+    ];
+    for seed in 1..=8u64 {
+        let mut rng = seed * 7919;
+        let mut transcript = Transcript::new();
+        let mut hidden = HashSet::new();
+        let mut hidden_revision = 0u64;
+        let mut self_name: Option<String> = Some("Richie".into());
+        let mut projection = RowProjection::default();
+        let mut mirror: Vec<TRow> = Vec::new();
+        let mut query = String::from("alpha");
+        let mut matches: Vec<usize> = Vec::new();
+        let mut next_id = 0usize;
+        let mut clock = 0u64;
+        let mut all_ids: Vec<String> = Vec::new();
+
+        let sync_and_check = |transcript: &Transcript,
+                                  hidden: &HashSet<String>,
+                                  hidden_revision: u64,
+                                  self_name: &Option<String>,
+                                  projection: &mut RowProjection,
+                                  mirror: &mut Vec<TRow>,
+                                  query: &str,
+                                  matches: &mut Vec<usize>,
+                                  label: &str| {
+            let expected = transcript_rows(transcript, started_at, self_name.as_deref(), hidden);
+            let splice = projection.sync(
+                transcript,
+                started_at,
+                self_name.as_deref(),
+                hidden,
+                hidden_revision,
+            );
+            assert_eq!(projection.rows, expected, "seed {seed} {label}");
+            let folded_expected: Vec<String> = expected
+                .iter()
+                .map(|row| match row {
+                    TRow::Turn(turn) => turn.text.to_lowercase(),
+                    TRow::Minute { .. } => String::new(),
+                })
+                .collect();
+            assert_eq!(projection.folded, folded_expected, "seed {seed} {label}");
+            if splice.changed() {
+                let replacement: Vec<TRow> =
+                    projection.rows[splice.start..splice.start + splice.new_len].to_vec();
+                mirror.splice(splice.start..splice.start + splice.old_len, replacement);
+                *matches = splice_matches(
+                    std::mem::take(matches),
+                    &projection.folded,
+                    query,
+                    splice.start,
+                    splice.start + splice.old_len,
+                    splice.new_len,
+                );
+            }
+            assert_eq!(mirror, &projection.rows, "seed {seed} {label} mirror");
+            assert_eq!(
+                matches,
+                &matched_rows(&projection.folded, query),
+                "seed {seed} {label} matches"
+            );
+        };
+
+        for step in 0..140 {
+            match next(&mut rng) % 14 {
+                0..=3 => {
+                    let id = format!("u{next_id}");
+                    next_id += 1;
+                    let source = if next(&mut rng) % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    let start = clock.saturating_sub((next(&mut rng) % 4000) as u64)
+                        + (next(&mut rng) % 9000) as u64;
+                    clock = clock.max(start);
+                    let end = start + 150 + next(&mut rng) % 2500;
+                    let text = texts[(next(&mut rng) as usize) % texts.len()];
+                    let speaker = match next(&mut rng) % 4 {
+                        0 => None,
+                        1 => Some(names[(next(&mut rng) as usize) % names.len()]),
+                        _ => Some(names[(next(&mut rng) as usize) % 2]),
+                    };
+                    let speaker_id = match next(&mut rng) % 3 {
+                        0 => None,
+                        _ => Some(1 + (next(&mut rng) % 4) as u32),
+                    };
+                    let is_final = next(&mut rng) % 3 != 0;
+                    let line =
+                        utterance(&id, source, start, end, text, is_final, speaker, speaker_id);
+                    transcript.upsert(line);
+                    all_ids.push(id);
+                }
+                4 => {
+                    let count = transcript.utterances().len();
+                    if count > 0 {
+                        let index = (next(&mut rng) as usize) % count;
+                        let mut line = transcript.utterances()[index].clone();
+                        match next(&mut rng) % 5 {
+                            0 => line.is_final = true,
+                            1 => line.text = format!("{} edited", line.text),
+                            2 => {
+                                line.start_ms = line.start_ms.saturating_sub(1500);
+                                line.end_ms = line.end_ms.max(line.start_ms + 200);
+                            }
+                            3 => {
+                                line.speaker =
+                                    Some(names[(next(&mut rng) as usize) % names.len()].into())
+                            }
+                            _ => line.speaker_id = Some(1 + (next(&mut rng) % 4) as u32),
+                        }
+                        transcript.upsert(line);
+                        let id = transcript.utterances()[index].id.clone();
+                        all_ids.push(id);
+                    }
+                }
+                5 => {
+                    let count = transcript.utterances().len();
+                    if count > 2 {
+                        let picks = 1 + (next(&mut rng) % 2) as usize;
+                        let mut ids = Vec::new();
+                        for _ in 0..picks {
+                            let index = (next(&mut rng) as usize) % transcript.utterances().len();
+                            ids.push(transcript.utterances()[index].id.clone());
+                        }
+                        transcript.remove(&ids);
+                    }
+                }
+                6 => {
+                    let source = if next(&mut rng) % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    transcript.retract_partials(source);
+                }
+                7 => {
+                    let from = names[(next(&mut rng) as usize) % names.len()];
+                    let to = names[(next(&mut rng) as usize) % names.len()];
+                    transcript.rename_speaker(from, to);
+                }
+                8 => {
+                    let source = if next(&mut rng) % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    let label = match next(&mut rng) % 3 {
+                        0 => None,
+                        _ => Some(names[(next(&mut rng) as usize) % names.len()].to_string()),
+                    };
+                    transcript.set_speaker_label_for_source(source, label);
+                }
+                9 => {
+                    if next(&mut rng) % 2 == 0 {
+                        let voice = if next(&mut rng) % 2 == 0 {
+                            Voice::Named(names[(next(&mut rng) as usize) % names.len()].into())
+                        } else {
+                            Voice::Source(Source::Mic)
+                        };
+                        let choice = match next(&mut rng) % 3 {
+                            0 => None,
+                            1 => Some(true),
+                            _ => Some(false),
+                        };
+                        transcript.choose_voice(voice, choice);
+                    } else {
+                        let id = if let Some(line) = transcript
+                            .utterances()
+                            .get((next(&mut rng) as usize) % transcript.utterances().len().max(1))
+                        {
+                            line.id.clone()
+                        } else {
+                            "missing".into()
+                        };
+                        if hidden.contains(&id) {
+                            hidden.remove(&id);
+                        } else {
+                            hidden.insert(id);
+                        }
+                        hidden_revision += 1;
+                    }
+                }
+                10 => {
+                    self_name = match next(&mut rng) % 3 {
+                        0 => None,
+                        1 => Some("Richie".into()),
+                        _ => Some("Dana".into()),
+                    };
+                }
+                11 => {
+                    let query_changed = (next(&mut rng) % 3) as usize;
+                    query = match query_changed {
+                        0 => "alpha".into(),
+                        1 => "mid".into(),
+                        _ => "dana".into(),
+                    };
+                    matches = matched_rows(&projection.folded, &query);
+                }
+                12 => {
+                    let base = clock;
+                    let source = if next(&mut rng) % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    let primary_id = format!("r{next_id}");
+                    let insert_id = format!("r{}i", next_id);
+                    next_id += 1;
+                    let mut primary = utterance(
+                        &primary_id,
+                        source,
+                        base,
+                        base + 200,
+                        "alpha beta",
+                        true,
+                        Some("Dana"),
+                        Some(1),
+                    );
+                    primary.words = vec![
+                        Word {
+                            text: "alpha".into(),
+                            start_ms: base,
+                            end_ms: base + 60,
+                        },
+                        Word {
+                            text: "beta".into(),
+                            start_ms: base + 120,
+                            end_ms: base + 200,
+                        },
+                    ];
+                    transcript.upsert(primary);
+                    let mut insert = utterance(
+                        &insert_id,
+                        source,
+                        base + 80,
+                        base + 100,
+                        "mid",
+                        true,
+                        Some("Dana"),
+                        Some(1),
+                    );
+                    insert.words = vec![Word {
+                        text: "mid".into(),
+                        start_ms: base + 80,
+                        end_ms: base + 100,
+                    }];
+                    transcript.upsert(insert);
+                    all_ids.push(primary_id);
+                    all_ids.push(insert_id);
+                    clock += 260;
+                }
+                _ => {
+                    if !all_ids.is_empty() {
+                        let id = &all_ids[(next(&mut rng) as usize) % all_ids.len()];
+                        transcript.remove(&[id.clone()]);
+                    }
+                }
+            }
+            if step % 3 == 0 || step > 125 {
+                sync_and_check(
+                    &transcript,
+                    &hidden,
+                    hidden_revision,
+                    &self_name,
+                    &mut projection,
+                    &mut mirror,
+                    &query,
+                    &mut matches,
+                    &format!("step {step}"),
+                );
+            }
+        }
+        for _ in 0..300 {
+            let id = format!("burst{next_id}");
+            next_id += 1;
+            transcript.upsert(utterance(
+                &id,
+                Source::System,
+                clock,
+                clock + 500,
+                "alpha burst",
+                true,
+                Some("Sam"),
+                Some(2),
+            ));
+            clock += 600;
+        }
+        sync_and_check(
+            &transcript,
+            &hidden,
+            hidden_revision,
+            &self_name,
+            &mut projection,
+            &mut mirror,
+            &query,
+            &mut matches,
+            "burst",
+        );
+    }
+}
+
+#[test]
+fn incremental_projection_handles_hidden_repairs_and_find_splices() {
+    use super::transcript::{RowProjection, matched_rows, splice_matches};
+    use cap_meetings::transcript::{Utterance, Word};
+
+    let started_at = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).single();
+    let mut transcript = Transcript::new();
+    let primary = Utterance {
+        id: "p".into(),
+        source: Source::System,
+        speaker: None,
+        speaker_id: Some(2),
+        start_ms: 1_000,
+        end_ms: 1_200,
+        text: "alpha beta".into(),
+        is_final: true,
+        words: vec![
+            Word {
+                text: "alpha".into(),
+                start_ms: 1_000,
+                end_ms: 1_060,
+            },
+            Word {
+                text: "beta".into(),
+                start_ms: 1_120,
+                end_ms: 1_200,
+            },
+        ],
+    };
+    transcript.upsert(primary);
+    let repair = Utterance {
+        id: "r".into(),
+        source: Source::System,
+        speaker: None,
+        speaker_id: Some(2),
+        start_ms: 1_080,
+        end_ms: 1_100,
+        text: "mid".into(),
+        is_final: true,
+        words: vec![Word {
+            text: "mid".into(),
+            start_ms: 1_080,
+            end_ms: 1_100,
+        }],
+    };
+    transcript.upsert(repair);
+    let mut hidden = HashSet::new();
+    let mut hidden_revision = 0u64;
+    let mut projection = RowProjection::default();
+    let query = String::from("mid");
+    let mut matches = Vec::new();
+    let splice = projection.sync(&transcript, started_at, None, &hidden, hidden_revision);
+    assert!(splice.changed());
+    assert_eq!(
+        projection.rows,
+        transcript_rows(&transcript, started_at, None, &hidden)
+    );
+    matches = splice_matches(
+        matches,
+        &projection.folded,
+        &query,
+        splice.start,
+        splice.start + splice.old_len,
+        splice.new_len,
+    );
+    assert_eq!(matches, matched_rows(&projection.folded, &query));
+    assert_eq!(matches.len(), 1);
+    hidden.insert("r".into());
+    hidden_revision += 1;
+    let splice = projection.sync(&transcript, started_at, None, &hidden, hidden_revision);
+    assert!(splice.changed());
+    assert_eq!(
+        projection.rows,
+        transcript_rows(&transcript, started_at, None, &hidden)
+    );
+    assert!(matches!(projection.rows[1], TRow::Turn(ref turn) if turn.text == "alpha beta"));
+    matches = splice_matches(
+        matches,
+        &projection.folded,
+        &query,
+        splice.start,
+        splice.start + splice.old_len,
+        splice.new_len,
+    );
+    assert!(matches.is_empty());
+    hidden.clear();
+    hidden_revision += 1;
+    projection.sync(&transcript, started_at, None, &hidden, hidden_revision);
+    assert!(matches!(projection.rows[1], TRow::Turn(ref turn) if turn.text == "alpha mid beta"));
+    let mut partial = Transcript::new();
+    partial.upsert(Utterance {
+        id: "live".into(),
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: None,
+        start_ms: 5_000,
+        end_ms: 5_400,
+        text: "still talking".into(),
+        is_final: false,
+        words: Vec::new(),
+    });
+    projection.sync(&partial, started_at, None, &hidden, hidden_revision);
+    assert!(matches!(
+        projection.rows[1],
+        TRow::Turn(ref turn) if turn.text == "still talking" && turn.partial
+    ));
+    let mut done = partial.get("live").unwrap().clone();
+    done.text = "finished talking".into();
+    done.is_final = true;
+    partial.upsert(done);
+    let splice = projection.sync(&partial, started_at, None, &hidden, hidden_revision);
+    assert!(splice.changed());
+    assert_eq!(
+        projection.rows,
+        transcript_rows(&partial, started_at, None, &hidden)
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_transcript_delta_scaling() {
+    use super::transcript::{RowProjection, splice_matches};
+    use crate::alloc_count::{ALLOCATIONS, BYTES};
+    use std::collections::HashMap;
+    use cap_diarize::SpeakerId;
+    use cap_meetings::transcript::{SpeakerLabel, Turn, Utterance};
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    struct BaselineColours {
+        voices: HashMap<u32, Option<usize>>,
+        names: HashMap<String, Option<usize>>,
+    }
+
+    impl BaselineColours {
+        fn new(transcript: &Transcript, self_name: Option<&str>) -> Self {
+            let key = |name: &str| name.trim().to_lowercase();
+            let mut voices: HashMap<u32, Option<usize>> = HashMap::new();
+            let mut names: HashMap<String, Option<usize>> = HashMap::new();
+            for name in [self_name, transcript.speaker_label_for_source(Source::Mic)]
+                .into_iter()
+                .flatten()
+                .filter(|name| !name.trim().is_empty())
+            {
+                names.insert(key(name), None);
+            }
+            if let Some(known) = transcript.names() {
+                if let Some(user) = known.user() {
+                    voices.insert(user.0, None);
+                }
+                let mut numbered: Vec<(u32, SpeakerId)> =
+                    known.numbers().iter().map(|(id, n)| (*n, *id)).collect();
+                numbered.sort();
+                for (rank, (_, id)) in numbered.into_iter().enumerate() {
+                    voices.entry(id.0).or_insert(Some(rank + 1));
+                }
+                for (id, name) in known.renames() {
+                    if let Some(slot) = voices.get(&id.0) {
+                        names.entry(key(name)).or_insert(*slot);
+                    }
+                }
+                for id in transcript.utterances().iter().filter_map(|u| u.speaker_id) {
+                    if !voices.contains_key(&id)
+                        && let Some(cap_diarize::Label::Named(name)) = known.label(SpeakerId(id))
+                    {
+                        names.entry(key(&name)).or_insert(Some(0));
+                    }
+                }
+            }
+            let mut alone = 0;
+            for utterance in transcript.utterances() {
+                let Some(name) = utterance
+                    .speaker
+                    .as_deref()
+                    .filter(|n| !n.trim().is_empty())
+                else {
+                    continue;
+                };
+                names.entry(key(name)).or_insert_with(|| {
+                    let slot =
+                        super::style::SPEAKER_COLOURS - 1 - alone % super::style::SPEAKER_COLOURS;
+                    alone += 1;
+                    Some(slot)
+                });
+            }
+            Self { voices, names }
+        }
+
+        fn of(&self, turn: &Turn, who: &SpeakerLabel) -> Option<usize> {
+            if *who == SpeakerLabel::User {
+                return None;
+            }
+            if let Some(name) = turn.speaker.as_deref().filter(|n| !n.trim().is_empty()) {
+                return self
+                    .names
+                    .get(&name.trim().to_lowercase())
+                    .copied()
+                    .unwrap_or(Some(0));
+            }
+            match turn.speaker_id {
+                Some(id) => self.voices.get(&id).copied().unwrap_or(Some(0)),
+                None if turn.source == Source::Mic => None,
+                None => Some(0),
+            }
+        }
+    }
+
+    fn baseline_build_rows(
+        transcript: &Transcript,
+        self_name: Option<&str>,
+        hidden: &HashSet<String>,
+    ) -> Vec<TRow> {
+        let colours = BaselineColours::new(transcript, self_name);
+        let filtered;
+        let transcript = if hidden.is_empty() {
+            transcript
+        } else {
+            let mut copy = transcript.clone();
+            let ids: Vec<&String> = hidden.iter().collect();
+            copy.remove(&ids);
+            filtered = copy;
+            &filtered
+        };
+        let partial: HashSet<&str> = transcript
+            .utterances()
+            .iter()
+            .filter(|u| !u.is_final)
+            .map(|u| u.id.as_str())
+            .collect();
+        let mut rows = Vec::new();
+        for group in transcript.minute_groups() {
+            rows.push(TRow::Minute {
+                minute: group.minute,
+                label: super::transcript::minute_label(None, group.minute),
+            });
+            for turn in group.turns {
+                let who = transcript.turn_speaker(&turn);
+                let label = super::export::word_speaker(&who, self_name);
+                let placeholder = match &who {
+                    SpeakerLabel::Named(_) => false,
+                    SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
+                    SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
+                };
+                let color = colours.of(&turn, &who);
+                let voice = turn
+                    .speaker
+                    .as_deref()
+                    .is_none_or(|n| n.trim().is_empty())
+                    .then_some(turn.speaker_id)
+                    .flatten()
+                    .map(SpeakerId);
+                let names = transcript.names();
+                let you = voice.is_some_and(|id| {
+                    names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User)
+                });
+                let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
+                let left_out = transcript.turn_left_out(&turn);
+                rows.push(TRow::Turn(TurnRow {
+                    source: turn.source,
+                    speaker: turn.speaker.clone(),
+                    speaker_id: turn.speaker_id,
+                    label,
+                    placeholder,
+                    color,
+                    start_ms: turn.start_ms,
+                    partial: turn
+                        .utterance_ids
+                        .iter()
+                        .any(|id| partial.contains(id.as_str())),
+                    text: turn.text,
+                    ids: turn.utterance_ids,
+                    you,
+                    disowned,
+                    left_out,
+                }));
+            }
+        }
+        rows
+    }
+
+    fn synthetic(n: usize) -> Transcript {
+        let mut transcript = Transcript::new();
+        for i in 0..n {
+            let system = i % 2 == 0;
+            let speaker = if system {
+                if i == 4 {
+                    Some("Person 3".to_string())
+                } else {
+                    Some("Dana".to_string())
+                }
+            } else {
+                None
+            };
+            let speaker_id = if system {
+                Some(if i == 4 { 3 } else { 2 })
+            } else {
+                Some(1)
+            };
+            transcript.upsert(Utterance {
+                id: format!("u{i:06}"),
+                source: if system { Source::System } else { Source::Mic },
+                speaker,
+                speaker_id,
+                start_ms: i as u64 * 1_000,
+                end_ms: i as u64 * 1_000 + 800,
+                text: format!("sentence {i} alpha beta gamma roadmap"),
+                is_final: true,
+                words: Vec::new(),
+            });
+        }
+        transcript
+    }
+
+    struct Report {
+        baseline_ns: u128,
+        after_ns: u128,
+        baseline_allocs: usize,
+        after_allocs: usize,
+        baseline_bytes: usize,
+        after_bytes: usize,
+        baseline_rows: usize,
+        after_rows: usize,
+        baseline_clones: usize,
+        after_clones: usize,
+    }
+
+    fn run_case(n: usize, hidden_fraction: usize, query: &str, ticks: usize) -> Report {
+        let mut transcript = synthetic(n);
+        let self_name = Some("Richie");
+        let mut hidden = HashSet::new();
+        if hidden_fraction > 0 {
+            for i in (0..n).step_by(hidden_fraction) {
+                if i != 4 {
+                    hidden.insert(format!("u{i:06}"));
+                }
+            }
+        }
+        let hidden_revision = 1u64;
+        let mut projection = RowProjection::default();
+        projection.sync(&transcript, None, self_name, &hidden, hidden_revision);
+        let mut prev_rows = baseline_build_rows(&transcript, self_name, &hidden);
+        let mut after_matches =
+            super::transcript::matched_rows(&projection.folded, &query.to_lowercase());
+        let mut live_id = String::new();
+        let mut live_start = n as u64 * 1_000 + 5_000;
+        let mut baseline_times = Vec::with_capacity(ticks);
+        let mut after_times = Vec::with_capacity(ticks);
+        let mut baseline_allocs = 0usize;
+        let mut after_allocs = 0usize;
+        let mut baseline_bytes = 0usize;
+        let mut after_bytes = 0usize;
+        let mut baseline_rows = 0usize;
+        let mut after_rows = 0usize;
+        let mut baseline_clones = 0usize;
+        let folded_query = query.to_lowercase();
+        for tick in 0..ticks {
+            match tick % 3 {
+                0 => {
+                    live_id = format!("live{}", tick / 3);
+                    live_start += 5_000;
+                    transcript.upsert(Utterance {
+                        id: live_id.clone(),
+                        source: Source::System,
+                        speaker: Some("Person 3".to_string()),
+                        speaker_id: Some(3),
+                        start_ms: live_start,
+                        end_ms: live_start + 500,
+                        text: format!("live {tick} alpha"),
+                        is_final: false,
+                        words: Vec::new(),
+                    });
+                }
+                1 => {
+                    let mut line = transcript.get(&live_id).unwrap().clone();
+                    line.text = format!("live {tick} alpha beta");
+                    line.end_ms += 200;
+                    transcript.upsert(line);
+                }
+                _ => {
+                    let mut line = transcript.get(&live_id).unwrap().clone();
+                    line.is_final = true;
+                    transcript.upsert(line);
+                }
+            }
+            let clone_cost = usize::from(!hidden.is_empty());
+            ALLOCATIONS.store(0, Ordering::Relaxed);
+            BYTES.store(0, Ordering::Relaxed);
+            let start = Instant::now();
+            let rows = baseline_build_rows(&transcript, self_name, &hidden);
+            let _prefix = super::transcript::common_prefix(&prev_rows, &rows);
+            let matches: Vec<usize> = if folded_query.is_empty() {
+                Vec::new()
+            } else {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, row)| match row {
+                        TRow::Turn(turn) => turn.text.to_lowercase().contains(&folded_query),
+                        TRow::Minute { .. } => false,
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            };
+            baseline_times.push(start.elapsed().as_nanos());
+            baseline_allocs += ALLOCATIONS.load(Ordering::Relaxed);
+            baseline_bytes += BYTES.load(Ordering::Relaxed);
+            baseline_rows += rows.len();
+            baseline_clones += clone_cost;
+            assert!(matches.len() <= rows.len());
+            prev_rows = rows;
+            ALLOCATIONS.store(0, Ordering::Relaxed);
+            BYTES.store(0, Ordering::Relaxed);
+            let start = Instant::now();
+            let splice = projection.sync(&transcript, None, self_name, &hidden, hidden_revision);
+            after_matches = splice_matches(
+                std::mem::take(&mut after_matches),
+                &projection.folded,
+                &folded_query,
+                splice.start,
+                splice.start + splice.old_len,
+                splice.new_len,
+            );
+            after_times.push(start.elapsed().as_nanos());
+            after_allocs += ALLOCATIONS.load(Ordering::Relaxed);
+            after_bytes += BYTES.load(Ordering::Relaxed);
+            after_rows += splice.rebuilt_rows;
+        }
+        assert_eq!(projection.rows, prev_rows, "after rows equal baseline");
+        assert_eq!(
+            after_matches,
+            super::transcript::matched_rows(&projection.folded, &folded_query)
+        );
+        baseline_times.sort_unstable();
+        after_times.sort_unstable();
+        Report {
+            baseline_ns: baseline_times[baseline_times.len() / 2],
+            after_ns: after_times[after_times.len() / 2],
+            baseline_allocs,
+            after_allocs,
+            baseline_bytes,
+            after_bytes,
+            baseline_rows,
+            after_rows,
+            baseline_clones,
+            after_clones: 0,
+        }
+    }
+
+    for (name, n, hidden_fraction, query, ticks) in [
+        (
+            "typical 5k partial/final, no find",
+            5_000,
+            0usize,
+            "",
+            18usize,
+        ),
+        (
+            "10k partial/final + find",
+            10_000,
+            0usize,
+            "sentence 99",
+            18usize,
+        ),
+        ("worst 20k hidden + find", 20_000, 5usize, "alpha", 60usize),
+    ] {
+        let report = run_case(n, hidden_fraction, query, ticks);
+        let base_us = report.baseline_ns as f64 / 1_000.0;
+        let after_us = report.after_ns as f64 / 1_000.0;
+        println!(
+            "{name}:\n  BEFORE: {base_us:.1} us/tick, rows rebuilt {:.0}/tick, clones {:.1}/tick, allocs {:.0}/tick, bytes {:.0}/tick\n  AFTER:  {after_us:.1} us/tick, rows rebuilt {:.1}/tick, clones {:.1}/tick, allocs {:.0}/tick, bytes {:.0}/tick\n  speedup: {:.1}x",
+            report.baseline_rows as f64 / ticks as f64,
+            report.baseline_clones as f64 / ticks as f64,
+            report.baseline_allocs as f64 / ticks as f64,
+            report.baseline_bytes as f64 / ticks as f64,
+            report.after_rows as f64 / ticks as f64,
+            report.after_clones as f64 / ticks as f64,
+            report.after_allocs as f64 / ticks as f64,
+            report.after_bytes as f64 / ticks as f64,
+            report.baseline_ns as f64 / report.after_ns.max(1) as f64,
+        );
+    }
 }
