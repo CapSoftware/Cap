@@ -250,7 +250,7 @@ pub fn spawn_wayland_cursor_recorder(
 ) -> CursorActor {
     let stop_token = CancellationToken::new();
     let (tx, rx) = oneshot::channel();
-    let (stop_wakeup_tx, stop_wakeup_rx) = std::sync::mpsc::channel::<()>();
+    let (stop_wakeup_tx, stop_wakeup_rx) = flume::unbounded::<()>();
 
     let scope = crate::output_pipeline::PipelineBuildScope::current();
     if let Some(scope) = &scope {
