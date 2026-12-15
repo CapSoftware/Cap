@@ -145,7 +145,7 @@ mod tests {
 
     fn assert_matches_linear(windows: FrameWindows) {
         let stored = windows.windows().to_vec();
-        for frame in 0..=stored.last().map_or(0, |window| window.end) {
+        for frame in 0..=stored.iter().map(|window| window.end).max().unwrap_or(0) {
             assert_eq!(
                 windows.contains(frame),
                 linear_contains(&stored, frame),
