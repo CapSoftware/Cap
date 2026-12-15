@@ -50,6 +50,11 @@ pub fn submit(job: impl FnOnce() + Send + 'static) {
     }
 }
 
+#[cfg(test)]
+pub fn held_count() -> usize {
+    HELD.with(|held| held.borrow().as_ref().map_or(0, Vec::len))
+}
+
 /// Tests: queue jobs instead of running them, until [`release`].
 #[cfg(test)]
 pub fn hold() {
