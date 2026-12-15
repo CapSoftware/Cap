@@ -1735,6 +1735,7 @@ dependencies = [
  "cap-project",
  "cap-verify-expect",
  "cap-video-decode",
+ "cc",
  "cidre",
  "clap",
  "dirs 5.0.1",
