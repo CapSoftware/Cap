@@ -359,9 +359,6 @@ impl ProgressiveAudio {
                 state.progress.channels = Some(audio.channels());
             }
             state.result = Some(result.map(Some));
-            let result = state.result.clone();
-            tx.send_replace(state);
-            complete_tx.send_replace(result);
             if let (Some(fingerprint), Some(audio)) = (fingerprint, audio_for_sidecar) {
                 let peaks = audio.peaks();
                 if let Err(error) = crate::peaks::write_peaks_sidecar_with_fingerprint(
@@ -374,6 +371,9 @@ impl ProgressiveAudio {
                     tracing::debug!(%error, path = %decoded_path.display(), "Could not persist peaks sidecar");
                 }
             }
+            let result = state.result.clone();
+            tx.send_replace(state);
+            complete_tx.send_replace(result);
         });
         Self {
             rx,
