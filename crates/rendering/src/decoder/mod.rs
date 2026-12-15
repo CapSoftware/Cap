@@ -253,30 +253,48 @@ impl SendableImageBuf {
 pub(crate) struct DecodedFrameStorageIdentity {
     data: Option<Weak<Vec<u8>>>,
     ffmpeg_backing: Option<Weak<::ffmpeg::frame::Video>>,
+    #[cfg(target_os = "macos")]
+    image_buf_backing: Option<Weak<SendableImageBuf>>,
+    #[cfg(target_os = "windows")]
+    d3d11_texture_backing: Option<Weak<SendableD3D11Texture>>,
+    #[cfg(target_os = "linux")]
+    cuda_nv12: Option<Weak<crate::linux_gpu::CudaNv12Frame>>,
     width: u32,
     height: u32,
     format: PixelFormat,
+    matrix: YuvMatrix,
     y_stride: u32,
     uv_stride: u32,
 }
 
+fn same_live_weak<T>(left: &Option<Weak<T>>, right: &Option<Weak<T>>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a.strong_count() > 0 && a.ptr_eq(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl DecodedFrameStorageIdentity {
     pub(crate) fn matches(&self, other: &Self) -> bool {
-        let same_storage = match (&self.data, &other.data) {
-            (Some(data), Some(other_data)) => data.ptr_eq(other_data),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_ffmpeg_backing = match (&self.ffmpeg_backing, &other.ffmpeg_backing) {
-            (Some(backing), Some(other_backing)) => backing.ptr_eq(other_backing),
-            (None, None) => true,
-            _ => false,
-        };
-        same_storage
-            && same_ffmpeg_backing
+        #[cfg(target_os = "macos")]
+        let same_platform_backing =
+            same_live_weak(&self.image_buf_backing, &other.image_buf_backing);
+        #[cfg(target_os = "windows")]
+        let same_platform_backing =
+            same_live_weak(&self.d3d11_texture_backing, &other.d3d11_texture_backing);
+        #[cfg(target_os = "linux")]
+        let same_platform_backing = same_live_weak(&self.cuda_nv12, &other.cuda_nv12);
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let same_platform_backing = true;
+
+        same_live_weak(&self.data, &other.data)
+            && same_live_weak(&self.ffmpeg_backing, &other.ffmpeg_backing)
+            && same_platform_backing
             && self.width == other.width
             && self.height == other.height
             && self.format == other.format
+            && self.matrix == other.matrix
             && self.y_stride == other.y_stride
             && self.uv_stride == other.uv_stride
     }
@@ -722,9 +740,16 @@ impl DecodedFrame {
                 .is_none()
                 .then(|| Arc::downgrade(&self.data)),
             ffmpeg_backing: self.ffmpeg_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "macos")]
+            image_buf_backing: self.image_buf_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "windows")]
+            d3d11_texture_backing: self.d3d11_texture_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "linux")]
+            cuda_nv12: self.cuda_nv12.as_ref().map(Arc::downgrade),
             width: self.width,
             height: self.height,
             format: self.format,
+            matrix: self.matrix,
             y_stride: self.y_stride,
             uv_stride: self.uv_stride,
         }

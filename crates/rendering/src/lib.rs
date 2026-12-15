@@ -1538,6 +1538,8 @@ pub async fn render_video_to_channel(
 
     let needs_camera = project.requires_camera();
     let mut last_successful_frame: Option<RenderedFrame> = None;
+    let mut last_rendered_key: Option<ExportFrameReuseKey> = None;
+    let mut frames_reused = 0u32;
     let mut consecutive_failures = 0u32;
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
@@ -1707,6 +1709,57 @@ pub async fn render_video_to_channel(
                 None
             };
 
+            let frame_reuse_key = if transition_mapping.is_none() && !export_frame_reuse_disabled()
+            {
+                ExportFrameReuseKey::capture(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                )
+            } else {
+                None
+            };
+
+            let reuse_match = frame_reuse_key
+                .as_ref()
+                .zip(last_rendered_key.as_ref())
+                .is_some_and(|(current, previous)| current.matches(previous));
+
+            if reuse_match {
+                let mut flush_valid = true;
+                if in_flight.is_pending() {
+                    if let Some(flushed) = in_flight.drain(frame_renderer.flush_pipeline().await)? {
+                        if flushed.width > 0 && flushed.height > 0 {
+                            let flushed_num = flushed.frame_number;
+                            last_successful_frame = Some(flushed.clone());
+                            sender.send((flushed, flushed_num)).await?;
+                        } else {
+                            flush_valid = false;
+                        }
+                    } else {
+                        flush_valid = false;
+                    }
+                }
+                if flush_valid && let Some(ref last_frame) = last_successful_frame {
+                    let reused = last_frame.held_as(current_frame_number, fps);
+                    if let Some(prefetch) = prefetch_future {
+                        let decoded = prefetch.await;
+                        if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                            next_prefetch_meta
+                        {
+                            prefetched_decode =
+                                Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                        }
+                    }
+                    frames_reused += 1;
+                    sender.send((reused, current_frame_number)).await?;
+                    continue;
+                }
+                last_rendered_key = None;
+            }
+
             let render_result = if let Some((outgoing, kind, progress)) = transition_mapping {
                 let render_future = render_transition_rgba(
                     TransitionExportContext {
@@ -1786,6 +1839,7 @@ pub async fn render_video_to_channel(
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     last_successful_frame = Some(frame.clone());
+                    last_rendered_key = frame_reuse_key;
                     sender.send((frame, current_frame_number)).await?;
                 }
                 Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
@@ -1795,6 +1849,7 @@ pub async fn render_video_to_channel(
                 }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_rendered_key = None;
                     tracing::warn!(
                         frame_number = frame.frame_number,
                         "Rendered frame has zero dimensions"
@@ -1804,10 +1859,14 @@ pub async fn render_video_to_channel(
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(None) => {
+                    in_flight.rendered(current_frame_number, None)?;
+                    last_rendered_key = frame_reuse_key;
+                }
                 Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
+                    last_rendered_key = None;
                     tracing::error!(
                         frame_number = current_frame_number,
                         error = %e,
@@ -1831,6 +1890,7 @@ pub async fn render_video_to_channel(
                 }
             }
         } else {
+            last_rendered_key = None;
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
@@ -1910,6 +1970,7 @@ pub async fn render_video_to_channel(
     let total_time = start_time.elapsed();
     tracing::info!(
         frames = frames_rendered,
+        reused = frames_reused,
         elapsed_secs = format!("{:.2}", total_time.as_secs_f32()),
         "Render complete"
     );
@@ -2162,6 +2223,8 @@ pub async fn render_video_to_channel_nv12(
     let needs_camera = project.requires_camera();
 
     let mut last_successful_frame: Option<Nv12RenderedFrame> = None;
+    let mut last_rendered_key: Option<ExportFrameReuseKey> = None;
+    let mut frames_reused = 0u32;
     let mut consecutive_failures = 0u32;
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
@@ -2347,6 +2410,101 @@ pub async fn render_video_to_channel_nv12(
             } else {
                 None
             };
+
+            let frame_reuse_key = if transition_mapping.is_none() && !export_frame_reuse_disabled()
+            {
+                ExportFrameReuseKey::capture(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                )
+            } else {
+                None
+            };
+
+            let reuse_match = frame_reuse_key
+                .as_ref()
+                .zip(last_rendered_key.as_ref())
+                .is_some_and(|(current, previous)| current.matches(previous));
+
+            if reuse_match {
+                let mut flush_valid = true;
+                if in_flight.is_pending() {
+                    let flush_start = Instant::now();
+                    if let Some(flushed) =
+                        in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                    {
+                        if flushed.width > 0 && flushed.height > 0 {
+                            if record_first_frame_nv12_phases {
+                                if let Some(ref slot) = startup_breakdown_ms
+                                    && let Ok(mut guard) = slot.lock()
+                                {
+                                    let b = guard.get_or_insert(
+                                        Nv12RenderStartupBreakdownMs::new_header(
+                                            ffmpeg_init_ms,
+                                            zoom_focus_interpolators_construct_ms,
+                                            frame_renderer_and_layers_setup_ms,
+                                        ),
+                                    );
+                                    b.first_queued_zoom_precompute_ms = Some(this_zoom_pre_ms);
+                                    b.first_queued_decode_ms = Some(this_decode_ms);
+                                    b.first_queued_render_nv12_ms =
+                                        Some(flush_start.elapsed().as_millis() as u64);
+                                }
+                                record_first_frame_nv12_phases = false;
+                            }
+                            let flushed_num = flushed.frame_number;
+                            last_successful_frame = Some(flushed.clone_metadata_with_data());
+                            let send_started = Instant::now();
+                            sender.send((flushed, flushed_num)).await?;
+                            loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                            if loop_stats::enabled() {
+                                loop_stats::FRAMES
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
+                        } else {
+                            flush_valid = false;
+                        }
+                    } else {
+                        flush_valid = false;
+                    }
+                }
+                if flush_valid && let Some(ref last_frame) = last_successful_frame {
+                    let reused = last_frame.held_as(current_frame_number, fps);
+                    if let Some(prefetch) = prefetch_future {
+                        let prefetch_start = Instant::now();
+                        let decoded = prefetch.await;
+                        loop_stats::add(&loop_stats::PREFETCH, prefetch_start.elapsed());
+                        if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                            next_prefetch_meta
+                        {
+                            prefetched_decode =
+                                Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                        }
+                    }
+                    frames_reused += 1;
+                    let send_started = Instant::now();
+                    sender.send((reused, current_frame_number)).await?;
+                    loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                    if loop_stats::enabled() {
+                        loop_stats::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                    continue;
+                }
+                last_rendered_key = None;
+            }
 
             let (
                 render_result,
@@ -2559,6 +2717,7 @@ pub async fn render_video_to_channel_nv12(
                         record_first_frame_nv12_phases = false;
                     }
                     last_successful_frame = Some(frame.clone_metadata_with_data());
+                    last_rendered_key = frame_reuse_key;
                     let send_started = Instant::now();
                     sender.send((frame, current_frame_number)).await?;
                     loop_stats::add(&loop_stats::SEND, send_started.elapsed());
@@ -2573,6 +2732,7 @@ pub async fn render_video_to_channel_nv12(
                 }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_rendered_key = None;
                     tracing::warn!(
                         frame_number = frame.frame_number,
                         "Rendered NV12 frame has zero dimensions"
@@ -2587,9 +2747,13 @@ pub async fn render_video_to_channel_nv12(
                         }
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(None) => {
+                    in_flight.rendered(current_frame_number, None)?;
+                    last_rendered_key = frame_reuse_key;
+                }
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
+                    last_rendered_key = None;
                     tracing::error!(
                         frame_number = current_frame_number,
                         error = %e,
@@ -2624,6 +2788,7 @@ pub async fn render_video_to_channel_nv12(
                 }
             }
         } else {
+            last_rendered_key = None;
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
@@ -2714,6 +2879,7 @@ pub async fn render_video_to_channel_nv12(
     let total_time = start_time.elapsed();
     tracing::info!(
         frames = frames_rendered,
+        reused = frames_reused,
         elapsed_secs = format!("{:.2}", total_time.as_secs_f32()),
         "NV12 render complete"
     );
@@ -2776,6 +2942,10 @@ impl ExportFrame for Nv12RenderedFrame {
 struct InFlightFrame(Option<u32>);
 
 impl InFlightFrame {
+    fn is_pending(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn rendered(&mut self, submitted: u32, returned: Option<u32>) -> Result<(), RenderingError> {
         let expected = self.0.replace(submitted);
         Self::check(expected, returned)
@@ -2815,6 +2985,308 @@ impl InFlightFrame {
                 Err(RenderingError::ExportFrameLost { frame_number })
             }
         }
+    }
+}
+
+fn export_frame_reuse_disabled() -> bool {
+    std::env::var_os("CAP_EXPORT_DISABLE_FRAME_REUSE")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+type CompositeUniformBytes = [u8; std::mem::size_of::<CompositeVideoFrameUniforms>()];
+
+fn composite_uniform_bytes(uniforms: &CompositeVideoFrameUniforms) -> CompositeUniformBytes {
+    let mut bytes = [0u8; std::mem::size_of::<CompositeVideoFrameUniforms>()];
+    bytes.copy_from_slice(bytemuck::bytes_of(uniforms));
+    bytes
+}
+
+fn f32x4_bits(values: [f32; 4]) -> [u32; 4] {
+    [
+        values[0].to_bits(),
+        values[1].to_bits(),
+        values[2].to_bits(),
+        values[3].to_bits(),
+    ]
+}
+
+fn same_optional_identity(
+    left: &Option<decoder::DecodedFrameStorageIdentity>,
+    right: &Option<decoder::DecodedFrameStorageIdentity>,
+) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a.matches(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct CursorReuseState {
+    position: [u64; 2],
+    cursor_id: String,
+    prev_position: Option<([u64; 2], String)>,
+    clip_visibility: u32,
+    cursor_size: u32,
+    cursor_x_axis_tilt: u32,
+    motion_blur_amount: u32,
+    display_motion: Option<([u32; 4], [u32; 2], [u32; 2])>,
+    idle_opacity: u32,
+    click_scale: u32,
+}
+
+#[derive(PartialEq, Eq)]
+struct FrameChromeReuseState {
+    composite: CompositeUniformBytes,
+    style: FrameStyle,
+    theme: cap_project::FrameTheme,
+    url: String,
+    title: String,
+    raster_size: [u64; 2],
+    content_height: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct NotchReuseState {
+    composite: CompositeUniformBytes,
+    raster_size: [u64; 2],
+    source_crop: [u32; 4],
+}
+
+struct ExportFrameReuseKey {
+    project: Arc<ProjectConfiguration>,
+    render_display: bool,
+    timeline_tail: bool,
+    black_background: bool,
+    camera_is_picture: bool,
+    display_placeholder: bool,
+    output_size: (u32, u32),
+    screen_frame: Option<decoder::DecodedFrameStorageIdentity>,
+    camera_frame: Option<decoder::DecodedFrameStorageIdentity>,
+    display: CompositeUniformBytes,
+    camera: Option<CompositeUniformBytes>,
+    camera_only: Option<CompositeUniformBytes>,
+    screen_color_grade: ([u32; 4], [u32; 4], [u32; 4]),
+    screen_enhance: (u32, u32, u32, bool),
+    frame_chrome: Option<FrameChromeReuseState>,
+    notch: Option<NotchReuseState>,
+    scene: (bool, bool, bool, u64, u64),
+    cursor: Option<CursorReuseState>,
+}
+
+impl ExportFrameReuseKey {
+    fn capture(
+        constants: &RenderVideoConstants,
+        segment_frames: &DecodedSegmentFrames,
+        uniforms: &ProjectUniforms,
+        cursor_events: &CursorEvents,
+        render_display: bool,
+    ) -> Option<Self> {
+        let project = &uniforms.project;
+        if matches!(
+            project.background.source,
+            BackgroundSource::Gradient {
+                animated: Some(true),
+                ..
+            }
+        ) {
+            return None;
+        }
+        if uniforms.screen_color_grade.grain_params[0] != 0.0
+            || uniforms.display.grain_params[0] != 0.0
+            || uniforms.camera.is_some_and(|c| c.grain_params[0] != 0.0)
+            || uniforms
+                .camera_only
+                .is_some_and(|c| c.grain_params[0] != 0.0)
+        {
+            return None;
+        }
+        if !uniforms.camera_is_picture
+            && blur_mode_from_config(&project.camera.background_blur).is_some()
+        {
+            return None;
+        }
+        if !uniforms.masks.is_empty()
+            || !uniforms.texts.is_empty()
+            || !uniforms.shapes.is_empty()
+            || !uniforms.audio_visualizer.is_empty()
+            || !uniforms.click_ripples.is_empty()
+            || uniforms.camera3d.is_some()
+            || !project.annotations.is_empty()
+            || project
+                .captions
+                .as_ref()
+                .is_some_and(|c| c.settings.enabled)
+            || (project
+                .keyboard
+                .as_ref()
+                .is_some_and(|k| k.settings.enabled)
+                && project
+                    .timeline
+                    .as_ref()
+                    .is_some_and(|t| !t.keyboard_segments.is_empty()))
+            || project
+                .timeline
+                .as_ref()
+                .is_some_and(|t| !t.image_segments.is_empty())
+        {
+            return None;
+        }
+
+        let effective_display = render_display && !uniforms.timeline_tail;
+        let screen_frame = if effective_display {
+            segment_frames
+                .screen_frame
+                .as_ref()
+                .map(DecodedFrame::storage_identity)
+        } else {
+            None
+        };
+        let camera_frame = if !effective_display {
+            None
+        } else if uniforms.camera_is_picture {
+            constants
+                .camera_picture(project)
+                .as_ref()
+                .map(DecodedFrame::storage_identity)
+        } else if segment_frames.segment_has_camera {
+            segment_frames
+                .camera_frame
+                .as_ref()
+                .map(DecodedFrame::storage_identity)
+        } else {
+            None
+        };
+
+        let cursor = if !effective_display
+            || project.cursor.hide
+            || uniforms.cursor_clip_visibility <= f32::EPSILON
+        {
+            None
+        } else {
+            uniforms.interpolated_cursor.as_ref().map(|interpolated| {
+                let (idle_opacity, click_scale) = layers::cursor_time_state(
+                    cursor_events,
+                    uniforms,
+                    segment_frames.recording_time,
+                );
+                CursorReuseState {
+                    position: [
+                        interpolated.position.coord.x.to_bits(),
+                        interpolated.position.coord.y.to_bits(),
+                    ],
+                    cursor_id: interpolated.cursor_id.clone(),
+                    prev_position: uniforms.prev_cursor.as_ref().map(|prev| {
+                        (
+                            [
+                                prev.position.coord.x.to_bits(),
+                                prev.position.coord.y.to_bits(),
+                            ],
+                            prev.cursor_id.clone(),
+                        )
+                    }),
+                    clip_visibility: uniforms.cursor_clip_visibility.to_bits(),
+                    cursor_size: uniforms.cursor_size.to_bits(),
+                    cursor_x_axis_tilt: uniforms.cursor_x_axis_tilt_radians.to_bits(),
+                    motion_blur_amount: uniforms.motion_blur_amount.to_bits(),
+                    display_motion: uniforms.display_motion.map(|motion| {
+                        (
+                            f32x4_bits(motion.bounds),
+                            [
+                                motion.start_delta.x.to_bits(),
+                                motion.start_delta.y.to_bits(),
+                            ],
+                            [motion.size_delta.x.to_bits(), motion.size_delta.y.to_bits()],
+                        )
+                    }),
+                    idle_opacity: idle_opacity.to_bits(),
+                    click_scale: click_scale.to_bits(),
+                }
+            })
+        };
+
+        let enhance = uniforms.display_enhancement(constants.is_software_adapter);
+        let screen_enhance = enhance.map_or((0, 0, 0, false), |frame| {
+            (
+                frame.deband_threshold.to_bits(),
+                frame.deband_iterations,
+                frame.upscale_strength.to_bits(),
+                frame.detail_downscale,
+            )
+        });
+
+        Some(Self {
+            project: Arc::clone(project),
+            render_display,
+            timeline_tail: uniforms.timeline_tail,
+            black_background: uniforms.black_background,
+            camera_is_picture: uniforms.camera_is_picture,
+            display_placeholder: segment_frames.display_placeholder,
+            output_size: uniforms.output_size,
+            screen_frame,
+            camera_frame,
+            display: composite_uniform_bytes(&uniforms.display),
+            camera: uniforms.camera.as_ref().map(composite_uniform_bytes),
+            camera_only: uniforms.camera_only.as_ref().map(composite_uniform_bytes),
+            screen_color_grade: (
+                f32x4_bits(uniforms.screen_color_grade.color_adjust_a),
+                f32x4_bits(uniforms.screen_color_grade.color_adjust_b),
+                f32x4_bits(uniforms.screen_color_grade.grain_params),
+            ),
+            screen_enhance,
+            frame_chrome: uniforms
+                .frame_chrome
+                .as_ref()
+                .map(|chrome| FrameChromeReuseState {
+                    composite: composite_uniform_bytes(&chrome.composite),
+                    style: chrome.style,
+                    theme: chrome.theme,
+                    url: chrome.url.clone(),
+                    title: chrome.title.clone(),
+                    raster_size: [
+                        chrome.raster_size.x.to_bits(),
+                        chrome.raster_size.y.to_bits(),
+                    ],
+                    content_height: chrome.content_height.to_bits(),
+                }),
+            notch: uniforms.notch.as_ref().map(|notch| NotchReuseState {
+                composite: composite_uniform_bytes(&notch.composite),
+                raster_size: [
+                    notch.raster_size[0].to_bits(),
+                    notch.raster_size[1].to_bits(),
+                ],
+                source_crop: f32x4_bits(notch.source_crop),
+            }),
+            scene: (
+                uniforms.scene.should_render_screen(),
+                uniforms.scene.should_render_camera(),
+                uniforms.scene.is_transitioning_camera_only(),
+                uniforms.scene.regular_camera_transition_opacity().to_bits(),
+                uniforms.scene.screen_opacity.to_bits(),
+            ),
+            cursor,
+        })
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.project, &other.project)
+            && self.render_display == other.render_display
+            && self.timeline_tail == other.timeline_tail
+            && self.black_background == other.black_background
+            && self.camera_is_picture == other.camera_is_picture
+            && self.display_placeholder == other.display_placeholder
+            && self.output_size == other.output_size
+            && same_optional_identity(&self.screen_frame, &other.screen_frame)
+            && same_optional_identity(&self.camera_frame, &other.camera_frame)
+            && self.display == other.display
+            && self.camera == other.camera
+            && self.camera_only == other.camera_only
+            && self.screen_color_grade == other.screen_color_grade
+            && self.screen_enhance == other.screen_enhance
+            && self.frame_chrome == other.frame_chrome
+            && self.notch == other.notch
+            && self.scene == other.scene
+            && self.cursor == other.cursor
     }
 }
 

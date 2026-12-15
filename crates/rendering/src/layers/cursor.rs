@@ -537,25 +537,8 @@ impl CursorLayer {
             XY::new(0.0, 0.0)
         };
 
-        let mut cursor_opacity = 1.0f32;
-        if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
-            let hide_delay_secs = uniforms
-                .project
-                .cursor
-                .hide_when_idle_delay
-                .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
-            let hide_delay_ms = (hide_delay_secs as f64 * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
-            cursor_opacity = compute_cursor_idle_opacity(
-                cursor,
-                segment_frames.recording_time as f64 * 1000.0,
-                hide_delay_ms,
-                uniforms.cursor_event_order.moves,
-            );
-            if cursor_opacity <= f32::EPSILON {
-                cursor_opacity = 0.0;
-            }
-        }
-        cursor_opacity *= clip_visibility;
+        let (idle_opacity, click_scale_factor) = cursor_time_state(cursor, uniforms, time_s);
+        let cursor_opacity = idle_opacity * clip_visibility;
 
         let cursor_type = uniforms.project.cursor.cursor_type().clone();
 
@@ -608,25 +591,6 @@ impl CursorLayer {
         };
 
         let size = {
-            let time_ms = (time_s as f64) * 1000.0;
-            let cursor_config = &uniforms.project.cursor;
-            let click_scale_factor = match cursor_config.press_animation {
-                CursorPressAnimation::Quick => {
-                    let click_t =
-                        get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
-                    click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
-                }
-                CursorPressAnimation::Held => held_press_scale(
-                    &cursor.clicks,
-                    time_ms,
-                    uniforms.cursor_event_order.clicks,
-                    (!cursor_config.raw).then_some(PressSpring {
-                        tension: f64::from(cursor_config.tension),
-                        mass: f64::from(cursor_config.mass),
-                        friction: f64::from(cursor_config.friction),
-                    }),
-                ),
-            };
             let display = &uniforms.display;
             let size = cursor_height_px(
                 display.frame_size[1],
@@ -938,6 +902,50 @@ pub struct CursorUniforms {
     screen_blur: [f32; 4],
     screen_card: [f32; 4],
     screen_reach: [f32; 4],
+}
+
+pub(crate) fn cursor_time_state(
+    cursor: &CursorEvents,
+    uniforms: &ProjectUniforms,
+    recording_time: f32,
+) -> (f32, f32) {
+    let time_ms = f64::from(recording_time) * 1000.0;
+    let mut idle_opacity = 1.0f32;
+    if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
+        let hide_delay_secs = uniforms
+            .project
+            .cursor
+            .hide_when_idle_delay
+            .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
+        let hide_delay_ms = (f64::from(hide_delay_secs) * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
+        idle_opacity = compute_cursor_idle_opacity(
+            cursor,
+            time_ms,
+            hide_delay_ms,
+            uniforms.cursor_event_order.moves,
+        );
+        if idle_opacity <= f32::EPSILON {
+            idle_opacity = 0.0;
+        }
+    }
+    let cursor_config = &uniforms.project.cursor;
+    let click_scale_factor = match cursor_config.press_animation {
+        CursorPressAnimation::Quick => {
+            let click_t = get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
+            click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
+        }
+        CursorPressAnimation::Held => held_press_scale(
+            &cursor.clicks,
+            time_ms,
+            uniforms.cursor_event_order.clicks,
+            (!cursor_config.raw).then_some(PressSpring {
+                tension: f64::from(cursor_config.tension),
+                mass: f64::from(cursor_config.mass),
+                friction: f64::from(cursor_config.friction),
+            }),
+        ),
+    };
+    (idle_opacity, click_scale_factor)
 }
 
 fn compute_cursor_idle_opacity(
