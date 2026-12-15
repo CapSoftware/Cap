@@ -7718,9 +7718,16 @@ fn delete_caption_segments(project: &mut ProjectConfiguration, indices: &[usize]
         return false;
     }
     if let Some(captions) = project.captions.as_mut() {
-        captions
-            .segments
-            .retain(|segment| !source_ids.contains(&segment.id));
+        if source_ids.len() <= 8 {
+            captions
+                .segments
+                .retain(|segment| !source_ids.contains(&segment.id));
+        } else {
+            let source_ids: std::collections::HashSet<_> = source_ids.into_iter().collect();
+            captions
+                .segments
+                .retain(|segment| !source_ids.contains(&segment.id));
+        }
     }
     true
 }
@@ -18269,6 +18276,39 @@ mod tests {
                 assert_eq!((key.time, key.value), pair);
             }
         }
+    }
+
+    #[test]
+    fn bulk_caption_delete_matches_source_ids_and_keeps_unselected_captions() {
+        let mut project = project_with_spoken_caption();
+        let captions = &mut project.captions.as_mut().unwrap().segments;
+        let timeline = &mut project.timeline.as_mut().unwrap().caption_segments;
+        let source = captions[0].clone();
+        let track = timeline[0].clone();
+        for id in ["keep", "a", "b", "c", "d", "e", "f", "g", "h"] {
+            let mut caption = source.clone();
+            caption.id = id.into();
+            captions.push(caption);
+            let mut piece = track.clone();
+            piece.id = id.into();
+            timeline.push(piece);
+        }
+        timeline[0].id = "spoken::edl0".into();
+        let mut tail = track;
+        tail.id = "spoken::edl1".into();
+        timeline.push(tail);
+
+        assert!(!delete_caption_segments(&mut project, &[99]));
+        assert!(delete_caption_segments(
+            &mut project,
+            &[10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 2, 99]
+        ));
+        let sources = project.captions.unwrap().segments;
+        let tracks = project.timeline.unwrap().caption_segments;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(sources[0].id, "keep");
+        assert_eq!(tracks[0].id, "keep");
     }
 
     #[test]
