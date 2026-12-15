@@ -41,18 +41,6 @@ export const CONTROLS_H_MOBILE = 56;
 export const COMMENTS_H = 88;
 export const COMMENTS_H_MOBILE = 80;
 
-export const commentsHeight = (compact: boolean): number =>
-	compact ? COMMENTS_H_MOBILE : COMMENTS_H;
-
-/**
- * Deck height with the comments shelf open, in px. The band itself is
- * content-sized (the shelf collapses to zero when nothing is on it); this is
- * the ceiling, kept for anything budgeting viewport space.
- */
-export const BAND_H = STRIP_H + CONTROLS_H + COMMENTS_H;
-export const BAND_H_MOBILE =
-	STRIP_H_MOBILE + CONTROLS_H_MOBILE + COMMENTS_H_MOBILE;
-
 /** Diameter of a branch node, in px. */
 export const NODE_SIZE = 30;
 

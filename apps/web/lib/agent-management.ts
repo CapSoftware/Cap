@@ -28,11 +28,6 @@ export const agentAction = ({
 	asynchronous,
 });
 
-export const canUseScope = (
-	scopes: ReadonlySet<(typeof Agent.AgentScope)["Type"]>,
-	scope: (typeof Agent.AgentScope)["Type"],
-) => scopes.has(scope);
-
 export const agentViewerSettings = (
 	settings: {
 		disableSummary?: boolean;

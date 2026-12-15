@@ -24,16 +24,3 @@ export function getCorsHeaders(origin: string | null, originalOrigin: string) {
 		"Access-Control-Allow-Credentials": "true",
 	};
 }
-
-export function getOptionsHeaders(
-	origin: string | null,
-	originalOrigin: string,
-	methods = "GET, OPTIONS",
-) {
-	return {
-		...getCorsHeaders(origin, originalOrigin),
-		"Access-Control-Allow-Methods": methods,
-		"Access-Control-Allow-Headers":
-			"Content-Type, Authorization, sentry-trace, baggage",
-	};
-}

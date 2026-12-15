@@ -12,7 +12,6 @@ import {
 	easeInOut,
 	noop,
 	Reveal,
-	type SceneModule,
 	type SceneProps,
 	Stage,
 	span,
@@ -241,10 +240,4 @@ export const InstantScene = (props: SceneProps) => {
 			{cursor.Cursor}
 		</Stage>
 	);
-};
-
-export const INSTANT: SceneModule = {
-	Scene: InstantScene,
-	chapters: CHAPTERS,
-	poster: SCENE_META.instant.poster,
 };

@@ -384,13 +384,6 @@ export function getEditTranscriptObjectKey(ownerId: string, videoId: string) {
 	return `${ownerId}/${videoId}/${EDIT_TRANSCRIPT_KEY_SUFFIX}`;
 }
 
-export function getEditTranscriptStatusObjectKey(
-	ownerId: string,
-	videoId: string,
-) {
-	return `${ownerId}/${videoId}/${EDIT_TRANSCRIPT_STATUS_KEY_SUFFIX}`;
-}
-
 export function isPrivateEditTranscriptObjectKey(key: string) {
 	return (
 		key.endsWith(`/${EDIT_TRANSCRIPT_KEY_SUFFIX}`) ||
