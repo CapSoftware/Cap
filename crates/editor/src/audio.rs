@@ -292,17 +292,25 @@ impl AudioRenderer {
             let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
             crate::join_fade::apply_join_fades(&mut buf, frame_start, &joins);
 
-            if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
-                mix_music(&self.music, timeline, frame_start, written, &mut buf);
-            }
-            if let Some(input_sounds) = &self.input_sounds {
-                input_sounds.mix(&mut buf, frame_start);
-            }
-
+            self.mix_timeline_audio(timeline, frame_start, &mut buf);
             return Some((written, buf));
         }
 
         self.render_linear_frame_raw(samples, project)
+    }
+
+    fn mix_timeline_audio(
+        &self,
+        timeline: &TimelineConfiguration,
+        frame_start: usize,
+        output: &mut [f32],
+    ) {
+        if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
+            mix_music(&self.music, timeline, frame_start, output.len() / 2, output);
+        }
+        if let Some(input_sounds) = &self.input_sounds {
+            input_sounds.mix(output, frame_start);
+        }
     }
 
     pub(crate) fn render_export_chunks(
@@ -445,14 +453,9 @@ impl AudioRenderer {
                         );
                     }
                 }
-                crate::join_fade::apply_join_fades(
-                    output,
-                    self.elapsed_samples + span_offset,
-                    &joins,
-                );
-                if let Some(input_sounds) = &self.input_sounds {
-                    input_sounds.mix(output, self.elapsed_samples + span_offset);
-                }
+                let frame_start = self.elapsed_samples + span_offset;
+                crate::join_fade::apply_join_fades(output, frame_start, &joins);
+                self.mix_timeline_audio(timeline, frame_start, output);
                 emit(written + span_offset, output)?;
                 span_offset += count;
             }
@@ -478,9 +481,7 @@ impl AudioRenderer {
             let count = (end - written).min(EXPORT_AUDIO_BLOCK_SAMPLES);
             let block = &mut output[..count * 2];
             block.fill(0.0);
-            if let Some(input_sounds) = &self.input_sounds {
-                input_sounds.mix(block, self.elapsed_samples);
-            }
+            self.mix_timeline_audio(timeline, self.elapsed_samples, block);
             emit(written, block)?;
             self.elapsed_samples += count;
             written += count;

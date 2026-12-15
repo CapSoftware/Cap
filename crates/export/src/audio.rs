@@ -10,7 +10,7 @@ use std::{
 };
 
 use cap_editor::{
-    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
+    AudioRenderer, ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
     audio_segment_from_decoded,
 };
 use cap_enc_ffmpeg::mp3::Mp3Encoder;
@@ -152,6 +152,15 @@ pub async fn export_audio(
 
     cap_editor::release_playback_audio_caches();
     let force_ffmpeg_decoder = !cfg!(target_os = "macos");
+    let load_music = || {
+        let music = cap_editor::load_music_tracks_uncached(&project, &recording_meta.project_path);
+        if music.is_empty() && !has_recorded_or_input_audio(&recordings, &project) {
+            return Err(TrackExportError::Failed(
+                "Could not read the project's audio files".into(),
+            ));
+        }
+        Ok(music)
+    };
     let mut source = if ExportAudioRenderer::eligible(&project, studio_meta) {
         let abort = Arc::new(AtomicBool::new(false));
         let recording = recording_meta.clone();
@@ -170,15 +179,13 @@ pub async fn export_audio(
         if segments.is_err() {
             abort.store(true, Ordering::Relaxed);
         }
-        let preparation = preparation
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        let preparation = preparation.await;
         let segments = segments.map_err(TrackExportError::Failed)?;
+        let preparation = preparation.map_err(|error| error.to_string())??;
         AudioSource::Streaming(Box::new(
             preparation
-                .finish(&segments)
-                .map_err(|error| error.to_string())?
+                .finish(&segments)?
+                .with_music(load_music()?)
                 .with_input_sounds(InputSounds::for_segments(&project, &segments)),
         ))
     } else {
@@ -204,14 +211,8 @@ pub async fn export_audio(
                 segment.audio_timing_repair,
             ));
         }
-        let music = cap_editor::load_music_tracks_uncached(&project, &recording_meta.project_path);
-        if music.is_empty() && !has_recorded_or_input_audio(&recordings, &project) {
-            return Err(TrackExportError::Failed(
-                "Could not read the project's audio files".into(),
-            ));
-        }
         let mut renderer = AudioRenderer::new(audio_segments)
-            .with_music(music)
+            .with_music(load_music()?)
             .with_input_sounds(InputSounds::for_segments(&project, &segments));
         renderer.set_playhead(0.0, &project);
         AudioSource::Renderer(Box::new(renderer))
@@ -272,6 +273,16 @@ pub async fn export_audio(
     Ok(output_path)
 }
 
+impl From<ExportAudioError> for TrackExportError {
+    fn from(error: ExportAudioError) -> Self {
+        if error.is_cancelled() {
+            Self::Cancelled
+        } else {
+            Self::Failed(error.to_string())
+        }
+    }
+}
+
 enum AudioSource {
     Renderer(Box<AudioRenderer>),
     Streaming(Box<ExportAudioRenderer>),
@@ -301,27 +312,19 @@ impl AudioSource {
                         if offset > written {
                             if let Err(error) = sink.write_silence(offset - written) {
                                 sink_error = Some(error);
-                                return Err(cap_editor::ExportAudioError::Sink(
-                                    "audio sink failed".into(),
-                                ));
+                                return Err(ExportAudioError::Sink("audio sink failed".into()));
                             }
                             written = offset;
                         }
                         let frames = (data.len() / 2).min(samples.saturating_sub(written));
                         if let Err(error) = sink.write(&data[..frames * 2]) {
                             sink_error = Some(error);
-                            return Err(cap_editor::ExportAudioError::Sink(
-                                "audio sink failed".into(),
-                            ));
+                            return Err(ExportAudioError::Sink("audio sink failed".into()));
                         }
                         written += frames;
                         Ok(())
                     })
-                    .map_err(|error| {
-                        sink_error
-                            .take()
-                            .unwrap_or_else(|| TrackExportError::Failed(error.to_string()))
-                    })?;
+                    .map_err(|error| sink_error.unwrap_or_else(|| error.into()))?;
                 Ok(if rendered.is_some() { written } else { 0 })
             }
         }
@@ -330,9 +333,7 @@ impl AudioSource {
     fn finish(&mut self) -> Result<(), TrackExportError> {
         match self {
             Self::Renderer(_) => Ok(()),
-            Self::Streaming(renderer) => renderer
-                .validate_to_end()
-                .map_err(|error| TrackExportError::Failed(error.to_string())),
+            Self::Streaming(renderer) => renderer.validate_to_end().map_err(Into::into),
         }
     }
 }

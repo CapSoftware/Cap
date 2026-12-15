@@ -614,7 +614,7 @@ impl Mp4ExportSettings {
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
                     let source = match streaming_audio.take() {
-                        Some(audio) => ExportAudioSource::Streaming(audio),
+                        Some(audio) => ExportAudioSource::Streaming(audio.with_music(music)),
                         None => ExportAudioSource::Renderer(
                             AudioRenderer::new(audio_segments)
                                 .with_music(music)

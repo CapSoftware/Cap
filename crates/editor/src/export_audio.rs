@@ -66,7 +66,7 @@ impl ExportAudioError {
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
             || matches!(self, Self::Source { source, .. } if source.is_cancelled())
     }
@@ -320,7 +320,7 @@ impl ExportAudioRenderer {
         let Some(timeline) = &project.timeline else {
             return true;
         };
-        if !timeline.audio_segments.is_empty() || timeline.has_invalid_fullscreen_holds() {
+        if timeline.has_invalid_fullscreen_holds() {
             return false;
         }
         let holds = timeline.hold_windows();
@@ -391,6 +391,11 @@ impl ExportAudioRenderer {
                 abort: self.sources.abort.clone(),
             },
         })
+    }
+
+    pub fn with_music(mut self, music: crate::MusicTracks) -> Self {
+        self.renderer = self.renderer.with_music(music);
+        self
     }
 
     pub fn with_input_sounds(mut self, input_sounds: Option<Arc<InputSounds>>) -> Self {
@@ -2078,6 +2083,11 @@ mod tests {
     }
 
     #[test]
+    fn timeline_music_matches_full_renderer_across_cuts_holds_transitions_and_tails() {
+        assert_bounded_sink_variants(32..=34, &[7, 800, 1_600, 4_097, 48_001]);
+    }
+
+    #[test]
     fn streaming_eligibility_accepts_valid_fullscreen_holds() {
         let mut project = project();
         let hold = serde_json::from_value(serde_json::json!({
@@ -2234,6 +2244,8 @@ mod tests {
             .collect::<Vec<_>>();
         for variant in variants {
             let mut project = project();
+            let mut music = crate::MusicTracks::new();
+            let mut sounds = None;
             match variant {
                 0 => project.timeline = None,
                 1 => {}
@@ -2348,10 +2360,60 @@ mod tests {
                         });
                     }
                 }
+                32..=34 => {
+                    let timeline = project.timeline.as_mut().unwrap();
+                    if variant == 33 {
+                        timeline.text_segments.push(
+                            serde_json::from_value(serde_json::json!({
+                                "start": 0.13, "end": 0.21, "layout": "fullscreen"
+                            }))
+                            .unwrap(),
+                        );
+                    } else if variant == 34 {
+                        timeline.transitions.push(ClipTransition {
+                            segment_index: 1,
+                            kind: ClipTransitionType::CrossFade,
+                            duration: 0.131_234_567,
+                        });
+                    }
+                    let end = timeline.video_duration();
+                    timeline.audio_segments = serde_json::from_value(serde_json::json!([
+                        { "path": "mono", "start": 0.11, "end": 0.42, "trimStart": 0.03,
+                          "fadeIn": 0.07, "fadeOut": 0.12 },
+                        { "path": "stereo", "start": 0.23, "end": 0.55, "volumeDb": 3.0 },
+                        { "path": "mono", "start": end - 0.02, "end": end + 0.2 },
+                    ]))
+                    .unwrap();
+                    music.insert("mono".into(), data[0].clone());
+                    music.insert("stereo".into(), data[2].clone());
+                    project.cursor.click_sounds = true;
+                    sounds = InputSounds::new(
+                        &project,
+                        &[cap_project::input_sounds::InputSoundTake {
+                            keyboard: &Default::default(),
+                            keyboard_offset_secs: 0.0,
+                            clicks: &[cap_project::CursorClickEvent {
+                                active_modifiers: Vec::new(),
+                                cursor_num: 0,
+                                cursor_id: "0".into(),
+                                time_ms: 260.0,
+                                down: true,
+                            }],
+                        }],
+                    );
+                    assert!(sounds.is_some());
+                    assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+                }
                 _ => unreachable!(),
             }
             for &request in requests {
                 let (mut reference, mut candidate) = fixture(&paths, &data);
+                reference = reference
+                    .with_music(music.clone())
+                    .with_input_sounds(sounds.clone());
+                candidate = candidate
+                    .with_music(music.clone())
+                    .with_input_sounds(sounds.clone());
                 reference.set_playhead(0.0, &project);
                 loop {
                     let expected = reference.render_frame_raw(request, &project);

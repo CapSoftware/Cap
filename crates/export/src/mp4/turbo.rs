@@ -889,7 +889,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .is_some();
     let audio = (has_recording_audio || !music.is_empty() || input_sounds.is_some()).then(|| {
         let source = match streaming_audio.take() {
-            Some(audio) => ExportAudioSource::Streaming(audio),
+            Some(audio) => ExportAudioSource::Streaming(audio.with_music(music)),
             None => ExportAudioSource::Renderer(
                 AudioRenderer::new(audio_segments)
                     .with_music(music)
