@@ -220,6 +220,73 @@ fn accumulate_rows_portable(columns: &mut [u16], band: &[u8]) {
     }
 }
 
+pub fn resize_rgba_high_quality(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if (width, height) == image.dimensions() {
+        return image.clone();
+    }
+    if width == 0 || height == 0 || image.width() == 0 || image.height() == 0 {
+        return RgbaImage::new(width, height);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(resized) = vimage::scale(image, width, height) {
+        return resized;
+    }
+    resize_lanczos3(image, width, height)
+}
+
+#[cfg(target_os = "macos")]
+mod vimage {
+    use image::RgbaImage;
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Buffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
+    }
+
+    const HIGH_QUALITY_RESAMPLING: u32 = 8;
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageScale_ARGB8888(
+            src: *const Buffer,
+            dest: *const Buffer,
+            temp_buffer: *mut c_void,
+            flags: u32,
+        ) -> isize;
+    }
+
+    // vImage filters the four channels alike, so RGBA goes in as "ARGB".
+    pub(super) fn scale(image: &RgbaImage, width: u32, height: u32) -> Option<RgbaImage> {
+        let source_row = (image.width() as usize).checked_mul(4)?;
+        let output_row = (width as usize).checked_mul(4)?;
+        output_row.checked_mul(height as usize)?;
+        if image.width() == 0 || image.height() == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        let mut resized = RgbaImage::new(width, height);
+        let src = Buffer {
+            data: image.as_raw().as_ptr().cast_mut().cast(),
+            height: image.height() as usize,
+            width: image.width() as usize,
+            row_bytes: source_row,
+        };
+        let dest = Buffer {
+            data: resized.as_mut_ptr().cast(),
+            height: height as usize,
+            width: width as usize,
+            row_bytes: output_row,
+        };
+        let error = unsafe {
+            vImageScale_ARGB8888(&src, &dest, std::ptr::null_mut(), HIGH_QUALITY_RESAMPLING)
+        };
+        (error == 0).then_some(resized)
+    }
+}
+
 // Same weights and per-pixel f32 accumulation order as
 // `image::imageops::resize(.., FilterType::Lanczos3)`, so the output is
 // byte-identical; only the loop order changes, so whole blocks of a row stay in
@@ -560,6 +627,8 @@ mod tests {
             (100, 60, 320, 180),
             (1, 999, 1, 180),
             (999, 1, 320, 1),
+            (3006, 1588, 1503, 794),
+            (640, 360, 1280, 720),
         ] {
             let source = noise(width, height);
             let expected = image::imageops::resize(
@@ -864,6 +933,93 @@ mod tests {
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "{width}x{height}"
             );
+        }
+    }
+
+    fn mean_difference(reference: &RgbaImage, actual: &RgbaImage) -> f64 {
+        let total: u64 = reference
+            .as_raw()
+            .iter()
+            .zip(actual.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        total as f64 / reference.as_raw().len() as f64
+    }
+
+    #[test]
+    fn high_quality_resize_has_the_requested_dimensions() {
+        for (width, height, target_width, target_height) in [
+            (3006, 1588, 1503, 794),
+            (640, 360, 320, 180),
+            (641, 361, 320, 181),
+            (320, 180, 640, 360),
+            (7, 9, 3, 4),
+            (1, 1, 5, 3),
+            (9, 7, 1, 1),
+            (320, 180, 0, 90),
+            (320, 180, 160, 0),
+        ] {
+            let source = source(width, height, None);
+            let actual = resize_rgba_high_quality(&source, target_width, target_height);
+            assert_eq!(actual.dimensions(), (target_width, target_height));
+        }
+        for (width, height) in [(0, 0), (0, 7), (9, 0)] {
+            let actual = resize_rgba_high_quality(&RgbaImage::new(width, height), 4, 3);
+            assert_eq!(actual.dimensions(), (4, 3));
+            assert!(actual.as_raw().iter().all(|value| *value == 0));
+        }
+        let same = source(64, 48, None);
+        assert_eq!(resize_rgba_high_quality(&same, 64, 48), same);
+    }
+
+    #[test]
+    fn high_quality_resize_keeps_channel_order_and_alpha() {
+        for color in [[200, 30, 90, 255], [10, 220, 60, 128], [0, 0, 255, 0]] {
+            let source = RgbaImage::from_pixel(301, 157, image::Rgba(color));
+            for (width, height) in [(150, 78), (602, 314)] {
+                let actual = resize_rgba_high_quality(&source, width, height);
+                for pixel in actual.pixels() {
+                    for (channel, (&got, &want)) in pixel.0.iter().zip(&color).enumerate() {
+                        assert!(
+                            got.abs_diff(want) <= 1,
+                            "{color:?} channel {channel}: {got}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut source = interface(400, 240);
+        for pixel in source.pixels_mut() {
+            pixel[3] = 128;
+        }
+        let actual = resize_rgba_high_quality(&source, 200, 120);
+        assert!(actual.pixels().all(|pixel| pixel[3].abs_diff(128) <= 1));
+    }
+
+    #[test]
+    fn high_quality_resize_matches_image_lanczos3() {
+        for (name, source, target_width, target_height) in [
+            ("interface", interface(3006, 1588), 1503, 794),
+            ("gradient", gradient(2560, 1600), 1280, 800),
+            ("checker", checker(1920, 1080, 16), 960, 540),
+            ("noise", noise(1366, 768), 683, 384),
+            ("interface-up", interface(640, 360), 1280, 720),
+            ("odd", interface(641, 361), 320, 181),
+        ] {
+            let expected = image::imageops::resize(
+                &source,
+                target_width,
+                target_height,
+                image::imageops::FilterType::Lanczos3,
+            );
+            let actual = resize_rgba_high_quality(&source, target_width, target_height);
+            let difference = mean_difference(&expected, &actual);
+            if cfg!(target_os = "macos") {
+                assert!(difference < 2.0, "{name}: mean difference {difference:.3}");
+            } else {
+                assert!(actual == expected, "{name}");
+            }
         }
     }
 }

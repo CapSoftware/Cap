@@ -29,12 +29,7 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
     if (width, height) == image.dimensions() {
         return image;
     }
-    image::imageops::resize(
-        &image,
-        width,
-        height,
-        image::imageops::FilterType::Lanczos3,
-    )
+    cap_gpui_kernels::thumbnail::resize_rgba_high_quality(&image, width, height)
 }
 
 pub fn add_border(image: &RgbaImage) -> RgbaImage {

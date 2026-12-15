@@ -442,7 +442,7 @@ pub fn render(
         && (w, h) != image.dimensions()
     {
         let from = image.dimensions();
-        image = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+        image = cap_gpui_kernels::thumbnail::resize_rgba_high_quality(&image, w, h);
         transform = Affine::scale(
             f64::from(w) / f64::from(from.0.max(1)),
             f64::from(h) / f64::from(from.1.max(1)),
