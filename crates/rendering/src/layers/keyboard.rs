@@ -260,8 +260,7 @@ pub struct KeyboardLayer {
 }
 
 struct KeyboardSegmentIndex {
-    segments_ptr: usize,
-    segments_len: usize,
+    source: std::sync::Weak<cap_project::ProjectConfiguration>,
     default_fade_bits: u32,
     frame_rate: u32,
     by_start: Vec<usize>,
@@ -274,6 +273,7 @@ struct KeyboardSegmentIndex {
 
 impl KeyboardSegmentIndex {
     fn build(
+        project: &std::sync::Arc<cap_project::ProjectConfiguration>,
         segments: &[cap_project::KeyboardTrackSegment],
         default_fade_duration: f32,
         frame_rate: u32,
@@ -305,8 +305,7 @@ impl KeyboardSegmentIndex {
         });
 
         Self {
-            segments_ptr: segments.as_ptr() as usize,
-            segments_len: segments.len(),
+            source: std::sync::Arc::downgrade(project),
             default_fade_bits: default_fade_duration.to_bits(),
             frame_rate,
             by_start,
@@ -320,12 +319,11 @@ impl KeyboardSegmentIndex {
 
     fn matches(
         &self,
-        segments: &[cap_project::KeyboardTrackSegment],
+        source: &std::sync::Weak<cap_project::ProjectConfiguration>,
         default_fade_duration: f32,
         frame_rate: u32,
     ) -> bool {
-        self.segments_ptr == segments.as_ptr() as usize
-            && self.segments_len == segments.len()
+        self.source.ptr_eq(source)
             && self.default_fade_bits == default_fade_duration.to_bits()
             && self.frame_rate == frame_rate
     }
@@ -564,14 +562,12 @@ impl KeyboardLayer {
         let current_time = uniforms.frame_number as f64 / uniforms.frame_rate as f64;
         let settings = &keyboard_data.settings;
 
+        let source = std::sync::Arc::downgrade(&uniforms.project);
         if !self.segment_index.as_ref().is_some_and(|index| {
-            index.matches(
-                &timeline.keyboard_segments,
-                settings.fade_duration,
-                uniforms.frame_rate,
-            )
+            index.matches(&source, settings.fade_duration, uniforms.frame_rate)
         }) {
             self.segment_index = Some(KeyboardSegmentIndex::build(
+                &uniforms.project,
                 &timeline.keyboard_segments,
                 settings.fade_duration,
                 uniforms.frame_rate,
@@ -3630,8 +3626,9 @@ mod gpu_tests {
         }
         let linear_us = linear_start.elapsed().as_secs_f64() * 1e6 / 2000.0;
 
+        let dummy_project = std::sync::Arc::new(cap_project::ProjectConfiguration::default());
         let index_build_start = std::time::Instant::now();
-        let index = super::KeyboardSegmentIndex::build(&many_segments, 0.25, FPS);
+        let index = super::KeyboardSegmentIndex::build(&dummy_project, &many_segments, 0.25, FPS);
         let index_build_us = index_build_start.elapsed().as_secs_f64() * 1e6;
 
         let index_start = std::time::Instant::now();
@@ -3668,7 +3665,8 @@ mod gpu_tests {
         segments.push(shortcut_segment("tie-b", 1.0, "⌘B"));
 
         let fade = 0.25;
-        let index = super::KeyboardSegmentIndex::build(&segments, fade, FPS);
+        let dummy_project = std::sync::Arc::new(cap_project::ProjectConfiguration::default());
+        let index = super::KeyboardSegmentIndex::build(&dummy_project, &segments, fade, FPS);
         let total_frames = ((start + 1.0) * FPS as f64) as u32;
         for frame in 0..total_frames {
             let time = frame as f64 / FPS as f64;
