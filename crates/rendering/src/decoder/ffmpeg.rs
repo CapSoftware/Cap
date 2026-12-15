@@ -26,7 +26,7 @@ use crate::cpu_yuv::YuvMatrix;
 
 use super::{
     DecoderInitResult, DecoderType, ExactFrame, FRAME_CACHE_SIZE, ManagedVideoControl,
-    ManagedVideoError, ManagedVideoInput, VideoDecoderMessage,
+    ManagedVideoError, ManagedVideoInput, ScrubCutoff, VideoDecoderMessage,
     frame_converter::{FrameConverter, PlanePool},
     pts_to_frame, record_pts_hole,
 };
@@ -162,6 +162,7 @@ struct PendingRequest {
     time: f32,
     frame: u32,
     exact: Option<ExactFrame>,
+    cutoff: Option<ScrubCutoff>,
     reply: oneshot::Sender<DecodedFrame>,
 }
 
@@ -862,6 +863,7 @@ impl FfmpegDecoder {
 
         let mut cache = BTreeMap::<u32, CachedFrame>::new();
         let mut last_active_frame = None::<u32>;
+        let mut shown_number = None::<u32>;
         // pts holes (start frame -> first frame after the hole) discovered
         // from decode-order jumps; facts about the file, so they survive
         // resets and cache eviction.
@@ -942,6 +944,7 @@ impl FfmpegDecoder {
 
             let mut sw_cache = BTreeMap::<u32, CachedFrame>::new();
             let mut sw_last_active_frame = None::<u32>;
+            let mut sw_shown_number = None::<u32>;
             // pts holes (start frame -> first frame after the hole) from
             // decode-order jumps; facts about the file that survive resets
             // and cache eviction.
@@ -1024,6 +1027,7 @@ impl FfmpegDecoder {
                 let mut push_request =
                     |requested_time: f32,
                      exact: Option<ExactFrame>,
+                     cutoff: Option<ScrubCutoff>,
                      reply: oneshot::Sender<DecodedFrame>| {
                         if reply.is_closed() {
                             return;
@@ -1036,13 +1040,14 @@ impl FfmpegDecoder {
                             time: requested_time,
                             frame: requested_frame,
                             exact,
+                            cutoff,
                             reply,
                         });
                     };
 
                 match r {
                     VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
-                        push_request(requested_time, request.exact, reply);
+                        push_request(requested_time, request.exact, request.cutoff, reply);
                     }
                 }
 
@@ -1052,7 +1057,7 @@ impl FfmpegDecoder {
                     }
                     match msg {
                         VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
-                            push_request(requested_time, request.exact, reply);
+                            push_request(requested_time, request.exact, request.cutoff, reply);
                         }
                     }
                 }
@@ -1063,6 +1068,7 @@ impl FfmpegDecoder {
                     time: requested_time,
                     frame: requested_frame,
                     exact,
+                    cutoff,
                     reply,
                 } in pending_requests
                 {
@@ -1146,6 +1152,14 @@ impl FfmpegDecoder {
 
                     let returning_from_clip = sw_clips.leave();
                     let last_sent_number = sw_last_sent_frame.borrow().as_ref().map(|f| f.number);
+                    // A reset forgets the last sent frame, but it is still on screen.
+                    sw_shown_number = last_sent_number.or(sw_shown_number);
+                    let on_screen = sw_shown_number;
+                    let cut_short = |frame: u32| {
+                        cutoff.as_ref().is_some_and(|cutoff| {
+                            cutoff.accepts(frame, requested_frame, on_screen, fps)
+                        })
+                    };
                     let is_backward_seek = returning_from_clip
                         || last_sent_number
                             .map(|last| requested_frame < last)
@@ -1368,6 +1382,9 @@ impl FfmpegDecoder {
                             if current_frame <= requested_frame {
                                 hold_candidate = Some((current_frame, cache_frame));
                             }
+                            if cut_short(current_frame) {
+                                break;
+                            }
                             continue;
                         }
 
@@ -1396,6 +1413,10 @@ impl FfmpegDecoder {
                                 (respond)(output);
                                 break;
                             }
+                        }
+
+                        if current_frame < requested_frame && cut_short(current_frame) {
+                            break;
                         }
 
                         if current_frame > requested_frame && respond.is_some() {
@@ -1704,6 +1725,7 @@ impl FfmpegDecoder {
             let mut push_request =
                 |requested_time: f32,
                  exact: Option<ExactFrame>,
+                 cutoff: Option<ScrubCutoff>,
                  reply: oneshot::Sender<DecodedFrame>| {
                     if reply.is_closed() {
                         return;
@@ -1716,13 +1738,14 @@ impl FfmpegDecoder {
                         time: requested_time,
                         frame: requested_frame,
                         exact,
+                        cutoff,
                         reply,
                     });
                 };
 
             match r {
                 VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
-                    push_request(requested_time, request.exact, reply);
+                    push_request(requested_time, request.exact, request.cutoff, reply);
                 }
             }
 
@@ -1732,7 +1755,7 @@ impl FfmpegDecoder {
                 }
                 match msg {
                     VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
-                        push_request(requested_time, request.exact, reply);
+                        push_request(requested_time, request.exact, request.cutoff, reply);
                     }
                 }
             }
@@ -1743,6 +1766,7 @@ impl FfmpegDecoder {
                 time: requested_time,
                 frame: requested_frame,
                 exact,
+                cutoff,
                 reply,
             } in pending_requests
             {
@@ -1833,6 +1857,14 @@ impl FfmpegDecoder {
 
                 let returning_from_clip = clips.leave();
                 let last_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
+                // A reset forgets the last sent frame, but it is still on screen.
+                shown_number = last_sent_number.or(shown_number);
+                let on_screen = shown_number;
+                let cut_short = |frame: u32| {
+                    cutoff.as_ref().is_some_and(|cutoff| {
+                        cutoff.accepts(frame, requested_frame, on_screen, fps)
+                    })
+                };
                 let is_backward_seek = returning_from_clip
                     || last_sent_number
                         .map(|last| requested_frame < last)
@@ -2070,6 +2102,9 @@ impl FfmpegDecoder {
                         if current_frame <= requested_frame {
                             hold_candidate = Some((current_frame, cache_frame));
                         }
+                        if cut_short(current_frame) {
+                            break;
+                        }
                         continue;
                     }
 
@@ -2098,6 +2133,10 @@ impl FfmpegDecoder {
                             (respond)(output);
                             break;
                         }
+                    }
+
+                    if current_frame < requested_frame && cut_short(current_frame) {
+                        break;
                     }
 
                     if current_frame > requested_frame && respond.is_some() {

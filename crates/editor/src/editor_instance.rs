@@ -3,13 +3,14 @@ use crate::editor;
 use crate::playback::{self, PlaybackHandle, PlaybackStartError};
 use cap_project::StudioRecordingMeta;
 use cap_project::{
-    CursorEvents, ProjectConfiguration, RecordingMeta, RecordingMetaInner, TimelineConfiguration,
-    TimelineFrameMapping, TimelineSegment, XY,
+    ClipOffsets, CursorEvents, ProjectConfiguration, RecordingMeta, RecordingMetaInner,
+    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, XY,
 };
 use cap_rendering::{
-    CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
-    ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
-    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
+    CursorEventOrder, DecodedSegmentFrames, HoverChanges, PrecomputedCursorTimeline,
+    ProjectRecordingsMeta, ProjectUniforms, RecordingSegmentDecoders, RenderQuality,
+    RenderVideoConstants, RendererLayers, SegmentVideoPaths, SharedWgpuDevice, Video,
+    ZoomTransformTimeline, decoder::ScrubCutoff, get_duration,
     spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
@@ -56,6 +57,31 @@ async fn preview_superseded_while_fresh(
 ) {
     if probe.changed().await.is_err() || preview_frame_overdue(last_presented) {
         std::future::pending::<()>().await;
+    }
+}
+
+/// The frames for a moving playhead, asked for at `frame_time` on the
+/// timeline. A newer request cuts the decode short, and is still queued
+/// afterwards, so the playhead always settles on the exact frame.
+async fn scrub_frames(
+    decoders: &RecordingSegmentDecoders,
+    segment_time: f32,
+    needs_camera: bool,
+    offsets: ClipOffsets,
+    frame_time: f64,
+    mut preview_rx: watch::Receiver<PreviewRequest>,
+) -> Option<DecodedSegmentFrames> {
+    let cutoff = ScrubCutoff::default();
+    tokio::select! {
+        frames = decoders.get_frames_scrub(segment_time, needs_camera, true, offsets, &cutoff) => frames,
+        _ = async {
+            while preview_rx.changed().await.is_ok() {
+                if let Some((frame, fps, _)) = *preview_rx.borrow_and_update() {
+                    cutoff.raise((f64::from(frame) / f64::from(fps) - frame_time) as f32);
+                }
+            }
+            std::future::pending::<()>().await;
+        } => None,
     }
 }
 
@@ -1612,11 +1638,13 @@ impl EditorInstance {
                                     clip_offsets,
                                 ).await
                             } else {
-                                segment_medias.decoders.get_frames_initial(
+                                scrub_frames(
+                                    &segment_medias.decoders,
                                     segment_time as f32,
                                     project.requires_camera(),
-                                    true,
                                     clip_offsets,
+                                    frame_time,
+                                    preview_rx.clone(),
                                 ).await
                             }
                         } => {
@@ -1708,12 +1736,13 @@ impl EditorInstance {
                                                 )
                                                 .await
                                         } else {
-                                            decoders
-                                                .get_frames_initial(
+                                            scrub_frames(
+                                                    decoders,
                                                     outgoing.source_time as f32,
                                                     project.requires_camera(),
-                                                    true,
                                                     outgoing_offsets,
+                                                    frame_time,
+                                                    preview_rx.clone(),
                                                 )
                                                 .await
                                         }

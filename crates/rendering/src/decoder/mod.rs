@@ -847,6 +847,7 @@ pub enum VideoDecoderMessage {
 pub struct FrameRequest {
     pub max_fallback_distance: u32,
     pub exact: Option<ExactFrame>,
+    pub cutoff: Option<ScrubCutoff>,
 }
 
 impl FrameRequest {
@@ -854,7 +855,34 @@ impl FrameRequest {
         Self {
             max_fallback_distance,
             exact: None,
+            cutoff: None,
         }
+    }
+}
+
+/// Raised while a scrub request decodes to say the playhead has moved on, and
+/// by how many seconds. The FFmpeg reader then answers with a frame it has
+/// already reached instead of decoding the rest of the way. Other readers
+/// ignore it.
+#[derive(Clone, Debug, Default)]
+pub struct ScrubCutoff(Arc<std::sync::Mutex<Option<f32>>>);
+
+impl ScrubCutoff {
+    pub fn raise(&self, moved_secs: f32) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(moved_secs);
+    }
+
+    /// Whether `frame` may answer for `requested`: it is within half a second
+    /// of it, or nearer to the playhead than `on_screen`. Anything further
+    /// would make a slow drag jump back to the keyframe.
+    fn accepts(&self, frame: u32, requested: u32, on_screen: Option<u32>, fps: u32) -> bool {
+        let Some(moved_secs) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) else {
+            return false;
+        };
+        let playhead = requested as f32 + moved_secs * fps as f32;
+        let distance = |frame: u32| (frame as f32 - playhead).abs();
+        requested.abs_diff(frame) <= fps / 2
+            || on_screen.is_none_or(|shown| distance(frame) < distance(shown))
     }
 }
 
@@ -1105,14 +1133,16 @@ pub(super) fn record_pts_hole(
 /// export output must not depend on how loaded the machine is.
 pub(crate) const EXPORT_STALL_LIMIT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum FrameDeadline {
+#[derive(Clone, Copy, Debug)]
+enum FrameDeadline<'a> {
     /// Playback: a missed deadline returns no frame so the caller can move on.
     Drop,
     /// The first frame after a seek or for a paused preview. Nothing asks for
     /// it again, so on macOS a missed deadline switches to software decoding
     /// at once, which then answers it.
     Initial,
+    /// Like `Initial`, for a frame that can be cut short.
+    Scrub(&'a ScrubCutoff),
     /// Offline export: a missed deadline keeps waiting for the same reply.
     Wait,
     Clip {
@@ -1252,6 +1282,20 @@ impl AsyncVideoDecoderHandle {
         .flatten()
     }
 
+    /// [`Self::get_frame_initial`], answered early once `cutoff` is raised.
+    pub async fn get_frame_scrub(&self, time: f32, cutoff: &ScrubCutoff) -> Option<DecodedFrame> {
+        self.get_frame_with_timeout(
+            time,
+            Self::INITIAL_SEEK_TIMEOUT_MS,
+            self.max_fallback_distance
+                .min(Self::INITIAL_MAX_FALLBACK_DISTANCE),
+            FrameDeadline::Scrub(cutoff),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Offline export: the decode deadline only triggers a warning. The same
     /// request keeps waiting, so a slow machine gets the same frame later
     /// instead of none. `Err` after `EXPORT_STALL_LIMIT`, or when the frame
@@ -1373,7 +1417,7 @@ impl AsyncVideoDecoderHandle {
         time: f32,
         timeout_ms: u64,
         max_fallback_distance: u32,
-        deadline: FrameDeadline,
+        deadline: FrameDeadline<'_>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         Box::pin(read_presented_frame(
             self.get_time(time),
@@ -1396,7 +1440,7 @@ impl AsyncVideoDecoderHandle {
         time: f32,
         timeout_ms: u64,
         max_fallback_distance: u32,
-        deadline: FrameDeadline,
+        deadline: FrameDeadline<'_>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         if matches!(deadline, FrameDeadline::Wait | FrameDeadline::Clip { .. }) {
             return self
@@ -1429,7 +1473,7 @@ impl AsyncVideoDecoderHandle {
         time: f32,
         timeout_ms: u64,
         max_fallback_distance: u32,
-        deadline: FrameDeadline,
+        deadline: FrameDeadline<'_>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         #[cfg(target_os = "macos")]
         if let Some(fallback) = &self.fallback {
@@ -1453,7 +1497,8 @@ impl AsyncVideoDecoderHandle {
                     return Ok(Some(frame));
                 }
                 Ok(FrameReply::TimedOut)
-                    if deadline == FrameDeadline::Drop && !fallback.primary_stalled(sent_at) =>
+                    if matches!(deadline, FrameDeadline::Drop)
+                        && !fallback.primary_stalled(sent_at) =>
                 {
                     return Ok(None);
                 }
@@ -1502,7 +1547,7 @@ impl AsyncVideoDecoderHandle {
         time: f32,
         timeout_ms: u64,
         max_fallback_distance: u32,
-        deadline: FrameDeadline,
+        deadline: FrameDeadline<'_>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         self.send_frame_request(time, timeout_ms, max_fallback_distance, deadline)
             .await
@@ -1517,7 +1562,7 @@ impl AsyncVideoDecoderHandle {
         time: f32,
         timeout_ms: u64,
         max_fallback_distance: u32,
-        deadline: FrameDeadline,
+        deadline: FrameDeadline<'_>,
     ) -> Result<FrameReply, ExportDecodeError> {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let adjusted_time = self.get_time(time);
@@ -1537,6 +1582,10 @@ impl AsyncVideoDecoderHandle {
                 FrameRequest {
                     max_fallback_distance,
                     exact: exact.clone(),
+                    cutoff: match deadline {
+                        FrameDeadline::Scrub(cutoff) => Some(cutoff.clone()),
+                        _ => None,
+                    },
                 },
                 tx,
             ))
@@ -4396,6 +4445,64 @@ mod managed_worker_tests {
             }
         }
         assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+        drop(handle);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_scrub_stops_at_a_decoded_frame_once_cut_short_and_exact_reads_still_follow() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, false, 30).await;
+        let time = |sample: u32| (sample as f32 + 0.25) / 30.0;
+        for (target, keyframe) in [(110, 61), (170, 122), (50, 0), (175, 122), (100, 61)] {
+            let cutoff = ScrubCutoff::default();
+            let frame = handle.get_frame_scrub(time(target), &cutoff).await.unwrap();
+            assert_eq!(scripted_sample(&frame), Some(target));
+
+            let away = if target < 90 { 179 } else { 1 };
+            handle.get_frame_initial(time(away)).await.unwrap();
+
+            cutoff.raise(0.0);
+            let frame = handle.get_frame_scrub(time(target), &cutoff).await.unwrap();
+            let sample = scripted_sample(&frame).unwrap();
+            assert!(
+                (keyframe..target).contains(&sample),
+                "{target} answered with {sample}"
+            );
+
+            let frame = handle.get_frame_initial(time(target)).await.unwrap();
+            assert_eq!(scripted_sample(&frame), Some(target));
+        }
+
+        // 171 is still on screen after an abandoned request resets the decoder,
+        // so the keyframe at 122 would be a visible step back from 170.
+        handle.get_frame_initial(time(171)).await.unwrap();
+        registration.set_vend_delay(Duration::from_millis(10));
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            handle.get_frame_initial(time(40)),
+        )
+        .await
+        .unwrap_err();
+        let cutoff = ScrubCutoff::default();
+        cutoff.raise(0.0);
+        let frame = handle.get_frame_scrub(time(170), &cutoff).await.unwrap();
+        assert_eq!(scripted_sample(&frame), Some(155));
+
+        // Once the playhead is two seconds further back, the keyframe is the
+        // nearer of the two.
+        handle.get_frame_initial(time(1)).await.unwrap();
+        handle.get_frame_initial(time(171)).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            handle.get_frame_initial(time(50)),
+        )
+        .await
+        .unwrap_err();
+        cutoff.raise(-2.0);
+        let frame = handle.get_frame_scrub(time(170), &cutoff).await.unwrap();
+        assert_eq!(scripted_sample(&frame), Some(122));
         drop(handle);
         join.join().unwrap();
     }
