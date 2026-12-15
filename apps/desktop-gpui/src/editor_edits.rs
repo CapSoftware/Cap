@@ -2345,10 +2345,11 @@ fn rejoin_keyboard_across_holds(segments: &mut Vec<KeyboardTrackSegment>, holds:
             continue;
         };
         let resumes_at = effective(right.start);
-        let Some(left) = segments[..index]
-            .iter()
-            .position(|left| left.id == parent && (effective(left.end) - resumes_at).abs() < 1e-6)
-        else {
+        let Some(left) = segments[..index].iter().position(|left| {
+            left.id == parent
+                && (effective(left.end) - resumes_at).abs() < 1e-6
+                && continues_unedited(left, right)
+        }) else {
             continue;
         };
         let right = segments.remove(index);
@@ -2360,6 +2361,16 @@ fn rejoin_keyboard_across_holds(segments: &mut Vec<KeyboardTrackSegment>, holds:
     {
         orphan.id = split_id("kb-edit");
     }
+}
+
+fn continues_unedited(left: &KeyboardTrackSegment, right: &KeyboardTrackSegment) -> bool {
+    (!right.keys.is_empty() || right.display_text == left.display_text)
+        && left.fade_duration_override == right.fade_duration_override
+        && left.position_override == right.position_override
+        && left.color_override == right.color_override
+        && left.background_color_override == right.background_color_override
+        && left.font_size_override == right.font_size_override
+        && left.uppercase_override == right.uppercase_override
 }
 
 fn cut_keyboard_around_holds(segments: &mut Vec<KeyboardTrackSegment>, holds: &[(f64, f64)]) {
@@ -6494,6 +6505,35 @@ mod tests {
         assert!(place_cards(timeline, &[(4.5, 5.5)]));
         assert!(place_cards(timeline, &[]));
         assert_eq!(keyboard_json(timeline), original);
+    }
+
+    #[test]
+    fn an_edited_continuation_is_not_rejoined() {
+        let edits: [fn(&mut KeyboardTrackSegment); 2] = [
+            |segment| segment.display_text = "edited".into(),
+            |segment| segment.color_override = Some("#ff0000".into()),
+        ];
+        for edit in edits {
+            let mut project = hold_project(serde_json::json!([]));
+            let timeline = project.timeline.as_mut().unwrap();
+            assert!(place_cards(timeline, &[(6.5, 7.5)]));
+            let continuation = timeline
+                .keyboard_segments
+                .iter_mut()
+                .find(|segment| segment.id == "kb-edit-0-kb-2-continued")
+                .unwrap();
+            assert!(continuation.keys.is_empty());
+            edit(continuation);
+            let edited = continuation.clone();
+
+            assert!(place_cards(timeline, &[]));
+            assert_eq!(timeline.keyboard_segments.len(), 4);
+            assert!(timeline.keyboard_segments.iter().any(|segment| {
+                segment.display_text == edited.display_text
+                    && segment.color_override == edited.color_override
+                    && segment.keys.is_empty()
+            }));
+        }
     }
 
     #[test]
