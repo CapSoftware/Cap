@@ -267,20 +267,46 @@ struct Word<'a> {
     after: Option<char>,
 }
 
+fn parse_word(raw: &str) -> Option<Word<'_>> {
+    if raw.is_ascii() {
+        let bytes = raw.as_bytes();
+        let start = bytes.iter().position(|byte| byte.is_ascii_alphanumeric())?;
+        let end = bytes
+            .iter()
+            .rposition(|byte| byte.is_ascii_alphanumeric())?
+            + 1;
+        let bare = &raw[start..end];
+        let after = raw.as_bytes()[end..]
+            .iter()
+            .find(|byte| !byte.is_ascii_alphanumeric())
+            .map(|byte| char::from(*byte));
+        return Some(Word { bare, after });
+    }
+    let trimmed = raw.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let end = trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, c)| i + c.len_utf8())?;
+    let bare = &trimmed[..end];
+    let after = trimmed[end..].chars().find(|c| !c.is_alphanumeric());
+    Some(Word { bare, after })
+}
+
+fn has_uppercase(text: &str) -> bool {
+    if text.is_ascii() {
+        text.bytes().any(|byte| byte.is_ascii_uppercase())
+    } else {
+        text.chars().any(char::is_uppercase)
+    }
+}
+
 fn words(text: &str) -> Vec<Word<'_>> {
-    text.split_whitespace()
-        .filter_map(|raw| {
-            let trimmed = raw.trim_start_matches(|c: char| !c.is_alphanumeric());
-            let end = trimmed
-                .char_indices()
-                .rev()
-                .find(|(_, c)| c.is_alphanumeric())
-                .map(|(i, c)| i + c.len_utf8())?;
-            let bare = &trimmed[..end];
-            let after = trimmed[end..].chars().find(|c| !c.is_alphanumeric());
-            Some(Word { bare, after })
-        })
-        .collect()
+    text.split_whitespace().filter_map(parse_word).collect()
+}
+
+fn word_is(word: &Word<'_>, key: &str) -> bool {
+    word.bare.eq_ignore_ascii_case(key) || (!word.bare.is_ascii() && fold(word.bare) == key)
 }
 
 /// A word that could be someone's first name: capitalised, letters only (a
@@ -310,82 +336,132 @@ fn name_like(word: &str) -> bool {
 
 /// The name in "I'm X", "I am X", "my name is X", "this is X" / "it's X" near
 /// the start of a turn, or "X here" opening it.
-fn self_introduction(turn: &[Word<'_>]) -> Option<String> {
-    let lower: Vec<String> = turn.iter().map(|w| fold(w.bare)).collect();
-    let at = |i: usize| turn.get(i).map(|w| w.bare).filter(|w| name_like(w));
-    for i in 0..lower.len() {
+fn self_introduction(text: &str) -> Option<String> {
+    if !has_uppercase(text) {
+        return None;
+    }
+    let mut iter = text.split_whitespace().filter_map(parse_word).peekable();
+    let mut window: Vec<Word<'_>> = Vec::with_capacity(4);
+    while window.len() < 4 {
+        let Some(word) = iter.next() else {
+            break;
+        };
+        window.push(word);
+    }
+    let mut i = 0usize;
+    while !window.is_empty() {
         let near_start = i < 6;
-        let candidate = match lower[i].as_str() {
-            "i'm" | "im" => at(i + 1),
-            "i" if lower.get(i + 1).map(String::as_str) == Some("am") => at(i + 2),
-            "my" if lower.get(i + 1).map(String::as_str) == Some("name")
-                && lower.get(i + 2).map(String::as_str) == Some("is") =>
-            {
-                at(i + 3)
+        let first = window[0].bare.as_bytes()[0];
+        let starts = first >= 0x80
+            || first.eq_ignore_ascii_case(&b'i')
+            || first.eq_ignore_ascii_case(&b'm')
+            || first.eq_ignore_ascii_case(&b't');
+        if !starts && !(i == 0 && window.get(1).is_some_and(|word| word_is(word, "here"))) {
+            window.remove(0);
+            if let Some(next) = iter.next() {
+                window.push(next);
             }
-            "my" if lower.get(i + 1).map(String::as_str) == Some("name's") => at(i + 2),
-            "this" | "it's" if near_start => {
-                let next = if lower[i] == "this" {
-                    (lower.get(i + 1).map(String::as_str) == Some("is")).then_some(i + 2)
-                } else {
-                    Some(i + 1)
-                };
-                // "This is Ben" names the speaker only when it is all they
-                // say there: "this is Ben's team" or "this is Ben, our ..."
-                // introduces someone else.
-                next.and_then(|n| {
-                    let word = turn.get(n)?;
-                    let ends = word
-                        .after
-                        .is_some_and(|c| matches!(c, '.' | '!' | ',' | '?'))
-                        || n + 1 == turn.len();
-                    (ends && !word.bare.ends_with("'s"))
-                        .then(|| at(n))
-                        .flatten()
-                })
-            }
-            _ => None,
+            i += 1;
+            continue;
+        }
+        let is = |at: usize, key: &str| window.get(at).is_some_and(|word| word_is(word, key));
+        let at = |at: usize| {
+            window
+                .get(at)
+                .map(|word| word.bare)
+                .filter(|word| name_like(word))
+        };
+        let candidate = if is(0, "i'm") || is(0, "im") {
+            at(1).map(str::to_string)
+        } else if is(0, "i") && is(1, "am") {
+            at(2).map(str::to_string)
+        } else if is(0, "my") && is(1, "name") && is(2, "is") {
+            at(3).map(str::to_string)
+        } else if is(0, "my") && is(1, "name's") {
+            at(2).map(str::to_string)
+        } else if near_start && (is(0, "this") || is(0, "it's")) {
+            let next = if is(0, "this") {
+                is(1, "is").then_some(2)
+            } else {
+                Some(1)
+            };
+            // "This is Ben" names the speaker only when it is all they
+            // say there: "this is Ben's team" or "this is Ben, our ..."
+            // introduces someone else.
+            next.and_then(|next| {
+                let word = window.get(next)?;
+                let ends = word
+                    .after
+                    .is_some_and(|c| matches!(c, '.' | '!' | ',' | '?'))
+                    || (next + 1 == window.len() && iter.peek().is_none());
+                (ends && !word.bare.ends_with("'s"))
+                    .then(|| at(next))
+                    .flatten()
+                    .map(str::to_string)
+            })
+        } else {
+            None
         };
         if let Some(name) = candidate
             && !name.ends_with("'s")
         {
             // "I'm Ben" is an introduction; "I'm Ben's manager" is not.
-            return Some(name.to_string());
+            return Some(name);
         }
         if i == 0
-            && lower.get(1).map(String::as_str) == Some("here")
+            && is(1, "here")
             && let Some(name) = at(0)
         {
             return Some(name.to_string());
         }
+        window.remove(0);
+        if let Some(next) = iter.next() {
+            window.push(next);
+        }
+        i += 1;
     }
     None
 }
 
 /// The name someone speaks to at the edge of a turn: "Jun?", "Jun, you
 /// want to go?", "thanks, Ben.", "hey Kristen", "... right, Ana?".
-fn addressed(turn: &[Word<'_>]) -> Option<String> {
-    let lead = ["hey", "hi", "hello", "thanks", "thank", "over", "morning"];
-    let n = turn.len();
-    if n == 0 {
+fn addressed(text: &str) -> Option<String> {
+    if !has_uppercase(text) {
         return None;
     }
+    let lead = ["hey", "hi", "hello", "thanks", "thank", "over", "morning"];
+    let prefix: Vec<Word<'_>> = text
+        .split_whitespace()
+        .filter_map(parse_word)
+        .take(3)
+        .collect();
+    let mut suffix: Vec<Word<'_>> = text
+        .split_whitespace()
+        .rev()
+        .filter_map(parse_word)
+        .take(2)
+        .collect();
+    if suffix.is_empty() {
+        return None;
+    }
+    suffix.reverse();
+    let n = suffix.len();
     let vocative = |w: &Word<'_>| w.after.is_some_and(|c| matches!(c, ',' | '?' | '!' | '.'));
     // Last word: "... Jun?" or "..., Ben." after a comma.
-    let last = &turn[n - 1];
+    let last = &suffix[n - 1];
     if name_like(last.bare)
         && last.after.is_some_and(|c| matches!(c, '?' | '.' | '!'))
         && (n == 1
-            || turn[n - 2]
+            || suffix[n - 2]
                 .after
                 .is_some_and(|c| matches!(c, ',' | '.' | '?' | '!'))
-            || lead.contains(&fold(turn[n - 2].bare).as_str()))
+            || lead.contains(&fold(suffix[n - 2].bare).as_str()))
     {
         return Some(last.bare.to_string());
     }
     // Near the start, after nothing but fillers: "Jun, ...", "OK, Jun?",
     // "And Jun, the flaky test?".
-    for (i, word) in turn.iter().take(3).enumerate() {
+    for (i, word) in prefix.iter().enumerate() {
         if name_like(word.bare) && vocative(word) {
             return Some(word.bare.to_string());
         }
@@ -394,11 +470,14 @@ fn addressed(turn: &[Word<'_>]) -> Option<String> {
         }
     }
     // "hey Kristen", "thanks Ben," at the start.
-    if n >= 2 && lead.contains(&fold(turn[0].bare).as_str()) {
-        let next = if fold(turn[0].bare) == "thank" && fold(turn[1].bare) == "you" {
-            turn.get(2)
+    if n >= 2
+        && let (Some(first), Some(second)) = (prefix.first(), prefix.get(1))
+        && lead.contains(&fold(first.bare).as_str())
+    {
+        let next = if fold(first.bare) == "thank" && fold(second.bare) == "you" {
+            prefix.get(2)
         } else {
-            turn.get(1)
+            prefix.get(1)
         };
         if let Some(word) = next
             && name_like(word.bare)
@@ -446,11 +525,7 @@ fn attendee_for<'a>(spoken: &str, attendees: &'a [String]) -> Option<&'a String>
     }
 }
 
-fn greeted_and_thanked<'a>(
-    turns: &[Turn<'a>],
-    parsed: &[Vec<Word<'a>>],
-    user: &str,
-) -> Option<(&'a str, &'a str)> {
+fn greeted_and_thanked<'a>(turns: &[Turn<'a>], user: &str) -> Option<(&'a str, &'a str)> {
     let other = turns.iter().find(|t| t.speaker != user)?.speaker;
     if turns
         .iter()
@@ -461,25 +536,29 @@ fn greeted_and_thanked<'a>(
     let mut greeting: Option<&str> = None;
     let mut answered = false;
     let mut thanked = false;
-    for (turn, words) in turns.iter().zip(parsed) {
+    for turn in turns {
         if turn.speaker != user {
             answered |= greeting.is_some();
             continue;
         }
-        for (i, word) in words.iter().enumerate() {
-            if i > 0 && !matches!(words[i - 1].after, Some('.' | '!' | '?')) {
+        if !has_uppercase(turn.text) {
+            continue;
+        }
+        let parsed = words(turn.text);
+        for (i, word) in parsed.iter().enumerate() {
+            if i > 0 && !matches!(parsed[i - 1].after, Some('.' | '!' | '?')) {
                 continue;
             }
             let (offset, hello) = match fold(word.bare).as_str() {
                 "hi" | "hello" | "hey" => (1, true),
                 "thanks" => (1, false),
-                "thank" if words.get(i + 1).is_some_and(|w| fold(w.bare) == "you") => (2, false),
+                "thank" if parsed.get(i + 1).is_some_and(|w| fold(w.bare) == "you") => (2, false),
                 _ => continue,
             };
-            let Some(name) = words.get(i + offset) else {
+            let Some(name) = parsed.get(i + offset) else {
                 continue;
             };
-            if words[i..i + offset]
+            if parsed[i..i + offset]
                 .iter()
                 .any(|part| matches!(part.after, Some('.' | '!' | '?')))
                 || !name_like(name.bare)
@@ -504,6 +583,15 @@ fn greeted_and_thanked<'a>(
 /// using Cap (never renamed here). `attendees` are the calendar's names, if
 /// the meeting has an event.
 pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Vec<Guess> {
+    guess_for(turns, user, attendees, |_| true)
+}
+
+pub fn guess_for(
+    turns: &[Turn<'_>],
+    user: Option<&str>,
+    attendees: &[String],
+    relevant: impl Fn(&str) -> bool,
+) -> Vec<Guess> {
     // name (folded) -> speaker -> weight; and the spelling to show.
     let mut votes: HashMap<String, HashMap<String, u32>> = HashMap::new();
     let mut shown: HashMap<String, String> = HashMap::new();
@@ -520,21 +608,32 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
             .entry(speaker.to_string())
             .or_default() += weight;
     };
-    let parsed: Vec<Vec<Word<'_>>> = turns.iter().map(|t| words(t.text)).collect();
-    let repeated = user
-        .filter(|_| attendees.is_empty())
-        .and_then(|user| greeted_and_thanked(turns, &parsed, user));
+    let repeated = user.filter(|_| attendees.is_empty()).and_then(|user| {
+        let other = turns.iter().find(|turn| turn.speaker != user)?.speaker;
+        relevant(other)
+            .then(|| greeted_and_thanked(turns, user))
+            .flatten()
+    });
+    let mut next_other: Vec<Option<usize>> = vec![None; turns.len()];
+    for index in (1..turns.len()).rev() {
+        next_other[index - 1] = if turns[index].speaker != turns[index - 1].speaker {
+            Some(index)
+        } else {
+            next_other[index]
+        };
+    }
     for (index, turn) in turns.iter().enumerate() {
-        if let Some(name) = self_introduction(&parsed[index]) {
+        if relevant(turn.speaker)
+            && let Some(name) = self_introduction(turn.text)
+        {
             vote(&name, turn.speaker, SELF_WEIGHT);
         }
-        if let Some(name) = addressed(&parsed[index])
-            && let Some(next) = turns[index + 1..]
-                .iter()
-                .find(|t| t.speaker != turn.speaker)
+        if let Some(next) = next_other[index]
+            && relevant(turns[next].speaker)
+            && let Some(name) = addressed(turn.text)
         {
             // Spoken to by this speaker, so not them; whoever answers next.
-            vote(&name, next.speaker, ADDRESS_WEIGHT);
+            vote(&name, turns[next].speaker, ADDRESS_WEIGHT);
         }
     }
     if let Some((speaker, name)) = repeated {

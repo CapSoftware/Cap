@@ -1226,9 +1226,12 @@ impl Transcript {
     /// were not told apart counts once.
     pub fn speaker_count(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
-        for turn in self.turns() {
-            if !self.turn_left_out(&turn) {
-                seen.insert(self.turn_speaker(&turn));
+        for u in &self.utterances {
+            if u.text.trim().is_empty() {
+                continue;
+            }
+            if !self.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id) {
+                seen.insert(self.speaker(u.source, u.speaker.as_deref(), u.speaker_id));
             }
         }
         seen.len()

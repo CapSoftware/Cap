@@ -450,6 +450,17 @@ pub fn name_guesses(
     let Some(names) = transcript.names() else {
         return Vec::new();
     };
+    let numbered_ids: std::collections::HashSet<u32> = transcript
+        .utterances()
+        .iter()
+        .filter_map(|u| u.speaker_id)
+        .filter(|id| {
+            matches!(
+                names.label(cap_diarize::SpeakerId(*id)),
+                Some(cap_diarize::Label::Person(_))
+            )
+        })
+        .collect();
     let turns = transcript.turns();
     let keys: Vec<(String, &str)> = turns
         .iter()
@@ -461,8 +472,17 @@ pub fn name_guesses(
         .collect();
     let user = names.user().map(|id| id.0.to_string());
     let user_name = user_name(meta).map(|n| n.to_lowercase());
-    cap_meetings::names::guess(&input, user.as_deref(), &attendee_names(meta))
-        .into_iter()
+    cap_meetings::names::guess_for(
+        &input,
+        user.as_deref(),
+        &attendee_names(meta),
+        |speaker| {
+            speaker
+                .parse::<u32>()
+                .is_ok_and(|id| numbered_ids.contains(&id))
+        },
+    )
+    .into_iter()
         .filter_map(|g| {
             let id = g.speaker.parse::<u32>().ok()?;
             let numbered = matches!(

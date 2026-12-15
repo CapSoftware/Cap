@@ -499,7 +499,7 @@ impl Pane {
             };
             let doc = id.clone();
             let prints = after_queued_saves(move || {
-                share::fingerprints(&library, &doc, include_my_notes, transcript.as_ref())
+                share::fingerprints(&library, &doc, include_my_notes, transcript.as_deref())
             })
             .await
             .flatten();

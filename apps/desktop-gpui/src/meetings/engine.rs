@@ -11,8 +11,9 @@ use std::{
 
 use cap_meetings::{
     dictionary::{Corrector, Entry, spellings},
+    doc_cache,
     segment::{Segmenter, SegmenterConfig},
-    transcript::{Gap, LogLine, Source, Utterance, Word, append_jsonl},
+    transcript::{Gap, LogLine, Source, Utterance, Word},
 };
 
 use super::{
@@ -553,6 +554,7 @@ pub fn request_timeout(clip_ms: u64) -> Duration {
 
 struct Worker {
     config: EngineConfig,
+    doc: doc_cache::CachedTranscript,
     segments: flume::Receiver<SegmentJob>,
     partials: flume::Receiver<SegmentJob>,
     missed: flume::Receiver<Missed>,
@@ -922,8 +924,10 @@ impl Worker {
         let mut gaps = std::mem::take(&mut config.gaps);
         let previous_gaps = gaps.iter().map(|gap| gap.id.clone()).collect();
         gaps.retain(|gap| !config.excluded.iter().any(|old| old.id == gap.id));
+        let doc = doc_cache::open(&config.transcript_path);
         let mut worker = Self {
             config,
+            doc,
             segments,
             partials,
             missed,
@@ -1224,32 +1228,21 @@ impl Worker {
         {
             return Err(std::io::Error::other("no space left on device"));
         }
-        append_jsonl(&self.config.transcript_path, lines)
+        self.doc.append(lines)
     }
 
     // A cloud answer may have replaced the line that was on screen when
     // the user corrected it. Only the worker knows the latest saved text.
     fn respell(&mut self, corrector: Arc<Corrector>) {
-        let mut transcript =
-            match cap_meetings::transcript::Transcript::load_jsonl(&self.config.transcript_path) {
-                Ok((transcript, _)) => transcript,
-                Err(error) => {
-                    tracing::warn!(%error, "could not read the meeting to apply a spelling");
-                    self.status.disk_failed = true;
-                    self.publish_status();
-                    return;
-                }
-            };
-        for line in &self.unwritten {
-            transcript.apply(line.clone());
-        }
-        let changes: Vec<_> = transcript
-            .utterances()
-            .iter()
-            .filter(|u| u.is_final)
-            .filter_map(|line| super::respell(&corrector, line))
-            .map(|utterance| LogLine::Upsert { utterance })
-            .collect();
+        let changes = match self.doc.respell_pending(&corrector, true, &self.unwritten) {
+            Ok(changes) => changes,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the meeting to apply a spelling");
+                self.status.disk_failed = true;
+                self.publish_status();
+                return;
+            }
+        };
         self.append(&changes);
         let _ = self.config.events.send(EngineEvent::Respell {
             doc_id: self.config.doc_id.clone(),
@@ -2640,24 +2633,27 @@ impl Worker {
 
     /// The ms spans each track's final lines cover (their words when known).
     fn heard_spans(&self) -> [Vec<(u64, u64)>; 2] {
-        let mut heard = [Vec::new(), Vec::new()];
-        let Ok((transcript, _)) =
-            cap_meetings::transcript::Transcript::load_jsonl(&self.config.transcript_path)
-        else {
-            return heard;
-        };
-        for u in transcript.utterances().iter().filter(|u| u.is_final) {
-            let spans = &mut heard[source_index(u.source)];
-            if u.words.is_empty() {
-                spans.push((u.start_ms, u.end_ms.max(u.start_ms)));
-            } else {
-                spans.extend(u.words.iter().map(|w| (w.start_ms, w.end_ms.max(w.start_ms))));
-            }
-        }
-        for spans in &mut heard {
-            spans.sort_unstable();
-        }
-        heard
+        self.doc
+            .read(|transcript| {
+                let mut heard = [Vec::new(), Vec::new()];
+                for u in transcript.utterances().iter().filter(|u| u.is_final) {
+                    let spans = &mut heard[source_index(u.source)];
+                    if u.words.is_empty() {
+                        spans.push((u.start_ms, u.end_ms.max(u.start_ms)));
+                    } else {
+                        spans.extend(
+                            u.words
+                                .iter()
+                                .map(|w| (w.start_ms, w.end_ms.max(w.start_ms))),
+                        );
+                    }
+                }
+                for spans in &mut heard {
+                    spans.sort_unstable();
+                }
+                heard
+            })
+            .unwrap_or_default()
     }
 
     /// Every 30 ms frame of a track's saved audio as (timeline sample, dB),

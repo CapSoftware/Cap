@@ -3,6 +3,7 @@ pub mod apps;
 pub mod browser;
 pub mod detect;
 pub mod dictionary;
+pub mod doc_cache;
 pub mod library;
 pub mod names;
 pub mod prompt;

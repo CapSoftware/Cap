@@ -1289,7 +1289,7 @@ pub fn process_alive(pid: u32) -> bool {
 /// documents writer, one thread, so they land in the order they were made.
 pub fn append_edits(path: PathBuf, lines: Vec<LogLine>) {
     crate::meetings_ui::documents::queue_after_saves(move || {
-        if let Err(error) = append_jsonl(&path, &lines) {
+        if let Err(error) = cap_meetings::doc_cache::open(&path).append(&lines) {
             tracing::warn!(%error, "could not edit the meeting transcript");
         }
     });

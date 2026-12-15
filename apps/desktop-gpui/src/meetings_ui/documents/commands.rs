@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use cap_meetings::{
     library::{DocKind, DocMeta, Library},
@@ -16,11 +16,11 @@ pub fn markdown_of(json: Option<String>) -> Option<String> {
         .filter(|md| !md.trim().is_empty())
 }
 
-pub fn load_transcript(id: &str, cx: &mut App) -> Task<Option<Transcript>> {
+pub fn load_transcript(id: &str, cx: &mut App) -> Task<Option<Arc<Transcript>>> {
     let live = Meetings::try_global(cx).and_then(|meetings| {
         meetings.update(cx, |m, _| {
             if m.is_finishing(id) {
-                m.transcript(id).map(Cow::into_owned)
+                m.transcript(id).map(|t| Arc::new(t.into_owned()))
             } else {
                 None
             }
@@ -32,7 +32,7 @@ pub fn load_transcript(id: &str, cx: &mut App) -> Task<Option<Transcript>> {
     let path = super::store::library(cx).and_then(|l| l.transcript_path(id).ok());
     cx.background_executor().spawn(async move {
         let path = path?;
-        Transcript::load_jsonl(&path).ok().map(|(t, _)| t)
+        cap_meetings::doc_cache::open(&path).snapshot().ok()
     })
 }
 
@@ -132,7 +132,13 @@ pub fn export_markdown(
             };
             let name = export::file_name(&meta);
             let Some(markdown) = writer::run(move || {
-                compose_from_disk(&library, &id, &meta, transcript.as_ref(), folder.as_deref())
+                compose_from_disk(
+                    &library,
+                    &id,
+                    &meta,
+                    transcript.as_deref(),
+                    folder.as_deref(),
+                )
             })
             .await
             else {
