@@ -44,7 +44,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -5256,9 +5256,11 @@ impl Meetings {
             }
             EngineEvent::Respell { doc_id, corrector } => {
                 if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let query = cap_meetings::dictionary::SpellQuery::new(&corrector);
                     let changes: Vec<_> = transcript
                         .utterances()
                         .iter()
+                        .filter(|line| query.may_match_text(&line.text))
                         .filter_map(|line| respell(&corrector, line))
                         .collect();
                     if !changes.is_empty() {
@@ -5798,9 +5800,21 @@ impl Meetings {
             return Some(Cow::Borrowed(&self.finishing[index].transcript));
         }
         let path = self.library()?.transcript_path(doc_id).ok()?;
-        Transcript::load_jsonl(&path)
+        cap_meetings::doc_cache::open(&path)
+            .snapshot()
             .ok()
-            .map(|(t, _)| Cow::Owned(t))
+            .map(|t| Cow::Owned((*t).clone()))
+    }
+
+    fn with_transcript<R>(&mut self, doc_id: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
+        if let Some(r) = self.recording.as_ref().filter(|r| r.doc_id == doc_id) {
+            return Some(f(&r.transcript));
+        }
+        if let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id) {
+            return Some(f(&finishing.transcript));
+        }
+        let path = self.library()?.transcript_path(doc_id).ok()?;
+        cap_meetings::doc_cache::open(&path).read(f).ok()
     }
 
     fn edit_target(&mut self, doc_id: &str) -> Option<(&mut Transcript, &EngineHandle)> {
@@ -5815,17 +5829,25 @@ impl Meetings {
     }
 
     fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
+        self.edit_transcript_many(doc_id, vec![line], cx);
+    }
+
+    fn edit_transcript_many(&mut self, doc_id: &str, lines: Vec<LogLine>, cx: &mut Context<Self>) {
+        if lines.is_empty() {
+            return;
+        }
         match self.edit_target(doc_id) {
             Some((transcript, engine)) => {
-                transcript.apply(line.clone());
-                if let Err(EngineCommand::Append(lines)) =
-                    engine.send(EngineCommand::Append(vec![line]))
+                for line in &lines {
+                    transcript.apply(line.clone());
+                }
+                if let Err(EngineCommand::Append(lines)) = engine.send(EngineCommand::Append(lines))
                 {
                     self.append_direct(doc_id, lines);
                 }
             }
             None => {
-                self.append_direct(doc_id, vec![line]);
+                self.append_direct(doc_id, lines);
                 self.recount_speakers_soon(doc_id, cx);
             }
         }
@@ -5864,10 +5886,10 @@ impl Meetings {
         let doc = doc_id.to_string();
         let (changed, note) = flume::bounded(1);
         crate::meetings_ui::documents::queue_after_saves(move || {
-            let transcript = Transcript::load_jsonl(&path)
-                .map(|(t, _)| t)
-                .unwrap_or_default();
-            let _ = changed.send(persist::follow_speakers(&library, &doc, &transcript));
+            let changed_speakers = cap_meetings::doc_cache::open(&path)
+                .read(|transcript| persist::follow_speakers(&library, &doc, transcript))
+                .unwrap_or(false);
+            let _ = changed.send(changed_speakers);
         });
         Self::library_changed_when(note, cx);
     }
@@ -5891,32 +5913,81 @@ impl Meetings {
                 right,
             )
             .with_sounds_like(&[wrong])]);
-        let fixed: Vec<cap_meetings::transcript::Utterance> = self
-            .transcript(doc_id)
-            .map(|t| {
-                t.utterances()
-                    .iter()
-                    .filter_map(|line| respell(&corrector, line))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some((transcript, engine)) = self.edit_target(doc_id)
-            && engine
-                .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
-                .is_ok()
-        {
-            for line in fixed {
-                transcript.upsert(line);
+        if self.edit_target(doc_id).is_some() {
+            let fixed: Vec<cap_meetings::transcript::Utterance> = self
+                .transcript(doc_id)
+                .map(|t| {
+                    let query = cap_meetings::dictionary::SpellQuery::new(&corrector);
+                    t.utterances()
+                        .iter()
+                        .filter(|line| query.may_match_text(&line.text))
+                        .filter_map(|line| respell(&corrector, line))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some((transcript, engine)) = self.edit_target(doc_id)
+                && engine
+                    .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
+                    .is_ok()
+            {
+                for line in fixed {
+                    transcript.upsert(line);
+                }
+                cx.emit(MeetingEvent::TranscriptChanged {
+                    doc_id: doc_id.to_string(),
+                });
+            } else {
+                let lines: Vec<LogLine> = fixed
+                    .into_iter()
+                    .filter(|u| u.is_final)
+                    .map(|utterance| LogLine::Upsert { utterance })
+                    .collect();
+                self.edit_transcript_many(doc_id, lines, cx);
             }
-            cx.emit(MeetingEvent::TranscriptChanged {
-                doc_id: doc_id.to_string(),
-            });
         } else {
-            for utterance in fixed.into_iter().filter(|u| u.is_final) {
-                self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
-            }
+            self.respell_finished(doc_id, std::sync::Arc::new(corrector), cx);
         }
         true
+    }
+
+    fn respell_finished(
+        &mut self,
+        doc_id: &str,
+        corrector: Arc<cap_meetings::dictionary::Corrector>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(library) = self.library().cloned() else {
+            return;
+        };
+        let Ok(path) = library.transcript_path(doc_id) else {
+            return;
+        };
+        let (written, done) = flume::bounded(1);
+        crate::meetings_ui::documents::queue_after_saves(move || {
+            let changed =
+                match cap_meetings::doc_cache::open(&path).respell_and_persist(&corrector, true) {
+                    Ok(lines) => lines.is_some_and(|lines| !lines.is_empty()),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not edit the meeting transcript");
+                        false
+                    }
+                };
+            let _ = written.send(changed);
+        });
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let changed = done.recv_async().await.unwrap_or(false);
+            this.update(cx, |this, cx| {
+                if changed {
+                    cx.emit(MeetingEvent::TranscriptChanged {
+                        doc_id: doc_id.clone(),
+                    });
+                    this.recount_speakers_soon(&doc_id, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn delete_utterances(&mut self, doc_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
@@ -5970,8 +6041,10 @@ impl Meetings {
         let (line, undo_line) = match speaker {
             SpeakerRef::Source(source) => {
                 let before = self
-                    .transcript(doc_id)
-                    .and_then(|t| t.speaker_label_for_source(source).map(str::to_string));
+                    .with_transcript(doc_id, |t| {
+                        t.speaker_label_for_source(source).map(str::to_string)
+                    })
+                    .flatten();
                 (
                     LogLine::SourceLabel {
                         source,
@@ -6029,21 +6102,24 @@ impl Meetings {
         if to.is_empty() {
             return None;
         }
-        let before: Vec<Utterance> = {
-            let transcript = self.transcript(doc_id)?;
+        let before: Vec<Utterance> = self.with_transcript(doc_id, |transcript| {
             ids.iter()
                 .filter_map(|id| transcript.get(id).cloned())
                 .filter(|u| u.speaker.as_deref() != Some(to.as_str()))
                 .collect()
-        };
+        })?;
         if before.is_empty() {
             return None;
         }
-        for utterance in &before {
-            let mut moved = utterance.clone();
-            moved.speaker = Some(to.clone());
-            self.edit_transcript(doc_id, LogLine::Upsert { utterance: moved }, cx);
-        }
+        let lines: Vec<LogLine> = before
+            .iter()
+            .map(|utterance| {
+                let mut moved = utterance.clone();
+                moved.speaker = Some(to.clone());
+                LogLine::Upsert { utterance: moved }
+            })
+            .collect();
+        self.edit_transcript_many(doc_id, lines, cx);
         Some(
             before
                 .into_iter()
@@ -6054,9 +6130,7 @@ impl Meetings {
 
     /// Puts back lines [`Self::reassign_lines`] moved.
     pub fn restore_lines(&mut self, doc_id: &str, lines: Vec<LogLine>, cx: &mut Context<Self>) {
-        for line in lines {
-            self.edit_transcript(doc_id, line, cx);
-        }
+        self.edit_transcript_many(doc_id, lines, cx);
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
@@ -6068,6 +6142,21 @@ impl Meetings {
         &mut self,
         doc_id: &str,
         change: impl FnOnce(&Transcript) -> Option<LogLine> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.rewrite_transcript_lines(
+            doc_id,
+            move |transcript| change(transcript).into_iter().collect(),
+            true,
+            cx,
+        );
+    }
+
+    fn rewrite_transcript_lines(
+        &mut self,
+        doc_id: &str,
+        change: impl FnOnce(&Transcript) -> Vec<LogLine> + Send + 'static,
+        follow_left_out: bool,
         cx: &mut Context<Self>,
     ) {
         let library = self.library().cloned();
@@ -6083,11 +6172,13 @@ impl Meetings {
                     .map(|f| &f.transcript)
             });
         if let Some(transcript) = live {
-            let Some(line) = change(transcript) else {
+            let lines = change(transcript);
+            if lines.is_empty() {
                 return;
-            };
-            self.edit_transcript(doc_id, line, cx);
-            if let (Some(library), Some(transcript)) = (library, self.transcript(doc_id))
+            }
+            self.edit_transcript_many(doc_id, lines, cx);
+            if follow_left_out
+                && let (Some(library), Some(transcript)) = (library, self.transcript(doc_id))
                 && persist::follow_left_out(&library, doc_id, &transcript)
             {
                 cx.emit(MeetingEvent::LibraryChanged);
@@ -6103,19 +6194,17 @@ impl Meetings {
         let doc = doc_id.to_string();
         let (written, done) = flume::bounded(1);
         crate::meetings_ui::documents::queue_after_saves(move || {
-            let notes_changed = (|| {
-                let mut transcript = Transcript::load_jsonl(&path)
-                    .map(|(t, _)| t)
-                    .unwrap_or_default();
-                let line = change(&transcript)?;
-                if let Err(error) = append_jsonl(&path, std::slice::from_ref(&line)) {
-                    tracing::warn!(%error, "could not edit the meeting transcript");
-                    return None;
+            let notes_changed = match cap_meetings::doc_cache::open(&path).rewrite(change) {
+                Ok(Some(transcript)) => {
+                    follow_left_out && persist::follow_left_out(&library, &doc, &transcript)
                 }
-                transcript.apply(line);
-                Some(persist::follow_left_out(&library, &doc, &transcript))
-            })();
-            let _ = written.send(notes_changed.unwrap_or(false));
+                Ok(None) => false,
+                Err(error) => {
+                    tracing::warn!(%error, "could not edit the meeting transcript");
+                    false
+                }
+            };
+            let _ = written.send(notes_changed);
         });
         // Announced once the queued write is on disk, so a view that reloads
         // the file sees the change.
@@ -6165,10 +6254,10 @@ impl Meetings {
         let doc = doc_id.to_string();
         let (changed, note) = flume::bounded(1);
         crate::meetings_ui::documents::queue_after_saves(move || {
-            let transcript = Transcript::load_jsonl(&path)
-                .map(|(t, _)| t)
-                .unwrap_or_default();
-            let _ = changed.send(persist::follow_left_out(&library, &doc, &transcript));
+            let changed_notes = cap_meetings::doc_cache::open(&path)
+                .read(|transcript| persist::follow_left_out(&library, &doc, transcript))
+                .unwrap_or(false);
+            let _ = changed.send(changed_notes);
         });
         Self::library_changed_when(note, cx);
     }
@@ -6185,7 +6274,9 @@ impl Meetings {
             .library()
             .and_then(|l| l.load(doc_id).ok())
             .and_then(|meta| speakers::other_attendee(&meta));
-        choice.apply(&*self.transcript(doc_id)?, attendee.clone())?;
+        self.with_transcript(doc_id, |transcript| {
+            choice.apply(transcript, attendee.clone())
+        })??;
         let undo = ChoiceUndo::default();
         let taken = undo.clone();
         self.rewrite_transcript(
@@ -6264,13 +6355,20 @@ impl Meetings {
             .library()
             .and_then(|l| l.load(doc_id).ok())
             .and_then(|meta| Self::self_name(&meta));
-        let transcript = self.transcript(doc_id)?;
-        let label = match speaker {
-            SpeakerRef::Named(name) => return Some(name.clone()),
-            SpeakerRef::Id(id) => transcript.speaker(Source::System, None, Some(*id)),
-            SpeakerRef::Source(source) => transcript.speaker(*source, None, None),
-        };
-        Some(label.english(self_name.as_deref()))
+        self.with_transcript(doc_id, |transcript| match speaker {
+            SpeakerRef::Named(name) => Some(name.clone()),
+            SpeakerRef::Id(id) => Some(
+                transcript
+                    .speaker(Source::System, None, Some(*id))
+                    .english(self_name.as_deref()),
+            ),
+            SpeakerRef::Source(source) => Some(
+                transcript
+                    .speaker(*source, None, None)
+                    .english(self_name.as_deref()),
+            ),
+        })
+        .flatten()
     }
 
     fn voices_config(
@@ -6312,6 +6410,16 @@ impl Meetings {
             .iter()
             .find(|f| f.doc_id == doc_id)
             .map(|f| (&f.transcript, &f.voices))
+    }
+
+    fn live_target_mut(&mut self, doc_id: &str) -> Option<(&mut Transcript, &LiveVoices)> {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+            return Some((&mut r.transcript, &r.voices));
+        }
+        self.finishing
+            .iter_mut()
+            .find(|f| f.doc_id == doc_id)
+            .map(|f| (&mut f.transcript, &f.voices))
     }
 
     /// Numbers the voices that have said something, in order of their first
@@ -6369,12 +6477,14 @@ impl Meetings {
                 })
                 .detach();
         }
-        let Some((transcript, voices)) = self.live_transcript(doc_id) else {
+        let library = self.library().cloned();
+        let Some((transcript, voices)) = self.live_target_mut(doc_id) else {
             return;
         };
-        let mut relabelled = transcript.clone();
-        relabelled.assign_speakers(&assign);
-        pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
+        let active = voices.active.clone();
+        let app_self = voices.app_self.clone();
+        transcript.assign_speakers(&assign);
+        pass.speakers = speakers_with_lines(&pass.speakers, transcript);
         if pass.user.is_none() {
             pass.user = transcript.names().and_then(|n| n.user());
         }
@@ -6383,16 +6493,13 @@ impl Meetings {
             .cloned()
             .unwrap_or_else(|| cap_diarize::SpeakerNames::new(voices.attendee.clone()));
         let changes = names.apply_final(&pass);
-        let active = voices.active.clone();
-        let app_self = voices.app_self.clone();
-        let library = self.library().cloned();
         // Names people said ("I'm Kristen") or the calendar makes certain go
         // in now, before the summary is written, so it uses them.
         let mut named = 0;
         let mut offered: Vec<(u32, String)> = Vec::new();
         // The meeting app's own speaker highlight, lined up with the voices
         // from the computer's audio, comes first.
-        let spans: Vec<cap_meetings::active::VoiceSpan> = relabelled
+        let spans: Vec<cap_meetings::active::VoiceSpan> = transcript
             .utterances()
             .iter()
             .filter(|u| u.source == Source::System && u.is_final)
@@ -6430,9 +6537,8 @@ impl Meetings {
         // Then names said in the meeting and the calendar, for voices the
         // app did not name and never against what the app showed.
         if let Some(meta) = library.as_ref().and_then(|l| l.load(doc_id).ok()) {
-            let mut finished = relabelled.clone();
-            finished.set_names(names.clone());
-            for (id, name, certainty) in speakers::name_guesses(&finished, &meta) {
+            transcript.set_names(names.clone());
+            for (id, name, certainty) in speakers::name_guesses(transcript, &meta) {
                 let app_says = from_app.iter().find(|m| m.speaker == id).map(|m| &m.name);
                 if app_says.is_some_and(|n| !n.eq_ignore_ascii_case(&name)) {
                     continue;
@@ -7854,23 +7960,7 @@ pub(crate) fn respell(
     corrector: &cap_meetings::dictionary::Corrector,
     line: &cap_meetings::transcript::Utterance,
 ) -> Option<cap_meetings::transcript::Utterance> {
-    let mut words: Vec<String> = line.text.split(' ').map(str::to_string).collect();
-    if corrector.apply_strings(&mut words) == 0 {
-        return None;
-    }
-    let mut line = line.clone();
-    line.text = words.join(" ");
-    corrector.apply_timed(
-        &mut line.words,
-        |w| w.text.as_str(),
-        |_, text, start_ms, end_ms| cap_meetings::transcript::Word {
-            text,
-            start_ms,
-            end_ms,
-        },
-        |w| (w.start_ms, w.end_ms),
-    );
-    Some(line)
+    cap_meetings::doc_cache::respell(corrector, line)
 }
 
 /// The pass's speakers that still say something in `transcript`, plus any
@@ -7963,7 +8053,7 @@ fn late_labels(
     let Ok(path) = library.transcript_path(doc_id) else {
         return None;
     };
-    let (transcript, _) = match Transcript::load_jsonl(&path) {
+    let transcript = match cap_meetings::doc_cache::open(&path).snapshot() {
         Ok(loaded) => loaded,
         Err(error) => {
             tracing::warn!(%error, doc_id, "Nemotron after Stop: could not read the transcript");
@@ -7991,7 +8081,7 @@ fn late_labels(
     }
     let skipped = offered - assign.len();
     transcript.include_split_replies(&mut assign);
-    let mut relabelled = transcript.clone();
+    let mut relabelled = (*transcript).clone();
     relabelled.assign_speakers(&assign);
     pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
     if pass.user.is_none() {
@@ -8022,8 +8112,9 @@ fn late_labels(
     let renames =
         late_summary_renames(&transcript, &after, &pass.merged, self_name.as_deref());
     let speakers = after.speaker_count();
+    drop(transcript);
     let lines = vec![LogLine::Speakers { assign }, LogLine::SpeakerNames { names }];
-    if let Err(error) = append_jsonl(&path, &lines) {
+    if let Err(error) = cap_meetings::doc_cache::open(&path).append(&lines) {
         tracing::warn!(%error, "could not add Nemotron's labels to the meeting transcript");
         return None;
     }

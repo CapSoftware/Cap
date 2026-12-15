@@ -191,6 +191,167 @@ pub struct Corrector {
     longest: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct SpellQuery {
+    exact: HashSet<String>,
+    sound_prefixes: HashSet<String>,
+    exact_first: [bool; 128],
+    sound_first: [bool; 128],
+}
+
+impl SpellQuery {
+    pub fn new(corrector: &Corrector) -> Self {
+        let exact: HashSet<String> = corrector
+            .forms
+            .keys()
+            .filter_map(|key| key.split(' ').next().map(str::to_string))
+            .collect();
+        let mut sound_prefixes = HashSet::new();
+        for key in corrector.sounds.keys() {
+            for (end, _) in key.char_indices().skip(1) {
+                sound_prefixes.insert(key[..end].to_string());
+            }
+            if !key.is_empty() {
+                sound_prefixes.insert(key.clone());
+            }
+        }
+        let mut exact_first = [false; 128];
+        for key in &exact {
+            if let Some(byte) = key.bytes().next().filter(u8::is_ascii) {
+                exact_first[byte.to_ascii_lowercase() as usize] = true;
+            }
+        }
+        let mut sound_first = [false; 128];
+        for key in &sound_prefixes {
+            if let Some(byte) = key.bytes().next().filter(u8::is_ascii) {
+                sound_first[byte.to_ascii_lowercase() as usize] = true;
+            }
+        }
+        Self {
+            exact,
+            sound_prefixes,
+            exact_first,
+            sound_first,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.sound_prefixes.is_empty()
+    }
+
+    pub fn may_match_text(&self, text: &str) -> bool {
+        !self.is_empty() && text.split(' ').any(|word| self.matches_word(word))
+    }
+
+    pub(crate) fn matches_word(&self, word: &str) -> bool {
+        if word.is_ascii() {
+            let bytes = word.as_bytes();
+            let Some(start) = bytes.iter().position(|byte| byte.is_ascii_alphanumeric()) else {
+                return false;
+            };
+            let first = bytes[start].to_ascii_lowercase();
+            let exact_possible = self.exact_first[first as usize];
+            let sound_possible = if first == b'c' {
+                self.sound_first[b'c' as usize] || self.sound_first[b'k' as usize]
+            } else if first == b'k' || first == b'q' {
+                self.sound_first[b'k' as usize]
+            } else {
+                self.sound_first[first as usize]
+            };
+            if !exact_possible && !sound_possible {
+                return false;
+            }
+        }
+        let mut exact_match = false;
+        let mut sound_match = false;
+        visit_word_index_keys(
+            word,
+            |key| {
+                if !exact_match {
+                    exact_match = self.exact.contains(key);
+                }
+            },
+            |key| {
+                if !sound_match {
+                    sound_match = self.sound_prefixes.contains(key);
+                }
+            },
+        );
+        exact_match || sound_match
+    }
+}
+
+pub(crate) fn visit_word_index_keys(
+    word: &str,
+    mut exact: impl FnMut(&str),
+    mut sound: impl FnMut(&str),
+) {
+    let mut core = if word.is_ascii() {
+        let bytes = word.as_bytes();
+        let Some(start) = bytes.iter().position(|byte| byte.is_ascii_alphanumeric()) else {
+            return;
+        };
+        let Some(end) = bytes
+            .iter()
+            .rposition(|byte| byte.is_ascii_alphanumeric())
+            .map(|at| at + 1)
+        else {
+            return;
+        };
+        &word[start..end]
+    } else {
+        let trimmed = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let Some(last) = trimmed
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_alphanumeric())
+        else {
+            return;
+        };
+        &trimmed[..last.0 + last.1.len_utf8()]
+    };
+    for suffix in ["'s", "\u{2019}s", "'S"] {
+        if core.len() > suffix.len() + 1 && core.ends_with(suffix) {
+            core = &core[..core.len() - suffix.len()];
+            break;
+        }
+    }
+    if core.is_empty() {
+        return;
+    }
+    let simple = core
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    if simple {
+        exact(core);
+    } else {
+        let key = form_key(core);
+        for part in key.split(' ').filter(|part| !part.is_empty()) {
+            exact(part);
+        }
+    }
+    if simple && !core.bytes().any(|byte| matches!(byte, b'c' | b'k' | b'q')) {
+        sound(core);
+        return;
+    }
+    let key = sound_key(core);
+    if !key.is_empty() {
+        sound(&key);
+    }
+    if core
+        .chars()
+        .last()
+        .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
+    {
+        let mut extended = core.to_string();
+        extended.push('e');
+        let extended = sound_key(&extended);
+        if !extended.is_empty() && extended != key {
+            sound(&extended);
+        }
+    }
+}
+
 impl Corrector {
     pub fn new(entries: &[Entry]) -> Self {
         let mut corrector = Corrector {
