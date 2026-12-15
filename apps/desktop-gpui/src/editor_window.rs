@@ -1301,8 +1301,10 @@ impl Render for PreviewFrameView {
                     });
                 }
                 let radius = px(PREVIEW_RADIUS);
-                window.paint_drop_shadows(fitted, gpui::Corners::all(radius), &shadow);
-                window.paint_quad(gpui::fill(fitted, gpui::black()).corner_radii(radius));
+                window.paint_quad_with_drop_shadows(
+                    gpui::fill(fitted, gpui::black()).corner_radii(radius),
+                    &shadow,
+                );
                 frame.paint(fitted, radius, window);
                 window.paint_quad(gpui::quad(
                     fitted,

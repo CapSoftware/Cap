@@ -1,0 +1,1490 @@
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index ebeb308..9e86569 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -55,6 +55,8 @@ pub struct Scene {
+     /// snapshot the framebuffer.
+     pub backdrop_blurs: Vec<BackdropBlur>,
+     sort_scratch: Vec<(u64, u32)>,
++    /// The strips of each shadow inserted under a fill, with the whole shadow.
++    shadows_under_fills: Vec<(Range<usize>, Shadow)>,
+ }
+ 
+ #[expect(missing_docs)]
+@@ -72,6 +74,7 @@ impl Scene {
+         self.polychrome_sprites.clear();
+         self.surfaces.clear();
+         self.backdrop_blurs.clear();
++        self.shadows_under_fills.clear();
+     }
+ 
+     pub fn len(&self) -> usize {
+@@ -159,10 +162,91 @@ impl Scene {
+             .push(PaintOperation::Primitive(primitive));
+     }
+ 
++    /// Inserts a drop shadow under an opaque fill that is inserted straight
++    /// after it, with the same content mask, and covers every pixel inside
++    /// `covered`. The shadow's pixels there are left unshaded, but only within
++    /// the shadow's own bounds, where the fill overlaps the shadow and so draws
++    /// after it. A frame with a backdrop blur draws the whole shadow, since the
++    /// blur could sample those pixels before the fill covers them.
++    pub fn insert_shadow_under_fill(&mut self, shadow: Shadow, covered: Bounds<ScaledPixels>) {
++        let Some((order, strips)) = self.push_shadow_strips(shadow, covered) else {
++            self.insert_primitive(shadow);
++            return;
++        };
++        self.shadows_under_fills
++            .push((strips, Shadow { order, ..shadow }));
++        self.paint_operations
++            .push(PaintOperation::ShadowUnderFill(shadow, covered));
++    }
++
++    /// Inserts a shadow that leaves the pixels inside `clear` as they are,
++    /// like the hole of an inset shadow without blur, without shading them.
++    pub fn insert_shadow_around(&mut self, shadow: Shadow, clear: Bounds<ScaledPixels>) {
++        if self.push_shadow_strips(shadow, clear).is_none() {
++            self.insert_primitive(shadow);
++            return;
++        }
++        self.paint_operations
++            .push(PaintOperation::ShadowAround(shadow, clear));
++    }
++
++    /// Pushes `shadow` as up to four strips around the whole pixels of `hole`
++    /// that lie within its bounds, each clipped to its strip of the content
++    /// mask. The strips take the draw order the whole shadow would have taken
++    /// and leave the bounds tree as it would have, so outside `hole` the scene
++    /// draws exactly what the whole shadow would have. None, pushing nothing,
++    /// when no whole pixel of `hole` lies within the shadow's visible bounds.
++    fn push_shadow_strips(
++        &mut self,
++        shadow: Shadow,
++        hole: Bounds<ScaledPixels>,
++    ) -> Option<(DrawOrder, Range<usize>)> {
++        let mask = shadow.content_mask.bounds;
++        let clipped_bounds = shadow.bounds.intersect(&mask);
++        let hole = hole.intersect(&clipped_bounds);
++        // Whole pixels, so no pixel center lies on an edge two strips share.
++        let hole = Bounds::from_corners(
++            point(hole.left().ceil(), hole.top().ceil()),
++            point(hole.right().floor(), hole.bottom().floor()),
++        );
++        if hole.is_empty() {
++            return None;
++        }
++
++        let order = self
++            .layer_stack
++            .last()
++            .copied()
++            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
++        let strips = [
++            Bounds::from_corners(mask.origin, point(mask.right(), hole.top())),
++            Bounds::from_corners(point(mask.left(), hole.bottom()), mask.bottom_right()),
++            Bounds::from_corners(point(mask.left(), hole.top()), hole.bottom_left()),
++            Bounds::from_corners(hole.top_right(), point(mask.right(), hole.bottom())),
++        ];
++        let start = self.shadows.len();
++        for strip in strips {
++            if !strip.is_empty() {
++                self.shadows.push(Shadow {
++                    order,
++                    content_mask: ContentMask { bounds: strip },
++                    ..shadow
++                });
++            }
++        }
++        Some((order, start..self.shadows.len()))
++    }
++
+     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+         for operation in &prev_scene.paint_operations[range] {
+             match operation {
+                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
++                PaintOperation::ShadowUnderFill(shadow, covered) => {
++                    self.insert_shadow_under_fill(*shadow, *covered)
++                }
++                PaintOperation::ShadowAround(shadow, clear) => {
++                    self.insert_shadow_around(*shadow, *clear)
++                }
+                 PaintOperation::BackdropBlur(blur) => self.insert_backdrop_blur(*blur),
+                 PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
+                 PaintOperation::EndLayer => self.pop_layer(),
+@@ -171,6 +255,10 @@ impl Scene {
+     }
+ 
+     pub fn finish(&mut self) {
++        if !self.backdrop_blurs.is_empty() && !self.shadows_under_fills.is_empty() {
++            self.restore_shadows_under_fills();
++        }
++        self.shadows_under_fills.clear();
+         let scratch = &mut self.sort_scratch;
+         stable_sort_by_key(&mut self.shadows, scratch, |shadow| shadow.order as u64);
+         stable_sort_by_key(&mut self.quads, scratch, |quad| quad.order as u64);
+@@ -189,6 +277,20 @@ impl Scene {
+         self.backdrop_blurs.sort_by_key(|blur| blur.order);
+     }
+ 
++    /// Puts each shadow inserted under a fill back whole, in place of its
++    /// strips.
++    fn restore_shadows_under_fills(&mut self) {
++        let mut shadows = Vec::with_capacity(self.shadows.len());
++        let mut next = 0;
++        for (strips, shadow) in self.shadows_under_fills.drain(..) {
++            shadows.extend_from_slice(&self.shadows[next..strips.start]);
++            shadows.push(shadow);
++            next = strips.end;
++        }
++        shadows.extend_from_slice(&self.shadows[next..]);
++        self.shadows = shadows;
++    }
++
+     #[cfg_attr(
+         all(
+             any(target_os = "linux", target_os = "freebsd"),
+@@ -240,6 +342,8 @@ pub(crate) enum PrimitiveKind {
+ 
+ pub(crate) enum PaintOperation {
+     Primitive(Primitive),
++    ShadowUnderFill(Shadow, Bounds<ScaledPixels>),
++    ShadowAround(Shadow, Bounds<ScaledPixels>),
+     BackdropBlur(BackdropBlur),
+     StartLayer(Bounds<ScaledPixels>),
+     EndLayer,
+@@ -1220,3 +1324,267 @@ mod sort_tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod shadow_strip_tests {
++    use super::*;
++    use crate::{hsla, size, solid_background};
++    use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
++
++    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        }
++    }
++
++    fn quarter(rng: &mut StdRng, low: i32, high: i32) -> ScaledPixels {
++        ScaledPixels(rng.random_range(low..high) as f32 / 4.)
++    }
++
++    /// `bounds` moved and grown or shrunk by up to the given quarter pixels.
++    fn near(
++        rng: &mut StdRng,
++        bounds: Bounds<ScaledPixels>,
++        shift: i32,
++        grow: (i32, i32),
++    ) -> Bounds<ScaledPixels> {
++        let offset = point(
++            quarter(rng, -shift, shift + 1),
++            quarter(rng, -shift, shift + 1),
++        );
++        (bounds + offset).dilate(quarter(rng, grow.0, grow.1))
++    }
++
++    fn random_bounds(rng: &mut StdRng) -> Bounds<ScaledPixels> {
++        let quarter =
++            |rng: &mut StdRng, low: i32, high: i32| rng.random_range(low..high) as f32 / 4.;
++        bounds(
++            quarter(rng, -80, 320),
++            quarter(rng, -80, 320),
++            quarter(rng, 0, 240),
++            quarter(rng, 0, 240),
++        )
++    }
++
++    fn shadow(
++        shadow_bounds: Bounds<ScaledPixels>,
++        mask: Bounds<ScaledPixels>,
++        inset: u32,
++    ) -> Shadow {
++        Shadow {
++            order: 0,
++            blur_radius: ScaledPixels(if inset == 0 { 6. } else { 0. }),
++            bounds: shadow_bounds,
++            corner_radii: Corners::all(ScaledPixels(3.)),
++            content_mask: ContentMask { bounds: mask },
++            color: hsla(0., 0., 0., 0.3),
++            element_bounds: shadow_bounds,
++            element_corner_radii: Corners::all(ScaledPixels(3.)),
++            inset,
++            pad: 0,
++        }
++    }
++
++    fn quad(quad_bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>) -> Quad {
++        Quad {
++            bounds: quad_bounds,
++            content_mask: ContentMask { bounds: mask },
++            background: solid_background(hsla(0.5, 0.5, 0.5, 1.)),
++            ..Default::default()
++        }
++    }
++
++    fn contains(bounds: &Bounds<ScaledPixels>, x: f32, y: f32) -> bool {
++        bounds.left().0 <= x
++            && x <= bounds.right().0
++            && bounds.top().0 <= y
++            && y <= bounds.bottom().0
++    }
++
++    #[test]
++    fn strips_leave_out_only_hole_pixels_and_keep_the_draw_order() {
++        let mut rng = StdRng::seed_from_u64(11);
++        let mut split = 0;
++        for case in 0..3_000 {
++            let shadow_bounds = random_bounds(&mut rng);
++            let mask = near(&mut rng, shadow_bounds, 160, (-80, 240));
++            let shadow = shadow(shadow_bounds, mask, case % 2);
++            let hole = near(&mut rng, shadow_bounds, 80, (-120, 40));
++            let earlier: Vec<_> = (0..rng.random_range(0..4))
++                .map(|_| quad(random_bounds(&mut rng), random_bounds(&mut rng)))
++                .collect();
++            let later = quad(random_bounds(&mut rng), random_bounds(&mut rng));
++
++            let mut whole = Scene::default();
++            let mut strips = Scene::default();
++            for quad in &earlier {
++                whole.insert_primitive(*quad);
++                strips.insert_primitive(*quad);
++            }
++            whole.insert_primitive(shadow);
++            if case % 2 == 0 {
++                strips.insert_shadow_under_fill(shadow, hole);
++            } else {
++                strips.insert_shadow_around(shadow, hole);
++            }
++            whole.insert_primitive(later);
++            strips.insert_primitive(later);
++
++            assert_eq!(
++                whole
++                    .quads
++                    .iter()
++                    .map(|quad| quad.order)
++                    .collect::<Vec<_>>(),
++                strips
++                    .quads
++                    .iter()
++                    .map(|quad| quad.order)
++                    .collect::<Vec<_>>(),
++                "case {case}"
++            );
++            let Some(whole_shadow) = whole.shadows.first() else {
++                assert!(strips.shadows.is_empty(), "case {case}");
++                continue;
++            };
++            if strips.shadows.len() == 1 && strips.shadows[0].content_mask.bounds == mask {
++                continue;
++            }
++            split += 1;
++            assert!(strips.shadows.len() <= 4, "case {case}");
++            for strip in &strips.shadows {
++                assert_eq!(strip.order, whole_shadow.order, "case {case}");
++            }
++            let (left, top) = (mask.left().0.floor() as i32, mask.top().0.floor() as i32);
++            let (right, bottom) = (mask.right().0.ceil() as i32, mask.bottom().0.ceil() as i32);
++            for y in top..bottom {
++                for x in left..right {
++                    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
++                    if !contains(&mask, x, y) {
++                        continue;
++                    }
++                    let drawn = strips
++                        .shadows
++                        .iter()
++                        .filter(|strip| contains(&strip.content_mask.bounds, x, y))
++                        .count();
++                    assert!(drawn <= 1, "case {case}: {drawn} strips at {x},{y}");
++                    if drawn == 0 {
++                        assert!(
++                            contains(&hole, x, y) && contains(&shadow.bounds, x, y),
++                            "case {case}: {x},{y} left out"
++                        );
++                    }
++                }
++            }
++        }
++        assert!(split > 600, "only {split} cases split");
++    }
++
++    #[test]
++    fn fills_draw_after_the_shadows_they_cover() {
++        let mut rng = StdRng::seed_from_u64(12);
++        let mut split = 0;
++        for case in 0..3_000 {
++            let element = random_bounds(&mut rng).dilate(ScaledPixels(4.));
++            let mask = near(&mut rng, element, 160, (-40, 320));
++            let offset = point(
++                ScaledPixels(rng.random_range(-60..60) as f32),
++                ScaledPixels(rng.random_range(-60..60) as f32),
++            );
++            let spread = ScaledPixels(rng.random_range(-12..12) as f32);
++            let shadow = Shadow {
++                blur_radius: ScaledPixels(rng.random_range(0..40) as f32),
++                ..shadow((element + offset).dilate(spread), mask, 0)
++            };
++            let mut scene = Scene::default();
++            for _ in 0..rng.random_range(0..6) {
++                scene.insert_primitive(quad(random_bounds(&mut rng), random_bounds(&mut rng)));
++            }
++            scene.insert_shadow_under_fill(shadow, element);
++            scene.insert_primitive(quad(element, mask));
++            if scene.shadows_under_fills.is_empty() {
++                continue;
++            }
++            split += 1;
++            let fill = scene.quads.last().unwrap();
++            for strip in &scene.shadows {
++                assert!(fill.order > strip.order, "case {case}");
++            }
++        }
++        assert!(split > 600, "only {split} cases split");
++    }
++
++    fn shadows_under_a_fill(blur: bool, split: bool) -> Scene {
++        let viewport = bounds(0., 0., 200., 200.);
++        let element = bounds(40., 40., 100., 80.);
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(viewport, viewport));
++        if blur {
++            scene.insert_backdrop_blur(BackdropBlur {
++                order: 0,
++                blur_radius: ScaledPixels(8.),
++                bounds: bounds(120., 0., 80., 60.),
++                content_mask: ContentMask { bounds: viewport },
++                corner_radii: Corners::default(),
++                glass: GlassStyle::default(),
++            });
++        }
++        for offset in [4., 12.] {
++            let shadow = shadow(
++                element + point(ScaledPixels(0.), ScaledPixels(offset)),
++                viewport,
++                0,
++            );
++            if split {
++                scene.insert_shadow_under_fill(shadow, element);
++            } else {
++                scene.insert_primitive(shadow);
++            }
++        }
++        scene.insert_primitive(quad(element, viewport));
++        scene.insert_shadow_around(
++            shadow(element.dilate(ScaledPixels(-1.)), viewport, 1),
++            element.dilate(ScaledPixels(-4.)),
++        );
++        scene
++    }
++
++    #[test]
++    fn a_backdrop_blur_puts_shadows_under_fills_back_whole() {
++        let mut whole = shadows_under_a_fill(true, false);
++        let mut split = shadows_under_a_fill(true, true);
++        whole.finish();
++        split.finish();
++        assert_eq!(
++            format!("{:?}", whole.shadows),
++            format!("{:?}", split.shadows)
++        );
++
++        let mut whole = shadows_under_a_fill(false, false);
++        let mut split = shadows_under_a_fill(false, true);
++        whole.finish();
++        split.finish();
++        assert!(split.shadows.len() > whole.shadows.len());
++    }
++
++    #[test]
++    fn replay_inserts_the_same_strips() {
++        for blur in [false, true] {
++            let mut painted = shadows_under_a_fill(blur, true);
++            let mut replayed = Scene::default();
++            replayed.replay(0..painted.len(), &painted);
++            painted.finish();
++            replayed.finish();
++            assert_eq!(
++                format!("{:?}", painted.shadows),
++                format!("{:?}", replayed.shadows)
++            );
++            assert_eq!(
++                format!("{:?}", painted.quads),
++                format!("{:?}", replayed.quads)
++            );
++        }
++    }
++}
+diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
+index 0908a7e..4987072 100644
+--- a/crates/gpui/src/style.rs
++++ b/crates/gpui/src/style.rs
+@@ -704,8 +704,6 @@ impl Style {
+             .to_pixels(rem_size)
+             .clamp_radii_for_quad_size(bounds.size);
+ 
+-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+-
+         let background_color = self.background.as_ref().and_then(Fill::color);
+         if background_color.is_some_and(|color| !color.is_transparent()) {
+             let mut border_color = match background_color {
+@@ -723,14 +721,19 @@ impl Style {
+                 None => Hsla::default(),
+             };
+             border_color.a = 0.;
+-            window.paint_quad(quad(
+-                bounds,
+-                corner_radii,
+-                background_color.unwrap_or_default(),
+-                Edges::default(),
+-                border_color,
+-                self.border_style,
+-            ));
++            window.paint_quad_with_drop_shadows(
++                quad(
++                    bounds,
++                    corner_radii,
++                    background_color.unwrap_or_default(),
++                    Edges::default(),
++                    border_color,
++                    self.border_style,
++                ),
++                &self.box_shadow,
++            );
++        } else {
++            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+         }
+ 
+         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e930148..7a8a5ab 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1460,6 +1460,22 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
+     window_bounds_ctor(Bounds::new(final_origin, base_size))
+ }
+ 
++/// The pixels of a rounded rect, drawn the way quads and shadows draw one, that
++/// it covers fully: inside its straight edges, clear of its corners and
++/// antialiasing.
++fn solid_interior(
++    bounds: Bounds<ScaledPixels>,
++    corner_radii: &Corners<ScaledPixels>,
++) -> Bounds<ScaledPixels> {
++    let slack = ScaledPixels(1.);
++    let top = corner_radii.top_left.max(corner_radii.top_right) + slack;
++    let bottom = corner_radii.bottom_left.max(corner_radii.bottom_right) + slack;
++    Bounds::from_corners(
++        bounds.origin + point(slack, top),
++        bounds.bottom_right() - point(slack, bottom),
++    )
++}
++
+ impl Window {
+     pub(crate) fn new(
+         handle: AnyWindowHandle,
+@@ -4128,8 +4144,53 @@ impl Window {
+         bounds: Bounds<Pixels>,
+         corner_radii: Corners<Pixels>,
+         shadows: &[BoxShadow],
++    ) {
++        self.insert_drop_shadows(bounds, corner_radii, shadows, None);
++    }
++
++    /// Paint `quad` over its drop (non-inset) shadows from `shadows`, like
++    /// [`Self::paint_drop_shadows`] followed by [`Self::paint_quad`]. Where the
++    /// quad is opaque it hides the shadows, so those pixels are left out of the
++    /// shadows instead of being shaded and then painted over.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    pub fn paint_quad_with_drop_shadows(&mut self, quad: PaintQuad, shadows: &[BoxShadow]) {
++        if shadows.iter().any(|shadow| !shadow.inset) {
++            let covered = self.opaque_quad_interior(&quad);
++            self.insert_drop_shadows(quad.bounds, quad.corner_radii, shadows, covered);
++        }
++        self.paint_quad(quad);
++    }
++
++    /// The pixels [`Self::paint_quad`] fills at full opacity for `quad`. None
++    /// unless the fill is solid and opaque.
++    fn opaque_quad_interior(&self, quad: &PaintQuad) -> Option<Bounds<ScaledPixels>> {
++        let opaque = quad
++            .background
++            .opacity(self.element_opacity())
++            .as_solid()
++            .is_some_and(|color| color.a == 1.)
++            && self.scaled_edge_fade() == crate::EdgeFadeParams::default()
++            && quad.border_widths == Edges::default();
++        opaque.then(|| {
++            solid_interior(
++                self.snap_bounds(quad.bounds),
++                &quad.corner_radii.scale(self.scale_factor()),
++            )
++        })
++    }
++
++    fn insert_drop_shadows(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        shadows: &[BoxShadow],
++        covered: Option<Bounds<ScaledPixels>>,
+     ) {
+         self.invalidator.debug_assert_paint();
++        if shadows.iter().all(|shadow| shadow.inset) {
++            return;
++        }
+ 
+         let scale_factor = self.scale_factor();
+         let content_mask = self.snapped_content_mask();
+@@ -4141,7 +4202,7 @@ impl Window {
+                 continue;
+             }
+             let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);
+-            self.next_frame.scene.insert_primitive(Shadow {
++            let shadow = Shadow {
+                 order: 0,
+                 blur_radius: shadow.blur_radius.scale(scale_factor),
+                 bounds: self.cover_bounds(shadow_bounds),
+@@ -4152,7 +4213,12 @@ impl Window {
+                 element_corner_radii,
+                 inset: 0,
+                 pad: 0,
+-            });
++            };
++            let scene = &mut self.next_frame.scene;
++            match covered {
++                Some(covered) => scene.insert_shadow_under_fill(shadow, covered),
++                None => scene.insert_primitive(shadow),
++            }
+         }
+     }
+ 
+@@ -4166,6 +4232,9 @@ impl Window {
+         shadows: &[BoxShadow],
+     ) {
+         self.invalidator.debug_assert_paint();
++        if shadows.iter().all(|shadow| !shadow.inset) {
++            return;
++        }
+ 
+         let scale_factor = self.scale_factor();
+         let content_mask = self.snapped_content_mask();
+@@ -4186,7 +4255,7 @@ impl Window {
+                 bottom_right: (corner_radii.bottom_right - shadow.spread_radius).max(zero),
+                 bottom_left: (corner_radii.bottom_left - shadow.spread_radius).max(zero),
+             };
+-            self.next_frame.scene.insert_primitive(Shadow {
++            let shadow = Shadow {
+                 order: 0,
+                 blur_radius: shadow.blur_radius.scale(scale_factor),
+                 bounds: self.cover_bounds(hole),
+@@ -4197,7 +4266,14 @@ impl Window {
+                 element_corner_radii,
+                 inset: 1,
+                 pad: 0,
+-            });
++            };
++            // Without blur the shadow is a ring that leaves its hole untouched.
++            if shadow.blur_radius == ScaledPixels(0.) {
++                let hidden = solid_interior(shadow.bounds, &shadow.corner_radii);
++                self.next_frame.scene.insert_shadow_around(shadow, hidden);
++            } else {
++                self.next_frame.scene.insert_primitive(shadow);
++            }
+         }
+     }
+ 
+diff --git a/crates/gpui_macos/src/metal_renderer.rs b/crates/gpui_macos/src/metal_renderer.rs
+index 0285c9e..69563bc 100644
+--- a/crates/gpui_macos/src/metal_renderer.rs
++++ b/crates/gpui_macos/src/metal_renderer.rs
+@@ -8,8 +8,9 @@ use cocoa::{
+ };
+ use gpui::{
+     AtlasTextureId, AtlasTextureKind, BackdropBlur, Background, Bounds, ContentMask, Corners,
+-    DevicePixels, DrawOrder, MonochromeSprite, PaintSurface, Path, Point, PolychromeSprite,
+-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline, point, size,
++    DevicePixels, DrawOrder, EdgeFadeParams, Edges, Hsla, MonochromeSprite, PaintSurface, Path,
++    Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
++    point, size,
+ };
+ #[cfg(any(test, feature = "test-support"))]
+ use image::RgbaImage;
+@@ -984,13 +985,26 @@ impl MetalRenderer {
+             self.ensure_path_intermediates(viewport_size);
+         }
+ 
++        // Apple GPUs store a clear color exactly as they store the same color
++        // from a shader, which `overdraw_tests` checks; other GPUs may not.
++        let background = if self.is_apple_gpu {
++            opaque_background(scene, viewport_size)
++        } else {
++            None
++        };
++        let clear_color = match background {
++            Some([red, green, blue, alpha]) => {
++                metal::MTLClearColor::new(red.into(), green.into(), blue.into(), alpha.into())
++            }
++            None => metal::MTLClearColor::new(0., 0., 0., alpha),
++        };
+         let mut command_encoder = new_command_encoder_for_texture(
+             command_buffer,
+             texture,
+             viewport_size,
+             |color_attachment| {
+                 color_attachment.set_load_action(metal::MTLLoadAction::Clear);
+-                color_attachment.set_clear_color(metal::MTLClearColor::new(0., 0., 0., alpha));
++                color_attachment.set_clear_color(clear_color);
+             },
+         );
+ 
+@@ -1085,13 +1099,18 @@ impl MetalRenderer {
+                     viewport_size,
+                     command_encoder,
+                 ),
+-                PrimitiveBatch::Quads(range) => self.draw_quads(
+-                    &scene.quads[range],
+-                    instance_buffer,
+-                    &mut instance_offset,
+-                    viewport_size,
+-                    command_encoder,
+-                ),
++                PrimitiveBatch::Quads(mut range) => {
++                    if background.is_some() && range.start == 0 {
++                        range.start = 1;
++                    }
++                    self.draw_quads(
++                        &scene.quads[range],
++                        instance_buffer,
++                        &mut instance_offset,
++                        viewport_size,
++                        command_encoder,
++                    )
++                }
+                 PrimitiveBatch::Paths(range) => {
+                     let paths = &scene.paths[range];
+                     command_encoder.end_encoding();
+@@ -2336,6 +2355,63 @@ fn build_pipeline_state_no_blend(
+         .map_err(|error| anyhow::anyhow!("failed to create Metal pipeline {label}: {error}"))
+ }
+ 
++/// The color of the scene's first quad when nothing draws before it and it
++/// covers the whole viewport in one solid, opaque color. Clearing to that
++/// color stores the same pixels as clearing and then drawing the quad, without
++/// shading every pixel of the frame for it. Colors with a channel next to a
++/// rounding step are left to the shader, so a last-bit difference in how it
++/// computes the color can't round that channel differently.
++fn opaque_background(scene: &Scene, viewport_size: Size<DevicePixels>) -> Option<[f32; 4]> {
++    let quad = scene.quads.first()?;
++    let drawn_first = matches!(scene.batches().next(), Some(PrimitiveBatch::Quads(_)))
++        && scene
++            .backdrop_blurs
++            .first()
++            .is_none_or(|blur| blur.order > quad.order);
++    let viewport = Bounds {
++        origin: point(ScaledPixels(0.), ScaledPixels(0.)),
++        size: size(
++            ScaledPixels(viewport_size.width.0 as f32),
++            ScaledPixels(viewport_size.height.0 as f32),
++        ),
++    };
++    let color = quad.background.as_solid()?;
++    let opaque = color.a == 1.
++        && quad.bounds.intersect(&viewport) == viewport
++        && quad.content_mask.bounds.intersect(&viewport) == viewport
++        && quad.corner_radii == Corners::default()
++        && quad.border_widths == Edges::default()
++        && quad.fade == EdgeFadeParams::default();
++    let rgba = hsla_to_rgba(color);
++    let clear_of_rounding = rgba[..3]
++        .iter()
++        .all(|channel| ((channel.clamp(0., 1.) * 255.).fract() - 0.5).abs() > 1e-3);
++    (drawn_first && opaque && clear_of_rounding).then_some(rgba)
++}
++
++/// `hsla_to_rgba` from shaders.metal, step for step, so a clear to the result
++/// stores what the quad shader would.
++fn hsla_to_rgba(hsla: Hsla) -> [f32; 4] {
++    let h = hsla.h * 6.;
++    let c = (1. - (2. * hsla.l - 1.).abs()) * hsla.s;
++    let x = c * (1. - (h % 2. - 1.).abs());
++    let m = hsla.l - c / 2.;
++    let (r, g, b) = if (0. ..1.).contains(&h) {
++        (c, x, 0.)
++    } else if (1. ..2.).contains(&h) {
++        (x, c, 0.)
++    } else if (2. ..3.).contains(&h) {
++        (0., c, x)
++    } else if (3. ..4.).contains(&h) {
++        (0., x, c)
++    } else if (4. ..5.).contains(&h) {
++        (x, 0., c)
++    } else {
++        (c, 0., x)
++    };
++    [r + m, g + m, b + m, hsla.a]
++}
++
+ /// The draw order of a batch's first primitive — where the backdrop-blur
+ /// interleave check anchors.
+ fn batch_first_order(scene: &Scene, batch: &PrimitiveBatch) -> DrawOrder {
+@@ -3235,3 +3311,310 @@ mod streaming_image_tests {
+         assert!(render(&mut renderer, Some(tile)) == render(&mut renderer, None));
+     }
+ }
++
++#[cfg(test)]
++mod overdraw_tests {
++    use super::*;
++    use gpui::{hsla, solid_background, transparent_black};
++
++    const VIEW: i32 = 96;
++
++    fn new_renderer() -> Option<MetalRenderer> {
++        if metal::Device::system_default().is_none() {
++            assert!(
++                std::env::var_os("GPUI_REQUIRE_TEST_DEVICE").is_none(),
++                "GPUI_REQUIRE_TEST_DEVICE is set but no Metal device is available"
++            );
++            return None;
++        }
++        Some(
++            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))
++                .expect("failed to initialize headless renderer"),
++        )
++    }
++
++    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        }
++    }
++
++    fn fill(
++        bounds: Bounds<ScaledPixels>,
++        mask: Bounds<ScaledPixels>,
++        radius: f32,
++        color: Hsla,
++    ) -> Quad {
++        Quad {
++            order: 0,
++            border_style: Default::default(),
++            bounds,
++            content_mask: ContentMask { bounds: mask },
++            background: solid_background(color),
++            border_color: transparent_black(),
++            corner_radii: Corners::all(ScaledPixels(radius)),
++            border_widths: Edges::default(),
++            fade: Default::default(),
++        }
++    }
++
++    fn render(renderer: &mut MetalRenderer, scene: &mut Scene, side: i32) -> RgbaImage {
++        scene.finish();
++        renderer
++            .render_scene_to_image(scene, size(DevicePixels(side), DevicePixels(side)))
++            .expect("render_scene_to_image failed")
++    }
++
++    #[test]
++    fn clearing_to_an_opaque_background_stores_what_shading_it_would() {
++        let Some(mut renderer) = new_renderer() else {
++            return;
++        };
++        const SIDE: i32 = 8;
++        let viewport = bounds(0., 0., SIDE as f32, SIDE as f32);
++        // One column short of the viewport, so the background is shaded.
++        let shaded_mask = bounds(0., 0., SIDE as f32 - 1., SIDE as f32);
++        let mut colors = Vec::new();
++        for h in 0..=12 {
++            for s in 0..=4 {
++                for l in 0..=8 {
++                    colors.push(hsla(h as f32 / 12., s as f32 / 4., l as f32 / 8., 1.));
++                }
++            }
++        }
++        let mut seed = 0x9e37_79b9_u32;
++        let mut next = || {
++            seed ^= seed << 13;
++            seed ^= seed >> 17;
++            seed ^= seed << 5;
++            (seed >> 8) as f32 / (1 << 24) as f32
++        };
++        for _ in 0..2000 {
++            colors.push(hsla(next(), next(), next(), 1.));
++        }
++
++        let total = colors.len();
++        let mut promoted = 0;
++        for color in colors {
++            let scene = |mask| {
++                let mut scene = Scene::default();
++                scene.insert_primitive(fill(viewport, mask, 0., color));
++                scene.insert_primitive(fill(
++                    bounds(2., 2., 3., 3.),
++                    viewport,
++                    1.,
++                    hsla(0.6, 0.5, 0.5, 0.5),
++                ));
++                scene
++            };
++            let mut cleared = scene(viewport);
++            let mut shaded = scene(shaded_mask);
++            cleared.finish();
++            shaded.finish();
++            let size = size(DevicePixels(SIDE), DevicePixels(SIDE));
++            if renderer.is_apple_gpu && opaque_background(&cleared, size).is_some() {
++                promoted += 1;
++            }
++            assert!(opaque_background(&shaded, size).is_none());
++
++            let cleared = render(&mut renderer, &mut cleared, SIDE);
++            let shaded = render(&mut renderer, &mut shaded, SIDE);
++            for y in 0..SIDE as u32 {
++                for x in 0..SIDE as u32 - 1 {
++                    assert_eq!(
++                        cleared.get_pixel(x, y),
++                        shaded.get_pixel(x, y),
++                        "{color:?} at {x},{y}"
++                    );
++                }
++            }
++        }
++        eprintln!("promoted {promoted} of {total}");
++        if renderer.is_apple_gpu {
++            assert!(promoted * 10 > total * 9, "promoted {promoted} of {total}");
++        }
++    }
++
++    /// `solid_interior` from gpui's window.rs: the pixels a rounded rect drawn
++    /// by the quad or shadow shader covers fully.
++    fn interior(
++        bounds: Bounds<ScaledPixels>,
++        radii: Corners<ScaledPixels>,
++    ) -> Bounds<ScaledPixels> {
++        let slack = ScaledPixels(1.);
++        let top = radii.top_left.max(radii.top_right) + slack;
++        let bottom = radii.bottom_left.max(radii.bottom_right) + slack;
++        Bounds::from_corners(
++            bounds.origin + point(slack, top),
++            bounds.bottom_right() - point(slack, bottom),
++        )
++    }
++
++    fn shadow(
++        element: Bounds<ScaledPixels>,
++        radius: f32,
++        mask: Bounds<ScaledPixels>,
++        (blur, offset, spread): (f32, (f32, f32), f32),
++        inset: bool,
++    ) -> Shadow {
++        let offset = point(ScaledPixels(offset.0), ScaledPixels(offset.1));
++        let spread = ScaledPixels(if inset { -spread } else { spread });
++        let radius = ScaledPixels(radius);
++        let shadow_radius = if inset {
++            (radius + spread).max(ScaledPixels(0.))
++        } else {
++            radius
++        };
++        Shadow {
++            order: 0,
++            blur_radius: ScaledPixels(blur),
++            bounds: (element + offset).dilate(spread),
++            corner_radii: Corners::all(shadow_radius),
++            content_mask: ContentMask { bounds: mask },
++            color: hsla(0.6, 0.4, 0.1, 0.45),
++            element_bounds: element,
++            element_corner_radii: Corners::all(radius),
++            inset: inset as u32,
++            pad: 0,
++        }
++    }
++
++    const MASKS: [(f32, f32, f32, f32); 5] = [
++        (0., 0., 96., 96.),
++        (30., 0., 66., 96.),
++        (0., 40., 96., 56.),
++        (28., 26., 30., 20.),
++        (24.25, 0.75, 30.5, 90.5),
++    ];
++
++    /// Draws each of `cases` with whole shadows and with `split`, around an
++    /// element and the fills of a few other quads, and returns how many
++    /// scenes `split` changed.
++    fn compare_shadows(
++        renderer: &mut MetalRenderer,
++        cases: &[(f32, (f32, f32), f32)],
++        inset: bool,
++        split: impl Fn(&mut Scene, Shadow, Bounds<ScaledPixels>),
++    ) -> usize {
++        let viewport = bounds(0., 0., VIEW as f32, VIEW as f32);
++        let element = bounds(24., 20., 48., 40.);
++        let mut changed = 0;
++        for mask in MASKS.map(|(x, y, width, height)| bounds(x, y, width, height)) {
++            for radius in [0., 3.5, 12., 20.] {
++                for &case in cases {
++                    let element_fill = fill(element, mask, radius, hsla(0.1, 0.3, 0.8, 1.));
++                    let scene = |split_shadows: bool| {
++                        let mut scene = Scene::default();
++                        scene.insert_primitive(fill(
++                            viewport,
++                            viewport,
++                            0.,
++                            hsla(0.3, 0.2, 0.5, 1.),
++                        ));
++                        scene.insert_primitive(fill(
++                            bounds(10., 50., 30., 40.),
++                            viewport,
++                            4.,
++                            hsla(0.9, 0.6, 0.4, 0.7),
++                        ));
++                        // Raise the draw order below the element, so a shadow
++                        // there can draw after a fill that it doesn't overlap.
++                        for lift in 0..3 {
++                            scene.insert_primitive(fill(
++                                bounds(8. + lift as f32, 64., 80., 28.),
++                                viewport,
++                                2.,
++                                hsla(0.2, 0.5, 0.5, 0.2),
++                            ));
++                        }
++                        if inset {
++                            scene.insert_primitive(element_fill);
++                        }
++                        for color in [hsla(0.6, 0.4, 0.1, 0.45), hsla(0.0, 0.8, 0.5, 0.3)] {
++                            let shadow = Shadow {
++                                color,
++                                ..shadow(element, radius, mask, case, inset)
++                            };
++                            let hidden = if inset {
++                                interior(shadow.bounds, shadow.corner_radii)
++                            } else {
++                                interior(element, Corners::all(ScaledPixels(radius)))
++                            };
++                            if split_shadows {
++                                split(&mut scene, shadow, hidden);
++                            } else {
++                                scene.insert_primitive(shadow);
++                            }
++                        }
++                        if !inset {
++                            scene.insert_primitive(element_fill);
++                        }
++                        scene.insert_primitive(fill(
++                            bounds(60., 50., 30., 30.),
++                            viewport,
++                            6.,
++                            hsla(0.5, 0.6, 0.4, 0.6),
++                        ));
++                        scene
++                    };
++                    let mut whole = scene(false);
++                    let mut split = scene(true);
++                    if split.shadows.len() != whole.shadows.len() {
++                        changed += 1;
++                    }
++                    let whole = render(renderer, &mut whole, VIEW);
++                    let split = render(renderer, &mut split, VIEW);
++                    assert!(whole == split, "mask {mask:?}, radius {radius}, {case:?}");
++                }
++            }
++        }
++        changed
++    }
++
++    #[test]
++    fn shadows_under_an_opaque_fill_draw_what_whole_shadows_do() {
++        let Some(mut renderer) = new_renderer() else {
++            return;
++        };
++        let changed = compare_shadows(
++            &mut renderer,
++            &[
++                (8., (0., 4.), 0.),
++                (16., (0., 0.), 0.),
++                (0., (2., 2.), 0.),
++                (4., (0., 30.), -2.),
++                (12., (-6., 0.), 6.),
++                // Clear of the element, under the raised quads, so only the
++                // blur reaches into the fill.
++                (24., (0., 42.), 0.),
++            ],
++            false,
++            Scene::insert_shadow_under_fill,
++        );
++        eprintln!("changed {changed}");
++        assert!(changed > 0);
++    }
++
++    #[test]
++    fn inset_shadows_without_blur_draw_their_ring_alone() {
++        let Some(mut renderer) = new_renderer() else {
++            return;
++        };
++        let changed = compare_shadows(
++            &mut renderer,
++            &[
++                (0., (0., 1.), 0.),
++                (0., (0., -1.), 1.),
++                (0., (1., 1.), 0.),
++                (0., (-2., 0.), 3.),
++                (0., (0., 0.), -2.),
++                (0., (0.5, 0.25), 1.5),
++            ],
++            true,
++            Scene::insert_shadow_around,
++        );
++        eprintln!("changed {changed}");
++        assert!(changed > 0);
++    }
++}
+diff --git a/crates/gpui_wgpu/src/shaders.wgsl b/crates/gpui_wgpu/src/shaders.wgsl
+index 2b82b2b..be8f6cf 100644
+--- a/crates/gpui_wgpu/src/shaders.wgsl
++++ b/crates/gpui_wgpu/src/shaders.wgsl
+@@ -1025,6 +1025,14 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
+         geometry.origin -= vec2<f32>(margin);
+         geometry.size += 2.0 * vec2<f32>(margin);
+     }
++    // Without `clip_distance` the clip test runs per fragment, so rasterize
++    // only the content mask, plus a pixel to leave its edges to that test.
++    let mask_min = shadow.content_mask.origin - vec2<f32>(1.0);
++    let mask_max = shadow.content_mask.origin + shadow.content_mask.size + vec2<f32>(1.0);
++    let geometry_min = max(geometry.origin, mask_min);
++    let geometry_max = max(min(geometry.origin + geometry.size, mask_max), geometry_min);
++    geometry.origin = geometry_min;
++    geometry.size = geometry_max - geometry_min;
+ 
+     var out = ShadowVarying();
+     out.position = to_device_position(unit_vertex, geometry);
+diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
+index df86898..3857185 100644
+--- a/crates/gpui_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_wgpu/src/wgpu_atlas.rs
+@@ -586,13 +586,13 @@ fn swizzle_upload_data(bytes: &[u8], format: wgpu::TextureFormat) -> Vec<u8> {
+ }
+ 
+ #[cfg(all(test, not(target_family = "wasm")))]
+-mod tests {
++pub(crate) mod tests {
+     use super::*;
+     use gpui::block_on;
+     use gpui::{ImageId, RenderImageParams, StreamingImage};
+     use std::sync::Arc;
+ 
+-    fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
++    pub(crate) fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+         block_on(async {
+             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                 backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index 68fbe38..44c6e1d 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -2447,3 +2447,399 @@ fn batch_first_order(scene: &Scene, batch: &PrimitiveBatch) -> DrawOrder {
+         PrimitiveBatch::Surfaces(range) => scene.surfaces[range.start].order,
+     }
+ }
++
++#[cfg(all(test, not(target_family = "wasm")))]
++mod shadow_strip_tests {
++    use super::*;
++    use crate::wgpu_atlas::tests::test_device_and_queue;
++    use gpui::{
++        ContentMask, Corners, Edges, Hsla, hsla, point, size, solid_background, transparent_black,
++    };
++    use wgpu::util::DeviceExt;
++
++    const VIEW: u32 = 96;
++    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
++
++    /// The pipelines and globals `WgpuRenderer` draws with, on an offscreen
++    /// target.
++    struct Target {
++        device: Arc<wgpu::Device>,
++        queue: Arc<wgpu::Queue>,
++        layouts: WgpuBindGroupLayouts,
++        pipelines: WgpuPipelines,
++        globals: wgpu::BindGroup,
++    }
++
++    impl Target {
++        fn new(alpha_mode: wgpu::CompositeAlphaMode) -> Option<Self> {
++            let (device, queue) = match test_device_and_queue() {
++                Ok(device_and_queue) => device_and_queue,
++                Err(error) => {
++                    assert!(
++                        std::env::var_os("GPUI_REQUIRE_TEST_DEVICE").is_none(),
++                        "GPUI_REQUIRE_TEST_DEVICE is set but no wgpu device is available: {error}"
++                    );
++                    eprintln!("skipping: {error}");
++                    return None;
++                }
++            };
++            let layouts = WgpuRenderer::create_bind_group_layouts(&device);
++            let pipelines =
++                WgpuRenderer::create_pipelines(&device, &layouts, FORMAT, alpha_mode, 1, false);
++            let params = GlobalParams {
++                viewport_size: [VIEW as f32; 2],
++                premultiplied_alpha: (alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied) as u32,
++                pad: 0,
++            };
++            let uniform = |contents: &[u8]| {
++                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++                    label: None,
++                    contents,
++                    usage: wgpu::BufferUsages::UNIFORM,
++                })
++            };
++            let params = uniform(bytemuck::bytes_of(&params));
++            let gamma = uniform(bytemuck::bytes_of(&GammaParams::zeroed()));
++            let globals = device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: None,
++                layout: &layouts.globals,
++                entries: &[
++                    wgpu::BindGroupEntry {
++                        binding: 0,
++                        resource: params.as_entire_binding(),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 1,
++                        resource: gamma.as_entire_binding(),
++                    },
++                ],
++            });
++            Some(Self {
++                device,
++                queue,
++                layouts,
++                pipelines,
++                globals,
++            })
++        }
++
++        /// Draws the quads and shadows of `scene` the way `WgpuRenderer::draw`
++        /// does and reads the frame back.
++        fn render(&self, scene: &mut Scene) -> Vec<u8> {
++            scene.finish();
++            let device = &self.device;
++            let draws: Vec<_> = scene
++                .batches()
++                .map(|batch| {
++                    // SAFETY: as in `WgpuRenderer::draw_quads` and `draw_shadows`.
++                    let (pipeline, data, count) = match batch {
++                        PrimitiveBatch::Quads(range) => (
++                            &self.pipelines.quads,
++                            unsafe { WgpuRenderer::instance_bytes(&scene.quads[range.clone()]) },
++                            range.len(),
++                        ),
++                        PrimitiveBatch::Shadows(range) => (
++                            &self.pipelines.shadows,
++                            unsafe { WgpuRenderer::instance_bytes(&scene.shadows[range.clone()]) },
++                            range.len(),
++                        ),
++                        _ => unreachable!("these scenes have only quads and shadows"),
++                    };
++                    let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++                        label: None,
++                        contents: data,
++                        usage: wgpu::BufferUsages::STORAGE,
++                    });
++                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++                        label: None,
++                        layout: &self.layouts.instances,
++                        entries: &[wgpu::BindGroupEntry {
++                            binding: 0,
++                            resource: instances.as_entire_binding(),
++                        }],
++                    });
++                    (pipeline, group, count as u32)
++                })
++                .collect();
++
++            let texture = device.create_texture(&wgpu::TextureDescriptor {
++                label: None,
++                size: wgpu::Extent3d {
++                    width: VIEW,
++                    height: VIEW,
++                    depth_or_array_layers: 1,
++                },
++                mip_level_count: 1,
++                sample_count: 1,
++                dimension: wgpu::TextureDimension::D2,
++                format: FORMAT,
++                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
++                view_formats: &[],
++            });
++            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++            let mut encoder =
++                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
++            {
++                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: None,
++                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                        view: &view,
++                        resolve_target: None,
++                        ops: wgpu::Operations {
++                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
++                            store: wgpu::StoreOp::Store,
++                        },
++                        depth_slice: None,
++                    })],
++                    depth_stencil_attachment: None,
++                    ..Default::default()
++                });
++                pass.set_bind_group(0, &self.globals, &[]);
++                for (pipeline, group, count) in &draws {
++                    pass.set_pipeline(pipeline);
++                    pass.set_bind_group(1, group, &[]);
++                    pass.draw(0..4, 0..*count);
++                }
++            }
++            let bytes_per_row = (VIEW * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
++            let readback = device.create_buffer(&wgpu::BufferDescriptor {
++                label: None,
++                size: (bytes_per_row * VIEW) as u64,
++                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
++                mapped_at_creation: false,
++            });
++            encoder.copy_texture_to_buffer(
++                texture.as_image_copy(),
++                wgpu::TexelCopyBufferInfo {
++                    buffer: &readback,
++                    layout: wgpu::TexelCopyBufferLayout {
++                        offset: 0,
++                        bytes_per_row: Some(bytes_per_row),
++                        rows_per_image: None,
++                    },
++                },
++                texture.size(),
++            );
++            self.queue.submit(Some(encoder.finish()));
++            readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
++            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
++            let pixels = readback
++                .get_mapped_range(..)
++                .chunks(bytes_per_row as usize)
++                .flat_map(|row| row[..VIEW as usize * 4].to_vec())
++                .collect();
++            readback.unmap();
++            pixels
++        }
++    }
++
++    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        }
++    }
++
++    fn fill(
++        bounds: Bounds<ScaledPixels>,
++        mask: Bounds<ScaledPixels>,
++        radius: f32,
++        color: Hsla,
++    ) -> Quad {
++        Quad {
++            order: 0,
++            border_style: Default::default(),
++            bounds,
++            content_mask: ContentMask { bounds: mask },
++            background: solid_background(color),
++            border_color: transparent_black(),
++            corner_radii: Corners::all(ScaledPixels(radius)),
++            border_widths: Edges::default(),
++            fade: Default::default(),
++        }
++    }
++
++    /// `solid_interior` from gpui's window.rs.
++    fn interior(
++        bounds: Bounds<ScaledPixels>,
++        radii: Corners<ScaledPixels>,
++    ) -> Bounds<ScaledPixels> {
++        let slack = ScaledPixels(1.);
++        let top = radii.top_left.max(radii.top_right) + slack;
++        let bottom = radii.bottom_left.max(radii.bottom_right) + slack;
++        Bounds::from_corners(
++            bounds.origin + point(slack, top),
++            bounds.bottom_right() - point(slack, bottom),
++        )
++    }
++
++    fn shadow(
++        element: Bounds<ScaledPixels>,
++        radius: f32,
++        mask: Bounds<ScaledPixels>,
++        (blur, offset, spread): (f32, (f32, f32), f32),
++        inset: bool,
++    ) -> Shadow {
++        let offset = point(ScaledPixels(offset.0), ScaledPixels(offset.1));
++        let spread = ScaledPixels(if inset { -spread } else { spread });
++        let radius = ScaledPixels(radius);
++        let shadow_radius = if inset {
++            (radius + spread).max(ScaledPixels(0.))
++        } else {
++            radius
++        };
++        Shadow {
++            order: 0,
++            blur_radius: ScaledPixels(blur),
++            bounds: (element + offset).dilate(spread),
++            corner_radii: Corners::all(shadow_radius),
++            content_mask: ContentMask { bounds: mask },
++            color: hsla(0.6, 0.4, 0.1, 0.45),
++            element_bounds: element,
++            element_corner_radii: Corners::all(radius),
++            inset: inset as u32,
++            pad: 0,
++        }
++    }
++
++    const MASKS: [(f32, f32, f32, f32); 5] = [
++        (0., 0., 96., 96.),
++        (30., 0., 66., 96.),
++        (0., 40., 96., 56.),
++        (28., 26., 30., 20.),
++        (24.25, 0.75, 30.5, 90.5),
++    ];
++
++    /// Draws each of `cases` with whole shadows and with `split`, around an
++    /// element and the fills of a few other quads, with both of the renderer's
++    /// blend modes, and returns how many scenes `split` changed, or `None`
++    /// without a device.
++    fn compare_shadows(
++        cases: &[(f32, (f32, f32), f32)],
++        inset: bool,
++        split: impl Fn(&mut Scene, Shadow, Bounds<ScaledPixels>),
++    ) -> Option<usize> {
++        let viewport = bounds(0., 0., VIEW as f32, VIEW as f32);
++        let element = bounds(24., 20., 48., 40.);
++        let mut changed = 0;
++        for alpha_mode in [
++            wgpu::CompositeAlphaMode::Opaque,
++            wgpu::CompositeAlphaMode::PreMultiplied,
++        ] {
++            let target = Target::new(alpha_mode)?;
++            for mask in MASKS.map(|(x, y, width, height)| bounds(x, y, width, height)) {
++                for radius in [0., 3.5, 12., 20.] {
++                    for &case in cases {
++                        let element_fill = fill(element, mask, radius, hsla(0.1, 0.3, 0.8, 1.));
++                        let scene = |split_shadows: bool| {
++                            let mut scene = Scene::default();
++                            scene.insert_primitive(fill(
++                                viewport,
++                                viewport,
++                                0.,
++                                hsla(0.3, 0.2, 0.5, 1.),
++                            ));
++                            scene.insert_primitive(fill(
++                                bounds(10., 50., 30., 40.),
++                                viewport,
++                                4.,
++                                hsla(0.9, 0.6, 0.4, 0.7),
++                            ));
++                            // Raise the draw order below the element, so a shadow
++                            // there can draw after a fill that it doesn't overlap.
++                            for lift in 0..3 {
++                                scene.insert_primitive(fill(
++                                    bounds(8. + lift as f32, 64., 80., 28.),
++                                    viewport,
++                                    2.,
++                                    hsla(0.2, 0.5, 0.5, 0.2),
++                                ));
++                            }
++                            if inset {
++                                scene.insert_primitive(element_fill);
++                            }
++                            for color in [hsla(0.6, 0.4, 0.1, 0.45), hsla(0.0, 0.8, 0.5, 0.3)] {
++                                let shadow = Shadow {
++                                    color,
++                                    ..shadow(element, radius, mask, case, inset)
++                                };
++                                let hidden = if inset {
++                                    interior(shadow.bounds, shadow.corner_radii)
++                                } else {
++                                    interior(element, Corners::all(ScaledPixels(radius)))
++                                };
++                                if split_shadows {
++                                    split(&mut scene, shadow, hidden);
++                                } else {
++                                    scene.insert_primitive(shadow);
++                                }
++                            }
++                            if !inset {
++                                scene.insert_primitive(element_fill);
++                            }
++                            scene.insert_primitive(fill(
++                                bounds(60., 50., 30., 30.),
++                                viewport,
++                                6.,
++                                hsla(0.5, 0.6, 0.4, 0.6),
++                            ));
++                            scene
++                        };
++                        let mut whole = scene(false);
++                        let mut split = scene(true);
++                        if split.shadows.len() != whole.shadows.len() {
++                            changed += 1;
++                        }
++                        let whole = target.render(&mut whole);
++                        let split = target.render(&mut split);
++                        assert!(
++                            whole == split,
++                            "{alpha_mode:?}, mask {mask:?}, radius {radius}, {case:?}"
++                        );
++                    }
++                }
++            }
++        }
++        Some(changed)
++    }
++
++    #[test]
++    fn shadows_under_an_opaque_fill_draw_what_whole_shadows_do() {
++        let Some(changed) = compare_shadows(
++            &[
++                (8., (0., 4.), 0.),
++                (16., (0., 0.), 0.),
++                (0., (2., 2.), 0.),
++                (4., (0., 30.), -2.),
++                (12., (-6., 0.), 6.),
++                // Clear of the element, under the raised quads, so only the
++                // blur reaches into the fill.
++                (24., (0., 42.), 0.),
++            ],
++            false,
++            Scene::insert_shadow_under_fill,
++        ) else {
++            return;
++        };
++        assert!(changed > 0);
++    }
++
++    #[test]
++    fn inset_shadows_without_blur_draw_their_ring_alone() {
++        let Some(changed) = compare_shadows(
++            &[
++                (0., (0., 1.), 0.),
++                (0., (0., -1.), 1.),
++                (0., (1., 1.), 0.),
++                (0., (-2., 0.), 3.),
++                (0., (0., 0.), -2.),
++                (0., (0.5, 0.25), 1.5),
++            ],
++            true,
++            Scene::insert_shadow_around,
++        ) else {
++            return;
++        };
++        assert!(changed > 0);
++    }
++}
