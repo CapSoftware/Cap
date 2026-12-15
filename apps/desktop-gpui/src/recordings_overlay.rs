@@ -1386,6 +1386,7 @@ async fn render_for_project(
                     Some(save_path),
                     progress_tx,
                     export_cancel,
+                    None,
                 ),
                 move || stopped.store(true, Ordering::Release),
             )

@@ -82,6 +82,7 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    render_constants: Option<Arc<RenderVideoConstants>>,
 }
 
 impl ExporterBuilder {
@@ -124,6 +125,14 @@ impl ExporterBuilder {
 
     pub fn with_force_ffmpeg_decoder(mut self, force: bool) -> Self {
         self.force_ffmpeg_decoder = force;
+        self
+    }
+
+    /// Reuses an already-warm GPU device, shader pipelines and texture caches
+    /// from the same recording. Falls back to a fresh renderer if the context
+    /// belongs to another recording.
+    pub fn with_render_constants(mut self, render_constants: Arc<RenderVideoConstants>) -> Self {
+        self.render_constants = Some(render_constants);
         self
     }
 
@@ -260,15 +269,20 @@ impl ExporterBuilder {
             reserved_encoder_path,
         } = prepare_output(&output_path, self.reserved_output, eligible)?;
 
-        let render_constants = Arc::new(
-            RenderVideoConstants::new(
-                &recordings.segments,
-                recording_meta.clone(),
-                studio_meta.clone(),
-            )
-            .await
-            .map_err(Error::RendererSetup)?,
-        );
+        let render_constants = match self.render_constants.take() {
+            Some(shared) if shared.recording_meta.project_path == recording_meta.project_path => {
+                shared
+            }
+            _ => Arc::new(
+                RenderVideoConstants::new(
+                    &recordings.segments,
+                    recording_meta.clone(),
+                    studio_meta.clone(),
+                )
+                .await
+                .map_err(Error::RendererSetup)?,
+            ),
+        };
         if studio_meta.is_audio_only()
             && project_config
                 .audio_visuals
@@ -771,6 +785,7 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            render_constants: None,
         }
     }
 }

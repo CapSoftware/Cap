@@ -1,8 +1,10 @@
 use std::{
-    collections::{VecDeque, hash_map::DefaultHasher},
+    collections::{HashMap, VecDeque, hash_map::DefaultHasher},
+    fs,
     hash::{Hash, Hasher},
+    path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -10,16 +12,16 @@ use std::{
 
 use cap_editor::{EditorInstance, SegmentMedia};
 use cap_enc_ffmpeg::{EncodedPacket, EncodedPacketStats};
-use cap_project::ProjectConfiguration;
-use cap_rendering::FrameWindows;
-use serde::Serialize;
+use cap_project::{ProjectConfiguration, StudioRecordingMeta};
+use cap_rendering::{FrameWindows, ProjectUniforms, RenderVideoConstants};
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
     ExporterBase, make_cursor_only_project, settings::ExportSettings, synthesize_default_timeline,
 };
 
-#[derive(Clone, Debug, Serialize, Type)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ExportEstimates {
     pub duration_seconds: f64,
     pub estimated_time_seconds: f64,
@@ -76,6 +78,67 @@ struct CachedEstimate {
 
 static CACHE: LazyLock<Mutex<VecDeque<CachedEstimate>>> = LazyLock::new(Mutex::default);
 static SAMPLING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static PROFILES: LazyLock<Mutex<HashMap<String, StoredProfile>>> = LazyLock::new(Mutex::default);
+
+struct SampleMediasEntry {
+    editor: Weak<EditorInstance>,
+    force_ffmpeg: bool,
+    medias: Arc<Vec<SegmentMedia>>,
+    setup_seconds: f64,
+}
+
+static SAMPLE_MEDIAS: LazyLock<Mutex<Vec<SampleMediasEntry>>> = LazyLock::new(Mutex::default);
+
+async fn cached_sample_medias(
+    editor: &Arc<EditorInstance>,
+    force_ffmpeg: bool,
+) -> Result<(Arc<Vec<SegmentMedia>>, f64), String> {
+    if let Ok(entries) = SAMPLE_MEDIAS.lock()
+        && let Some(entry) = entries.iter().find(|entry| {
+            entry.force_ffmpeg == force_ffmpeg
+                && entry
+                    .editor
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
+        })
+    {
+        return Ok((entry.medias.clone(), entry.setup_seconds));
+    }
+    let setup_started = Instant::now();
+    let medias = Arc::new(
+        cap_editor::create_segments_without_audio(
+            editor.meta(),
+            editor
+                .meta()
+                .studio_meta()
+                .ok_or("Cannot estimate this recording")?,
+            force_ffmpeg,
+        )
+        .await?,
+    );
+    let setup_seconds = setup_started.elapsed().as_secs_f64();
+    if let Ok(mut entries) = SAMPLE_MEDIAS.lock() {
+        entries.retain(|entry| entry.editor.strong_count() > 0);
+        if let Some(entry) = entries.iter_mut().find(|entry| {
+            entry.force_ffmpeg == force_ffmpeg
+                && entry
+                    .editor
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
+        }) {
+            entry.medias = medias.clone();
+            entry.setup_seconds = setup_seconds;
+        } else {
+            entries.push(SampleMediasEntry {
+                editor: Arc::downgrade(editor),
+                force_ffmpeg,
+                medias: medias.clone(),
+                setup_seconds,
+            });
+        }
+    }
+    Ok((medias, setup_seconds))
+}
 
 struct PreviewGuard<'a>(&'a AtomicBool);
 
@@ -203,7 +266,49 @@ async fn estimate(
             .iter()
             .find(|cached| cached.key == key && cached.created.elapsed() < Duration::from_secs(300))
     {
+        tracing::debug!(
+            target_frames = total_frames,
+            "Export estimate served from memory cache"
+        );
         return Ok(cached.estimate.clone());
+    }
+    let target = measured_target(
+        &editor.render_constants,
+        &project,
+        settings,
+        duration,
+        total_frames,
+    );
+    let (encoder, family) = encoder_identity(&editor, settings, turbo);
+    let studio_meta = editor
+        .meta()
+        .studio_meta()
+        .ok_or("Cannot estimate this recording")?;
+    let audio_bytes = if matches!(
+        family,
+        EncoderFamily::Mp4RateControlled
+            | EncoderFamily::Mp4OptimizeFilesize
+            | EncoderFamily::Mp4Turbo
+    ) {
+        export_audio_bytes(&project, &editor.recordings, studio_meta)
+    } else {
+        0.0
+    };
+    let profile_key = content_key(&editor, &mut project)?;
+    if let Some(profile) = load_stored_profile(&editor.project_path, &profile_key)
+        && let Some(variant) = profile
+            .variants
+            .iter()
+            .find(|variant| variant.encoder == encoder)
+    {
+        let estimate = variant.predict(&target, variant.setup_seconds);
+        remember_exact_estimate(key, &estimate);
+        tracing::debug!(
+            target_frames = total_frames,
+            encoder = %encoder,
+            "Export estimate predicted from measurement profile"
+        );
+        return Ok(estimate);
     }
     let _sampling = loop {
         if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
@@ -223,48 +328,20 @@ async fn estimate(
         .map_err(|_| "Export preview is busy")?;
     let _guard = PreviewGuard(&editor.export_preview_active);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while editor.segment_medias.iter().any(|segment| {
-        !segment.audio.progress().complete || !segment.system_audio.progress().complete
-    }) {
-        if editor.segment_medias.iter().any(|segment| {
-            segment.audio.progress().error.is_some()
-                || segment.system_audio.progress().error.is_some()
-        }) {
-            return Err("Audio is unavailable for export estimation".into());
-        }
-        tokio::select! {
-            _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-    }
-
     let temp = Arc::new(
         tempfile::Builder::new()
             .prefix("cap-export-estimate-")
             .tempdir()
             .map_err(|error| error.to_string())?,
     );
-    let setup_started = Instant::now();
-    let render_constants = tokio::select! {
+    let render_constants = editor.render_constants.clone();
+    let (sample_medias, setup_seconds) = tokio::select! {
         _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_rendering::RenderVideoConstants::new(
-            &editor.recordings.segments,
-            editor.meta().clone(),
-            editor.meta().studio_meta().ok_or("Cannot estimate this recording")?.clone(),
-        ) => Arc::new(result.map_err(|error| error.to_string())?),
-    };
-    let sample_medias = tokio::select! {
-        _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_editor::create_segments_without_audio(
-        editor.meta(),
-        editor.meta().studio_meta().ok_or("Cannot estimate this recording")?,
-        settings.force_ffmpeg_decoder(),
-    ) => result?,
+        result = cached_sample_medias(&editor, settings.force_ffmpeg_decoder()) => result?,
     };
     if sample_medias.len() != editor.segment_medias.len() {
         return Err("Recording sources changed during export estimation".into());
     }
-    let setup_seconds = setup_started.elapsed().as_secs_f64();
     let plan = if turbo {
         turbo_sample_plan(settings)
     } else {
@@ -297,10 +374,10 @@ async fn estimate(
         segments: editor
             .segment_medias
             .iter()
-            .zip(&sample_medias)
+            .zip(sample_medias.iter())
             .map(|(segment, sample)| SegmentMedia {
-                audio: segment.audio.clone(),
-                system_audio: segment.system_audio.clone(),
+                audio: sample.audio.clone(),
+                system_audio: sample.system_audio.clone(),
                 audio_timing_repair: segment.audio_timing_repair,
                 cursor: segment.cursor.clone(),
                 hover_changes: segment.hover_changes.clone(),
@@ -344,10 +421,8 @@ async fn estimate(
     tokio::pin!(export);
     let summarize = |measurement: &PassMeasurement| -> Result<ExportEstimates, String> {
         let mut estimate = summarize_pass(measurement)?;
-        estimate.estimated_time_seconds += setup_seconds;
-        for seconds in &mut estimate.time_range_seconds {
-            *seconds += setup_seconds;
-        }
+        add_audio_bytes(&mut estimate, audio_bytes);
+        add_setup_seconds(&mut estimate, setup_seconds);
         Ok(estimate)
     };
     let mut interim: Option<(usize, ExportEstimates)> = None;
@@ -421,7 +496,7 @@ async fn estimate(
     if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
         return Err("Export estimate cancelled".into());
     }
-    let estimate = summarize(&PassMeasurement {
+    let measurement = PassMeasurement {
         windows: &windows,
         frames: &frames,
         packets: &packets,
@@ -431,17 +506,30 @@ async fn estimate(
         plan,
         total_frames,
         duration_seconds: duration,
-    })?;
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|cached| cached.key != key);
-        cache.push_back(CachedEstimate {
-            key,
-            created: Instant::now(),
-            estimate: estimate.clone(),
-        });
-        while cache.len() > 8 {
-            let _ = cache.pop_front();
-        }
+    };
+    let estimate = summarize(&measurement)?;
+    remember_exact_estimate(key, &estimate);
+    if let Ok(variant) = build_measurement_variant(
+        &measurement,
+        encoder,
+        family,
+        target,
+        setup_seconds,
+        audio_bytes,
+    ) {
+        let mut profile =
+            load_stored_profile(&editor.project_path, &profile_key).unwrap_or_else(|| {
+                StoredProfile {
+                    version: PROFILE_VERSION,
+                    content_key: profile_key.clone(),
+                    variants: Vec::new(),
+                }
+            });
+        profile
+            .variants
+            .retain(|existing| existing.encoder != variant.encoder);
+        profile.variants.push(variant);
+        save_stored_profile(&editor.project_path, &profile);
     }
     Ok(estimate)
 }
@@ -628,6 +716,7 @@ fn fixed_seconds(frames: &[(u32, Instant)], started: Instant, elapsed_seconds: O
             .as_secs_f64()
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct VideoSizeModel {
     key_spacing: f64,
     key_bytes: f64,
@@ -701,6 +790,677 @@ impl VideoSizeModel {
             .ceil()
             .min(total_frames);
         self.key_bytes * keys + self.delta_bytes * (total_frames - keys)
+    }
+}
+
+const PROFILE_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum EncoderFamily {
+    Mp4RateControlled,
+    Mp4OptimizeFilesize,
+    Mp4Turbo,
+    Gif,
+    Mov,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct MeasuredTarget {
+    fps: u32,
+    output_width: u32,
+    output_height: u32,
+    bpp: Option<f32>,
+    keyframe_interval: Option<u32>,
+    duration_seconds: f64,
+    total_frames: u32,
+}
+
+impl MeasuredTarget {
+    fn output_pixels(&self) -> f64 {
+        f64::from(self.output_width) * f64::from(self.output_height)
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.fps == other.fps
+            && self.output_width == other.output_width
+            && self.output_height == other.output_height
+            && self.bpp.map(f32::to_bits) == other.bpp.map(f32::to_bits)
+            && self.keyframe_interval == other.keyframe_interval
+            && self.total_frames == other.total_frames
+            && (self.duration_seconds - other.duration_seconds).abs() < 1e-6
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WindowProfile {
+    frame_time_seconds: Option<f64>,
+    model: Option<VideoSizeModel>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MeasurementVariant {
+    encoder: String,
+    family: EncoderFamily,
+    reference: MeasuredTarget,
+    fixed_seconds: f64,
+    amortized_frame_time: f64,
+    other_bytes_per_frame: f64,
+    video_bytes_per_frame: f64,
+    audio_bytes: f64,
+    pooled: Option<VideoSizeModel>,
+    windows: Vec<WindowProfile>,
+    reference_estimate: ExportEstimates,
+    setup_seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredProfile {
+    version: u32,
+    content_key: String,
+    variants: Vec<MeasurementVariant>,
+}
+
+struct StableKey {
+    first: u64,
+    second: u64,
+}
+
+impl StableKey {
+    fn new() -> Self {
+        Self {
+            first: 0xcbf2_9ce4_8422_2325,
+            second: 0x9e37_79b9_7f4a_7c15 ^ 0xcbf2_9ce4_8422_2325,
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.first ^= u64::from(byte);
+            self.first = self.first.wrapping_mul(0x0000_0100_0000_01b3);
+            self.second ^= u64::from(byte).rotate_left(1);
+            self.second = self.second.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn write_str(&mut self, value: &str) {
+        self.write(&(value.len() as u64).to_le_bytes());
+        self.write(value.as_bytes());
+    }
+
+    fn finish(self) -> String {
+        format!("{:016x}{:016x}", self.first, self.second)
+    }
+}
+
+#[cfg(not(test))]
+fn default_profile_cache_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return PathBuf::from(local).join("Cap").join("estimate-profiles");
+    }
+    if let Some(cache) = std::env::var_os("XDG_CACHE_HOME")
+        && !cache.is_empty()
+    {
+        return PathBuf::from(cache).join("cap").join("estimate-profiles");
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        #[cfg(target_os = "macos")]
+        {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join("Cap")
+                .join("estimate-profiles");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return PathBuf::from(home)
+                .join(".cache")
+                .join("cap")
+                .join("estimate-profiles");
+        }
+    }
+    std::env::temp_dir().join("cap-estimate-profiles")
+}
+
+fn profile_dir(project_path: &Path) -> PathBuf {
+    if let Some(root) = std::env::var_os("CAP_ESTIMATE_CACHE_DIR")
+        && !root.is_empty()
+    {
+        return PathBuf::from(root);
+    }
+    // Keep unit tests isolated in their temp fixture project; production keeps
+    // measurement profiles in the OS cache directory rather than writing new
+    // sidecar files into user project folders.
+    #[cfg(test)]
+    {
+        project_path.join("derived").join("estimate-profiles")
+    }
+    #[cfg(not(test))]
+    {
+        let _ = project_path;
+        default_profile_cache_dir()
+    }
+}
+
+fn profile_path(project_path: &Path, content_key: &str) -> PathBuf {
+    profile_dir(project_path).join(format!("v{PROFILE_VERSION}-{content_key}.json"))
+}
+
+fn load_stored_profile(project_path: &Path, content_key: &str) -> Option<StoredProfile> {
+    if let Ok(profiles) = PROFILES.lock()
+        && let Some(profile) = profiles.get(content_key)
+    {
+        return Some(profile.clone());
+    }
+    let bytes = fs::read(profile_path(project_path, content_key)).ok()?;
+    let profile: StoredProfile = serde_json::from_slice(&bytes).ok()?;
+    if profile.version != PROFILE_VERSION || profile.content_key != content_key {
+        return None;
+    }
+    if let Ok(mut profiles) = PROFILES.lock() {
+        profiles.insert(content_key.to_string(), profile.clone());
+    }
+    Some(profile)
+}
+
+fn save_stored_profile(project_path: &Path, profile: &StoredProfile) {
+    if let Ok(mut profiles) = PROFILES.lock() {
+        profiles.insert(profile.content_key.clone(), profile.clone());
+    }
+    let path = profile_path(project_path, &profile.content_key);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(profile) else {
+        return;
+    };
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if fs::write(&temp, bytes).is_err() {
+        return;
+    }
+    if fs::rename(&temp, &path).is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+}
+
+fn fingerprint_media(key: &mut StableKey, meta: &cap_project::RecordingMeta) {
+    let Some(studio) = meta.studio_meta() else {
+        return;
+    };
+    let mut add_file = |path: &Path| {
+        key.write_str(&path.to_string_lossy());
+        match fs::metadata(path) {
+            Ok(metadata) => {
+                key.write(&metadata.len().to_le_bytes());
+                if let Ok(modified) = metadata.modified()
+                    && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+                {
+                    key.write(&duration.as_secs().to_le_bytes());
+                    key.write(&duration.subsec_nanos().to_le_bytes());
+                }
+            }
+            Err(_) => key.write(&[0]),
+        }
+    };
+    let mut add_video = |video: &cap_project::VideoMeta| {
+        add_file(&meta.path(&video.path));
+    };
+    match studio {
+        StudioRecordingMeta::SingleSegment { segment } => {
+            add_video(&segment.display);
+            if let Some(camera) = &segment.camera {
+                add_video(camera);
+            }
+        }
+        StudioRecordingMeta::MultipleSegments { inner } => {
+            for segment in &inner.segments {
+                add_video(&segment.display);
+                if let Some(camera) = &segment.camera {
+                    add_video(camera);
+                }
+            }
+        }
+    }
+}
+
+fn content_key(
+    editor: &EditorInstance,
+    project: &mut ProjectConfiguration,
+) -> Result<String, String> {
+    let markers = std::mem::take(&mut project.markers);
+    let serialized = serde_json::to_vec(&*project);
+    project.markers = markers;
+    let serialized = serialized.map_err(|error| error.to_string())?;
+    let mut key = StableKey::new();
+    key.write_str(&editor.project_path.to_string_lossy());
+    key.write(&serialized);
+    if project.screen_enhancement.enabled {
+        key.write(
+            &project
+                .screen_enhancement
+                .effective_strength()
+                .to_bits()
+                .to_le_bytes(),
+        );
+    }
+    let meta = editor.meta();
+    key.write_str(&serde_json::to_string(&meta.studio_meta()).map_err(|error| error.to_string())?);
+    fingerprint_media(&mut key, meta);
+    Ok(key.finish())
+}
+
+fn resolution_base(settings: ExportSettings) -> cap_project::XY<u32> {
+    match settings {
+        ExportSettings::Mp4(settings) => settings.resolution_base,
+        ExportSettings::Gif(settings) => settings.resolution_base,
+        ExportSettings::Mov(settings) => settings.resolution_base,
+    }
+}
+
+fn measured_target(
+    render_constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    settings: ExportSettings,
+    duration_seconds: f64,
+    total_frames: u32,
+) -> MeasuredTarget {
+    let (output_width, output_height) = ProjectUniforms::get_output_size(
+        &render_constants.options,
+        project,
+        resolution_base(settings),
+    );
+    let bpp = match settings {
+        ExportSettings::Mp4(settings) => Some(settings.effective_bpp()),
+        ExportSettings::Gif(_) | ExportSettings::Mov(_) => None,
+    };
+    MeasuredTarget {
+        fps: settings.fps(),
+        output_width,
+        output_height,
+        bpp,
+        keyframe_interval: keyframe_interval_frames(settings),
+        duration_seconds,
+        total_frames,
+    }
+}
+
+fn encoder_signature(
+    settings: ExportSettings,
+    turbo: bool,
+    adapter_name: &str,
+    is_software_adapter: bool,
+) -> (String, EncoderFamily) {
+    let (family, optimize, quality) = match settings {
+        ExportSettings::Mp4(settings) if turbo => (
+            EncoderFamily::Mp4Turbo,
+            settings.optimize_filesize,
+            String::new(),
+        ),
+        ExportSettings::Mp4(settings) if settings.optimize_filesize => {
+            (EncoderFamily::Mp4OptimizeFilesize, true, String::new())
+        }
+        ExportSettings::Mp4(_) => (EncoderFamily::Mp4RateControlled, false, String::new()),
+        ExportSettings::Gif(settings) => {
+            (EncoderFamily::Gif, false, format!("{:?}", settings.quality))
+        }
+        ExportSettings::Mov(_) => (EncoderFamily::Mov, false, String::new()),
+    };
+    let identity = format!(
+        "family={family:?};turbo={turbo};optimize={optimize};quality={quality};adapter={adapter_name};software={is_software_adapter};force_ffmpeg={};version={}",
+        settings.force_ffmpeg_decoder(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    (identity, family)
+}
+
+fn encoder_identity(
+    editor: &EditorInstance,
+    settings: ExportSettings,
+    turbo: bool,
+) -> (String, EncoderFamily) {
+    encoder_signature(
+        settings,
+        turbo,
+        editor.render_constants.adapter_name(),
+        editor.render_constants.is_software_adapter,
+    )
+}
+
+const EXPORT_AUDIO_BYTES_PER_SECOND: f64 = 24_000.0;
+
+fn export_audio_duration_seconds(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    let Some(timeline) = &project.timeline else {
+        return 0.0;
+    };
+    let project_duration = timeline.duration();
+    if project_duration <= 0.0 {
+        return 0.0;
+    }
+    let recording_duration = if project.audio.mute {
+        0.0
+    } else {
+        match studio {
+            StudioRecordingMeta::SingleSegment { segment } => segment
+                .audio
+                .as_ref()
+                .and_then(|_| recordings.segments.first())
+                .and_then(|recordings| recordings.mic.as_ref())
+                .map_or(0.0, |audio| audio.duration),
+            StudioRecordingMeta::MultipleSegments { inner } => recordings
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    inner.segments.get(*index).is_some_and(|segment| {
+                        segment.mic.is_some() || segment.usable_system_audio().is_some()
+                    })
+                })
+                .map(|(_, recordings)| {
+                    recordings
+                        .mic
+                        .as_ref()
+                        .map_or(0.0, |audio| audio.duration)
+                        .max(
+                            recordings
+                                .system_audio
+                                .as_ref()
+                                .map_or(0.0, |audio| audio.duration),
+                        )
+                })
+                .sum(),
+        }
+    };
+    let music_duration = timeline
+        .audio_segments
+        .iter()
+        .filter(|segment| {
+            segment.enabled && segment.end > segment.start && segment.volume_db > -60.0
+        })
+        .map(|segment| (segment.end.min(project_duration) - segment.start.max(0.0)).max(0.0))
+        .fold(0.0, f64::max);
+    recording_duration
+        .max(music_duration)
+        .min(project_duration)
+        .max(0.0)
+}
+
+fn export_audio_bytes(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    export_audio_duration_seconds(project, recordings, studio) * EXPORT_AUDIO_BYTES_PER_SECOND
+}
+
+fn add_audio_bytes(estimate: &mut ExportEstimates, audio_bytes: f64) {
+    let megabytes = audio_bytes / (1024.0 * 1024.0);
+    if megabytes <= 0.0 {
+        return;
+    }
+    estimate.estimated_size_mb += megabytes;
+    estimate.size_range_mb[0] += megabytes;
+    estimate.size_range_mb[1] += megabytes;
+}
+
+fn rate_multiplier(fps: u32) -> f64 {
+    let fps = f64::from(fps);
+    ((fps - 30.0).max(0.0) * 0.6) + fps.min(30.0)
+}
+
+fn turbo_quality_shift(fps: u32) -> f64 {
+    let fps = f64::from(fps);
+    if fps >= 30.0 {
+        -3.0 * ((fps - 30.0) / 30.0).min(1.0)
+    } else {
+        2.0 * ((30.0 - fps) / 15.0).min(1.0)
+    }
+}
+
+fn scaled_model(model: &VideoSizeModel, byte_scale: f64, key_spacing: f64) -> VideoSizeModel {
+    VideoSizeModel {
+        key_spacing: key_spacing.max(1.0),
+        key_bytes: model.key_bytes * byte_scale,
+        delta_bytes: model.delta_bytes * byte_scale,
+    }
+}
+
+fn spread_range(values: &[f64], center: f64) -> [f64; 2] {
+    let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
+    let deviation = (values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / values.len().saturating_sub(1).max(1) as f64)
+        .sqrt();
+    [
+        values
+            .iter()
+            .copied()
+            .fold(center - deviation, f64::min)
+            .max(0.0),
+        values.iter().copied().fold(center + deviation, f64::max),
+    ]
+}
+
+fn add_setup_seconds(estimate: &mut ExportEstimates, setup_seconds: f64) {
+    estimate.estimated_time_seconds += setup_seconds;
+    for seconds in &mut estimate.time_range_seconds {
+        *seconds += setup_seconds;
+    }
+}
+
+impl MeasurementVariant {
+    fn predict(&self, target: &MeasuredTarget, setup_seconds: f64) -> ExportEstimates {
+        if self.reference.matches(target) {
+            let mut estimate = self.reference_estimate.clone();
+            add_setup_seconds(&mut estimate, setup_seconds);
+            return estimate;
+        }
+        let reference_pixels = self.reference.output_pixels();
+        let pixel_scale = if reference_pixels > 0.0 {
+            target.output_pixels() / reference_pixels
+        } else {
+            1.0
+        };
+        let bpp_ratio = match (self.reference.bpp, target.bpp) {
+            (Some(reference), Some(target)) if reference > 0.0 && target > 0.0 => {
+                f64::from(target / reference)
+            }
+            _ => 1.0,
+        };
+        let byte_scale = match self.family {
+            EncoderFamily::Mp4RateControlled => {
+                let rate = rate_multiplier(target.fps) / rate_multiplier(self.reference.fps);
+                pixel_scale
+                    * bpp_ratio
+                    * rate
+                    * (f64::from(self.reference.fps) / f64::from(target.fps))
+            }
+            EncoderFamily::Mp4OptimizeFilesize => pixel_scale * bpp_ratio.powf(0.65),
+            EncoderFamily::Mp4Turbo => {
+                let fps_quality = 2f64.powf(
+                    (turbo_quality_shift(self.reference.fps) - turbo_quality_shift(target.fps))
+                        / 6.0,
+                );
+                pixel_scale * bpp_ratio.powf(0.4) * fps_quality
+            }
+            EncoderFamily::Gif | EncoderFamily::Mov => pixel_scale,
+        };
+        let time_scale = pixel_scale * bpp_ratio.powf(0.15);
+        let configured_libx264 = matches!(self.reference.keyframe_interval, Some(configured)
+            if self.pooled.is_some_and(|model| model.key_spacing * 2.0 > f64::from(configured)));
+        let hardware_cadence = self.reference.keyframe_interval.is_some() && !configured_libx264;
+        let target_spacing = |model: &VideoSizeModel| {
+            if configured_libx264 {
+                target
+                    .keyframe_interval
+                    .map_or(model.key_spacing, f64::from)
+            } else if hardware_cadence {
+                self.pooled
+                    .map_or(model.key_spacing, |pooled| pooled.key_spacing)
+            } else {
+                model.key_spacing
+            }
+        };
+        let total = f64::from(target.total_frames);
+        let other_per_frame = self.other_bytes_per_frame;
+        let audio_bytes = self.audio_bytes;
+        let linear_bytes = self.video_bytes_per_frame * byte_scale * total;
+        let size_bytes = self.pooled.as_ref().map_or(linear_bytes, |model| {
+            scaled_model(model, byte_scale, target_spacing(model)).bytes_for(total)
+        }) + other_per_frame * total
+            + audio_bytes;
+        let sizes: Vec<f64> = if self.pooled.is_some() {
+            self.windows
+                .iter()
+                .filter_map(|window| {
+                    window.model.as_ref().map(|model| {
+                        (scaled_model(model, byte_scale, target_spacing(model)).bytes_for(total)
+                            + other_per_frame * total
+                            + audio_bytes)
+                            / (1024.0 * 1024.0)
+                    })
+                })
+                .collect()
+        } else {
+            vec![size_bytes / (1024.0 * 1024.0)]
+        };
+        let fixed = self.fixed_seconds;
+        let times: Vec<f64> = {
+            let window_times: Vec<f64> = self
+                .windows
+                .iter()
+                .filter_map(|window| {
+                    window
+                        .frame_time_seconds
+                        .map(|seconds| fixed + seconds * time_scale * total)
+                })
+                .collect();
+            if window_times.is_empty() {
+                vec![fixed + self.amortized_frame_time * time_scale * total]
+            } else {
+                window_times
+            }
+        };
+        let size_mb = size_bytes / (1024.0 * 1024.0);
+        let time = times.iter().sum::<f64>() / times.len().max(1) as f64;
+        ExportEstimates {
+            duration_seconds: target.duration_seconds,
+            estimated_time_seconds: time + setup_seconds,
+            estimated_size_mb: size_mb,
+            time_range_seconds: {
+                let mut range = spread_range(&times, time);
+                range[0] += setup_seconds;
+                range[1] += setup_seconds;
+                range
+            },
+            size_range_mb: if sizes.is_empty() {
+                [size_mb, size_mb]
+            } else {
+                spread_range(&sizes, size_mb)
+            },
+        }
+    }
+}
+
+fn build_measurement_variant(
+    measurement: &PassMeasurement,
+    encoder: String,
+    family: EncoderFamily,
+    reference: MeasuredTarget,
+    setup_seconds: f64,
+    audio_bytes: f64,
+) -> Result<MeasurementVariant, String> {
+    let runs = window_runs(measurement.windows, measurement.frames);
+    if runs.is_empty() || reference.total_frames == 0 {
+        return Err("Export estimate unavailable".into());
+    }
+    let measured_frames: usize = runs.iter().map(|run| run.len()).sum();
+    let measured_run = &measurement.frames[..measured_frames];
+    let fixed = fixed_seconds(
+        measured_run,
+        measurement.started,
+        measurement.elapsed_seconds,
+    );
+    let amortized = amortized_frame_time(
+        measured_run,
+        measurement.started,
+        measurement.elapsed_seconds,
+    );
+    let window_starts: Vec<usize> = runs
+        .iter()
+        .scan(0usize, |offset, run| {
+            let start = *offset;
+            *offset += run.len();
+            Some(start)
+        })
+        .collect();
+    let considered = &measurement.packets[..measurement.packets.len().min(measured_frames)];
+    let video_bytes: f64 = considered.iter().map(|packet| packet.bytes as f64).sum();
+    let measured = measured_frames as f64;
+    let other_per_frame = measurement
+        .bytes
+        .map_or(0.0, |bytes| (bytes - video_bytes).max(0.0) / measured);
+    let pooled = VideoSizeModel::fit(
+        considered,
+        &window_starts,
+        measurement.plan.keyframe_interval,
+    );
+    let windows = runs
+        .iter()
+        .zip(&window_starts)
+        .map(|(run, start)| {
+            let frame_time_seconds = window_frame_time(run, measurement.plan.timing);
+            let window_packets = considered.get(*start..(start + run.len()).min(considered.len()));
+            let model = window_packets.and_then(|packets| {
+                VideoSizeModel::fit(packets, &[], measurement.plan.keyframe_interval)
+            });
+            WindowProfile {
+                frame_time_seconds,
+                model,
+            }
+        })
+        .collect();
+    let mut reference_estimate = summarize_pass(measurement)?;
+    add_audio_bytes(&mut reference_estimate, audio_bytes);
+    Ok(MeasurementVariant {
+        encoder,
+        family,
+        reference,
+        fixed_seconds: fixed,
+        amortized_frame_time: amortized,
+        other_bytes_per_frame: other_per_frame,
+        video_bytes_per_frame: video_bytes / measured,
+        audio_bytes,
+        pooled,
+        windows,
+        reference_estimate,
+        setup_seconds,
+    })
+}
+
+fn remember_exact_estimate(key: u64, estimate: &ExportEstimates) {
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|cached| cached.key != key);
+        cache.push_back(CachedEstimate {
+            key,
+            created: Instant::now(),
+            estimate: estimate.clone(),
+        });
+        while cache.len() > 8 {
+            let _ = cache.pop_front();
+        }
     }
 }
 
@@ -786,33 +1546,16 @@ fn summarize_pass(measurement: &PassMeasurement) -> Result<ExportEstimates, Stri
         vec![size / (1024.0 * 1024.0)]
     };
     let size_mb = size / (1024.0 * 1024.0);
-    let spread = |values: &[f64], center: f64| {
-        let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
-        let deviation = (values
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / values.len().saturating_sub(1).max(1) as f64)
-            .sqrt();
-        [
-            values
-                .iter()
-                .copied()
-                .fold(center - deviation, f64::min)
-                .max(0.0),
-            values.iter().copied().fold(center + deviation, f64::max),
-        ]
-    };
     let time = times.iter().sum::<f64>() / times.len() as f64;
     Ok(ExportEstimates {
         duration_seconds,
         estimated_time_seconds: time,
         estimated_size_mb: size_mb,
-        time_range_seconds: spread(&times, time),
+        time_range_seconds: spread_range(&times, time),
         size_range_mb: if sizes.is_empty() {
             [size_mb, size_mb]
         } else {
-            spread(&sizes, size_mb)
+            spread_range(&sizes, size_mb)
         },
     })
 }
@@ -1143,5 +1886,192 @@ mod tests {
         );
         assert!(estimate.size_range_mb[0] <= estimate.estimated_size_mb);
         assert!(estimate.size_range_mb[1] >= estimate.estimated_size_mb);
+    }
+
+    fn sample_variant(family: EncoderFamily) -> (MeasurementVariant, MeasuredTarget) {
+        let windows = FrameWindows::new(vec![0..24, 240..264, 480..504]);
+        let mut frames = Vec::new();
+        for (window_index, start) in [0u32, 240, 480].into_iter().enumerate() {
+            let mut intervals = vec![1u64; WARMUP_FRAMES - 1];
+            intervals.extend(std::iter::repeat_n(10 + window_index as u64, 16));
+            frames.extend(run(start, &intervals));
+        }
+        let mut packets = Vec::new();
+        for index in 0..3 {
+            packets.push(packet(if index == 0 { 300_000 } else { 150_000 }, true));
+            packets.extend(std::iter::repeat_n(packet(4_000, false), 23));
+        }
+        let started = frames[0].1.checked_sub(Duration::from_millis(150)).unwrap();
+        let bytes =
+            packets.iter().map(|packet| packet.bytes).sum::<u64>() as f64 + 24.0 * 3.0 * 2.0;
+        let target = MeasuredTarget {
+            fps: 30,
+            output_width: 1920,
+            output_height: 1080,
+            bpp: Some(0.15),
+            keyframe_interval: None,
+            duration_seconds: 48.0,
+            total_frames: 1440,
+        };
+        let plan = SamplePlan {
+            windows: 3,
+            window_frames: 24,
+            leading_window: false,
+            timing: FrameTiming::Steady,
+            keyframe_interval: None,
+        };
+        let measurement = PassMeasurement {
+            windows: &windows,
+            frames: &frames,
+            packets: &packets,
+            started,
+            elapsed_seconds: Some(2.0),
+            bytes: Some(bytes),
+            plan,
+            total_frames: target.total_frames,
+            duration_seconds: target.duration_seconds,
+        };
+        let variant =
+            build_measurement_variant(&measurement, "encoder".into(), family, target, 0.25, 0.0)
+                .unwrap();
+        (variant, target)
+    }
+
+    #[test]
+    fn prediction_at_reference_settings_reproduces_the_measured_estimate() {
+        let (variant, target) = sample_variant(EncoderFamily::Mp4RateControlled);
+        let predicted = variant.predict(&target, 0.25);
+        let mut expected = variant.reference_estimate.clone();
+        add_setup_seconds(&mut expected, 0.25);
+        assert!((predicted.estimated_time_seconds - expected.estimated_time_seconds).abs() < 1e-9);
+        assert!((predicted.estimated_size_mb - expected.estimated_size_mb).abs() < 1e-9);
+        assert_eq!(predicted.time_range_seconds, expected.time_range_seconds);
+        assert_eq!(predicted.size_range_mb, expected.size_range_mb);
+        let same = variant.predict(&target, variant.setup_seconds);
+        assert!((same.estimated_time_seconds - expected.estimated_time_seconds).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prediction_scales_resolution_bitrate_and_frame_rate() {
+        let (variant, reference) = sample_variant(EncoderFamily::Mp4OptimizeFilesize);
+        let smaller = MeasuredTarget {
+            output_width: 1280,
+            output_height: 720,
+            ..reference
+        };
+        let predicted = variant.predict(&smaller, 0.25);
+        let ratio = predicted.estimated_size_mb / variant.reference_estimate.estimated_size_mb;
+        let pixel_ratio = (1280.0 * 720.0) / (1920.0 * 1080.0);
+        assert!(
+            (ratio - pixel_ratio).abs() < 0.05,
+            "ratio {ratio} vs {pixel_ratio}"
+        );
+        let faster = variant.predict(&reference, 0.25).estimated_time_seconds;
+        let smaller_time = predicted.estimated_time_seconds;
+        let fixed = variant.fixed_seconds;
+        assert!(
+            ((smaller_time - fixed) / (faster - fixed) - pixel_ratio).abs() < 0.05,
+            "{smaller_time} {faster} {pixel_ratio}"
+        );
+        let higher_bpp = MeasuredTarget {
+            bpp: Some(0.30),
+            ..reference
+        };
+        assert!(
+            variant.predict(&higher_bpp, 0.25).estimated_size_mb
+                > variant.reference_estimate.estimated_size_mb * 1.2
+        );
+        let higher_fps = MeasuredTarget {
+            fps: 60,
+            keyframe_interval: Some(120),
+            total_frames: 2880,
+            ..reference
+        };
+        let fps_predicted = variant.predict(&higher_fps, 0.25);
+        assert!(fps_predicted.estimated_time_seconds > faster * 1.5);
+        assert!(fps_predicted.estimated_size_mb > variant.reference_estimate.estimated_size_mb);
+        assert!((fps_predicted.duration_seconds - reference.duration_seconds).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rate_controlled_prediction_uses_encoder_bitrate_cadence() {
+        let (variant, reference) = sample_variant(EncoderFamily::Mp4RateControlled);
+        let higher_fps = MeasuredTarget {
+            fps: 60,
+            keyframe_interval: Some(120),
+            total_frames: 2880,
+            ..reference
+        };
+        let predicted = variant.predict(&higher_fps, 0.25);
+        let ratio = predicted.estimated_size_mb / variant.reference_estimate.estimated_size_mb;
+        assert!((ratio - 1.6).abs() < 0.12, "ratio {ratio}");
+    }
+
+    #[test]
+    fn encoder_signatures_separate_formats_modes_and_device() {
+        let mp4 = ExportSettings::Mp4(crate::mp4::Mp4ExportSettings {
+            fps: 30,
+            resolution_base: cap_project::XY::new(1920, 1080),
+            compression: crate::mp4::ExportCompression::Social,
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: false,
+        });
+        let optimize = ExportSettings::Mp4(crate::mp4::Mp4ExportSettings {
+            fps: 30,
+            resolution_base: cap_project::XY::new(1920, 1080),
+            compression: crate::mp4::ExportCompression::Social,
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: true,
+        });
+        let gif = ExportSettings::Gif(crate::gif::GifExportSettings::default());
+        let (mp4_key, mp4_family) = encoder_signature(mp4, false, "gpu", false);
+        let (turbo_key, turbo_family) = encoder_signature(mp4, true, "gpu", false);
+        let (optimize_key, optimize_family) = encoder_signature(optimize, false, "gpu", false);
+        let (gif_key, gif_family) = encoder_signature(gif, false, "gpu", false);
+        let (software_key, _) = encoder_signature(mp4, false, "cpu", true);
+        assert_eq!(mp4_family, EncoderFamily::Mp4RateControlled);
+        assert_eq!(turbo_family, EncoderFamily::Mp4Turbo);
+        assert_eq!(optimize_family, EncoderFamily::Mp4OptimizeFilesize);
+        assert_eq!(gif_family, EncoderFamily::Gif);
+        assert_ne!(mp4_key, turbo_key);
+        assert_ne!(mp4_key, optimize_key);
+        assert_ne!(mp4_key, gif_key);
+        assert_ne!(mp4_key, software_key);
+    }
+
+    #[test]
+    fn stored_profiles_round_trip_and_ignore_other_versions() {
+        let (variant, _) = sample_variant(EncoderFamily::Mp4Turbo);
+        let profile = StoredProfile {
+            version: PROFILE_VERSION,
+            content_key: "profile-test-key".into(),
+            variants: vec![variant],
+        };
+        let json = serde_json::to_vec(&profile).unwrap();
+        let decoded: StoredProfile = serde_json::from_slice(&json).unwrap();
+        assert_eq!(decoded.content_key, profile.content_key);
+        assert_eq!(decoded.variants.len(), 1);
+        assert_eq!(decoded.variants[0].family, EncoderFamily::Mp4Turbo);
+        let directory = tempfile::tempdir().unwrap();
+        save_stored_profile(directory.path(), &profile);
+        if let Ok(mut profiles) = PROFILES.lock() {
+            profiles.remove("profile-test-key");
+        }
+        let loaded = load_stored_profile(directory.path(), "profile-test-key").unwrap();
+        assert_eq!(loaded.variants[0].reference.fps, 30);
+        let path = profile_path(directory.path(), "stale-version-key");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let stale = StoredProfile {
+            version: PROFILE_VERSION + 1,
+            content_key: "stale-version-key".into(),
+            variants: Vec::new(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        if let Ok(mut profiles) = PROFILES.lock() {
+            profiles.remove("stale-version-key");
+        }
+        assert!(load_stored_profile(directory.path(), "stale-version-key").is_none());
     }
 }
