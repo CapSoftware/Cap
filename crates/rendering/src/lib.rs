@@ -10345,9 +10345,15 @@ impl<'a> FrameRenderer<'a> {
     ) -> Result<SpanRenderOutcome<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
         if self.constants.is_software_adapter {
             return self
-                .render_nv12_software_path(segment_frames, uniforms, cursor, render_display, layers)
-                .await
-                .map(SpanRenderOutcome::Frame);
+                .render_nv12_software_path(
+                    segment_frames,
+                    uniforms,
+                    cursor,
+                    render_display,
+                    layers,
+                    allow_prepared_span_skip,
+                )
+                .await;
         }
 
         self.render_nv12_gpu_path(
@@ -10553,22 +10559,30 @@ impl<'a> FrameRenderer<'a> {
         cursor: &CursorEvents,
         render_display: bool,
         layers: &mut RendererLayers,
-    ) -> Result<Option<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
-        let rgba_frame = self
-            .render(
+        allow_prepared_span_skip: bool,
+    ) -> Result<SpanRenderOutcome<frame_pipeline::Nv12RenderedFrame>, RenderingError> {
+        let rgba_frame = match self
+            .render_span(
                 segment_frames,
-                uniforms.clone(),
+                uniforms,
                 cursor,
                 render_display,
                 layers,
+                allow_prepared_span_skip,
             )
-            .await?;
-
-        let Some(rgba_frame) = rgba_frame else {
-            return Ok(None);
+            .await?
+        {
+            SpanRenderOutcome::Skipped => return Ok(SpanRenderOutcome::Skipped),
+            SpanRenderOutcome::Frame(frame) => frame,
         };
 
-        Ok(Some(self.convert_rgba_to_nv12(rgba_frame)))
+        let Some(rgba_frame) = rgba_frame else {
+            return Ok(SpanRenderOutcome::Frame(None));
+        };
+
+        Ok(SpanRenderOutcome::Frame(Some(
+            self.convert_rgba_to_nv12(rgba_frame),
+        )))
     }
 
     fn convert_rgba_to_nv12(
