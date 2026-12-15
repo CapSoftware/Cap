@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Engine, processCpuSeconds, sampleThreads } from "./engine";
 import { segmentHeader } from "./fmp4";
 import { closesSegment, segmentKey } from "./hls";
-import { ProjectCache } from "./materialize";
+import { type FetchStats, ProjectCache } from "./materialize";
 import type { Run } from "./mp4";
 import {
 	type AudioResultMeta,
@@ -18,6 +18,24 @@ import {
 	type VideoTask,
 	type WorkItem,
 } from "./protocol";
+import {
+	type AudioCacheMeta,
+	audioTaskCacheKey,
+	cacheEnabled,
+	cacheRootDir,
+	cacheToolVersion,
+	copyCachedFile,
+	KeyedSingleFlight,
+	type LockHandle,
+	layoutVideoBlocks,
+	RenderCache,
+	type TranscodeCacheMeta,
+	transcodeTaskCacheKey,
+	type VideoCacheMeta,
+	videoTaskCacheKey,
+	writeLayoutPayload,
+	writeRawVideoFile,
+} from "./render-cache";
 import { mediaS3ConfigFromEnv, S3, s3ConfigFromEnv } from "./s3";
 import { stashBytes } from "./stitch";
 import {
@@ -100,6 +118,53 @@ function warm(engine: Engine, slot: number) {
 }
 engines.forEach(warm);
 const caches = new Map<string, ProjectCache>();
+const renderCache = new RenderCache({
+	root: cacheRootDir(process.env, join(WORK_DIR, "cache")),
+	env: process.env,
+	remote: stashS3,
+});
+const videoFlights = new KeyedSingleFlight<ResolvedVideo | null>();
+const audioFlights = new KeyedSingleFlight<ResolvedAudio | null>();
+
+type FreshVideoResult = {
+	width: number;
+	height: number;
+	sizes: number[];
+	keyframes: number[];
+	extradata: string;
+	bytes: number;
+	timings: Record<string, number>;
+};
+
+type FreshVideoPlan = {
+	videoRuns: Run[];
+	audioRuns: Run[];
+	segments: Segment[];
+	bytes: number;
+};
+
+type FreshAudioResult = {
+	first_packet: number;
+	sizes: number[];
+	extradata: string;
+	timings: Record<string, number>;
+};
+
+type ResolvedVideo = {
+	meta: VideoCacheMeta;
+	path: string;
+	hit: boolean;
+	source: "render" | "local" | "remote" | "coalesced";
+	persistent: boolean;
+};
+
+type ResolvedAudio = {
+	meta: AudioCacheMeta;
+	path: string;
+	hit: boolean;
+	source: "render" | "local" | "remote" | "coalesced";
+	persistent: boolean;
+};
 
 function cacheFor(jobId: string) {
 	let cache = caches.get(jobId);
@@ -495,20 +560,48 @@ async function runVideo(
 	nearEnd: () => void = () => {},
 ): Promise<VideoResult> {
 	const started = performance.now();
-	const cpuBefore = await processCpuSeconds(engine.pid);
 	const cache = cacheFor(task.jobId);
-	const fetchStats = await cache.materialize(task.files);
-	const audioPromise = fetchAudio(task);
-	// Awaited only after the render; without a handler until then, a failure
-	// (job cancelled, coordinator unreachable) would kill the whole worker.
-	audioPromise.catch(() => {});
 	const out = join(
 		cache.root,
 		`v${task.chunk}-${randomUUID().slice(0, 6)}.h264`,
 	);
-	try {
-		const engineStarted = performance.now();
-		const slot = engines.indexOf(engine);
+	const payloadOut = `${out}.payload`;
+	const rawHitOut = `${out}.raw`;
+	const cacheKey = task.cacheKey ?? videoTaskCacheKey(task);
+	const caching = cacheEnabled(process.env);
+	const slot = engines.indexOf(engine);
+	let fetchStats: FetchStats = { bytes: 0, requests: 0, ms: 0 };
+	let stream: SegmentStream | null = null;
+	let segmentsDone: Promise<number> | undefined;
+	let freshResult: FreshVideoResult | null = null;
+	let freshPlan: FreshVideoPlan | null = null;
+	let freshMetaDraft: Record<string, unknown> | null = null;
+	let engineMs = 0;
+	let audioWaitMs = 0;
+	let cpuBefore = 0;
+	let cpuSeconds = 0;
+	let threads: Record<string, number> = {};
+	let renderedByThisTask = false;
+	let wrotePayload = false;
+	let wroteRaw = false;
+	let resolution: ResolvedVideo | null = null;
+
+	const matches = (meta: VideoCacheMeta) =>
+		meta.fps === task.fps &&
+		meta.frames[0] === task.frames[0] &&
+		meta.frames[1] === task.frames[1] &&
+		(task.audio
+			? meta.audioPackets !== null &&
+				meta.audioPackets[0] === task.audio.first &&
+				meta.audioPackets[1] === task.audio.end
+			: meta.audioPackets === null);
+
+	const renderFresh = async () => {
+		renderedByThisTask = true;
+		cpuBefore = await processCpuSeconds(engine.pid);
+		fetchStats = await cache.materialize(task.files);
+		const audioPromise = fetchAudio(task);
+		audioPromise.catch(() => {});
 		const entry = {
 			taskId: task.taskId,
 			kind: "video" as const,
@@ -518,12 +611,12 @@ async function runVideo(
 			lastProgressAt: Date.now(),
 		};
 		progress.set(slot, entry);
-		const stream = task.hls
+		const engineStarted = performance.now();
+		const replay = task.hls
 			? new SegmentStream({ ...task, hls: task.hls }, out, engineStarted)
 			: null;
-		engine.onEvent = stream ? (event) => stream.onEvent(event) : null;
-		// Ask for the next task once this one is ~PREFETCH_LEAD_MS from done, so
-		// its sources download while this one finishes instead of after.
+		stream = replay;
+		engine.onEvent = replay ? (event) => replay.onEvent(event) : null;
 		engine.onProgress = (frames) => {
 			entry.frames = frames;
 			entry.lastProgressAt = Date.now();
@@ -532,7 +625,7 @@ async function runVideo(
 				((entry.total - frames) * elapsed) / Math.max(1, frames);
 			if (frames > 0 && remainingMs <= PREFETCH_LEAD_MS) nearEnd();
 		};
-		const request = engine.request<{
+		let result: {
 			width: number;
 			height: number;
 			sizes: number[];
@@ -540,172 +633,649 @@ async function runVideo(
 			extradata: string;
 			bytes: number;
 			timings: Record<string, number>;
-		}>("video", {
-			project: cache.root,
-			fps: task.fps,
-			resolution: task.resolution,
-			bpp: task.bpp,
-			frames: task.frames,
-			threads: task.threads,
-			out,
-		});
-		const threadsPromise: Promise<Record<string, number>> =
-			process.env.RF_PROFILE_THREADS === "1"
-				? sampleThreads(engine.pid, request)
-				: Promise.resolve({});
-		const result = await request.finally(() => {
+		};
+		try {
+			const request = engine.request<{
+				width: number;
+				height: number;
+				sizes: number[];
+				keyframes: number[];
+				extradata: string;
+				bytes: number;
+				timings: Record<string, number>;
+			}>("video", {
+				project: cache.root,
+				fps: task.fps,
+				resolution: task.resolution,
+				bpp: task.bpp,
+				frames: task.frames,
+				threads: task.threads,
+				out,
+			});
+			const threadsPromise: Promise<Record<string, number>> =
+				process.env.RF_PROFILE_THREADS === "1"
+					? sampleThreads(engine.pid, request)
+					: Promise.resolve({});
+			try {
+				result = await request;
+			} finally {
+				engine.onProgress = null;
+				engine.onEvent = null;
+				progress.delete(slot);
+			}
+			nearEnd();
+			if (replay) {
+				segmentsDone = replay.finish(result.sizes, result.extradata);
+				segmentsDone.catch(() => {});
+			}
+			engineMs = performance.now() - engineStarted;
+			threads = await threadsPromise;
+		} catch (error) {
 			engine.onProgress = null;
 			engine.onEvent = null;
 			progress.delete(slot);
-		});
-		nearEnd();
-		const segmentsDone = stream?.finish(result.sizes, result.extradata);
-		segmentsDone?.catch(() => {});
-		const engineMs = performance.now() - engineStarted;
-		const threads = await threadsPromise;
+			throw error;
+		}
 		const waitStarted = performance.now();
 		const audio = await audioPromise;
-		const audioWaitMs = performance.now() - waitStarted;
-		const uploadStarted = performance.now();
+		audioWaitMs = performance.now() - waitStarted;
 		const plan = layout(task, out, result.sizes, audio);
+		freshPlan = plan;
+		freshResult = {
+			width: result.width,
+			height: result.height,
+			sizes: result.sizes,
+			keyframes: result.keyframes,
+			extradata: result.extradata,
+			bytes: plan.bytes,
+			timings: result.timings,
+		};
+		if (caching) {
+			writeLayoutPayload(plan.segments, payloadOut, out);
+			wrotePayload = true;
+			freshMetaDraft = {
+				toolVersion: cacheToolVersion(process.env),
+				encoder: process.env.RF_ENCODER || "libx264",
+				fps: task.fps,
+				frames: task.frames,
+				width: result.width,
+				height: result.height,
+				sizes: result.sizes,
+				keyframes: result.keyframes,
+				extradata: result.extradata,
+				videoBytes: result.bytes,
+				videoRuns: plan.videoRuns,
+				audioRuns: plan.audioRuns,
+				videoBlocks: layoutVideoBlocks(plan.segments),
+				audioPackets: task.audio
+					? ([task.audio.first, task.audio.end] as [number, number])
+					: null,
+			};
+		}
+	};
+
+	try {
+		if (caching) {
+			for (;;) {
+				renderedByThisTask = false;
+				freshResult = null;
+				freshPlan = null;
+				freshMetaDraft = null;
+				stream = null;
+				segmentsDone = undefined;
+				const outcome = await videoFlights.run(
+					`video:${cacheKey}`,
+					async () => {
+						const local = renderCache.lookupLocal<VideoCacheMeta>(
+							"video",
+							cacheKey,
+						);
+						if (local && matches(local.meta)) {
+							return {
+								meta: local.meta,
+								path: local.path,
+								hit: true,
+								source: "local" as const,
+								persistent: true,
+							};
+						}
+						const imported = await renderCache.importLocal("video", cacheKey);
+						if (imported && matches(imported.meta as VideoCacheMeta)) {
+							return {
+								meta: imported.meta as VideoCacheMeta,
+								path: imported.path,
+								hit: true,
+								source: "remote" as const,
+								persistent: true,
+							};
+						}
+						const locked = await renderCache.local.acquireLock(
+							"video",
+							cacheKey,
+							renderCache.local.waitForLockMs(renderCache.env),
+							() => {
+								const entry = renderCache.local.lookup<VideoCacheMeta>(
+									"video",
+									cacheKey,
+								);
+								return entry !== null && matches(entry.meta);
+							},
+						);
+						const lock: LockHandle | null = locked.owned ? locked.lock : null;
+						if (!lock) {
+							const again = renderCache.lookupLocal<VideoCacheMeta>(
+								"video",
+								cacheKey,
+							);
+							if (again && matches(again.meta)) {
+								return {
+									meta: again.meta,
+									path: again.path,
+									hit: true,
+									source: "local" as const,
+									persistent: true,
+								};
+							}
+							const remote = await renderCache.importLocal("video", cacheKey);
+							if (remote && matches(remote.meta as VideoCacheMeta)) {
+								return {
+									meta: remote.meta as VideoCacheMeta,
+									path: remote.path,
+									hit: true,
+									source: "remote" as const,
+									persistent: true,
+								};
+							}
+							await renderFresh();
+							return null;
+						}
+						try {
+							const recheck = renderCache.lookupLocal<VideoCacheMeta>(
+								"video",
+								cacheKey,
+							);
+							if (recheck && matches(recheck.meta)) {
+								return {
+									meta: recheck.meta,
+									path: recheck.path,
+									hit: true,
+									source: "local" as const,
+									persistent: true,
+								};
+							}
+							await renderFresh();
+							try {
+								const stored = await renderCache.store(
+									"video",
+									cacheKey,
+									payloadOut,
+									freshMetaDraft ?? {},
+								);
+								return {
+									meta: stored.meta as VideoCacheMeta,
+									path: stored.path,
+									hit: false,
+									source: "render" as const,
+									persistent: true,
+								};
+							} catch (error) {
+								console.warn(`cache store failed for ${task.taskId}: ${error}`);
+								return null;
+							}
+						} finally {
+							lock.release();
+						}
+					},
+				);
+				const value = outcome.value;
+				if (value === null) {
+					if (renderedByThisTask) {
+						resolution = null;
+						break;
+					}
+					continue;
+				}
+				if (!outcome.ran && !value.persistent) continue;
+				resolution = outcome.ran
+					? value
+					: {
+							...value,
+							hit: true,
+							source: value.hit ? value.source : "coalesced",
+							persistent: value.persistent,
+						};
+				break;
+			}
+		} else {
+			await renderFresh();
+		}
+
+		const useFresh =
+			renderedByThisTask &&
+			(resolution === null || resolution.source === "render");
+		if (useFresh) {
+			if (!freshResult || !freshPlan)
+				throw new Error("fresh render did not produce a result");
+			const result = freshResult as FreshVideoResult;
+			const plan = freshPlan as FreshVideoPlan;
+			const activeStream = stream as SegmentStream | null;
+			const uploadStarted = performance.now();
+			const [{ parts, stash }, segments] = await Promise.all([
+				uploadLayout(task, plan.segments, plan.bytes),
+				segmentsDone ?? Promise.resolve(0),
+			]);
+			const uploadMs = performance.now() - uploadStarted;
+			cpuSeconds = (await processCpuSeconds(engine.pid)) - cpuBefore;
+			const timings: TaskTimings = {
+				queuedMs,
+				fetch: fetchStats,
+				engine: {
+					...result.timings,
+					...Object.fromEntries(
+						Object.entries(threads).map(([name, value]) => [
+							`thread:${name}`,
+							value,
+						]),
+					),
+					...(activeStream
+						? {
+								segments,
+								firstSegmentMs: Math.round(activeStream.firstUploadedMs ?? -1),
+							}
+						: {}),
+				},
+				engineMs,
+				audioWaitMs,
+				uploadMs,
+				totalMs: performance.now() - started,
+				cpuSeconds,
+			};
+			return {
+				taskId: task.taskId,
+				worker: WORKER_ID,
+				sizes: result.sizes,
+				keyframes: result.keyframes,
+				extradata: result.extradata,
+				width: result.width,
+				height: result.height,
+				videoRuns: plan.videoRuns,
+				audioRuns: plan.audioRuns,
+				firstPart: task.upload.firstPart,
+				stash,
+				parts,
+				bytes: plan.bytes,
+				timings,
+				...(caching
+					? {
+							cache: {
+								hit: false,
+								key: cacheKey,
+								source: "render" as const,
+							},
+						}
+					: {}),
+			};
+		}
+		if (!resolution) throw new Error("cache resolution is missing");
+		const meta = resolution.meta;
+		const prepStarted = performance.now();
+		if (task.hls) {
+			const bytes = new Uint8Array(
+				await Bun.file(resolution.path).arrayBuffer(),
+			);
+			writeRawVideoFile(bytes, meta.videoBlocks, rawHitOut);
+			wroteRaw = true;
+			const replay = new SegmentStream(
+				{ ...task, hls: task.hls },
+				rawHitOut,
+				prepStarted,
+			);
+			replay.onEvent({ extradata: meta.extradata });
+			for (let index = 0; index < meta.keyframes.length; index++) {
+				const first = meta.keyframes[index] as number;
+				const next =
+					(meta.keyframes[index + 1] as number | undefined) ??
+					meta.sizes.length;
+				replay.onEvent({
+					gop: { first, sizes: meta.sizes.slice(first, next) },
+				});
+			}
+			segmentsDone = replay.finish(meta.sizes, meta.extradata);
+			segmentsDone.catch(() => {});
+		}
+		engineMs = performance.now() - prepStarted;
+		const uploadStarted = performance.now();
 		const [{ parts, stash }, segments] = await Promise.all([
-			uploadLayout(task, plan.segments, plan.bytes),
+			uploadLayout(
+				task,
+				[{ file: { path: resolution.path, start: 0, end: meta.bytes } }],
+				meta.bytes,
+			),
 			segmentsDone ?? Promise.resolve(0),
 		]);
 		const uploadMs = performance.now() - uploadStarted;
 		const timings: TaskTimings = {
 			queuedMs,
-			fetch: fetchStats,
-			engine: {
-				...result.timings,
-				...Object.fromEntries(
-					Object.entries(threads).map(([name, value]) => [
-						`thread:${name}`,
-						value,
-					]),
-				),
-				...(stream
-					? {
-							segments,
-							firstSegmentMs: Math.round(stream.firstUploadedMs ?? -1),
-						}
-					: {}),
-			},
+			fetch: { bytes: 0, requests: 0, ms: 0 },
+			engine: { cache_hit: 1, ...(task.hls ? { segments } : {}) },
 			engineMs,
-			audioWaitMs,
+			audioWaitMs: 0,
 			uploadMs,
 			totalMs: performance.now() - started,
-			cpuSeconds: (await processCpuSeconds(engine.pid)) - cpuBefore,
+			cpuSeconds: 0,
 		};
 		return {
 			taskId: task.taskId,
 			worker: WORKER_ID,
-			sizes: result.sizes,
-			keyframes: result.keyframes,
-			extradata: result.extradata,
-			width: result.width,
-			height: result.height,
-			videoRuns: plan.videoRuns,
-			audioRuns: plan.audioRuns,
+			sizes: meta.sizes,
+			keyframes: meta.keyframes,
+			extradata: meta.extradata,
+			width: meta.width,
+			height: meta.height,
+			videoRuns: meta.videoRuns,
+			audioRuns: meta.audioRuns,
 			firstPart: task.upload.firstPart,
 			stash,
 			parts,
-			bytes: plan.bytes,
+			bytes: meta.bytes,
 			timings,
+			cache: {
+				hit: true,
+				key: cacheKey,
+				source: resolution.hit ? resolution.source : "coalesced",
+			},
 		};
 	} finally {
 		rmSync(out, { force: true });
+		if (wrotePayload) rmSync(payloadOut, { force: true });
+		if (wroteRaw) rmSync(rawHitOut, { force: true });
 	}
 }
 
 async function runAudio(task: AudioTask, engine: Engine, queuedMs: number) {
 	const started = performance.now();
-	const cpuBefore = await processCpuSeconds(engine.pid);
 	const cache = cacheFor(task.jobId);
-	const fetchStats = await cache.materialize(task.files);
 	const out = join(
 		cache.root,
 		`a${task.section}-${randomUUID().slice(0, 6)}.aac`,
 	);
-	const engineStarted = performance.now();
-	// Reported in heartbeats so a restarted coordinator can re-attach it.
-	const slot = engines.indexOf(engine);
-	progress.set(slot, {
-		taskId: task.taskId,
-		kind: "audio",
-		frames: 0,
-		total: 0,
-		startedAt: Date.now(),
-		lastProgressAt: Date.now(),
-	});
-	// Studio Sound runs ~15x realtime; a section taking longer than a third
-	// of its own length (or a minute) is a hung engine.
-	const seconds = (task.range[1] - task.range[0] + task.preroll) / 48_000;
-	const watchdog = setTimeout(
-		() => {
-			console.error(`${task.taskId}: audio section timed out, killing engine`);
-			engine.kill();
-		},
-		Math.max(60_000, (seconds * 1000) / 3),
-	);
-	const result = await engine
-		.request<{
+	const cacheKey = task.cacheKey ?? audioTaskCacheKey(task);
+	const caching = cacheEnabled(process.env);
+	let fetchStats: FetchStats = { bytes: 0, requests: 0, ms: 0 };
+	let freshResult: FreshAudioResult | null = null;
+	let freshData: Uint8Array | null = null;
+	let freshEngineMs = 0;
+	let freshCpu = 0;
+	let renderedByThisTask = false;
+	let resolution: ResolvedAudio | null = null;
+
+	const renderFresh = async () => {
+		renderedByThisTask = true;
+		const cpuBefore = await processCpuSeconds(engine.pid);
+		fetchStats = await cache.materialize(task.files);
+		const engineStarted = performance.now();
+		const slot = engines.indexOf(engine);
+		progress.set(slot, {
+			taskId: task.taskId,
+			kind: "audio",
+			frames: 0,
+			total: 0,
+			startedAt: Date.now(),
+			lastProgressAt: Date.now(),
+		});
+		const seconds = (task.range[1] - task.range[0] + task.preroll) / 48_000;
+		const watchdog = setTimeout(
+			() => {
+				console.error(
+					`${task.taskId}: audio section timed out, killing engine`,
+				);
+				engine.kill();
+			},
+			Math.max(60_000, (seconds * 1000) / 3),
+		);
+		let result: {
 			first_packet: number;
 			sizes: number[];
 			extradata: string;
 			timings: Record<string, number>;
-		}>("audio", {
-			project: cache.root,
-			fps: task.fps,
-			section: task.range,
-			preroll: task.preroll,
-			out,
-		})
-		.finally(() => {
+		};
+		try {
+			result = await engine
+				.request<{
+					first_packet: number;
+					sizes: number[];
+					extradata: string;
+					timings: Record<string, number>;
+				}>("audio", {
+					project: cache.root,
+					fps: task.fps,
+					section: task.range,
+					preroll: task.preroll,
+					out,
+				})
+				.finally(() => {
+					clearTimeout(watchdog);
+					progress.delete(slot);
+				});
+		} catch (error) {
 			clearTimeout(watchdog);
 			progress.delete(slot);
-		});
-	const engineMs = performance.now() - engineStarted;
-	const data = new Uint8Array(await Bun.file(out).arrayBuffer());
-	rmSync(out, { force: true });
-	const meta: AudioResultMeta = {
-		taskId: task.taskId,
-		worker: WORKER_ID,
-		firstPacket: result.first_packet,
-		sizes: result.sizes,
-		extradata: result.extradata,
-		timings: {
-			queuedMs,
-			fetch: fetchStats,
-			engine: result.timings,
-			engineMs,
-			audioWaitMs: 0,
-			uploadMs: 0,
-			totalMs: performance.now() - started,
-			cpuSeconds: (await processCpuSeconds(engine.pid)) - cpuBefore,
-		},
-	};
-	const json = new TextEncoder().encode(JSON.stringify(meta));
-	const body = new Uint8Array(4 + json.byteLength + data.byteLength);
-	new DataView(body.buffer).setUint32(0, json.byteLength);
-	body.set(json, 4);
-	body.set(data, 4 + json.byteLength);
-	for (let attempt = 0; ; attempt++) {
-		try {
-			const response = await fetch(
-				`${COORDINATOR}/tasks/${encodeURIComponent(task.taskId)}/audio`,
-				{
-					method: "POST",
-					headers: TOKEN ? { authorization: `Bearer ${TOKEN}` } : {},
-					body,
-				},
-			);
-			if (!response.ok) throw new Error(`audio result -> ${response.status}`);
-			break;
-		} catch (error) {
-			if (attempt >= 5) throw error;
-			await Bun.sleep(500 * 2 ** attempt);
+			throw error;
 		}
+		freshEngineMs = performance.now() - engineStarted;
+		freshResult = result;
+		freshData = new Uint8Array(await Bun.file(out).arrayBuffer());
+		freshCpu = (await processCpuSeconds(engine.pid)) - cpuBefore;
+	};
+
+	try {
+		if (caching) {
+			for (;;) {
+				renderedByThisTask = false;
+				freshResult = null;
+				freshData = null;
+				const outcome = await audioFlights.run(
+					`audio:${cacheKey}`,
+					async () => {
+						const local = renderCache.lookupLocal<AudioCacheMeta>(
+							"audio",
+							cacheKey,
+						);
+						if (local) {
+							return {
+								meta: local.meta,
+								path: local.path,
+								hit: true,
+								source: "local" as const,
+								persistent: true,
+							};
+						}
+						const imported = await renderCache.importLocal("audio", cacheKey);
+						if (imported) {
+							return {
+								meta: imported.meta as AudioCacheMeta,
+								path: imported.path,
+								hit: true,
+								source: "remote" as const,
+								persistent: true,
+							};
+						}
+						const locked = await renderCache.local.acquireLock(
+							"audio",
+							cacheKey,
+							renderCache.local.waitForLockMs(renderCache.env),
+							() => renderCache.local.lookup("audio", cacheKey) !== null,
+						);
+						const lock: LockHandle | null = locked.owned ? locked.lock : null;
+						if (!lock) {
+							const again = renderCache.lookupLocal<AudioCacheMeta>(
+								"audio",
+								cacheKey,
+							);
+							if (again) {
+								return {
+									meta: again.meta,
+									path: again.path,
+									hit: true,
+									source: "local" as const,
+									persistent: true,
+								};
+							}
+							await renderFresh();
+							return null;
+						}
+						try {
+							const recheck = renderCache.lookupLocal<AudioCacheMeta>(
+								"audio",
+								cacheKey,
+							);
+							if (recheck) {
+								return {
+									meta: recheck.meta,
+									path: recheck.path,
+									hit: true,
+									source: "local" as const,
+									persistent: true,
+								};
+							}
+							await renderFresh();
+							const result = freshResult;
+							if (!result) throw new Error("audio render missing result");
+							try {
+								const stored = await renderCache.store("audio", cacheKey, out, {
+									toolVersion: cacheToolVersion(process.env),
+									encoder: "aac",
+									firstPacket: result.first_packet,
+									sizes: result.sizes,
+									extradata: result.extradata,
+								});
+								return {
+									meta: stored.meta as AudioCacheMeta,
+									path: stored.path,
+									hit: false,
+									source: "render" as const,
+									persistent: true,
+								};
+							} catch (error) {
+								console.warn(`cache store failed for ${task.taskId}: ${error}`);
+								return null;
+							}
+						} finally {
+							lock.release();
+						}
+					},
+				);
+				const value = outcome.value;
+				if (value === null) {
+					if (renderedByThisTask) {
+						resolution = null;
+						break;
+					}
+					continue;
+				}
+				if (!outcome.ran && !value.persistent) continue;
+				resolution = outcome.ran
+					? value
+					: {
+							...value,
+							hit: true,
+							source: value.hit ? value.source : "coalesced",
+							persistent: value.persistent,
+						};
+				break;
+			}
+		} else {
+			await renderFresh();
+		}
+
+		const useFresh =
+			renderedByThisTask &&
+			(resolution === null || resolution.source === "render");
+		let meta: AudioResultMeta;
+		let data: Uint8Array;
+		if (useFresh) {
+			if (!freshResult || !freshData)
+				throw new Error("fresh audio render produced no data");
+			const result = freshResult as FreshAudioResult;
+			meta = {
+				taskId: task.taskId,
+				worker: WORKER_ID,
+				firstPacket: result.first_packet,
+				sizes: result.sizes,
+				extradata: result.extradata,
+				timings: {
+					queuedMs,
+					fetch: fetchStats,
+					engine: result.timings,
+					engineMs: freshEngineMs,
+					audioWaitMs: 0,
+					uploadMs: 0,
+					totalMs: performance.now() - started,
+					cpuSeconds: freshCpu,
+				},
+				...(caching
+					? {
+							cache: {
+								hit: false,
+								key: cacheKey,
+								source: "render" as const,
+							},
+						}
+					: {}),
+			};
+			data = freshData;
+			rmSync(out, { force: true });
+		} else {
+			if (!resolution) throw new Error("audio cache resolution is missing");
+			const cached = resolution.meta;
+			data = new Uint8Array(await Bun.file(resolution.path).arrayBuffer());
+			meta = {
+				taskId: task.taskId,
+				worker: WORKER_ID,
+				firstPacket: cached.firstPacket,
+				sizes: cached.sizes,
+				extradata: cached.extradata,
+				timings: {
+					queuedMs,
+					fetch: { bytes: 0, requests: 0, ms: 0 },
+					engine: { cache_hit: 1 },
+					engineMs: 0,
+					audioWaitMs: 0,
+					uploadMs: 0,
+					totalMs: performance.now() - started,
+					cpuSeconds: 0,
+				},
+				cache: {
+					hit: true,
+					key: cacheKey,
+					source: resolution.hit ? resolution.source : "coalesced",
+				},
+			};
+		}
+		const json = new TextEncoder().encode(JSON.stringify(meta));
+		const body = new Uint8Array(4 + json.byteLength + data.byteLength);
+		new DataView(body.buffer).setUint32(0, json.byteLength);
+		body.set(json, 4);
+		body.set(data, 4 + json.byteLength);
+		for (let attempt = 0; ; attempt++) {
+			try {
+				const response = await fetch(
+					`${COORDINATOR}/tasks/${encodeURIComponent(task.taskId)}/audio`,
+					{
+						method: "POST",
+						headers: TOKEN ? { authorization: `Bearer ${TOKEN}` } : {},
+						body,
+					},
+				);
+				if (!response.ok) throw new Error(`audio result -> ${response.status}`);
+				break;
+			} catch (error) {
+				if (attempt >= 5) throw error;
+				await Bun.sleep(500 * 2 ** attempt);
+			}
+		}
+	} finally {
+		rmSync(out, { force: true });
 	}
 }
 
@@ -727,6 +1297,19 @@ async function runTranscode(task: TranscodeTask, slot: number) {
 	transcoders.set(slot, run);
 	try {
 		const output = join(dir, "output.mp4");
+		const cacheKey = task.cacheKey ?? transcodeTaskCacheKey(task);
+		if (cacheEnabled(process.env)) {
+			const hit =
+				renderCache.lookupLocal<TranscodeCacheMeta>("transcode", cacheKey) ??
+				(await renderCache.importLocal("transcode", cacheKey));
+			if (hit) {
+				copyCachedFile(hit.path, output);
+				run.controller.signal.throwIfAborted();
+				return await s3.uploadFile(task.output, output, "video/mp4", {
+					ifNoneMatch: true,
+				});
+			}
+		}
 		const input = await s3.presignFresh("GET", task.source, 6 * 3600);
 		run.controller.signal.throwIfAborted();
 		const probe = Bun.spawn(["ffprobe", ...probeArgs(input)], {
@@ -784,6 +1367,16 @@ async function runTranscode(task: TranscodeTask, slot: number) {
 			throw new Error(
 				`ffmpeg exited ${code}: ${(await stderr).trim().slice(-500)}`,
 			);
+		}
+		if (cacheEnabled(process.env)) {
+			try {
+				await renderCache.store("transcode", cacheKey, output, {
+					toolVersion: cacheToolVersion(process.env),
+					encoder: TRANSCODE_ENCODER,
+				});
+			} catch (error) {
+				console.warn(`cache store failed for ${task.taskId}: ${error}`);
+			}
 		}
 		return await s3.uploadFile(task.output, output, "video/mp4", {
 			ifNoneMatch: true,

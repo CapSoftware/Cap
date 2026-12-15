@@ -5,7 +5,9 @@ import {
 	randomUUID,
 	timingSafeEqual,
 } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { rmSync as fsRmSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ANNEX_B_PARAMETER_SETS } from "./boxes.test-util";
 import type { Job, TaskState } from "./coordinator";
 import type { Engine } from "./engine";
@@ -15,6 +17,7 @@ import * as mp4 from "./mp4";
 import * as planning from "./planning";
 import * as protocol from "./protocol";
 import * as recovery from "./recovery";
+import * as renderCache from "./render-cache";
 import { pickQueued } from "./scheduler";
 import * as stitch from "./stitch";
 import * as validate from "./validate";
@@ -54,7 +57,9 @@ function harness(env: Record<string, string> = {}) {
 			if (failures-- > 0) throw new Error("injected storage failure");
 			objects.set(
 				key,
-				typeof body === "string" ? new TextEncoder().encode(body) : body,
+				typeof body === "string"
+					? new TextEncoder().encode(body)
+					: body.slice(),
 			);
 		},
 		async get(key: string) {
@@ -140,6 +145,9 @@ function harness(env: Record<string, string> = {}) {
 		async delete(key: string) {
 			objects.delete(key);
 		},
+		async createMultipart() {
+			return "upload";
+		},
 		async abortMultipart() {},
 	};
 	const source = readFileSync(
@@ -151,6 +159,8 @@ function harness(env: Record<string, string> = {}) {
 		.replace(/^resumeJobs\(\).*;$/m, "");
 	let fetchHandler: (request: Request) => Promise<Response> = async () =>
 		new Response();
+	let probeReply: unknown;
+	const probeRequests: Record<string, unknown>[] = [];
 	const deps = {
 		timingSafeEqual,
 		randomUUID,
@@ -163,6 +173,7 @@ function harness(env: Record<string, string> = {}) {
 		...planning,
 		...protocol,
 		...recovery,
+		...renderCache,
 		...stitch,
 		pickQueuedTask: pickQueued,
 		S3: class {
@@ -182,7 +193,14 @@ function harness(env: Record<string, string> = {}) {
 			}
 			close() {}
 		},
-		ProbeEngine: class {},
+		ProbeEngine: class {
+			request(body: Record<string, unknown>) {
+				probeRequests.push(body);
+				if (probeReply === undefined)
+					return Promise.reject(new Error("no probe reply configured"));
+				return Promise.resolve(probeReply);
+			}
+		},
 		Engine: class {
 			alive = true;
 			private pending?: ReturnType<typeof Promise.withResolvers<unknown>>;
@@ -234,12 +252,13 @@ function harness(env: Record<string, string> = {}) {
 		console: { log() {}, warn() {}, error() {} },
 		mkdirSync: () => {},
 		rmSync: () => {},
+		readFileSync,
 		join: (...parts: string[]) => parts.join("/"),
 	};
 	const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
 	const coordinator = new Function(
 		...Object.keys(deps),
-		`${compiled}\nreturn {withAudioEngine, pumpLocalAudio, jobs, queue, straggler, dispatchedTask, onVideoDone, onAudioDone, publishPlaylist, journalJob, resumeJobs, newHlsState, finish, requeue, sourceIndex, assemble, stitchAhead, sweepStashes, setPlanner: (fn) => { planJob = fn; }};`,
+		`${compiled}\nreturn {withAudioEngine, pumpLocalAudio, jobs, queue, straggler, dispatchedTask, onVideoDone, onAudioDone, publishPlaylist, journalJob, resumeJobs, newHlsState, finish, requeue, sourceIndex, assemble, stitchAhead, sweepStashes, newJob, planJob, summary, maybeAssemble, resolveReusedChunks, resolveReusedAudio, setPlanner: (fn) => { planJob = fn; }};`,
 	)(...Object.values(deps)) as {
 		pumpLocalAudio: () => void;
 		withAudioEngine: <T>(
@@ -272,6 +291,18 @@ function harness(env: Record<string, string> = {}) {
 		resumeJobs: () => Promise<void>;
 		newHlsState: (prefix: string) => Promise<NonNullable<Job["hls"]>>;
 		finish: (job: Job) => void;
+		newJob: (
+			id: string,
+			request: protocol.JobRequest,
+			requestedAt?: number,
+		) => Promise<Job>;
+		planJob: (job: Job) => Promise<void>;
+		summary: (job: Job) => Record<string, unknown>;
+		maybeAssemble: (job: Job) => void;
+		resolveReusedChunks: (job: Job) => Promise<void>;
+		resolveReusedAudio: (job: Job) => Promise<void>;
+		setProbeReply: (reply: unknown) => void;
+		probeRequests: Record<string, unknown>[];
 	};
 	return {
 		...coordinator,
@@ -308,6 +339,10 @@ function harness(env: Record<string, string> = {}) {
 		fail: (count = 1) => {
 			failures = count;
 		},
+		setProbeReply: (reply: unknown) => {
+			probeReply = reply;
+		},
+		probeRequests,
 	};
 }
 
@@ -1497,3 +1532,522 @@ describe("local audio deadlines", () => {
 		expect(h.clearedTimers).toHaveLength(2);
 	});
 });
+
+describe("coordinator chunk cache reuse", () => {
+	const MB = 1024 * 1024;
+
+	function displayFile(frames: number) {
+		const header = mp4.buildHeader({
+			width: 320,
+			height: 180,
+			fps: 30,
+			video: {
+				sizes: new Uint32Array(frames).fill(1),
+				runs: [{ first: 0, count: frames, offset: 0 }],
+				keyframes: Uint32Array.of(0),
+				avcC: mp4.avcC(ANNEX_B_PARAMETER_SETS),
+			},
+			audio: null,
+			payloadSize: frames,
+			minimumSize: 0,
+		});
+		const at = mp4.locateMoov(header, header.byteLength) as {
+			start: number;
+			size: number;
+		};
+		const mdat = 1024;
+		const bytes = new Uint8Array(mdat + at.size);
+		new DataView(bytes.buffer).setUint32(0, mdat);
+		bytes.set(new TextEncoder().encode("mdat"), 4);
+		bytes.set(header.subarray(at.start, at.start + at.size), mdat);
+		return bytes;
+	}
+
+	const recording = "owner/video/proj";
+
+	function fixture(h: ReturnType<typeof harness>, frames = 60) {
+		const display = displayFile(frames);
+		const meta = new TextEncoder().encode(
+			JSON.stringify({ segments: [{ display: { path: "display.mp4" } }] }),
+		);
+		const manifest = new TextEncoder().encode(
+			JSON.stringify({
+				files: [
+					{ path: "recording-meta.json", size: meta.byteLength },
+					{ path: "display.mp4", size: display.byteLength },
+				],
+			}),
+		);
+		h.objects.set(`${recording}/manifest.json`, manifest);
+		h.objects.set(`${recording}/recording-meta.json`, meta);
+		h.objects.set(`${recording}/display.mp4`, display);
+		h.setProbeReply({
+			total_frames: frames,
+			total_samples: 0,
+			width: 320,
+			height: 180,
+			span_step: 60,
+			spans: [[]],
+			audio_cuts: [],
+			clips: [{ index: 0, camera: 0, mic: 0 }],
+		});
+	}
+
+	function request(id: string): protocol.JobRequest {
+		return {
+			recording,
+			output: {
+				key: `${recording}/result-${id}.mp4`,
+				hlsPrefix: `${recording}/hls-${id}`,
+			},
+			chunks: 2,
+			fps: 30,
+			resolution: [1920, 1080],
+			compression: "Maximum",
+		};
+	}
+
+	function freshResult(
+		h: ReturnType<typeof harness>,
+		j: Job,
+		index: number,
+		bytes: number,
+		fill: number,
+	): protocol.VideoResult {
+		const chunk = j.chunks[index];
+		if (!chunk) throw new Error("missing chunk");
+		const data = new Uint8Array(bytes).fill(fill);
+		const stashKey = `stash/${j.id}/c${index}-p${chunk.firstPart}`;
+		const stash = stitch.stashBytes(bytes);
+		h.objects.set(stashKey, data.subarray(0, stash));
+		const parts: protocol.VideoResult["parts"] = [];
+		if (bytes > stash) {
+			h.uploadedParts.set(`${j.key}#${chunk.firstPart}`, data.subarray(stash));
+			parts.push({
+				partNumber: chunk.firstPart,
+				etag: "worker",
+				size: bytes - stash,
+			});
+		}
+		const frames = chunk.frames[1] - chunk.frames[0];
+		const base = Math.floor(bytes / frames);
+		const sizes = Array.from({ length: frames }, (_, frame) =>
+			frame < frames - 1 ? base : bytes - base * (frames - 1),
+		);
+		return {
+			taskId: `${j.id}:v${index}`,
+			worker: "worker",
+			sizes,
+			keyframes: [0],
+			extradata: Buffer.from(ANNEX_B_PARAMETER_SETS).toString("base64"),
+			width: 1920,
+			height: 1080,
+			videoRuns: [{ first: chunk.frames[0], count: frames, offset: 0 }],
+			audioRuns: [],
+			firstPart: chunk.firstPart,
+			stash: { key: stashKey, bytes: stash },
+			parts,
+			bytes,
+			timings,
+		};
+	}
+
+	async function feedFresh(
+		h: ReturnType<typeof harness>,
+		j: Job,
+		index: number,
+		bytes: number,
+		fill: number,
+	) {
+		const state = j.tasks.get(`${j.id}:v${index}`);
+		const chunk = j.chunks[index];
+		if (!state || !chunk) throw new Error("missing task");
+		state.state = "running";
+		state.worker = "worker-test";
+		state.attempts = 1;
+		state.firstPart = chunk.firstPart;
+		await h.onVideoDone(j, state, freshResult(h, j, index, bytes, fill));
+	}
+
+	function seedCache(
+		h: ReturnType<typeof harness>,
+		task: protocol.VideoTask,
+		result: protocol.VideoResult,
+		payload: Uint8Array,
+		env: Record<string, string>,
+		corrupt = false,
+	) {
+		const key = task.cacheKey;
+		if (!key) throw new Error("task has no cache key");
+		const meta = {
+			kind: "video",
+			formatVersion: 1,
+			key,
+			toolVersion: renderCache.cacheToolVersion(env),
+			encoder: renderCache.cacheEncoder(env),
+			createdAt: Date.now(),
+			fps: task.fps,
+			frames: task.frames,
+			width: result.width,
+			height: result.height,
+			sizes: result.sizes,
+			keyframes: result.keyframes,
+			extradata: result.extradata,
+			videoBytes: payload.byteLength,
+			bytes: payload.byteLength,
+			sha256: renderCache.sha256Hex(payload),
+			videoRuns: result.videoRuns,
+			audioRuns: result.audioRuns,
+			videoBlocks: [
+				{ rawStart: 0, rawEnd: payload.byteLength, payloadOffset: 0 },
+			],
+			audioPackets: null,
+		};
+		const stored = payload.slice();
+		if (corrupt) stored[17] = (stored[17] ?? 0) ^ 0xff;
+		h.objects.set(renderCache.cachePayloadKey("video", key), stored);
+		h.objects.set(
+			renderCache.cacheMetaKey("video", key),
+			new TextEncoder().encode(JSON.stringify(meta)),
+		);
+		return meta;
+	}
+
+	function cacheEnv(root: string, hls = "1") {
+		return {
+			RF_CACHE_REMOTE: "1",
+			RF_CACHE_DIR: join(root, "cache"),
+			RF_JOURNAL: "0",
+			RF_HLS: hls,
+			RF_CACHE_TOOL_VERSION: "tool",
+			RF_ENCODER: "libx264",
+		};
+	}
+
+	test("reuses a cached chunk, renders only the missing chunk and stitches the same MP4 and HLS segment", async () => {
+		const root = mkdtempSync(join(tmpdir(), "cap-coord-cache-"));
+		const env = cacheEnv(join(root, "work"));
+		const h = harness(env);
+		fixture(h);
+		const jobA = await h.newJob("jobA", request("A"));
+		h.jobs.set(jobA.id, jobA);
+		await h.planJob(jobA);
+		const taskA0Early = jobA.tasks.get("jobA:v0")?.task;
+		if (!taskA0Early || taskA0Early.kind !== "video")
+			throw new Error("missing video task");
+		const taskA0 = taskA0Early;
+		expect(jobA.chunks.map((chunk) => chunk.frames)).toEqual([
+			[0, 30],
+			[30, 60],
+		]);
+		const waitA = call(h, "/jobs/jobA/wait");
+		await feedFresh(h, jobA, 0, 400, 1);
+		await feedFresh(h, jobA, 1, 600, 2);
+		await waitA;
+		expect(jobA.status).toBe("ready");
+		const freshFile = h.objects.get(jobA.key)?.slice();
+		if (!freshFile) throw new Error("missing fresh output");
+		const payloadA0 = new Uint8Array(400).fill(1);
+		const metaA0 = seedCache(
+			h,
+			taskA0,
+			freshResult(h, jobA, 0, 400, 1),
+			payloadA0,
+			env,
+		);
+
+		const jobB = await h.newJob("jobB", request("B"));
+		h.jobs.set(jobB.id, jobB);
+		await h.planJob(jobB);
+		expect(jobB.reuse?.size).toBe(1);
+		expect(jobB.tasks.get("jobB:v0")?.state).toBe("queued");
+		expect(queueContains(h.queue, jobB.tasks.get("jobB:v0") as TaskState)).toBe(
+			false,
+		);
+		expect(queueContains(h.queue, jobB.tasks.get("jobB:v1") as TaskState)).toBe(
+			true,
+		);
+		await h.resolveReusedChunks(jobB);
+		expect(jobB.videoResults.get(0)?.stash.key).toBe(
+			renderCache.cachePayloadKey("video", taskA0.cacheKey ?? ""),
+		);
+		expect(jobB.videoResults.get(0)?.videoRuns).toEqual(metaA0.videoRuns);
+		const waitB = call(h, "/jobs/jobB/wait");
+		await feedFresh(h, jobB, 1, 600, 2);
+		await waitB;
+		expect(jobB.status).toBe("ready");
+		const reusedFile = h.objects.get(jobB.key)?.slice();
+		expect(reusedFile).toEqual(freshFile);
+		expect(h.summary(jobB).cache).toMatchObject({
+			video: {
+				hits: 1,
+				misses: 1,
+				reusedBytes: 400,
+				coordinatorHits: 1,
+			},
+		});
+
+		const chunkB0 = jobB.chunks[0];
+		if (!chunkB0) throw new Error("missing chunk");
+		const segmentKey = hls.segmentKey(
+			jobB.hls?.prefix ?? "",
+			0,
+			chunkB0.firstPart,
+			0,
+		);
+		const segment = h.objects.get(segmentKey);
+		expect(segment).toBeDefined();
+		const expectedHeader = fmp4.segmentHeader({
+			sequence: 1,
+			firstFrame: 0,
+			videoSizes: metaA0.sizes,
+			firstPacket: 0,
+			audioSizes: [],
+		});
+		const expected = new Uint8Array(
+			expectedHeader.byteLength + payloadA0.byteLength,
+		);
+		expected.set(expectedHeader, 0);
+		expected.set(payloadA0, expectedHeader.byteLength);
+		expect(segment).toEqual(expected);
+		expect(jobB.hls?.segments.get(0)?.get(0)).toMatchObject({
+			frames: [0, 30],
+			last: true,
+		});
+		fsRmSync(root, { recursive: true, force: true });
+	});
+
+	test("falls back to a fresh render when a cached payload fails checksum validation", async () => {
+		const root = mkdtempSync(join(tmpdir(), "cap-coord-fallback-"));
+		const env = cacheEnv(join(root, "work"), "0");
+		const h = harness(env);
+		fixture(h);
+		const jobA = await h.newJob("jobA", request("A"));
+		h.jobs.set(jobA.id, jobA);
+		await h.planJob(jobA);
+		const taskA0Early = jobA.tasks.get("jobA:v0")?.task;
+		if (!taskA0Early || taskA0Early.kind !== "video")
+			throw new Error("missing video task");
+		const taskA0 = taskA0Early;
+		const waitA = call(h, "/jobs/jobA/wait");
+		await feedFresh(h, jobA, 0, 400, 1);
+		await feedFresh(h, jobA, 1, 600, 2);
+		await waitA;
+		const freshFile = h.objects.get(jobA.key)?.slice();
+		const meta = seedCache(
+			h,
+			taskA0,
+			freshResult(h, jobA, 0, 400, 1),
+			new Uint8Array(400).fill(1),
+			env,
+			true,
+		);
+		const key = taskA0.cacheKey ?? "";
+		const jobB = await h.newJob("jobB", request("B"));
+		h.jobs.set(jobB.id, jobB);
+		await h.planJob(jobB);
+		expect(jobB.reuse?.size).toBe(1);
+		await h.resolveReusedChunks(jobB);
+		expect(jobB.reuse).toBeUndefined();
+		expect(jobB.cache?.video.fallbacks).toBe(1);
+		expect(h.objects.has(renderCache.cachePayloadKey("video", key))).toBe(
+			false,
+		);
+		expect(h.objects.has(renderCache.cacheMetaKey("video", key))).toBe(false);
+		const state0 = jobB.tasks.get("jobB:v0");
+		expect(state0?.state).toBe("queued");
+		expect(queueContains(h.queue, state0 as TaskState)).toBe(true);
+		const waitB = call(h, "/jobs/jobB/wait");
+		await feedFresh(h, jobB, 0, 400, 1);
+		await feedFresh(h, jobB, 1, 600, 2);
+		await waitB;
+		expect(jobB.status).toBe("ready");
+		expect(h.objects.get(jobB.key)?.slice()).toEqual(freshFile);
+		expect(meta.sha256).not.toBe(renderCache.sha256Hex(new Uint8Array(400)));
+		fsRmSync(root, { recursive: true, force: true });
+	});
+
+	test("large cached chunks are copied server side into the stitched output", async () => {
+		const root = mkdtempSync(join(tmpdir(), "cap-coord-large-"));
+		const env = cacheEnv(join(root, "work"), "0");
+		const h = harness(env);
+		fixture(h);
+		const jobA = await h.newJob("jobA", request("A"));
+		h.jobs.set(jobA.id, jobA);
+		await h.planJob(jobA);
+		const taskA1 = jobA.tasks.get("jobA:v1")?.task;
+		if (!taskA1 || taskA1.kind !== "video")
+			throw new Error("missing second video task");
+		const waitA = call(h, "/jobs/jobA/wait");
+		await feedFresh(h, jobA, 0, 6 * MB, 1);
+		await feedFresh(h, jobA, 1, 6 * MB, 2);
+		await waitA;
+		const freshFile = h.objects.get(jobA.key)?.slice();
+		const payload = new Uint8Array(6 * MB).fill(2);
+		seedCache(h, taskA1, freshResult(h, jobA, 1, 6 * MB, 2), payload, env);
+		const jobB = await h.newJob("jobB", request("B"));
+		h.jobs.set(jobB.id, jobB);
+		await h.planJob(jobB);
+		await h.resolveReusedChunks(jobB);
+		expect(jobB.videoResults.has(1)).toBe(true);
+		expect(jobB.videoResults.get(1)?.stash.bytes).toBe(6 * MB);
+		expect(jobB.videoResults.get(1)?.parts).toEqual([]);
+		const waitB = call(h, "/jobs/jobB/wait");
+		await feedFresh(h, jobB, 0, 6 * MB, 1);
+		await waitB;
+		expect(jobB.status).toBe("ready");
+		expect(h.objects.get(jobB.key)?.slice()).toEqual(freshFile);
+		expect(h.copies.some((key) => key.startsWith("cache/v1/video/"))).toBe(
+			true,
+		);
+		fsRmSync(root, { recursive: true, force: true });
+	});
+
+	test("a repeated job with no changes reuses every chunk without dispatching a render task", async () => {
+		const root = mkdtempSync(join(tmpdir(), "cap-coord-repeat-"));
+		const env = cacheEnv(join(root, "work"));
+		const h = harness(env);
+		fixture(h);
+		const jobA = await h.newJob("jobA", request("A"));
+		h.jobs.set(jobA.id, jobA);
+		await h.planJob(jobA);
+		const tasksA = [0, 1].map((index) => {
+			const task = jobA.tasks.get(`jobA:v${index}`)?.task;
+			if (!task || task.kind !== "video") throw new Error("missing video task");
+			return task;
+		});
+		const waitA = call(h, "/jobs/jobA/wait");
+		await feedFresh(h, jobA, 0, 400, 1);
+		await feedFresh(h, jobA, 1, 600, 2);
+		await waitA;
+		const freshFile = h.objects.get(jobA.key)?.slice();
+		for (const [index, task] of tasksA.entries()) {
+			const bytes = index === 0 ? 400 : 600;
+			const fill = index + 1;
+			const payload = new Uint8Array(bytes).fill(fill);
+			seedCache(
+				h,
+				task,
+				freshResult(h, jobA, index, bytes, fill),
+				payload,
+				env,
+			);
+		}
+		const jobB = await h.newJob("jobB", request("B"));
+		h.jobs.set(jobB.id, jobB);
+		await h.planJob(jobB);
+		expect(jobB.reuse?.size).toBe(2);
+		for (const index of [0, 1]) {
+			const state = jobB.tasks.get(`jobB:v${index}`);
+			expect(state?.state).toBe("queued");
+			expect(queueContains(h.queue, state as TaskState)).toBe(false);
+		}
+		await h.resolveReusedChunks(jobB);
+		const waitB = call(h, "/jobs/jobB/wait");
+		await waitB;
+		expect(jobB.status).toBe("ready");
+		expect(h.summary(jobB).cache).toMatchObject({
+			video: {
+				hits: 2,
+				misses: 0,
+				reusedBytes: 1000,
+				coordinatorHits: 2,
+				workerHits: 0,
+				fallbacks: 0,
+			},
+		});
+		expect(h.objects.get(jobB.key)?.slice()).toEqual(freshFile);
+		expect(
+			[...jobB.tasks.values()].filter((state) => state.state === "running"),
+		).toHaveLength(0);
+		fsRmSync(root, { recursive: true, force: true });
+	});
+
+	test("reuses cached audio sections from the shared cache", async () => {
+		const root = mkdtempSync(join(tmpdir(), "cap-coord-audio-"));
+		const env = cacheEnv(join(root, "work"), "0");
+		const h = harness(env);
+		const display = displayFile(60);
+		const meta = new TextEncoder().encode(
+			JSON.stringify({ segments: [{ display: { path: "display.mp4" } }] }),
+		);
+		const audio = new Uint8Array(64).fill(4);
+		h.objects.set(
+			`${recording}/manifest.json`,
+			new TextEncoder().encode(
+				JSON.stringify({
+					files: [
+						{ path: "recording-meta.json", size: meta.byteLength },
+						{ path: "display.mp4", size: display.byteLength },
+						{ path: "audio.ogg", size: audio.byteLength },
+					],
+				}),
+			),
+		);
+		h.objects.set(`${recording}/recording-meta.json`, meta);
+		h.objects.set(`${recording}/display.mp4`, display);
+		h.objects.set(`${recording}/audio.ogg`, audio);
+		h.setProbeReply({
+			total_frames: 60,
+			total_samples: 3072,
+			width: 320,
+			height: 180,
+			span_step: 60,
+			spans: [[]],
+			audio_cuts: [],
+			clips: [{ index: 0, camera: 0, mic: 0 }],
+		});
+		const jobA = await h.newJob("jobA", request("A"));
+		h.jobs.set(jobA.id, jobA);
+		await h.planJob(jobA);
+		const audioTask = jobA.tasks.get("jobA:a0")?.task;
+		if (!audioTask || audioTask.kind !== "audio" || !audioTask.cacheKey)
+			throw new Error("missing audio task");
+		const payload = new Uint8Array(16).fill(7);
+		const audioMeta = {
+			kind: "audio",
+			formatVersion: 1,
+			key: audioTask.cacheKey,
+			toolVersion: renderCache.cacheToolVersion(env),
+			encoder: "aac",
+			createdAt: Date.now(),
+			bytes: payload.byteLength,
+			sha256: renderCache.sha256Hex(payload),
+			firstPacket: 0,
+			sizes: [4, 4, 4, 4],
+			extradata: "ASC",
+		};
+		h.objects.set(
+			renderCache.cachePayloadKey("audio", audioTask.cacheKey),
+			payload.slice(),
+		);
+		h.objects.set(
+			renderCache.cacheMetaKey("audio", audioTask.cacheKey),
+			new TextEncoder().encode(JSON.stringify(audioMeta)),
+		);
+		const jobB = await h.newJob("jobB", request("B"));
+		h.jobs.set(jobB.id, jobB);
+		await h.planJob(jobB);
+		await h.resolveReusedAudio(jobB);
+		const audioState = jobB.tasks.get("jobB:a0");
+		expect(queueContains(h.queue, audioState as TaskState)).toBe(false);
+		expect(jobB.audioSections.get(0)?.data).toEqual(payload);
+		expect(jobB.audioSections.get(0)?.meta).toMatchObject({
+			firstPacket: 0,
+			sizes: [4, 4, 4, 4],
+			extradata: "ASC",
+		});
+		expect(h.summary(jobB).cache).toMatchObject({
+			audio: {
+				hits: 1,
+				coordinatorHits: 1,
+				reusedBytes: 16,
+			},
+		});
+		fsRmSync(root, { recursive: true, force: true });
+	});
+});
+
+function queueContains(queue: TaskState[], state: TaskState) {
+	return queue.includes(state);
+}

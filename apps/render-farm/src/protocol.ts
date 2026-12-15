@@ -12,12 +12,20 @@ export type Compression = keyof typeof COMPRESSION_BPP;
 
 export const MIN_PART = 5 * 1024 * 1024;
 
+export type CacheOutcome = {
+	hit: boolean;
+	key: string;
+	source: "render" | "local" | "remote" | "coalesced" | "coordinator";
+};
+
 export type VideoTask = {
 	kind: "video";
 	taskId: string;
 	/** Dispatch attempt; echoed in failures so stale ones are ignored. */
 	attempt?: number;
 	jobId: string;
+	/** Content-addressed cache key computed by the planner; older workers ignore it. */
+	cacheKey?: string;
 	chunk: number;
 	fps: number;
 	resolution: [number, number];
@@ -57,6 +65,7 @@ export type AudioTask = {
 	taskId: string;
 	attempt?: number;
 	jobId: string;
+	cacheKey?: string;
 	section: number;
 	fps: number;
 	range: [number, number];
@@ -78,6 +87,8 @@ export type TranscodeTask = {
 	source: string;
 	output: string;
 	keyframeSeconds: number;
+	sourceSize?: number;
+	cacheKey?: string;
 };
 
 export type WorkItem = Task | TranscodeTask;
@@ -110,6 +121,7 @@ export type VideoResult = {
 	parts: { partNumber: number; etag: string; size: number }[];
 	bytes: number;
 	timings: TaskTimings;
+	cache?: CacheOutcome;
 };
 
 export type AudioResultMeta = {
@@ -119,6 +131,7 @@ export type AudioResultMeta = {
 	sizes: number[];
 	extradata: string;
 	timings: TaskTimings;
+	cache?: CacheOutcome;
 };
 
 export type JobRequest = {
