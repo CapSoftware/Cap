@@ -644,7 +644,7 @@ impl Render for TeleprompterWindow {
             .text_color(Hsla::from(theme.gray_12))
             .child(self.render_header(window))
             .child(self.render_body(window, cx))
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             // `z-30` on the popover, over a footer that makes no stacking
             // context of its own -- so it paints last.
             .children(self.render_settings_popover(cx))
@@ -861,7 +861,7 @@ impl TeleprompterWindow {
     }
 
     /// `flex h-11 shrink-0 items-center px-3 pb-2`.
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let playing = self.playback_state.requested;
         let enabled = self.has_script();
@@ -912,13 +912,15 @@ impl TeleprompterWindow {
                 //  border border-gray-12/6 bg-gray-12/5 px-2`.
                 self.pill()
                     .ml(px(6.))
-                    .child(
-                        svg()
-                            .path("icons/gauge.svg")
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(Hsla::from(theme.gray_9)),
-                    )
+                    .when(window.viewport_size().width >= px(460.), |pill| {
+                        pill.child(
+                            svg()
+                                .path("icons/gauge.svg")
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .text_color(Hsla::from(theme.gray_9)),
+                        )
+                    })
                     .child(self.render_range(
                         "speed",
                         Slider::Speed,
@@ -927,9 +929,10 @@ impl TeleprompterWindow {
                         cx,
                     ))
                     .child(
-                        // `w-12 text-right text-[10px] tabular-nums text-gray-9`
                         div()
-                            .w(px(48.))
+                            .min_w(px(48.))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_right()
                             .text_size(px(10.))
                             .text_color(Hsla::from(theme.gray_9))
