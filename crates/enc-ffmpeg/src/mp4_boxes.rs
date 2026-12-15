@@ -40,7 +40,7 @@ fn read_moov(path: &Path) -> Option<Vec<u8>> {
     let file_len = file.metadata().ok()?.len();
     let mut offset = 0u64;
     let mut moov = None;
-    while offset + 8 <= file_len {
+    while file_len - offset >= 8 {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut header = [0u8; 16];
         let available = (file_len - offset).min(16) as usize;
@@ -52,7 +52,8 @@ fn read_moov(path: &Path) -> Option<Vec<u8>> {
             1 => return None,
             size => (u64::from(size), 8),
         };
-        if size < header_len || offset + size > file_len {
+        let next_offset = offset.checked_add(size)?;
+        if size < header_len || next_offset > file_len {
             return None;
         }
         match &kind {
@@ -66,7 +67,7 @@ fn read_moov(path: &Path) -> Option<Vec<u8>> {
             b"moov" => return None,
             _ => {}
         }
-        offset += size;
+        offset = next_offset;
     }
     moov
 }
@@ -102,4 +103,58 @@ pub fn track_has_no_composition_offsets(path: &Path, track_id: i32) -> bool {
             .try_fold(true, |all_zero, offset| Some(all_zero && offset? == 0))
     };
     check().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_moov;
+
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn read_moov_rejects_wrapping_64bit_trailing_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrapping.mp4");
+        let moov = mp4_box(b"moov", b"test");
+        let trailing_offset = moov.len() as u64;
+        let wrapping_size = u64::MAX - trailing_offset + 1;
+        let mut bytes = moov;
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        bytes.extend_from_slice(&wrapping_size.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+
+        assert!(read_moov(&path).is_none());
+    }
+
+    #[test]
+    fn read_moov_rejects_trailing_box_past_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("past-eof.mp4");
+        let mut bytes = mp4_box(b"moov", b"test");
+        bytes.extend_from_slice(&64u32.to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        std::fs::write(&path, bytes).unwrap();
+
+        assert!(read_moov(&path).is_none());
+    }
+
+    #[test]
+    fn read_moov_returns_valid_moov_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("valid.mp4");
+        let ftyp = mp4_box(b"ftyp", b"isom");
+        let moov = mp4_box(b"moov", b"body");
+        let mut bytes = ftyp;
+        bytes.extend_from_slice(&moov);
+        std::fs::write(&path, bytes).unwrap();
+
+        assert_eq!(read_moov(&path), Some(moov));
+    }
 }
