@@ -78,6 +78,8 @@ struct CapFastCursor {
     screen_bounds: [f32; 4],
     opacity: f32,
     rotation_rad: f32,
+    blur_uv: [f32; 2],
+    path_kernel: u32,
 }
 
 unsafe extern "C" {
@@ -626,6 +628,8 @@ impl CpuCompositor {
                 screen_bounds: [0.0; 4],
                 opacity: 0.0,
                 rotation_rad: 0.0,
+                blur_uv: [0.0; 2],
+                path_kernel: 0,
             },
             CpuCursorPlan::Unsupported => return None,
             CpuCursorPlan::Eligible {
@@ -633,6 +637,8 @@ impl CpuCompositor {
                 screen_bounds,
                 opacity,
                 rotation_rad,
+                blur_uv,
+                path_kernel,
                 rgba,
                 width,
                 height,
@@ -645,6 +651,8 @@ impl CpuCompositor {
                 screen_bounds,
                 opacity,
                 rotation_rad,
+                blur_uv,
+                path_kernel: u32::from(path_kernel),
             },
         };
 
@@ -797,6 +805,8 @@ mod tests {
             screen_bounds: [0.0; 4],
             opacity: 0.0,
             rotation_rad: 0.0,
+            blur_uv: [0.0; 2],
+            path_kernel: 0,
         };
 
         let scratch_len = 2 * (out_w as usize) * 4 + CAP_RING_ROWS * (src_w as usize) * 4;
@@ -1048,6 +1058,8 @@ mod tests {
             screen_bounds: [0.0; 4],
             opacity: 0.0,
             rotation_rad: 0.0,
+            blur_uv: [0.0; 2],
+            path_kernel: 0,
         };
 
         let scratch_bytes = 2 * (out_w as usize) * 4

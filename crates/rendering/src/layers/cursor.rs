@@ -37,6 +37,7 @@ static SVG_CURSOR_RASTERIZED_HEIGHT: u32 = 200;
 
 const CIRCLE_CURSOR_SIZE: u32 = 256;
 const MAX_ROTATION_RADIANS: f32 = 0.34906584;
+const MAX_CURSOR_BLUR_UV: f32 = 4.0;
 
 pub(crate) enum CpuCursorPlan<'a> {
     Hidden,
@@ -45,6 +46,8 @@ pub(crate) enum CpuCursorPlan<'a> {
         screen_bounds: [f32; 4],
         opacity: f32,
         rotation_rad: f32,
+        blur_uv: [f32; 2],
+        path_kernel: bool,
         rgba: &'a [u8],
         width: u32,
         height: u32,
@@ -722,12 +725,19 @@ impl CursorLayer {
         let cw = cursor_uniforms.position_size[2];
         let ch = cursor_uniforms.position_size[3];
         let motion_len = mv_x.hypot(mv_y);
-        if motion_len >= 0.5 && blur_strength >= 0.001 && cw > 0.0 && ch > 0.0 {
-            let raw_vel_len = (mv_x / cw).hypot(mv_y / ch);
-            if raw_vel_len >= 0.005 {
-                return CpuCursorPlan::Unsupported;
+        let blur_uv = if motion_len >= 0.5 && blur_strength >= 0.001 && cw > 0.0 && ch > 0.0 {
+            let raw_u = mv_x / cw;
+            let raw_v = mv_y / ch;
+            let raw_len = raw_u.hypot(raw_v);
+            if raw_len < 0.005 {
+                [0.0, 0.0]
+            } else {
+                let scale = (MAX_CURSOR_BLUR_UV / raw_len).min(1.0);
+                [raw_u * scale, raw_v * scale]
             }
-        }
+        } else {
+            [0.0, 0.0]
+        };
 
         let opacity = cursor_uniforms.motion_vector_strength[3];
         if opacity <= 0.0001 || cw <= 0.0 || ch <= 0.0 {
@@ -744,6 +754,8 @@ impl CursorLayer {
             screen_bounds: cursor_uniforms.screen_bounds,
             opacity,
             rotation_rad,
+            blur_uv,
+            path_kernel: cursor_uniforms.screen_reach[1] >= 0.5,
             rgba: &level.rgba,
             width: level.dimensions.0,
             height: level.dimensions.1,

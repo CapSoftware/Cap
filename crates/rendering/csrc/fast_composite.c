@@ -105,6 +105,8 @@ typedef struct {
     float screen_bounds[4];
     float opacity;
     float rotation_rad;
+    float blur_uv[2];
+    uint32_t path_kernel;
 } CapFastCursor;
 
 static inline uint8_t clamp_u8_i32(int32_t v) {
@@ -511,14 +513,26 @@ static void card_prepare(CapCardPrep *prep, const CapFastCard *card, uint32_t ou
         fmaxf(card->corner_radii[2], card->corner_radii[3])
     );
     float max_r = card->rounding_px * max_cr;
-    float margin = max_r + 3.0f;
-    if (card->border_enabled > 0.0f) {
-        margin += card->border_width;
+    int full_canvas =
+        (card->rounding_px <= 0.0f) &&
+        (card->border_enabled <= 0.0f) &&
+        (tx0 <= 0.0f) && (ty0 <= 0.0f) &&
+        (tx1 >= (float)out_w) && (ty1 >= (float)out_h);
+    if (full_canvas) {
+        prep->inner_x0 = 0;
+        prep->inner_x1 = (int32_t)out_w;
+        prep->inner_y0 = 0;
+        prep->inner_y1 = (int32_t)out_h;
+    } else {
+        float margin = max_r + 3.0f;
+        if (card->border_enabled > 0.0f) {
+            margin += card->border_width;
+        }
+        prep->inner_x0 = clamp_i32((int32_t)ceilf(tx0 + margin), prep->bbox_x0, prep->bbox_x1);
+        prep->inner_x1 = clamp_i32((int32_t)floorf(tx1 - margin), prep->inner_x0, prep->bbox_x1);
+        prep->inner_y0 = clamp_i32((int32_t)ceilf(ty0 + margin), prep->bbox_y0, prep->bbox_y1);
+        prep->inner_y1 = clamp_i32((int32_t)floorf(ty1 - margin), prep->inner_y0, prep->bbox_y1);
     }
-    prep->inner_x0 = clamp_i32((int32_t)ceilf(tx0 + margin), prep->bbox_x0, prep->bbox_x1);
-    prep->inner_x1 = clamp_i32((int32_t)floorf(tx1 - margin), prep->inner_x0, prep->bbox_x1);
-    prep->inner_y0 = clamp_i32((int32_t)ceilf(ty0 + margin), prep->bbox_y0, prep->bbox_y1);
-    prep->inner_y1 = clamp_i32((int32_t)floorf(ty1 - margin), prep->inner_y0, prep->bbox_y1);
     prep->has_opaque_interior =
         (card->opacity >= 0.9999f) &&
         (prep->inner_x1 > prep->inner_x0) &&
@@ -730,6 +744,44 @@ static inline void sample_row_pair_fixed_x(
     out_rgb[2] = (iwy * (iwx * p00[2] + wx * p10[2]) + wy * (iwx * p01[2] + wx * p11[2]) + 32768) >> 16;
 }
 
+#if CAP_X86_64
+static inline __m128i bilerp_rgba_u16_sse2(
+    const uint8_t *r0,
+    const uint8_t *r1,
+    int32_t ix0,
+    int32_t ix1,
+    int32_t wx,
+    __m128i v_iwy,
+    __m128i v_wy,
+    __m128i v_zero,
+    __m128i v_128
+) {
+    uint32_t u00, u10, u01, u11;
+    memcpy(&u00, r0 + (size_t)ix0 * 4, 4);
+    memcpy(&u10, r0 + (size_t)ix1 * 4, 4);
+    memcpy(&u01, r1 + (size_t)ix0 * 4, 4);
+    memcpy(&u11, r1 + (size_t)ix1 * 4, 4);
+    __m128i p00 = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int32_t)u00), v_zero);
+    __m128i p10 = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int32_t)u10), v_zero);
+    __m128i p01 = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int32_t)u01), v_zero);
+    __m128i p11 = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int32_t)u11), v_zero);
+    __m128i v_wx = _mm_set1_epi16((int16_t)wx);
+    __m128i v_iwx = _mm_set1_epi16((int16_t)(256 - wx));
+    __m128i top = _mm_srli_epi16(
+        _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(p00, v_iwx), _mm_mullo_epi16(p10, v_wx)), v_128),
+        8
+    );
+    __m128i bot = _mm_srli_epi16(
+        _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(p01, v_iwx), _mm_mullo_epi16(p11, v_wx)), v_128),
+        8
+    );
+    return _mm_srli_epi16(
+        _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(top, v_iwy), _mm_mullo_epi16(bot, v_wy)), v_128),
+        8
+    );
+}
+#endif
+
 static void render_card_interior_span(
     const CapCardPrep *prep,
     CapRowCache *cache,
@@ -786,6 +838,23 @@ static void render_card_interior_span(
         int64_t dfx_fp = (int64_t)llround((double)dsx * 65536.0);
         uint8_t *out = dst_row + (size_t)x_start * 4;
 
+#if CAP_X86_64
+        const __m128i v_zero = _mm_setzero_si128();
+        const __m128i v_128 = _mm_set1_epi16(128);
+        const __m128i v_wy = _mm_set1_epi16((int16_t)wy);
+        const __m128i v_iwy = _mm_set1_epi16((int16_t)iwy);
+        for (int32_t x = x_start; x < x_end; x++, fx_fp += dfx_fp, out += 4) {
+            int32_t cfp = (int32_t)fx_fp;
+            if (cfp < safe_lo) cfp = safe_lo;
+            if (cfp > safe_hi) cfp = safe_hi;
+            int32_t ix0 = cfp >> 16;
+            int32_t ix1 = (ix0 < max_x) ? (ix0 + 1) : max_x;
+            int32_t wx = (cfp >> 8) & 0xFF;
+            __m128i px16 = bilerp_rgba_u16_sse2(r0, r1, ix0, ix1, wx, v_iwy, v_wy, v_zero, v_128);
+            uint32_t packed = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(px16, v_zero)) | 0xFF000000u;
+            memcpy(out, &packed, 4);
+        }
+#else
         for (int32_t x = x_start; x < x_end; x++, fx_fp += dfx_fp, out += 4) {
             int32_t cfp = (int32_t)fx_fp;
             if (cfp < safe_lo) cfp = safe_lo;
@@ -803,6 +872,7 @@ static void render_card_interior_span(
             out[2] = (uint8_t)((iwy * (iwx * p00[2] + wx * p10[2]) + wy * (iwx * p01[2] + wx * p11[2]) + 32768) >> 16);
             out[3] = 255;
         }
+#endif
         return;
     }
 
@@ -834,6 +904,46 @@ static void render_card_interior_span(
         int64_t dfx_fp = (int64_t)llround((double)dsx * 65536.0);
         uint8_t *out = dst_row + (size_t)x_start * 4;
 
+#if CAP_X86_64
+        const __m128i v_zero = _mm_setzero_si128();
+        const __m128i v_128 = _mm_set1_epi16(128);
+        const __m128i v_two = _mm_set1_epi16(2);
+        const __m128i v_wyt = _mm_set1_epi16((int16_t)wyt);
+        const __m128i v_iwyt = _mm_set1_epi16((int16_t)iwyt);
+        const __m128i v_wyb = _mm_set1_epi16((int16_t)wyb);
+        const __m128i v_iwyb = _mm_set1_epi16((int16_t)iwyb);
+        for (int32_t x = x_start; x < x_end; x++, fx_fp += dfx_fp, out += 4) {
+            int32_t cfp = (int32_t)fx_fp;
+            if (cfp < safe_lo) cfp = safe_lo;
+            if (cfp > safe_hi) cfp = safe_hi;
+
+            int32_t lfp = cfp - (int32_t)reach_fp;
+            if (lfp < safe_lo) lfp = safe_lo;
+            if (lfp > safe_hi) lfp = safe_hi;
+            int32_t rfp = cfp + (int32_t)reach_fp;
+            if (rfp < safe_lo) rfp = safe_lo;
+            if (rfp > safe_hi) rfp = safe_hi;
+
+            int32_t lx0 = lfp >> 16;
+            int32_t lx1 = (lx0 < max_x) ? (lx0 + 1) : max_x;
+            int32_t lwx = (lfp >> 8) & 0xFF;
+
+            int32_t rx0 = rfp >> 16;
+            int32_t rx1 = (rx0 < max_x) ? (rx0 + 1) : max_x;
+            int32_t rwx = (rfp >> 8) & 0xFF;
+
+            __m128i s0 = bilerp_rgba_u16_sse2(rt0, rt1, lx0, lx1, lwx, v_iwyt, v_wyt, v_zero, v_128);
+            __m128i s1 = bilerp_rgba_u16_sse2(rb0, rb1, lx0, lx1, lwx, v_iwyb, v_wyb, v_zero, v_128);
+            __m128i s2 = bilerp_rgba_u16_sse2(rt0, rt1, rx0, rx1, rwx, v_iwyt, v_wyt, v_zero, v_128);
+            __m128i s3 = bilerp_rgba_u16_sse2(rb0, rb1, rx0, rx1, rwx, v_iwyb, v_wyb, v_zero, v_128);
+            __m128i avg = _mm_srli_epi16(
+                _mm_add_epi16(_mm_add_epi16(_mm_add_epi16(s0, s1), _mm_add_epi16(s2, s3)), v_two),
+                2
+            );
+            uint32_t packed = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(avg, v_zero)) | 0xFF000000u;
+            memcpy(out, &packed, 4);
+        }
+#else
         for (int32_t x = x_start; x < x_end; x++, fx_fp += dfx_fp, out += 4) {
             int32_t cfp = (int32_t)fx_fp;
             if (cfp < safe_lo) cfp = safe_lo;
@@ -875,6 +985,7 @@ static void render_card_interior_span(
             }
             out[3] = 255;
         }
+#endif
         return;
     }
 
@@ -1128,10 +1239,17 @@ typedef struct {
     int bbox_x0, bbox_x1, bbox_y0, bbox_y1;
     float cos_a, sin_a;
     float inv_w, inv_h;
+    int blur_active;
 } CapCursorPrep;
+
+static inline float interleaved_noise_f32(float px, float py) {
+    float v = sinf(px * 12.9898f + py * 78.233f) * 43758.5453f;
+    return v - floorf(v);
+}
 
 static void cursor_prepare(CapCursorPrep *prep, const CapFastCursor *cursor, uint32_t out_w, uint32_t out_h) {
     prep->cursor = cursor;
+    prep->blur_active = 0;
     if (!cursor || !cursor->active || cursor->width == 0 || cursor->height == 0 ||
         cursor->position_size[2] <= 0.0f || cursor->position_size[3] <= 0.0f ||
         cursor->opacity <= 0.0001f) {
@@ -1149,9 +1267,17 @@ static void cursor_prepare(CapCursorPrep *prep, const CapFastCursor *cursor, uin
     prep->inv_w = 1.0f / sw;
     prep->inv_h = 1.0f / sh;
 
+    float bu = cursor->blur_uv[0];
+    float bv = cursor->blur_uv[1];
+    prep->blur_active = (bu * bu + bv * bv) >= (0.005f * 0.005f);
+    float u_min = fminf(0.0f, -bu);
+    float v_min = fminf(0.0f, -bv);
+    float u_max = 1.0f + fmaxf(0.0f, -bu);
+    float v_max = 1.0f + fmaxf(0.0f, -bv);
+
     float min_x = 1e30f, max_x = -1e30f, min_y = 1e30f, max_y = -1e30f;
-    const float u_c[4] = {0.0f, 1.0f, 0.0f, 1.0f};
-    const float v_c[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    const float u_c[4] = {u_min, u_max, u_min, u_max};
+    const float v_c[4] = {v_min, v_min, v_max, v_max};
     for (int i = 0; i < 4; i++) {
         float rx = u_c[i] * c + v_c[i] * s;
         float ry = u_c[i] * s - v_c[i] * c;
@@ -1166,6 +1292,44 @@ static void cursor_prepare(CapCursorPrep *prep, const CapFastCursor *cursor, uin
     prep->bbox_x1 = clamp_i32((int32_t)ceilf(max_x) + 1, 0, (int32_t)out_w);
     prep->bbox_y0 = clamp_i32((int32_t)floorf(min_y) - 1, 0, (int32_t)out_h);
     prep->bbox_y1 = clamp_i32((int32_t)ceilf(max_y) + 1, 0, (int32_t)out_h);
+}
+
+static inline void sample_cursor_rgba(
+    const CapFastCursor *cur,
+    int32_t max_x,
+    int32_t max_y,
+    float u,
+    float v,
+    float out_rgba[4]
+) {
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) {
+        out_rgba[0] = out_rgba[1] = out_rgba[2] = out_rgba[3] = 0.0f;
+        return;
+    }
+    float fx = clampf(u * (float)cur->width - 0.5f, 0.0f, (float)max_x);
+    float fy = clampf(v * (float)cur->height - 0.5f, 0.0f, (float)max_y);
+    int32_t ix0 = (int32_t)fx;
+    int32_t iy0 = (int32_t)fy;
+    int32_t ix1 = (ix0 < max_x) ? (ix0 + 1) : max_x;
+    int32_t iy1 = (iy0 < max_y) ? (iy0 + 1) : max_y;
+    float wx = fx - (float)ix0;
+    float wy = fy - (float)iy0;
+    float iwx = 1.0f - wx;
+    float iwy = 1.0f - wy;
+
+    const uint8_t *p00 = cur->rgba + ((size_t)iy0 * cur->width + (size_t)ix0) * 4;
+    const uint8_t *p10 = cur->rgba + ((size_t)iy0 * cur->width + (size_t)ix1) * 4;
+    const uint8_t *p01 = cur->rgba + ((size_t)iy1 * cur->width + (size_t)ix0) * 4;
+    const uint8_t *p11 = cur->rgba + ((size_t)iy1 * cur->width + (size_t)ix1) * 4;
+
+    float w00 = iwx * iwy;
+    float w10 = wx * iwy;
+    float w01 = iwx * wy;
+    float w11 = wx * wy;
+    out_rgba[0] = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+    out_rgba[1] = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+    out_rgba[2] = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+    out_rgba[3] = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
 }
 
 static void composite_cursor_row(const CapCursorPrep *prep, int32_t y, uint8_t *dst_row) {
@@ -1192,39 +1356,63 @@ static void composite_cursor_row(const CapCursorPrep *prep, int32_t y, uint8_t *
         float dx = (px - cur->position_size[0]) * prep->inv_w;
         float u = dx * prep->cos_a - dy * prep->sin_a;
         float v = dx * prep->sin_a + dy * prep->cos_a;
-        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
 
-        float fx = clampf(u * (float)cur->width - 0.5f, 0.0f, (float)max_x);
-        float fy = clampf(v * (float)cur->height - 0.5f, 0.0f, (float)max_y);
-        int32_t ix0 = (int32_t)fx;
-        int32_t iy0 = (int32_t)fy;
-        int32_t ix1 = (ix0 < max_x) ? (ix0 + 1) : max_x;
-        int32_t iy1 = (iy0 < max_y) ? (iy0 + 1) : max_y;
-        float wx = fx - (float)ix0;
-        float wy = fy - (float)iy0;
-        float iwx = 1.0f - wx;
-        float iwy = 1.0f - wy;
+        float rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (!prep->blur_active) {
+            sample_cursor_rgba(cur, max_x, max_y, u, v, rgba);
+        } else if (cur->path_kernel) {
+            float phase = interleaved_noise_f32(px + 13.0f, py + 5.0f);
+            float tap[4];
+            for (int i = 0; i < 20; i++) {
+                float t = ((float)i + phase) * (1.0f / 20.0f);
+                sample_cursor_rgba(
+                    cur, max_x, max_y,
+                    u + cur->blur_uv[0] * t,
+                    v + cur->blur_uv[1] * t,
+                    tap
+                );
+                rgba[0] += tap[0];
+                rgba[1] += tap[1];
+                rgba[2] += tap[2];
+                rgba[3] += tap[3];
+            }
+            rgba[0] *= (1.0f / 20.0f);
+            rgba[1] *= (1.0f / 20.0f);
+            rgba[2] *= (1.0f / 20.0f);
+            rgba[3] *= (1.0f / 20.0f);
+        } else {
+            float tap[4];
+            sample_cursor_rgba(cur, max_x, max_y, u, v, tap);
+            rgba[0] = tap[0] * 2.0f;
+            rgba[1] = tap[1] * 2.0f;
+            rgba[2] = tap[2] * 2.0f;
+            rgba[3] = tap[3] * 2.0f;
+            for (int i = 1; i < 20; i++) {
+                float t = (float)i * (1.0f / 20.0f);
+                sample_cursor_rgba(
+                    cur, max_x, max_y,
+                    u + cur->blur_uv[0] * t,
+                    v + cur->blur_uv[1] * t,
+                    tap
+                );
+                rgba[0] += tap[0];
+                rgba[1] += tap[1];
+                rgba[2] += tap[2];
+                rgba[3] += tap[3];
+            }
+            rgba[0] *= (1.0f / 21.0f);
+            rgba[1] *= (1.0f / 21.0f);
+            rgba[2] *= (1.0f / 21.0f);
+            rgba[3] *= (1.0f / 21.0f);
+        }
 
-        const uint8_t *p00 = cur->rgba + ((size_t)iy0 * cur->width + (size_t)ix0) * 4;
-        const uint8_t *p10 = cur->rgba + ((size_t)iy0 * cur->width + (size_t)ix1) * 4;
-        const uint8_t *p01 = cur->rgba + ((size_t)iy1 * cur->width + (size_t)ix0) * 4;
-        const uint8_t *p11 = cur->rgba + ((size_t)iy1 * cur->width + (size_t)ix1) * 4;
-
-        float w00 = iwx * iwy;
-        float w10 = wx * iwy;
-        float w01 = iwx * wy;
-        float w11 = wx * wy;
         float scale = mask * cur->opacity;
-        float sr = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * scale;
-        float sg = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * scale;
-        float sb = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * scale;
-        float sa = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) * (scale * (1.0f / 255.0f));
+        float sa = rgba[3] * (scale * (1.0f / 255.0f));
         if (sa <= 0.0001f) continue;
-
         float keep = 1.0f - sa;
-        out[0] = clamp_u8_i32((int32_t)(sr + (float)out[0] * keep + 0.5f));
-        out[1] = clamp_u8_i32((int32_t)(sg + (float)out[1] * keep + 0.5f));
-        out[2] = clamp_u8_i32((int32_t)(sb + (float)out[2] * keep + 0.5f));
+        out[0] = clamp_u8_i32((int32_t)(rgba[0] * scale + (float)out[0] * keep + 0.5f));
+        out[1] = clamp_u8_i32((int32_t)(rgba[1] * scale + (float)out[1] * keep + 0.5f));
+        out[2] = clamp_u8_i32((int32_t)(rgba[2] * scale + (float)out[2] * keep + 0.5f));
     }
 }
 
