@@ -13,7 +13,7 @@ fn main() {
         for elapsed in &mut samples {
             let start = Instant::now();
             for _ in 0..5000 {
-                black_box(find_meeting_link(black_box(text)));
+                let _ = black_box(find_meeting_link(black_box(text)));
             }
             *elapsed = start.elapsed();
         }
