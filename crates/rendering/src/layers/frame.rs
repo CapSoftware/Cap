@@ -159,6 +159,10 @@ impl FrameLayer {
         self.ready
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.ready = false;
+    }
+
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         if !self.ready {
             return;

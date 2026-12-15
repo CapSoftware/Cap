@@ -632,6 +632,11 @@ impl ImageLayer {
         !self.draws.is_empty()
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.draws.clear();
+        self.draw_tracks.clear();
+    }
+
     pub fn has_track(&self, track: u32) -> bool {
         self.draw_tracks.contains(&track)
     }

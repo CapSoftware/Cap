@@ -57,6 +57,25 @@ enum {
     CAP_SAMPLE_SHRINK_RING = 3
 };
 
+enum {
+    CAP_MAX_CLICK_RIPPLES = 6
+};
+
+typedef struct {
+    float position_size[4];
+    float screen_bounds[4];
+    float color[4];
+    float progress;
+    float opacity;
+    float quad_extent;
+    float _pad;
+} CapFastRipple;
+
+typedef struct {
+    uint32_t count;
+    CapFastRipple items[CAP_MAX_CLICK_RIPPLES];
+} CapFastRipples;
+
 typedef struct {
     uint32_t mode;
     uint8_t solid_rgba[4];
@@ -621,7 +640,9 @@ typedef struct {
     float max_corner_r;
     int bbox_x0, bbox_x1, bbox_y0, bbox_y1;
     int inner_y0, inner_y1;
+    int blur_ix0, blur_ix1, blur_iy0, blur_iy1;
     int can_have_row_interior;
+    int can_have_blur_interior;
     int is_full_canvas_opaque;
     int is_unit_copy;
 } CapCardPrep;
@@ -722,6 +743,20 @@ static void card_prepare(CapCardPrep *prep, const CapFastCard *card, uint32_t ou
     float blur_strength = card->motion_blur_params[1];
     prep->blur_active = (blur_mode >= 0.5f && blur_strength >= 0.001f);
     prep->blur_is_zoom = (blur_mode >= 1.5f);
+    if (prep->blur_active) {
+        if (!prep->blur_is_zoom) {
+            float mx = card->motion_blur_vector[0] * card->target_size[0];
+            float my = card->motion_blur_vector[1] * card->target_size[1];
+            if (mx * mx + my * my < 0.35f * 0.35f) {
+                prep->blur_active = 0;
+            }
+        } else {
+            float z_amt = fminf(fabsf(card->motion_blur_params[2]), 1.0f);
+            if (z_amt < 1e-4f) {
+                prep->blur_active = 0;
+            }
+        }
+    }
     prep->blur_path_kernel = (prep->blur_active && card->motion_blur_kernel >= 0.5f);
     if (prep->blur_active) {
         if (!prep->blur_is_zoom) {
@@ -762,8 +797,8 @@ static void card_prepare(CapCardPrep *prep, const CapFastCard *card, uint32_t ou
         (card->opacity >= 0.9999f) &&
         (card->rounding_px <= 0.0f) &&
         (card->border_enabled <= 0.0f) &&
-        (tx0 <= 0.0f) && (ty0 <= 0.0f) &&
-        (tx1 >= (float)out_w) && (ty1 >= (float)out_h);
+        (tx0 <= -2.0f) && (ty0 <= -2.0f) &&
+        (tx1 >= (float)out_w + 2.0f) && (ty1 >= (float)out_h + 2.0f);
     prep->is_full_canvas_opaque = full_canvas;
 
     float margin = 2.0f + ((card->border_enabled > 0.0f) ? card->border_width : 0.0f);
@@ -777,6 +812,39 @@ static void card_prepare(CapCardPrep *prep, const CapFastCard *card, uint32_t ou
          (prep->max_corner_r <= fminf(prep->half_w, prep->half_h) + 0.01f) &&
          (prep->half_w > margin) &&
          (prep->half_h > margin));
+
+    prep->can_have_blur_interior = 0;
+    prep->blur_ix0 = prep->blur_ix1 = prep->blur_iy0 = prep->blur_iy1 = 0;
+    if (prep->blur_active && card->opacity >= 0.9999f && card->border_enabled <= 0.0f) {
+        float bpad = prep->max_corner_r + 2.0f;
+        float lx, rx, ty_in, by_in;
+        if (!prep->blur_is_zoom) {
+            float rpx = card->motion_blur_vector[0] * card->target_size[0];
+            float rpy = card->motion_blur_vector[1] * card->target_size[1];
+            lx = tx0 + bpad + fmaxf(0.0f, -rpx);
+            rx = tx1 - bpad - fmaxf(0.0f, rpx);
+            ty_in = ty0 + bpad + fmaxf(0.0f, -rpy);
+            by_in = ty1 - bpad - fmaxf(0.0f, rpy);
+        } else {
+            float rx_max = 0.10f * card->target_size[0];
+            float ry_max = 0.10f * card->target_size[1];
+            lx = tx0 + bpad + rx_max;
+            rx = tx1 - bpad - rx_max;
+            ty_in = ty0 + bpad + ry_max;
+            by_in = ty1 - bpad - ry_max;
+        }
+        int32_t bix0 = clamp_i32((int32_t)ceilf(lx), prep->bbox_x0, prep->bbox_x1);
+        int32_t bix1 = clamp_i32((int32_t)floorf(rx), bix0, prep->bbox_x1);
+        int32_t biy0 = clamp_i32((int32_t)ceilf(ty_in), prep->bbox_y0, prep->bbox_y1);
+        int32_t biy1 = clamp_i32((int32_t)floorf(by_in), biy0, prep->bbox_y1);
+        if (bix1 > bix0 && biy1 > biy0) {
+            prep->blur_ix0 = bix0;
+            prep->blur_ix1 = bix1;
+            prep->blur_iy0 = biy0;
+            prep->blur_iy1 = biy1;
+            prep->can_have_blur_interior = 1;
+        }
+    }
 
     prep->is_unit_copy =
         (prep->sample_mode == CAP_SAMPLE_BILINEAR) &&
@@ -867,6 +935,34 @@ static inline float sdf_rounded_rect(float px, float py, float bx, float by, flo
 
 static inline float coverage_from_dist(float dist, float aa) {
     return clampf(1.0f - smoothstep_f32(-aa, aa, dist), 0.0f, 1.0f);
+}
+
+static inline float rounded_rect_coverage_quad(
+    int32_t x,
+    int32_t y,
+    float px,
+    float py,
+    float bx,
+    float by,
+    float r,
+    float rounding_type,
+    float dist
+) {
+    if (dist <= -1.5f) return 1.0f;
+    if (dist >= 1.5f) return 0.0f;
+    float px_peer = (x & 1) ? (px - 1.0f) : (px + 1.0f);
+    float py_peer = (y & 1) ? (py - 1.0f) : (py + 1.0f);
+    float dx = sdf_rounded_rect(px_peer, py, bx, by, r, rounding_type) - dist;
+    float dy = sdf_rounded_rect(px, py_peer, bx, by, r, rounding_type) - dist;
+    float aa = fmaxf(fabsf(dx) + fabsf(dy), 1.0f);
+    if (dist <= -aa) return 1.0f;
+    if (dist >= aa) return 0.0f;
+    float cov = 0.0f;
+    cov += coverage_from_dist(sdf_rounded_rect(px - 0.25f, py - 0.25f, bx, by, r, rounding_type), aa);
+    cov += coverage_from_dist(sdf_rounded_rect(px + 0.25f, py - 0.25f, bx, by, r, rounding_type), aa);
+    cov += coverage_from_dist(sdf_rounded_rect(px - 0.25f, py + 0.25f, bx, by, r, rounding_type), aa);
+    cov += coverage_from_dist(sdf_rounded_rect(px + 0.25f, py + 0.25f, bx, by, r, rounding_type), aa);
+    return cov * 0.25f;
 }
 
 static inline float rounded_rect_coverage_fast(
@@ -1573,12 +1669,13 @@ static void composite_card_edge_span(
                 out[0] = (uint8_t)((float)out[0] * keep + 0.5f);
                 out[1] = (uint8_t)((float)out[1] * keep + 0.5f);
                 out[2] = (uint8_t)((float)out[2] * keep + 0.5f);
+                out[3] = clamp_u8_i32((int32_t)(sa * 255.0f + (float)out[3] * keep + 0.5f));
             }
             continue;
         }
 
-        float shape_cov = rounded_rect_coverage_fast(
-            px, py, prep->half_w, prep->half_h, r, card->rounding_type, dist
+        float shape_cov = rounded_rect_coverage_quad(
+            x, y, px, py, prep->half_w, prep->half_h, r, card->rounding_type, dist
         );
 
         if (card->border_enabled > 0.0f) {
@@ -1589,8 +1686,8 @@ static void composite_card_edge_span(
                 r + card->border_width,
                 card->rounding_type
             );
-            float outer_cov = rounded_rect_coverage_fast(
-                px, py,
+            float outer_cov = rounded_rect_coverage_quad(
+                x, y, px, py,
                 prep->half_w + card->border_width,
                 prep->half_h + card->border_width,
                 r + card->border_width,
@@ -1607,7 +1704,7 @@ static void composite_card_edge_span(
                 out[0] = clamp_u8_i32((int32_t)(br + (float)out[0] * dst_keep + 0.5f));
                 out[1] = clamp_u8_i32((int32_t)(bg + (float)out[1] * dst_keep + 0.5f));
                 out[2] = clamp_u8_i32((int32_t)(bb + (float)out[2] * dst_keep + 0.5f));
-                out[3] = 255;
+                out[3] = clamp_u8_i32((int32_t)((fa + (1.0f - fa) * sa) * 255.0f + (float)out[3] * dst_keep + 0.5f));
                 continue;
             }
         }
@@ -1619,6 +1716,7 @@ static void composite_card_edge_span(
                     out[0] = (uint8_t)((float)out[0] * keep + 0.5f);
                     out[1] = (uint8_t)((float)out[1] * keep + 0.5f);
                     out[2] = (uint8_t)((float)out[2] * keep + 0.5f);
+                    out[3] = clamp_u8_i32((int32_t)(sa * 255.0f + (float)out[3] * keep + 0.5f));
                 }
                 continue;
             }
@@ -1630,12 +1728,19 @@ static void composite_card_edge_span(
                 out[1] = sample_rgb[1];
                 out[2] = sample_rgb[2];
                 out[3] = 255;
+            } else if (sa <= 0.0001f) {
+                int32_t a8 = clamp_i32((int32_t)(fa * 255.0f + 0.5f), 0, 255);
+                int32_t inv_a8 = 255 - a8;
+                out[0] = (uint8_t)(((int32_t)sample_rgb[0] * a8 + (int32_t)out[0] * inv_a8 + 127) / 255);
+                out[1] = (uint8_t)(((int32_t)sample_rgb[1] * a8 + (int32_t)out[1] * inv_a8 + 127) / 255);
+                out[2] = (uint8_t)(((int32_t)sample_rgb[2] * a8 + (int32_t)out[2] * inv_a8 + 127) / 255);
+                out[3] = (uint8_t)clamp_i32(a8 + (((int32_t)out[3] * inv_a8 + 127) / 255), 0, 255);
             } else {
                 float dst_keep = (1.0f - fa) * (1.0f - sa);
                 out[0] = clamp_u8_i32((int32_t)((float)sample_rgb[0] * fa + (float)out[0] * dst_keep + 0.5f));
                 out[1] = clamp_u8_i32((int32_t)((float)sample_rgb[1] * fa + (float)out[1] * dst_keep + 0.5f));
                 out[2] = clamp_u8_i32((int32_t)((float)sample_rgb[2] * fa + (float)out[2] * dst_keep + 0.5f));
-                out[3] = 255;
+                out[3] = clamp_u8_i32((int32_t)((fa + (1.0f - fa) * sa) * 255.0f + (float)out[3] * dst_keep + 0.5f));
             }
             continue;
         }
@@ -1646,12 +1751,12 @@ static void composite_card_edge_span(
         if (!prep->blur_is_zoom) {
             ray_u = card->motion_blur_vector[0];
             ray_v = card->motion_blur_vector[1];
-            do_blur = (hypotf(ray_u, ray_v) >= 1e-5f);
+            do_blur = (ray_u * ray_u + ray_v * ray_v >= 1e-10f);
         } else {
             float z_amt = card->motion_blur_params[2];
             float du = card->motion_blur_zoom_center[0] - u;
             float dv = card->motion_blur_zoom_center[1] - v;
-            float cdist = hypotf(du, dv);
+            float cdist = sqrtf(du * du + dv * dv);
             if (cdist >= 1e-4f && z_amt >= 1e-4f) {
                 float rlen = fminf(cdist * fminf(z_amt, 1.0f), 0.10f);
                 float rsign = (card->motion_blur_params[3] > 0.5f) ? -1.0f : 1.0f;
@@ -1662,6 +1767,16 @@ static void composite_card_edge_span(
             }
         }
 
+        float smear_px = do_blur
+            ? sqrtf(
+                (ray_u * card->target_size[0]) * (ray_u * card->target_size[0]) +
+                (ray_v * card->target_size[1]) * (ray_v * card->target_size[1])
+              )
+            : 0.0f;
+        if (smear_px < 0.35f) {
+            do_blur = 0;
+        }
+
         if (!do_blur) {
             if (shape_cov <= 0.001f) {
                 if (sa > 0.0001f) {
@@ -1669,6 +1784,7 @@ static void composite_card_edge_span(
                     out[0] = (uint8_t)((float)out[0] * keep + 0.5f);
                     out[1] = (uint8_t)((float)out[1] * keep + 0.5f);
                     out[2] = (uint8_t)((float)out[2] * keep + 0.5f);
+                    out[3] = clamp_u8_i32((int32_t)(sa * 255.0f + (float)out[3] * keep + 0.5f));
                 }
                 continue;
             }
@@ -1679,7 +1795,7 @@ static void composite_card_edge_span(
             out[0] = clamp_u8_i32((int32_t)((float)sample_rgb[0] * fa + (float)out[0] * dst_keep + 0.5f));
             out[1] = clamp_u8_i32((int32_t)((float)sample_rgb[1] * fa + (float)out[1] * dst_keep + 0.5f));
             out[2] = clamp_u8_i32((int32_t)((float)sample_rgb[2] * fa + (float)out[2] * dst_keep + 0.5f));
-            out[3] = 255;
+            out[3] = clamp_u8_i32((int32_t)((fa + (1.0f - fa) * sa) * 255.0f + (float)out[3] * dst_keep + 0.5f));
             continue;
         }
 
@@ -1692,8 +1808,10 @@ static void composite_card_edge_span(
             : (u_lo >= inner_u_margin && u_hi <= 1.0f - inner_u_margin &&
                v_lo >= inner_v_margin && v_hi <= 1.0f - inner_v_margin);
 
-        float smear_px = hypotf(ray_u * card->target_size[0], ray_v * card->target_size[1]);
-        int fast_bilerp = (prep->sample_mode == CAP_SAMPLE_BOX4 && smear_px >= 3.0f);
+        int fast_bilerp =
+            (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
+            (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
+            (smear_px >= 2.0f);
 
         float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f;
         float alpha_sum = 0.0f;
@@ -1844,6 +1962,7 @@ static void composite_card_edge_span(
                 out[0] = (uint8_t)((float)out[0] * keep + 0.5f);
                 out[1] = (uint8_t)((float)out[1] * keep + 0.5f);
                 out[2] = (uint8_t)((float)out[2] * keep + 0.5f);
+                out[3] = clamp_u8_i32((int32_t)(sa * 255.0f + (float)out[3] * keep + 0.5f));
             }
             continue;
         }
@@ -1854,6 +1973,7 @@ static void composite_card_edge_span(
                 out[0] = (uint8_t)((float)out[0] * keep + 0.5f);
                 out[1] = (uint8_t)((float)out[1] * keep + 0.5f);
                 out[2] = (uint8_t)((float)out[2] * keep + 0.5f);
+                out[3] = clamp_u8_i32((int32_t)(sa * 255.0f + (float)out[3] * keep + 0.5f));
             }
             continue;
         }
@@ -1871,6 +1991,303 @@ static void composite_card_edge_span(
             out[0] = clamp_u8_i32((int32_t)(sr * out_alpha + (float)out[0] * dst_keep + 0.5f));
             out[1] = clamp_u8_i32((int32_t)(sg * out_alpha + (float)out[1] * dst_keep + 0.5f));
             out[2] = clamp_u8_i32((int32_t)(sb * out_alpha + (float)out[2] * dst_keep + 0.5f));
+            out[3] = clamp_u8_i32((int32_t)((out_alpha + (1.0f - out_alpha) * sa) * 255.0f + (float)out[3] * dst_keep + 0.5f));
+        }
+    }
+}
+
+static void render_card_blur_interior_span(
+    const CapCardPrep *prep,
+    CapRowCache *cache,
+    int32_t y,
+    int32_t x_start,
+    int32_t x_end,
+    uint8_t *dst_row
+) {
+    const CapFastCard *card = prep->card;
+    const float py_abs = (float)y + 0.5f;
+    const float v = (py_abs - card->target_bounds[1]) * prep->inv_th;
+    uint8_t *out = dst_row + (size_t)x_start * 4;
+#if CAP_X86_64
+    const int32_t max_x = (int32_t)card->src_w - 1;
+    const int32_t max_y = (int32_t)card->src_h - 1;
+    const int mirror = (card->mirror_x != 0.0f);
+#endif
+
+    if (!prep->blur_is_zoom) {
+        const float ray_u = card->motion_blur_vector[0];
+        const float ray_v = card->motion_blur_vector[1];
+        const float smear_px = sqrtf(
+            (ray_u * card->target_size[0]) * (ray_u * card->target_size[0]) +
+            (ray_v * card->target_size[1]) * (ray_v * card->target_size[1])
+        );
+        const int fast_bilerp =
+            (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
+            (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
+            (smear_px >= 2.0f);
+
+#if CAP_X86_64
+        if (fast_bilerp) {
+            const __m128i v_zero = _mm_setzero_si128();
+            const __m128i v_128 = _mm_set1_epi16(128);
+            const float u0_raw = ((float)x_start + 0.5f - card->target_bounds[0]) * prep->inv_tw;
+            const float u0 = mirror ? (1.0f - u0_raw) : u0_raw;
+            const float du = mirror ? -prep->inv_tw : prep->inv_tw;
+            const float s_ray_u = mirror ? -ray_u : ray_u;
+
+            if (!prep->blur_path_kernel) {
+                int32_t ty0[20], ty1[20], twy[20];
+                int32_t min_y = max_y, max_y_used = 0;
+                for (int i = 0; i < 20; i++) {
+                    float t = (float)i * 0.05f;
+                    float sy = clampf((v + ray_v * t) * prep->crop_h + prep->crop_y0, prep->safe_min_y, prep->safe_max_y);
+                    float fy = clampf(sy - 0.5f, 0.0f, (float)max_y);
+                    int32_t iy0 = (int32_t)fy;
+                    int32_t iy1 = (iy0 < max_y) ? (iy0 + 1) : max_y;
+                    ty0[i] = iy0;
+                    ty1[i] = iy1;
+                    twy[i] = (int32_t)((fy - (float)iy0) * 256.0f + 0.5f);
+                    if (iy0 < min_y) min_y = iy0;
+                    if (iy1 > max_y_used) max_y_used = iy1;
+                }
+                const int can_pin = (card->format == CAP_SRC_RGBA) || ((max_y_used - min_y + 1) <= CAP_RING_ROWS);
+                if (can_pin) {
+                    const uint8_t *r0[20];
+                    const uint8_t *r1[20];
+                    for (int i = 0; i < 20; i++) {
+                        r0[i] = row_cache_get(cache, ty0[i]);
+                        r1[i] = (ty1[i] == ty0[i]) ? r0[i] : row_cache_get(cache, ty1[i]);
+                    }
+                    int32_t safe_lo = (int32_t)lrintf(clampf(prep->safe_min_x - 0.5f, 0.0f, (float)max_x) * 65536.0f);
+                    int32_t safe_hi = (int32_t)lrintf(clampf(prep->safe_max_x - 0.5f, 0.0f, (float)max_x) * 65536.0f);
+                    int64_t fx_fp = (int64_t)llround((double)(u0 * prep->crop_w + prep->crop_x0 - 0.5f) * 65536.0);
+                    int64_t dfx_fp = (int64_t)llround((double)(du * prep->crop_w) * 65536.0);
+                    int64_t dx_fp[20];
+                    for (int i = 0; i < 20; i++) {
+                        dx_fp[i] = (int64_t)llround((double)(s_ray_u * ((float)i * 0.05f) * prep->crop_w) * 65536.0);
+                    }
+                    const __m128i v_10 = _mm_set1_epi16(10);
+                    const __m128i v_rcp21 = _mm_set1_epi16(3121);
+                    for (int32_t x = x_start; x < x_end; x++, fx_fp += dfx_fp, out += 4) {
+                        __m128i acc = _mm_setzero_si128();
+                        for (int i = 0; i < 20; i++) {
+                            int64_t tfp64 = fx_fp + dx_fp[i];
+                            if (tfp64 < safe_lo) tfp64 = safe_lo;
+                            if (tfp64 > safe_hi) tfp64 = safe_hi;
+                            int32_t tfp = (int32_t)tfp64;
+                            int32_t ix0 = tfp >> 16;
+                            int32_t wx = (tfp >> 8) & 0xFF;
+                            int32_t w_y = twy[i];
+                            __m128i px16;
+                            if (w_y <= 0 || ty1[i] == ty0[i]) {
+                                px16 = lerp1d_rgba_u16_sse2(r0[i], ix0, max_x, wx, v_zero, v_128);
+                            } else if (w_y >= 256) {
+                                px16 = lerp1d_rgba_u16_sse2(r1[i], ix0, max_x, wx, v_zero, v_128);
+                            } else {
+                                __m128i top = lerp1d_rgba_u16_sse2(r0[i], ix0, max_x, wx, v_zero, v_128);
+                                __m128i bot = lerp1d_rgba_u16_sse2(r1[i], ix0, max_x, wx, v_zero, v_128);
+                                __m128i v_wy = _mm_set1_epi16((int16_t)w_y);
+                                __m128i v_iwy = _mm_set1_epi16((int16_t)(256 - w_y));
+                                px16 = _mm_srli_epi16(
+                                    _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(top, v_iwy), _mm_mullo_epi16(bot, v_wy)), v_128),
+                                    8
+                                );
+                            }
+                            acc = _mm_add_epi16(acc, (i == 0) ? _mm_slli_epi16(px16, 1) : px16);
+                        }
+                        __m128i res = _mm_mulhi_epu16(_mm_add_epi16(acc, v_10), v_rcp21);
+                        uint32_t packed = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(res, v_zero)) | 0xFF000000u;
+                        memcpy(out, &packed, 4);
+                    }
+                    return;
+                }
+            }
+
+            const float rsx = s_ray_u * prep->crop_w;
+            const float rsy = ray_v * prep->crop_h;
+            const float sy_base = v * prep->crop_h + prep->crop_y0;
+            const float dsx_x = du * prep->crop_w;
+            float sx_base = u0 * prep->crop_w + prep->crop_x0;
+            const __m128i v_10 = _mm_set1_epi16(10);
+            const __m128i v_rcp = _mm_set1_epi16(prep->blur_path_kernel ? 3277 : 3121);
+            for (int32_t x = x_start; x < x_end; x++, sx_base += dsx_x, out += 4) {
+                float phase = prep->blur_path_kernel ? interleaved_noise_f32((float)x + 0.5f, py_abs) : 0.0f;
+                __m128i acc = _mm_setzero_si128();
+                for (int i = 0; i < 20; i++) {
+                    float t = ((float)i + phase) * 0.05f;
+                    float sx = clampf(sx_base + rsx * t, prep->safe_min_x, prep->safe_max_x);
+                    float sy = clampf(sy_base + rsy * t, prep->safe_min_y, prep->safe_max_y);
+                    __m128i px16 = sample_bilinear_u16_sse2(cache, sx, sy, v_zero, v_128);
+                    acc = _mm_add_epi16(acc, (!prep->blur_path_kernel && i == 0) ? _mm_slli_epi16(px16, 1) : px16);
+                }
+                __m128i res = _mm_mulhi_epu16(_mm_add_epi16(acc, v_10), v_rcp);
+                uint32_t packed = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(res, v_zero)) | 0xFF000000u;
+                memcpy(out, &packed, 4);
+            }
+            return;
+        }
+#endif
+
+        float u = ((float)x_start + 0.5f - card->target_bounds[0]) * prep->inv_tw;
+        for (int32_t x = x_start; x < x_end; x++, u += prep->inv_tw, out += 4) {
+            int32_t sr = 0, sg = 0, sb = 0;
+            if (prep->blur_path_kernel) {
+                float phase = interleaved_noise_f32((float)x + 0.5f, py_abs);
+                for (int i = 0; i < 20; i++) {
+                    float t = ((float)i + phase) * 0.05f;
+                    uint8_t rgb[3];
+                    sample_card_blur_tap(prep, cache, u + ray_u * t, v + ray_v * t, fast_bilerp, rgb);
+                    sr += rgb[0];
+                    sg += rgb[1];
+                    sb += rgb[2];
+                }
+                out[0] = (uint8_t)((sr + 10) / 20);
+                out[1] = (uint8_t)((sg + 10) / 20);
+                out[2] = (uint8_t)((sb + 10) / 20);
+                out[3] = 255;
+            } else {
+                for (int i = 0; i < 20; i++) {
+                    float t = (float)i * 0.05f;
+                    uint8_t rgb[3];
+                    sample_card_blur_tap(prep, cache, u + ray_u * t, v + ray_v * t, fast_bilerp, rgb);
+                    int32_t w = (i == 0) ? 2 : 1;
+                    sr += rgb[0] * w;
+                    sg += rgb[1] * w;
+                    sb += rgb[2] * w;
+                }
+                out[0] = (uint8_t)((sr + 10) / 21);
+                out[1] = (uint8_t)((sg + 10) / 21);
+                out[2] = (uint8_t)((sb + 10) / 21);
+                out[3] = 255;
+            }
+        }
+        return;
+    }
+
+    /* Radial zoom blur interior span */
+    const float z_amt = fminf(card->motion_blur_params[2], 1.0f);
+    const float rsign = (card->motion_blur_params[3] > 0.5f) ? -1.0f : 1.0f;
+    const float zc_u = card->motion_blur_zoom_center[0];
+    const float zc_v = card->motion_blur_zoom_center[1];
+    const float dv = zc_v - v;
+    const float dv2 = dv * dv;
+    const float tw = card->target_size[0];
+    const float th = card->target_size[1];
+    float u = ((float)x_start + 0.5f - card->target_bounds[0]) * prep->inv_tw;
+
+#if CAP_X86_64
+    const float sy_base = v * prep->crop_h + prep->crop_y0;
+    const __m128i v_zero = _mm_setzero_si128();
+    const __m128i v_128 = _mm_set1_epi16(128);
+    const __m128i v_8 = _mm_set1_epi16(8);
+#endif
+    for (int32_t x = x_start; x < x_end; x++, u += prep->inv_tw, out += 4) {
+        float du = zc_u - u;
+        float cdist = sqrtf(du * du + dv2);
+        if (cdist < 1e-4f || z_amt < 1e-4f) {
+            uint8_t rgb[3];
+            sample_card_pixel(prep, cache, u, v, rgb);
+            out[0] = rgb[0];
+            out[1] = rgb[1];
+            out[2] = rgb[2];
+            out[3] = 255;
+            continue;
+        }
+        float rlen = fminf(cdist * z_amt, 0.10f);
+        float sc = (rlen / cdist) * rsign;
+        float ray_u = du * sc;
+        float ray_v = dv * sc;
+        float smear_sq = (ray_u * tw) * (ray_u * tw) + (ray_v * th) * (ray_v * th);
+        if (smear_sq < 0.35f * 0.35f) {
+            uint8_t rgb[3];
+            sample_card_pixel(prep, cache, u, v, rgb);
+            out[0] = rgb[0];
+            out[1] = rgb[1];
+            out[2] = rgb[2];
+            out[3] = 255;
+            continue;
+        }
+
+        const int fast_bilerp =
+            (prep->sample_mode == CAP_SAMPLE_BILINEAR) ||
+            (prep->sample_mode == CAP_SAMPLE_UPSCALE) ||
+            (smear_sq >= 4.0f);
+        float dither = interleaved_noise_f32((float)x + 0.5f, py_abs);
+#if CAP_X86_64
+        if (fast_bilerp) {
+            float su0 = mirror ? (1.0f - u) : u;
+            float sru = mirror ? -ray_u : ray_u;
+            float sx_base = su0 * prep->crop_w + prep->crop_x0;
+            float rsx = sru * prep->crop_w;
+            float rsy = ray_v * prep->crop_h;
+            if (prep->blur_path_kernel) {
+                __m128i acc = _mm_setzero_si128();
+                for (int i = 0; i < 16; i++) {
+                    float t = ((float)i + dither) * (1.0f / 16.0f);
+                    float sx = clampf(sx_base + rsx * t, prep->safe_min_x, prep->safe_max_x);
+                    float sy = clampf(sy_base + rsy * t, prep->safe_min_y, prep->safe_max_y);
+                    acc = _mm_add_epi16(acc, sample_bilinear_u16_sse2(cache, sx, sy, v_zero, v_128));
+                }
+                __m128i res = _mm_srli_epi16(_mm_add_epi16(acc, v_8), 4);
+                uint32_t packed = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(res, v_zero)) | 0xFF000000u;
+                memcpy(out, &packed, 4);
+            } else {
+                __m128i acc32 = _mm_setzero_si128();
+                int32_t wsum_i = 0;
+                for (int i = 0; i < 13; i++) {
+                    float t = ((float)i + dither) * (1.0f / 13.0f);
+                    int32_t wi = (int32_t)(4.0f * (t - t * t) * 256.0f + 0.5f);
+                    if (wi <= 0) continue;
+                    wsum_i += wi;
+                    float sx = clampf(sx_base + rsx * t, prep->safe_min_x, prep->safe_max_x);
+                    float sy = clampf(sy_base + rsy * t, prep->safe_min_y, prep->safe_max_y);
+                    __m128i px16 = sample_bilinear_u16_sse2(cache, sx, sy, v_zero, v_128);
+                    __m128i prod16 = _mm_mullo_epi16(px16, _mm_set1_epi16((int16_t)wi));
+                    acc32 = _mm_add_epi32(acc32, _mm_unpacklo_epi16(prod16, v_zero));
+                }
+                if (wsum_i > 0) {
+                    int32_t lanes[4];
+                    _mm_storeu_si128((__m128i *)lanes, acc32);
+                    int32_t half = wsum_i >> 1;
+                    out[0] = (uint8_t)((lanes[0] + half) / wsum_i);
+                    out[1] = (uint8_t)((lanes[1] + half) / wsum_i);
+                    out[2] = (uint8_t)((lanes[2] + half) / wsum_i);
+                    out[3] = 255;
+                }
+            }
+            continue;
+        }
+#endif
+        if (prep->blur_path_kernel) {
+            int32_t sr = 0, sg = 0, sb = 0;
+            for (int i = 0; i < 16; i++) {
+                float t = ((float)i + dither) * (1.0f / 16.0f);
+                uint8_t rgb[3];
+                sample_card_blur_tap(prep, cache, u + ray_u * t, v + ray_v * t, fast_bilerp, rgb);
+                sr += rgb[0];
+                sg += rgb[1];
+                sb += rgb[2];
+            }
+            out[0] = (uint8_t)((sr + 8) >> 4);
+            out[1] = (uint8_t)((sg + 8) >> 4);
+            out[2] = (uint8_t)((sb + 8) >> 4);
+            out[3] = 255;
+        } else {
+            float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f, wsum = 0.0f;
+            for (int i = 0; i < 13; i++) {
+                float t = ((float)i + dither) * (1.0f / 13.0f);
+                float w = 4.0f * (t - t * t);
+                uint8_t rgb[3];
+                sample_card_blur_tap(prep, cache, u + ray_u * t, v + ray_v * t, fast_bilerp, rgb);
+                acc_r += (float)rgb[0] * w;
+                acc_g += (float)rgb[1] * w;
+                acc_b += (float)rgb[2] * w;
+                wsum += w;
+            }
+            float inv_w = 1.0f / fmaxf(wsum, 1e-4f);
+            out[0] = clamp_u8_i32((int32_t)(acc_r * inv_w + 0.5f));
+            out[1] = clamp_u8_i32((int32_t)(acc_g * inv_w + 0.5f));
+            out[2] = clamp_u8_i32((int32_t)(acc_b * inv_w + 0.5f));
             out[3] = 255;
         }
     }
@@ -1893,6 +2310,14 @@ static void composite_card_row(
         render_card_interior_span(prep, cache, y, ix0, ix1, dst_row, temp_rows, temp_stride);
         if (ix1 < prep->bbox_x1) {
             composite_card_edge_span(prep, cache, y, ix1, prep->bbox_x1, dst_row);
+        }
+    } else if (prep->can_have_blur_interior && y >= prep->blur_iy0 && y < prep->blur_iy1) {
+        if (prep->bbox_x0 < prep->blur_ix0) {
+            composite_card_edge_span(prep, cache, y, prep->bbox_x0, prep->blur_ix0, dst_row);
+        }
+        render_card_blur_interior_span(prep, cache, y, prep->blur_ix0, prep->blur_ix1, dst_row);
+        if (prep->blur_ix1 < prep->bbox_x1) {
+            composite_card_edge_span(prep, cache, y, prep->blur_ix1, prep->bbox_x1, dst_row);
         }
     } else {
         composite_card_edge_span(prep, cache, y, prep->bbox_x0, prep->bbox_x1, dst_row);
@@ -2107,6 +2532,14 @@ static inline void sample_cursor_own_blurred(
         sample_cursor_rgba(cur, max_x, max_y, u, v, out_rgba);
         return;
     }
+    float u_lo = (cur->blur_uv[0] < 0.0f) ? (u + cur->blur_uv[0]) : u;
+    float u_hi = (cur->blur_uv[0] > 0.0f) ? (u + cur->blur_uv[0]) : u;
+    float v_lo = (cur->blur_uv[1] < 0.0f) ? (v + cur->blur_uv[1]) : v;
+    float v_hi = (cur->blur_uv[1] > 0.0f) ? (v + cur->blur_uv[1]) : v;
+    if (u_hi < 0.0f || u_lo > 1.0f || v_hi < 0.0f || v_lo > 1.0f) {
+        out_rgba[0] = out_rgba[1] = out_rgba[2] = out_rgba[3] = 0.0f;
+        return;
+    }
     if (cur->path_kernel) {
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         float tap[4];
@@ -2297,6 +2730,75 @@ static void composite_cursor_row(const CapCursorPrep *prep, int32_t y, uint8_t *
         out[0] = clamp_u8_i32((int32_t)(rgba[0] * scale + (float)out[0] * keep + 0.5f));
         out[1] = clamp_u8_i32((int32_t)(rgba[1] * scale + (float)out[1] * keep + 0.5f));
         out[2] = clamp_u8_i32((int32_t)(rgba[2] * scale + (float)out[2] * keep + 0.5f));
+        out[3] = clamp_u8_i32((int32_t)(rgba[3] * scale + (float)out[3] * keep + 0.5f));
+    }
+}
+
+/* ---------------- Click ripple blending (matches click-ripple.wgsl) ---------------- */
+
+static void composite_ripples_row(
+    const CapFastRipples *ripples,
+    uint32_t out_w,
+    int32_t y,
+    uint8_t *dst_row
+) {
+    if (!ripples || ripples->count == 0) return;
+    const uint32_t count = (ripples->count < CAP_MAX_CLICK_RIPPLES)
+        ? ripples->count
+        : CAP_MAX_CLICK_RIPPLES;
+    const float py = (float)y + 0.5f;
+
+    for (uint32_t i = 0; i < count; i++) {
+        const CapFastRipple *rip = &ripples->items[i];
+        float px0 = rip->position_size[0];
+        float py0 = rip->position_size[1];
+        float rw = rip->position_size[2];
+        float rh = rip->position_size[3];
+        if (rw <= 0.0f || rh <= 0.0f || rip->opacity <= 0.0001f) continue;
+        if (py < py0 || py > py0 + rh) continue;
+
+        float sb_y = fminf(py - rip->screen_bounds[1], rip->screen_bounds[3] - py);
+        if (sb_y <= -0.5f) continue;
+
+        int32_t x0 = clamp_i32((int32_t)floorf(px0), 0, (int32_t)out_w);
+        int32_t x1 = clamp_i32((int32_t)ceilf(px0 + rw), x0, (int32_t)out_w);
+        if (x0 >= x1) continue;
+
+        float t = clampf(rip->progress, 0.0f, 1.0f);
+        float inv = 1.0f - t;
+        float radius = 1.0f - inv * inv * inv;
+        float ring_w = 0.10f + 0.06f * t;
+        float base_alpha = rip->color[3] * powf(inv, 1.5f) * rip->opacity;
+        if (base_alpha <= 0.0001f) continue;
+
+        float inv_rw = 1.0f / rw;
+        float vy = ((py - py0) / rh) - 0.5f;
+        float vy2 = vy * vy;
+        float d_scale = 2.0f * rip->quad_extent;
+        float cr = rip->color[0] * 255.0f;
+        float cg = rip->color[1] * 255.0f;
+        float cb = rip->color[2] * 255.0f;
+
+        uint8_t *out = dst_row + (size_t)x0 * 4;
+        for (int32_t x = x0; x < x1; x++, out += 4) {
+            float px = (float)x + 0.5f;
+            float sb_x = fminf(px - rip->screen_bounds[0], rip->screen_bounds[2] - px);
+            float mask = clampf(fminf(sb_x, sb_y) + 0.5f, 0.0f, 1.0f);
+            if (mask <= 0.0f) continue;
+
+            float ux = (px - px0) * inv_rw - 0.5f;
+            float d = sqrtf(ux * ux + vy2) * d_scale;
+            float ring = 1.0f - smoothstep_f32(0.0f, ring_w, fabsf(d - radius));
+            float fill = (1.0f - smoothstep_f32(radius - ring_w, radius, d)) * 0.30f;
+            float alpha = clampf(base_alpha * (ring + fill) * mask, 0.0f, 1.0f);
+            if (alpha <= 0.0001f) continue;
+
+            float keep = 1.0f - alpha;
+            out[0] = clamp_u8_i32((int32_t)(cr * alpha + (float)out[0] * keep + 0.5f));
+            out[1] = clamp_u8_i32((int32_t)(cg * alpha + (float)out[1] * keep + 0.5f));
+            out[2] = clamp_u8_i32((int32_t)(cb * alpha + (float)out[2] * keep + 0.5f));
+            out[3] = clamp_u8_i32((int32_t)(255.0f * alpha + (float)out[3] * keep + 0.5f));
+        }
     }
 }
 
@@ -2548,6 +3050,7 @@ static void render_single_row(
     CapRowCache *disp_cache,
     const CapCardPrep *cam_prep,
     CapRowCache *cam_cache,
+    const CapFastRipples *ripples,
     const CapCursorPrep *cur_prep,
     uint32_t out_w,
     int32_t y,
@@ -2564,12 +3067,23 @@ static void render_single_row(
         if (disp_ix1 < (int32_t)out_w) {
             render_bg_span(bg_prep, y, disp_ix1, (int32_t)out_w, row_buf);
         }
+    } else if (disp_prep && disp_prep->can_have_blur_interior &&
+               y >= disp_prep->blur_iy0 && y < disp_prep->blur_iy1) {
+        if (disp_prep->blur_ix0 > 0) {
+            render_bg_span(bg_prep, y, 0, disp_prep->blur_ix0, row_buf);
+        }
+        if (disp_prep->blur_ix1 < (int32_t)out_w) {
+            render_bg_span(bg_prep, y, disp_prep->blur_ix1, (int32_t)out_w, row_buf);
+        }
     } else {
         render_bg_span(bg_prep, y, 0, (int32_t)out_w, row_buf);
     }
 
     if (disp_prep) {
         composite_card_row(disp_prep, disp_cache, y, row_buf, temp_rows, temp_stride);
+    }
+    if (ripples && ripples->count > 0) {
+        composite_ripples_row(ripples, out_w, y, row_buf);
     }
     if (cur_prep && cur_prep->cursor && cur_prep->cursor->active) {
         composite_cursor_row(cur_prep, y, row_buf);
@@ -2598,6 +3112,7 @@ void cap_fast_composite_band_nv12(
     const CapFastBg *bg,
     const CapFastCard *display_card,
     const CapFastCard *camera_card,
+    const CapFastRipples *ripples,
     const CapFastCursor *cursor,
     uint32_t out_w,
     uint32_t out_h,
@@ -2646,11 +3161,11 @@ void cap_fast_composite_band_nv12(
 
     for (uint32_t y = y_start; y + 1 < y_end; y += 2) {
         render_single_row(
-            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, &cur_prep,
+            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, ripples, &cur_prep,
             out_w, (int32_t)y, row0, temp_rows, temp_stride
         );
         render_single_row(
-            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, &cur_prep,
+            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, ripples, &cur_prep,
             out_w, (int32_t)(y + 1), row1, temp_rows, temp_stride
         );
 
@@ -2675,6 +3190,7 @@ void cap_fast_composite_band_rgba(
     const CapFastBg *bg,
     const CapFastCard *display_card,
     const CapFastCard *camera_card,
+    const CapFastRipples *ripples,
     const CapFastCursor *cursor,
     uint32_t out_w,
     uint32_t out_h,
@@ -2718,7 +3234,7 @@ void cap_fast_composite_band_rgba(
 
     for (uint32_t y = y_start; y < y_end; y++) {
         render_single_row(
-            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, &cur_prep,
+            &bg_prep, disp_prep, &disp_cache, cam_prep, &cam_cache, ripples, &cur_prep,
             out_w, (int32_t)y, dst_rgba + (size_t)y * dst_stride, temp_rows, temp_stride
         );
     }

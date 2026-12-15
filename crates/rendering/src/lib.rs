@@ -10293,8 +10293,36 @@ impl RendererLayers {
         self.cpu_last_camera_frame = None;
     }
 
-    pub(crate) fn cursor_mut(&mut self) -> Option<&mut CursorLayer> {
-        self.cursor.as_mut()
+    pub(crate) fn ensure_cursor_mut(
+        &mut self,
+        device: &wgpu::Device,
+        uniforms: &ProjectUniforms,
+    ) -> Option<&mut CursorLayer> {
+        if self.cursor.is_none() && uniforms.interpolated_cursor.is_none() {
+            return None;
+        }
+        Some(
+            self.cursor
+                .get_or_insert_with(|| Self::new_cursor(device, false)),
+        )
+    }
+
+    pub(crate) fn clear_inactive_cpu_bypass_caches(&mut self) {
+        self.background_blur.blur_amount = 0.0;
+        self.background_blur.clear_result();
+        self.frame.clear_frame_content();
+        self.notch.clear_frame_content();
+        if let Some(visualizer) = &mut self.audio_visualizer {
+            visualizer.clear_frame_content();
+        }
+        if let Some(overlays) = &mut self.overlays {
+            overlays.shapes.clear_frame_content();
+            overlays.images.clear_frame_content();
+            overlays.captions.clear_frame_content();
+            if let Some(keyboard) = &mut overlays.keyboard {
+                keyboard.clear_frame_content();
+            }
+        }
     }
 
     pub(crate) fn cpu_resolve_screen_frame(

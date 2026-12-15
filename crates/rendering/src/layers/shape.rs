@@ -407,6 +407,12 @@ impl ShapeLayer {
         !self.instances.is_empty()
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.instances.clear();
+        self.tracks.clear();
+        self.label_texts.clear();
+    }
+
     pub fn has_track(&self, track: u32) -> bool {
         self.tracks.iter().any(|(candidate, _)| *candidate == track)
     }

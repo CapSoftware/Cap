@@ -11,8 +11,8 @@ use crate::{
     cpu_yuv::YuvMatrix,
     frame_pipeline::{GpuOutputFormat, NV12BufferPool, Nv12RenderedFrame, padded_bytes_per_row},
     layers::{
-        Background, CpuCursorPlan, MAX_BACKGROUND_DIMENSION, clean_background_path,
-        decode_background_rgba,
+        Background, CpuClickRipple, CpuCursorPlan, MAX_BACKGROUND_DIMENSION, MAX_CLICK_RIPPLES,
+        clean_background_path, decode_background_rgba, prepare_cpu_ripples,
     },
     overlay_layers::OverlayLayers,
 };
@@ -96,11 +96,30 @@ struct CapFastCursor {
     screen_reach_px: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapFastRipple {
+    position_size: [f32; 4],
+    screen_bounds: [f32; 4],
+    color: [f32; 4],
+    progress: f32,
+    opacity: f32,
+    quad_extent: f32,
+    _pad: f32,
+}
+
+#[repr(C)]
+struct CapFastRipples {
+    count: u32,
+    items: [CapFastRipple; MAX_CLICK_RIPPLES],
+}
+
 unsafe extern "C" {
     fn cap_fast_composite_band_nv12(
         bg: *const CapFastBg,
         display_card: *const CapFastCard,
         camera_card: *const CapFastCard,
+        ripples: *const CapFastRipples,
         cursor: *const CapFastCursor,
         out_w: u32,
         out_h: u32,
@@ -115,6 +134,7 @@ unsafe extern "C" {
         bg: *const CapFastBg,
         display_card: *const CapFastCard,
         camera_card: *const CapFastCard,
+        ripples: *const CapFastRipples,
         cursor: *const CapFastCursor,
         out_w: u32,
         out_h: u32,
@@ -155,6 +175,11 @@ unsafe extern "C" {
 pub(crate) fn enabled_for_adapter(is_software_adapter: bool) -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
     static FORCED: OnceLock<bool> = OnceLock::new();
+
+    #[cfg(test)]
+    if crate::frame_pipeline::has_readback_fault_injection() {
+        return false;
+    }
 
     if *DISABLED.get_or_init(|| {
         std::env::var("CAP_DISABLE_C_COMPOSITOR")
@@ -205,6 +230,7 @@ struct SendNv12Job {
     bg: *const CapFastBg,
     display_card: *const CapFastCard,
     camera_card: *const CapFastCard,
+    ripples: *const CapFastRipples,
     cursor: *const CapFastCursor,
     out_w: u32,
     out_h: u32,
@@ -223,6 +249,7 @@ impl SendNv12Job {
                 self.bg,
                 self.display_card,
                 self.camera_card,
+                self.ripples,
                 self.cursor,
                 self.out_w,
                 self.out_h,
@@ -240,6 +267,7 @@ struct SendRgbaJob {
     bg: *const CapFastBg,
     display_card: *const CapFastCard,
     camera_card: *const CapFastCard,
+    ripples: *const CapFastRipples,
     cursor: *const CapFastCursor,
     out_w: u32,
     out_h: u32,
@@ -258,6 +286,7 @@ impl SendRgbaJob {
                 self.bg,
                 self.display_card,
                 self.camera_card,
+                self.ripples,
                 self.cursor,
                 self.out_w,
                 self.out_h,
@@ -466,13 +495,39 @@ fn frame_features_eligible(constants: &RenderVideoConstants, uniforms: &ProjectU
         || uniforms.frame_chrome.is_some()
         || uniforms.notch.is_some()
         || uniforms.camera3d.is_some()
-        || !uniforms.click_ripples.is_empty()
         || !uniforms.audio_visualizer.is_empty()
         || !uniforms.masks.is_empty()
         || !uniforms.shapes.is_empty()
         || uniforms.camera_background_effect_mode().is_some()
         || uniforms.scene.is_transitioning_camera_only()
         || OverlayLayers::validate_omission(&uniforms.project, !uniforms.texts.is_empty()).is_err())
+}
+
+fn build_ripples_c(should_render_cursor: bool, uniforms: &ProjectUniforms) -> CapFastRipples {
+    let mut items = [CapFastRipple::default(); MAX_CLICK_RIPPLES];
+    if !should_render_cursor || uniforms.click_ripples.is_empty() {
+        return CapFastRipples { count: 0, items };
+    }
+    let (prepared, count) = prepare_cpu_ripples(uniforms);
+    for (dst, src) in items.iter_mut().zip(prepared.iter()).take(count) {
+        *dst = ripple_to_c(*src);
+    }
+    CapFastRipples {
+        count: count as u32,
+        items,
+    }
+}
+
+fn ripple_to_c(src: CpuClickRipple) -> CapFastRipple {
+    CapFastRipple {
+        position_size: src.position_size,
+        screen_bounds: src.screen_bounds,
+        color: src.color,
+        progress: src.progress,
+        opacity: src.opacity,
+        quad_extent: src.quad_extent,
+        _pad: 0.0,
+    }
 }
 
 fn build_cursor_c(plan: CpuCursorPlan<'_>) -> Option<CapFastCursor> {
@@ -799,7 +854,7 @@ impl CpuCompositor {
             true
         };
         let cursor_plan = if should_render_cursor {
-            match layers.cursor_mut() {
+            match layers.ensure_cursor_mut(&constants.device, uniforms) {
                 Some(cursor_layer) => {
                     cursor_layer.prepare_cpu(segment_frames, cursor_events, uniforms, constants)
                 }
@@ -809,7 +864,9 @@ impl CpuCompositor {
             CpuCursorPlan::Hidden
         };
         let cursor_c = build_cursor_c(cursor_plan)?;
+        let ripples_c = build_ripples_c(should_render_cursor, uniforms);
         let bg_c = self.resolve_background(uniforms)?;
+        layers.clear_inactive_cpu_bypass_caches();
 
         let y_plane_size = (out_w as usize) * (out_h as usize);
         let uv_plane_size = (out_w as usize) * ((out_h as usize) / 2);
@@ -831,6 +888,7 @@ impl CpuCompositor {
             camera_card: camera_card
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
+            ripples: &ripples_c,
             cursor: &cursor_c,
             out_w,
             out_h,
@@ -944,7 +1002,7 @@ impl CpuCompositor {
             true
         };
         let cursor_plan = if should_render_cursor {
-            match layers.cursor_mut() {
+            match layers.ensure_cursor_mut(&constants.device, uniforms) {
                 Some(cursor_layer) => {
                     cursor_layer.prepare_cpu(segment_frames, cursor_events, uniforms, constants)
                 }
@@ -954,7 +1012,9 @@ impl CpuCompositor {
             CpuCursorPlan::Hidden
         };
         let cursor_c = build_cursor_c(cursor_plan)?;
+        let ripples_c = build_ripples_c(should_render_cursor, uniforms);
         let bg_c = self.resolve_background(uniforms)?;
+        layers.clear_inactive_cpu_bypass_caches();
 
         let stride = padded_bytes_per_row((out_w, out_h));
         let byte_len = (stride as usize).checked_mul(out_h as usize)?;
@@ -972,6 +1032,7 @@ impl CpuCompositor {
             camera_card: camera_card
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
+            ripples: &ripples_c,
             cursor: &cursor_c,
             out_w,
             out_h,
@@ -1124,6 +1185,11 @@ mod tests {
             screen_reach_px: 0.0,
         };
 
+        let ripples = CapFastRipples {
+            count: 0,
+            items: [CapFastRipple::default(); MAX_CLICK_RIPPLES],
+        };
+
         let card_opt = Some(card);
         let scratch_len = scratch_bytes_for(out_w, true, &card_opt, &None);
         let card = card_opt.as_ref().unwrap();
@@ -1137,6 +1203,7 @@ mod tests {
                 &bg,
                 card,
                 std::ptr::null(),
+                &ripples,
                 &cursor,
                 out_w,
                 out_h,
@@ -1150,6 +1217,7 @@ mod tests {
                 &bg,
                 card,
                 std::ptr::null(),
+                &ripples,
                 &cursor,
                 out_w,
                 out_h,
@@ -1498,6 +1566,117 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn cpu_compositor_matches_wgpu_click_ripple_and_transparent_cursor() {
+        let Some(mut constants) = crate::nv12_flush_tests::nv12_test_constants(true).await else {
+            return;
+        };
+        let out_size = cap_project::XY::new(320u32, 180u32);
+        constants.options.screen_size = out_size;
+
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.background.source = cap_project::BackgroundSource::Color {
+            value: [0, 0, 0],
+            alpha: 0,
+        };
+        project.background.shadow = 0.0;
+        project.screen_motion_blur = 0.0;
+        project.cursor.motion_blur = 0.0;
+        project.cursor.raw = true;
+        project
+            .cursor
+            .set_cursor_type(cap_project::CursorType::Circle);
+        project.cursor.ripple.enabled = true;
+        project.cursor.ripple.color = [0, 255, 0];
+        project.cursor.ripple.strength = 1.0;
+
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![cap_project::CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id: "0".to_owned(),
+                time_ms: 0.0,
+                x: 0.5,
+                y: 0.5,
+            }],
+        };
+        let frames = DecodedSegmentFrames {
+            screen_size: out_size,
+            screen_frame: None,
+            camera_frame: None,
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let zoom = crate::ZoomTransformTimeline::from_project(&project, &cursor, 1.0, out_size);
+        let mut uniforms = ProjectUniforms::new(
+            &constants,
+            &std::sync::Arc::new(project),
+            0,
+            60,
+            out_size,
+            &cursor,
+            &frames,
+            1.0,
+            &zoom,
+        );
+        uniforms.click_ripples = vec![crate::ClickRipple {
+            position: crate::Coord::new(cap_project::XY::new(0.5, 0.5)),
+            progress: 0.35,
+        }];
+
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut cpu = CpuCompositor::default();
+        let (cpu_frame, _) = cpu
+            .try_render_rgba(
+                &constants,
+                &frames,
+                &uniforms,
+                &cursor,
+                false,
+                &mut layers,
+                false,
+            )
+            .expect("ripple + transparent cursor should use CPU compositor");
+
+        let mut renderer = crate::FrameRenderer::new(&constants);
+        let _ = renderer
+            .render_gpu_with_timings(frames, uniforms, &cursor, false, &mut layers)
+            .await
+            .expect("wgpu ripple render");
+        let wgpu_frame = renderer
+            .flush_gpu_pipeline()
+            .await
+            .expect("pending")
+            .expect("readback");
+
+        let row_bytes = (out_size.x * 4) as usize;
+        let stride = cpu_frame.padded_bytes_per_row as usize;
+        let mut cpu_packed = Vec::with_capacity(row_bytes * out_size.y as usize);
+        let mut wgpu_packed = Vec::with_capacity(row_bytes * out_size.y as usize);
+        let mut visible_alpha = 0usize;
+        for y in 0..out_size.y as usize {
+            let crow = &cpu_frame.data[y * stride..y * stride + row_bytes];
+            for px in crow.chunks_exact(4) {
+                if px[3] > 12 {
+                    visible_alpha += 1;
+                }
+            }
+            cpu_packed.extend_from_slice(crow);
+            wgpu_packed.extend_from_slice(&wgpu_frame.data[y * stride..y * stride + row_bytes]);
+        }
+        assert!(visible_alpha > 20, "expected visible cursor/ripple alpha");
+        let (psnr, max_diff) = psnr_bytes(&cpu_packed, &wgpu_packed);
+        println!(
+            "C compositor ripple+cursor alpha vs wgpu: PSNR={psnr:.2} dB, max_diff={max_diff}"
+        );
+        assert!(
+            psnr > 45.0,
+            "ripple+cursor PSNR too low: {psnr:.2} dB (max_diff={max_diff})"
+        );
+    }
+
     #[test]
     #[ignore]
     fn c_compositor_1080p_throughput_bench() {
@@ -1601,6 +1780,11 @@ mod tests {
             screen_reach_px: 0.0,
         };
 
+        let ripples = CapFastRipples {
+            count: 0,
+            items: [CapFastRipple::default(); MAX_CLICK_RIPPLES],
+        };
+
         let scratch_bytes = 2 * align32((out_w as usize) * 4)
             + CAP_TEMP_ROWS * align32((src_w as usize) * 4)
             + CAP_RING_ROWS * (src_w as usize) * 4
@@ -1611,6 +1795,7 @@ mod tests {
             bg: &bg,
             display_card: &disp,
             camera_card: &cam,
+            ripples: &ripples,
             cursor: &cursor,
             out_w,
             out_h,

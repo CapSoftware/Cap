@@ -139,6 +139,7 @@ pub use camera::*;
 pub use camera3d::*;
 pub use captions::*;
 pub use click_ripple::*;
+pub(crate) use click_ripple::{CpuClickRipple, prepare_cpu_ripples};
 pub use color_grade::*;
 pub(crate) use cursor::CpuCursorPlan;
 pub use cursor::*;

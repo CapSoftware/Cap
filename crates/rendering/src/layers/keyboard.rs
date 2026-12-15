@@ -817,6 +817,11 @@ impl KeyboardLayer {
         self.has_content
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.has_content = false;
+        self.background_scissor = None;
+    }
+
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         if !self.has_content {
             return;

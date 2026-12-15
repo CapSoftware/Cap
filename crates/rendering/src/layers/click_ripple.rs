@@ -122,6 +122,78 @@ impl Statics {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CpuClickRipple {
+    pub(crate) position_size: [f32; 4],
+    pub(crate) screen_bounds: [f32; 4],
+    pub(crate) color: [f32; 4],
+    pub(crate) progress: f32,
+    pub(crate) opacity: f32,
+    pub(crate) quad_extent: f32,
+}
+
+pub(crate) fn prepare_cpu_ripples(
+    uniforms: &ProjectUniforms,
+) -> ([CpuClickRipple; MAX_CLICK_RIPPLES], usize) {
+    let mut out = [CpuClickRipple::default(); MAX_CLICK_RIPPLES];
+    let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
+    if uniforms.click_ripples.is_empty() || clip_visibility <= f32::EPSILON {
+        return (out, 0);
+    }
+
+    let ripple = &uniforms.project.cursor.ripple;
+    let color = [
+        ripple.color[0] as f32 / 255.0,
+        ripple.color[1] as f32 / 255.0,
+        ripple.color[2] as f32 / 255.0,
+        ripple.strength_clamped(),
+    ];
+
+    let display = &uniforms.display;
+    let radius = cursor_height_px(
+        display.frame_size[1],
+        display.crop_bounds[3] - display.crop_bounds[1],
+        display.target_size[1],
+        uniforms.cursor_size,
+        1.0,
+    ) * RIPPLE_RADIUS_SCALE
+        * ripple.size_clamped();
+
+    if !radius.is_finite() || radius <= 0.0 {
+        return (out, 0);
+    }
+
+    let quad_side = (radius * 2.0 * RIPPLE_QUAD_EXTENT) as f64;
+    let size = Coord::<FrameSpace>::new(XY::new(quad_side, quad_side));
+    let hotspot = XY::new(0.5, 0.5);
+    let placement = CursorPlacement { uniforms };
+
+    let mut count = 0usize;
+    for click_ripple in uniforms.click_ripples.iter().take(MAX_CLICK_RIPPLES) {
+        let position_uv = click_ripple.position.coord;
+        if !position_uv.x.is_finite() || !position_uv.y.is_finite() {
+            continue;
+        }
+
+        let (position_size, opacity) = placement.map(position_uv, size, hotspot, clip_visibility);
+        if !position_size.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+
+        out[count] = CpuClickRipple {
+            position_size,
+            screen_bounds: uniforms.display.target_bounds,
+            color,
+            progress: click_ripple.progress.clamp(0.0, 1.0),
+            opacity,
+            quad_extent: RIPPLE_QUAD_EXTENT,
+        };
+        count += 1;
+    }
+
+    (out, count)
+}
+
 impl ClickRippleLayer {
     pub fn new(device: &wgpu::Device) -> Self {
         let statics = Statics::new(device);
@@ -148,79 +220,29 @@ impl ClickRippleLayer {
     pub fn prepare(&mut self, uniforms: &ProjectUniforms, constants: &RenderVideoConstants) {
         self.instance_count = 0;
 
-        let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
-        if uniforms.click_ripples.is_empty() || clip_visibility <= f32::EPSILON {
+        let (ripples, count) = prepare_cpu_ripples(uniforms);
+        if count == 0 {
             return;
         }
-
-        let ripple = &uniforms.project.cursor.ripple;
-        let color = [
-            ripple.color[0] as f32 / 255.0,
-            ripple.color[1] as f32 / 255.0,
-            ripple.color[2] as f32 / 255.0,
-            ripple.strength_clamped(),
-        ];
-
-        let display = &uniforms.display;
-        let radius = cursor_height_px(
-            display.frame_size[1],
-            display.crop_bounds[3] - display.crop_bounds[1],
-            display.target_size[1],
-            uniforms.cursor_size,
-            1.0,
-        ) * RIPPLE_RADIUS_SCALE
-            * ripple.size_clamped();
-
-        if !radius.is_finite() || radius <= 0.0 {
-            return;
-        }
-
-        let quad_side = (radius * 2.0 * RIPPLE_QUAD_EXTENT) as f64;
-        let size = Coord::<FrameSpace>::new(XY::new(quad_side, quad_side));
-        let hotspot = XY::new(0.5, 0.5);
-        let placement = CursorPlacement { uniforms };
 
         let mut slots = [0u8; MAX_CLICK_RIPPLES * SLOT_SIZE as usize];
-        let mut count = 0usize;
-
-        for click_ripple in uniforms.click_ripples.iter().take(MAX_CLICK_RIPPLES) {
-            let position_uv = click_ripple.position.coord;
-            if !position_uv.x.is_finite() || !position_uv.y.is_finite() {
-                continue;
-            }
-
-            let (position_size, opacity) =
-                placement.map(position_uv, size, hotspot, clip_visibility);
-            if !position_size.iter().all(|v| v.is_finite()) {
-                continue;
-            }
-
+        for (index, item) in ripples[..count].iter().enumerate() {
             let slot = ClickRippleUniforms {
-                position_size,
+                position_size: item.position_size,
                 output_size: [
                     uniforms.output_size.0 as f32,
                     uniforms.output_size.1 as f32,
                     0.0,
                     0.0,
                 ],
-                screen_bounds: uniforms.display.target_bounds,
-                color,
-                params: [
-                    click_ripple.progress.clamp(0.0, 1.0),
-                    opacity,
-                    RIPPLE_QUAD_EXTENT,
-                    0.0,
-                ],
+                screen_bounds: item.screen_bounds,
+                color: item.color,
+                params: [item.progress, item.opacity, item.quad_extent, 0.0],
             };
 
-            let offset = count * SLOT_SIZE as usize;
+            let offset = index * SLOT_SIZE as usize;
             slots[offset..offset + std::mem::size_of::<ClickRippleUniforms>()]
                 .copy_from_slice(bytemuck::bytes_of(&slot));
-            count += 1;
-        }
-
-        if count == 0 {
-            return;
         }
 
         constants.queue.write_buffer(

@@ -145,6 +145,10 @@ impl NotchLayer {
         self.ready
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.ready = false;
+    }
+
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(bind_group) = self.bind_group.as_ref() else {
             return;

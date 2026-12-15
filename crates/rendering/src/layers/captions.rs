@@ -1274,6 +1274,12 @@ impl CaptionsLayer {
         self.has_caption
     }
 
+    pub(crate) fn clear_frame_content(&mut self) {
+        self.has_caption = false;
+        self.active_layout = None;
+        self.frame_box = None;
+    }
+
     pub fn active_layout(&self) -> Option<CaptionOverlayLayout> {
         self.active_layout
     }

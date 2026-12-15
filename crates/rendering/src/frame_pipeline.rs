@@ -76,6 +76,10 @@ pub(crate) mod readback_delay {
                 .unwrap_or_default()
         })
     }
+
+    pub(super) fn is_armed() -> bool {
+        DELAYS.with(|delays| !delays.borrow().is_empty())
+    }
 }
 
 async fn wait_for_submission(
@@ -1961,6 +1965,15 @@ pub(crate) mod readback_allocation_failure {
             capacity
         }
     }
+
+    pub(super) fn is_armed() -> bool {
+        FRAME.get().is_some()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn has_readback_fault_injection() -> bool {
+    readback_delay::is_armed() || readback_allocation_failure::is_armed()
 }
 
 impl PendingReadback {
