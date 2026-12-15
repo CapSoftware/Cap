@@ -44,37 +44,6 @@ cargo run -p cap-export --example export-benchmark-runner -- gif-only --benchmar
 cargo run -p cap-export --example export-benchmark-runner -- full --duration 60 --benchmark-output
 ```
 
-### Check imported audio in MP4 exports
-
-Use a ten-second Studio project with one imported 30-minute stereo PCM16 WAV. Keep the first and last five seconds as two adjacent timeline clips from the same file. Test both of these sources.
-
-- `sparse48` uses 48 kHz with the second trim at 1795 seconds.
-- `fractional441` uses 44.1 kHz with the second trim at 1794.985 seconds. Independent seeks can change resampled audio, so this case must keep the original continuous decode.
-
-Run `export-turbo-benchmark` at 1280 × 720, 30 fps, once in each mode per build. Compare `wallSecs` and `peakRssMb` over alternating before and after runs. For the audio check, save one pair per case and mode in a fresh directory under `before/` and `after/`, for example `before/sparse48-standard.mp4`.
-
-The optional check below uses FFmpeg and [Rust Anything](https://github.com/erkamyaman/rust-anything) 6.1.0 to record and replay decoded audio hashes. Run it from that directory, outside the timed export. Expect four matches. This checks the sample values in each pair. Check timing and picture separately.
-
-```sh
-set -eu
-cat >pcm.sh <<'END'
-set -eu
-ffmpeg -nostdin -v error -xerror -i "$(dirname "$0")/$1/$2.mp4" \
-  -map 0:a:0 -c:a pcm_f32le -f hash -hash sha256 -
-END
-clips="sparse48-standard sparse48-turbo fractional441-standard fractional441-turbo"
-for clip in $clips; do
-  test -s "before/$clip.mp4" && test -s "after/$clip.mp4" || exit 1
-  printf '{"name":"%s","args":["%s"]}\n' "$clip" "$clip"
-done >cases.jsonl
-rust-anything app record . --inputs cases.jsonl --no-traps -- sh pcm.sh before
-for clip in $clips; do
-  grep -qx 'status.code = 0' "rust/app-cases/$clip.toml"
-  grep -Eq '^SHA256=[0-9a-f]{64}$' "rust/app-cases/$clip.stdout"
-done
-rust-anything app replay . --build "sh pcm.sh after"
-```
-
 ---
 
 ## Benchmark History
