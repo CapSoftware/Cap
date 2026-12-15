@@ -1687,8 +1687,11 @@ impl ScreenshotEditorWindow {
         // Every entry holds its annotations where its own layout puts them
         // ([`Self::follow_layout`]): they stay, and the next frame moves
         // nothing.
-        if let (Some(image_size), Some(_)) = (self.image_size, self.previous_transform) {
+        if let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform) {
             let layout = laid_out(image_size, &self.project);
+            if !same_layout(&previous, &layout) {
+                self.ruler = Default::default();
+            }
             self.frame_size = layout.0;
             self.previous_transform = Some(layout);
         }
@@ -6497,6 +6500,36 @@ mod tests {
             assert_eq!(published.revision, editor.revision);
             assert!(published.revision > 0);
             assert_eq!(serde_json::to_value(&published.config).unwrap(), expected);
+        }
+
+        #[gpui::test]
+        fn layout_history_clears_pending_ruler_gestures(cx: &mut gpui::TestAppContext) {
+            let (editor, _updates, cx) = fixture(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let size = (960, 540);
+                editor.image_size = Some(size);
+                editor.previous_transform = Some(laid_out(size, &editor.project));
+                let padding = editor.project.background.padding;
+                editor.edit_project(
+                    |project| {
+                        project.background.padding = padding + 10.;
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                editor.ruler.active = true;
+                editor.ruler.start = Some(((100., 100.), false));
+                editor.undo(window, cx);
+                assert_eq!(editor.project.background.padding, padding);
+                assert!(!editor.ruler.active);
+                assert!(editor.ruler.start.is_none());
+
+                editor.ruler.active = true;
+                editor.redo(window, cx);
+                assert_eq!(editor.project.background.padding, padding + 10.);
+                assert!(!editor.ruler.active);
+            });
         }
 
         #[gpui::test]
