@@ -376,6 +376,7 @@ impl CameraLayer {
         encoder: &mut wgpu::CommandEncoder,
     ) {
         self.blur_active = false;
+        self.yuv_converter.recall_staging();
 
         let Some(uniforms) = uniforms else {
             self.hidden = true;
@@ -486,22 +487,18 @@ impl CameraLayer {
                             self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
                         } else if let (Some(y_data), Some(uv_data)) =
                             (camera_frame.y_plane(), camera_frame.uv_plane())
-                            && self
-                                .yuv_converter
-                                .convert_nv12_to_encoder(
-                                    device,
-                                    queue,
-                                    encoder,
-                                    y_data,
-                                    uv_data,
-                                    frame_size.x,
-                                    frame_size.y,
-                                    camera_frame.y_stride(),
-                                    camera_frame.uv_stride(),
-                                )
-                                .is_ok()
                         {
-                            self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
+                            let _ = self.yuv_converter.convert_nv12_into(
+                                device,
+                                encoder,
+                                y_data,
+                                uv_data,
+                                frame_size.x,
+                                frame_size.y,
+                                camera_frame.y_stride(),
+                                camera_frame.uv_stride(),
+                                &self.frame_texture_views[next_texture],
+                            );
                         }
                     }
                 }
@@ -519,11 +516,9 @@ impl CameraLayer {
                         camera_frame.y_plane(),
                         camera_frame.u_plane(),
                         camera_frame.v_plane(),
-                    ) && self
-                        .yuv_converter
-                        .convert_yuv420p_to_encoder(
+                    ) {
+                        let _ = self.yuv_converter.convert_yuv420p_into(
                             device,
-                            queue,
                             encoder,
                             y_data,
                             u_data,
@@ -532,10 +527,8 @@ impl CameraLayer {
                             frame_size.y,
                             camera_frame.y_stride(),
                             camera_frame.uv_stride(),
-                        )
-                        .is_ok()
-                    {
-                        self.copy_from_yuv_output_to_encoder(encoder, next_texture, frame_size);
+                            &self.frame_texture_views[next_texture],
+                        );
                     }
                 }
             }
