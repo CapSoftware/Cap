@@ -15,6 +15,7 @@ mod windows;
 pub(crate) const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) enum Notice {
     Key {
         key: Keycode,
