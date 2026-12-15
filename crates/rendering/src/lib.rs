@@ -11695,6 +11695,7 @@ impl RendererLayers {
         hasher.finish()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_full_with_cached_base(
         &mut self,
         device: &wgpu::Device,
@@ -11791,6 +11792,7 @@ impl RendererLayers {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_over_cached_base(
         &mut self,
         device: &wgpu::Device,
@@ -12577,6 +12579,7 @@ impl LayerPasses<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn produce_frame_with_timings(
     constants: &RenderVideoConstants,
     segment_frames: DecodedSegmentFrames,

@@ -1109,52 +1109,53 @@ unsafe fn content_fingerprint_neon(parts: &[&[u8]]) -> Fingerprint {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn content_fingerprint_portable(parts: &[&[u8]]) -> Fingerprint {
-    const ROT: [u32; 4] = [7, 11, 19, 31];
-    let mut acc = [
-        0x9e37_79b9_7f4a_7c15u64,
-        0xc2b2_ae3d_27d4_eb4f,
-        0x1656_67b1_9e37_79f9,
-        0x85eb_ca77_c2b2_ae63,
-    ];
+    // xxHash-style 4-lane mixing. Each 32-byte stripe is multiplied into the
+    // lanes, so changes anywhere in a large frame remain observable (the
+    // previous rotate/xor formulation was nilpotent over GF(2) and forgot all
+    // but the last ~16 chunks).
+    const P1: u64 = 0x9e37_79b1_85eb_ca87;
+    const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+    const P3: u64 = 0x1656_67b1_9e37_79f9;
+    const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+    const P5: u64 = 0x27d4_eb2f_1656_67c5;
+    let mut acc = [P1 ^ P2, P2 ^ P3, P3 ^ P4, P4 ^ P5];
     let mut total_bytes = 0u64;
     let mut slice_count = 0u64;
     for bytes in parts {
         total_bytes = total_bytes.wrapping_add(bytes.len() as u64);
         slice_count = slice_count.wrapping_add(1);
-        let mut chunks = bytes.chunks_exact(64);
+        let mut chunks = bytes.chunks_exact(32);
         for chunk in &mut chunks {
-            for lane in 0..4 {
-                let offset = lane * 16;
-                let v0 =
-                    u64::from_le_bytes(chunk[offset..offset + 8].try_into().expect("eight bytes"));
-                let v1 = u64::from_le_bytes(
-                    chunk[offset + 8..offset + 16]
-                        .try_into()
-                        .expect("eight bytes"),
-                );
-                let value = v0 ^ acc[lane].rotate_left(3) ^ v1.rotate_left(ROT[lane]);
-                acc[lane] = acc[lane].rotate_left(ROT[lane]) ^ value;
+            for (lane, word) in chunk.chunks_exact(8).enumerate() {
+                let value = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+                acc[lane] = acc[lane]
+                    .wrapping_add(value.wrapping_mul(P2))
+                    .rotate_left(31)
+                    .wrapping_mul(P1);
             }
         }
-        let remainder = chunks.remainder();
+        let mut remainder = chunks.remainder();
         if !remainder.is_empty() {
-            let mut tail = [0u8; 64];
-            tail[..remainder.len()].copy_from_slice(remainder);
-            let rem = (remainder.len() as u64) ^ 0x5bd1_e995;
-            acc[0] = acc[0].rotate_left(ROT[0]) ^ rem;
-            for lane in 0..4 {
-                let offset = lane * 16;
-                let v0 =
-                    u64::from_le_bytes(tail[offset..offset + 8].try_into().expect("eight bytes"));
-                let v1 = u64::from_le_bytes(
-                    tail[offset + 8..offset + 16]
-                        .try_into()
-                        .expect("eight bytes"),
-                );
-                let value = v0 ^ acc[lane].rotate_left(3) ^ v1.rotate_left(ROT[lane]);
-                acc[lane] = acc[lane].rotate_left(ROT[lane]) ^ value;
+            acc[0] = acc[0].wrapping_add((remainder.len() as u64).wrapping_mul(P5));
+            while remainder.len() >= 8 {
+                let value = u64::from_le_bytes(remainder[..8].try_into().expect("eight bytes"));
+                acc[0] = acc[0]
+                    .wrapping_add(value.wrapping_mul(P2))
+                    .rotate_left(27)
+                    .wrapping_mul(P1);
+                remainder = &remainder[8..];
+            }
+            if !remainder.is_empty() {
+                let mut tail = [0u8; 8];
+                tail[..remainder.len()].copy_from_slice(remainder);
+                let value = u64::from_le_bytes(tail);
+                acc[1] = acc[1]
+                    .wrapping_add(value.wrapping_mul(P3))
+                    .rotate_left(29)
+                    .wrapping_mul(P4)
+                    ^ ((remainder.len() as u64) << 8);
             }
         }
     }
@@ -2927,6 +2928,36 @@ mod tests {
             !original
                 .storage_identity()
                 .matches(&distinct.storage_identity())
+        );
+    }
+
+    #[test]
+    fn portable_content_fingerprint_mixes_every_chunk() {
+        let width = 256usize;
+        let height = 16usize;
+        let mut base = vec![0u32; width * height];
+        for (index, value) in base.iter_mut().enumerate() {
+            *value = (index as u32).wrapping_mul(0x9e37_79b1);
+        }
+        let bytes =
+            |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let baseline = bytes(&base);
+        let baseline_hash = content_fingerprint_portable(&[&baseline]);
+        for index in [0usize, 7, 64, 1024, 2048, width * height - 1] {
+            let mut changed = base.clone();
+            changed[index] ^= 0x0001_0001;
+            let changed_bytes = bytes(&changed);
+            assert_ne!(
+                content_fingerprint_portable(&[&changed_bytes]),
+                baseline_hash,
+                "change at {index} must invalidate the fingerprint"
+            );
+        }
+        let mut changed_tail = baseline.clone();
+        changed_tail.push(7);
+        assert_ne!(
+            content_fingerprint_portable(&[&changed_tail]),
+            baseline_hash
         );
     }
 
