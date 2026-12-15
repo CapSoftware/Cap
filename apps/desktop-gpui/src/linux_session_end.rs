@@ -1,7 +1,7 @@
 //! Logout, shutdown and `kill`. macOS asks Cap to quit when the session ends,
 //! and Cap stops and saves a running recording before it does. On Linux the
-//! same request arrives as SIGTERM, or as logind's `PrepareForShutdown`; both
-//! take the same quit path, and a shutdown waits for it while a recording
+//! same request arrives as SIGTERM, SIGHUP, or logind's `PrepareForShutdown`;
+//! all take the same quit path, and a shutdown waits for it while a recording
 //! runs. When gpui's event loop ends without a quit being asked for (the
 //! compositor went away), a recording still running is stopped and the app
 //! waits, within the same bound, for the stop to end before it exits.
@@ -24,9 +24,6 @@ use crate::{
     session::{Phase, RecordingSession},
 };
 
-/// How long a SIGTERM waits for the app to take it. A hung app ends the way
-/// it did before Cap handled the signal.
-const UNANSWERED_TERMINATE: Duration = Duration::from_secs(3);
 /// How long a session end waits for the recording to stop and its files to
 /// finish, counted from the signal. Past it Cap quits and keeps the files for
 /// recovery. systemd sends SIGKILL 90 seconds after SIGTERM by default.
@@ -44,6 +41,7 @@ static STOPS_FAILED: AtomicUsize = AtomicUsize::new(0);
 
 enum Ending {
     Terminate(tokio::sync::oneshot::Sender<()>),
+    Hangup(tokio::sync::oneshot::Sender<()>),
     Shutdown,
 }
 
@@ -55,11 +53,28 @@ pub fn install(cx: &mut App) {
     let (endings, received) = flume::unbounded();
     let terminate = endings.clone();
     gpui_tokio::Tokio::spawn(cx, async move {
-        if let Err(error) = forward_terminate(terminate).await {
-            tracing::warn!(%error, "SIGTERM is not handled");
-        }
+        crate::quit_signals::forward(
+            libc::SIGTERM,
+            "SIGTERM",
+            terminate,
+            Ending::Terminate,
+            || FINISHING_FOR_EXIT.load(Ordering::Acquire),
+        )
+        .await;
     })
     .detach();
+    if crate::quit_signals::is_ignored(libc::SIGHUP) {
+        tracing::info!("SIGHUP is ignored at launch; leaving it ignored");
+    } else {
+        let hangup = endings.clone();
+        gpui_tokio::Tokio::spawn(cx, async move {
+            crate::quit_signals::forward(libc::SIGHUP, "SIGHUP", hangup, Ending::Hangup, || {
+                FINISHING_FOR_EXIT.load(Ordering::Acquire)
+            })
+            .await;
+        })
+        .detach();
+    }
 
     let session = RecordingSession::global(cx);
     let (recording, recording_changes) = flume::unbounded();
@@ -88,6 +103,12 @@ pub fn install(cx: &mut App) {
                     SESSION_ENDING.get_or_init(Instant::now);
                     tracing::info!("SIGTERM received");
                     menus::quit(menus::QuitSource::SessionEnd, cx);
+                }
+                Ending::Hangup(taken) => {
+                    let _ = taken.send(());
+                    SESSION_ENDING.get_or_init(Instant::now);
+                    tracing::info!("SIGHUP received");
+                    menus::quit(menus::QuitSource::SigHup, cx);
                 }
                 Ending::Shutdown => {
                     SESSION_ENDING.get_or_init(Instant::now);
@@ -197,31 +218,6 @@ fn finish_recording_before_exit(cx: &mut App) {
         tracing::info!(waited_ms, "no recording stop left running at exit");
     }
     FINISHING_FOR_EXIT.store(false, Ordering::Release);
-}
-
-async fn forward_terminate(endings: flume::Sender<Ending>) -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let mut terminate = signal(SignalKind::terminate())?;
-    while terminate.recv().await.is_some() {
-        if FINISHING_FOR_EXIT.load(Ordering::Acquire) {
-            tracing::info!("SIGTERM while finishing a recording; finishing first");
-            continue;
-        }
-        let (taken, answer) = tokio::sync::oneshot::channel();
-        let unanswered = endings.send(Ending::Terminate(taken)).is_err()
-            || tokio::time::timeout(UNANSWERED_TERMINATE, answer)
-                .await
-                .is_err();
-        if unanswered && !FINISHING_FOR_EXIT.load(Ordering::Acquire) {
-            tracing::warn!("the app did not take SIGTERM; ending it");
-            unsafe {
-                libc::signal(libc::SIGTERM, libc::SIG_DFL);
-                libc::raise(libc::SIGTERM);
-            }
-        }
-    }
-    Ok(())
 }
 
 async fn watch_logind(
