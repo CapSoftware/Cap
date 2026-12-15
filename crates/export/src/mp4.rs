@@ -304,8 +304,8 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         let _export_activity = cap_rendering::ExportActivity::begin();
         #[cfg(feature = "test-hooks")]
-        let test_hook_active = base.video_encoder_failure_at.is_some()
-            || base.turbo_chunk_failure.is_some();
+        let test_hook_active =
+            base.video_encoder_failure_at.is_some() || base.turbo_chunk_failure.is_some();
         #[cfg(not(feature = "test-hooks"))]
         let test_hook_active = false;
         let cache_key = if base.reserved_encoder_path.is_none()
