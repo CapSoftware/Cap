@@ -132,12 +132,15 @@ impl Loudness {
         let mut frame = first;
         std::iter::from_fn(move || {
             while frame < last {
-                if !self.silent(frame) {
+                while frame < last && !self.silent(frame) {
                     frame += 1;
-                    continue;
+                }
+                if frame == last {
+                    return None;
                 }
                 let mut start = frame;
-                if frame == first {
+                frame += 1;
+                if start == first {
                     let floor = first.saturating_sub(reach);
                     while start > floor && self.silent(start - 1) {
                         start -= 1;
