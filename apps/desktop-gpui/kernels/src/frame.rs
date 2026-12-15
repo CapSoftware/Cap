@@ -403,7 +403,17 @@ pub fn convert_nv12_planes(
         let uv_row = &uv_plane[uv_row_start..uv_row_start + uv_row_bytes];
 
         let dst_row = &mut rgba_data[y_idx * width * 4..(y_idx + 1) * width * 4];
-        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate() {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is part of the aarch64 baseline; the kernel bounds itself to the slices.
+        let converted = unsafe { nv12_row_neon(y_row, uv_row, dst_row, range) };
+        #[cfg(not(target_arch = "aarch64"))]
+        let converted = 0;
+        for (x, (&y_val, dst)) in y_row
+            .iter()
+            .zip(dst_row.chunks_exact_mut(4))
+            .enumerate()
+            .skip(converted)
+        {
             let uv_index = (x / 2) * 2;
             let cb = uv_row[uv_index];
             let cr = uv_row[uv_index + 1];
@@ -416,6 +426,86 @@ pub fn convert_nv12_planes(
     }
 
     Some(rgba_data)
+}
+
+// Same f32 operations in the same order as `ycbcr_to_rgb`, eight pixels at a
+// time, so the output is byte-identical: separate multiplies and adds (no fused
+// multiply-add), and `fcvtzu` plus saturating narrows for `clamp(0, 255) as u8`.
+// Returns how many leading pixels it wrote; the caller finishes the tail.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+fn nv12_row_neon(y_row: &[u8], uv_row: &[u8], dst_row: &mut [u8], range: Nv12Range) -> usize {
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon")]
+    fn widen(values: uint8x8_t) -> (float32x4_t, float32x4_t) {
+        let wide = vmovl_u8(values);
+        (
+            vcvtq_f32_u32(vmovl_u16(vget_low_u16(wide))),
+            vcvtq_f32_u32(vmovl_high_u16(wide)),
+        )
+    }
+
+    #[target_feature(enable = "neon")]
+    fn narrow(low: float32x4_t, high: float32x4_t) -> uint8x8_t {
+        vqmovn_u16(vcombine_u16(
+            vqmovn_u32(vcvtq_u32_f32(low)),
+            vqmovn_u32(vcvtq_u32_f32(high)),
+        ))
+    }
+
+    let (y_offset, scale) = match range {
+        Nv12Range::Video => (16, 1.164383_f32),
+        Nv12Range::_Full => (0, 1.0_f32),
+    };
+    let y_offset = vdup_n_u8(y_offset);
+    let scale = vdupq_n_f32(scale);
+    let bias = vdupq_n_f32(128.0);
+    let alpha = vdup_n_u8(255);
+
+    let luma_blocks = y_row.as_chunks::<8>().0;
+    let chroma_blocks = uv_row.as_chunks::<8>().0;
+    let output_blocks = dst_row.as_chunks_mut::<32>().0;
+    let blocks = luma_blocks
+        .len()
+        .min(chroma_blocks.len())
+        .min(output_blocks.len());
+    for ((luma, chroma), output) in luma_blocks.iter().zip(chroma_blocks).zip(output_blocks) {
+        // SAFETY: `luma` and `chroma` are exactly the 8 bytes each load reads.
+        let (luma, chroma) = unsafe { (vld1_u8(luma.as_ptr()), vld1_u8(chroma.as_ptr())) };
+        let (y_low, y_high) = widen(vqsub_u8(luma, y_offset));
+        let y_low = vmulq_f32(scale, y_low);
+        let y_high = vmulq_f32(scale, y_high);
+
+        let cb = vsubq_f32(widen(vuzp1_u8(chroma, chroma)).0, bias);
+        let cr = vsubq_f32(widen(vuzp2_u8(chroma, chroma)).0, bias);
+        let cr_red = vmulq_f32(vdupq_n_f32(1.596027), cr);
+        let cb_green = vmulq_f32(vdupq_n_f32(0.391762), cb);
+        let cr_green = vmulq_f32(vdupq_n_f32(0.812968), cr);
+        let cb_blue = vmulq_f32(vdupq_n_f32(2.017232), cb);
+
+        let red = narrow(
+            vaddq_f32(y_low, vzip1q_f32(cr_red, cr_red)),
+            vaddq_f32(y_high, vzip2q_f32(cr_red, cr_red)),
+        );
+        let green = narrow(
+            vsubq_f32(
+                vsubq_f32(y_low, vzip1q_f32(cb_green, cb_green)),
+                vzip1q_f32(cr_green, cr_green),
+            ),
+            vsubq_f32(
+                vsubq_f32(y_high, vzip2q_f32(cb_green, cb_green)),
+                vzip2q_f32(cr_green, cr_green),
+            ),
+        );
+        let blue = narrow(
+            vaddq_f32(y_low, vzip1q_f32(cb_blue, cb_blue)),
+            vaddq_f32(y_high, vzip2q_f32(cb_blue, cb_blue)),
+        );
+        // SAFETY: `output` is exactly the 32 bytes the interleaved store writes.
+        unsafe { vst4_u8(output.as_mut_ptr(), uint8x8x4_t(red, green, blue, alpha)) };
+    }
+    blocks * 8
 }
 
 pub fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8, range: Nv12Range) -> (u8, u8, u8) {
@@ -799,6 +889,85 @@ mod tests {
             convert_nv12_planes(&y_plane, 4, &uv_plane, 4, usize::MAX, 2, Nv12Range::Video)
                 .is_none()
         );
+    }
+
+    fn nv12_per_pixel(
+        (y_plane, y_stride): (&[u8], usize),
+        (uv_plane, uv_stride): (&[u8], usize),
+        (width, height): (usize, usize),
+        range: Nv12Range,
+    ) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for row in 0..height {
+            for column in 0..width {
+                let uv = row / 2 * uv_stride + column / 2 * 2;
+                let (r, g, b) = ycbcr_to_rgb(
+                    y_plane[row * y_stride + column],
+                    uv_plane[uv],
+                    uv_plane[uv + 1],
+                    range,
+                );
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn convert_nv12_planes_matches_per_pixel_conversion_for_every_input() {
+        let (width, height) = (512usize, 128usize);
+        let y_plane: Vec<u8> = (0..height)
+            .flat_map(|row| (0..width).map(move |column| (row * 2 + column % 2) as u8))
+            .collect();
+        for range in [Nv12Range::Video, Nv12Range::_Full] {
+            for cr in 0..=u8::MAX {
+                let uv_plane: Vec<u8> = (0..height / 2)
+                    .flat_map(|_| (0..=u8::MAX).flat_map(move |cb| [cb, cr]))
+                    .collect();
+                let actual =
+                    convert_nv12_planes(&y_plane, width, &uv_plane, width, width, height, range)
+                        .unwrap();
+                let expected = nv12_per_pixel(
+                    (&y_plane, width),
+                    (&uv_plane, width),
+                    (width, height),
+                    range,
+                );
+                assert!(actual == expected, "cr {cr}");
+            }
+        }
+    }
+
+    #[test]
+    fn convert_nv12_planes_matches_per_pixel_conversion_across_tails_and_padding() {
+        for width in [1usize, 2, 7, 8, 9, 15, 16, 17, 33, 255] {
+            for height in [1usize, 2, 3] {
+                let uv_row_bytes = width.div_ceil(2) * 2;
+                for padding in [0usize, 6] {
+                    let y_stride = width + padding;
+                    let uv_stride = uv_row_bytes + padding;
+                    let y_plane: Vec<u8> = (0..y_stride * height)
+                        .map(|i| (i * 37 + 11) as u8)
+                        .collect();
+                    let uv_plane: Vec<u8> = (0..uv_stride * height.div_ceil(2))
+                        .map(|i| (i * 53 + 7) as u8)
+                        .collect();
+                    for range in [Nv12Range::Video, Nv12Range::_Full] {
+                        let actual = convert_nv12_planes(
+                            &y_plane, y_stride, &uv_plane, uv_stride, width, height, range,
+                        )
+                        .unwrap();
+                        let expected = nv12_per_pixel(
+                            (&y_plane, y_stride),
+                            (&uv_plane, uv_stride),
+                            (width, height),
+                            range,
+                        );
+                        assert_eq!(actual, expected, "width {width} height {height}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

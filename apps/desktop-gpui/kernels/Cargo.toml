@@ -53,6 +53,10 @@ name = "frame_copy_rows"
 harness = false
 
 [[bench]]
+name = "nv12_convert"
+harness = false
+
+[[bench]]
 name = "screenshot_mask"
 harness = false
 
