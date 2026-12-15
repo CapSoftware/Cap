@@ -288,6 +288,7 @@ pub struct ScreenFrameAccounting {
     encoder_failed: AtomicU64,
     real_encoded: AtomicU64,
     repeats_encoded: AtomicU64,
+    repeats_skipped: AtomicU64,
     packets_written: AtomicU64,
     writer_lost: AtomicU64,
     repeat_flags: Mutex<VecDeque<bool>>,
@@ -351,6 +352,14 @@ impl ScreenFrameAccounting {
         if !repeat {
             self.handed_to_encoder.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    pub fn record_skipped_repeat(&self) {
+        self.repeats_skipped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn skipped_repeats(&self) -> u64 {
+        self.repeats_skipped.load(Ordering::Relaxed)
     }
 
     pub fn record_muxer_dropped(&self, repeat: bool) {

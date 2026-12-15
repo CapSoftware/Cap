@@ -3,7 +3,10 @@ use super::core::{
     SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
     wait_for_blocking_thread_finish,
 };
-use super::macos_frame_convert::{FramePool, fill_frame_from_sample_buf};
+use super::macos_frame_convert::{
+    FramePool, fill_frame_from_sample_buf, observe_sample_buf_picture,
+};
+use super::repeat_skip::{PictureDeduper, PictureVerdict, RepeatDecision, RepeatHold};
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::NativeCameraFrame,
@@ -306,6 +309,7 @@ fn log_frame_totals(accounting: &ScreenFrameAccounting, path: &std::path::Path) 
         lost_in_capture = totals.lost_in_capture,
         lost_before_encoder = totals.lost_before_encoder,
         lost_in_encoder = totals.lost_in_encoder,
+        repeats_skipped = accounting.skipped_repeats(),
         "Screen frame accounting"
     );
 }
@@ -320,6 +324,7 @@ fn finish_encoder_thread(
 fn finish_segmented_encoder(
     mut state: EncoderState,
     timestamp: Duration,
+    hold_end: Option<Duration>,
     thread_label: &str,
     finish_label: &str,
     health_tx: &SharedHealthSender,
@@ -339,6 +344,9 @@ fn finish_segmented_encoder(
 
     let finalize_error = match state.encoder.lock() {
         Ok(mut encoder) => {
+            if let Some(end) = hold_end {
+                encoder.set_last_frame_end(end);
+            }
             let result = if let Some(finish) = instant_finish
                 && thread_error.is_none()
             {
@@ -449,6 +457,10 @@ pub struct MacOSFragmentedM4SMuxer {
     loss_window: LossWindow,
     accounted_first_frame: bool,
     encoder_fallback: Option<EncoderFallbackWatch>,
+    dedup_enabled: bool,
+    picture: PictureDeduper,
+    repeat_hold: RepeatHold,
+    refresh_needed: Arc<AtomicBool>,
 }
 
 pub struct MacOSFragmentedM4SMuxerConfig {
@@ -463,6 +475,8 @@ pub struct MacOSFragmentedM4SMuxerConfig {
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     pub frame_accounting: Option<Arc<ScreenFrameAccounting>>,
+    pub skip_repeated_frames: bool,
+    pub max_frame_hold: Option<Duration>,
 }
 
 impl Default for MacOSFragmentedM4SMuxerConfig {
@@ -479,6 +493,8 @@ impl Default for MacOSFragmentedM4SMuxerConfig {
             disk_space_callback: None,
             segment_tx: None,
             frame_accounting: None,
+            skip_repeated_frames: true,
+            max_frame_hold: None,
         }
     }
 }
@@ -545,6 +561,13 @@ impl Muxer for MacOSFragmentedM4SMuxer {
             loss_window: LossWindow::default(),
             accounted_first_frame: false,
             encoder_fallback: None,
+            dedup_enabled: config.skip_repeated_frames,
+            picture: PictureDeduper::default(),
+            repeat_hold: RepeatHold::new(
+                video_config.fps(),
+                config.max_frame_hold.unwrap_or(config.segment_duration),
+            ),
+            refresh_needed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -580,6 +603,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
             Some(state) => finish_segmented_encoder(
                 state,
                 timestamp,
+                self.repeat_hold.final_hold_end(),
                 "M4S encoder",
                 "Failed to finish segmented encoder",
                 &self.health_tx,
@@ -587,6 +611,10 @@ impl Muxer for MacOSFragmentedM4SMuxer {
             ),
             None => Ok(()),
         };
+        debug!(
+            repeats_skipped = self.repeat_hold.skipped(),
+            "M4S screen muxer finished"
+        );
         if let Some(accounting) = &self.frame_accounting {
             accounting.record_finished(
                 self.encoder_packets
@@ -674,6 +702,8 @@ impl MacOSFragmentedM4SMuxer {
         let health_tx = self.health_tx.clone();
         let base_path = self.base_path.clone();
         let frame_accounting = self.frame_accounting.clone();
+        let refresh_needed = self.refresh_needed.clone();
+        refresh_needed.store(false, Ordering::Release);
         let mut instant_origin = self.instant_origin.take();
 
         let encoder_handle = std::thread::Builder::new()
@@ -754,6 +784,7 @@ impl MacOSFragmentedM4SMuxer {
                                         let result = encoder
                                             .queue_frame(owned_frame, timestamp)
                                             .map_err(anyhow::Error::from);
+                                        refresh_needed.store(result.is_err(), Ordering::Release);
                                         record_encode(
                                             &mut instant_origin,
                                             timestamp,
@@ -793,6 +824,7 @@ impl MacOSFragmentedM4SMuxer {
                                 }
                             }
                             Err(e) => {
+                                refresh_needed.store(true, Ordering::Release);
                                 if let Some(accounting) = &frame_accounting {
                                     accounting.record_encoded(repeat, false, None);
                                 }
@@ -821,6 +853,7 @@ impl MacOSFragmentedM4SMuxer {
                                     }
                                     None => Err(anyhow!("sample buffer has no image buffer")),
                                 };
+                                refresh_needed.store(result.is_err(), Ordering::Release);
                                 record_encode(
                                     &mut instant_origin,
                                     timestamp,
@@ -929,14 +962,12 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
     ) -> anyhow::Result<()> {
         self.retry_timestamp = None;
         let Some(adjusted_timestamp) = self.pause.adjust(timestamp)? else {
+            self.picture.discard();
             return Ok(());
         };
 
-        if !self.started {
-            self.start_encoder()?;
-        }
-
-        let accounting = self.frame_accounting.as_deref();
+        let frame_accounting = self.frame_accounting.clone();
+        let accounting = frame_accounting.as_deref();
         let repeat = frame.capture.is_none();
         if let (Some(accounting), Some(carry)) =
             (accounting, frame.capture.map(|receipt| receipt.loss))
@@ -950,6 +981,25 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                     .capture_gap(carry.capture_skipped, watch.link.backlog.held());
             }
             self.accounted_first_frame = true;
+        }
+
+        let verdict = if self.dedup_enabled {
+            observe_sample_buf_picture(&mut self.picture, &frame.sample_buf)
+        } else {
+            PictureVerdict::Unreadable
+        };
+        if verdict == PictureVerdict::Same
+            && !self.refresh_needed.load(Ordering::Acquire)
+            && self.repeat_hold.hold_repeat(adjusted_timestamp) == RepeatDecision::Hold
+        {
+            if let Some(accounting) = accounting {
+                accounting.record_skipped_repeat();
+            }
+            return Ok(());
+        }
+
+        if !self.started {
+            self.start_encoder()?;
         }
 
         if let Some(state) = &self.state {
@@ -970,9 +1020,16 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                     if let Some(watch) = &self.encoder_fallback {
                         watch.link.backlog.record_handed();
                     }
+                    self.repeat_hold.encoded(adjusted_timestamp);
+                    match verdict {
+                        PictureVerdict::Changed => self.picture.commit(),
+                        PictureVerdict::Unreadable => self.picture.invalidate(),
+                        PictureVerdict::Same => self.picture.discard(),
+                    }
                 }
                 Err(e) => match e {
                     std::sync::mpsc::TrySendError::Full(_) => {
+                        self.picture.discard();
                         if self
                             .last_admitted_timestamp
                             .is_none_or(|last| adjusted_timestamp > last)
@@ -985,6 +1042,7 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                         }
                     }
                     std::sync::mpsc::TrySendError::Disconnected(_) => {
+                        self.picture.discard();
                         return Err(anyhow!("M4S encoder channel disconnected"));
                     }
                 },
@@ -1128,6 +1186,7 @@ impl Muxer for MacOSFragmentedM4SCameraMuxer {
             && let Err(error) = finish_segmented_encoder(
                 state,
                 timestamp,
+                None,
                 "M4S camera encoder",
                 "Failed to finish camera segmented encoder",
                 &self.health_tx,

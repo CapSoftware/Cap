@@ -446,6 +446,8 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 output_size,
                 shared_pause_state,
                 segment_tx: None,
+                skip_repeated_frames: true,
+                ..Default::default()
             })
             .await
     }
@@ -470,6 +472,8 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 output_size: Some(output_size),
                 shared_pause_state: None,
                 segment_tx,
+                skip_repeated_frames: true,
+                ..Default::default()
             })
             .await
     }

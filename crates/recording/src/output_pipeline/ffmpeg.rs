@@ -1,3 +1,6 @@
+use super::repeat_skip::{
+    PictureDeduper, PictureVerdict, RepeatDecision, RepeatHold, observe_ffmpeg_frame,
+};
 use crate::{
     SharedPauseState, TaskPool,
     output_pipeline::{
@@ -436,7 +439,7 @@ fn send_segmented_frame<T>(
     sender: &flume::Sender<T>,
     frame: T,
     frame_drops: &mut FrameDropTracker,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     send_segmented_frame_with_timeout(
         sender,
         frame,
@@ -450,7 +453,7 @@ fn send_segmented_frame_with_timeout<T>(
     frame: T,
     frame_drops: &mut FrameDropTracker,
     timeout: Duration,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     #[cfg(target_os = "linux")]
     let result = {
         let deadline = std::time::Instant::now() + timeout;
@@ -476,13 +479,16 @@ fn send_segmented_frame_with_timeout<T>(
     #[cfg(not(target_os = "linux"))]
     let result = sender.send_timeout(frame, timeout);
     match result {
-        Ok(()) => frame_drops.record_frame(),
+        Ok(()) => {
+            frame_drops.record_frame();
+            return Ok(true);
+        }
         Err(flume::SendTimeoutError::Timeout(_)) => frame_drops.record_drop(),
         Err(flume::SendTimeoutError::Disconnected(_)) => {
             return Err(anyhow!("Segmented encoder channel disconnected"));
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 struct SegmentedEncoderState {
@@ -507,6 +513,10 @@ pub struct SegmentedVideoMuxer {
     frame_drops: FrameDropTracker,
     started: bool,
     strict_finish: bool,
+    dedup_enabled: bool,
+    deduper: PictureDeduper,
+    repeat_hold: RepeatHold,
+    refresh_needed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub struct SegmentedVideoMuxerConfig {
@@ -517,6 +527,8 @@ pub struct SegmentedVideoMuxerConfig {
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
+    pub skip_repeated_frames: bool,
+    pub max_frame_hold: Option<Duration>,
 }
 
 impl Default for SegmentedVideoMuxerConfig {
@@ -529,6 +541,8 @@ impl Default for SegmentedVideoMuxerConfig {
             output_size: None,
             shared_pause_state: None,
             segment_tx: None,
+            skip_repeated_frames: false,
+            max_frame_hold: None,
         }
     }
 }
@@ -579,6 +593,13 @@ impl Muxer for SegmentedVideoMuxer {
             started: false,
             strict_finish: super::core::PipelineBuildScope::current()
                 .is_some_and(|scope| scope.requires_joined_stop()),
+            dedup_enabled: config.skip_repeated_frames,
+            deduper: PictureDeduper::default(),
+            repeat_hold: RepeatHold::new(
+                video_config.fps(),
+                config.max_frame_hold.unwrap_or(config.segment_duration),
+            ),
+            refresh_needed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -597,8 +618,9 @@ impl Muxer for SegmentedVideoMuxer {
     }
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+        let hold_end = self.repeat_hold.final_hold_end();
         if self.strict_finish {
-            return Ok(self.finish_joined(timestamp));
+            return Ok(self.finish_joined(timestamp, hold_end));
         }
         if let Some(mut state) = self.state.take() {
             if let Err(e) = state.video_tx.send(None) {
@@ -658,17 +680,23 @@ impl Muxer for SegmentedVideoMuxer {
             }
 
             if encoder_thread_finished {
-                if let Ok(mut encoder) = state.encoder.lock()
-                    && let Err(e) = encoder.finish_with_timestamp(timestamp)
-                {
-                    warn!("Failed to finish segmented encoder: {e}");
+                if let Ok(mut encoder) = state.encoder.lock() {
+                    if let Some(end) = hold_end {
+                        encoder.set_last_frame_end(end);
+                    }
+                    if let Err(e) = encoder.finish_with_timestamp(timestamp) {
+                        warn!("Failed to finish segmented encoder: {e}");
+                    }
                 }
             } else {
                 warn!("Skipping encoder finalization because encoder thread is still running");
-                if let Ok(mut encoder) = state.encoder.try_lock()
-                    && let Err(e) = encoder.finish_with_timestamp(timestamp)
-                {
-                    warn!("Failed to finish segmented encoder (non-blocking attempt): {e}");
+                if let Ok(mut encoder) = state.encoder.try_lock() {
+                    if let Some(end) = hold_end {
+                        encoder.set_last_frame_end(end);
+                    }
+                    if let Err(e) = encoder.finish_with_timestamp(timestamp) {
+                        warn!("Failed to finish segmented encoder (non-blocking attempt): {e}");
+                    }
                 }
             }
         }
@@ -689,17 +717,26 @@ fn join_segmented_encoder(handle: Option<JoinHandle<anyhow::Result<()>>>) -> any
 }
 
 impl SegmentedVideoMuxer {
-    fn finish_joined(&mut self, timestamp: Duration) -> anyhow::Result<()> {
+    fn finish_joined(
+        &mut self,
+        timestamp: Duration,
+        hold_end: Option<Duration>,
+    ) -> anyhow::Result<()> {
         let Some(mut state) = self.state.take() else {
             return Ok(());
         };
         let _ = state.video_tx.send(None);
         let thread_error = join_segmented_encoder(state.encoder_handle.take()).err();
         let finish_error = match state.encoder.lock() {
-            Ok(mut encoder) => encoder
-                .finish_with_timestamp(timestamp)
-                .map_err(anyhow::Error::from)
-                .err(),
+            Ok(mut encoder) => {
+                if let Some(end) = hold_end {
+                    encoder.set_last_frame_end(end);
+                }
+                encoder
+                    .finish_with_timestamp(timestamp)
+                    .map_err(anyhow::Error::from)
+                    .err()
+            }
             Err(_) => Some(anyhow!("Segmented encoder state is poisoned")),
         };
         self.frame_drops.report_final_stats();
@@ -742,6 +779,8 @@ impl SegmentedVideoMuxer {
         }
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
+        let refresh_needed = self.refresh_needed.clone();
+        refresh_needed.store(false, std::sync::atomic::Ordering::Release);
 
         let strict_scope =
             super::core::PipelineBuildScope::current().filter(|scope| scope.requires_joined_stop());
@@ -763,21 +802,34 @@ impl SegmentedVideoMuxer {
                     while let Ok(Some((frame, timestamp))) = video_rx.recv() {
                         let encode_start = std::time::Instant::now();
 
-                        if let Ok(mut encoder) = encoder_clone.lock()
-                            && let Err(e) = encoder.queue_frame(frame, timestamp)
-                        {
-                            if let Some(scope) = &strict_scope {
-                                scope
-                                    .fail_required(format!("Segmented video encoding failed: {e}"));
-                                return Err(anyhow!("Segmented video encoding failed: {e}"));
-                            }
-                            encode_error_count += 1;
-                            if encode_error_count <= 3 {
-                                warn!("Failed to encode frame: {e}");
-                            } else if encode_error_count == 4 {
-                                warn!("Suppressing further encode errors (too many failures)");
-                            }
-                        }
+                        let encode_ok = match encoder_clone.lock() {
+                            Ok(mut encoder) => match encoder.queue_frame(frame, timestamp) {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    if let Some(scope) = &strict_scope {
+                                        refresh_needed
+                                            .store(true, std::sync::atomic::Ordering::Release);
+                                        scope.fail_required(format!(
+                                            "Segmented video encoding failed: {e}"
+                                        ));
+                                        return Err(anyhow!(
+                                            "Segmented video encoding failed: {e}"
+                                        ));
+                                    }
+                                    encode_error_count += 1;
+                                    if encode_error_count <= 3 {
+                                        warn!("Failed to encode frame: {e}");
+                                    } else if encode_error_count == 4 {
+                                        warn!(
+                                            "Suppressing further encode errors (too many failures)"
+                                        );
+                                    }
+                                    false
+                                }
+                            },
+                            Err(_) => false,
+                        };
+                        refresh_needed.store(!encode_ok, std::sync::atomic::Ordering::Release);
 
                         let encode_elapsed_ms = encode_start.elapsed().as_millis();
 
@@ -853,8 +905,24 @@ impl VideoMuxer for SegmentedVideoMuxer {
         timestamp: Duration,
     ) -> anyhow::Result<()> {
         let Some(adjusted_timestamp) = self.pause.adjust(timestamp)? else {
+            self.deduper.discard();
             return Ok(());
         };
+
+        let verdict = if self.dedup_enabled {
+            observe_ffmpeg_frame(&mut self.deduper, &frame.inner)
+        } else {
+            PictureVerdict::Unreadable
+        };
+        if verdict == PictureVerdict::Same
+            && !self
+                .refresh_needed
+                .load(std::sync::atomic::Ordering::Acquire)
+            && self.repeat_hold.hold_repeat(adjusted_timestamp) == RepeatDecision::Hold
+        {
+            self.deduper.discard();
+            return Ok(());
+        }
 
         if !self.started {
             // FFmpeg receives an already converted picture. Cold encoder startup can
@@ -867,11 +935,21 @@ impl VideoMuxer for SegmentedVideoMuxer {
         }
 
         if let Some(state) = &self.state {
-            send_segmented_frame(
+            let accepted = send_segmented_frame(
                 &state.video_tx,
                 Some((frame.inner, adjusted_timestamp)),
                 &mut self.frame_drops,
             )?;
+            if accepted {
+                self.repeat_hold.encoded(adjusted_timestamp);
+                match verdict {
+                    PictureVerdict::Changed => self.deduper.commit(),
+                    PictureVerdict::Unreadable => self.deduper.invalidate(),
+                    PictureVerdict::Same => self.deduper.discard(),
+                }
+            } else {
+                self.deduper.discard();
+            }
         }
 
         Ok(())

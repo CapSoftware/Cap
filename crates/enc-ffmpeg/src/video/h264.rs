@@ -1438,6 +1438,14 @@ impl H264Encoder {
         ffmpeg::Rescale::rescale(&pts, self.encoder.time_base(), time_base)
     }
 
+    pub fn set_final_frame_end(&mut self, end: Duration) {
+        self.base.set_final_frame_end(end);
+    }
+
+    pub fn last_keyframe_pts(&self) -> Option<i64> {
+        self.base.last_keyframe_pts()
+    }
+
     #[cfg(test)]
     pub(crate) fn inject_codec_failure_after(
         &mut self,
@@ -1573,11 +1581,20 @@ impl H264Encoder {
             return Err(QueueFrameError::Encode(error));
         }
 
+        let force_keyframe = frame.kind() == ffmpeg::picture::Type::I
+            || unsafe {
+                let raw = frame.as_ptr();
+                (*raw).flags & ffmpeg::ffi::AV_FRAME_FLAG_KEY != 0 || (*raw).key_frame != 0
+            };
+
         #[cfg(target_os = "macos")]
         if frame.format() == format::Pixel::VIDEOTOOLBOX
             && self.output_format != format::Pixel::VIDEOTOOLBOX
         {
             frame = download_videotoolbox_frame(&frame).map_err(QueueFrameError::Converter)?;
+            if force_keyframe {
+                set_force_keyframe(&mut frame);
+            }
         }
 
         self.base
@@ -1589,6 +1606,9 @@ impl H264Encoder {
             super::convert_or_scale(&frame, converted, converter)
                 .map_err(QueueFrameError::Converter)?;
             converted.set_pts(pts);
+            if force_keyframe {
+                set_force_keyframe(converted);
+            }
             converted as &frame::Video
         } else {
             &frame
@@ -1702,6 +1722,15 @@ impl H264Encoder {
 
     pub fn set_packet_stats(&mut self, stats: Arc<crate::EncodedPacketStats>) {
         self.base.set_packet_stats(stats);
+    }
+}
+
+fn set_force_keyframe(frame: &mut frame::Video) {
+    frame.set_kind(ffmpeg::picture::Type::I);
+    unsafe {
+        let raw = frame.as_mut_ptr();
+        (*raw).flags |= ffmpeg::ffi::AV_FRAME_FLAG_KEY;
+        (*raw).key_frame = 1;
     }
 }
 

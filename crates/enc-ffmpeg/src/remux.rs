@@ -265,16 +265,22 @@ struct StreamRemuxer {
     last_dts: Vec<i64>,
     dts_offset: Vec<i64>,
     video_frame_rate: Vec<Option<ffmpeg::Rational>>,
+    stream_end: Vec<Option<i64>>,
+    authoritative_video_end: bool,
 }
 
 impl StreamRemuxer {
     fn new(
         ictx: &avformat::context::Input,
         octx: &mut avformat::context::Output,
+        video_end: Option<Duration>,
     ) -> Result<Self, RemuxError> {
         let mut stream_mapping = Vec::new();
         let mut video_frame_rate = Vec::new();
+        let mut stream_end = Vec::new();
         let mut output_stream_index = 0usize;
+        let container_duration = ictx.duration();
+        let container_start = unsafe { (*ictx.as_ptr()).start_time };
 
         for input_stream in ictx.streams() {
             let codec_params = input_stream.parameters();
@@ -288,6 +294,46 @@ impl StreamRemuxer {
                         .then(|| input_stream.avg_frame_rate())
                         .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0),
                 );
+
+                let input_time_base = input_stream.time_base();
+                let stream_start = input_stream.start_time();
+                let start = if stream_start == ffmpeg::ffi::AV_NOPTS_VALUE {
+                    0
+                } else {
+                    stream_start
+                };
+                let stream_duration = input_stream.duration();
+                let end = if medium == ffmpeg::media::Type::Video
+                    && let Some(video_end) = video_end
+                {
+                    let ticks = ffmpeg::Rescale::rescale(
+                        &(video_end.as_micros().min(i64::MAX as u128) as i64),
+                        (1, 1_000_000),
+                        input_time_base,
+                    );
+                    Some(start + ticks)
+                } else if stream_duration > 0 {
+                    Some(start + stream_duration)
+                } else if container_duration > 0 {
+                    let container_start = if container_start == ffmpeg::ffi::AV_NOPTS_VALUE {
+                        0
+                    } else {
+                        ffmpeg::Rescale::rescale(&container_start, (1, 1_000_000), input_time_base)
+                    };
+                    let duration = ffmpeg::Rescale::rescale(
+                        &container_duration,
+                        (1, 1_000_000),
+                        input_time_base,
+                    );
+                    Some(container_start + duration)
+                } else {
+                    None
+                };
+                stream_end.push(if medium == ffmpeg::media::Type::Video {
+                    end
+                } else {
+                    None
+                });
 
                 let mut output_stream = octx.add_stream(None)?;
                 output_stream.set_parameters(codec_params);
@@ -306,6 +352,8 @@ impl StreamRemuxer {
             last_dts: vec![i64::MIN; output_stream_index],
             dts_offset: vec![0; output_stream_index],
             video_frame_rate,
+            stream_end,
+            authoritative_video_end: video_end.is_some(),
         })
     }
 
@@ -354,6 +402,18 @@ impl StreamRemuxer {
 
             self.last_dts[output_index] = adjusted_dts;
 
+            if let Some(Some(end)) = self.stream_end.get(output_index) {
+                let start = packet.pts().or(packet.dts()).unwrap_or(0);
+                let duration = end.saturating_sub(start);
+                if self.authoritative_video_end {
+                    if duration > 0 {
+                        packet.set_duration(duration);
+                    }
+                } else if duration > packet.duration() {
+                    packet.set_duration(duration);
+                }
+            }
+
             packet.set_stream(output_index);
             packet.set_position(-1);
 
@@ -367,7 +427,15 @@ fn remux_streams(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
 ) -> Result<(), RemuxError> {
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
+    remux_streams_with_video_end(ictx, octx, None)
+}
+
+fn remux_streams_with_video_end(
+    ictx: &mut avformat::context::Input,
+    octx: &mut avformat::context::Output,
+    video_end: Option<Duration>,
+) -> Result<(), RemuxError> {
+    let mut remuxer = StreamRemuxer::new(ictx, octx, video_end)?;
     for (input_stream, packet) in ictx.packets() {
         remuxer.write_packet(packet, input_stream.time_base(), octx)?;
     }
@@ -380,6 +448,7 @@ fn remux_streams(
 fn remux_streams_validated_with_reader(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
+    video_end: Option<Duration>,
     mut read_packet: impl FnMut(
         &mut ffmpeg::Packet,
         &mut avformat::context::Input,
@@ -398,7 +467,7 @@ fn remux_streams_validated_with_reader(
     let mut decoder = decoder.open_as(codec)?;
     let mut frame = unsafe { ffmpeg::Frame::empty() };
     let mut decoded = false;
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
+    let mut remuxer = StreamRemuxer::new(ictx, octx, video_end)?;
 
     loop {
         let mut packet = ffmpeg::Packet::empty();
@@ -1204,7 +1273,8 @@ pub fn concatenate_m4s_segments_with_init(
         combined_file.sync_all()?;
     }
 
-    let result = remux_to_regular_mp4(&combined_path, output);
+    let video_end = fragments_duration(segments);
+    let result = remux_to_regular_mp4_with_video_end(&combined_path, output, video_end);
 
     if let Err(e) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1229,7 +1299,12 @@ pub fn concatenate_reserved_video(
         std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
         |input| {
             let mut output = avformat::output_as(reserved, "mp4")?;
-            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+            remux_streams_validated_with_reader(
+                input,
+                &mut output,
+                fragments_duration(segments),
+                ffmpeg::Packet::read,
+            )
         },
     )
 }
@@ -1265,13 +1340,14 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
         }
     }
 
+    let video_end = fragments_duration(segments);
     // Existing destinations can alias an input, which must be copied before opening the output.
     if !output.try_exists()? {
         return crate::segmented_input::with_input(
             std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
             |input| {
                 let mut output = avformat::output(output)?;
-                remux_streams_validated_with_reader(input, &mut output, read_packet)
+                remux_streams_validated_with_reader(input, &mut output, video_end, read_packet)
             },
         );
     }
@@ -1298,7 +1374,7 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
 
         let mut ictx = avformat::input(&combined_path)?;
         let mut octx = avformat::output(output)?;
-        remux_streams_validated_with_reader(&mut ictx, &mut octx, read_packet)
+        remux_streams_validated_with_reader(&mut ictx, &mut octx, video_end, read_packet)
     })();
     if let Err(cleanup_error) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1310,11 +1386,28 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
     result
 }
 
+fn fragments_duration(segments: &[PathBuf]) -> Option<Duration> {
+    let mut total = Duration::ZERO;
+    for segment in segments {
+        let metadata = crate::mux::fragment_metadata::read_fragment_metadata(segment).ok()?;
+        total = total.checked_add(metadata.duration)?;
+    }
+    Some(total)
+}
+
 fn remux_to_regular_mp4(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
+    remux_to_regular_mp4_with_video_end(input_path, output_path, None)
+}
+
+fn remux_to_regular_mp4_with_video_end(
+    input_path: &Path,
+    output_path: &Path,
+    video_end: Option<Duration>,
+) -> Result<(), RemuxError> {
     let mut ictx = avformat::input(input_path)?;
     let mut octx = avformat::output(output_path)?;
 
-    remux_streams(&mut ictx, &mut octx)
+    remux_streams_with_video_end(&mut ictx, &mut octx, video_end)
 }
 
 pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
@@ -1712,7 +1805,7 @@ mod tests {
         {
             let mut ictx = ffmpeg::format::input(&single).unwrap();
             let mut octx = ffmpeg::format::output(&output).unwrap();
-            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx).unwrap();
+            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx, None).unwrap();
             for (stream, mut packet) in ictx.packets() {
                 packet.set_duration(0);
                 remuxer
@@ -1751,7 +1844,7 @@ mod tests {
         {
             let mut ictx = ffmpeg::format::input(&source).unwrap();
             let mut octx = ffmpeg::format::output(&output).unwrap();
-            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx).unwrap();
+            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx, None).unwrap();
             for (index, (stream, mut packet)) in ictx.packets().enumerate() {
                 packet.set_pts(Some(stamps[index]));
                 packet.set_dts(Some(stamps[index]));

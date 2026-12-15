@@ -356,3 +356,237 @@ mod tests {
         }
     }
 }
+
+pub(crate) fn observe_sample_buf_picture(
+    deduper: &mut super::repeat_skip::PictureDeduper,
+    sample_buf: &cidre::cm::SampleBuf,
+) -> super::repeat_skip::PictureVerdict {
+    use super::repeat_skip::{PictureKey, PictureVerdict, PlaneRef};
+
+    let Some(image_buf_ref) = sample_buf.image_buf() else {
+        return PictureVerdict::Unreadable;
+    };
+    let mut image_buf = image_buf_ref.retained();
+    let width = image_buf.width() as u32;
+    let height = image_buf.height() as u32;
+    let pixel_format = image_buf.pixel_format();
+    let Ok(bytes_lock) = BaseAddrLockGuard::lock(image_buf.as_mut(), LockFlags::READ_ONLY) else {
+        return PictureVerdict::Unreadable;
+    };
+
+    match pixel_format {
+        cv::PixelFormat::_420V => {
+            let Some((plane0, stride0)) = bytes_lock.plane_data(0) else {
+                return PictureVerdict::Unreadable;
+            };
+            let Some((plane1, stride1)) = bytes_lock.plane_data(1) else {
+                return PictureVerdict::Unreadable;
+            };
+            let planes = [
+                PlaneRef {
+                    data: plane0,
+                    stride: stride0,
+                    row_width: width as usize,
+                    rows: height as usize,
+                },
+                PlaneRef {
+                    data: plane1,
+                    stride: stride1,
+                    row_width: width.div_ceil(2) as usize * 2,
+                    rows: height.div_ceil(2) as usize,
+                },
+            ];
+            deduper.observe(
+                PictureKey {
+                    tag: 0x4E,
+                    width,
+                    height,
+                },
+                &planes,
+            )
+        }
+        cv::PixelFormat::_32_BGRA => {
+            let Some((plane0, stride0)) = bytes_lock.single_plane_data() else {
+                return PictureVerdict::Unreadable;
+            };
+            let planes = [PlaneRef {
+                data: plane0,
+                stride: stride0,
+                row_width: width as usize * 4,
+                rows: height as usize,
+            }];
+            deduper.observe(
+                PictureKey {
+                    tag: 0x42,
+                    width,
+                    height,
+                },
+                &planes,
+            )
+        }
+        cv::PixelFormat::_2VUY => {
+            let Some((plane0, stride0)) = bytes_lock.single_plane_data() else {
+                return PictureVerdict::Unreadable;
+            };
+            let planes = [PlaneRef {
+                data: plane0,
+                stride: stride0,
+                row_width: width as usize * 2,
+                rows: height as usize,
+            }];
+            deduper.observe(
+                PictureKey {
+                    tag: 0x59,
+                    width,
+                    height,
+                },
+                &planes,
+            )
+        }
+        _ => PictureVerdict::Unreadable,
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use crate::output_pipeline::repeat_skip::{PictureDeduper, PictureVerdict};
+    use cidre::{cm, cv};
+
+    fn sample_buf_for(pixel_buf: &cv::PixelBuf) -> cidre::arc::R<cm::SampleBuf> {
+        let format_desc = cm::VideoFormatDesc::with_image_buf(pixel_buf).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::new(1, 30),
+            pts: cm::Time::zero(),
+            dts: cm::Time::invalid(),
+        };
+        cm::SampleBuf::with_image_buf(
+            pixel_buf,
+            true,
+            None,
+            std::ptr::null(),
+            format_desc.as_ref(),
+            &timing,
+        )
+        .unwrap()
+    }
+
+    fn fill_bgra(pixel_buf: &mut cv::PixelBuf, width: usize, height: usize, value: u8, marker: u8) {
+        unsafe {
+            pixel_buf
+                .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                .result()
+                .unwrap();
+            let base = super::CVPixelBufferGetBaseAddress(pixel_buf) as *mut u8;
+            let stride = super::CVPixelBufferGetBytesPerRow(pixel_buf);
+            for y in 0..height {
+                for x in 0..width {
+                    *base.add(y * stride + x * 4) = value;
+                    *base.add(y * stride + x * 4 + 1) = 1;
+                    *base.add(y * stride + x * 4 + 2) = 1;
+                    *base.add(y * stride + x * 4 + 3) = 255;
+                }
+                for x in width * 4..stride {
+                    *base.add(y * stride + x) = marker;
+                }
+            }
+            pixel_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+        }
+    }
+
+    #[test]
+    fn sample_buf_pictures_match_only_identical_visible_pixels() {
+        let (width, height) = (16usize, 8usize);
+        let mut first = cv::PixelBuf::new(width, height, cv::PixelFormat::_32_BGRA, None).unwrap();
+        fill_bgra(&mut first, width, height, 40, 1);
+        let first_sample = sample_buf_for(&first);
+
+        let mut deduper = PictureDeduper::default();
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &first_sample),
+            PictureVerdict::Changed
+        );
+        deduper.commit();
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &first_sample),
+            PictureVerdict::Same
+        );
+
+        let mut padding_changed =
+            cv::PixelBuf::new(width, height, cv::PixelFormat::_32_BGRA, None).unwrap();
+        fill_bgra(&mut padding_changed, width, height, 40, 7);
+        let padding_sample = sample_buf_for(&padding_changed);
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &padding_sample),
+            PictureVerdict::Same
+        );
+
+        let mut changed =
+            cv::PixelBuf::new(width, height, cv::PixelFormat::_32_BGRA, None).unwrap();
+        fill_bgra(&mut changed, width, height, 41, 1);
+        let changed_sample = sample_buf_for(&changed);
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &changed_sample),
+            PictureVerdict::Changed
+        );
+        deduper.commit();
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &changed_sample),
+            PictureVerdict::Same
+        );
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &first_sample),
+            PictureVerdict::Changed
+        );
+    }
+
+    #[test]
+    fn planar_nv12_pictures_compare_both_planes() {
+        let (width, height) = (16usize, 8usize);
+        let make = |luma: u8, chroma: u8| {
+            let mut pixel_buf =
+                cv::PixelBuf::new(width, height, cv::PixelFormat::_420V, None).unwrap();
+            unsafe {
+                pixel_buf
+                    .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                    .result()
+                    .unwrap();
+                let image = pixel_buf.as_ref();
+                let y = image.plane_base_address(0) as *mut u8;
+                let y_stride = image.plane_bytes_per_row(0);
+                for row in 0..height {
+                    for col in 0..width {
+                        *y.add(row * y_stride + col) = luma;
+                    }
+                }
+                let uv = image.plane_base_address(1) as *mut u8;
+                let uv_stride = image.plane_bytes_per_row(1);
+                for row in 0..height.div_ceil(2) {
+                    for col in 0..width {
+                        *uv.add(row * uv_stride + col) = chroma;
+                    }
+                }
+                pixel_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+            }
+            pixel_buf
+        };
+        let a = make(70, 128);
+        let a_sample = sample_buf_for(&a);
+        let b = make(70, 129);
+        let b_sample = sample_buf_for(&b);
+        let mut deduper = PictureDeduper::default();
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &a_sample),
+            PictureVerdict::Changed
+        );
+        deduper.commit();
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &a_sample),
+            PictureVerdict::Same
+        );
+        assert_eq!(
+            observe_sample_buf_picture(&mut deduper, &b_sample),
+            PictureVerdict::Changed
+        );
+    }
+}

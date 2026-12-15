@@ -88,8 +88,11 @@ pub struct EncoderBase {
     packet_stats: Option<Arc<EncodedPacketStats>>,
     stream_index: usize,
     first_pts: Option<i64>,
+    first_timestamp: Option<Duration>,
+    final_frame_end: Option<Duration>,
     last_frame_pts: Option<i64>,
     last_written_dts: Option<i64>,
+    last_keyframe_pts: Option<i64>,
     /// One-packet reorder buffer: a packet is written once its successor is
     /// known so a synthesized duration can be replaced with the real dts
     /// delta. Fragmenting muxers place each fragment at the accumulated
@@ -110,9 +113,12 @@ impl EncoderBase {
             packet: Packet::empty(),
             packet_stats: None,
             first_pts: None,
+            first_timestamp: None,
+            final_frame_end: None,
             last_frame_pts: None,
             stream_index,
             last_written_dts: None,
+            last_keyframe_pts: None,
             held_packet: None,
             frames_sent: 0,
             packets_received: 0,
@@ -137,6 +143,19 @@ impl EncoderBase {
         self.packet_stats = Some(stats);
     }
 
+    /// Extends the last video packet at EOF so it stays on screen until
+    /// `end` on the same timeline as the frame timestamps passed to
+    /// [`Self::update_pts`]. Repeats skipped at the muxer never queue a frame,
+    /// so without this the decoded picture would end a frame after the last
+    /// change instead of at Stop.
+    pub fn set_final_frame_end(&mut self, end: Duration) {
+        self.final_frame_end = Some(end);
+    }
+
+    pub fn last_keyframe_pts(&self) -> Option<i64> {
+        self.last_keyframe_pts
+    }
+
     pub fn update_pts(
         &mut self,
         frame: &mut frame::Frame,
@@ -149,6 +168,7 @@ impl EncoderBase {
 
             let pts = (timestamp.as_secs_f64() * rate).round() as i64;
             let first_pts = self.first_pts.get_or_insert(pts);
+            self.first_timestamp.get_or_insert(timestamp);
 
             let pts = normalize_input_pts(pts - *first_pts, self.last_frame_pts);
             self.last_frame_pts = Some(pts);
@@ -315,6 +335,12 @@ impl EncoderBase {
                 self.packet.set_pts(Some(dts));
             }
 
+            if self.packet.is_key()
+                && let Some(pts) = self.packet.pts().or(self.packet.dts())
+            {
+                self.last_keyframe_pts =
+                    Some(self.last_keyframe_pts.map_or(pts, |last| last.max(pts)));
+            }
             self.last_written_dts = self.packet.dts();
             if let Some(stats) = &self.packet_stats {
                 stats.record(&self.packet);
@@ -345,12 +371,35 @@ impl EncoderBase {
 
         self.process_packets(output, encoder)?;
 
-        if let Some((previous, _)) = self.held_packet.take() {
+        if let Some((mut previous, _)) = self.held_packet.take() {
+            if let (Some(end), Some(first), Some(pts)) =
+                (self.final_frame_end, self.first_timestamp, previous.pts())
+            {
+                let time_base = output.stream_time_base(previous.stream());
+                let end_ticks = duration_to_ticks(end.saturating_sub(first), time_base);
+                let duration = end_ticks.saturating_sub(pts);
+                if duration > previous.duration() {
+                    previous.set_duration(duration);
+                }
+            }
             output.write_packet(previous)?;
         }
 
         Ok(())
     }
+}
+
+fn duration_to_ticks(duration: Duration, time_base: Rational) -> i64 {
+    let numerator = i64::from(time_base.numerator());
+    let denominator = i64::from(time_base.denominator());
+    if numerator <= 0 || denominator <= 0 {
+        return 0;
+    }
+    let ticks = duration.as_secs_f64() * (denominator as f64 / numerator as f64);
+    if !ticks.is_finite() || ticks <= 0.0 {
+        return 0;
+    }
+    ticks.round().min(i64::MAX as f64) as i64
 }
 
 fn packet_available(result: Result<(), ffmpeg::Error>) -> Result<bool, ffmpeg::Error> {

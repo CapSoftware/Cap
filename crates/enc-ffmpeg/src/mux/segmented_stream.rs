@@ -166,6 +166,19 @@ impl SegmentClock {
     }
 }
 
+fn duration_ticks(duration: Duration, time_base: ffmpeg::Rational) -> i64 {
+    let numerator = i64::from(time_base.numerator());
+    let denominator = i64::from(time_base.denominator());
+    if numerator <= 0 || denominator <= 0 {
+        return 0;
+    }
+    let ticks = duration.as_secs_f64() * (denominator as f64 / numerator as f64);
+    if !ticks.is_finite() || ticks <= 0.0 {
+        return 0;
+    }
+    ticks.round().min(i64::MAX as f64) as i64
+}
+
 #[derive(Debug, Clone)]
 pub enum SoftwareSwitch {
     Switched {
@@ -298,6 +311,8 @@ pub struct SegmentedVideoEncoder {
     packets_written: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
     segment_clock: Option<SegmentClock>,
+    keyframe_interval: Duration,
+    last_forced_keyframe_pts: Option<i64>,
     software_switch: Option<SwitchWait>,
     finished_switch: Option<SoftwareSwitch>,
     handover_tail_lost: bool,
@@ -967,6 +982,8 @@ impl SegmentedVideoEncoder {
             packets_written: Arc::new(AtomicU64::new(0)),
             packets_lost: Arc::new(AtomicU64::new(0)),
             segment_clock: None,
+            keyframe_interval: config.segment_duration,
+            last_forced_keyframe_pts: None,
             software_switch: None,
             finished_switch: None,
             handover_tail_lost: false,
@@ -1073,7 +1090,7 @@ impl SegmentedVideoEncoder {
 
     pub fn queue_frame(
         &mut self,
-        frame: frame::Video,
+        mut frame: frame::Video,
         timestamp: Duration,
     ) -> Result<(), QueueFrameError> {
         // Encode with the frame's real capture-derived timestamp. The encoder
@@ -1083,6 +1100,24 @@ impl SegmentedVideoEncoder {
         if self.software_switch.is_some() {
             self.switch_at_segment_start(timestamp);
         }
+        let output_time_base = self.mux.stream_time_base(0);
+        let interval_ticks = duration_ticks(self.keyframe_interval, output_time_base);
+        let current_pts = self.encoder.next_packet_pts(timestamp, output_time_base);
+        let actual_keyframe_pts = self.encoder.last_keyframe_pts().unwrap_or(0);
+        let last_keyframe_pts = self
+            .last_forced_keyframe_pts
+            .map_or(actual_keyframe_pts, |forced| {
+                forced.max(actual_keyframe_pts)
+            });
+        let force_keyframe = current_pts.saturating_sub(last_keyframe_pts) >= interval_ticks;
+        if force_keyframe {
+            frame.set_kind(ffmpeg::picture::Type::I);
+            unsafe {
+                let raw = frame.as_mut_ptr();
+                (*raw).flags |= ffmpeg::ffi::AV_FRAME_FLAG_KEY;
+                (*raw).key_frame = 1;
+            }
+        }
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
         let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
@@ -1090,6 +1125,9 @@ impl SegmentedVideoEncoder {
         if inline {
             self.packets_written
                 .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
+        }
+        if result.is_ok() && force_keyframe {
+            self.last_forced_keyframe_pts = Some(current_pts);
         }
         match result {
             Ok(()) => self.codec_failures.record(false),
@@ -1235,6 +1273,13 @@ impl SegmentedVideoEncoder {
         self.unrecovered_codec_failure
             .as_ref()
             .map(|(encoder, error)| (encoder.as_str(), *error))
+    }
+
+    /// Holds the last encoded picture on screen until `end` on the frame
+    /// timestamp timeline. Call before finishing: the encoder's held final
+    /// packet gets the extended duration instead of encoding repeat frames.
+    pub fn set_last_frame_end(&mut self, end: Duration) {
+        self.encoder.set_final_frame_end(end);
     }
 
     pub fn finish(&mut self) -> Result<(), FinishError> {
@@ -3159,6 +3204,192 @@ mod tests {
                  (all pts: {pts_secs:?})"
             );
         }
+    }
+
+    #[test]
+    fn final_frame_hold_extends_last_packet_through_every_container() {
+        ffmpeg::init().ok();
+
+        for write_behind in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let base_path = temp.path().join("display");
+            let mut encoder = if write_behind {
+                SegmentedVideoEncoder::init_write_behind(
+                    base_path.clone(),
+                    test_video_info(),
+                    SegmentedVideoEncoderConfig {
+                        segment_duration: Duration::from_secs(2),
+                        ..Default::default()
+                    },
+                    true,
+                )
+            } else {
+                SegmentedVideoEncoder::init(
+                    base_path.clone(),
+                    test_video_info(),
+                    SegmentedVideoEncoderConfig {
+                        segment_duration: Duration::from_secs(2),
+                        ..Default::default()
+                    },
+                )
+            }
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            encoder.set_segment_callback(tx);
+
+            for ts_ms in [0u64, 33, 66] {
+                encoder
+                    .queue_frame(create_test_frame(320, 240), Duration::from_millis(ts_ms))
+                    .unwrap();
+            }
+            encoder.set_last_frame_end(Duration::from_millis(3_500));
+            encoder.finish().unwrap();
+            drop(encoder);
+
+            let mut segments: Vec<PathBuf> = rx
+                .try_iter()
+                .filter(|event| !event.is_init)
+                .map(|event| event.path)
+                .collect();
+            segments.sort();
+            if segments.is_empty() {
+                segments = std::fs::read_dir(&base_path)
+                    .unwrap()
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+                    .collect();
+                segments.sort();
+            }
+            assert!(!segments.is_empty(), "write_behind={write_behind}");
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(base_path.join("manifest.json")).unwrap())
+                    .unwrap();
+            let manifest_duration = manifest["total_duration"].as_f64().unwrap();
+            assert!(
+                (manifest_duration - 3.5).abs() < 0.02,
+                "manifest duration {manifest_duration} for write_behind={write_behind}"
+            );
+
+            let out = temp.path().join("joined.mp4");
+            crate::remux::concatenate_m4s_segments_with_init(
+                &base_path.join(INIT_SEGMENT_NAME),
+                &segments,
+                &out,
+            )
+            .unwrap();
+            let duration = crate::remux::get_media_duration(&out).unwrap();
+            assert!(
+                duration >= Duration::from_millis(3_420)
+                    && duration <= Duration::from_millis(3_580),
+                "remuxed duration {duration:?} for write_behind={write_behind}"
+            );
+            assert!(crate::remux::probe_video_can_decode(&out).unwrap());
+
+            let mut input = format::input(&out).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+            let stream_index = stream.index();
+            let tb = f64::from(stream.time_base());
+            let packets: Vec<(f64, f64)> = input
+                .packets()
+                .filter(|(stream, _)| stream.index() == stream_index)
+                .map(|(_, packet)| {
+                    (
+                        packet.pts().unwrap_or(0) as f64 * tb,
+                        packet.duration() as f64 * tb,
+                    )
+                })
+                .collect();
+            assert_eq!(packets.len(), 3, "write_behind={write_behind}");
+            let last = packets[2];
+            assert!((last.0 - 0.066).abs() < 0.01, "last pts {last:?}");
+            assert!(
+                (last.0 + last.1 - 3.5).abs() < 0.05,
+                "last packet must reach the hold end, got {last:?} for write_behind={write_behind}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_midstream_holds_and_final_hold_keep_timeline_through_segments() {
+        ffmpeg::init().ok();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().join("display");
+        let mut encoder = SegmentedVideoEncoder::init(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        encoder.set_segment_callback(tx);
+        let timestamps_ms = [0u64, 33, 66, 3066, 3099, 3132, 5132];
+        for ts_ms in timestamps_ms {
+            encoder
+                .queue_frame(create_test_frame(320, 240), Duration::from_millis(ts_ms))
+                .unwrap();
+        }
+        encoder.set_last_frame_end(Duration::from_millis(7_132));
+        encoder.finish().unwrap();
+        drop(encoder);
+
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base_path.join("manifest.json")).unwrap())
+                .unwrap();
+        let manifest_duration = manifest["total_duration"].as_f64().unwrap();
+        assert!(
+            (manifest_duration - 7.132).abs() < 0.03,
+            "manifest duration {manifest_duration}"
+        );
+
+        let mut segments: Vec<PathBuf> = rx
+            .try_iter()
+            .filter(|event| !event.is_init)
+            .map(|event| event.path)
+            .collect();
+        segments.sort();
+        assert!(segments.len() >= 2, "hold gaps should still cross segments");
+        let out = temp.path().join("joined.mp4");
+        crate::remux::concatenate_m4s_segments_with_init(
+            &base_path.join(INIT_SEGMENT_NAME),
+            &segments,
+            &out,
+        )
+        .unwrap();
+        assert!(crate::remux::probe_video_can_decode(&out).unwrap());
+        let duration = crate::remux::get_media_duration(&out).unwrap();
+        assert!(
+            duration >= Duration::from_millis(7_050) && duration <= Duration::from_millis(7_220),
+            "remuxed duration {duration:?}"
+        );
+        let mut input = format::input(&out).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let index = stream.index();
+        let tb = f64::from(stream.time_base());
+        let packets: Vec<(f64, f64)> = input
+            .packets()
+            .filter(|(stream, _)| stream.index() == index)
+            .map(|(_, packet)| {
+                (
+                    packet.pts().unwrap_or(0) as f64 * tb,
+                    packet.duration() as f64 * tb,
+                )
+            })
+            .collect();
+        assert_eq!(packets.len(), timestamps_ms.len());
+        for (packet, expected_ms) in packets.iter().zip(timestamps_ms) {
+            assert!(
+                (packet.0 - expected_ms as f64 / 1000.0).abs() < 0.04,
+                "packet {packet:?} expected pts {expected_ms}ms"
+            );
+        }
+        let last = packets[packets.len() - 1];
+        assert!(
+            (last.0 + last.1 - 7.132).abs() < 0.05,
+            "final hold must reach 7.132s, got {last:?}"
+        );
     }
 
     #[test]

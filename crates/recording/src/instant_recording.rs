@@ -915,6 +915,8 @@ async fn create_pipeline(
                 output_size: Some(output_resolution),
                 shared_pause_state: None,
                 segment_tx: segment_tx_for_video,
+                skip_repeated_frames: true,
+                ..Default::default()
             })
             .await?
     } else {
