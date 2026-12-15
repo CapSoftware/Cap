@@ -1,5 +1,5 @@
 //! NVIDIA Nemotron 3 Diarization (OpenMDW-1.1) as a second opinion on who
-//! spoke when, run once after Stop (see `Schedule`).
+//! spoke when (see `Schedule` for when it hears the meeting).
 //!
 //! Each track's speech segments are laid out on the meeting's timeline (the
 //! pauses between them as silence) and fed to the model
@@ -15,8 +15,9 @@ pub mod mel;
 use std::io::{BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Track};
 use cache::{HIDDEN, SPEAKERS, SUB, SpeakerCache};
@@ -407,6 +408,7 @@ struct TrackStream {
     last_end_ms: Option<u64>,
     max_gap_ms: u64,
     gap_piece: usize,
+    steps: u64,
 }
 
 impl TrackStream {
@@ -422,6 +424,7 @@ impl TrackStream {
             last_end_ms: None,
             max_gap_ms: max_gap_ms(),
             gap_piece: GAP_PIECE,
+            steps: 0,
         }
     }
 
@@ -493,8 +496,7 @@ impl TrackStream {
         let total = self.feats_start + self.feats.len() / N_MELS;
         let last = (hi * SUB).min(total) - self.feats_start;
         let piece = &self.feats[first * N_MELS..last * N_MELS];
-        let cached = self.cache.embeds();
-        let n_cached = cached.len() / HIDDEN;
+        let n_cached = self.cache.frames();
         let n_emb = (last - first).div_ceil(SUB);
         let mut mask = vec![1i64; n_cached + n_emb];
         if let Some(valid) = valid {
@@ -505,13 +507,14 @@ impl TrackStream {
                 }
             }
         }
-        let out = model.step(piece, &cached, &mask)?;
-        let mut input = cached;
-        input.extend_from_slice(&out.chunk_embeds);
-        let maskf: Vec<f32> = mask.iter().map(|m| *m as f32).collect();
+        let out = {
+            let cached = self.cache.embeds();
+            model.step(piece, cached, &mask)?
+        };
+        self.steps += 1;
         let n_chunk = end - start;
         self.cache
-            .update(&input, &out.logits, &out.silence, n_chunk, &maskf);
+            .update(&out.chunk_embeds, &out.logits, &out.silence, n_chunk, &mask);
         let from = n_cached * SUB * SPEAKERS;
         let frames_here = (n_chunk * SUB).min(total.saturating_sub(start * SUB));
         for &l in &out.logits[from..from + frames_here * SPEAKERS] {
@@ -532,7 +535,11 @@ impl TrackStream {
 
 enum Msg {
     Push(Track, u64, Vec<f32>),
-    Finish(mpsc::Sender<Result<[TrackVoices; 2], String>>),
+    Barrier(mpsc::Sender<()>),
+    Finish {
+        reply: mpsc::Sender<Result<[TrackVoices; 2], String>>,
+        low_priority: bool,
+    },
 }
 
 /// When Nemotron hears the meeting.
@@ -541,19 +548,166 @@ pub enum Schedule {
     /// As the meeting records, one 30 s step at a time, so its voices are
     /// ready the moment the meeting stops (the harness and tests).
     Live,
+    /// As the meeting records when the machine has spare capacity, otherwise
+    /// only the deferred speech waits for Stop: in-memory stream state is
+    /// kept per track and only deferred segments touch the spool.
+    CatchUp,
     /// Once, after Stop, at low priority. Recording costs what it did without
     /// Nemotron: speech is only written to a temporary file until then.
     AfterStop,
 }
 
-impl Schedule {
-    /// After Stop on every machine. Live, the app spent 5-6 more points of a
-    /// core recording on Apple Silicon and 20-24% of a core on a 2-core x86
-    /// machine; after Stop the pass takes 1-2 minutes per meeting hour on
-    /// Apple Silicon and 3-10 minutes on a 2-core x86 machine.
-    pub fn for_this_machine() -> Self {
-        Self::AfterStop
+/// The machine facts that decide whether catch-up is safe by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Machine {
+    pub logical_cores: usize,
+    pub on_battery: bool,
+    pub low_power: bool,
+}
+
+/// Fewer cores than this leave too little headroom for model steps during a
+/// call, so Nemotron waits for Stop unless the user overrides the schedule.
+pub const CATCH_UP_MIN_CORES: usize = 6;
+const CATCH_UP_LOAD_SHARE: f64 = 0.85;
+
+#[cfg(target_os = "macos")]
+fn power_state() -> (bool, bool) {
+    let Ok(output) = std::process::Command::new("pmset").arg("-g").output() else {
+        return (false, false);
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let on_battery = text.contains("Battery Power");
+    let low_power = text.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("lowpowermode") && fields.next() == Some("1")
+    });
+    (on_battery, low_power)
+}
+
+#[cfg(target_os = "linux")]
+fn power_state() -> (bool, bool) {
+    let on_battery = std::fs::read_dir("/sys/class/power_supply")
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
+                let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+                kind.trim() == "Battery" && status.trim() == "Discharging"
+            })
+        })
+        .unwrap_or(false);
+    (on_battery, false)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn power_state() -> (bool, bool) {
+    // Unknown platform power state keeps the safe after-Stop default.
+    (true, false)
+}
+
+impl Machine {
+    pub fn this() -> Self {
+        let logical_cores =
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let (on_battery, low_power) = power_state();
+        Self {
+            logical_cores,
+            on_battery,
+            low_power,
+        }
     }
+}
+
+#[cfg(unix)]
+fn load_average() -> Option<f64> {
+    let mut load = 0f64;
+    // SAFETY: `getloadavg` writes at most one f64 into the provided pointer.
+    let count = unsafe { libc::getloadavg(&mut load, 1) };
+    (count == 1).then_some(load)
+}
+
+#[cfg(not(unix))]
+fn load_average() -> Option<f64> {
+    None
+}
+
+fn pace_disabled() -> bool {
+    std::env::var("CAP_DIARIZE_NEMO_PACE").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "off" | "none" | "live"
+        )
+    })
+}
+
+fn load_gate() -> Box<dyn FnMut() -> bool + Send> {
+    if pace_disabled() {
+        return Box::new(|| true);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) as f64;
+    let limit = (cores * CATCH_UP_LOAD_SHARE).max(1.0);
+    let mut allowed = true;
+    let mut checked: Option<Instant> = None;
+    Box::new(move || {
+        if let Some(at) = checked
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return allowed;
+        }
+        allowed = load_average().is_none_or(|load| load <= limit);
+        checked = Some(Instant::now());
+        allowed
+    })
+}
+
+impl Schedule {
+    pub fn for_machine(machine: Machine) -> Self {
+        if machine.logical_cores >= CATCH_UP_MIN_CORES && !machine.on_battery && !machine.low_power
+        {
+            Self::CatchUp
+        } else {
+            Self::AfterStop
+        }
+    }
+
+    /// Catch-up on mains-powered machines with spare cores; after Stop on
+    /// low-core, battery or low-power machines. `CAP_DIARIZE_NEMO_SCHEDULE`
+    /// forces `live`, `catch-up` or `after-stop`.
+    pub fn for_this_machine() -> Self {
+        if let Ok(value) = std::env::var("CAP_DIARIZE_NEMO_SCHEDULE") {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "live" => return Self::Live,
+                "catch-up" | "catchup" | "adaptive" => return Self::CatchUp,
+                "after-stop" | "afterstop" => return Self::AfterStop,
+                _ => {}
+            }
+        }
+        Self::for_machine(Machine::this())
+    }
+}
+
+#[derive(Default)]
+struct Meters {
+    live_steps: AtomicU64,
+    stop_steps: AtomicU64,
+    live_segments: AtomicU64,
+    deferred_segments: AtomicU64,
+    deferred_samples: AtomicU64,
+    spooled_segments: AtomicU64,
+    spool_files: AtomicU64,
+    pending_deferred_samples: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunnerStats {
+    pub live_steps: u64,
+    pub stop_steps: u64,
+    pub live_segments: u64,
+    pub deferred_segments: u64,
+    pub deferred_samples: u64,
+    pub spooled_segments: u64,
+    pub spool_files: u64,
+    pub pending_deferred_samples: u64,
 }
 
 /// The speech of an `AfterStop` meeting, kept on disk until Stop: raw f32
@@ -563,6 +717,7 @@ struct Spool {
     path: PathBuf,
     file: Option<BufWriter<std::fs::File>>,
     index: Vec<(Track, u64, usize)>,
+    scratch: Vec<u8>,
 }
 
 /// A spool this old goes even if its process seems to run (a reused pid):
@@ -663,13 +818,18 @@ impl Spool {
             path,
             file: Some(BufWriter::with_capacity(1 << 20, file)),
             index: Vec::new(),
+            scratch: Vec::new(),
         })
     }
 
     fn write(&mut self, track: Track, start_ms: u64, samples: &[f32]) -> Result<(), String> {
+        self.scratch.clear();
+        self.scratch.reserve(samples.len() * 4);
+        for &sample in samples {
+            self.scratch.extend_from_slice(&sample.to_le_bytes());
+        }
         let file = self.file.as_mut().ok_or("the speech file is closed")?;
-        let bytes: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
-        file.write_all(&bytes)
+        file.write_all(&self.scratch)
             .map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
         self.index.push((track, start_ms, samples.len()));
         Ok(())
@@ -717,12 +877,28 @@ impl Drop for Spool {
     }
 }
 
+fn run_push(
+    streams: &mut [TrackStream; 2],
+    model: &mut dyn NemoModel,
+    track: Track,
+    start_ms: u64,
+    samples: &[f32],
+) -> Result<u64, String> {
+    let slot = track_slot(track);
+    let before = streams[slot].steps;
+    streams[slot]
+        .push(model, start_ms, samples)
+        .map_err(|e| e.to_string())?;
+    Ok(streams[slot].steps - before)
+}
+
 /// Runs the model on its own thread so recording never waits for a step.
 pub struct NemoRunner {
     tx: Option<mpsc::Sender<Msg>>,
     worker: Option<JoinHandle<()>>,
     schedule: Schedule,
     spool_path: Option<PathBuf>,
+    meters: Arc<Meters>,
 }
 
 impl NemoRunner {
@@ -732,60 +908,243 @@ impl NemoRunner {
 
     /// `lower_priority` runs on the model's thread before an `AfterStop`
     /// pass, which then never competes with the app.
-    pub fn start_with(
+    pub fn start_with(model: Box<dyn NemoModel>, schedule: Schedule, lower_priority: fn()) -> Self {
+        let gate = match schedule {
+            Schedule::CatchUp if cfg!(test) => None,
+            Schedule::CatchUp => Some(load_gate()),
+            Schedule::Live | Schedule::AfterStop => None,
+        };
+        Self::start_with_gate(model, schedule, lower_priority, gate)
+    }
+
+    pub fn start_with_gate(
         mut model: Box<dyn NemoModel>,
         schedule: Schedule,
         lower_priority: fn(),
+        mut gate: Option<Box<dyn FnMut() -> bool + Send>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         let (mut spool, mut failed) = match schedule {
-            Schedule::Live => (None, None),
             Schedule::AfterStop => match Spool::create() {
                 Ok(s) => (Some(s), None),
                 Err(e) => (None, Some(e)),
             },
+            Schedule::Live | Schedule::CatchUp => (None, None),
         };
         let spool_path = spool.as_ref().map(|s: &Spool| s.path.clone());
+        let meters = Arc::new(Meters::default());
+        let worker_meters = Arc::clone(&meters);
         let worker = std::thread::Builder::new()
             .name("cap-diarize-nemotron".into())
             .spawn(move || {
                 let mut streams = [TrackStream::new(), TrackStream::new()];
+                if spool.is_some() {
+                    worker_meters.spool_files.fetch_add(1, Ordering::Relaxed);
+                }
                 for msg in rx {
                     match msg {
                         Msg::Push(track, start_ms, samples) => {
                             if failed.is_some() {
                                 continue;
                             }
-                            let result = match spool.as_mut() {
-                                Some(spool) => spool.write(track, start_ms, &samples),
-                                None => streams[track_slot(track)]
-                                    .push(model.as_mut(), start_ms, &samples)
-                                    .map_err(|e| e.to_string()),
-                            };
-                            if let Err(e) = result {
-                                failed = Some(e);
-                            }
-                        }
-                        Msg::Finish(reply) => {
-                            if let Some(mut spool) = spool.take().filter(|_| failed.is_none()) {
-                                lower_priority();
-                                let model = model.as_mut();
-                                if let Err(e) = spool.replay(|track, start_ms, samples| {
-                                    streams[track_slot(track)]
-                                        .push(&mut *model, start_ms, samples)
-                                        .map_err(|e| e.to_string())
-                                }) {
-                                    failed = Some(e);
+                            match schedule {
+                                Schedule::AfterStop => {
+                                    if let Some(spool) = spool.as_mut() {
+                                        match spool.write(track, start_ms, &samples) {
+                                            Ok(()) => {
+                                                worker_meters
+                                                    .deferred_segments
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                worker_meters.deferred_samples.fetch_add(
+                                                    samples.len() as u64,
+                                                    Ordering::Relaxed,
+                                                );
+                                                worker_meters
+                                                    .spooled_segments
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                worker_meters.pending_deferred_samples.fetch_add(
+                                                    samples.len() as u64,
+                                                    Ordering::Relaxed,
+                                                );
+                                            }
+                                            Err(e) => failed = Some(e),
+                                        }
+                                    } else {
+                                        failed = Some("the speech file is closed".into());
+                                    }
                                 }
-                            }
-                            if failed.is_none() {
-                                for s in streams.iter_mut().filter(|s| s.joined > 0) {
-                                    if let Err(e) = s.finish(model.as_mut()) {
-                                        failed = Some(e.to_string());
-                                        break;
+                                Schedule::Live => {
+                                    match run_push(
+                                        &mut streams,
+                                        model.as_mut(),
+                                        track,
+                                        start_ms,
+                                        &samples,
+                                    ) {
+                                        Ok(steps) => {
+                                            worker_meters
+                                                .live_steps
+                                                .fetch_add(steps, Ordering::Relaxed);
+                                            worker_meters
+                                                .live_segments
+                                                .fetch_add(1, Ordering::Relaxed);
+                                        }
+                                        Err(e) => failed = Some(e),
+                                    }
+                                }
+                                Schedule::CatchUp => {
+                                    let allow = match gate.as_mut() {
+                                        Some(gate) => gate(),
+                                        None => true,
+                                    };
+                                    if allow {
+                                        if spool.as_ref().is_some_and(|s| !s.index.is_empty())
+                                            && let Some(mut pending) = spool.take()
+                                        {
+                                            let mut steps = 0u64;
+                                            let result = pending.replay(|t, at, samples| {
+                                                worker_meters.pending_deferred_samples.fetch_sub(
+                                                    samples.len() as u64,
+                                                    Ordering::Relaxed,
+                                                );
+                                                steps += run_push(
+                                                    &mut streams,
+                                                    model.as_mut(),
+                                                    t,
+                                                    at,
+                                                    samples,
+                                                )?;
+                                                Ok(())
+                                            });
+                                            drop(pending);
+                                            worker_meters
+                                                .pending_deferred_samples
+                                                .store(0, Ordering::Relaxed);
+                                            match result {
+                                                Ok(()) => {
+                                                    worker_meters
+                                                        .live_steps
+                                                        .fetch_add(steps, Ordering::Relaxed);
+                                                }
+                                                Err(e) => {
+                                                    failed = Some(e);
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        match run_push(
+                                            &mut streams,
+                                            model.as_mut(),
+                                            track,
+                                            start_ms,
+                                            &samples,
+                                        ) {
+                                            Ok(steps) => {
+                                                worker_meters
+                                                    .live_steps
+                                                    .fetch_add(steps, Ordering::Relaxed);
+                                                worker_meters
+                                                    .live_segments
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                            }
+                                            Err(e) => failed = Some(e),
+                                        }
+                                    } else {
+                                        if spool.is_none() {
+                                            match Spool::create() {
+                                                Ok(created) => {
+                                                    worker_meters
+                                                        .spool_files
+                                                        .fetch_add(1, Ordering::Relaxed);
+                                                    spool = Some(created);
+                                                }
+                                                Err(e) => {
+                                                    failed = Some(e);
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        let result = match spool.as_mut() {
+                                            Some(spool) => spool.write(track, start_ms, &samples),
+                                            None => Err("the speech file is closed".into()),
+                                        };
+                                        match result {
+                                            Ok(()) => {
+                                                worker_meters
+                                                    .deferred_segments
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                worker_meters.deferred_samples.fetch_add(
+                                                    samples.len() as u64,
+                                                    Ordering::Relaxed,
+                                                );
+                                                worker_meters
+                                                    .spooled_segments
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                worker_meters.pending_deferred_samples.fetch_add(
+                                                    samples.len() as u64,
+                                                    Ordering::Relaxed,
+                                                );
+                                            }
+                                            Err(e) => failed = Some(e),
+                                        }
                                     }
                                 }
                             }
+                        }
+                        Msg::Barrier(reply) => {
+                            let _ = reply.send(());
+                        }
+                        Msg::Finish {
+                            reply,
+                            low_priority,
+                        } => {
+                            let before = streams.iter().map(|s| s.steps).sum::<u64>();
+                            if failed.is_none() {
+                                if (schedule == Schedule::AfterStop || low_priority)
+                                    && spool.is_some()
+                                {
+                                    lower_priority();
+                                }
+                                if spool.as_ref().is_some_and(|s| !s.index.is_empty())
+                                    && let Some(mut pending) = spool.take()
+                                {
+                                    let result = pending.replay(|track, start_ms, samples| {
+                                        worker_meters
+                                            .pending_deferred_samples
+                                            .fetch_sub(samples.len() as u64, Ordering::Relaxed);
+                                        run_push(
+                                            &mut streams,
+                                            model.as_mut(),
+                                            track,
+                                            start_ms,
+                                            samples,
+                                        )?;
+                                        Ok(())
+                                    });
+                                    drop(pending);
+                                    worker_meters
+                                        .pending_deferred_samples
+                                        .store(0, Ordering::Relaxed);
+                                    if let Err(e) = result {
+                                        failed = Some(e);
+                                    }
+                                }
+                                drop(spool.take());
+                                if failed.is_none() {
+                                    for s in streams.iter_mut().filter(|s| s.joined > 0) {
+                                        if let Err(e) = s.finish(model.as_mut()) {
+                                            failed = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else {
+                                drop(spool.take());
+                            }
+                            let after = streams.iter().map(|s| s.steps).sum::<u64>();
+                            worker_meters
+                                .stop_steps
+                                .fetch_add(after.saturating_sub(before), Ordering::Relaxed);
                             let out = match failed.take() {
                                 Some(e) => Err(e),
                                 None => {
@@ -811,11 +1170,29 @@ impl NemoRunner {
             worker,
             schedule,
             spool_path,
+            meters,
         }
     }
 
     pub fn schedule(&self) -> Schedule {
         self.schedule
+    }
+
+    pub fn stats(&self) -> RunnerStats {
+        RunnerStats {
+            live_steps: self.meters.live_steps.load(Ordering::Relaxed),
+            stop_steps: self.meters.stop_steps.load(Ordering::Relaxed),
+            live_segments: self.meters.live_segments.load(Ordering::Relaxed),
+            deferred_segments: self.meters.deferred_segments.load(Ordering::Relaxed),
+            deferred_samples: self.meters.deferred_samples.load(Ordering::Relaxed),
+            spooled_segments: self.meters.spooled_segments.load(Ordering::Relaxed),
+            spool_files: self.meters.spool_files.load(Ordering::Relaxed),
+            pending_deferred_samples: self.meters.pending_deferred_samples.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn pending_deferred_samples(&self) -> u64 {
+        self.meters.pending_deferred_samples.load(Ordering::Relaxed)
     }
 
     /// Where an `AfterStop` runner keeps the speech until Stop.
@@ -829,13 +1206,27 @@ impl NemoRunner {
         }
     }
 
+    /// Waits until the worker has handled every push sent before this call.
+    pub fn wait_idle(&self) {
+        if let Some(tx) = &self.tx {
+            let (reply, rx) = mpsc::channel();
+            if tx.send(Msg::Barrier(reply)).is_ok() {
+                let _ = rx.recv();
+            }
+        }
+    }
+
     /// Finishes both tracks without waiting: the voices arrive on the
     /// returned channel (an `AfterStop` runner hears the whole meeting first).
     pub fn finish_later(mut self) -> mpsc::Receiver<Result<[TrackVoices; 2], String>> {
         let (reply, rx) = mpsc::channel();
         match self.tx.take() {
             Some(tx) => {
-                if let Err(mpsc::SendError(Msg::Finish(reply))) = tx.send(Msg::Finish(reply)) {
+                let message = Msg::Finish {
+                    reply,
+                    low_priority: true,
+                };
+                if let Err(mpsc::SendError(Msg::Finish { reply, .. })) = tx.send(message) {
                     let _ = reply.send(Err("the model thread stopped".into()));
                 }
             }
@@ -849,18 +1240,37 @@ impl NemoRunner {
     }
 
     /// Finishes both tracks; an error when the model failed at any point.
-    pub fn finish(mut self) -> Result<[TrackVoices; 2], String> {
-        let tx = self.tx.take().ok_or("the model thread did not start")?;
+    pub fn finish(self) -> Result<[TrackVoices; 2], String> {
+        self.finish_with_stats().0
+    }
+
+    pub fn finish_with_stats(mut self) -> (Result<[TrackVoices; 2], String>, RunnerStats) {
+        let Some(tx) = self.tx.take() else {
+            return (
+                Err("the model thread did not start".into()),
+                RunnerStats::default(),
+            );
+        };
         let (reply, rx) = mpsc::channel();
-        tx.send(Msg::Finish(reply))
-            .map_err(|_| "the model thread stopped")?;
+        if tx
+            .send(Msg::Finish {
+                reply,
+                low_priority: false,
+            })
+            .is_err()
+        {
+            return (
+                Err("the model thread stopped".into()),
+                RunnerStats::default(),
+            );
+        }
         let out = rx
             .recv()
             .unwrap_or_else(|_| Err("the model thread stopped".into()));
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
-        out
+        (out, self.stats())
     }
 }
 

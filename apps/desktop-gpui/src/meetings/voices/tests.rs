@@ -396,6 +396,37 @@ fn after_stop_nemotron_moves_the_same_lines_as_live_nemotron_only_later() {
 }
 
 #[test]
+fn catch_up_nemotron_moves_the_same_lines_at_stop_as_live_and_after_stop() {
+    use cap_diarize::nemotron::Schedule;
+    let (mut live, live_lines, live_done) = two_minute_call(Schedule::Live);
+    let (mut catch, catch_lines, catch_done) = two_minute_call(Schedule::CatchUp);
+    assert!(live.take_late().is_none(), "live finishes before the final pass");
+    assert!(catch.take_late().is_none(), "catch-up finishes before the final pass");
+    assert_eq!(catch_done.assign, live_done.assign);
+    assert_eq!(catch_done.pass.speakers, live_done.pass.speakers);
+    assert_eq!(catch_done.pass.user, live_done.pass.user);
+    let final_ids = |done: &FinalVoices, lines: &[Utterance]| -> Vec<Option<u32>> {
+        let moved: BTreeMap<String, u32> = done.assign.iter().cloned().collect();
+        lines.iter().map(|l| moved.get(&l.id).copied().or(l.speaker_id)).collect()
+    };
+    assert_eq!(final_ids(&catch_done, &catch_lines), final_ids(&live_done, &live_lines));
+
+    let (mut later, lines, later_done) = two_minute_call(Schedule::AfterStop);
+    assert!(later_done.assign.is_empty());
+    let late = later
+        .take_late()
+        .expect("Nemotron hears the meeting after Stop")
+        .resolve()
+        .expect("lines move");
+    assert_eq!(late.voices.assign, catch_done.assign);
+    let finished: BTreeMap<String, Option<u32>> = lines.iter().map(|l| (l.id.clone(), l.speaker_id)).collect();
+    assert_eq!(late.expect.len(), late.voices.assign.len());
+    for (id, was) in &late.expect {
+        assert_eq!(finished[id], *was, "{id}");
+    }
+}
+
+#[test]
 fn the_farm_standing_in_means_no_after_stop_pass() {
     let mut v = voices(0, None).with_nemotron(Box::new(Alternate { step: 0 }), cap_diarize::nemotron::Schedule::AfterStop);
     for i in 0..6u64 {

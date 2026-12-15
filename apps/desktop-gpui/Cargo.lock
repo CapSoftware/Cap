@@ -1688,6 +1688,7 @@ name = "cap-diarize"
 version = "0.1.0"
 dependencies = [
  "cap-meetings",
+ "libc",
  "ort",
  "realfft",
  "serde",
