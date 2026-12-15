@@ -414,9 +414,9 @@ pub fn render(
 
     let composed = image.dimensions();
     image = match edit.quarter_turns % 4 {
-        1 => imageops::rotate90(&image),
+        1 => cap_gpui_kernels::rotation::rotate90(&image),
         2 => imageops::rotate180(&image),
-        3 => imageops::rotate270(&image),
+        3 => cap_gpui_kernels::rotation::rotate270(&image),
         _ => image,
     };
     if edit.flip_horizontal {

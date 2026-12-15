@@ -3,6 +3,7 @@ pub mod frame;
 pub mod image_meta;
 pub mod mask_cache;
 pub mod png;
+pub mod rotation;
 pub mod screenshot;
 pub mod scroll;
 pub mod texture;
