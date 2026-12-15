@@ -521,6 +521,41 @@ fn card_bars(
         let clip = levels.clips.first().map(Vec::as_slice).unwrap_or(&[]);
         return resample_peaks(clip, count);
     };
+    let Some(timeline) = project.timeline.as_ref().filter(|timeline| {
+        timeline.segments.len() > 1
+            && timeline.transitions.is_empty()
+            && timeline.text_segments.is_empty()
+    }) else {
+        return sample_card_bars(levels, duration, count, |time| {
+            project.get_segment_time(time)
+        });
+    };
+    let mut remaining = timeline.segments.as_slice();
+    let mut segment_start = 0.0;
+    sample_card_bars(levels, duration, count, |time| {
+        while let Some((segment, rest)) = remaining.split_first() {
+            let length = segment.duration();
+            if time < segment_start + length {
+                let tick = time - segment_start;
+                return if tick > length {
+                    None
+                } else {
+                    Some((segment.start + tick * segment.timescale, segment))
+                };
+            }
+            segment_start += length;
+            remaining = rest;
+        }
+        None
+    })
+}
+
+fn sample_card_bars<'a>(
+    levels: &AudioLevels,
+    duration: f64,
+    count: usize,
+    mut source_at: impl FnMut(f64) -> Option<(f64, &'a cap_project::TimelineSegment)>,
+) -> Vec<f32> {
     let samples_per_bar = 4;
     (0..count)
         .map(|bar| {
@@ -528,11 +563,9 @@ fn card_bars(
                 .map(|step| {
                     let time = duration * (bar * samples_per_bar + step) as f64
                         / (count * samples_per_bar) as f64;
-                    project
-                        .get_segment_time(time)
-                        .map_or(0.0, |(source_time, segment)| {
-                            levels.level_at(segment.recording_clip as usize, source_time)
-                        })
+                    source_at(time).map_or(0.0, |(source_time, segment)| {
+                        levels.level_at(segment.recording_clip as usize, source_time)
+                    })
                 })
                 .fold(0.0, f32::max)
         })
@@ -572,6 +605,28 @@ mod tests {
         };
         let project = cap_project::ProjectConfiguration::default();
         assert_eq!(card_bars(Some(&levels), &project, 2), vec![0.9, 0.3]);
+    }
+
+    #[test]
+    fn card_bars_follow_cuts_and_playback_speed() {
+        let project = cap_project::ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 0, "start": 0.0, "end": 0.5, "timescale": 1.0 },
+                        { "recordingSegment": 0, "start": 0.5, "end": 0.5, "timescale": 1.0 },
+                        { "recordingSegment": 1, "start": 0.5, "end": 1.5, "timescale": 2.0 }
+                    ],
+                    "zoomSegments": []
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let levels = AudioLevels {
+            clips: vec![vec![0.25; 20], (0..20).map(|i| i as f32 / 20.0).collect()],
+        };
+        assert_eq!(card_bars(Some(&levels), &project, 2), vec![0.25, 0.625]);
     }
 
     #[test]
