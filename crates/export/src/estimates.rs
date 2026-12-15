@@ -2,7 +2,7 @@ use std::{
     collections::{VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -10,7 +10,7 @@ use std::{
 
 use cap_editor::{EditorInstance, SegmentMedia};
 use cap_enc_ffmpeg::{EncodedPacket, EncodedPacketStats};
-use cap_project::ProjectConfiguration;
+use cap_project::{ProjectConfiguration, StudioRecordingMeta};
 use cap_rendering::FrameWindows;
 use serde::Serialize;
 use specta::Type;
@@ -76,6 +76,65 @@ struct CachedEstimate {
 
 static CACHE: LazyLock<Mutex<VecDeque<CachedEstimate>>> = LazyLock::new(Mutex::default);
 static SAMPLING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static SAMPLE_MEDIAS: LazyLock<Mutex<Vec<SampleMediasEntry>>> = LazyLock::new(Mutex::default);
+
+struct SampleMediasEntry {
+    editor: Weak<EditorInstance>,
+    force_ffmpeg: bool,
+    medias: Arc<Vec<SegmentMedia>>,
+    setup_seconds: f64,
+}
+
+async fn cached_sample_medias(
+    editor: &Arc<EditorInstance>,
+    force_ffmpeg: bool,
+) -> Result<(Arc<Vec<SegmentMedia>>, f64), String> {
+    if let Ok(entries) = SAMPLE_MEDIAS.lock()
+        && let Some(entry) = entries.iter().find(|entry| {
+            entry.force_ffmpeg == force_ffmpeg
+                && entry
+                    .editor
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
+        })
+    {
+        return Ok((entry.medias.clone(), entry.setup_seconds));
+    }
+    let setup_started = Instant::now();
+    let medias = Arc::new(
+        cap_editor::create_segments_without_audio(
+            editor.meta(),
+            editor
+                .meta()
+                .studio_meta()
+                .ok_or("Cannot estimate this recording")?,
+            force_ffmpeg,
+        )
+        .await?,
+    );
+    let setup_seconds = setup_started.elapsed().as_secs_f64();
+    if let Ok(mut entries) = SAMPLE_MEDIAS.lock() {
+        entries.retain(|entry| entry.editor.strong_count() > 0);
+        if let Some(entry) = entries.iter_mut().find(|entry| {
+            entry.force_ffmpeg == force_ffmpeg
+                && entry
+                    .editor
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
+        }) {
+            entry.medias = medias.clone();
+            entry.setup_seconds = setup_seconds;
+        } else {
+            entries.push(SampleMediasEntry {
+                editor: Arc::downgrade(editor),
+                force_ffmpeg,
+                medias: medias.clone(),
+                setup_seconds,
+            });
+        }
+    }
+    Ok((medias, setup_seconds))
+}
 
 struct PreviewGuard<'a>(&'a AtomicBool);
 
@@ -205,6 +264,15 @@ async fn estimate(
     {
         return Ok(cached.estimate.clone());
     }
+    let studio_meta = editor
+        .meta()
+        .studio_meta()
+        .ok_or("Cannot estimate this recording")?;
+    let audio_bytes = if matches!(settings, ExportSettings::Mp4(_)) {
+        export_audio_bytes(&project, &editor.recordings, studio_meta)
+    } else {
+        0.0
+    };
     let _sampling = loop {
         if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
             return Err("Export estimate cancelled".into());
@@ -223,20 +291,6 @@ async fn estimate(
         .map_err(|_| "Export preview is busy")?;
     let _guard = PreviewGuard(&editor.export_preview_active);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while editor.segment_medias.iter().any(|segment| {
-        !segment.audio.progress().complete || !segment.system_audio.progress().complete
-    }) {
-        if editor.segment_medias.iter().any(|segment| {
-            segment.audio.progress().error.is_some()
-                || segment.system_audio.progress().error.is_some()
-        }) {
-            return Err("Audio is unavailable for export estimation".into());
-        }
-        tokio::select! {
-            _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-    }
 
     let temp = Arc::new(
         tempfile::Builder::new()
@@ -244,27 +298,14 @@ async fn estimate(
             .tempdir()
             .map_err(|error| error.to_string())?,
     );
-    let setup_started = Instant::now();
-    let render_constants = tokio::select! {
+    let render_constants = editor.render_constants.clone();
+    let (sample_medias, setup_seconds) = tokio::select! {
         _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_rendering::RenderVideoConstants::new(
-            &editor.recordings.segments,
-            editor.meta().clone(),
-            editor.meta().studio_meta().ok_or("Cannot estimate this recording")?.clone(),
-        ) => Arc::new(result.map_err(|error| error.to_string())?),
-    };
-    let sample_medias = tokio::select! {
-        _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_editor::create_segments_without_audio(
-        editor.meta(),
-        editor.meta().studio_meta().ok_or("Cannot estimate this recording")?,
-        settings.force_ffmpeg_decoder(),
-    ) => result?,
+        result = cached_sample_medias(&editor, settings.force_ffmpeg_decoder()) => result?,
     };
     if sample_medias.len() != editor.segment_medias.len() {
         return Err("Recording sources changed during export estimation".into());
     }
-    let setup_seconds = setup_started.elapsed().as_secs_f64();
     let plan = if turbo {
         turbo_sample_plan(settings)
     } else {
@@ -297,10 +338,10 @@ async fn estimate(
         segments: editor
             .segment_medias
             .iter()
-            .zip(&sample_medias)
+            .zip(sample_medias.iter())
             .map(|(segment, sample)| SegmentMedia {
-                audio: segment.audio.clone(),
-                system_audio: segment.system_audio.clone(),
+                audio: sample.audio.clone(),
+                system_audio: sample.system_audio.clone(),
                 audio_timing_repair: segment.audio_timing_repair,
                 cursor: segment.cursor.clone(),
                 hover_changes: segment.hover_changes.clone(),
@@ -344,10 +385,8 @@ async fn estimate(
     tokio::pin!(export);
     let summarize = |measurement: &PassMeasurement| -> Result<ExportEstimates, String> {
         let mut estimate = summarize_pass(measurement)?;
-        estimate.estimated_time_seconds += setup_seconds;
-        for seconds in &mut estimate.time_range_seconds {
-            *seconds += setup_seconds;
-        }
+        add_audio_bytes(&mut estimate, audio_bytes);
+        add_setup_seconds(&mut estimate, setup_seconds);
         Ok(estimate)
     };
     let mut interim: Option<(usize, ExportEstimates)> = None;
@@ -626,6 +665,93 @@ fn fixed_seconds(frames: &[(u32, Instant)], started: Instant, elapsed_seconds: O
         + pass_end(frames, started, elapsed_seconds)
             .saturating_duration_since(*last)
             .as_secs_f64()
+}
+
+const EXPORT_AUDIO_BYTES_PER_SECOND: f64 = 24_000.0;
+
+fn export_audio_duration_seconds(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    let Some(timeline) = &project.timeline else {
+        return 0.0;
+    };
+    let project_duration = timeline.duration();
+    if project_duration <= 0.0 {
+        return 0.0;
+    }
+    let recording_duration = if project.audio.mute {
+        0.0
+    } else {
+        match studio {
+            StudioRecordingMeta::SingleSegment { segment } => segment
+                .audio
+                .as_ref()
+                .and_then(|_| recordings.segments.first())
+                .and_then(|recordings| recordings.mic.as_ref())
+                .map_or(0.0, |audio| audio.duration),
+            StudioRecordingMeta::MultipleSegments { inner } => recordings
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    inner.segments.get(*index).is_some_and(|segment| {
+                        segment.mic.is_some() || segment.usable_system_audio().is_some()
+                    })
+                })
+                .map(|(_, recordings)| {
+                    recordings
+                        .mic
+                        .as_ref()
+                        .map_or(0.0, |audio| audio.duration)
+                        .max(
+                            recordings
+                                .system_audio
+                                .as_ref()
+                                .map_or(0.0, |audio| audio.duration),
+                        )
+                })
+                .sum(),
+        }
+    };
+    let music_duration = timeline
+        .audio_segments
+        .iter()
+        .filter(|segment| {
+            segment.enabled && segment.end > segment.start && segment.volume_db > -60.0
+        })
+        .map(|segment| (segment.end.min(project_duration) - segment.start.max(0.0)).max(0.0))
+        .fold(0.0, f64::max);
+    recording_duration
+        .max(music_duration)
+        .min(project_duration)
+        .max(0.0)
+}
+
+fn export_audio_bytes(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    export_audio_duration_seconds(project, recordings, studio) * EXPORT_AUDIO_BYTES_PER_SECOND
+}
+
+fn add_audio_bytes(estimate: &mut ExportEstimates, audio_bytes: f64) {
+    let megabytes = audio_bytes / (1024.0 * 1024.0);
+    if megabytes <= 0.0 {
+        return;
+    }
+    estimate.estimated_size_mb += megabytes;
+    estimate.size_range_mb[0] += megabytes;
+    estimate.size_range_mb[1] += megabytes;
+}
+
+fn add_setup_seconds(estimate: &mut ExportEstimates, setup_seconds: f64) {
+    estimate.estimated_time_seconds += setup_seconds;
+    for seconds in &mut estimate.time_range_seconds {
+        *seconds += setup_seconds;
+    }
 }
 
 struct VideoSizeModel {

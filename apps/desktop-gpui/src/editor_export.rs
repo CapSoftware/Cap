@@ -1402,6 +1402,10 @@ impl EditorWindow {
         let turbo = ui.turbo;
         let force = ui.force_ffmpeg;
         let project_path = self.project_path.clone();
+        let render_constants = self
+            .instance
+            .as_ref()
+            .map(|instance| instance.render_constants.clone());
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
         ui.cancel = Arc::new(AtomicBool::new(false));
@@ -1521,6 +1525,7 @@ impl EditorWindow {
                     save_path.clone(),
                     progress_tx,
                     export_cancel,
+                    render_constants,
                 ), || stopped.store(true, Ordering::Release)).await
             });
 
@@ -2185,6 +2190,10 @@ impl EditorWindow {
         let turbo = ui.turbo;
         let force = ui.force_ffmpeg;
         let project_path = self.project_path.clone();
+        let render_constants = self
+            .instance
+            .as_ref()
+            .map(|instance| instance.render_constants.clone());
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
         let organization_id = ui.organization_id.clone().or_else(|| {
@@ -2259,6 +2268,7 @@ impl EditorWindow {
                             save_path.clone(),
                             progress_tx,
                             export_cancel,
+                            render_constants,
                         ),
                         || stopped.store(true, Ordering::Release),
                     )
@@ -4976,11 +4986,15 @@ pub(crate) async fn run_export(
     save_path: Option<PathBuf>,
     progress_tx: flume::Sender<(u32, u32)>,
     cancel: Arc<AtomicBool>,
+    render_constants: Option<Arc<cap_rendering::RenderVideoConstants>>,
 ) -> Result<PathBuf, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }
     let mut builder = ExporterBase::builder(project_path).with_force_ffmpeg_decoder(force);
+    if let Some(render_constants) = render_constants {
+        builder = builder.with_render_constants(render_constants);
+    }
     if cursor_only {
         builder = builder.with_config(make_cursor_only_project(project));
     } else {
