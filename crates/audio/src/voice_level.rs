@@ -17,13 +17,13 @@ pub struct VoiceProfile {
     pub makeup_db: f32,
 }
 
-struct ProfileSource<'a, T> {
-    source: &'a T,
+struct ProfileSource<'a> {
+    samples: &'a [f32],
     frames: usize,
     channels: u16,
 }
 
-impl<T: AudioSampleSource> AudioSampleSource for ProfileSource<'_, T> {
+impl AudioSampleSource for ProfileSource<'_> {
     fn channels(&self) -> u16 {
         self.channels
     }
@@ -31,11 +31,7 @@ impl<T: AudioSampleSource> AudioSampleSource for ProfileSource<'_, T> {
         self.frames
     }
     fn sample(&self, index: usize) -> Option<&f32> {
-        if index / usize::from(self.channels) < self.frames {
-            self.source.sample(index)
-        } else {
-            None
-        }
+        self.samples.get(index)
     }
 }
 
@@ -50,28 +46,79 @@ impl VoiceProfile {
     fn try_analyze(source: &impl AudioSampleSource) -> Result<Self, ffmpeg::Error> {
         let channels = source.channels().clamp(1, 2);
         let frames = source.sample_count().min(VOICE_PROFILE_SAMPLES);
-        let source = ProfileSource {
-            source,
-            frames,
-            channels,
-        };
         let window = frames.min(24_000);
         if window < 480 {
             return Ok(Self::default());
         }
         let windows = (frames / window).clamp(1, 8);
+        let total_samples = frames * usize::from(channels);
+        let mut owned = Vec::with_capacity(total_samples);
+        let chunk_samples = 32_768 * usize::from(channels);
+        let mut offset = 0;
+        while offset < total_samples {
+            let end = (offset + chunk_samples).min(total_samples);
+            if let Some(slice) = source.sample_slice(offset..end)
+                && slice.len() == end - offset
+            {
+                owned.extend_from_slice(slice);
+            } else {
+                for index in offset..end {
+                    owned.push(source.sample(index).copied().unwrap_or(0.0));
+                }
+            }
+            offset = end;
+        }
+        let source = ProfileSource {
+            samples: &owned,
+            frames,
+            channels,
+        };
+        let starts = (0..windows)
+            .map(|index| {
+                if windows == 1 {
+                    0
+                } else {
+                    (frames - window) * index / (windows - 1)
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut results = if windows == 1 {
+            let mut enhancer = VoiceEnhancer::new(channels);
+            let audio = enhancer.render(&source, 0, window);
+            vec![(0, audio.samples, enhancer.speech_frames())]
+        } else {
+            let workers = windows
+                .min(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get));
+            let source = &source;
+            let starts = &starts;
+            std::thread::scope(|scope| {
+                let handles = (0..workers)
+                    .map(|worker| {
+                        let first = windows * worker / workers;
+                        let last = windows * (worker + 1) / workers;
+                        scope.spawn(move || {
+                            (first..last)
+                                .map(|index| {
+                                    let mut enhancer = VoiceEnhancer::new(channels);
+                                    let audio = enhancer.render(source, starts[index], window);
+                                    (index, audio.samples, enhancer.speech_frames())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                handles
+                    .into_iter()
+                    .flat_map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        results.sort_by_key(|(index, _, _)| *index);
         let mut samples = Vec::with_capacity(windows * window * usize::from(channels));
         let mut speech_frames = 0;
-        for index in 0..windows {
-            let start = if windows == 1 {
-                0
-            } else {
-                (frames - window) * index / (windows - 1)
-            };
-            let mut enhancer = VoiceEnhancer::new(channels);
-            let audio = enhancer.render(&source, start, window);
-            speech_frames += enhancer.speech_frames();
-            samples.extend_from_slice(audio.samples());
+        for (_, audio, speech) in results {
+            speech_frames += speech;
+            samples.extend_from_slice(&audio);
         }
         if speech_frames < 20 {
             return Ok(Self::default());
@@ -115,7 +162,7 @@ fn measure(samples: &[f32], channels: u16, processing: &str) -> Result<Option<f3
             }
         })?;
     }
-    filter.graph.get("in").unwrap().source().flush()?;
+    filter.flush()?;
     filter.drain(|frame| {
         if let Some(value) = frame.metadata().get("lavfi.r128.I") {
             level = value.parse::<f32>().ok().filter(|value| value.is_finite());
@@ -125,18 +172,25 @@ fn measure(samples: &[f32], channels: u16, processing: &str) -> Result<Option<f3
 }
 
 pub(crate) struct VoiceFilter {
-    graph: filter::Graph,
+    _graph: filter::Graph,
+    source_context: filter::Context,
+    sink_context: filter::Context,
     channels: usize,
     position: i64,
+    input_frame: Audio,
+    input_frames: Option<usize>,
     output: Audio,
 }
+
+// The cached contexts are owned by the graph and only accessed through &mut self.
+unsafe impl Send for VoiceFilter {}
 
 impl VoiceFilter {
     pub(crate) fn new(channels: u16, processing: &str) -> Result<Self, ffmpeg::Error> {
         let layout = ChannelLayout::default(i32::from(channels));
         let mut graph = filter::Graph::new();
         unsafe { (*graph.as_mut_ptr()).nb_threads = 1 };
-        graph.add(
+        let source_context = graph.add(
             &filter::find("abuffer").ok_or(ffmpeg::Error::FilterNotFound)?,
             "in",
             &format!(
@@ -144,7 +198,7 @@ impl VoiceFilter {
                 layout.bits()
             ),
         )?;
-        graph.add(
+        let sink_context = graph.add(
             &filter::find("abuffersink").ok_or(ffmpeg::Error::FilterNotFound)?,
             "out",
             "",
@@ -155,38 +209,58 @@ impl VoiceFilter {
         ))?;
         graph.validate()?;
         Ok(Self {
-            graph,
+            _graph: graph,
+            source_context,
+            sink_context,
             channels: usize::from(channels),
             position: 0,
+            input_frame: Audio::empty(),
+            input_frames: None,
             output: Audio::empty(),
         })
     }
 
     fn push(&mut self, samples: &[f32]) -> Result<(), ffmpeg::Error> {
         let frames = samples.len() / self.channels;
-        let mut frame = Audio::new(
-            format::Sample::F32(format::sample::Type::Packed),
-            frames,
-            ChannelLayout::default(self.channels as i32),
-        );
-        frame.set_rate(48_000);
-        frame.set_pts(Some(self.position));
-        frame.data_mut(0)[..samples.len() * 4]
+        if self.input_frames != Some(frames) {
+            let mut frame = Audio::new(
+                format::Sample::F32(format::sample::Type::Packed),
+                frames,
+                ChannelLayout::default(self.channels as i32),
+            );
+            frame.set_rate(48_000);
+            self.input_frame = frame;
+            self.input_frames = Some(frames);
+        }
+        unsafe {
+            let status = ffmpeg::ffi::av_frame_make_writable(self.input_frame.as_mut_ptr());
+            if status < 0 {
+                return Err(status.into());
+            }
+        }
+        self.input_frame.set_pts(Some(self.position));
+        self.input_frame.data_mut(0)[..samples.len() * 4]
             .copy_from_slice(unsafe { cast_f32_slice_to_bytes(samples) });
-        self.graph.get("in").unwrap().source().add(&frame)?;
+        unsafe {
+            let status = ffmpeg::ffi::av_buffersrc_write_frame(
+                self.source_context.as_mut_ptr(),
+                self.input_frame.as_ptr(),
+            );
+            if status < 0 {
+                return Err(status.into());
+            }
+        }
         self.position += frames as i64;
         Ok(())
     }
 
+    fn flush(&mut self) -> Result<(), ffmpeg::Error> {
+        self.source_context.source().flush()
+    }
+
     fn drain(&mut self, mut visit: impl FnMut(&Audio)) -> Result<(), ffmpeg::Error> {
         loop {
-            match self
-                .graph
-                .get("out")
-                .unwrap()
-                .sink()
-                .frame(&mut self.output)
-            {
+            match self.sink_context.sink().frame(&mut self.output) {
                 Ok(()) => {
                     visit(&self.output);
                     // The filter sink transfers a frame reference; reusing a referenced frame leaks its buffers.
