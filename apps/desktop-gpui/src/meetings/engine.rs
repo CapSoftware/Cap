@@ -9,9 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+pub(crate) use cap_meetings::sweep::{
+    SWEEP_HEARD_SLACK_MS, SWEEP_MAX_SAMPLES, SWEEP_PAD_SAMPLES,
+};
 use cap_meetings::{
     dictionary::{Corrector, Entry, spellings},
+    heard::HeardIndex,
+    levels::{self, LevelFrames},
     segment::{Segmenter, SegmenterConfig},
+    sweep::{SWEEP_FRAME, SWEEP_READ_SAMPLES, sweep_missing, within_track},
     transcript::{Gap, LogLine, Source, Utterance, Word, append_jsonl},
 };
 
@@ -53,29 +60,13 @@ pub mod reason {
 
 /// The after-Stop sweep's speech detector: 30 ms frames this far above the
 /// track's own quiet (and above an absolute floor) are speech.
-const SWEEP_FRAME: usize = 480;
-const SWEEP_ABOVE_QUIET_DB: f32 = 10.0;
-const SWEEP_MIN_DB: f32 = -65.0;
-const SWEEP_MAX_DB: f32 = -40.0;
-/// Speech frames this close together are one stretch.
-const SWEEP_JOIN_FRAMES: usize = 10;
-/// A stretch shorter than this, or with less speech than this, is noise.
-const SWEEP_MIN_MS: u64 = 800;
-const SWEEP_MIN_SPEECH_FRAMES: usize = 14;
-/// A microphone stretch the call's lines cover this much of is the call
-/// heard in the room.
-const SWEEP_COVERED: f64 = 0.3;
-/// A word's span counts this far either side: the pauses between words
-/// of one line are heard too.
-const SWEEP_HEARD_SLACK_MS: u64 = 400;
-const SWEEP_PAD_SAMPLES: u64 = timeline::RATE as u64 / 4;
 /// Audio before a repaired segment the local model hears with it. None: given
 /// context, the local model can go silent for a whole long segment it
 /// transcribes fully on its own, which loses far more words than the short
 /// mid-word tails context recovers.
 const REPAIR_CONTEXT_SAMPLES: u64 = 0;
-const SWEEP_MAX_SAMPLES: u64 = timeline::RATE as u64 * 25;
-const SWEEP_READ_SAMPLES: u64 = timeline::RATE as u64 * 30;
+const WRITE_GROUP_WINDOW: Duration = Duration::from_millis(250);
+const WRITE_GROUP_LINES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalModel {
@@ -176,10 +167,7 @@ pub enum EngineEvent {
         utterance: Utterance,
     },
     /// Lines the cloud's words replaced (Cloud shows local words first).
-    Removed {
-        doc_id: String,
-        ids: Vec<String>,
-    },
+    Removed { doc_id: String, ids: Vec<String> },
     Status {
         doc_id: String,
         status: EngineStatus,
@@ -601,7 +589,10 @@ struct Worker {
     /// What the transcript already says, per track (ms spans of words),
     /// so a repair never writes the same words twice.
     heard: [Vec<(u64, u64)>; 2],
+    heard_index: HeardIndex,
     unwritten: Vec<LogLine>,
+    batched_writes: bool,
+    pending_since: Option<Instant>,
     policy: RetryPolicy,
     /// Live captions per track.
     live: [Option<LiveSegment>; 2],
@@ -844,7 +835,12 @@ impl CloudLane {
                         let Err(error) = &result else {
                             break result;
                         };
-                        tracing::warn!(?error, attempt, probe = job.probe, "cloud meeting transcription failed");
+                        tracing::warn!(
+                            ?error,
+                            attempt,
+                            probe = job.probe,
+                            "cloud meeting transcription failed"
+                        );
                         match error {
                             // Neither clears within a clip's retries.
                             CloudError::UpgradeRequired | CloudError::DailyLimit { .. } => {
@@ -894,7 +890,11 @@ fn source_index(source: Source) -> usize {
 }
 
 fn source_of(index: usize) -> Source {
-    if index == 0 { Source::Mic } else { Source::System }
+    if index == 0 {
+        Source::Mic
+    } else {
+        Source::System
+    }
 }
 
 enum Wake {
@@ -919,6 +919,7 @@ impl Worker {
         let mode = config.mode.clone();
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
+        let heard_index = HeardIndex::load(&config.transcript_path).unwrap_or_default();
         let mut gaps = std::mem::take(&mut config.gaps);
         let previous_gaps = gaps.iter().map(|gap| gap.id.clone()).collect();
         gaps.retain(|gap| !config.excluded.iter().any(|old| old.id == gap.id));
@@ -957,7 +958,10 @@ impl Worker {
             readers: [None, None],
             repair_context: HashMap::new(),
             heard: [Vec::new(), Vec::new()],
+            heard_index,
             unwritten: Vec::new(),
+            batched_writes: false,
+            pending_since: None,
             policy: RetryPolicy::default(),
             live: [None, None],
             last_closed: [None, None],
@@ -1030,6 +1034,7 @@ impl Worker {
                 Wake::Closed => {
                     if !self.drained {
                         self.finishing = true;
+                        self.batched_writes = true;
                         continue;
                     }
                     break;
@@ -1055,11 +1060,18 @@ impl Worker {
                 None,
             );
             for job in left.into_iter().rev() {
-                self.open_gap_for(job.source, job.start_sample, job.samples.len() as u64, reason::UNAVAILABLE);
+                self.open_gap_for(
+                    job.source,
+                    job.start_sample,
+                    job.samples.len() as u64,
+                    reason::UNAVAILABLE,
+                );
             }
         }
+        self.batched_writes = true;
         self.flush_batches(true);
         self.await_cloud();
+        self.flush_unwritten();
         self.repair_after_stop();
         let nano = self
             .live_model()
@@ -1071,6 +1083,7 @@ impl Worker {
             self.can_review_in_cloud(),
         );
         if self.coverage_sweep(&mut plan) {
+            self.flush_unwritten();
             self.repair_after_stop();
         }
         let changes = self.review_words(plan, nano.as_ref());
@@ -1089,6 +1102,7 @@ impl Worker {
             });
         }
         self.flush_unwritten();
+        self.batched_writes = false;
         self.publish_status();
         self.drained = true;
         let _ = self.config.events.send(EngineEvent::Drained {
@@ -1170,7 +1184,10 @@ impl Worker {
                     voices.set_echo_stretches(stretches);
                 }
             }
-            EngineCommand::Finish => self.finishing = true,
+            EngineCommand::Finish => {
+                self.finishing = true;
+                self.batched_writes = true;
+            }
         }
     }
 
@@ -1243,6 +1260,7 @@ impl Worker {
         for line in &self.unwritten {
             transcript.apply(line.clone());
         }
+        self.heard_index = HeardIndex::from_transcript(&transcript, &self.config.transcript_path);
         let changes: Vec<_> = transcript
             .utterances()
             .iter()
@@ -1260,17 +1278,37 @@ impl Worker {
     /// Every line reaches the file: what could not be written waits and
     /// goes first next time.
     fn append(&mut self, lines: &[LogLine]) {
+        if lines.is_empty() {
+            return;
+        }
         self.unwritten.extend_from_slice(lines);
-        self.flush_unwritten();
+        if self.batched_writes && !self.status.disk_failed {
+            if self.pending_since.is_none() {
+                self.pending_since = Some(Instant::now());
+            }
+            let due = self.unwritten.len() >= WRITE_GROUP_LINES
+                || self
+                    .pending_since
+                    .is_some_and(|at| at.elapsed() >= WRITE_GROUP_WINDOW);
+            if due {
+                self.flush_unwritten();
+            }
+        } else {
+            self.flush_unwritten();
+        }
     }
 
     fn flush_unwritten(&mut self) {
         if self.unwritten.is_empty() {
+            self.pending_since = None;
             return;
         }
         match self.write_lines(&self.unwritten) {
             Ok(()) => {
+                self.heard_index
+                    .record_written(&self.config.transcript_path, &self.unwritten);
                 self.unwritten.clear();
+                self.pending_since = None;
                 if self.status.disk_failed {
                     tracing::info!("the meeting transcript can be written again");
                     self.status.disk_failed = false;
@@ -1278,6 +1316,7 @@ impl Worker {
                 }
             }
             Err(error) => {
+                self.pending_since = None;
                 if self.unwritten.len() > UNWRITTEN_MAX {
                     let over = self.unwritten.len() - UNWRITTEN_MAX;
                     self.unwritten.drain(..over);
@@ -1349,7 +1388,12 @@ impl Worker {
                 gap
             }
         };
-        tracing::info!(id = gap.id, reason = why, ms = timeline::samples_to_ms(gap.end_sample - gap.start_sample), "meeting audio kept for repair");
+        tracing::info!(
+            id = gap.id,
+            reason = why,
+            ms = timeline::samples_to_ms(gap.end_sample - gap.start_sample),
+            "meeting audio kept for repair"
+        );
         if let Some(wait) = wait {
             self.repair_waits.insert(gap.id.clone(), wait);
         }
@@ -1716,10 +1760,10 @@ impl Worker {
                 }
                 let lines = self.utterances(job.source, job.start_sample, words, true);
                 self.caption_answered(job.source, job.start_sample, lines.is_empty());
-                for utterance in lines {
-                    self.review.observe(&utterance, &[]);
-                    self.emit_final(utterance);
+                for utterance in &lines {
+                    self.review.observe(utterance, &[]);
                 }
+                self.emit_finals(lines);
                 if self.status.issue.is_some()
                     && matches!(self.status.kind, EngineKind::Local { .. })
                 {
@@ -1765,9 +1809,7 @@ impl Worker {
         };
         self.caption_answered(job.source, job.start_sample, lines.is_empty());
         let ids = lines.iter().map(|u| u.id.clone()).collect();
-        for line in lines {
-            self.emit_final(line);
-        }
+        self.emit_finals(lines);
         self.provisional.insert(
             (source_index(job.source), job.start_sample),
             Provisional { ids, words },
@@ -1797,16 +1839,28 @@ impl Worker {
             .into_iter()
             .filter(|id| !kept.contains(id.as_str()))
             .collect();
+        let mut writes = Vec::with_capacity(lines.len() + usize::from(!stale.is_empty()));
         if !stale.is_empty() {
-            self.append(&[LogLine::Delete { ids: stale.clone() }]);
+            writes.push(LogLine::Delete { ids: stale.clone() });
+        }
+        for line in &lines {
+            self.review.observe(line, &alternate);
+            writes.push(LogLine::Upsert {
+                utterance: line.clone(),
+            });
+        }
+        self.append(&writes);
+        if !stale.is_empty() {
             let _ = self.config.events.send(EngineEvent::Removed {
                 doc_id: self.config.doc_id.clone(),
                 ids: stale,
             });
         }
         for line in lines {
-            self.review.observe(&line, &alternate);
-            self.emit_final(line);
+            let _ = self.config.events.send(EngineEvent::Utterance {
+                doc_id: self.config.doc_id.clone(),
+                utterance: line,
+            });
         }
     }
 
@@ -1904,13 +1958,26 @@ impl Worker {
     }
 
     fn emit_final(&mut self, utterance: Utterance) {
-        self.append(&[LogLine::Upsert {
-            utterance: utterance.clone(),
-        }]);
-        let _ = self.config.events.send(EngineEvent::Utterance {
-            doc_id: self.config.doc_id.clone(),
-            utterance,
-        });
+        self.emit_finals(vec![utterance]);
+    }
+
+    fn emit_finals(&mut self, utterances: Vec<Utterance>) {
+        if utterances.is_empty() {
+            return;
+        }
+        let lines: Vec<LogLine> = utterances
+            .iter()
+            .map(|utterance| LogLine::Upsert {
+                utterance: utterance.clone(),
+            })
+            .collect();
+        self.append(&lines);
+        for utterance in utterances {
+            let _ = self.config.events.send(EngineEvent::Utterance {
+                doc_id: self.config.doc_id.clone(),
+                utterance,
+            });
+        }
     }
 
     fn flush_batches(&mut self, all: bool) {
@@ -1936,12 +2003,12 @@ impl Worker {
                     // CAP_GPUI_MEETING_STUB_MODEL answers stub clips when the
                     // meeting has no local words of its own.
                     self.config.fallback.clone().or_else(|| {
-                        std::env::var("CAP_GPUI_MEETING_STUB_MODEL").ok().map(|model| {
-                            LocalModel {
+                        std::env::var("CAP_GPUI_MEETING_STUB_MODEL")
+                            .ok()
+                            .map(|model| LocalModel {
                                 model,
                                 language: "en".into(),
-                            }
-                        })
+                            })
                     })
                 } else {
                     None
@@ -1980,7 +2047,10 @@ impl Worker {
             }
             _ => None,
         };
-        let key = (index, clip.parts.first().map_or(0, |p| p.source_start_sample));
+        let key = (
+            index,
+            clip.parts.first().map_or(0, |p| p.source_start_sample),
+        );
         let covers: Vec<(u64, u64)> = clip
             .parts
             .iter()
@@ -2032,7 +2102,8 @@ impl Worker {
         };
         // A refused sign-in is tried again at once with a new token, and
         // otherwise on the same slow schedule: the same key may work again.
-        let token_changed = bridge.sign_in && current_token().is_some_and(|t| Some(&t) != bridge.token.as_ref());
+        let token_changed =
+            bridge.sign_in && current_token().is_some_and(|t| Some(&t) != bridge.token.as_ref());
         let due = Instant::now() >= bridge.next_probe;
         if bridge.probing || !(due || token_changed) {
             return None;
@@ -2044,7 +2115,11 @@ impl Worker {
     fn send_clip(&mut self, clip: Clip) {
         match self.cloud_turn() {
             Some(probe) => {
-                let budget = if probe { Duration::ZERO } else { self.policy.budget };
+                let budget = if probe {
+                    Duration::ZERO
+                } else {
+                    self.policy.budget
+                };
                 if let Err(clip) = self.dispatch(clip, budget, probe) {
                     if probe && let Some(bridge) = self.bridge.as_mut() {
                         bridge.probing = false;
@@ -2081,7 +2156,8 @@ impl Worker {
         }
         if !matches!(result, Ok(_)) {
             for job in &clip.jobs {
-                self.repairing.remove(&(source_index(job.source), job.start_sample));
+                self.repairing
+                    .remove(&(source_index(job.source), job.start_sample));
             }
         }
         if probe && let Some(bridge) = self.bridge.as_mut() {
@@ -2130,8 +2206,11 @@ impl Worker {
                         .words
                         .iter()
                         .filter_map(|w| {
-                            let (v, a, b) =
-                                (w.voice()?, clip.source_ms(w.start_ms)?, clip.source_ms(w.end_ms)?);
+                            let (v, a, b) = (
+                                w.voice()?,
+                                clip.source_ms(w.start_ms)?,
+                                clip.source_ms(w.end_ms)?,
+                            );
                             Some((a, b.max(a + 1), v))
                         })
                         .collect();
@@ -2340,7 +2419,10 @@ impl Worker {
         let source = part.source;
         let start = at.max(part.offset_samples);
         let index = source_index(source);
-        if self.readers[index].as_ref().is_none_or(|(path, _)| *path != part.path) {
+        if self.readers[index]
+            .as_ref()
+            .is_none_or(|(path, _)| *path != part.path)
+        {
             match TrackReader::open(&part.path) {
                 Ok(reader) => self.readers[index] = Some((part.path.clone(), reader)),
                 Err(error) => {
@@ -2417,7 +2499,9 @@ impl Worker {
             for (start, len) in segments {
                 // Context only from the file that holds the segment: before
                 // it lies another file's end and an unsaved stretch.
-                let owner = self.part_at(gap.source, start).map_or(0, |p| p.offset_samples);
+                let owner = self
+                    .part_at(gap.source, start)
+                    .map_or(0, |p| p.offset_samples);
                 let from = start
                     .saturating_sub(REPAIR_CONTEXT_SAMPLES)
                     .max(floor)
@@ -2425,7 +2509,9 @@ impl Worker {
                     .min(start);
                 floor = from;
                 let mut samples = self.read_audio(gap.source, from, start + len - from)?;
-                let context: Vec<f32> = samples.drain(..((start - from) as usize).min(samples.len())).collect();
+                let context: Vec<f32> = samples
+                    .drain(..((start - from) as usize).min(samples.len()))
+                    .collect();
                 let short = len.saturating_sub(samples.len() as u64);
                 if short > 0 {
                     // While the meeting records, a short read is a file still
@@ -2433,7 +2519,8 @@ impl Worker {
                     // written, so what is there is all there will be.
                     if !self.finishing || samples.is_empty() {
                         for job in &jobs {
-                            self.repairing.remove(&(source_index(job.source), job.start_sample));
+                            self.repairing
+                                .remove(&(source_index(job.source), job.start_sample));
                         }
                         return None;
                     }
@@ -2445,7 +2532,8 @@ impl Worker {
                 }
                 let speech_ms = timeline::samples_to_ms(samples.len() as u64);
                 if !context.is_empty() {
-                    self.repair_context.insert((source_index(gap.source), start), context);
+                    self.repair_context
+                        .insert((source_index(gap.source), start), context);
                 }
                 jobs.push(SegmentJob {
                     source: gap.source,
@@ -2456,7 +2544,8 @@ impl Worker {
             }
         }
         for job in &jobs {
-            self.repairing.insert((source_index(job.source), job.start_sample));
+            self.repairing
+                .insert((source_index(job.source), job.start_sample));
         }
         Some(jobs)
     }
@@ -2476,7 +2565,8 @@ impl Worker {
             return false;
         };
         for job in &jobs {
-            self.repair_context.remove(&(source_index(job.source), job.start_sample));
+            self.repair_context
+                .remove(&(source_index(job.source), job.start_sample));
         }
         if jobs.is_empty() {
             self.close_gap(&gap.id);
@@ -2497,7 +2587,8 @@ impl Worker {
                 Ok(()) => sent += 1,
                 Err(clip) => {
                     for job in &clip.jobs {
-                        self.repairing.remove(&(source_index(job.source), job.start_sample));
+                        self.repairing
+                            .remove(&(source_index(job.source), job.start_sample));
                     }
                 }
             }
@@ -2532,7 +2623,9 @@ impl Worker {
         };
         for job in jobs {
             self.diarize(&job);
-            let context = self.repair_context.remove(&(source_index(job.source), job.start_sample));
+            let context = self
+                .repair_context
+                .remove(&(source_index(job.source), job.start_sample));
             let heard = match &context {
                 Some(context) => {
                     let mut samples = context.clone();
@@ -2552,7 +2645,8 @@ impl Worker {
                 Ok(words) => self.commit(job.source, job.start_sample, words),
                 Err(error) => {
                     tracing::warn!(%error, "meeting repair transcription failed");
-                    self.repairing.remove(&(source_index(job.source), job.start_sample));
+                    self.repairing
+                        .remove(&(source_index(job.source), job.start_sample));
                     return false;
                 }
             }
@@ -2595,7 +2689,10 @@ impl Worker {
         if self.gaps.is_empty() || (self.used_up() && self.local_model().is_none()) {
             return;
         }
-        tracing::info!(gaps = self.gaps.len(), "repairing the meeting from its saved audio");
+        tracing::info!(
+            gaps = self.gaps.len(),
+            "repairing the meeting from its saved audio"
+        );
         // A reader opened while the meeting ran stopped at the end of the
         // file as it was then; after Stop the files are complete.
         self.readers = [None, None];
@@ -2636,28 +2733,12 @@ impl Worker {
         self.repairing.clear();
         self.repair_context.clear();
         self.readers = [None, None];
+        self.flush_unwritten();
     }
 
     /// The ms spans each track's final lines cover (their words when known).
-    fn heard_spans(&self) -> [Vec<(u64, u64)>; 2] {
-        let mut heard = [Vec::new(), Vec::new()];
-        let Ok((transcript, _)) =
-            cap_meetings::transcript::Transcript::load_jsonl(&self.config.transcript_path)
-        else {
-            return heard;
-        };
-        for u in transcript.utterances().iter().filter(|u| u.is_final) {
-            let spans = &mut heard[source_index(u.source)];
-            if u.words.is_empty() {
-                spans.push((u.start_ms, u.end_ms.max(u.start_ms)));
-            } else {
-                spans.extend(u.words.iter().map(|w| (w.start_ms, w.end_ms.max(w.start_ms))));
-            }
-        }
-        for spans in &mut heard {
-            spans.sort_unstable();
-        }
-        heard
+    fn heard_spans(&mut self) -> [Vec<(u64, u64)>; 2] {
+        self.heard_index.spans(&self.config.transcript_path)
     }
 
     /// Every 30 ms frame of a track's saved audio as (timeline sample, dB),
@@ -2674,6 +2755,11 @@ impl Worker {
         let mut levels = Vec::new();
         let mut end = 0u64;
         for part in parts {
+            if let Some(log) = levels::read_levels(&levels::sidecar_path(&part.path)) {
+                levels.extend(log.positions(part.offset_samples));
+                end = end.max(part.offset_samples + log.samples);
+                continue;
+            }
             let mut reader = match TrackReader::open(&part.path) {
                 Ok(reader) => reader,
                 Err(error) => {
@@ -2681,28 +2767,94 @@ impl Worker {
                     continue;
                 }
             };
+            let mut frames = LevelFrames::default();
+            let mut db = Vec::new();
             let mut at = 0u64;
             loop {
                 let Ok(samples) = reader.read(at, SWEEP_READ_SAMPLES) else {
                     break;
                 };
                 plan.capture(source, part.offset_samples + at, &samples);
-                for (n, frame) in samples.chunks(SWEEP_FRAME).enumerate() {
-                    if frame.len() < SWEEP_FRAME / 2 {
-                        continue;
-                    }
-                    let power = frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32;
-                    let db = 10.0 * power.max(1e-12).log10();
-                    levels.push((part.offset_samples + at + (n * SWEEP_FRAME) as u64, db));
-                }
+                frames.push(&samples, &mut db);
                 end = end.max(part.offset_samples + at + samples.len() as u64);
                 if (samples.len() as u64) < SWEEP_READ_SAMPLES {
                     break;
                 }
                 at += SWEEP_READ_SAMPLES;
             }
+            frames.finish(&mut db);
+            for (n, db) in db.into_iter().enumerate() {
+                levels.push((part.offset_samples + (n * SWEEP_FRAME) as u64, db));
+            }
         }
         (levels, end)
+    }
+
+    fn read_audio_window(&self, source: Source, start: u64, len: u64) -> Option<Vec<f32>> {
+        let end = start + len;
+        let mut parts: Vec<&AudioPart> = self
+            .config
+            .audio
+            .iter()
+            .filter(|p| p.source == source)
+            .collect();
+        parts.sort_by_key(|p| p.offset_samples);
+        let mut out = Vec::new();
+        let mut at = start;
+        let mut current: Option<u64> = None;
+        while at < end {
+            let part = parts
+                .iter()
+                .filter(|p| p.offset_samples <= at)
+                .max_by_key(|p| p.offset_samples)?;
+            if let Some(offset) = current
+                && part.offset_samples == offset
+            {
+                let next = parts
+                    .iter()
+                    .filter(|p| p.offset_samples > offset)
+                    .map(|p| p.offset_samples)
+                    .min();
+                if next != Some(at) {
+                    break;
+                }
+                let part = parts.iter().find(|p| p.offset_samples == at)?;
+                current = Some(part.offset_samples);
+                let mut reader = TrackReader::open(&part.path).ok()?;
+                let got = reader.read_window(0, end - at).ok()?;
+                if got.is_empty() {
+                    break;
+                }
+                at += got.len() as u64;
+                out.extend(got);
+                continue;
+            }
+            let mut reader = TrackReader::open(&part.path).ok()?;
+            let got = reader
+                .read_window(at - part.offset_samples, end - at)
+                .ok()?;
+            if got.is_empty() {
+                break;
+            }
+            at += got.len() as u64;
+            out.extend(got);
+            current = Some(part.offset_samples);
+        }
+        Some(out)
+    }
+
+    fn capture_plan_audio(&self, plan: &mut refine::Plan) {
+        for (source, start, end) in plan.audio_ranges() {
+            let len = end.saturating_sub(start);
+            if len == 0 {
+                continue;
+            }
+            if let Some(samples) = self.read_audio_window(source, start, len)
+                && !samples.is_empty()
+            {
+                plan.capture(source, start, &samples);
+            }
+        }
     }
 
     /// After Stop: speech in the saved audio that no line covers is
@@ -2754,7 +2906,10 @@ impl Worker {
                 ?source,
                 frames = levels.len(),
                 stretches = missing.len(),
-                ms = missing.iter().map(|(_, len)| timeline::samples_to_ms(*len)).sum::<u64>(),
+                ms = missing
+                    .iter()
+                    .map(|(_, len)| timeline::samples_to_ms(*len))
+                    .sum::<u64>(),
                 "coverage sweep"
             );
             if !missing.is_empty() {
@@ -2764,14 +2919,23 @@ impl Worker {
                 }
             }
         }
-        tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, found, "coverage sweep done");
+        if plan.wants_audio() {
+            self.capture_plan_audio(plan);
+        }
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            found,
+            "coverage sweep done"
+        );
         found
     }
 
     /// At the end of the meeting: every clip sent comes back before the
     /// final pass over the voices.
     fn await_cloud(&mut self) {
-        let patience = self.policy.budget + request_timeout(cloud::CLIP_MAX_SECONDS * 1000) + Duration::from_secs(30);
+        let patience = self.policy.budget
+            + request_timeout(cloud::CLIP_MAX_SECONDS * 1000)
+            + Duration::from_secs(30);
         while self.cloud_in_flight > 0 {
             match self.results.1.recv_timeout(patience) {
                 Ok(msg) => self.on_cloud(msg),
@@ -2786,14 +2950,21 @@ impl Worker {
     /// A lane never answered: its clips keep their local words, or their
     /// audio goes in the ledger.
     fn cloud_lost(&mut self) {
-        tracing::warn!(clips = self.cloud_in_flight, "cloud meeting transcription stopped answering");
+        tracing::warn!(
+            clips = self.cloud_in_flight,
+            "cloud meeting transcription stopped answering"
+        );
         self.cloud_in_flight = 0;
         self.lanes = [None, None];
         for ((index, _), covers) in std::mem::take(&mut self.inflight) {
             let source = source_of(index);
             let mut missing = Vec::new();
             for (start, len) in covers {
-                match self.provisional.get(&(index, start)).map(|p| p.words.clone()) {
+                match self
+                    .provisional
+                    .get(&(index, start))
+                    .map(|p| p.words.clone())
+                {
                     Some(words) => self.commit(source, start, words),
                     None => missing.push((start, len)),
                 }
@@ -2813,135 +2984,6 @@ impl Worker {
     }
 }
 
-/// The parts of [start, end) the spans leave open.
-pub(super) fn uncovered(start: u64, end: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
-    let mut spans: Vec<(u64, u64)> = spans
-        .iter()
-        .filter(|(a, b)| *b > start && *a < end)
-        .copied()
-        .collect();
-    spans.sort_unstable();
-    let mut out = Vec::new();
-    let mut at = start;
-    for (a, b) in spans {
-        if a > at {
-            out.push((at, a.min(end)));
-        }
-        at = at.max(b);
-        if at >= end {
-            break;
-        }
-    }
-    if at < end {
-        out.push((at, end));
-    }
-    out
-}
-
-fn overlap_ms(start: u64, end: u64, spans: &[(u64, u64)]) -> u64 {
-    spans
-        .iter()
-        .map(|(a, b)| end.min(*b).saturating_sub(start.max(*a)))
-        .sum()
-}
-
-/// Sweep stretches cut to where the saved track ends. The sweep's 30 ms
-/// frames round the track's last partial frame up to a whole one, and a
-/// stretch reaching past the audio would wait for samples that never come.
-pub(crate) fn within_track(missing: Vec<(u64, u64)>, end: u64) -> Vec<(u64, u64)> {
-    missing
-        .into_iter()
-        .filter(|(start, _)| *start < end)
-        .map(|(start, len)| (start, len.min(end - start)))
-        .collect()
-}
-
-/// The stretches (start, length in samples) of a track's speech that the
-/// heard spans don't cover: the sweep's decision, apart from reading audio.
-pub(crate) fn sweep_missing(
-    levels: &[(u64, f32)],
-    heard: &[(u64, u64)],
-    call: &[(u64, u64)],
-    waiting: &[(u64, u64)],
-) -> Vec<(u64, u64)> {
-    let mut sounding: Vec<f32> = levels.iter().map(|(_, db)| *db).filter(|db| *db > -100.0).collect();
-    if sounding.is_empty() {
-        return Vec::new();
-    }
-    sounding.sort_by(f32::total_cmp);
-    let track_end = levels.iter().map(|(at, _)| at + SWEEP_FRAME as u64).max().unwrap_or(0);
-    // The track's quiet: its pauses. A track that is nearly all speech has
-    // few, so the bar never rises above plain speaking level.
-    let quiet = sounding[sounding.len() / 20];
-    let threshold = (quiet + SWEEP_ABOVE_QUIET_DB).clamp(SWEEP_MIN_DB, SWEEP_MAX_DB);
-    // Runs of loud frames, joined across short pauses.
-    let mut stretches: Vec<(u64, u64, usize)> = Vec::new();
-    let mut last_loud: Option<usize> = None;
-    for (i, (at, db)) in levels.iter().enumerate() {
-        if *db < threshold {
-            continue;
-        }
-        let end = at + SWEEP_FRAME as u64;
-        match (stretches.last_mut(), last_loud) {
-            (Some(s), Some(prev)) if i - prev <= SWEEP_JOIN_FRAMES && *at <= s.1 + (SWEEP_JOIN_FRAMES * SWEEP_FRAME) as u64 => {
-                s.1 = end;
-                s.2 += 1;
-            }
-            _ => stretches.push((*at, end, 1)),
-        }
-        last_loud = Some(i);
-    }
-    // Inside each stretch, what no line covers: a lost segment in the
-    // middle of continuous speech still shows, with its neighbours heard.
-    let covered: Vec<(u64, u64)> = heard
-        .iter()
-        .map(|(a, b)| (a.saturating_sub(SWEEP_HEARD_SLACK_MS), b + SWEEP_HEARD_SLACK_MS))
-        .collect();
-    let loud_frames = |a_ms: u64, b_ms: u64| {
-        let (from, to) = (timeline::ms_to_samples(a_ms), timeline::ms_to_samples(b_ms));
-        levels
-            .iter()
-            .filter(|(at, db)| *at >= from && *at < to && *db >= threshold)
-            .count()
-    };
-    let mut missing: Vec<(u64, u64)> = Vec::new();
-    for (start, end, frames) in stretches {
-        if frames < SWEEP_MIN_SPEECH_FRAMES {
-            continue;
-        }
-        let (a, b) = (timeline::samples_to_ms(start), timeline::samples_to_ms(end));
-        for (pa, pb) in uncovered(a, b, &covered) {
-            let len = pb - pa;
-            if len < SWEEP_MIN_MS || loud_frames(pa, pb) < SWEEP_MIN_SPEECH_FRAMES {
-                continue;
-            }
-            let share = |spans: &[(u64, u64)]| overlap_ms(pa, pb, spans) as f64 / len as f64;
-            if share(call) >= SWEEP_COVERED || share(waiting) > 0.0 {
-                continue;
-            }
-            let (ps, pe) = (timeline::ms_to_samples(pa), timeline::ms_to_samples(pb));
-            let from = ps.saturating_sub(SWEEP_PAD_SAMPLES);
-            let to = (pe + SWEEP_PAD_SAMPLES).min(track_end).max(pe.min(track_end));
-            match missing.last_mut() {
-                Some((s, l)) if from <= *s + *l + timeline::RATE as u64 && to - *s <= SWEEP_MAX_SAMPLES => {
-                    *l = (*l).max(to - *s);
-                }
-                _ => missing.push((from, to - from)),
-            }
-        }
-    }
-    // Long stretches go as several segments the model can take.
-    missing
-        .into_iter()
-        .flat_map(|(s, l)| {
-            (0..l.div_ceil(SWEEP_MAX_SAMPLES)).map(move |n| {
-                let at = s + n * SWEEP_MAX_SAMPLES;
-                (at, SWEEP_MAX_SAMPLES.min(s + l - at))
-            })
-        })
-        .collect()
-}
-
 /// Debug builds only: `CAP_GPUI_MEETING_CLOUD_STUB=1` answers cloud clips
 /// with the local model, so the batching path can be exercised without the
 /// server.
@@ -2955,10 +2997,12 @@ fn cloud_stub(
     }
     if debug_cloud_down() {
         // CAP_GPUI_MEETING_CLOUD_FAULT_KIND=auth: the sign-in is refused instead.
-        return Some(Err(match std::env::var("CAP_GPUI_MEETING_CLOUD_FAULT_KIND").as_deref() {
-            Ok("auth") => CloudError::NotSignedIn,
-            _ => CloudError::Offline("debug cloud fault".into()),
-        }));
+        return Some(Err(
+            match std::env::var("CAP_GPUI_MEETING_CLOUD_FAULT_KIND").as_deref() {
+                Ok("auth") => CloudError::NotSignedIn,
+                _ => CloudError::Offline("debug cloud fault".into()),
+            },
+        ));
     }
     let local = local?;
     let words = crate::transcription::transcribe_samples_blocking(

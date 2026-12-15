@@ -174,6 +174,20 @@ pub(super) fn plan(lines: &[(Utterance, Vec<Word>)], protected: &HashSet<String>
 }
 
 impl Check {
+    pub(super) fn ranges(&self, out: &mut Vec<(Source, u64, u64)>) {
+        let range = |audio: &Audio| {
+            (
+                self.before.source,
+                timeline::ms_to_samples(audio.start_ms),
+                timeline::ms_to_samples(audio.end_ms),
+            )
+        };
+        out.push(range(&self.target));
+        for cue in &self.cues {
+            out.push(range(cue));
+        }
+    }
+
     pub(super) fn capture(&mut self, source: Source, start: u64, audio: &[f32]) {
         if source == self.before.source {
             self.target.capture(start, audio);

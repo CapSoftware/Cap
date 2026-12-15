@@ -418,6 +418,27 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn audio_ranges(&self) -> Vec<(Source, u64, u64)> {
+        let mut ranges = Vec::new();
+        for window in &self.windows {
+            ranges.push((
+                self.lines[window.line].before.source,
+                timeline::ms_to_samples(window.audio.start_ms),
+                timeline::ms_to_samples(window.audio.end_ms),
+            ));
+        }
+        if let Some(check) = &self.phrase {
+            check.ranges(&mut ranges);
+        }
+        ranges.sort_unstable();
+        ranges.dedup();
+        ranges
+    }
+
+    pub(super) fn wants_audio(&self) -> bool {
+        !self.windows.is_empty() || self.phrase.is_some()
+    }
+
     // TrackReader only reads forward. Save the few short windows during the
     // coverage sweep so a late correction never decodes the whole file again.
     pub(super) fn capture(&mut self, source: Source, start: u64, audio: &[f32]) {

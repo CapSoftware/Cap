@@ -3,6 +3,8 @@ pub mod apps;
 pub mod browser;
 pub mod detect;
 pub mod dictionary;
+pub mod heard;
+pub mod levels;
 pub mod library;
 pub mod names;
 pub mod prompt;
@@ -10,6 +12,7 @@ pub mod segment;
 pub mod session;
 pub mod settings;
 pub mod sources;
+pub mod sweep;
 pub mod templates;
 pub mod transcript;
 

@@ -2535,6 +2535,89 @@ fn a_context_check_discards_a_reply_when_permission_is_revoked() {
     assert!(!enabled.load(Ordering::Acquire));
 }
 
+fn sweep_tone(seconds: f64) -> Vec<f32> {
+    (0..(seconds * 16_000.0) as usize)
+        .map(|n| {
+            let t = n as f64 / 16_000.0;
+            (0.25 * (t * 440.0 * std::f64::consts::TAU).sin()) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn the_stop_level_log_matches_a_full_decode_and_missing_logs_fall_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio/you.ogg");
+    let samples = sweep_tone(3.05);
+    let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
+    for chunk in samples.chunks(777) {
+        writer.write(chunk).unwrap();
+    }
+    writer.finish().unwrap();
+    let part = AudioPart {
+        source: Source::Mic,
+        path: path.clone(),
+        offset_samples: 0,
+    };
+    let mut b = bench(tail_gap(START, 32_000), vec![part]);
+    let plan = &mut super::refine::Plan::default();
+    let (levels, end) = b.worker.track_levels(Source::Mic, plan);
+    assert_eq!(end, samples.len() as u64);
+    let expected_frames = samples.len().div_ceil(SWEEP_FRAME);
+    assert!(
+        levels.len().abs_diff(expected_frames) <= 1,
+        "{}",
+        levels.len()
+    );
+    let sidecar = cap_meetings::levels::sidecar_path(&path);
+    assert!(
+        sidecar.exists(),
+        "the writer keeps a level log beside its audio"
+    );
+    std::fs::remove_file(&sidecar).unwrap();
+    let (fallback, fallback_end) = b.worker.track_levels(Source::Mic, plan);
+    assert_eq!(fallback_end, end);
+    assert_eq!(
+        levels, fallback,
+        "the decoded fallback gives the same levels"
+    );
+}
+
+#[test]
+fn the_coverage_sweep_reaches_the_same_gaps_with_or_without_the_level_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio/you.ogg");
+    let mut samples = sweep_tone(3.5);
+    samples.extend(std::iter::repeat_n(0.0, 16_000));
+    let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
+    for chunk in samples.chunks(480) {
+        writer.write(chunk).unwrap();
+    }
+    writer.finish().unwrap();
+    let part = AudioPart {
+        source: Source::Mic,
+        path: path.clone(),
+        offset_samples: 0,
+    };
+    let baseline = tail_gap(START, 32_000);
+    let mut b = bench(baseline, vec![part]);
+    b.worker.finishing = true;
+    let before = b.worker.gaps.len();
+    let mut plan = super::refine::Plan::default();
+    assert!(b.worker.coverage_sweep(&mut plan));
+    let logged: Vec<_> = b.worker.gaps[before..].to_vec();
+    assert!(!logged.is_empty(), "speech no line covers is found");
+    b.worker.gaps.truncate(before);
+    std::fs::remove_file(cap_meetings::levels::sidecar_path(&path)).unwrap();
+    let mut plan = super::refine::Plan::default();
+    assert!(b.worker.coverage_sweep(&mut plan));
+    let decoded: Vec<_> = b.worker.gaps[before..].to_vec();
+    assert_eq!(
+        logged, decoded,
+        "the sweep makes the same decision after falling back"
+    );
+}
+
 #[test]
 fn the_final_flush_retries_pending_edits_before_notes_read_the_log() {
     let mut b = bench(tail_gap(START, 32_000), Vec::new());

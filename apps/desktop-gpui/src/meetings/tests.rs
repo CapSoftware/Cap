@@ -1670,6 +1670,37 @@ fn saved_audio_reads_back_on_the_meeting_timeline() {
 }
 
 #[test]
+fn a_review_window_reads_the_same_samples_from_the_nearest_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio/you.ogg");
+    let mut writer = OpusOggWriter::create(&path).unwrap();
+    let samples = tone(4.0);
+    for chunk in samples.chunks(777) {
+        writer.write(chunk).unwrap();
+    }
+    writer.finish().unwrap();
+    let mut reader = super::audio_file::TrackReader::open(&path).unwrap();
+    let full = reader.read(0, samples.len() as u64).unwrap();
+    assert_eq!(full.len(), samples.len());
+    for start in [100u64, 16_000, 33_333, 50_000] {
+        let len = 4_000u64.min(full.len() as u64 - start);
+        let mut reader = super::audio_file::TrackReader::open(&path).unwrap();
+        let got = reader.read_window(start, len).unwrap();
+        let want = &full[start as usize..(start + len) as usize];
+        assert_eq!(got.len(), want.len(), "start {start}");
+        let maxdiff = got
+            .iter()
+            .zip(want)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(maxdiff < 1e-4, "start {start} differs by {maxdiff}");
+    }
+    let mut reader = super::audio_file::TrackReader::open(&path).unwrap();
+    let tail = reader.read_window(full.len() as u64 - 500, 5_000).unwrap();
+    assert_eq!(tail.len(), 500);
+}
+
+#[test]
 fn a_crashed_file_reads_back_up_to_its_last_page() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audio/others.ogg");
