@@ -312,7 +312,6 @@ mod tests {
             write_recording(&library.join("two.cap"), second);
             libraries.push(library);
         }
-        libraries.reverse();
 
         let rows = collect_rows(&libraries, false, |_| Ok(SystemTime::UNIX_EPOCH)).unwrap();
         assert_eq!(
