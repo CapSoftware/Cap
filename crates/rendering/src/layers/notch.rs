@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms};
+use crate::composite_frame::{
+    CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
+};
 use crate::notch_shape;
 
 /// `composite.frame_size` and `crop_bounds` are filled in by the layer once the
@@ -17,7 +19,7 @@ pub struct NotchUniforms {
 /// Redraws the recording device's physical notch over the screen capture.
 pub struct NotchLayer {
     pipeline: Arc<CompositeVideoFramePipeline>,
-    uniforms_buffer: wgpu::Buffer,
+    uniforms_buffer: CompositeUniformsBuffer,
     texture: Option<wgpu::Texture>,
     texture_view: Option<wgpu::TextureView>,
     bind_group: Option<wgpu::BindGroup>,
@@ -30,7 +32,7 @@ impl NotchLayer {
     pub fn new(device: &wgpu::Device, pipeline: Arc<CompositeVideoFramePipeline>) -> Self {
         Self {
             pipeline,
-            uniforms_buffer: CompositeVideoFrameUniforms::default().to_buffer(device),
+            uniforms_buffer: CompositeUniformsBuffer::new(device),
             texture: None,
             texture_view: None,
             bind_group: None,
@@ -120,10 +122,11 @@ impl NotchLayer {
             return;
         };
         if self.bind_group.is_none() {
-            self.bind_group = Some(
-                self.pipeline
-                    .bind_group(device, &self.uniforms_buffer, view),
-            );
+            self.bind_group = Some(self.pipeline.bind_group(
+                device,
+                self.uniforms_buffer.buffer(),
+                view,
+            ));
         }
 
         let mut composite = notch.composite;
@@ -134,7 +137,7 @@ impl NotchLayer {
             notch.source_crop[2] * tex_w as f32,
             notch.source_crop[3] * tex_h as f32,
         ];
-        composite.write_to_buffer(queue, &self.uniforms_buffer);
+        self.uniforms_buffer.write(queue, &composite);
         self.ready = true;
     }
 
@@ -150,7 +153,7 @@ impl NotchLayer {
             return;
         }
 
-        pass.set_pipeline(&self.pipeline.render_pipeline);
+        pass.set_pipeline(self.uniforms_buffer.pipeline(&self.pipeline));
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }

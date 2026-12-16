@@ -1,19 +1,17 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import {
-	faCheck,
-	faExclamation,
-	faInfo,
-	faMinus,
-	faPlus,
-	faTimes,
-} from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
+import { faExclamation } from "@fortawesome/free-solid-svg-icons/faExclamation";
+import { faInfo } from "@fortawesome/free-solid-svg-icons/faInfo";
+import { faMinus } from "@fortawesome/free-solid-svg-icons/faMinus";
+import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
+import { faTimes } from "@fortawesome/free-solid-svg-icons/faTimes";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import Image from "next/image";
 import { useState } from "react";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { renderRichText } from "@/components/RichText";
 import { ComparisonSlider } from "@/components/seo/ComparisonSlider";
 import type { ComparisonCell, SeoPageContent } from "@/components/seo/types";
@@ -358,6 +356,31 @@ export const SeoPageTemplate = ({
 									</p>
 								</div>
 							))}
+						</div>
+					</div>
+				)}
+
+				{content.guideSection && (
+					<div>
+						<div className="text-center max-w-[800px] mx-auto mb-8">
+							<h2 className="inline-block relative mb-2 text-3xl font-medium md:text-4xl text-gray-12">
+								{content.guideSection.title}
+							</h2>
+						</div>
+						<div className="px-4 mx-auto space-y-6 max-w-3xl">
+							{content.guideSection.paragraphs.map((paragraph) => (
+								<p
+									key={paragraph}
+									className="text-lg leading-relaxed text-gray-10"
+								>
+									{renderHTML(paragraph)}
+								</p>
+							))}
+							<ol className="pl-6 space-y-3 text-lg leading-relaxed list-decimal text-gray-12">
+								{content.guideSection.steps.map((step) => (
+									<li key={step}>{renderHTML(step)}</li>
+								))}
+							</ol>
 						</div>
 					</div>
 				)}
