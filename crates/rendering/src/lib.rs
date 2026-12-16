@@ -1587,11 +1587,7 @@ pub async fn render_video_to_channel(
         )?;
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
-        let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        }
+        zoom_timelines[segment_clip_index].prepare_export_frame(current_frame_number, fps);
 
         let incoming_decode = async {
             let Some(segment) = source_range.as_ref() else {
@@ -2217,11 +2213,7 @@ pub async fn render_video_to_channel_nv12(
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
         let zoom_pre_start = Instant::now();
-        let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        }
+        zoom_timelines[segment_clip_index].prepare_export_frame(current_frame_number, fps);
         let this_zoom_pre_ms = zoom_pre_start.elapsed().as_millis() as u64;
 
         let decode_wall_start = Instant::now();
@@ -2878,7 +2870,7 @@ async fn render_transition_rgba(
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
     context.outgoing_zoom_timelines[outgoing_clip_index]
-        .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
+        .prepare_export_frame(context.current_frame_number, context.fps);
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -2938,7 +2930,7 @@ async fn render_transition_nv12_export(
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
     context.outgoing_zoom_timelines[outgoing_clip_index]
-        .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
+        .prepare_export_frame(context.current_frame_number, context.fps);
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -4263,6 +4255,13 @@ const DISPLAY_ZOOM_MULTIPLIER: f32 = 1.0;
 const CAMERA_MULTIPLIER: f32 = 1.0;
 const TRANSITION_ZOOM_CAP: f32 = 0.08;
 
+fn zoom_history_times(frame_number: u32, fps: u32, frame_time: f32) -> (f32, f32) {
+    let fps = fps.max(1) as f32;
+    let previous = frame_number.saturating_sub(1) as f32 / fps;
+    let motion_delta = frame_number.min(DISPLAY_MOTION_SAMPLE_FRAMES) as f32 / fps;
+    (previous, (frame_time - motion_delta).max(0.0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MotionBlurMode {
     None,
@@ -5253,11 +5252,8 @@ impl ProjectUniforms {
             source_size,
         );
         let project = styled_project.as_ref();
-        let prev_frame_time = if frame_number == 0 {
-            0.0
-        } else {
-            (frame_number - 1) as f32 / fps_f32
-        };
+        let (prev_frame_time, motion_prev_frame_time) =
+            zoom_history_times(frame_number, fps, frame_time);
         let current_recording_time = segment_frames.recording_time;
         let prev_recording_time = (segment_frames.recording_time - 1.0 / fps_f32).max(0.0);
 
@@ -5332,9 +5328,6 @@ impl ProjectUniforms {
         let zoom = zoom_timeline.sample(frame_time);
         let prev_zoom = zoom_timeline.sample(prev_frame_time);
 
-        let motion_sample_frames = frame_number.min(DISPLAY_MOTION_SAMPLE_FRAMES);
-        let motion_frame_delta = motion_sample_frames as f32 / fps_f32;
-        let motion_prev_frame_time = (frame_time - motion_frame_delta).max(0.0);
         let motion_frame_span = if has_previous {
             ((frame_time - motion_prev_frame_time) * fps_f32).max(1.0)
         } else {

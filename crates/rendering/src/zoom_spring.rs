@@ -1066,8 +1066,7 @@ fn cursor_events_across_cut(
     ))
 }
 
-/// One precomputed step. Sample times are implicit: `samples[i]` is the state
-/// at `i * STEP_MS`, so lookup is pure index math.
+/// One precomputed step at `(first_sample + i) * STEP_MS` for `samples[i]`.
 #[derive(Clone, Copy, Debug)]
 struct TimelineSample {
     amount: f32,
@@ -1410,6 +1409,7 @@ impl ZoomSegmentIndex {
 /// [`Self::sample`] is used for the corresponding frame times.
 pub struct ZoomTransformTimeline {
     samples: Vec<TimelineSample>,
+    first_sample: usize,
     state: Option<PrecomputeState>,
     zoom_segments: Vec<ZoomSegment>,
     segment_index: ZoomSegmentIndex,
@@ -1562,6 +1562,7 @@ impl ZoomTransformTimeline {
         if zoom_segments.is_empty() {
             return Self {
                 samples: Vec::new(),
+                first_sample: 0,
                 state: None,
                 zoom_segments,
                 segment_index,
@@ -1587,6 +1588,7 @@ impl ZoomTransformTimeline {
 
         let mut timeline = Self {
             samples: Vec::new(),
+            first_sample: 0,
             state: None,
             zoom_segments,
             segment_index,
@@ -1780,6 +1782,31 @@ impl ZoomTransformTimeline {
     /// cheap (125 trivial steps per second of content); a no-op once the
     /// requested range — or the whole duration — is covered.
     pub fn ensure_precomputed_until(&mut self, timeline_secs: f32) {
+        self.extend_samples(timeline_secs, 0);
+    }
+
+    // FrameWindows only advances, even for sparse exports. Keep the two
+    // history reads (rounded differently) and their interpolation partners.
+    // Spring state still advances through every step of a skipped interval.
+    pub(crate) fn prepare_export_frame(&mut self, frame: u32, fps: u32) {
+        if self.state.is_none() {
+            return;
+        }
+        let fps = fps.max(1);
+        let frame_time = (f64::from(frame) / f64::from(fps)) as f32;
+        let (prev, motion_prev) = crate::zoom_history_times(frame, fps, frame_time);
+        let earliest = prev.min(motion_prev).min(frame_time);
+        let keep_from =
+            ((f64::from(earliest) * 1000.0 / STEP_MS) as usize).min(self.total_samples - 1);
+        let discard = keep_from
+            .saturating_sub(self.first_sample)
+            .min(self.samples.len());
+        self.samples.drain(..discard);
+        self.first_sample += discard;
+        self.extend_samples((frame as f32 + 1.0) / fps as f32, keep_from);
+    }
+
+    fn extend_samples(&mut self, timeline_secs: f32, keep_from: usize) {
         if self.state.is_none() {
             return;
         }
@@ -1788,15 +1815,15 @@ impl ZoomTransformTimeline {
         let need_samples = ((need_ms / STEP_MS).ceil() as usize)
             .saturating_add(2)
             .min(self.total_samples);
-        while self.samples.len() < need_samples && self.state.is_some() {
-            self.advance_one_step();
+        while self.first_sample + self.samples.len() < need_samples && self.state.is_some() {
+            self.advance_one_step(keep_from);
         }
     }
 
     /// Precomputes the full duration.
     pub fn precompute(&mut self) {
         while self.state.is_some() {
-            self.advance_one_step();
+            self.advance_one_step(0);
         }
     }
 
@@ -1813,9 +1840,9 @@ impl ZoomTransformTimeline {
         };
 
         let pos = (f64::from(timeline_secs).max(0.0)) * 1000.0 / STEP_MS;
-        let idx = (pos as usize).min(last);
+        let idx = (pos as usize).saturating_sub(self.first_sample).min(last);
         let next = (idx + 1).min(last);
-        let frac = (pos - idx as f64).clamp(0.0, 1.0) as f32;
+        let frac = (pos - (self.first_sample + idx) as f64).clamp(0.0, 1.0) as f32;
 
         let a = self.samples[idx];
         let b = self.samples[next];
@@ -1844,18 +1871,22 @@ impl ZoomTransformTimeline {
         let last = self.samples.len() - 1;
         let lo_ms = f64::from(from_secs.min(to_secs)).max(0.0) * 1000.0;
         let hi_ms = f64::from(from_secs.max(to_secs)).max(0.0) * 1000.0;
-        let lo = ((lo_ms / STEP_MS) as usize).min(last);
-        let hi = ((hi_ms / STEP_MS).ceil() as usize).min(last);
+        let lo = ((lo_ms / STEP_MS) as usize)
+            .saturating_sub(self.first_sample)
+            .min(last);
+        let hi = ((hi_ms / STEP_MS).ceil() as usize)
+            .saturating_sub(self.first_sample)
+            .min(last);
         self.samples[lo..=hi].iter().any(|s| s.snapped)
     }
 
-    fn advance_one_step(&mut self) {
+    fn advance_one_step(&mut self, keep_from: usize) {
         let Some(state) = self.state.as_ref() else {
             return;
         };
         let held_center = state.held_center_target;
 
-        let step_index = self.samples.len();
+        let step_index = self.first_sample + self.samples.len();
         let step_secs = step_index as f64 * STEP_MS / 1000.0;
         let targets = self.targets_at(step_secs, held_center);
 
@@ -1889,6 +1920,11 @@ impl ZoomTransformTimeline {
             state.aux_sim.velocity.x = 0.0;
         }
 
+        if step_index < keep_from {
+            self.first_sample += 1;
+            return;
+        }
+
         let center = match &state.pace {
             Some(pace) => XY::new(
                 state.center_sim.position.x + pace.pan_sim.position.x,
@@ -1903,7 +1939,7 @@ impl ZoomTransformTimeline {
             snapped,
         });
 
-        if self.samples.len() >= self.total_samples {
+        if step_index + 1 >= self.total_samples {
             self.state = None;
         }
     }
@@ -2862,6 +2898,190 @@ mod tests {
         }
         let map = [span(0.0, 2.0, 0), span(2.0, 4.0, 1), span(4.0, 6.0, 0)];
         assert_eq!(time_map_at(&map, 3.0, ordered_time_map(&map)).len(), 1);
+    }
+
+    fn export_sample(zoom: &ZoomTransformTimeline, frame: u32, fps: u32) -> [u64; 17] {
+        let now = (f64::from(frame) / f64::from(fps)) as f32;
+        let (prev, motion_prev) = crate::zoom_history_times(frame, fps, now);
+        let mut bits = [0; 17];
+        for (out, time) in bits.chunks_exact_mut(5).zip([now, prev, motion_prev]) {
+            let value = zoom.sample(time);
+            let bounds = value.bounds;
+            out.copy_from_slice(&[
+                value.t.to_bits(),
+                bounds.top_left.x.to_bits(),
+                bounds.top_left.y.to_bits(),
+                bounds.bottom_right.x.to_bits(),
+                bounds.bottom_right.y.to_bits(),
+            ]);
+        }
+        bits[15] = u64::from(zoom.snapped_within(prev, now));
+        bits[16] = u64::from(zoom.snapped_within(motion_prev, now));
+        bits
+    }
+
+    #[test]
+    fn forward_export_matches_seekable_zoom_across_holds_cuts_and_sparse_windows() {
+        let mut project = project_for_zoom_reuse();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.zoom_segments[0].in_speed = 0.5;
+        let mut cut = manual_segment(18.5, 20.0, 3.0, 0.8, 0.2);
+        cut.instant_animation = true;
+        timeline.zoom_segments.push(cut);
+        let duration = timeline.duration();
+        let cursor = benchmark_cursor(duration);
+        for clip in [0, 1] {
+            for build in [
+                ZoomTransformTimeline::from_project_for_clip,
+                ZoomTransformTimeline::from_project_for_outgoing_clip,
+            ] {
+                let make = || {
+                    build(
+                        &project,
+                        &cursor,
+                        duration,
+                        CAMERA_SCREEN,
+                        CAMERA_FRAME,
+                        clip,
+                    )
+                };
+                let mut reference = make();
+                reference.precompute();
+                for fps in [1, 23, 30, 60, 144, 240] {
+                    let end = (duration * f64::from(fps)).ceil() as u32;
+                    let mut export = make();
+                    for frame in (0..=end).filter(|&f| f < fps || f >= 9 * fps) {
+                        export.prepare_export_frame(frame, fps);
+                        assert_eq!(
+                            export_sample(&export, frame, fps),
+                            export_sample(&reference, frame, fps),
+                            "clip {clip}, frame {frame}, fps {fps}"
+                        );
+                        assert!(export.samples.len() <= 250_usize.div_ceil(fps as usize) + 4);
+                    }
+                    assert!(export.first_sample > 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_export_frame_near_the_end_never_allocates_the_skipped_prefix() {
+        let mut zoom = timeline_for(
+            &[manual_segment(3597.0, 3600.0, 2.0, 0.3, 0.7)],
+            &CursorEvents::default(),
+            3600.0,
+        );
+        zoom.prepare_export_frame(107_999, 30);
+        assert!(zoom.samples.capacity() <= 32);
+        assert!(zoom.sample(3599.96).display_amount() > 1.99);
+    }
+
+    #[test]
+    #[ignore = "one-hour zoom memory benchmark, run optimized with --ignored --nocapture"]
+    fn benchmark_export_zoom_history() {
+        use cap_project::TimelineFrameMapping;
+        use std::{hint::black_box, time::Instant};
+
+        let mut project = benchmark_project(3600.0, 120);
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments = (0..60)
+            .map(|recording_clip| TimelineSegment {
+                recording_clip,
+                end: 60.0,
+                timescale: 1.0,
+                ..Default::default()
+            })
+            .collect();
+        timeline.transitions.push(ClipTransition {
+            segment_index: 59,
+            kind: ClipTransitionType::CrossFade,
+            duration: 0.25,
+        });
+        let duration = timeline.duration();
+        let fps = 30;
+        let frames: Vec<_> = (0..(duration * f64::from(fps)).ceil() as u32)
+            .map(|frame| {
+                let time = f64::from(frame) / f64::from(fps);
+                match timeline.get_frame_mapping(time).unwrap() {
+                    TimelineFrameMapping::Single { source, .. } => (source, None),
+                    TimelineFrameMapping::Transition {
+                        incoming, outgoing, ..
+                    } => (incoming, Some(outgoing)),
+                    _ => unreachable!(),
+                }
+            })
+            .map(|(i, o)| {
+                (
+                    i.segment.recording_clip as usize,
+                    o.map(|s| s.segment.recording_clip as usize),
+                )
+            })
+            .collect();
+        let cursor = benchmark_cursor(60.0);
+        let run = |bounded: bool| {
+            let start = Instant::now();
+            let mut incoming: Vec<_> = (0..60)
+                .map(|clip| {
+                    ZoomTransformTimeline::from_project_for_clip(
+                        &project,
+                        &cursor,
+                        duration,
+                        CAMERA_SCREEN,
+                        None,
+                        clip,
+                    )
+                })
+                .collect();
+            let mut outgoing: Vec<_> = (0..60)
+                .map(|clip| {
+                    ZoomTransformTimeline::from_project_for_outgoing_clip(
+                        &project,
+                        &cursor,
+                        duration,
+                        CAMERA_SCREEN,
+                        None,
+                        clip,
+                    )
+                })
+                .collect();
+            let mut hash = 0u64;
+            for (frame, &(i, o)) in frames.iter().enumerate() {
+                let frame = frame as u32;
+                let next = (frame as f32 + 1.0) / fps as f32;
+                if !bounded {
+                    outgoing[i].ensure_precomputed_until(next);
+                }
+                for zoom in std::iter::once(&mut incoming[i]).chain(o.map(|n| &mut outgoing[n])) {
+                    if bounded {
+                        zoom.prepare_export_frame(frame, fps);
+                    } else {
+                        zoom.ensure_precomputed_until(next);
+                    }
+                    for word in export_sample(black_box(zoom), frame, fps) {
+                        hash = hash.rotate_left(7) ^ word;
+                    }
+                }
+            }
+            let elapsed = start.elapsed();
+            let samples: usize = incoming
+                .iter()
+                .chain(&outgoing)
+                .map(|z| z.samples.len())
+                .sum();
+            let capacity: usize = incoming
+                .iter()
+                .chain(&outgoing)
+                .map(|z| z.samples.capacity())
+                .sum();
+            let bytes = capacity * size_of::<TimelineSample>();
+            println!(
+                "bounded={bounded} frames={} samples={samples} capacity_bytes={bytes} elapsed={elapsed:?} hash={hash:016x}",
+                frames.len()
+            );
+            hash
+        };
+        assert_eq!(run(false), run(true));
     }
 
     #[test]
