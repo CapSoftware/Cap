@@ -84,6 +84,8 @@ impl ScreenCaptureFormat for X11Capture {
 pub struct VideoSourceConfig {
     video_info: VideoInfo,
     input: LinuxInputConfig,
+    /// Capture in helper processes with a live standby (protected recording).
+    protected: bool,
 }
 
 impl VideoSourceConfig {
@@ -109,16 +111,16 @@ pub struct X11InputConfig {
     pub show_cursor: bool,
 }
 
-struct WaylandInputConfig {
+pub(crate) struct WaylandInputConfig {
     fd: OwnedFd,
-    node_id: u32,
-    fps: u32,
-    crop_bounds: Option<CropBounds>,
-    window: bool,
+    pub(crate) node_id: u32,
+    pub(crate) fps: u32,
+    pub(crate) crop_bounds: Option<CropBounds>,
+    pub(crate) window: bool,
     portal_session: WaylandPortalSession,
     /// Where the portal's cursor metadata goes; `Some` only when the portal
     /// sends the cursor as metadata, so the video has none drawn in.
-    cursor: Option<WaylandCursorSender>,
+    pub(crate) cursor: Option<WaylandCursorSender>,
 }
 
 struct WaylandPortalSession {
@@ -456,6 +458,7 @@ impl ScreenCaptureConfig<X11Capture> {
             VideoSourceConfig {
                 video_info,
                 input: LinuxInputConfig::Wayland(input),
+                protected: crate::standby_linux::requested(),
             }
         } else {
             let display = Display::from_id(&self.config.display)
@@ -500,6 +503,7 @@ impl ScreenCaptureConfig<X11Capture> {
 
             VideoSourceConfig {
                 video_info,
+                protected: crate::standby_linux::requested(),
                 input: LinuxInputConfig::X11(X11InputConfig {
                     display_name: std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string()),
                     window_id: match &self.config.linux_source {
@@ -631,6 +635,51 @@ impl OutputVideoSource for VideoSource {
         let health_tx = ctx.health_tx().clone();
         let info = config.video_info;
         match config.input {
+            LinuxInputConfig::X11(input) if config.protected => {
+                ctx.tasks().spawn_thread("x11-capture-helpers", {
+                    let stop_token = stop_token.clone();
+                    move || {
+                        crate::standby_linux::run(
+                            crate::standby_linux::HelperSource::X11(input),
+                            info,
+                            video_tx,
+                            stop_token.clone(),
+                            health_tx.clone(),
+                            move |source, video_tx| match source {
+                                crate::standby_linux::HelperSource::X11(input) => {
+                                    capture_x11(info, input, video_tx, stop_token, health_tx)
+                                }
+                                crate::standby_linux::HelperSource::Wayland { .. } => {
+                                    unreachable!("X11 capture source")
+                                }
+                            },
+                        )
+                    }
+                });
+            }
+            LinuxInputConfig::Wayland(input) if config.protected => {
+                let runtime = tokio::runtime::Handle::current();
+                ctx.tasks().spawn_thread("wayland-capture-helpers", {
+                    let stop_token = stop_token.clone();
+                    move || {
+                        crate::standby_linux::run(
+                            crate::standby_linux::HelperSource::Wayland { input, runtime },
+                            info,
+                            video_tx,
+                            stop_token.clone(),
+                            health_tx.clone(),
+                            move |source, video_tx| match source {
+                                crate::standby_linux::HelperSource::Wayland { input, .. } => {
+                                    capture_wayland(info, input, video_tx, stop_token, health_tx)
+                                }
+                                crate::standby_linux::HelperSource::X11(_) => {
+                                    unreachable!("Wayland capture source")
+                                }
+                            },
+                        )
+                    }
+                });
+            }
             LinuxInputConfig::X11(input) => {
                 ctx.tasks().spawn_thread("x11-capture-thread", {
                     let stop_token = stop_token.clone();
@@ -1145,6 +1194,75 @@ fn capture_wayland(
             video_crop_meta: window,
             keep_shape: window,
             cursor,
+        },
+        video_tx,
+        stop_token,
+        health_tx,
+    )
+}
+
+impl WaylandInputConfig {
+    /// Whether frames must arrive as shared memory, as [`capture_wayland`]
+    /// decides it.
+    pub(crate) fn memfd_only(&self) -> bool {
+        !self.window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire)
+    }
+
+    /// Another PipeWire remote on this share's portal session, for a capture
+    /// helper. It asks the portal nothing the user sees.
+    pub(crate) async fn open_remote(&self) -> anyhow::Result<OwnedFd> {
+        let proxy: Screencast<'static> = Screencast::new()
+            .await
+            .context("connect to XDG Desktop Portal ScreenCast")?;
+        proxy
+            .open_pipe_wire_remote(&self.portal_session.session)
+            .await
+            .context("open PipeWire remote for a capture helper")
+    }
+}
+
+/// A capture helper's X11 capture: the same loop the app runs in process.
+pub(crate) fn capture_x11_for_helper(
+    video_info: VideoInfo,
+    input: X11InputConfig,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+) -> anyhow::Result<()> {
+    capture_x11(video_info, input, video_tx, stop_token, health_tx)
+}
+
+/// What a capture helper needs to read a portal stream.
+pub(crate) struct HelperPipewireInput {
+    pub(crate) fd: OwnedFd,
+    pub(crate) node_id: u32,
+    pub(crate) fps: u32,
+    pub(crate) crop_bounds: Option<CropBounds>,
+    pub(crate) window: bool,
+    pub(crate) memfd_only: bool,
+    pub(crate) cursor: Option<WaylandCursorSender>,
+}
+
+/// A capture helper's PipeWire capture: the same stream the app reads in
+/// process, set up the way [`capture_wayland`] sets it up.
+pub(crate) fn capture_pipewire_for_helper(
+    video_info: VideoInfo,
+    input: HelperPipewireInput,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+) -> anyhow::Result<()> {
+    capture_pipewire_node(
+        video_info,
+        PipewireNodeInput {
+            memfd_only: input.memfd_only,
+            fd: input.fd,
+            node_id: input.node_id,
+            fps: input.fps,
+            crop_bounds: input.crop_bounds,
+            video_crop_meta: input.window,
+            keep_shape: input.window,
+            cursor: input.cursor,
         },
         video_tx,
         stop_token,

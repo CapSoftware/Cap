@@ -21,6 +21,8 @@ mod resolution_limits;
 pub mod screenshot;
 pub mod sources;
 pub mod standby;
+#[cfg(target_os = "linux")]
+pub mod standby_linux;
 #[cfg(windows)]
 mod stop_progress;
 #[cfg(target_os = "macos")]

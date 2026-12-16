@@ -253,6 +253,7 @@ struct StudioLifecycleInner {
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
     recording_lock: crate::recovery::RecordingLockHolder,
+    capture_helpers: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(target_os = "linux")]
@@ -267,6 +268,7 @@ impl StudioLifecycle {
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
             recording_lock: Default::default(),
+            capture_helpers: Default::default(),
         }))
     }
 
@@ -3073,6 +3075,17 @@ impl ActorBuilder {
         self
     }
 
+    /// Capture the screen in helper processes with a live standby.
+    #[cfg(target_os = "linux")]
+    pub fn with_capture_helpers(self, enabled: bool) -> Self {
+        self.lifetime
+            .lifecycle
+            .0
+            .capture_helpers
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
     #[cfg(target_os = "linux")]
     pub fn lifecycle(&self) -> StudioLifecycle {
         self.lifetime.lifecycle.clone()
@@ -3304,6 +3317,13 @@ async fn spawn_studio_recording_actor(
         completion_tx.clone(),
     );
     segment_pipeline_factory.video_encoder = video_encoder;
+    #[cfg(target_os = "linux")]
+    {
+        segment_pipeline_factory.capture_helpers = lifecycle
+            .0
+            .capture_helpers
+            .load(std::sync::atomic::Ordering::Relaxed);
+    }
 
     #[cfg(target_os = "macos")]
     let (index, cursor, markers) = match continuation {
@@ -4067,6 +4087,8 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+    #[cfg(target_os = "linux")]
+    capture_helpers: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -4111,6 +4133,8 @@ impl SegmentPipelineFactory {
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
+            #[cfg(target_os = "linux")]
+            capture_helpers: false,
         }
     }
 
@@ -4141,7 +4165,7 @@ impl SegmentPipelineFactory {
             return prepare(cursors, next_cursors_id).await;
         }
         let segment_start_time = Timestamps::now();
-        create_segment_pipeline(
+        let pipeline = create_segment_pipeline(
             &self.segments_dir,
             &self.cursors_dir,
             self.index,
@@ -4163,8 +4187,8 @@ impl SegmentPipelineFactory {
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
             &self.screen_frames,
-        )
-        .await
+        );
+        crate::standby_linux::scope(self.capture_helpers, pipeline).await
     }
 
     #[cfg(target_os = "linux")]

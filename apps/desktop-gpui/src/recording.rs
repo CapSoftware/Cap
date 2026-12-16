@@ -26,6 +26,8 @@ pub use cap_recording::feeds::camera::DeviceOrModelID;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub(crate) mod capture_helper_linux;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
@@ -3764,6 +3766,22 @@ async fn start_attempt_with_upload(
             #[cfg(target_os = "macos")]
             if let Some(continuation) = continuation {
                 builder = builder.with_continuation(continuation);
+            }
+            // Protected recording: the writer out of process, fragmented
+            // files and capture helpers with a live standby.
+            #[cfg(target_os = "linux")]
+            if settings.protected_recording
+                && matches!(
+                    config.target,
+                    ScreenCaptureTarget::Display { .. }
+                        | ScreenCaptureTarget::Window { .. }
+                        | ScreenCaptureTarget::Area { .. }
+                )
+            {
+                builder = builder
+                    .with_fragmented(true)
+                    .with_out_of_process_muxer(true)
+                    .with_capture_helpers(true);
             }
             if let Some(gate) = config.start_gate.clone() {
                 builder = builder.with_start_gate(gate);
