@@ -688,6 +688,7 @@ where
         total_frames,
         fps: settings.fps,
         display_duration: plan.display_duration,
+        on_progress: on_progress.clone(),
         stop_flag,
         audio_cancellation: audio_cancellation.clone(),
         user_cancellation: user_cancellation.clone(),
@@ -721,10 +722,10 @@ where
         }
     }
 
-    remux_result?;
+    let reported_frames = remux_result?;
 
     let mut progress = on_progress.lock().unwrap_or_else(PoisonError::into_inner);
-    for frame in 0..total_frames {
+    for frame in reported_frames..total_frames {
         if user_cancellation
             .as_ref()
             .is_some_and(|c| c.load(Ordering::Relaxed))
@@ -753,7 +754,7 @@ where
     Ok(output_path)
 }
 
-struct RemuxInput {
+struct RemuxInput<F> {
     probed: ProbedVideoStream,
     encoder_output_path: PathBuf,
     reserved_encoder_path: Option<crate::ReservedEncoderPath>,
@@ -762,12 +763,16 @@ struct RemuxInput {
     total_frames: u32,
     fps: u32,
     display_duration: f64,
+    on_progress: Arc<Mutex<F>>,
     stop_flag: Arc<AtomicBool>,
     audio_cancellation: Option<Arc<AtomicBool>>,
     user_cancellation: Option<Arc<AtomicBool>>,
 }
 
-fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
+fn remux_h264<F>(input: RemuxInput<F>) -> Result<u32, StreamCopyError>
+where
+    F: FnMut(u32) -> bool,
+{
     let RemuxInput {
         probed,
         encoder_output_path,
@@ -777,6 +782,7 @@ fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
         total_frames,
         fps,
         display_duration,
+        on_progress,
         stop_flag,
         audio_cancellation,
         user_cancellation,
@@ -894,6 +900,23 @@ fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
     let mut last_out_dts: Option<i64> = None;
     let mut max_in_end_pts: i64 = 0;
     let mut requested_audio_frames = 0u32;
+    let mut reported_frames = 0u32;
+    let live_progress_limit = total_frames.saturating_sub(1);
+
+    let report_progress_up_to = |target: u32, reported: &mut u32| -> Result<(), StreamCopyError> {
+        let clamped = target.min(live_progress_limit);
+        if *reported >= clamped {
+            return Ok(());
+        }
+        let mut progress = on_progress.lock().unwrap_or_else(PoisonError::into_inner);
+        while *reported < clamped {
+            if is_cancelled() || !progress(*reported) {
+                return Err(StreamCopyError::Cancelled);
+            }
+            *reported += 1;
+        }
+        Ok(())
+    };
 
     let request_audio_up_to = |target: u32,
                                requested_audio: &mut u32,
@@ -1001,15 +1024,15 @@ fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
             .map_err(|e| StreamCopyError::Fallback(format!("write video packet: {e}")))?;
 
         let packet_secs = (shifted_pts as f64 * f64::from(input_time_base)).max(0.0);
-        let audio_target = ((packet_secs * f64::from(fps)).floor() as u32)
-            .saturating_add(1)
-            .max(requested_audio_frames.saturating_add(1));
+        let packet_frame_target = ((packet_secs * f64::from(fps)).floor() as u32).saturating_add(1);
+        let audio_target = packet_frame_target.max(requested_audio_frames.saturating_add(1));
         request_audio_up_to(
             audio_target,
             &mut requested_audio_frames,
             audio_worker,
             output,
         )?;
+        report_progress_up_to(packet_frame_target, &mut reported_frames)?;
 
         Ok(())
     };
@@ -1036,6 +1059,7 @@ fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
         &mut audio_worker,
         &mut output,
     )?;
+    report_progress_up_to(total_frames, &mut reported_frames)?;
 
     if let Some(worker) = audio_worker {
         finish_audio_worker(worker, &mut output)?;
@@ -1054,7 +1078,7 @@ fn remux_h264(input: RemuxInput) -> Result<(), StreamCopyError> {
         .write_trailer()
         .map_err(|e| StreamCopyError::Fallback(format!("write MP4 trailer: {e}")))?;
 
-    Ok(())
+    Ok(reported_frames)
 }
 
 fn drain_ready_audio(
@@ -1518,7 +1542,9 @@ mod tests {
 
         let probed = probe_copyable_h264(&h264_path, (128, 128), 30, 1.0, &|| false).unwrap();
         let out_path = dir.path().join("copied.mp4");
-        remux_h264(RemuxInput {
+        let live_progress = Arc::new(Mutex::new(Vec::new()));
+        let live_progress_sink = live_progress.clone();
+        let reported = remux_h264(RemuxInput {
             probed,
             encoder_output_path: out_path.clone(),
             reserved_encoder_path: None,
@@ -1527,13 +1553,46 @@ mod tests {
             total_frames: 30,
             fps: 30,
             display_duration: 1.0,
+            on_progress: Arc::new(Mutex::new(move |frame| {
+                live_progress_sink.lock().unwrap().push(frame);
+                true
+            })),
             stop_flag: Arc::new(AtomicBool::new(false)),
             audio_cancellation: None,
             user_cancellation: None,
         })
         .unwrap();
+        assert_eq!(reported, 29);
+        assert_eq!(*live_progress.lock().unwrap(), (0..29).collect::<Vec<_>>());
 
         assert_eq!(framemd5(&out_path), framemd5(&h264_path));
+
+        let cancel_probed =
+            probe_copyable_h264(&h264_path, (128, 128), 30, 1.0, &|| false).unwrap();
+        let cancel_out = dir.path().join("mid_cancel.mp4");
+        let cancel_frames = Arc::new(Mutex::new(Vec::new()));
+        let cancel_frames_sink = cancel_frames.clone();
+        assert!(matches!(
+            remux_h264(RemuxInput {
+                probed: cancel_probed,
+                encoder_output_path: cancel_out,
+                reserved_encoder_path: None,
+                audio: None,
+                remaining_streaming_audio: None,
+                total_frames: 30,
+                fps: 30,
+                display_duration: 1.0,
+                on_progress: Arc::new(Mutex::new(move |frame| {
+                    cancel_frames_sink.lock().unwrap().push(frame);
+                    frame < 5
+                })),
+                stop_flag: Arc::new(AtomicBool::new(false)),
+                audio_cancellation: None,
+                user_cancellation: None,
+            }),
+            Err(StreamCopyError::Cancelled)
+        ));
+        assert_eq!(*cancel_frames.lock().unwrap(), (0..=5).collect::<Vec<_>>());
 
         assert!(matches!(
             probe_copyable_h264(&h264_path, (128, 128), 30, 1.0, &|| true),
@@ -1552,6 +1611,7 @@ mod tests {
                 total_frames: 60,
                 fps: 30,
                 display_duration: 2.0,
+                on_progress: Arc::new(Mutex::new(|_| true)),
                 stop_flag: Arc::new(AtomicBool::new(false)),
                 audio_cancellation: None,
                 user_cancellation: None,
