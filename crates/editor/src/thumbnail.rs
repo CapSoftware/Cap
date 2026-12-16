@@ -320,12 +320,20 @@ impl EditorInstance {
             .cursor_timelines
             .cached(&media.hover_changes, &project.cursor)
             .unwrap_or_else(|| {
-                Arc::new(PrecomputedCursorTimeline::from_project_until(
-                    &media.cursor,
-                    &media.hover_changes.times_ms(),
-                    &project,
-                    frames.recording_time.max(0.0),
-                ))
+                Arc::new(if thumbnail_uses_windowed_cursor(&project, source_time) {
+                    PrecomputedCursorTimeline::from_project_until(
+                        &media.cursor,
+                        &media.hover_changes.times_ms(),
+                        &project,
+                        frames.recording_time.max(0.0),
+                    )
+                } else {
+                    PrecomputedCursorTimeline::from_project(
+                        &media.cursor,
+                        &media.hover_changes.times_ms(),
+                        &project,
+                    )
+                })
             });
         let uniforms = ProjectUniforms::new_with_precomputed_cursor(
             &self.render_constants,
@@ -440,6 +448,12 @@ fn save_thumbnail_with_source(
         .persist(screenshots.join("preview-config.json"))
         .map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+fn thumbnail_uses_windowed_cursor(project: &ProjectConfiguration, source_time: f64) -> bool {
+    // Trailing follow plans against upcoming anchors, so a trimmed first clip
+    // needs the full timeline to match playback and export.
+    project.cursor.follow != cap_project::CursorFollow::Trailing || source_time <= 0.0
 }
 
 #[cfg(test)]
@@ -712,5 +726,14 @@ mod tests {
                 std::fs::metadata(image_path).unwrap().len()
             );
         }
+    }
+    #[test]
+    fn trailing_follow_with_a_trimmed_first_clip_uses_full_cursor_timeline() {
+        let mut project = ProjectConfiguration::default();
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        assert!(thumbnail_uses_windowed_cursor(&project, 0.0));
+        assert!(!thumbnail_uses_windowed_cursor(&project, 1.2));
+        project.cursor.follow = cap_project::CursorFollow::OnPointer;
+        assert!(thumbnail_uses_windowed_cursor(&project, 1.2));
     }
 }
