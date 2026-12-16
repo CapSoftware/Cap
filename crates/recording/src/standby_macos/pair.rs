@@ -498,6 +498,12 @@ fn supervise(
     // Launches wait their turn: one helper starts capture at a time.
     let mut queue: std::collections::VecDeque<u8> = Default::default();
     let mut starting: Option<usize> = None;
+    // Frames delivered when the standby first looked ahead of the active.
+    // A still screen sends one frame per change to each helper, and the
+    // standby's report can land before the active's frame: one report past
+    // `STALL_AFTER` is not enough. Two in a row with nothing delivered in
+    // between is a frozen active.
+    let mut suspect: Option<u64> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -544,11 +550,20 @@ fn supervise(
                             .any(|l| l.id == id && l.role.load(Ordering::SeqCst) == STANDBY);
                         if from_standby && shared.started.load(Ordering::SeqCst) {
                             let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
-                            if active_stalled(last, Some(timestamp_ns))
-                                && let Some(active) = links
-                                    .iter()
-                                    .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
+                            let delivered = shared
+                                .stats
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .frames;
+                            if !active_stalled(last, Some(timestamp_ns)) {
+                                suspect = None;
+                            } else if suspect != Some(delivered) {
+                                suspect = Some(delivered);
+                            } else if let Some(active) = links
+                                .iter()
+                                .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
                             {
+                                suspect = None;
                                 warn!(pid = active.pid, "Active capture helper stalled; switching");
                                 lost.push((active.id, "stalled".into()));
                             }

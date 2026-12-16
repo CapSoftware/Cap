@@ -18,8 +18,11 @@ use std::{
 pub const RING_DEPTH: usize = 6;
 /// The active helper counts as frozen once the standby holds a frame this
 /// much newer than anything the active sent. Both helpers watch the same
-/// target, so a still screen (no frames from either) never trips it.
-pub const STALL_AFTER: Duration = Duration::from_millis(150);
+/// target, so a still screen (no frames from either) never trips it. It has
+/// to be shorter than what `RING_DEPTH` frames span at 60 fps (83 ms), or
+/// the frames between the freeze and the switch are already gone from the
+/// standby's ring.
+pub const STALL_AFTER: Duration = Duration::from_millis(50);
 /// How often a helper reports in when it has nothing else to send.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
 /// A helper silent for this long is treated as frozen and killed.
