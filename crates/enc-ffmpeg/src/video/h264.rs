@@ -635,35 +635,34 @@ impl H264EncoderBuilder {
                 }
             };
 
-            let open_result = (|| -> Result<encoder::Video, ffmpeg::Error> {
-                let mut encoder_ctx = context::Context::new_with_codec(codec);
-                encoder_ctx.set_threading(Config::count(thread_count));
-                let mut encoder = encoder_ctx.encoder().video()?;
+            let open_params = D3D11HwOpenParams {
+                codec,
+                input_config: &input_config,
+                output_width,
+                output_height,
+                bitrate,
+                bpp: self.bpp,
+                is_export: self.is_export,
+                thread_count,
+                target,
+            };
 
-                encoder.set_width(output_width);
-                encoder.set_height(output_height);
-                encoder.set_format(target.encoder_pixel_format());
-                encoder.set_time_base(input_config.time_base);
-                encoder.set_frame_rate(Some(input_config.frame_rate));
-                encoder.set_colorspace(color::Space::BT709);
-                encoder.set_color_range(color::Range::MPEG);
-                unsafe {
-                    (*encoder.as_mut_ptr()).color_primaries =
-                        ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
-                    (*encoder.as_mut_ptr()).color_trc =
-                        ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
-                }
-                encoder.set_bit_rate(bitrate);
-                if !self.is_export {
-                    encoder.set_max_bit_rate(bitrate * 3 / 2);
-                }
+            if let Err(reason) = cached_d3d11_hardware_self_test(
+                &open_params,
+                &encoder_options,
+                &d3d_device,
+                &hw_frames,
+            ) {
+                warn!(
+                    encoder = %codec_name,
+                    %reason,
+                    "D3D11 zero-copy hardware H264 encoder failed pre-flight self-test, trying next candidate"
+                );
+                last_error = Some(H264EncoderError::SelfTest(reason));
+                continue;
+            }
 
-                unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) };
-
-                encoder.open_as_with(codec, encoder_options)
-            })();
-
-            match open_result {
+            match open_d3d11_hw_encoder(&open_params, encoder_options, &hw_frames) {
                 Ok(encoder) => {
                     let mut output_stream = output.add_stream(codec)?;
                     let stream_index = output_stream.index();
@@ -712,7 +711,7 @@ impl H264EncoderBuilder {
                         %error,
                         "D3D11 zero-copy encoder open failed, trying next candidate"
                     );
-                    last_error = Some(H264EncoderError::FFmpeg(error));
+                    last_error = Some(error);
                 }
             }
         }
@@ -1553,6 +1552,15 @@ impl H264Encoder {
         };
         #[cfg(not(test))]
         let drained = self.base.drain_for_handover(output, &mut self.encoder);
+        #[cfg(windows)]
+        if drained.is_err()
+            && let Some(release) = self.release_thread_for_failed_encoder()
+        {
+            self.install_software_retiring(opened, release);
+            return Ok(drained
+                .err()
+                .map(|(error, frames)| HardwareTailLoss { error, frames }));
+        }
         self.install_software(opened);
         Ok(drained
             .err()
@@ -1842,6 +1850,15 @@ impl H264Encoder {
             .frame(frame_to_send)
             .map_err(QueueFrameError::Encode)?;
 
+        #[cfg(windows)]
+        validate_d3d11_hw_submission(
+            &self.encoder,
+            self.output_format,
+            self.output_width,
+            self.output_height,
+            frame_to_send,
+        )?;
+
         self.base
             .send_frame(frame_to_send, output, &mut self.encoder)
             .map_err(QueueFrameError::Encode)?;
@@ -1875,6 +1892,15 @@ impl H264Encoder {
             .frame(frame_to_send)
             .map_err(QueueFrameError::Encode)?;
 
+        #[cfg(windows)]
+        validate_d3d11_hw_submission(
+            &self.encoder,
+            self.output_format,
+            self.output_width,
+            self.output_height,
+            frame_to_send,
+        )?;
+
         self.base
             .send_frame(frame_to_send, output, &mut self.encoder)
             .map_err(QueueFrameError::Encode)?;
@@ -1904,6 +1930,15 @@ impl H264Encoder {
             .hw_upload
             .frame(&frame)
             .map_err(QueueFrameError::Encode)?;
+
+        #[cfg(windows)]
+        validate_d3d11_hw_submission(
+            &self.encoder,
+            self.output_format,
+            self.output_width,
+            self.output_height,
+            frame,
+        )?;
 
         self.base
             .send_frame(frame, output, &mut self.encoder)
@@ -2532,6 +2567,318 @@ fn clone_options(options: &Dictionary<'static>) -> Dictionary<'static> {
         copy.set(k, v);
     }
     copy
+}
+
+/// Ensures every frame submitted to a D3D11/QSV hardware encoder has the
+/// expected pixel format, active dimensions, a non-null `hw_frames_ctx`, and
+/// the exact same underlying `AVHWFramesContext` (`AVBufferRef.data`) as the
+/// encoder.
+///
+/// FFmpeg's `nvenc_register_frame` directly dereferences
+/// `frame->hw_frames_ctx->data`, and `amfenc.c` asserts pointer equality
+/// against the encoder's hardware frames context.
+#[cfg(windows)]
+fn validate_d3d11_hw_submission(
+    encoder: &encoder::Video,
+    output_format: format::Pixel,
+    output_width: u32,
+    output_height: u32,
+    frame: &frame::Video,
+) -> Result<(), QueueFrameError> {
+    if !matches!(output_format, format::Pixel::D3D11 | format::Pixel::QSV) {
+        return Ok(());
+    }
+    if frame.format() != output_format
+        || frame.width() != output_width
+        || frame.height() != output_height
+    {
+        return Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData));
+    }
+    let (frame_ctx, enc_ctx) = unsafe {
+        (
+            (*frame.as_ptr()).hw_frames_ctx,
+            (*encoder.as_ptr()).hw_frames_ctx,
+        )
+    };
+    if frame_ctx.is_null() || enc_ctx.is_null() {
+        return Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData));
+    }
+    // Compare underlying AVHWFramesContext* (`data`), because independently
+    // acquired AVBufferRef wrappers have different struct addresses.
+    let (frame_data, enc_data) = unsafe { ((*frame_ctx).data, (*enc_ctx).data) };
+    if frame_data.is_null() || frame_data != enc_data {
+        return Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+struct D3D11HwOpenParams<'a> {
+    codec: Codec,
+    input_config: &'a VideoInfo,
+    output_width: u32,
+    output_height: u32,
+    bitrate: usize,
+    bpp: f32,
+    is_export: bool,
+    thread_count: usize,
+    target: D3D11HwTarget,
+}
+
+#[cfg(windows)]
+fn open_d3d11_hw_encoder(
+    params: &D3D11HwOpenParams<'_>,
+    encoder_options: Dictionary<'static>,
+    hw_frames: &D3D11HwFrames,
+) -> Result<encoder::Video, H264EncoderError> {
+    let mut encoder_ctx = context::Context::new_with_codec(params.codec);
+    if unsafe { encoder_ctx.as_ptr().is_null() } {
+        return Err(H264EncoderError::FFmpeg(ffmpeg::Error::Other {
+            errno: ffmpeg::error::ENOMEM,
+        }));
+    }
+    encoder_ctx.set_threading(Config::count(params.thread_count));
+    let mut encoder = encoder_ctx.encoder().video()?;
+
+    encoder.set_width(params.output_width);
+    encoder.set_height(params.output_height);
+    encoder.set_format(params.target.encoder_pixel_format());
+    encoder.set_time_base(params.input_config.time_base);
+    encoder.set_frame_rate(Some(params.input_config.frame_rate));
+    encoder.set_colorspace(color::Space::BT709);
+    encoder.set_color_range(color::Range::MPEG);
+    unsafe {
+        (*encoder.as_mut_ptr()).color_primaries = ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+        (*encoder.as_mut_ptr()).color_trc =
+            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+    }
+    encoder.set_bit_rate(params.bitrate);
+    if !params.is_export {
+        encoder.set_max_bit_rate(params.bitrate * 3 / 2);
+    }
+
+    unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) }
+        .map_err(|e| H264EncoderError::D3D11HwInput(e.to_string()))?;
+
+    encoder
+        .open_as_with(params.codec, encoder_options)
+        .map_err(H264EncoderError::FFmpeg)
+}
+
+/// Cached pre-flight self-test for zero-copy D3D11/QSV hardware encoding.
+///
+/// Mirrors [`cached_hardware_self_test`] on the real GPU-surface path: blits a
+/// neutral-gray RGBA texture through `hw_frames`, encodes a short clip with the
+/// candidate codec and production options, decodes it with FFmpeg's software
+/// H.264 decoder, and rejects drivers that emit solid black/green frames.
+#[cfg(windows)]
+fn cached_d3d11_hardware_self_test(
+    params: &D3D11HwOpenParams<'_>,
+    encoder_options: &Dictionary<'static>,
+    d3d_device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    hw_frames: &D3D11HwFrames,
+) -> Result<(), String> {
+    use std::{
+        collections::HashMap,
+        fmt::Write,
+        sync::{Mutex, OnceLock},
+    };
+
+    if std::env::var("CAP_DISABLE_ENCODER_SELF_TEST")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    {
+        return Ok(());
+    }
+
+    type Cache = Mutex<HashMap<String, Result<(), String>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let adapter_luid = crate::video::d3d11_hw::adapter_luid_key(d3d_device);
+    let mut key = format!(
+        "d3d11_hw|{}|{:?}|{:?}|{}x{}|{:?}|{}/{}|{}|{}",
+        params.codec.name(),
+        params.target,
+        adapter_luid,
+        params.output_width,
+        params.output_height,
+        params.input_config.pixel_format,
+        params.input_config.frame_rate.numerator(),
+        params.input_config.frame_rate.denominator(),
+        params.bpp,
+        params.is_export,
+    );
+    for (k, v) in encoder_options.iter() {
+        let _ = write!(key, "|{k}={v}");
+    }
+    if let Some(result) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return result.clone();
+    }
+
+    let started = std::time::Instant::now();
+    let result = d3d11_hardware_encoder_self_test(
+        params,
+        clone_options(encoder_options),
+        d3d_device,
+        hw_frames,
+    );
+    debug!(
+        encoder = %params.codec.name(),
+        target = ?params.target,
+        width = params.output_width,
+        height = params.output_height,
+        elapsed_ms = started.elapsed().as_millis(),
+        ok = result.is_ok(),
+        "D3D11 zero-copy hardware H264 encoder self-test finished"
+    );
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, result.clone());
+    result
+}
+
+#[cfg(windows)]
+fn d3d11_hardware_encoder_self_test(
+    params: &D3D11HwOpenParams<'_>,
+    encoder_options: Dictionary<'static>,
+    d3d_device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    hw_frames: &D3D11HwFrames,
+) -> Result<(), String> {
+    let mut encoder = open_d3d11_hw_encoder(params, encoder_options, hw_frames)
+        .map_err(|e| format!("test encoder open: {e}"))?;
+
+    let test_texture = crate::video::d3d11_hw::create_solid_rgba_texture(
+        d3d_device,
+        params.output_width,
+        params.output_height,
+        [128, 128, 128, 255],
+    )
+    .map_err(|e| format!("test texture create: {e}"))?;
+
+    let fps = {
+        let num = params.input_config.frame_rate.numerator().max(1);
+        let den = params.input_config.frame_rate.denominator().max(1);
+        (f64::from(num) / f64::from(den)).max(1.0)
+    };
+    let pts_step =
+        ((f64::from(params.input_config.time_base.denominator().max(1)) / fps) as i64).max(1);
+
+    fn drain_packets(
+        encoder: &mut encoder::Video,
+        packets: &mut Vec<ffmpeg::Packet>,
+    ) -> Result<(), String> {
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match encoder.receive_packet(&mut packet) {
+                Ok(()) => packets.push(packet),
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => return Err(format!("receive_packet: {error}")),
+            }
+        }
+        Ok(())
+    }
+
+    let mut packets = Vec::new();
+    const TEST_FRAME_COUNT: i64 = 8;
+    for i in 0..TEST_FRAME_COUNT {
+        let mut hw_frame = hw_frames
+            .convert_texture(&test_texture)
+            .map_err(|e| format!("convert_texture: {e}"))?;
+        hw_frame.set_pts(Some(i * pts_step));
+        encoder
+            .send_frame(&hw_frame)
+            .map_err(|e| format!("send_frame: {e}"))?;
+        drain_packets(&mut encoder, &mut packets)?;
+    }
+    encoder.send_eof().map_err(|e| format!("send_eof: {e}"))?;
+    drain_packets(&mut encoder, &mut packets)?;
+
+    if packets.is_empty() {
+        return Err("encoder produced no packets".to_string());
+    }
+
+    let decoder_codec = ffmpeg::codec::decoder::find(ffmpeg::codec::Id::H264)
+        .ok_or_else(|| "no software H264 decoder available".to_string())?;
+    let mut decoder_ctx = context::Context::new_with_codec(decoder_codec);
+    if unsafe { decoder_ctx.as_ptr().is_null() } {
+        return Err("test decoder context allocation failed".to_string());
+    }
+    unsafe {
+        let enc = encoder.as_ptr();
+        if !(*enc).extradata.is_null() && (*enc).extradata_size > 0 {
+            let size = (*enc).extradata_size as usize;
+            let buf =
+                ffmpeg::ffi::av_mallocz(size + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize)
+                    .cast::<u8>();
+            if buf.is_null() {
+                return Err("test decoder extradata allocation failed".to_string());
+            }
+            std::ptr::copy_nonoverlapping((*enc).extradata, buf, size);
+            let dec = decoder_ctx.as_mut_ptr();
+            (*dec).extradata = buf;
+            (*dec).extradata_size = size as i32;
+        }
+    }
+    let mut decoder = decoder_ctx
+        .decoder()
+        .video()
+        .map_err(|e| format!("test decoder open: {e}"))?;
+
+    let mut decoded = cap_media_info::try_empty_video_frame()
+        .map_err(|e| format!("test decode frame alloc: {e}"))?;
+    let mut decoded_count = 0usize;
+
+    let mut drain_decoded = |decoder: &mut ffmpeg::codec::decoder::Video| -> Result<(), String> {
+        loop {
+            match decoder.receive_frame(&mut decoded) {
+                Ok(()) => {
+                    if decoded.width() != params.output_width
+                        || decoded.height() != params.output_height
+                    {
+                        return Err(format!(
+                            "decoded frame dimensions {}x{} != expected {}x{}",
+                            decoded.width(),
+                            decoded.height(),
+                            params.output_width,
+                            params.output_height,
+                        ));
+                    }
+                    decoded_count += 1;
+                    verify_neutral_gray(&decoded)?;
+                }
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => return Err(format!("receive_frame: {error}")),
+            }
+        }
+        Ok(())
+    };
+
+    for packet in &packets {
+        decoder
+            .send_packet(packet)
+            .map_err(|e| format!("decoder send_packet: {e}"))?;
+        drain_decoded(&mut decoder)?;
+    }
+    decoder
+        .send_eof()
+        .map_err(|e| format!("decoder send_eof: {e}"))?;
+    drain_decoded(&mut decoder)?;
+
+    if decoded_count != TEST_FRAME_COUNT as usize {
+        return Err(format!(
+            "decoded {decoded_count} of {TEST_FRAME_COUNT} preflight frames from {} packets",
+            packets.len()
+        ));
+    }
+
+    Ok(())
 }
 
 pub(crate) fn hardware_encoder_self_test(

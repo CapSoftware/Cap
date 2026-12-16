@@ -739,7 +739,7 @@ pub fn create_d3d_device()
     };
 
     let mut device = None;
-    let flags = {
+    let base_flags = {
         use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 
         let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -750,9 +750,18 @@ pub fn create_d3d_device()
         }
         flags
     };
+    let video_flags = {
+        use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+
+        base_flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT
+    };
 
     if let Ok(selected) = cap_d3d_adapter::select_capture_adapter(None) {
-        if let Err(error) = create_d3d_device_on_adapter(&selected.adapter, flags, &mut device) {
+        if create_d3d_device_on_adapter(&selected.adapter, video_flags, &mut device).is_ok() {
+            return Ok(device.unwrap());
+        }
+        if let Err(error) = create_d3d_device_on_adapter(&selected.adapter, base_flags, &mut device)
+        {
             tracing::warn!(
                 adapter = %selected.description,
                 error = ?error,
@@ -763,14 +772,18 @@ pub fn create_d3d_device()
         }
     }
 
-    let mut result = create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, flags, &mut device);
+    let mut result =
+        create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, video_flags, &mut device);
+    if result.is_err() {
+        result = create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, base_flags, &mut device);
+    }
     if let Err(error) = &result {
         use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
 
         if error.code() == DXGI_ERROR_UNSUPPORTED {
             use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
-            result = create_d3d_device_with_type(D3D_DRIVER_TYPE_WARP, flags, &mut device);
+            result = create_d3d_device_with_type(D3D_DRIVER_TYPE_WARP, base_flags, &mut device);
         }
     }
     result?;
@@ -826,4 +839,58 @@ pub fn create_d3d_device()
     }
 
     Ok(device.unwrap())
+}
+
+#[cfg(all(test, windows))]
+mod d3d_device_tests {
+    use super::create_d3d_device;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+        D3D11CreateDevice, ID3D11VideoDevice,
+    };
+    use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice};
+    use windows::core::Interface;
+
+    #[test]
+    fn create_d3d_device_enables_video_support() {
+        let device = create_d3d_device().expect("create_d3d_device");
+        let Ok(dxgi_device) = device.cast::<IDXGIDevice>() else {
+            return;
+        };
+        let Ok(adapter) = (unsafe { dxgi_device.GetAdapter() }) else {
+            return;
+        };
+        if let Ok(adapter1) = adapter.cast::<IDXGIAdapter1>()
+            && let Ok(desc) = unsafe { adapter1.GetDesc1() }
+            && (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0
+        {
+            // WARP / software fallback adapters do not require D3D11 video support.
+            return;
+        }
+        // Only assert when this adapter actually supports VIDEO_SUPPORT; drivers
+        // that reject VIDEO_SUPPORT are allowed to fall back to base flags.
+        let mut probe = None;
+        let probe_ok = unsafe {
+            D3D11CreateDevice(
+                Some(&adapter),
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE(std::ptr::null_mut()),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut probe),
+                None,
+                None,
+            )
+            .is_ok()
+        };
+        if probe_ok {
+            assert!(
+                device.cast::<ID3D11VideoDevice>().is_ok(),
+                "shared capture D3D11 device should expose ID3D11VideoDevice when the adapter supports VIDEO_SUPPORT"
+            );
+        }
+    }
 }

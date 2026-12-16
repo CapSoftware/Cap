@@ -518,7 +518,7 @@ impl WindowsFragmentedM4SMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
-        let d3d11_hw = encoder.d3d11_hw_frames();
+        let mut d3d11_hw = encoder.d3d11_hw_frames();
         let hw_active = Arc::new(AtomicBool::new(d3d11_hw.is_some()));
         // Keep the in-flight converted queue bounded when using a fixed-size
         // D3D11/QSV hardware surface pool so queued frames cannot exhaust the
@@ -788,6 +788,8 @@ impl WindowsFragmentedM4SMuxer {
                                 match hw.convert_texture(frame.texture()) {
                                     Ok(hw_frame) => Ok(hw_frame),
                                     Err(error) => {
+                                        hw_active.store(false, Ordering::Release);
+                                        d3d11_hw = None;
                                         warn!(
                                             %error,
                                             "D3D11 zero-copy texture conversion failed, falling back to CPU readback"
@@ -799,6 +801,11 @@ impl WindowsFragmentedM4SMuxer {
                                 frame.as_ffmpeg()
                             }
                         } else {
+                            // Release the converter's Arc<D3D11HwFrames> once
+                            // hardware encoding has fallen back so the GPU
+                            // surface pool is not pinned for the rest of the
+                            // recording.
+                            d3d11_hw = None;
                             frame.as_ffmpeg()
                         };
                         (pixels, start.elapsed().as_millis())

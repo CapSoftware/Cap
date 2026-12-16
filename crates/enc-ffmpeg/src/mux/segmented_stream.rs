@@ -68,6 +68,7 @@ const RUNTIME_SOFTWARE_FALLBACK: bool = cfg!(any(windows, target_os = "macos"));
 struct SinkProbe<'a, S: ?Sized> {
     inner: &'a mut S,
     failed: bool,
+    last_error: Option<ffmpeg::Error>,
     written: u64,
     clock: Option<&'a mut SegmentClock>,
 }
@@ -77,6 +78,7 @@ impl<'a, S: PacketSink + ?Sized> SinkProbe<'a, S> {
         Self {
             inner,
             failed: false,
+            last_error: None,
             written: 0,
             clock: None,
         }
@@ -100,8 +102,12 @@ impl<S: PacketSink + ?Sized> PacketSink for SinkProbe<'_, S> {
             clock.observe(&packet, self.inner.stream_time_base(packet.stream()));
         }
         let result = self.inner.write_packet(packet);
-        self.failed |= result.is_err();
-        self.written += u64::from(result.is_ok());
+        if let Err(error) = result {
+            self.failed = true;
+            self.last_error = Some(error);
+        } else {
+            self.written += 1;
+        }
         result
     }
 }
@@ -301,6 +307,10 @@ pub struct SegmentedVideoEncoder {
     software_switch: Option<SwitchWait>,
     finished_switch: Option<SoftwareSwitch>,
     handover_tail_lost: bool,
+    #[cfg(windows)]
+    handover_sink_failure: Option<ffmpeg::Error>,
+    #[cfg(windows)]
+    awaiting_post_handover_packet: bool,
 }
 
 #[derive(Debug, Default)]
@@ -995,6 +1005,10 @@ impl SegmentedVideoEncoder {
             software_switch: None,
             finished_switch: None,
             handover_tail_lost: false,
+            #[cfg(windows)]
+            handover_sink_failure: None,
+            #[cfg(windows)]
+            awaiting_post_handover_packet: false,
         };
         if instance.encoder.is_past_ceiling_hardware() {
             instance.segment_clock = Some(SegmentClock::new(config.segment_duration));
@@ -1120,10 +1134,28 @@ impl SegmentedVideoEncoder {
         if self.software_switch.is_some() {
             self.switch_at_segment_start(timestamp);
         }
+        #[cfg(windows)]
+        if self.encoder.is_d3d11_hw_input()
+            && !matches!(
+                frame.format(),
+                ffmpeg::format::Pixel::D3D11 | ffmpeg::format::Pixel::QSV
+            )
+        {
+            self.switch_to_software_for_d3d11_fallback()?;
+        }
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
         let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
         let sink_failed = sink.failed;
+        #[cfg(windows)]
+        if self.awaiting_post_handover_packet {
+            if sink_failed {
+                let error = sink.last_error.unwrap_or(ffmpeg::Error::External);
+                self.handover_sink_failure.get_or_insert(error);
+            } else if sink.written > 0 {
+                self.awaiting_post_handover_packet = false;
+            }
+        }
         if inline {
             self.packets_written
                 .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
@@ -1192,6 +1224,118 @@ impl SegmentedVideoEncoder {
                 false
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn switch_to_software_for_d3d11_fallback(&mut self) -> Result<(), QueueFrameError> {
+        let failed_encoder = self.encoder.codec_name();
+        if !self.runtime_fallback || !self.encoder.can_replace_with_software() {
+            self.unrecovered_codec_failure
+                .get_or_insert((failed_encoder, ffmpeg::Error::InvalidData));
+            return Err(EncodeError::Converter(ffmpeg::Error::InvalidData).into());
+        }
+        tracing::warn!(
+            encoder = %failed_encoder,
+            "Received software frame while D3D11 zero-copy input was active; draining hardware encoder and switching to software"
+        );
+        let inline = !self.mux.is_write_behind();
+        let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
+        let result = self.encoder.hand_over_to_software(&mut sink);
+        let sink_failed = sink.failed;
+        let sink_error = sink.last_error;
+        if inline {
+            self.packets_written
+                .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
+        }
+        match result {
+            Ok(tail_loss) if sink_failed => {
+                let error = sink_error
+                    .or_else(|| tail_loss.as_ref().map(|loss| loss.error))
+                    .unwrap_or(ffmpeg::Error::External);
+                tracing::error!(
+                    encoder = %failed_encoder,
+                    %error,
+                    "Storage write failed while draining D3D11 hardware encoder during fallback"
+                );
+                self.handover_sink_failure.get_or_insert(error);
+                Err(EncodeError::Encode(error).into())
+            }
+            Ok(tail_loss) => {
+                self.unrecovered_codec_failure = None;
+                self.awaiting_post_handover_packet = true;
+                self.handover_tail_lost |= tail_loss.is_some();
+                let replacement = self.encoder.codec_name();
+                tracing::info!(
+                    failed_encoder = %failed_encoder,
+                    replacement = %replacement,
+                    tail_loss = tail_loss.is_some(),
+                    "Recording continues on the software video encoder"
+                );
+                self.codec_failures = CodecFailureHistory::default();
+                self.pending_fallback = Some(EncoderFallback {
+                    failed_encoder,
+                    error: ffmpeg::Error::External,
+                    replacement,
+                });
+                Ok(())
+            }
+            Err(replace_error) => {
+                tracing::error!(
+                    encoder = %failed_encoder,
+                    %replace_error,
+                    "Software video encoder could not replace the D3D11 hardware encoder"
+                );
+                self.unrecovered_codec_failure = Some((failed_encoder, ffmpeg::Error::External));
+                Err(EncodeError::Encode(ffmpeg::Error::External).into())
+            }
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn fail_software_open_for_test(&mut self) {
+        self.encoder.fail_software_open();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn handover_with_sink_for_test<S: PacketSink + ?Sized>(
+        &mut self,
+        inner: &mut S,
+    ) -> Result<(), QueueFrameError> {
+        let mut sink = SinkProbe::new(inner);
+        let result = self.encoder.hand_over_to_software(&mut sink);
+        if sink.failed {
+            let error = sink.last_error.unwrap_or(ffmpeg::Error::External);
+            self.handover_sink_failure.get_or_insert(error);
+            return Err(EncodeError::Encode(error).into());
+        }
+        match result {
+            Ok(tail_loss) => {
+                self.awaiting_post_handover_packet = true;
+                self.handover_tail_lost |= tail_loss.is_some();
+                Ok(())
+            }
+            Err(_) => Err(EncodeError::Encode(ffmpeg::Error::External).into()),
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn queue_frame_with_sink_for_test<S: PacketSink + ?Sized>(
+        &mut self,
+        frame: frame::Video,
+        timestamp: Duration,
+        inner: &mut S,
+    ) -> Result<(), QueueFrameError> {
+        let mut sink = SinkProbe::new(inner);
+        let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
+        if self.awaiting_post_handover_packet {
+            if sink.failed {
+                let error = sink.last_error.unwrap_or(ffmpeg::Error::External);
+                self.handover_sink_failure.get_or_insert(error);
+            } else if sink.written > 0 {
+                self.awaiting_post_handover_packet = false;
+            }
+        }
+        result.map_err(Into::into)
     }
 
     pub fn take_encoder_fallback(&mut self) -> Option<EncoderFallback> {
@@ -1318,6 +1462,10 @@ impl SegmentedVideoEncoder {
             && self.unrecovered_codec_failure.is_none();
         let encoder_name = self.encoder.codec_name();
         let unrecovered = self.unrecovered_codec_failure.clone();
+        #[cfg(windows)]
+        let handover_sink_failure = self.handover_sink_failure;
+        #[cfg(not(windows))]
+        let handover_sink_failure: Option<ffmpeg::Error> = None;
         let encoder = &mut self.encoder;
         let mut tolerated_flush_error = None;
         let tail_lost = Arc::new(std::sync::atomic::AtomicBool::new(self.handover_tail_lost));
@@ -1354,6 +1502,11 @@ impl SegmentedVideoEncoder {
                 let mut completion = mux.inline_video.take().or_else(|| lost_packets.map(|lost| VideoCompletion { report, lost }));
                 mux.encoder_tail_lost =
                     finalize_tail_lost.load(std::sync::atomic::Ordering::Acquire);
+                let flush_result = match (flush_result, handover_sink_failure, &unrecovered) {
+                    (Ok(()), Some(error), _) => Err(error),
+                    (Ok(()), None, Some((_, error))) => Err(*error),
+                    (result, _, _) => result,
+                };
                 if let Some(lost) = claim_packets_lost
                     && flush_result.is_ok()
                     && !mux.encoder_tail_lost
@@ -1369,11 +1522,11 @@ impl SegmentedVideoEncoder {
                 if result.is_ok() && let Some(video) = &mut completion {
                     video.report = None;
                 }
-                match (result, unrecovered) {
-                    (Err(FinishError::FFmpeg(_)), Some((encoder, error))) => {
+                match (result, handover_sink_failure, unrecovered) {
+                    (Err(FinishError::FFmpeg(_)), None, Some((encoder, error))) => {
                         Err(FinishError::EncoderStopped { encoder, error })
                     }
-                    (result, _) => result,
+                    (result, _, _) => result,
                 }
             },
             pending,

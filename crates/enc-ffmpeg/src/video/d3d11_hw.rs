@@ -29,13 +29,13 @@ use ffmpeg::sys::{
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DECODER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA,
-    D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
-    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+    D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2DARRAY, ID3D11Device,
     ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext,
     ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
@@ -43,9 +43,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-    DXGI_FORMAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
-use windows::core::Interface;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::core::{IUnknown, Interface};
 
 /// Mirror of `AVD3D11VADeviceContext` from FFmpeg 7.1 `libavutil/hwcontext_d3d11va.h`.
 #[repr(C)]
@@ -119,6 +120,12 @@ pub enum D3D11HwError {
     QsvFramesDerivation(ffmpeg::Error),
     #[error("Direct3D11 video processor error: {0}")]
     VideoProcessor(windows::core::Error),
+    #[error("Failed to enable ID3D11Multithread on D3D11 immediate context: {0}")]
+    MultithreadUnavailable(windows::core::Error),
+    #[error("Source D3D11 texture belongs to a different ID3D11Device")]
+    DeviceMismatch,
+    #[error("Failed to reference D3D11/QSV hardware frames context")]
+    ContextRefFailed,
     #[error("Failed to allocate hardware frame from D3D11VA pool: {0}")]
     FrameAllocation(ffmpeg::Error),
     #[error("Failed to map D3D11VA frame to QSV surface: {0}")]
@@ -345,6 +352,18 @@ impl D3D11VideoConverter {
         output_texture: &ID3D11Texture2D,
         output_slice: u32,
     ) -> Result<(), D3D11HwError> {
+        let source_device =
+            unsafe { input_texture.GetDevice() }.map_err(D3D11HwError::VideoProcessor)?;
+        let source_identity: IUnknown =
+            source_device.cast().map_err(D3D11HwError::VideoProcessor)?;
+        let own_identity: IUnknown = self
+            .d3d_device
+            .cast()
+            .map_err(D3D11HwError::VideoProcessor)?;
+        if source_identity.as_raw() != own_identity.as_raw() {
+            return Err(D3D11HwError::DeviceMismatch);
+        }
+
         let mut src_desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { input_texture.GetDesc(&mut src_desc) };
 
@@ -467,18 +486,25 @@ impl D3D11VideoConverter {
             }
         };
 
-        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
             OutputIndex: 0,
             InputFrameOrField: 0,
             pInputSurface: ManuallyDrop::new(Some(input_view)),
             ..Default::default()
-        };
+        }];
 
+        let blt_result = unsafe {
+            video_context.VideoProcessorBlt(&state.video_processor, &output_view, 0, &streams)
+        };
+        // `pInputSurface` is wrapped in `ManuallyDrop` by windows-rs, so drop
+        // it explicitly after the blit to release the COM input view (and the
+        // capture texture reference it holds) on every frame.
         unsafe {
-            video_context
-                .VideoProcessorBlt(&state.video_processor, &output_view, 0, &[stream])
-                .map_err(D3D11HwError::VideoProcessor)?;
+            ManuallyDrop::drop(&mut streams[0].pInputSurface);
+        }
+        blt_result.map_err(D3D11HwError::VideoProcessor)?;
+        unsafe {
             d3d_context.Flush();
         }
 
@@ -553,14 +579,17 @@ impl D3D11HwFrames {
         frame_rate: u32,
         target: D3D11HwTarget,
     ) -> Result<Self, D3D11HwError> {
-        // Enable D3D11 thread safety on the immediate context (ID3D11Multithread
-        // lives on ID3D11DeviceContext, not ID3D11Device) because capture,
-        // VideoProcessor, and the hardware encoder share this device across threads.
+        // Require D3D11 multithread protection on the immediate context
+        // (ID3D11Multithread lives on ID3D11DeviceContext, not ID3D11Device)
+        // because capture, VideoProcessor, and the hardware encoder share this
+        // device across threads.
         let converter = D3D11VideoConverter::new(d3d_device.clone(), width, height, frame_rate)?;
-        if let Ok(mt) = converter.d3d_context.cast::<ID3D11Multithread>() {
-            unsafe {
-                let _ = mt.SetMultithreadProtected(true);
-            }
+        let multithread: ID3D11Multithread = converter
+            .d3d_context
+            .cast()
+            .map_err(D3D11HwError::MultithreadUnavailable)?;
+        unsafe {
+            let _ = multithread.SetMultithreadProtected(true);
         }
 
         unsafe {
@@ -724,14 +753,22 @@ impl D3D11HwFrames {
     ///
     /// # Safety
     /// `encoder_ctx` must be a valid, unopened `AVCodecContext`.
-    pub(crate) unsafe fn attach_to_encoder(&self, encoder_ctx: *mut AVCodecContext) {
+    pub(crate) unsafe fn attach_to_encoder(
+        &self,
+        encoder_ctx: *mut AVCodecContext,
+    ) -> Result<(), D3D11HwError> {
         let frames_ctx = match self.target {
             D3D11HwTarget::DirectD3D11 => self.d3d11_frames_ctx,
             D3D11HwTarget::DerivedQsv => self.qsv_frames_ctx,
         };
         unsafe {
-            (*encoder_ctx).hw_frames_ctx = av_buffer_ref(frames_ctx);
+            let frames_ref = av_buffer_ref(frames_ctx);
+            if frames_ref.is_null() {
+                return Err(D3D11HwError::ContextRefFailed);
+            }
+            (*encoder_ctx).hw_frames_ctx = frames_ref;
         }
+        Ok(())
     }
 
     /// Converts and scales `source` (RGBA/BGRA `ID3D11Texture2D` on the same
@@ -741,8 +778,10 @@ impl D3D11HwFrames {
         &self,
         source: &ID3D11Texture2D,
     ) -> Result<ffmpeg::frame::Video, D3D11HwError> {
-        let mut out_frame = ffmpeg::frame::Video::empty();
-        let mut mapped_d3d11 = ffmpeg::frame::Video::empty();
+        let mut out_frame =
+            cap_media_info::try_empty_video_frame().map_err(D3D11HwError::FrameAllocation)?;
+        let mut mapped_d3d11 =
+            cap_media_info::try_empty_video_frame().map_err(D3D11HwError::FrameAllocation)?;
 
         unsafe {
             let d3d11_raw = match self.target {
@@ -851,7 +890,7 @@ impl Drop for D3D11HwFrames {
 pub(crate) fn download_hw_frame(
     frame: &ffmpeg::frame::Video,
 ) -> Result<ffmpeg::frame::Video, ffmpeg::Error> {
-    let mut software = ffmpeg::frame::Video::empty();
+    let mut software = cap_media_info::try_empty_video_frame()?;
     unsafe {
         let ret = av_hwframe_transfer_data(software.as_mut_ptr(), frame.as_ptr(), 0);
         if ret < 0 {
@@ -872,6 +911,54 @@ pub(crate) fn download_hw_frame(
         dst.color_trc = src.color_trc;
     }
     Ok(software)
+}
+
+/// Returns the DXGI adapter LUID `(HighPart, LowPart)` for `device`, used to
+/// key the per-device D3D11 hardware encoder preflight cache.
+pub(crate) fn adapter_luid_key(device: &ID3D11Device) -> Option<(i32, u32)> {
+    let dxgi_device: IDXGIDevice = device.cast().ok()?;
+    let adapter = unsafe { dxgi_device.GetAdapter().ok()? };
+    let desc = unsafe { adapter.GetDesc().ok()? };
+    Some((desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart))
+}
+
+/// Allocates an RGBA `ID3D11Texture2D` filled with a solid `rgba` color on
+/// `device`, used by the D3D11 hardware encoder preflight self-test.
+pub(crate) fn create_solid_rgba_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    rgba: [u8; 4],
+) -> windows::core::Result<ID3D11Texture2D> {
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    let mut pixels = vec![0u8; pixel_count.saturating_mul(4)];
+    for px in pixels.chunks_exact_mut(4) {
+        px.copy_from_slice(&rgba);
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            ..Default::default()
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        ..Default::default()
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: pixels.as_ptr().cast(),
+        SysMemPitch: width * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut texture = None;
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&init), Some(&mut texture))?;
+    }
+    Ok(texture.unwrap())
 }
 
 #[cfg(test)]
@@ -1105,6 +1192,504 @@ mod tests {
             let sw_frame = download_hw_frame(&hw_frame).expect("download_hw_frame");
             assert_eq!((sw_frame.width(), sw_frame.height()), (1920, 1080));
             assert_eq!(sw_frame.format(), ffmpeg::format::Pixel::NV12);
+        }
+    }
+
+    #[test]
+    fn convert_texture_releases_input_view_each_frame() {
+        ffmpeg::init().ok();
+        let Some(device) = create_test_d3d11_device() else {
+            return;
+        };
+
+        let hw_frames =
+            match D3D11HwFrames::new(device.clone(), 640, 360, 30, D3D11HwTarget::DirectD3D11) {
+                Ok(frames) => frames,
+                Err(_) => return,
+            };
+
+        let rgba = vec![64u8; 640 * 360 * 4];
+        let texture = create_rgba_texture(&device, 640, 360, &rgba);
+
+        // Warm up once so any one-time driver state is initialized.
+        let warmup = hw_frames.convert_texture(&texture).expect("warmup blit");
+        drop(warmup);
+
+        let refcount_of = |tex: &ID3D11Texture2D| -> u32 {
+            let unknown: windows::core::IUnknown = tex.cast().expect("IUnknown cast");
+            unsafe {
+                // AddRef returns new count, Release returns count after decrementing.
+                let _ = (windows::core::Interface::vtable(&unknown).AddRef)(
+                    windows::core::Interface::as_raw(&unknown),
+                );
+                (windows::core::Interface::vtable(&unknown).Release)(
+                    windows::core::Interface::as_raw(&unknown),
+                )
+            }
+        };
+
+        let baseline_refs = refcount_of(&texture);
+        for _ in 0..32 {
+            let frame = hw_frames
+                .convert_texture(&texture)
+                .expect("convert_texture");
+            drop(frame);
+        }
+        let after_refs = refcount_of(&texture);
+        assert_eq!(
+            after_refs, baseline_refs,
+            "ID3D11VideoProcessorInputView leaked COM references to the capture texture"
+        );
+    }
+
+    #[test]
+    fn software_frame_triggers_immediate_fallback_without_dropping_frames() {
+        ffmpeg::init().ok();
+        let Some(device) = create_test_d3d11_device() else {
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let video_info = VideoInfo {
+            pixel_format: Pixel::RGBA,
+            width: 640,
+            height: 360,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let config = SegmentedVideoEncoderConfig {
+            segment_duration: Duration::from_secs(1),
+            preset: H264Preset::Ultrafast,
+            bpp: 0.15,
+            output_size: Some((640, 360)),
+            d3d11_device: Some(device.clone()),
+            ..Default::default()
+        };
+
+        let mut encoder = SegmentedVideoEncoder::init(dir.path().to_path_buf(), video_info, config)
+            .expect("init segmented encoder");
+        if !encoder.is_d3d11_hw_input() {
+            return;
+        }
+        let hw_frames = encoder.d3d11_hw_frames().expect("d3d11 hw frames");
+
+        let rgba = vec![120u8; 640 * 360 * 4];
+        let texture = create_rgba_texture(&device, 640, 360, &rgba);
+
+        for i in 0..10u64 {
+            let frame = hw_frames
+                .convert_texture(&texture)
+                .expect("convert_texture");
+            encoder
+                .queue_frame(frame, Duration::from_micros(i * 33_333))
+                .expect("queue hw frame");
+        }
+        assert!(encoder.is_d3d11_hw_input());
+
+        // Simulate a GPU conversion failure producing a software RGBA frame.
+        // The encoder must switch to libx264 immediately and encode this very
+        // frame rather than dropping 3 frames first.
+        for i in 10..25u64 {
+            let mut sw = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+            let stride = sw.stride(0);
+            let data = sw.data_mut(0);
+            for y in 0..360 {
+                let row = &mut data[y * stride..y * stride + 640 * 4];
+                row.fill(120);
+            }
+            encoder
+                .queue_frame(sw, Duration::from_micros(i * 33_333))
+                .expect("queue fallback sw frame without error");
+        }
+
+        assert!(!encoder.is_d3d11_hw_input());
+        let fallback = encoder
+            .take_encoder_fallback()
+            .expect("expected immediate software encoder fallback notification");
+        assert_eq!(fallback.replacement, "libx264");
+
+        encoder.finish().expect("finish after software fallback");
+
+        let mp4 = dir.path().join("fallback.mp4");
+        let mut m4s: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("m4s"))
+            .collect();
+        m4s.sort();
+        assert!(!m4s.is_empty(), "expected .m4s segments after fallback");
+        concatenate_m4s_segments_with_init(&dir.path().join("init.mp4"), &m4s, &mp4)
+            .expect("remux fallback segments");
+
+        let mut ictx = ffmpeg::format::input(&mp4).expect("open remuxed fallback mp4");
+        let stream = ictx
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .expect("video stream");
+        let stream_idx = stream.index();
+        let dec_ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .expect("decoder ctx");
+        let mut decoder = dec_ctx.decoder().video().expect("video decoder");
+        let mut decoded = ffmpeg::frame::Video::empty();
+        let mut decoded_count = 0usize;
+        for (s, packet) in ictx.packets() {
+            if s.index() != stream_idx {
+                continue;
+            }
+            decoder.send_packet(&packet).expect("send packet");
+            while decoder.receive_frame(&mut decoded).is_ok() {
+                assert_eq!((decoded.width(), decoded.height()), (640, 360));
+                decoded_count += 1;
+            }
+        }
+        decoder.send_eof().expect("decoder eof");
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            assert_eq!((decoded.width(), decoded.height()), (640, 360));
+            decoded_count += 1;
+        }
+        assert_eq!(
+            decoded_count, 25,
+            "all 10 hardware + 15 fallback software frames must survive handover"
+        );
+    }
+
+    #[test]
+    fn convert_texture_rejects_mismatched_device() {
+        ffmpeg::init().ok();
+        let (Some(device_a), Some(device_b)) =
+            (create_test_d3d11_device(), create_test_d3d11_device())
+        else {
+            return;
+        };
+
+        let Ok(hw_frames) = D3D11HwFrames::new(device_a, 640, 360, 30, D3D11HwTarget::DirectD3D11)
+        else {
+            return;
+        };
+        let rgba = vec![80u8; 640 * 360 * 4];
+        let foreign_texture = create_rgba_texture(&device_b, 640, 360, &rgba);
+
+        match hw_frames.convert_texture(&foreign_texture) {
+            Err(D3D11HwError::DeviceMismatch) => {}
+            Err(other) => panic!("expected DeviceMismatch, got {other:?}"),
+            Ok(_) => panic!("texture from a different ID3D11Device must be rejected"),
+        }
+    }
+
+    #[test]
+    fn software_frame_returns_error_when_fallback_open_fails() {
+        ffmpeg::init().ok();
+        let Some(device) = create_test_d3d11_device() else {
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let video_info = VideoInfo {
+            pixel_format: Pixel::RGBA,
+            width: 640,
+            height: 360,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let config = SegmentedVideoEncoderConfig {
+            segment_duration: Duration::from_secs(1),
+            preset: H264Preset::Ultrafast,
+            bpp: 0.15,
+            output_size: Some((640, 360)),
+            d3d11_device: Some(device.clone()),
+            ..Default::default()
+        };
+
+        let mut encoder = SegmentedVideoEncoder::init(dir.path().to_path_buf(), video_info, config)
+            .expect("init segmented encoder");
+        if !encoder.is_d3d11_hw_input() {
+            return;
+        }
+        let hw_frames = encoder.d3d11_hw_frames().expect("d3d11 hw frames");
+        let rgba = vec![96u8; 640 * 360 * 4];
+        let texture = create_rgba_texture(&device, 640, 360, &rgba);
+
+        // Encode a valid hardware prefix so the original hardware encoder can
+        // still flush cleanly at stop.
+        for i in 0..10u64 {
+            let frame = hw_frames
+                .convert_texture(&texture)
+                .expect("convert_texture");
+            encoder
+                .queue_frame(frame, Duration::from_micros(i * 33_333))
+                .expect("queue hw prefix frame");
+        }
+
+        encoder.fail_software_open_for_test();
+
+        let sw = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+        let result = encoder.queue_frame(sw, Duration::from_micros(10 * 33_333));
+        assert!(
+            result.is_err(),
+            "software frame must fail cleanly when replacement encoder cannot open"
+        );
+        assert!(
+            encoder.unrecovered_encoder_failure().is_some(),
+            "failed replacement must record unrecovered_encoder_failure"
+        );
+
+        let finish_result = encoder.finish();
+        assert!(
+            matches!(
+                finish_result,
+                Err(crate::mux::segmented_stream::FinishError::EncoderStopped { .. })
+            ),
+            "finalization must fail with EncoderStopped instead of silently publishing a truncated recording, got {finish_result:?}"
+        );
+
+        let manifest_path = dir.path().join("manifest.json");
+        if manifest_path.exists() {
+            let manifest: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+            assert!(
+                !manifest["is_complete"].as_bool().unwrap_or(false),
+                "truncated recording must not publish is_complete=true"
+            );
+        }
+    }
+
+    #[test]
+    fn h264_d3d11_submission_rejects_wrong_pool_and_software_frames() {
+        use crate::video::h264::{H264Encoder, QueueFrameError};
+
+        ffmpeg::init().ok();
+        let Some(device) = create_test_d3d11_device() else {
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("direct.mp4");
+        let mut output = ffmpeg::format::output(&out_path).expect("output ctx");
+        let video_info = VideoInfo {
+            pixel_format: Pixel::RGBA,
+            width: 640,
+            height: 360,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let Ok(mut encoder) = H264Encoder::builder(video_info)
+            .with_preset(H264Preset::Ultrafast)
+            .with_bpp(0.15)
+            .with_output_size(640, 360)
+            .expect("valid output size")
+            .build_d3d11_hw_input(device.clone(), &mut output)
+        else {
+            return;
+        };
+        output.write_header().expect("write header");
+
+        let target = encoder.d3d11_hw_frames().expect("hw frames").target();
+        let foreign_pool = D3D11HwFrames::new(device.clone(), 640, 360, 30, target)
+            .expect("second unrelated hardware pool");
+        let rgba = vec![100u8; 640 * 360 * 4];
+        let texture = create_rgba_texture(&device, 640, 360, &rgba);
+
+        // Wrong-pool hardware frame must be rejected by all three entry points.
+        let mut wrong_a = foreign_pool.convert_texture(&texture).expect("foreign a");
+        let wrong_b = foreign_pool.convert_texture(&texture).expect("foreign b");
+        let wrong_c = foreign_pool.convert_texture(&texture).expect("foreign c");
+        assert!(matches!(
+            encoder.queue_frame_to(wrong_b, Duration::from_millis(0), &mut output),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+        let mut scratch = None;
+        assert!(matches!(
+            encoder.queue_frame_reusable(
+                &mut wrong_a,
+                &mut scratch,
+                Duration::from_millis(33),
+                &mut output
+            ),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+        assert!(matches!(
+            encoder.queue_preconverted_frame(wrong_c, Duration::from_millis(66), &mut output),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+
+        // Software frame must also be rejected by all three entry points.
+        let mut sw_a = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+        let sw_b = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+        let sw_c = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+        assert!(matches!(
+            encoder.queue_frame_to(sw_b, Duration::from_millis(99), &mut output),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+        assert!(matches!(
+            encoder.queue_frame_reusable(
+                &mut sw_a,
+                &mut scratch,
+                Duration::from_millis(132),
+                &mut output
+            ),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+        assert!(matches!(
+            encoder.queue_preconverted_frame(sw_c, Duration::from_millis(165), &mut output),
+            Err(QueueFrameError::Converter(ffmpeg::Error::InvalidData))
+        ));
+    }
+
+    #[test]
+    fn handover_preserves_sink_failure_through_finalization() {
+        use crate::base::PacketSink;
+        use crate::mux::segmented_stream::FinishError;
+
+        struct RejectingSink;
+        impl PacketSink for RejectingSink {
+            fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
+                ffmpeg::Rational(1, 90_000)
+            }
+            fn write_packet(&mut self, _packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+                Err(ffmpeg::Error::Other {
+                    errno: ffmpeg::error::EIO,
+                })
+            }
+        }
+
+        ffmpeg::init().ok();
+        let Some(device) = create_test_d3d11_device() else {
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let video_info = VideoInfo {
+            pixel_format: Pixel::RGBA,
+            width: 640,
+            height: 360,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let config = SegmentedVideoEncoderConfig {
+            segment_duration: Duration::from_secs(1),
+            preset: H264Preset::Ultrafast,
+            bpp: 0.15,
+            output_size: Some((640, 360)),
+            d3d11_device: Some(device.clone()),
+            ..Default::default()
+        };
+
+        let mut encoder = SegmentedVideoEncoder::init(dir.path().to_path_buf(), video_info, config)
+            .expect("init segmented encoder");
+        if !encoder.is_d3d11_hw_input() {
+            return;
+        }
+        let hw_frames = encoder.d3d11_hw_frames().expect("d3d11 hw frames");
+        let rgba = vec![110u8; 640 * 360 * 4];
+        let texture = create_rgba_texture(&device, 640, 360, &rgba);
+
+        for i in 0..10u64 {
+            let frame = hw_frames
+                .convert_texture(&texture)
+                .expect("convert_texture");
+            encoder
+                .queue_frame(frame, Duration::from_micros(i * 33_333))
+                .expect("queue hw frame");
+        }
+
+        let mut bad_sink = RejectingSink;
+        let handover = encoder.handover_with_sink_for_test(&mut bad_sink);
+        assert!(
+            handover.is_err(),
+            "storage failure during handover drain must return Err instead of silent tail loss"
+        );
+        assert!(
+            encoder.unrecovered_encoder_failure().is_none(),
+            "storage failure must not be misclassified as an unrecovered codec failure"
+        );
+
+        let finish_result = encoder.finish();
+        assert!(
+            matches!(finish_result, Err(FinishError::FFmpeg(_))),
+            "storage failure during handover must propagate through finalization, got {finish_result:?}"
+        );
+        let manifest_path = dir.path().join("manifest.json");
+        if manifest_path.exists() {
+            let manifest: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+            assert!(
+                !manifest["is_complete"].as_bool().unwrap_or(false),
+                "recording with handover storage failure must not publish is_complete=true"
+            );
+        }
+
+        // Also test a storage failure on the deferred final hardware packet
+        // written when the first post-handover software packet arrives.
+        let dir2 = tempfile::tempdir().unwrap();
+        let config2 = SegmentedVideoEncoderConfig {
+            segment_duration: Duration::from_secs(1),
+            preset: H264Preset::Ultrafast,
+            bpp: 0.15,
+            output_size: Some((640, 360)),
+            d3d11_device: Some(device.clone()),
+            ..Default::default()
+        };
+        let mut encoder2 =
+            SegmentedVideoEncoder::init(dir2.path().to_path_buf(), video_info, config2)
+                .expect("init segmented encoder 2");
+        if !encoder2.is_d3d11_hw_input() {
+            return;
+        }
+        let hw_frames2 = encoder2.d3d11_hw_frames().expect("d3d11 hw frames 2");
+        for i in 0..10u64 {
+            let frame = hw_frames2
+                .convert_texture(&texture)
+                .expect("convert_texture 2");
+            encoder2
+                .queue_frame(frame, Duration::from_micros(i * 33_333))
+                .expect("queue hw frame 2");
+        }
+        struct AcceptingSink;
+        impl PacketSink for AcceptingSink {
+            fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
+                ffmpeg::Rational(1, 90_000)
+            }
+            fn write_packet(&mut self, _packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+                Ok(())
+            }
+        }
+        let mut ok_sink = AcceptingSink;
+        encoder2
+            .handover_with_sink_for_test(&mut ok_sink)
+            .expect("drain succeeds into healthy sink");
+        let mut failing_post_sink = RejectingSink;
+        let mut saw_deferred_err = false;
+        for i in 10..15u64 {
+            let sw = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 640, 360);
+            if encoder2
+                .queue_frame_with_sink_for_test(
+                    sw,
+                    Duration::from_micros(i * 33_333),
+                    &mut failing_post_sink,
+                )
+                .is_err()
+            {
+                saw_deferred_err = true;
+                break;
+            }
+        }
+        assert!(
+            saw_deferred_err,
+            "deferred post-handover packet write must fail against rejecting sink"
+        );
+        let finish2 = encoder2.finish();
+        assert!(
+            matches!(finish2, Err(FinishError::FFmpeg(_))),
+            "deferred post-handover sink failure must fail finalization with FFmpeg error, got {finish2:?}"
+        );
+        let manifest_path2 = dir2.path().join("manifest.json");
+        if manifest_path2.exists() {
+            let manifest2: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&manifest_path2).unwrap()).unwrap();
+            assert!(
+                !manifest2["is_complete"].as_bool().unwrap_or(false),
+                "recording with deferred handover storage failure must not publish is_complete=true"
+            );
         }
     }
 }

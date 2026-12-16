@@ -1,12 +1,18 @@
-//! Windows fragmented-recording encoder benchmark: shipped software-frame path
-//! (D3D11 staging CopyResource + Map + CPU copy into RGBA AVFrame + CPU
-//! scale/convert + encoder upload) against zero-copy D3D11 hardware-frame input
-//! (GPU VideoProcessorBlt directly into D3D11VA/QSV NV12 surface pool).
+//! Windows fragmented-recording sequential encoder benchmark: shipped
+//! software-frame path (D3D11 staging CopyResource + Map + CPU copy into RGBA
+//! AVFrame + CPU scale/convert + encoder upload) against zero-copy D3D11
+//! hardware-frame input (GPU VideoProcessorBlt directly into D3D11VA/QSV NV12
+//! surface pool).
 //!
 //! Both paths drive a real `SegmentedVideoEncoder` (DASH init.mp4 + .m4s
-//! segments) over identical GPU-resident RGBA `ID3D11Texture2D` frames, run in
-//! interleaved pairs, measure both wall-clock time and process CPU time
-//! (user + kernel via `GetProcessTimes`), and verify decoded output parity.
+//! segments) sequentially (convert then encode; production overlaps those
+//! stages across threads) over identical GPU-resident RGBA `ID3D11Texture2D`
+//! frames, run in interleaved pairs, measure both wall-clock time and process
+//! CPU time (user + kernel via `GetProcessTimes`), verify every measured pair's
+//! codec, decoded frame count, dimensions, and luma parity (MAE/PSNR), and
+//! additionally measure an isolated `h264_qsv` `look_ahead=1` vs `look_ahead=0`
+//! control on identical pre-converted NV12 frames to separate zero-copy savings
+//! from QSV's rate-control difference.
 //!
 //! Run: cargo run -p cap-recording --example d3d11-hwframe-encode-benchmark --release
 
@@ -25,7 +31,7 @@ mod win {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use cap_enc_ffmpeg::h264::H264Preset;
+    use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
     use cap_enc_ffmpeg::remux::concatenate_m4s_segments_with_init;
     use cap_enc_ffmpeg::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
     use cap_media_info::{Pixel, VideoInfo};
@@ -236,6 +242,7 @@ mod win {
         in_h: u32,
         out_w: u32,
         out_h: u32,
+        bpp: f32,
     }
 
     #[derive(Clone, Copy)]
@@ -268,7 +275,7 @@ mod win {
         let config = SegmentedVideoEncoderConfig {
             segment_duration: Duration::from_secs(2),
             preset: H264Preset::Ultrafast,
-            bpp: 0.3,
+            bpp: case.bpp,
             output_size: Some((case.out_w, case.out_h)),
             d3d11_device: None,
             ..Default::default()
@@ -341,7 +348,7 @@ mod win {
         let config = SegmentedVideoEncoderConfig {
             segment_duration: Duration::from_secs(2),
             preset: H264Preset::Ultrafast,
-            bpp: 0.3,
+            bpp: case.bpp,
             output_size: Some((case.out_w, case.out_h)),
             d3d11_device: Some(device.clone()),
             ..Default::default()
@@ -375,6 +382,15 @@ mod win {
                 .expect("hw queue_frame");
             encode_s += t1.elapsed().as_secs_f64();
         }
+        assert!(
+            encoder.is_d3d11_hw_input(),
+            "D3D11 zero-copy input fell back to software during measured run"
+        );
+        let end_codec = encoder
+            .current_encoder()
+            .map(|e| e.codec_name())
+            .unwrap_or_default();
+        assert_eq!(end_codec, codec_name, "encoder changed during measured run");
         let t_fin = Instant::now();
         encoder.finish().expect("hw finish");
         encode_s += t_fin.elapsed().as_secs_f64();
@@ -408,7 +424,50 @@ mod win {
             .sum()
     }
 
-    fn remux_and_count_decoded_frames(dir: &Path) -> (usize, u32, u32) {
+    struct DecodedVerification {
+        count: usize,
+        width: u32,
+        height: u32,
+        sample_y_planes: Vec<Vec<u8>>,
+    }
+
+    fn extract_y_plane(frame: &ffmpeg::frame::Video) -> Vec<u8> {
+        let w = frame.width() as usize;
+        let h = frame.height() as usize;
+        let stride = frame.stride(0);
+        let src = frame.data(0);
+        let mut out = Vec::with_capacity(w * h);
+        for y in 0..h {
+            out.extend_from_slice(&src[y * stride..y * stride + w]);
+        }
+        out
+    }
+
+    fn luma_mae_and_psnr(a: &[Vec<u8>], b: &[Vec<u8>]) -> (f64, f64) {
+        assert_eq!(a.len(), b.len());
+        let mut abs_sum = 0.0f64;
+        let mut sq_sum = 0.0f64;
+        let mut n = 0usize;
+        for (fa, fb) in a.iter().zip(b.iter()) {
+            assert_eq!(fa.len(), fb.len());
+            for (&pa, &pb) in fa.iter().zip(fb.iter()) {
+                let d = (pa as f64) - (pb as f64);
+                abs_sum += d.abs();
+                sq_sum += d * d;
+                n += 1;
+            }
+        }
+        let mae = abs_sum / n.max(1) as f64;
+        let mse = sq_sum / n.max(1) as f64;
+        let psnr = if mse <= 1e-12 {
+            99.9
+        } else {
+            10.0 * (255.0f64 * 255.0 / mse).log10()
+        };
+        (mae, psnr)
+    }
+
+    fn remux_and_verify_decoded(dir: &Path, sample_indices: &[usize]) -> DecodedVerification {
         let mut m4s: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -425,6 +484,7 @@ mod win {
         let mut frame = ffmpeg::frame::Video::empty();
         let mut count = 0usize;
         let mut dims = (0u32, 0u32);
+        let mut sample_y_planes = Vec::with_capacity(sample_indices.len());
         for (s, pkt) in ictx.packets() {
             if s.index() != idx {
                 continue;
@@ -432,15 +492,93 @@ mod win {
             dec.send_packet(&pkt).unwrap();
             while dec.receive_frame(&mut frame).is_ok() {
                 dims = (frame.width(), frame.height());
+                if sample_indices.contains(&count) {
+                    sample_y_planes.push(extract_y_plane(&frame));
+                }
                 count += 1;
             }
         }
         dec.send_eof().unwrap();
         while dec.receive_frame(&mut frame).is_ok() {
             dims = (frame.width(), frame.height());
+            if sample_indices.contains(&count) {
+                sample_y_planes.push(extract_y_plane(&frame));
+            }
             count += 1;
         }
-        (count, dims.0, dims.1)
+        DecodedVerification {
+            count,
+            width: dims.0,
+            height: dims.1,
+            sample_y_planes,
+        }
+    }
+
+    /// Measures raw `h264_qsv` (`preset=faster`) on identical pre-converted
+    /// software NV12 frames with `look_ahead=1` vs `look_ahead=0` so the
+    /// rate-control delta can be attributed separately from zero-copy savings.
+    fn run_qsv_lookahead_control(
+        case: BenchCase,
+        total_frames: usize,
+        look_ahead: &str,
+    ) -> Option<(f64, f64)> {
+        let codec = ffmpeg::encoder::find_by_name("h264_qsv")?;
+        let mut nv12_frames = Vec::with_capacity(UNIQUE_FRAMES);
+        for idx in 0..UNIQUE_FRAMES {
+            let mut frame =
+                ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, case.out_w, case.out_h);
+            let y_stride = frame.stride(0);
+            let y_data = frame.data_mut(0);
+            for y in 0..case.out_h as usize {
+                let val = ((y + idx * 7) % 200 + 20) as u8;
+                y_data[y * y_stride..y * y_stride + case.out_w as usize].fill(val);
+            }
+            let uv_stride = frame.stride(1);
+            let uv_data = frame.data_mut(1);
+            for y in 0..(case.out_h as usize / 2) {
+                uv_data[y * uv_stride..y * uv_stride + case.out_w as usize].fill(128);
+            }
+            nv12_frames.push(frame);
+        }
+
+        let bitrate =
+            ((case.out_w as f64) * (case.out_h as f64) * 30.0 * (case.bpp as f64)).round() as usize;
+
+        let enc_ctx = ffmpeg::codec::context::Context::new_with_codec(codec);
+        let mut encoder = enc_ctx.encoder().video().ok()?;
+        encoder.set_width(case.out_w);
+        encoder.set_height(case.out_h);
+        encoder.set_format(ffmpeg::format::Pixel::NV12);
+        encoder.set_time_base(ffmpeg::Rational(1, 1_000_000));
+        encoder.set_frame_rate(Some(ffmpeg::Rational(30, 1)));
+        encoder.set_colorspace(ffmpeg::color::Space::BT709);
+        encoder.set_color_range(ffmpeg::color::Range::MPEG);
+        encoder.set_bit_rate(bitrate);
+        encoder.set_max_bit_rate(bitrate * 3 / 2);
+
+        let mut opts = ffmpeg::Dictionary::new();
+        opts.set("preset", "faster");
+        opts.set("look_ahead", look_ahead);
+        opts.set("g", "60");
+        let mut opened = encoder.open_as_with(codec, opts).ok()?;
+
+        let wall_start = Instant::now();
+        let cpu_start = process_cpu_seconds();
+        let mut packet = ffmpeg::Packet::empty();
+        let frame_count = nv12_frames.len();
+        for i in 0..total_frames {
+            let f = &mut nv12_frames[i % frame_count];
+            f.set_pts(Some(i as i64 * 33_333));
+            opened.send_frame(f).ok()?;
+            while opened.receive_packet(&mut packet).is_ok() {}
+        }
+        opened.send_eof().ok()?;
+        while opened.receive_packet(&mut packet).is_ok() {}
+
+        Some((
+            wall_start.elapsed().as_secs_f64() * 1000.0,
+            (process_cpu_seconds() - cpu_start) * 1000.0,
+        ))
     }
 
     fn median(mut values: Vec<f64>) -> f64 {
@@ -453,9 +591,9 @@ mod win {
         ffmpeg::log::set_level(ffmpeg::log::Level::Warning);
         let (device, context) = create_device();
 
-        println!("Windows D3D11 Zero-Copy Fragmented Recording Benchmark");
+        println!("Windows D3D11 Zero-Copy Sequential Fragmented Recording Benchmark");
         println!(
-            "Frames per run: {} (30 fps = {:.1}s), {} interleaved pairs\n",
+            "Frames per run: {} (30 fps = {:.1}s), {} interleaved pairs (sequential convert+encode; production overlaps stages)\n",
             BENCH_FRAMES,
             BENCH_FRAMES as f64 / 30.0,
             PAIRS
@@ -468,6 +606,7 @@ mod win {
                 in_h: 1080,
                 out_w: 1920,
                 out_h: 1080,
+                bpp: H264EncoderBuilder::QUALITY_BPP,
             },
             BenchCase {
                 label: "1440p -> 1080p (Instant/Scaled)",
@@ -475,6 +614,7 @@ mod win {
                 in_h: 1440,
                 out_w: 1920,
                 out_h: 1080,
+                bpp: H264EncoderBuilder::INSTANT_MODE_BPP,
             },
             BenchCase {
                 label: "4K -> 1080p (Instant/Scaled)",
@@ -482,6 +622,7 @@ mod win {
                 in_h: 2160,
                 out_w: 1920,
                 out_h: 1080,
+                bpp: H264EncoderBuilder::INSTANT_MODE_BPP,
             },
             BenchCase {
                 label: "4K -> 4K (4K Studio)",
@@ -489,20 +630,26 @@ mod win {
                 in_h: 2160,
                 out_w: 3840,
                 out_h: 2160,
+                bpp: H264EncoderBuilder::QUALITY_BPP,
             },
         ];
 
+        // Sample five distinct animation phases across the 30-frame texture
+        // cycle (0 % 30 = 0, 11 % 30 = 11, 23 % 30 = 23, 97 % 30 = 7,
+        // 179 % 30 = 29) so a frozen first frame cannot pass parity checks.
+        let sample_indices = [0usize, 11, 23, BENCH_FRAMES / 2 + 7, BENCH_FRAMES - 1];
+
         for case in cases {
             println!(
-                "=== {} ({}x{} -> {}x{}) ===",
-                case.label, case.in_w, case.in_h, case.out_w, case.out_h
+                "=== {} ({}x{} -> {}x{}, bpp={:.2}) ===",
+                case.label, case.in_w, case.in_h, case.out_w, case.out_h, case.bpp
             );
             let frames = build_gpu_frames(&device, case.in_w, case.in_h, UNIQUE_FRAMES);
 
             // Warmup both paths (also primes encoder self-test cache & driver JIT).
             let warm_sw = tempfile::tempdir().unwrap();
             let warm_hw = tempfile::tempdir().unwrap();
-            let (_, sw_codec) = run_software_path(
+            let _ = run_software_path(
                 &device,
                 &context,
                 &frames,
@@ -510,17 +657,22 @@ mod win {
                 WARMUP_FRAMES,
                 warm_sw.path(),
             );
-            let (_, hw_codec) =
-                run_d3d11_hw_path(&device, &frames, case, WARMUP_FRAMES, warm_hw.path());
+            let _ = run_d3d11_hw_path(&device, &frames, case, WARMUP_FRAMES, warm_hw.path());
 
             let mut sw_runs = Vec::with_capacity(PAIRS);
             let mut hw_runs = Vec::with_capacity(PAIRS);
+            let mut qsv_la1_runs = Vec::with_capacity(PAIRS);
+            let mut qsv_la0_runs = Vec::with_capacity(PAIRS);
+            let mut measured_sw_codec = String::new();
+            let mut measured_hw_codec = String::new();
+            let mut luma_maes = Vec::with_capacity(PAIRS);
+            let mut luma_psnrs = Vec::with_capacity(PAIRS);
 
             for pair in 0..PAIRS {
                 let sw_dir = tempfile::tempdir().unwrap();
                 let hw_dir = tempfile::tempdir().unwrap();
-                let (sw_m, hw_m) = if pair % 2 == 0 {
-                    let (sw, _) = run_software_path(
+                let ((sw_m, sw_c), (hw_m, hw_c)) = if pair % 2 == 0 {
+                    let sw = run_software_path(
                         &device,
                         &context,
                         &frames,
@@ -528,13 +680,11 @@ mod win {
                         BENCH_FRAMES,
                         sw_dir.path(),
                     );
-                    let (hw, _) =
-                        run_d3d11_hw_path(&device, &frames, case, BENCH_FRAMES, hw_dir.path());
+                    let hw = run_d3d11_hw_path(&device, &frames, case, BENCH_FRAMES, hw_dir.path());
                     (sw, hw)
                 } else {
-                    let (hw, _) =
-                        run_d3d11_hw_path(&device, &frames, case, BENCH_FRAMES, hw_dir.path());
-                    let (sw, _) = run_software_path(
+                    let hw = run_d3d11_hw_path(&device, &frames, case, BENCH_FRAMES, hw_dir.path());
+                    let sw = run_software_path(
                         &device,
                         &context,
                         &frames,
@@ -545,13 +695,47 @@ mod win {
                     (sw, hw)
                 };
 
-                if pair == 0 {
-                    let (sw_n, sw_dw, sw_dh) = remux_and_count_decoded_frames(sw_dir.path());
-                    let (hw_n, hw_dw, hw_dh) = remux_and_count_decoded_frames(hw_dir.path());
-                    assert_eq!((sw_dw, sw_dh), (case.out_w, case.out_h));
-                    assert_eq!((hw_dw, hw_dh), (case.out_w, case.out_h));
-                    assert_eq!(sw_n, BENCH_FRAMES, "SW decoded frame count mismatch");
-                    assert_eq!(hw_n, BENCH_FRAMES, "HW decoded frame count mismatch");
+                assert_eq!(
+                    sw_c, hw_c,
+                    "measured pair {pair} used different codecs ({sw_c} vs {hw_c})"
+                );
+                measured_sw_codec = sw_c;
+                measured_hw_codec = hw_c;
+
+                let sw_dec = remux_and_verify_decoded(sw_dir.path(), &sample_indices);
+                let hw_dec = remux_and_verify_decoded(hw_dir.path(), &sample_indices);
+                assert_eq!((sw_dec.width, sw_dec.height), (case.out_w, case.out_h));
+                assert_eq!((hw_dec.width, hw_dec.height), (case.out_w, case.out_h));
+                assert_eq!(
+                    sw_dec.count, BENCH_FRAMES,
+                    "SW decoded frame count mismatch"
+                );
+                assert_eq!(
+                    hw_dec.count, BENCH_FRAMES,
+                    "HW decoded frame count mismatch"
+                );
+
+                let (mae, psnr) =
+                    luma_mae_and_psnr(&sw_dec.sample_y_planes, &hw_dec.sample_y_planes);
+                assert_ne!(
+                    hw_dec.sample_y_planes[0], hw_dec.sample_y_planes[1],
+                    "HW decoded samples at distinct animation phases must not be identical (frozen output)"
+                );
+                assert!(
+                    mae <= 3.0 && psnr >= 35.0,
+                    "decoded luma parity out of bounds on pair {pair}: MAE={mae:.2}, PSNR={psnr:.1}dB"
+                );
+                luma_maes.push(mae);
+                luma_psnrs.push(psnr);
+
+                if measured_hw_codec == "h264_qsv"
+                    && let (Some(la1), Some(la0)) = (
+                        run_qsv_lookahead_control(case, BENCH_FRAMES, "1"),
+                        run_qsv_lookahead_control(case, BENCH_FRAMES, "0"),
+                    )
+                {
+                    qsv_la1_runs.push(la1);
+                    qsv_la0_runs.push(la0);
                 }
 
                 sw_runs.push(sw_m);
@@ -566,6 +750,8 @@ mod win {
             let hw_conv = median(hw_runs.iter().map(|r| r.convert_ms).collect());
             let sw_enc = median(sw_runs.iter().map(|r| r.encode_ms).collect());
             let hw_enc = median(hw_runs.iter().map(|r| r.encode_ms).collect());
+            let med_mae = median(luma_maes);
+            let med_psnr = median(luma_psnrs);
 
             let wall_reduction = (1.0 - hw_wall / sw_wall) * 100.0;
             let wall_speedup = sw_wall / hw_wall;
@@ -573,19 +759,30 @@ mod win {
             let cpu_speedup = sw_cpu / hw_cpu;
 
             println!(
-                "  BEFORE ({sw_codec}, SW readback): wall={sw_wall:.1}ms ({:.1} fps), CPU={sw_cpu:.1}ms ({:.2}ms/f), readback={sw_conv:.1}ms, encode={sw_enc:.1}ms, size={:.1}KB",
+                "  BEFORE ({measured_sw_codec}, shipped SW readback): wall={sw_wall:.1}ms ({:.1} fps), CPU={sw_cpu:.1}ms ({:.2}ms/f), readback={sw_conv:.1}ms, encode={sw_enc:.1}ms, size={:.1}KB",
                 BENCH_FRAMES as f64 / (sw_wall / 1000.0),
                 sw_cpu / BENCH_FRAMES as f64,
                 sw_runs[0].bytes as f64 / 1024.0
             );
+            if !qsv_la1_runs.is_empty() && !qsv_la0_runs.is_empty() {
+                let la1_wall = median(qsv_la1_runs.iter().map(|r| r.0).collect());
+                let la0_wall = median(qsv_la0_runs.iter().map(|r| r.0).collect());
+                let la1_cpu = median(qsv_la1_runs.iter().map(|r| r.1).collect());
+                let la0_cpu = median(qsv_la0_runs.iter().map(|r| r.1).collect());
+                let la_wall_delta = la1_wall - la0_wall;
+                let la_cpu_delta = la1_cpu - la0_cpu;
+                println!(
+                    "  QSV LOOKAHEAD MICRO-CONTROL (synthetic NV12 only, preset=faster): look_ahead=1 wall={la1_wall:.1}ms CPU={la1_cpu:.1}ms vs look_ahead=0 wall={la0_wall:.1}ms CPU={la0_cpu:.1}ms (delta: wall {la_wall_delta:+.1}ms, CPU {la_cpu_delta:+.1}ms)"
+                );
+            }
             println!(
-                "  AFTER  ({hw_codec}, D3D11 zero-copy): wall={hw_wall:.1}ms ({:.1} fps), CPU={hw_cpu:.1}ms ({:.2}ms/f), gpu_vpp={hw_conv:.1}ms, encode={hw_enc:.1}ms, size={:.1}KB",
+                "  AFTER  ({measured_hw_codec}, D3D11 zero-copy): wall={hw_wall:.1}ms ({:.1} fps), CPU={hw_cpu:.1}ms ({:.2}ms/f), gpu_vpp={hw_conv:.1}ms, encode={hw_enc:.1}ms, size={:.1}KB",
                 BENCH_FRAMES as f64 / (hw_wall / 1000.0),
                 hw_cpu / BENCH_FRAMES as f64,
                 hw_runs[0].bytes as f64 / 1024.0
             );
             println!(
-                "  GAIN:   wall {wall_reduction:+.1}% ({wall_speedup:.2}x faster) | CPU {cpu_reduction:+.1}% ({cpu_speedup:.2}x less CPU)\n"
+                "  SHIPPED GAIN: wall {wall_reduction:+.1}% ({wall_speedup:.2}x faster) | CPU {cpu_reduction:+.1}% ({cpu_speedup:.2}x less CPU) | decoded luma MAE={med_mae:.2}, PSNR={med_psnr:.1}dB (all {PAIRS} pairs verified)\n"
             );
         }
     }
