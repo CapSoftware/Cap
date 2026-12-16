@@ -914,19 +914,69 @@ pub fn get_video_base_fps(path: &Path) -> Option<u32> {
 
 pub fn get_video_fps(path: &Path) -> Option<u32> {
     suppress_ffmpeg_logs();
-    let result = get_video_fps_inner(path);
+    let result = avformat::input(path)
+        .ok()
+        .and_then(|input| average_video_fps(&input));
     restore_ffmpeg_logs();
     result
 }
 
-fn get_video_fps_inner(path: &Path) -> Option<u32> {
-    let input = avformat::input(path).ok()?;
-    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
-    let rate = stream.avg_frame_rate();
-    if rate.denominator() == 0 {
+/// A possible match still needs the same stream analysis as `get_video_fps`.
+pub fn video_matches_average_fps(path: &Path, expected: u32) -> bool {
+    suppress_ffmpeg_logs();
+    let result = (|| {
+        let mut input = open_input_headers(path)?;
+        if indexed_mov_average_fps(&input).is_some_and(|fps| fps != expected) {
+            return None;
+        }
+        // Input owns the live context. Use the default stream analysis options.
+        let status =
+            unsafe { ffmpeg::ffi::avformat_find_stream_info(input.as_mut_ptr(), ptr::null_mut()) };
+        if status < 0 {
+            return None;
+        }
+        average_video_fps(&input)
+    })();
+    restore_ffmpeg_logs();
+    result == Some(expected)
+}
+
+fn open_input_headers(path: &Path) -> Option<avformat::context::Input> {
+    let path = CString::new(path.to_str()?).ok()?;
+    let mut context = ptr::null_mut();
+    // As with avformat::input, FFmpeg allocates the context and frees it on failure.
+    unsafe {
+        let status = ffmpeg::ffi::avformat_open_input(
+            &mut context,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+        );
+        (status == 0).then(|| avformat::context::Input::wrap(context))
+    }
+}
+
+fn indexed_mov_average_fps(input: &avformat::context::Input) -> Option<u32> {
+    if input.nb_streams() != 1 || !input.format().name().split(',').any(|name| name == "mov") {
         return None;
     }
-    Some((rate.numerator() as f64 / rate.denominator() as f64).round() as u32)
+    let stream = input.stream(0)?;
+    if stream.frames() <= 0 || stream.parameters().medium() != ffmpeg::media::Type::Video {
+        return None;
+    }
+    // Stream analysis preserves the average rate read from the MOV sample table.
+    let rate = stream.avg_frame_rate();
+    (rate.numerator() > 0 && rate.denominator() > 0).then(|| rounded_fps(rate))
+}
+
+fn average_video_fps(input: &avformat::context::Input) -> Option<u32> {
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let rate = stream.avg_frame_rate();
+    (rate.denominator() != 0).then(|| rounded_fps(rate))
+}
+
+fn rounded_fps(rate: ffmpeg::Rational) -> u32 {
+    (f64::from(rate.numerator()) / f64::from(rate.denominator())).round() as u32
 }
 
 /// How closely a video track's packet timestamps follow a fixed ladder of
@@ -1535,7 +1585,8 @@ mod tests {
         concatenate_m4s_segments_with_init_validated,
         concatenate_m4s_segments_with_init_validated_with_reader, concatenate_video_fragments,
         concatenate_video_fragments_on_timeline, get_video_capture_fps, get_video_fps,
-        probe_video_pts_ladder, write_concat_list,
+        indexed_mov_average_fps, open_input_headers, probe_video_pts_ladder,
+        video_matches_average_fps, write_concat_list,
     };
     use std::{
         path::{Path, PathBuf},
@@ -2367,6 +2418,74 @@ mod tests {
             super::get_media_duration(&path),
             Some(Duration::from_micros(default.duration() as u64))
         );
+    }
+
+    #[test]
+    fn average_fps_gate_can_reject_an_indexed_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = encode_test_mp4(dir.path(), &bursty_timestamps(6, 6, 30));
+        let expected = get_video_fps(&path).unwrap();
+        assert_eq!(
+            indexed_mov_average_fps(&open_input_headers(&path).unwrap()),
+            Some(expected)
+        );
+        assert!(video_matches_average_fps(&path, expected));
+        assert!(!video_matches_average_fps(&path, expected + 1));
+    }
+
+    #[test]
+    fn average_fps_gate_probes_fragmented_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(&dir.path().join("source"), 30);
+        let path = dir.path().join("fragmented.mp4");
+        {
+            let mut output = std::fs::File::create(&path).unwrap();
+            for source in std::iter::once(&init).chain(&segments) {
+                let mut input = std::fs::File::open(source).unwrap();
+                std::io::copy(&mut input, &mut output).unwrap();
+            }
+        }
+
+        assert_eq!(
+            indexed_mov_average_fps(&open_input_headers(&path).unwrap()),
+            None
+        );
+        let expected = get_video_fps(&path).unwrap();
+        assert!(video_matches_average_fps(&path, expected));
+        assert!(!video_matches_average_fps(&path, expected + 1));
+        assert_eq!(
+            video_matches_average_fps(&init, expected),
+            get_video_fps(&init) == Some(expected)
+        );
+        assert!(!video_matches_average_fps(
+            &dir.path().join("missing.mp4"),
+            0
+        ));
+    }
+
+    #[test]
+    fn average_fps_gate_does_not_match_an_audio_file() {
+        let dir = tempfile::tempdir().unwrap();
+        ffmpeg::init().unwrap();
+        let input = encode_test_audio(dir.path());
+        let ogg = dir.path().join("audio.ogg");
+        concatenate_audio_to_ogg(&[input], &ogg).unwrap();
+        assert_eq!(get_video_fps(&ogg), None);
+        assert!(!video_matches_average_fps(&ogg, 0));
+    }
+
+    #[test]
+    fn average_fps_gate_rejects_a_container_with_no_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        ffmpeg::init().unwrap();
+        let path = dir.path().join("empty.mp4");
+        std::fs::write(
+            &path,
+            b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom\x00\x00\x00\x08moov",
+        )
+        .unwrap();
+        assert_eq!(get_video_fps(&path), None);
+        assert!(!video_matches_average_fps(&path, 0));
     }
 
     #[test]
