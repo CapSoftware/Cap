@@ -6,6 +6,7 @@ use ffmpeg::{
     util as avutil,
 };
 use ffmpeg_hw_device::{CodecContextExt, HwDevice};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tracing::*;
@@ -248,6 +249,24 @@ impl<'a> RbspBits<'a> {
     }
 }
 
+/// VA-API on the first of `nodes` that opens. The caller decodes in
+/// software when none does.
+#[cfg(target_os = "linux")]
+fn use_vaapi_device(
+    decoder: &mut avcodec::decoder::Video,
+    nodes: &[PathBuf],
+) -> Result<HwDevice, &'static str> {
+    let mut result = Err("no VA-API render node");
+    for node in nodes {
+        result = decoder.try_use_vaapi_device(node);
+        match &result {
+            Ok(_) => break,
+            Err(error) => info!("VA-API decode unavailable on {}: {error}", node.display()),
+        }
+    }
+    result
+}
+
 fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
     let pixel_count = (width as u64) * (height as u64);
     let cpu_count = num_cpus::get();
@@ -278,6 +297,7 @@ fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: 
 }
 
 pub struct FFmpegDecoder {
+    pending: VecDeque<ffmpeg::Packet>,
     input: DecoderInput,
     // Declared before `hw_device` so the codec context, whose get_format
     // callback writes to the device's fallback flag, is freed first.
@@ -285,6 +305,37 @@ pub struct FFmpegDecoder {
     stream_index: usize,
     hw_device: Option<HwDevice>,
     start_time: i64,
+    /// Linux: reports a VA-API or NVDEC session as live while the decoder and
+    /// device above can run driver code, so a crash in it is blamed on it at
+    /// the next launch. Declared last so it ends after both.
+    #[cfg(target_os = "linux")]
+    _hardware_session: Option<cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession>,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_hardware_decode_session(device: AVHWDeviceType) -> Option<&'static str> {
+    match device {
+        AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI => Some("vaapi_decode"),
+        AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA => Some("cuda_decode"),
+        _ => None,
+    }
+}
+
+/// Linux: a hardware decoder that crashed Cap decodes in software until the
+/// next app version.
+#[cfg(target_os = "linux")]
+fn linux_hardware_decode_allowed(device: AVHWDeviceType) -> bool {
+    let Some(name) = linux_hardware_decode_session(device) else {
+        return true;
+    };
+    let disabled = cap_enc_ffmpeg::hardware_crash::hardware_encoder_disabled(name);
+    if disabled {
+        info!(
+            decoder = name,
+            "Skipping hardware decoder disabled after it crashed Cap"
+        );
+    }
+    !disabled
 }
 
 enum DecoderInput {
@@ -399,11 +450,14 @@ impl FFmpegDecoder {
         if let Some(state) = crate::scripted::lookup(&path) {
             let demuxer = crate::scripted::Demuxer::new(state, hw_device_type.is_some());
             return Ok(FFmpegDecoder {
+                pending: VecDeque::new(),
                 decoder: demuxer.open_decoder()?,
                 start_time: demuxer.start_time(),
                 input: DecoderInput::Scripted(demuxer),
                 stream_index: 0,
                 hw_device: None,
+                #[cfg(target_os = "linux")]
+                _hardware_session: None,
             });
         }
 
@@ -500,6 +554,11 @@ impl FFmpegDecoder {
         let exceeds_hw_limits =
             width > hw_caps.max_width || height > hw_caps.max_height || !hw_caps.supports_hw_decode;
 
+        #[cfg(target_os = "linux")]
+        let hw_device_type = hw_device_type.filter(|device| linux_hardware_decode_allowed(*device));
+        #[cfg(target_os = "linux")]
+        let mut hardware_session = None;
+
         let (decoder, hw_device) = match hw_device_type {
             Some(_) if exceeds_hw_limits => {
                 warn!(
@@ -514,14 +573,30 @@ impl FFmpegDecoder {
                 if chroma_is_420(decoder.format(), parameters) == Some(false) {
                     info!("Video {width}x{height} has full chroma, using software decode");
                     return Ok(FFmpegDecoder {
+                        pending: VecDeque::new(),
                         decoder: open(true)?,
                         input,
                         stream_index,
                         hw_device: None,
                         start_time,
+                        #[cfg(target_os = "linux")]
+                        _hardware_session: None,
                     });
                 }
-                match decoder.try_use_hw_device(hw_device_type) {
+                #[cfg(target_os = "linux")]
+                {
+                    hardware_session = linux_hardware_decode_session(hw_device_type)
+                        .map(cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin);
+                }
+                #[cfg(target_os = "linux")]
+                let device = if hw_device_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI {
+                    use_vaapi_device(&mut decoder, &cap_enc_ffmpeg::vaapi_decode_render_nodes())
+                } else {
+                    decoder.try_use_hw_device(hw_device_type)
+                };
+                #[cfg(not(target_os = "linux"))]
+                let device = decoder.try_use_hw_device(hw_device_type);
+                match device {
                     Ok(device) => {
                         info!(
                             "Using hardware acceleration for {width}x{height} video (device: {:?})",
@@ -533,6 +608,10 @@ impl FFmpegDecoder {
                         warn!(
                             "Failed to enable hardware decoder: {error:?}, falling back to optimized software decode"
                         );
+                        #[cfg(target_os = "linux")]
+                        {
+                            hardware_session = None;
+                        }
                         (open(true)?, None)
                     }
                 }
@@ -541,35 +620,49 @@ impl FFmpegDecoder {
         };
 
         Ok(FFmpegDecoder {
+            pending: VecDeque::new(),
             input,
             decoder,
             stream_index,
             hw_device,
             start_time,
+            #[cfg(target_os = "linux")]
+            _hardware_session: hardware_session,
         })
     }
 
     pub fn reset(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
-        use ffmpeg::rescale;
         // avformat rounds the target to the stream's tick, so a request just
         // before a keyframe landed on that keyframe, past the request. The
         // reader decodes forward to the request from wherever the seek lands.
         const SEEK_MARGIN_US: i64 = 2_000;
-        let timestamp_us =
-            ((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US).max(0);
+        self.seek_us((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US)
+    }
+
+    pub fn retry_at_keyframe(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
+        self.seek_us((f64::from(requested_time) * 1_000_000.0).round() as i64)
+    }
+
+    fn seek_us(&mut self, timestamp_us: i64) -> Result<(), ffmpeg::Error> {
+        use ffmpeg::rescale;
+        let timestamp_us = timestamp_us.max(0);
         let position = rescale::Rescale::rescale(&timestamp_us, (1, 1_000_000), rescale::TIME_BASE);
 
+        self.pending.clear();
         self.decoder.flush();
         self.input.seek(position)
     }
 
     pub fn frames(&mut self) -> FramesIter<'_> {
         FramesIter {
+            pending: &mut self.pending,
             packets: self.input.packets(),
             decoder: &mut self.decoder,
             stream_index: self.stream_index,
             hw_device: self.hw_device.as_mut(),
             eof_sent: false,
+            first_packet: None,
+            cut: None,
         }
     }
 
@@ -598,14 +691,84 @@ impl FFmpegDecoder {
 unsafe impl Send for FFmpegDecoder {}
 
 pub struct FramesIter<'a> {
+    pending: &'a mut VecDeque<ffmpeg::Packet>,
     decoder: &'a mut avcodec::decoder::Video,
     packets: DecoderPackets<'a>,
     stream_index: usize,
     hw_device: Option<&'a mut HwDevice>,
     eof_sent: bool,
+    first_packet: Option<Option<i64>>,
+    cut: Option<(ffmpeg::Rational, f64)>,
 }
 
 impl FramesIter<'_> {
+    pub fn stop_before(&mut self, time_base: ffmpeg::Rational, end: f64) {
+        self.cut = Some((time_base, end));
+    }
+
+    fn next_video_packet(&mut self) -> Option<Result<ffmpeg::Packet, ffmpeg::Error>> {
+        if let Some(packet) = self.pending.pop_front() {
+            return Some(Ok(packet));
+        }
+        loop {
+            let (stream, packet) = match self.packets.next()? {
+                Ok(item) => item,
+                Err(error) => return Some(Err(error)),
+            };
+            if stream != self.stream_index {
+                continue;
+            }
+            let Some((base, end)) = self.cut else {
+                return Some(Ok(packet));
+            };
+            let outside = |ts: i64| {
+                ts as f64 * f64::from(base.numerator()) / f64::from(base.denominator()) >= end
+            };
+            if !packet.pts().is_some_and(outside) {
+                return Some(Ok(packet));
+            }
+            if packet.dts().is_some_and(outside) {
+                return None;
+            }
+            if packet.dts().is_none() {
+                return Some(Ok(packet));
+            }
+            // A future reference can precede an in-range B-frame in decode
+            // order. Keep that dependency until the decode clock passes the cut.
+            const MAX_REORDER_PACKETS: usize = 16;
+            let mut lookahead = VecDeque::new();
+            for next in &mut self.packets {
+                let (stream, next) = match next {
+                    Ok(item) => item,
+                    Err(error) => return Some(Err(error)),
+                };
+                if stream != self.stream_index {
+                    continue;
+                }
+                let (Some(pts), Some(dts)) = (next.pts(), next.dts()) else {
+                    return Some(Err(ffmpeg::Error::InvalidData));
+                };
+                if !outside(pts) {
+                    lookahead.push_back(next);
+                    *self.pending = lookahead;
+                    return Some(Ok(packet));
+                }
+                if outside(dts) {
+                    return None;
+                }
+                if lookahead.len() >= MAX_REORDER_PACKETS {
+                    return Some(Err(ffmpeg::Error::InvalidData));
+                }
+                lookahead.push_back(next);
+            }
+            return None;
+        }
+    }
+
+    pub fn opening_keyframe_pts(&self) -> Option<i64> {
+        self.first_packet.flatten()
+    }
+
     pub fn decoder(&self) -> &avcodec::decoder::Video {
         self.decoder
     }
@@ -628,6 +791,8 @@ impl<'a> Iterator for FramesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         #[cfg(feature = "scripted")]
         if let DecoderPackets::Scripted(demuxer) = &mut self.packets {
+            self.first_packet
+                .get_or_insert_with(|| demuxer.next_keyframe_pts());
             return demuxer.next_frame();
         }
 
@@ -653,7 +818,7 @@ impl<'a> Iterator for FramesIter<'a> {
 
             // Frame threads hold up to thread_count - 1 decoded frames; only
             // an end-of-stream signal drains them at the end of the input.
-            let (stream_index, packet) = match self.packets.next() {
+            let packet = match self.next_video_packet() {
                 Some(Ok(packet)) => packet,
                 Some(Err(error)) => return Some(Err(error)),
                 None if self.eof_sent => return None,
@@ -667,10 +832,12 @@ impl<'a> Iterator for FramesIter<'a> {
                 }
             };
 
-            if stream_index != self.stream_index {
-                continue;
-            };
-
+            // Never promote a later keyframe to the start after skipping a bad packet.
+            self.first_packet.get_or_insert_with(|| {
+                packet
+                    .pts()
+                    .filter(|_| packet.is_key() && !packet.is_corrupt())
+            });
             match self.decoder.send_packet(&packet) {
                 Ok(_) => {}
                 Err(ffmpeg::Error::Eof) => return None,
@@ -1208,5 +1375,216 @@ mod tests {
         let mut decoder = FFmpegDecoder::new(&path, None).unwrap();
         let frame = decoder.frames().next().unwrap().unwrap();
         assert_eq!((frame.width(), frame.height()), (width, height));
+    }
+
+    /// Linux: each case runs in a child copy of this test binary, since the
+    /// disabled list and the session observer are process-wide.
+    #[cfg(target_os = "linux")]
+    mod linux_crash_guard {
+        use super::*;
+
+        const CHILD: &str = "CAP_VIDEO_DECODE_CRASH_GUARD_CHILD";
+        const TEST: &str =
+            "ffmpeg::tests::linux_crash_guard::hardware_decode_sessions_follow_the_crash_guard";
+
+        fn observe(name: &str, active: bool) {
+            println!("session {name} {}", if active { "begin" } else { "end" });
+        }
+
+        fn child(kind: &str) {
+            // libtest has printed "test ... " with no newline yet.
+            println!();
+            cap_enc_ffmpeg::hardware_crash::set_hardware_encoder_observer(observe);
+            if kind.ends_with("-disabled") {
+                cap_enc_ffmpeg::hardware_crash::set_disabled_hardware_encoders(vec![
+                    "vaapi_decode".into(),
+                    "cuda_decode".into(),
+                ]);
+            }
+            let device = if kind.starts_with("cuda") {
+                AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA
+            } else {
+                AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("segments");
+            encode_segments(&source);
+            let mut decoder = FFmpegDecoder::new(&source, Some(device)).unwrap();
+            println!(
+                "opened hardware={} live={}",
+                decoder.is_hardware_accelerated(),
+                decoder._hardware_session.is_some()
+            );
+            let frames = decoder.frames().count();
+            println!("frames={frames}");
+            drop(decoder);
+            println!("dropped");
+        }
+
+        fn run(kind: &str) -> String {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, kind)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success(), "{kind}: {stdout}");
+            stdout
+        }
+
+        fn timeline(stdout: &str) -> Vec<String> {
+            stdout
+                .lines()
+                .filter_map(|line| {
+                    if line.starts_with("session ") || line == "dropped" {
+                        Some(line.to_owned())
+                    } else if line.starts_with("opened ") {
+                        Some("opened".to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+
+        #[test]
+        fn hardware_decode_sessions_follow_the_crash_guard() {
+            if let Ok(kind) = std::env::var(CHILD) {
+                child(&kind);
+                return;
+            }
+            for (kind, name) in [("vaapi", "vaapi_decode"), ("cuda", "cuda_decode")] {
+                let begin = format!("session {name} begin");
+                let end = format!("session {name} end");
+
+                // Allowed: the session is live before the device opens and
+                // until the decoder is gone; a device that does not open ends
+                // it at once and the decoder runs in software.
+                let allowed = run(kind);
+                println!("--- {kind}\n{allowed}");
+                assert!(allowed.contains("frames=120"), "{allowed}");
+                let expected = if allowed.contains("opened hardware=true live=true") {
+                    vec![
+                        begin.clone(),
+                        "opened".into(),
+                        end.clone(),
+                        "dropped".into(),
+                    ]
+                } else {
+                    assert!(
+                        allowed.contains("opened hardware=false live=false"),
+                        "{allowed}"
+                    );
+                    vec![
+                        begin.clone(),
+                        end.clone(),
+                        "opened".into(),
+                        "dropped".into(),
+                    ]
+                };
+                assert_eq!(timeline(&allowed), expected, "{allowed}");
+
+                // Disabled after a crash: software, and no session at all.
+                let disabled = run(&format!("{kind}-disabled"));
+                println!("--- {kind} disabled\n{disabled}");
+                assert!(disabled.contains("frames=120"), "{disabled}");
+                assert!(
+                    disabled.contains("opened hardware=false live=false"),
+                    "{disabled}"
+                );
+                assert_eq!(timeline(&disabled), ["opened", "dropped"], "{disabled}");
+            }
+        }
+    }
+
+    /// Y, U and V samples in that order, from a software (YUV420P) or a
+    /// VA-API (NV12) frame, so both decodes compare sample for sample.
+    #[cfg(target_os = "linux")]
+    fn yuv420_samples(frame: avframe::Video) -> (Option<i64>, Vec<u8>) {
+        let rows = |plane: usize, bytes: usize, height: u32| {
+            frame
+                .data(plane)
+                .chunks(frame.stride(plane))
+                .take(height as usize)
+                .flat_map(|row| row[..bytes].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let (width, height) = (frame.width(), frame.height());
+        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+        let mut samples = rows(0, width as usize, height);
+        match frame.format() {
+            avformat::Pixel::YUV420P => {
+                samples.extend(rows(1, chroma_width as usize, chroma_height));
+                samples.extend(rows(2, chroma_width as usize, chroma_height));
+            }
+            avformat::Pixel::NV12 => {
+                let chroma = rows(1, 2 * chroma_width as usize, chroma_height);
+                samples.extend(chroma.iter().step_by(2));
+                samples.extend(chroma.iter().skip(1).step_by(2));
+            }
+            format => panic!("unexpected decoded format {format:?}"),
+        }
+        (frame.timestamp().or_else(|| frame.pts()), samples)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn yuv420_frames(decoder: &mut FFmpegDecoder) -> Vec<(Option<i64>, Vec<u8>)> {
+        decoder
+            .frames()
+            .map(|frame| yuv420_samples(frame.unwrap()))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vaapi_request_decodes_the_same_frames_as_software() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
+        assert_eq!(expected.len(), 120);
+
+        let mut decoder =
+            FFmpegDecoder::new(&source, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)).unwrap();
+        // Hosts without a VA-API render node decode in software, as before.
+        if cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty() {
+            assert!(decoder.hw_device.is_none());
+        }
+        assert_eq!(yuv420_frames(&mut decoder), expected);
+        for time in [1.5, 0.0, 3.0] {
+            let mut reference = FFmpegDecoder::new(&source, None).unwrap();
+            reference.reset(time).unwrap();
+            decoder.reset(time).unwrap();
+            assert_eq!(yuv420_frames(&mut decoder), yuv420_frames(&mut reference));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vaapi_on_unusable_nodes_leaves_the_decoder_in_software() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
+
+        // Paths that are never a usable render node: a device that is not a
+        // GPU, a plain file and a missing path. libva fails on each.
+        let not_a_node = directory.path().join("renderD128");
+        std::fs::write(&not_a_node, b"").unwrap();
+        let nodes = [
+            PathBuf::from("/dev/null"),
+            not_a_node,
+            PathBuf::from("/nonexistent/renderD128"),
+        ];
+
+        let mut decoder = FFmpegDecoder::new(&source, None).unwrap();
+        assert!(use_vaapi_device(&mut decoder.decoder, &nodes).is_err());
+        assert!(use_vaapi_device(&mut decoder.decoder, &[]).is_err());
+        let context = unsafe { &*decoder.decoder.as_ptr() };
+        assert!(context.hw_device_ctx.is_null());
+        // A device that opened would have installed its get_format flag.
+        assert!(context.opaque.is_null());
+        assert!(!decoder.is_hardware_accelerated());
+        assert_eq!(yuv420_frames(&mut decoder), expected);
     }
 }

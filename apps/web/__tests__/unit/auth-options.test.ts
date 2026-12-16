@@ -39,6 +39,9 @@ const mocks = vi.hoisted(() => ({
 	disposableSignup: vi.fn<(email: string) => Promise<boolean>>(
 		async () => false,
 	),
+	recordProvenEmail: vi.fn<(...args: unknown[]) => Promise<boolean>>(
+		async () => true,
+	),
 }));
 
 const env = vi.hoisted(() => ({
@@ -84,6 +87,10 @@ vi.mock("../../../../packages/database/auth/drizzle-adapter", () => ({
 
 vi.mock("../../../../packages/database/auth/disposable-signup", () => ({
 	isDisposableEmailSignup: mocks.disposableSignup,
+}));
+
+vi.mock("../../../../packages/database/auth/proven-email", () => ({
+	recordProvenEmail: mocks.recordProvenEmail,
 }));
 
 const WORKOS_ACCOUNT: Account = {
@@ -849,4 +856,95 @@ describe("authOptions", () => {
 			}
 		},
 	);
+});
+
+describe("proven email on sign-in", () => {
+	const signInEvent = (options: NextAuthOptions) => {
+		const event = options.events?.signIn;
+		if (!event) throw new Error("The signIn event is missing");
+		return event;
+	};
+
+	beforeEach(() => {
+		mocks.recordProvenEmail.mockReset();
+		mocks.recordProvenEmail.mockResolvedValue(true);
+		mocks.validate.mockReset();
+	});
+
+	it("hands the provider, its profile and its ID token to the recorder", async () => {
+		const profile = { id: "google-sub", email: "alex@company.example" };
+		await signInEvent(authOptions())({
+			user: AUTHENTICATED_USER,
+			account: {
+				...WORKOS_ACCOUNT,
+				provider: "google",
+				id_token: "header.claims.signature",
+			},
+			profile,
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith("authenticated-user", {
+			provider: "google",
+			profile,
+			idToken: "header.claims.signature",
+			oneTapEmail: undefined,
+			ssoEmail: null,
+		});
+	});
+
+	it("passes the One Tap token email from the authorized user", async () => {
+		await signInEvent(authOptions())({
+			user: { ...AUTHENTICATED_USER, provenEmail: "alex@company.example" },
+			account: {
+				provider: "google-one-tap",
+				providerAccountId: "authenticated-user",
+				type: "credentials",
+			},
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith(
+			"authenticated-user",
+			expect.objectContaining({
+				provider: "google-one-tap",
+				oneTapEmail: "alex@company.example",
+			}),
+		);
+	});
+
+	it("uses the validated SSO identity, not the raw profile", async () => {
+		mocks.validate.mockResolvedValue(IDENTITY);
+		const options = authOptions(CONTEXT);
+		await callbacksFor(options).signIn({
+			user: AUTHENTICATED_USER,
+			account: WORKOS_ACCOUNT,
+			profile: PROFILE,
+		});
+		await signInEvent(options)({
+			user: AUTHENTICATED_USER,
+			account: WORKOS_ACCOUNT,
+			profile: { ...PROFILE, email: "someone@elsewhere.example" },
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith(
+			"authenticated-user",
+			expect.objectContaining({
+				provider: "workos",
+				ssoEmail: IDENTITY.email,
+			}),
+		);
+	});
+
+	it("never fails a sign-in when recording fails", async () => {
+		mocks.recordProvenEmail.mockRejectedValue(new Error("db down"));
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		await expect(
+			signInEvent(authOptions())({
+				user: AUTHENTICATED_USER,
+				account: { ...WORKOS_ACCOUNT, provider: "google" },
+				profile: { email: "alex@company.example", email_verified: true },
+				isNewUser: false,
+			} as never),
+		).resolves.toBeUndefined();
+		error.mockRestore();
+	});
 });

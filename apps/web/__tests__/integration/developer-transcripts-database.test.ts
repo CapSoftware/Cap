@@ -98,7 +98,9 @@ const { claimTranscriptRun, failTranscriptRun } = await import(
 const { completeDeveloperVideoUpload, createDeveloperVideoUpload } =
 	await import("@/lib/developer-video-upload");
 const { getSpeechUsage } = await import("@/lib/developer-transcript-usage");
-const { transcriptUploadExpiry } = await import("@/lib/developer-transcripts");
+const { transcriptUploadExpiry, withCaptionsWritten } = await import(
+	"@/lib/developer-transcripts"
+);
 const { availableBalance } = await import("@/lib/infra-balance");
 const { disputedSince, readStandingAccount } = await import(
 	"@/lib/infra-standing"
@@ -1374,9 +1376,11 @@ describe.skipIf(!databaseUrl)("developer transcripts database", () => {
 				.insert(developerTranscripts)
 				.values(filler.slice(offset, offset + 500));
 		}
-		await makeCaptionSource(appId, videoId, "older english words");
-		await makeCaptionSource(appId, videoId, "newer english words");
+		const written = { metadata: withCaptionsWritten(null, new Date()) };
+		await makeCaptionSource(appId, videoId, "older english words", written);
+		await makeCaptionSource(appId, videoId, "newer english words", written);
 		await makeCaptionSource(appId, videoId, "deutsche worte hier", {
+			...written,
 			language: "de",
 		});
 		await makeCaptionSource(appId, videoId, "", {
