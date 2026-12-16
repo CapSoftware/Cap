@@ -18,7 +18,9 @@ const mocks = vi.hoisted(() => ({
 	nextETag: 0,
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
-	cacheWriteFailure: null as "before" | "after" | null,
+	cacheFailuresLeft: 0,
+	cacheWrites: 0,
+	loseCacheResponse: false,
 	heldMarkerReads: 0,
 	beforeMarkerRead: null as (() => void) | null,
 	claimWrites: 0,
@@ -95,11 +97,13 @@ vi.mock("@cap/web-backend", () => ({
 						}),
 					putObject: (key: string, body: string) =>
 						Effect.suspend(() => {
-							if (mocks.cacheWriteFailure === "before") {
+							mocks.cacheWrites += 1;
+							if (mocks.cacheFailuresLeft > 0) {
+								mocks.cacheFailuresLeft -= 1;
 								return Effect.fail(new Error("Cache unavailable"));
 							}
 							store(key, body);
-							return mocks.cacheWriteFailure === "after"
+							return mocks.loseCacheResponse
 								? Effect.fail(new Error("Cache response lost"))
 								: Effect.void;
 						}),
@@ -231,7 +235,9 @@ beforeEach(() => {
 	store(sourceKey, source);
 	mocks.provider = "s3";
 	mocks.conditionalWritesSupported = true;
-	mocks.cacheWriteFailure = null;
+	mocks.cacheFailuresLeft = 0;
+	mocks.cacheWrites = 0;
+	mocks.loseCacheResponse = false;
 	mocks.generateText.mockReset();
 	mocks.isRateLimited.mockClear();
 });
@@ -297,13 +303,33 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(markerKeys()).toEqual([]);
 	});
 
+	it.each([1, 2])(
+		"retries the same captions after %i failed saves",
+		async (failures) => {
+			mocks.cacheFailuresLeft = failures;
+			succeed();
+			const translateTranscript = await loadAction();
+			const first = await translateTranscript(videoId, "ja");
+			expect(first.success).toBe(true);
+			expect(mocks.cacheWrites).toBe(failures + 1);
+			expect(markerKeys()).toEqual([]);
+			const otherInstance = await loadAction();
+			await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+				success: true,
+				translatedVtt: first.translatedVtt,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+		},
+	);
+
 	it("backs off after a cache failure without discarding the generated captions", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
-		mocks.cacheWriteFailure = "before";
+		mocks.cacheFailuresLeft = 10;
 		succeed();
 		const translateTranscript = await loadAction();
 		const first = await translateTranscript(videoId, "ja");
 		expect(first.success).toBe(true);
+		expect(mocks.cacheWrites).toBe(3);
 		expect(first.translatedVtt).toContain("ja Original line 0");
 
 		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
@@ -316,7 +342,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
 
 		vi.setSystemTime(Date.now() + 11 * 60 * 1000);
-		mocks.cacheWriteFailure = null;
+		mocks.cacheFailuresLeft = 0;
 		await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
 			success: true,
 		});
@@ -325,7 +351,7 @@ describe("translateTranscript runs one translation pass per video and language",
 	});
 
 	it("serves a cache write that landed even if its response failed", async () => {
-		mocks.cacheWriteFailure = "after";
+		mocks.loseCacheResponse = true;
 		succeed();
 		const translateTranscript = await loadAction();
 		const first = await translateTranscript(videoId, "ja");

@@ -6,7 +6,7 @@ import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
 import { Policy, type Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
-import { Effect, Exit, Option } from "effect";
+import { Effect, Exit, Option, Schedule } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -391,7 +391,13 @@ async function cacheTranslation(
 			.putObject(translation.translatedKey, cacheBody, {
 				contentType: "text/vtt",
 			})
-			.pipe(runPromise);
+			.pipe(
+				Effect.retry({
+					times: 2,
+					schedule: Schedule.exponential("100 millis"),
+				}),
+				runPromise,
+			);
 		return true;
 	} catch (error) {
 		console.error("[translateTranscript] Failed to cache translation:", error);
