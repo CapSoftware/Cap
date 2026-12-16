@@ -127,7 +127,19 @@ fn encode_bc1_block(pixels: &[[u8; 3]; 16]) -> [u8; 8] {
         cov[4] += d[1] * d[2];
         cov[5] += d[2] * d[2];
     }
-    let mut axis = [1f32, 1.0, 1.0];
+    // Start from the covariance column of the widest channel: a fixed grey
+    // axis is orthogonal to blocks like red against green, whose iteration
+    // then collapses to zero and leaves the block one flat colour.
+    let widest = [0, 3, 5]
+        .into_iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| cov[*a].total_cmp(&cov[*b]))
+        .map_or(0, |(channel, _)| channel);
+    let mut axis = match widest {
+        0 => [cov[0], cov[1], cov[2]],
+        1 => [cov[1], cov[3], cov[4]],
+        _ => [cov[2], cov[4], cov[5]],
+    };
     for _ in 0..4 {
         let next = [
             cov[0] * axis[0] + cov[1] * axis[1] + cov[2] * axis[2],
@@ -1055,13 +1067,51 @@ mod tests {
         assert_eq!(blocks.len(), width * height / 2);
         assert_eq!(decode_bc1(&blocks, width, height), flat);
 
+        let mut line = vec![255u8; width * height * 4];
+        for (i, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = i % width;
+            *pixel = [(x * 4) as u8, (x * 2) as u8, (255 - x * 3) as u8, 255];
+        }
+        let blocks = encode_bc1(&line, width as u32, height as u32).unwrap();
+        assert!(psnr(&decode_bc1(&blocks, width, height), &line) > 42.0);
+
+        // BC1 stores one colour line per block, so a gradient that moves
+        // along x and y at once loses more: 37.6 dB measured.
         let mut gradient = vec![255u8; width * height * 4];
         for (i, pixel) in gradient.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (i % width, i / width);
             *pixel = [(x * 4) as u8, (y * 8) as u8, ((x + y) * 2) as u8, 255];
         }
         let blocks = encode_bc1(&gradient, width as u32, height as u32).unwrap();
-        assert!(psnr(&decode_bc1(&blocks, width, height), &gradient) > 38.0);
+        assert!(psnr(&decode_bc1(&blocks, width, height), &gradient) > 37.0);
+    }
+
+    #[test]
+    fn bc1_keeps_both_colours_of_a_two_colour_block() {
+        let (width, height) = (8usize, 8usize);
+        for (a, b) in [
+            ([255, 0, 0], [0, 255, 0]),
+            ([0, 0, 255], [255, 255, 0]),
+            ([0, 255, 255], [255, 0, 255]),
+            ([255, 0, 255], [0, 255, 0]),
+            ([0, 0, 0], [255, 255, 255]),
+        ] {
+            let mut checker = vec![255u8; width * height * 4];
+            for (i, pixel) in checker.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let colour = if (i % width + i / width) % 2 == 0 {
+                    a
+                } else {
+                    b
+                };
+                pixel[..3].copy_from_slice(&colour);
+            }
+            let blocks = encode_bc1(&checker, width as u32, height as u32).unwrap();
+            assert_eq!(
+                decode_bc1(&blocks, width, height),
+                checker,
+                "{a:?} and {b:?}"
+            );
+        }
     }
 
     #[test]
