@@ -13,8 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Frames a standby keeps while it waits.
-pub const RING_DEPTH: usize = 3;
+/// Frames a standby keeps while it waits. Enough to cover `STALL_AFTER` of
+/// typical screen changes, so a frozen active helper loses nothing.
+pub const RING_DEPTH: usize = 6;
+/// The active helper counts as frozen once the standby holds a frame this
+/// much newer than anything the active sent. Both helpers watch the same
+/// target, so a still screen (no frames from either) never trips it.
+pub const STALL_AFTER: Duration = Duration::from_millis(150);
 /// How often a helper reports in when it has nothing else to send.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
 /// A helper silent for this long is treated as frozen and killed.
@@ -34,6 +39,9 @@ pub enum HelperMessage {
     /// A frame in transport slot `slot`, stamped on the shared capture clock.
     Frame { seq: u64, timestamp_ns: u64, slot: u32 },
     Heartbeat,
+    /// Standby only: the timestamp of the newest frame it holds, sent for
+    /// every frame it keeps so the pipeline can spot a frozen active helper.
+    Latest { timestamp_ns: u64 },
     Failed(String),
     Ended,
 }
@@ -150,6 +158,17 @@ impl<F> Ring<F> {
 
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+}
+
+/// Whether the active helper looks frozen: the standby has a frame more
+/// than `STALL_AFTER` newer than the last frame the active delivered.
+pub fn active_stalled(active_last_ns: Option<u64>, standby_latest_ns: Option<u64>) -> bool {
+    match (active_last_ns, standby_latest_ns) {
+        (Some(active), Some(standby)) => {
+            standby.saturating_sub(active) > STALL_AFTER.as_nanos() as u64
+        }
+        _ => false,
     }
 }
 
@@ -284,16 +303,27 @@ mod tests {
     #[test]
     fn ring_keeps_newest_and_drains_only_newer_frames() {
         let mut ring = Ring::default();
-        assert_eq!(ring.push(1, "a"), None);
-        assert_eq!(ring.push(2, "b"), None);
-        assert_eq!(ring.push(3, "c"), None);
-        assert_eq!(ring.push(4, "d"), Some("a"));
-        let (send, drop) = ring.drain_after(Some(2));
-        assert_eq!(send, vec![(3, "c"), (4, "d")]);
-        assert_eq!(drop, vec!["b"]);
+        for t in 0..RING_DEPTH as u64 {
+            assert_eq!(ring.push(t, t), None);
+        }
+        assert_eq!(ring.push(RING_DEPTH as u64, RING_DEPTH as u64), Some(0));
+        let cut = RING_DEPTH as u64 - 2;
+        let (send, drop) = ring.drain_after(Some(cut));
+        assert_eq!(send, vec![(cut + 1, cut + 1), (cut + 2, cut + 2)]);
+        assert_eq!(drop, (1..=cut).collect::<Vec<_>>());
         assert!(ring.is_empty());
-        ring.push(5, "e");
-        assert_eq!(ring.drain_after(None).0, vec![(5, "e")]);
+        ring.push(50, 50);
+        assert_eq!(ring.drain_after(None).0, vec![(50, 50)]);
+    }
+
+    #[test]
+    fn stall_needs_a_standby_frame_well_past_the_active() {
+        let step = STALL_AFTER.as_nanos() as u64;
+        assert!(!active_stalled(None, Some(10 * step)));
+        assert!(!active_stalled(Some(step), None));
+        assert!(!active_stalled(Some(step), Some(2 * step)));
+        assert!(active_stalled(Some(step), Some(2 * step + 1)));
+        assert!(!active_stalled(Some(5 * step), Some(step)));
     }
 
     #[test]
