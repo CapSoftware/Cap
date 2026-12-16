@@ -16,8 +16,8 @@ use crate::{
     output_pipeline::{self, StallSendOutcome, send_with_stall_budget_futures},
     sources::screen_capture::{self, CropBounds, X11InputConfig},
     standby::{
-        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
-        Supervisor, Watchdog, active_stalled,
+        self, Decision, Gate, HelperMessage, PipelineMessage, RING_DEPTH, Ring, Supervisor,
+        Watchdog, active_stalled,
     },
 };
 use anyhow::{Context as _, anyhow, bail};
@@ -946,7 +946,7 @@ impl HelperLoop<'_> {
         stop: &CancellationToken,
     ) -> anyhow::Result<()> {
         loop {
-            match events.recv_timeout(HEARTBEAT_INTERVAL) {
+            match events.recv_timeout(PROOF_OF_LIFE) {
                 Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
@@ -969,7 +969,7 @@ impl HelperLoop<'_> {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if self.last_sent.elapsed() >= HEARTBEAT_INTERVAL {
+            if self.last_sent.elapsed() >= PROOF_OF_LIFE {
                 self.send(&HelperMessage::Heartbeat)?;
             }
         }
@@ -1167,6 +1167,7 @@ struct Helper {
     spoke: bool,
     /// The newest frame a standby holds.
     latest_ns: Option<u64>,
+    last_message: Instant,
     ready: bool,
     spawned: Instant,
 }
@@ -1272,6 +1273,12 @@ pub(crate) struct Protected {
 
 /// A helper that never says anything for this long did not start.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Linux helpers report in this often, well inside `HEARTBEAT_INTERVAL`.
+/// Some compositors (KWin) deliver an idle screen's frames to one stream and
+/// not the other, so a standby frame newer than the active's is not enough to
+/// call the active frozen: it must also have gone silent.
+const PROOF_OF_LIFE: Duration = Duration::from_millis(50);
+const SILENT_AFTER: Duration = Duration::from_millis(100);
 
 impl Protected {
     fn spawn(&mut self) -> anyhow::Result<Helper> {
@@ -1392,6 +1399,7 @@ impl Protected {
             dog: Watchdog::new(now),
             spoke: false,
             latest_ns: None,
+            last_message: now,
             ready: false,
             spawned: now,
         };
@@ -1521,6 +1529,7 @@ pub(crate) fn run(
                     continue;
                 };
                 helper.dog.seen(now);
+                helper.last_message = now;
                 helper.spoke = true;
                 if is_active {
                     first_spoke = true;
@@ -1652,7 +1661,23 @@ pub(crate) fn run(
             && !lost_standby
             && helper.ready
             && active_stalled(protected.gate.last(), helper.latest_ns)
+            && active
+                .as_ref()
+                .is_some_and(|active| active.last_message.elapsed() >= SILENT_AFTER)
         {
+            let mono = mono_now_ns();
+            let age = |ns: Option<u64>| ns.map(|ns| mono.saturating_sub(ns) as f64 / 1e6);
+            tracing::warn!(
+                "Capture helper stall: active newest frame {:?} ms old, standby newest {:?} ms old, active last message {:?} ms ago, active held {}",
+                age(protected.gate.last()),
+                age(helper.latest_ns),
+                active
+                    .as_ref()
+                    .map(|a| a.last_message.elapsed().as_secs_f64() * 1e3),
+                active
+                    .as_ref()
+                    .map_or(0, |a| a.link.held.load(Ordering::Acquire)),
+            );
             lost_active = Some("stalled");
         }
 
