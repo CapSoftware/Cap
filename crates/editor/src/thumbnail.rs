@@ -320,20 +320,22 @@ impl EditorInstance {
             .cursor_timelines
             .cached(&media.hover_changes, &project.cursor)
             .unwrap_or_else(|| {
-                Arc::new(if thumbnail_uses_windowed_cursor(&project, source_time) {
-                    PrecomputedCursorTimeline::from_project_until(
-                        &media.cursor,
-                        &media.hover_changes.times_ms(),
-                        &project,
-                        frames.recording_time.max(0.0),
-                    )
-                } else {
-                    PrecomputedCursorTimeline::from_project(
-                        &media.cursor,
-                        &media.hover_changes.times_ms(),
-                        &project,
-                    )
-                })
+                Arc::new(
+                    if thumbnail_uses_windowed_cursor(&project, frames.recording_time) {
+                        PrecomputedCursorTimeline::from_project_until(
+                            &media.cursor,
+                            &media.hover_changes.times_ms(),
+                            &project,
+                            frames.recording_time.max(0.0),
+                        )
+                    } else {
+                        PrecomputedCursorTimeline::from_project(
+                            &media.cursor,
+                            &media.hover_changes.times_ms(),
+                            &project,
+                        )
+                    },
+                )
             });
         let uniforms = ProjectUniforms::new_with_precomputed_cursor(
             &self.render_constants,
@@ -450,10 +452,10 @@ fn save_thumbnail_with_source(
     Ok(true)
 }
 
-fn thumbnail_uses_windowed_cursor(project: &ProjectConfiguration, source_time: f64) -> bool {
-    // Trailing follow plans against upcoming anchors, so a trimmed first clip
-    // needs the full timeline to match playback and export.
-    project.cursor.follow != cap_project::CursorFollow::Trailing || source_time <= 0.0
+fn thumbnail_uses_windowed_cursor(project: &ProjectConfiguration, recording_time: f32) -> bool {
+    // Trailing follow plans against upcoming anchors, so a non-zero recording
+    // time (trimmed or offset first frame) needs the full timeline horizon.
+    project.cursor.follow != cap_project::CursorFollow::Trailing || recording_time <= 0.0
 }
 
 #[cfg(test)]
