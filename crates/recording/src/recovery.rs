@@ -1859,10 +1859,11 @@ impl RecoveryManager {
                 "Recording metadata changed".into(),
             ));
         }
-        let requested_validation =
-            purpose.video_validation(current.studio_meta().map(|studio| studio.status()));
+        let status = current.studio_meta().map(|studio| studio.status());
+        let requested_validation = purpose.video_validation(status.clone());
         let deep_audit = deep_audit_replaces_full_validation(
             purpose,
+            status,
             requested_validation,
             recording_media_bytes(recording),
         );
@@ -5594,11 +5595,13 @@ const DEEP_AUDIT_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
 
 fn deep_audit_replaces_full_validation(
     purpose: RecoveryPurpose,
+    status: Option<StudioRecordingStatus>,
     requested: VideoValidation,
     media_bytes: u64,
 ) -> bool {
     requested == VideoValidation::Full
         && matches!(purpose, RecoveryPurpose::Finalize)
+        && !matches!(status, Some(StudioRecordingStatus::InProgress))
         && media_bytes > DEEP_AUDIT_MEDIA_BYTES
 }
 
@@ -9989,16 +9992,25 @@ mod tests {
         let large = DEEP_AUDIT_MEDIA_BYTES + 1;
         assert!(!deep_audit_replaces_full_validation(
             RecoveryPurpose::Recover,
-            VideoValidation::Full,
-            large,
-        ));
-        assert!(deep_audit_replaces_full_validation(
-            RecoveryPurpose::Finalize,
+            Some(StudioRecordingStatus::InProgress),
             VideoValidation::Full,
             large,
         ));
         assert!(!deep_audit_replaces_full_validation(
             RecoveryPurpose::Finalize,
+            Some(StudioRecordingStatus::InProgress),
+            VideoValidation::Full,
+            large,
+        ));
+        assert!(deep_audit_replaces_full_validation(
+            RecoveryPurpose::Finalize,
+            Some(StudioRecordingStatus::Complete),
+            VideoValidation::Full,
+            large,
+        ));
+        assert!(!deep_audit_replaces_full_validation(
+            RecoveryPurpose::Finalize,
+            Some(StudioRecordingStatus::Complete),
             VideoValidation::Bounded,
             large,
         ));
