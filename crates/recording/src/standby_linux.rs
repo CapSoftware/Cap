@@ -759,6 +759,14 @@ enum HelperEvent {
 }
 
 fn helper_main() -> anyhow::Result<()> {
+    // Capture allocates a frame-sized buffer for every frame. Keep freed
+    // buffers in the heap for reuse instead of mapping and zeroing fresh
+    // pages each time. This process only captures, so the cap is harmless.
+    // SAFETY: mallopt only changes allocator tuning.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 512 << 20);
+    }
     let spec: HelperSpec =
         serde_json::from_str(&std::env::var(SPEC_ENV).context("missing helper spec")?)
             .context("read helper spec")?;
@@ -909,6 +917,15 @@ fn helper_main() -> anyhow::Result<()> {
     }
     drop(events_tx);
 
+    let last_sent = Arc::new(AtomicU64::new(mono_now_ns()));
+    let write_lock = Arc::new(Mutex::new(()));
+    spawn_heartbeats(
+        control.try_clone()?,
+        write_lock.clone(),
+        last_sent.clone(),
+        liveness,
+        stop.clone(),
+    )?;
     let mut helper = HelperLoop {
         socket: &control,
         rings: HashMap::new(),
@@ -917,11 +934,11 @@ fn helper_main() -> anyhow::Result<()> {
         active: false,
         active_flag: active,
         seq: 0,
-        last_sent: Instant::now(),
+        last_sent,
+        write_lock,
         generation: 0,
         no_slot: 0,
         kept_frames: 0,
-        liveness,
     };
     helper.send(&HelperMessage::Heartbeat)?;
     let result = helper.run(&events, &stop);
@@ -937,28 +954,29 @@ struct HelperLoop<'a> {
     active: bool,
     active_flag: Arc<AtomicBool>,
     seq: u64,
-    last_sent: Instant,
+    /// When anything last went to the recording (monotonic ns), shared with
+    /// the heartbeat thread.
+    last_sent: Arc<AtomicU64>,
+    /// One message at a time on the socket.
+    write_lock: Arc<Mutex<()>>,
     generation: u32,
     no_slot: u64,
     kept_frames: u64,
-    liveness: Arc<AtomicU64>,
 }
 
 impl HelperLoop<'_> {
-    /// Whether the capture side stamped its liveness recently (or has not
-    /// started yet).
-    fn capture_alive(&self) -> bool {
-        let tick = self.liveness.load(Ordering::Acquire);
-        tick == 0 || mono_now_ns().saturating_sub(tick) < 2 * HEARTBEAT_INTERVAL.as_nanos() as u64
+    fn send(&mut self, message: &HelperMessage) -> anyhow::Result<()> {
+        self.send_with_fd(message, None)
     }
 
-    fn send(&mut self, message: &HelperMessage) -> anyhow::Result<()> {
+    fn send_with_fd(&mut self, message: &HelperMessage, fd: Option<RawFd>) -> anyhow::Result<()> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut writer = FdWriter {
             socket: self.socket,
-            pending: None,
+            pending: fd,
         };
         standby::write_message(&mut writer, message).context("write to the recording")?;
-        self.last_sent = Instant::now();
+        self.last_sent.store(mono_now_ns(), Ordering::Release);
         Ok(())
     }
 
@@ -991,9 +1009,6 @@ impl HelperLoop<'_> {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if self.last_sent.elapsed() >= HEARTBEAT_INTERVAL && self.capture_alive() {
-                self.send(&HelperMessage::Heartbeat)?;
-            }
         }
     }
 
@@ -1011,20 +1026,15 @@ impl HelperLoop<'_> {
         let first = self.current.is_none();
         self.current = Some(generation);
         // Frames kept from an older layout stay valid in their own ring.
-        let mut writer = FdWriter {
-            socket: self.socket,
-            pending: Some(fd),
-        };
-        standby::write_message(
-            &mut writer,
+        self.send_with_fd(
             &HelperMessage::Hello {
                 pid: std::process::id(),
                 width: frame.width(),
                 height: frame.height(),
             },
+            Some(fd),
         )
         .context("send the capture ring")?;
-        self.last_sent = Instant::now();
         if first {
             self.send(&HelperMessage::Ready)?;
         }
@@ -1101,6 +1111,41 @@ impl HelperLoop<'_> {
             }
         }
     }
+}
+
+/// Reports in every `HEARTBEAT_INTERVAL` when nothing else went out, from
+/// its own thread so copying a frame never delays it, and only while the
+/// capture side stamps `liveness`: a stuck capture goes quiet.
+fn spawn_heartbeats(
+    socket: UnixStream,
+    write_lock: Arc<Mutex<()>>,
+    last_sent: Arc<AtomicU64>,
+    liveness: Arc<AtomicU64>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    let interval = HEARTBEAT_INTERVAL.as_nanos() as u64;
+    std::thread::Builder::new()
+        .name("helper-heartbeat".into())
+        .spawn(move || {
+            let mut socket = socket;
+            while !stop.is_cancelled() {
+                std::thread::sleep(HEARTBEAT_INTERVAL / 4);
+                let now = mono_now_ns();
+                let tick = liveness.load(Ordering::Acquire);
+                let capture_alive = tick == 0 || now.saturating_sub(tick) < 2 * interval;
+                if !capture_alive
+                    || now.saturating_sub(last_sent.load(Ordering::Acquire)) < interval
+                {
+                    continue;
+                }
+                let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if standby::write_message(&mut socket, &HelperMessage::Heartbeat).is_err() {
+                    return;
+                }
+                last_sent.store(mono_now_ns(), Ordering::Release);
+            }
+        })?;
+    Ok(())
 }
 
 fn spawn_cursor_forwarder(
