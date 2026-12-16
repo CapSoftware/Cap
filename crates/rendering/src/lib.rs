@@ -1257,6 +1257,29 @@ fn timeline_frame_range(
     timeline_tail_clip(project, time).map(|clip| (None, clip))
 }
 
+fn active_timeline_segment_index(project: &ProjectConfiguration, time: f64) -> Option<usize> {
+    let timeline = project.timeline.as_ref()?;
+    let source = match timeline.get_frame_mapping(time)? {
+        TimelineFrameMapping::Single { source, .. } | TimelineFrameMapping::Hold { source, .. } => {
+            source
+        }
+        TimelineFrameMapping::Transition { incoming, .. } => incoming,
+    };
+    Some(source.segment_index)
+}
+
+fn clip_span_fingerprint(
+    clip_index: usize,
+    timeline_segment: Option<usize>,
+    base: frame_spans::Fingerprint,
+) -> frame_spans::Fingerprint {
+    let mut hasher = frame_spans::FingerprintHasher::new();
+    hasher.write_u64(clip_index as u64);
+    hasher.write_u64(timeline_segment.map_or(u64::MAX, |index| index as u64));
+    base.write_to(&mut hasher);
+    hasher.finish()
+}
+
 fn validate_timeline(
     project: &ProjectConfiguration,
     available: usize,
@@ -1577,6 +1600,7 @@ pub async fn render_video_to_channel(
         else {
             break;
         };
+        let segment_index = active_timeline_segment_index(project, frame_time);
 
         let clip_config = project
             .clips
@@ -1718,10 +1742,14 @@ pub async fn render_video_to_channel(
             let spans_enabled = frame_spans::enabled();
             let defer_prepared_layers = spans_enabled && uniforms.has_prepared_dynamic_layers();
             let span_key = spans_enabled.then(|| frame_spans::FrameSpanKey {
-                fingerprint: uniforms.frame_span_fingerprint(
-                    &segment_frames,
-                    &render_segment.cursor,
-                    render_segment.render_display,
+                fingerprint: clip_span_fingerprint(
+                    segment_clip_index,
+                    segment_index,
+                    uniforms.frame_span_fingerprint(
+                        &segment_frames,
+                        &render_segment.cursor,
+                        render_segment.render_display,
+                    ),
                 ),
                 render_display: render_segment.render_display,
                 screen_frame: segment_frames.screen_frame.clone(),
@@ -2323,6 +2351,7 @@ async fn render_video_to_channel_nv12_impl(
         else {
             break;
         };
+        let segment_index = active_timeline_segment_index(project, frame_time);
 
         let clip_config = project
             .clips
@@ -2476,10 +2505,14 @@ async fn render_video_to_channel_nv12_impl(
             let defer_prepared_layers =
                 span_optimizations && uniforms.has_prepared_dynamic_layers();
             let span_key = span_optimizations.then(|| frame_spans::FrameSpanKey {
-                fingerprint: uniforms.frame_span_fingerprint(
-                    &segment_frames,
-                    &render_segment.cursor,
-                    render_segment.render_display,
+                fingerprint: clip_span_fingerprint(
+                    segment_clip_index,
+                    segment_index,
+                    uniforms.frame_span_fingerprint(
+                        &segment_frames,
+                        &render_segment.cursor,
+                        render_segment.render_display,
+                    ),
                 ),
                 render_display: render_segment.render_display,
                 screen_frame: segment_frames.screen_frame.clone(),
@@ -8057,6 +8090,27 @@ pub struct FrameRenderStageTimings {
 mod style_image_tests {
     use super::*;
     use cap_project::{BackgroundSource, ImageSegment, StyleOverrides, StyleSegment};
+
+    #[test]
+    fn frame_span_fingerprint_changes_when_active_clip_changes() {
+        let base = crate::frame_spans::Fingerprint(0x1234);
+        assert_eq!(
+            clip_span_fingerprint(0, Some(0), base),
+            clip_span_fingerprint(0, Some(0), base)
+        );
+        assert_ne!(
+            clip_span_fingerprint(0, Some(0), base),
+            clip_span_fingerprint(0, Some(1), base)
+        );
+        assert_ne!(
+            clip_span_fingerprint(0, Some(0), base),
+            clip_span_fingerprint(1, Some(0), base)
+        );
+        assert_ne!(
+            clip_span_fingerprint(0, Some(0), base),
+            clip_span_fingerprint(0, None, base)
+        );
+    }
 
     #[test]
     fn timeline_tail_starts_after_holds_and_stops_at_the_last_overlay() {
