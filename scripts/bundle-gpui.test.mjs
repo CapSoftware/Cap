@@ -441,7 +441,7 @@ test("the capture helper bundle loads Cap.app's frameworks and has its own ident
 	]);
 	const plist = captureHelperInfoPlist("1.2.3");
 	assert.match(plist, /<string>so\.cap\.desktop\.capture-helper<\/string>/);
-	assert.match(plist, /<key>CFBundleExecutable<\/key>\n\t<string>Cap<\/string>/);
+	assert.match(plist, /<key>CFBundleExecutable<\/key>\n\t<string>cap-capture-helper<\/string>/);
 	assert.match(plist, /<key>CFBundleVersion<\/key>\n\t<string>1\.2\.3<\/string>/);
 	assert.doesNotMatch(gpuiConfig.identifier, /capture-helper/);
 	const helper = path.join(gpuiDirectory, "target", "t", "release", "capture-helper", captureHelperBundle);

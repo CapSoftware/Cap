@@ -10,6 +10,8 @@ members = [".", "kernels", "i18n-build", "glass", "notes", "notes-ui", "calendar
 [package]
 name = "cap-desktop-gpui"
 version = "0.7.1"
+# Two bins (the app and the capture helper); tauri and `cargo run` use this.
+default-run = "cap-gpui"
 description = "Beautiful screen recordings, owned by you."
 edition = "2024"
 license = "AGPL-3.0"
@@ -18,6 +20,13 @@ publish = false
 [[bin]]
 name = "cap-gpui"
 path = "src/main.rs"
+
+# Protected recording's screen capture helper, built on its own so it carries
+# only the capture path. macOS ships it as Contents/Helpers/Cap Capture
+# Helper.app; elsewhere it exits.
+[[bin]]
+name = "cap-capture-helper"
+path = "src/capture_helper_bin.rs"
 
 [[example]]
 name = "studio-finalization-benchmark"

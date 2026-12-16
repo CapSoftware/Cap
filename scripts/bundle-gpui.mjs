@@ -184,6 +184,8 @@ export async function stageMainBinary(target) {
 // the processes of one bundle as one client, and a helper sharing Cap.app's
 // bundle never gets a frame while the app connects at recording start.
 export const captureHelperBundle = "Cap Capture Helper.app";
+// Built by the same cargo build as the app: only the capture path.
+export const captureHelperBinary = "cap-capture-helper";
 const captureHelperDestination = `Helpers/${captureHelperBundle}`;
 const appFrameworks = "@executable_path/../Frameworks/";
 const helperFrameworks = "@executable_path/../../../../Frameworks/";
@@ -197,7 +199,7 @@ export function captureHelperInfoPlist(version) {
 <plist version="1.0">
 <dict>
 \t<key>CFBundleExecutable</key>
-\t<string>Cap</string>
+\t<string>${captureHelperBinary}</string>
 \t<key>CFBundleIdentifier</key>
 \t<string>so.cap.desktop.capture-helper</string>
 \t<key>CFBundleName</key>
@@ -235,6 +237,7 @@ export function captureHelperFiles(helper) {
 // Builds `Cap Capture Helper.app` next to the staged main binary and signs
 // it, so the app bundle signs over code that is already signed.
 export async function stageCaptureHelper(target, mainBinary, env = process.env) {
+	const built = path.join(path.dirname(gpuiBinaryPath(target)), captureHelperBinary);
 	const helper = path.join(
 		path.dirname(mainBinary),
 		"capture-helper",
@@ -242,16 +245,14 @@ export async function stageCaptureHelper(target, mainBinary, env = process.env) 
 	);
 	await fs.rm(helper, { recursive: true, force: true });
 	await fs.mkdir(path.join(helper, "Contents", "MacOS"), { recursive: true });
-	const executable = path.join(helper, "Contents", "MacOS", "Cap");
-	await fs.copyFile(mainBinary, executable);
-	await fs.chmod(executable, (await fs.stat(mainBinary)).mode & 0o7777);
+	const executable = path.join(helper, "Contents", "MacOS", captureHelperBinary);
+	await fs.copyFile(built, executable).catch(() => {
+		throw new Error(`${built} is missing; build the GPUI crate's ${captureHelperBinary} bin`);
+	});
+	await fs.chmod(executable, (await fs.stat(built)).mode & 0o7777);
 	const libraries = spawnSync("otool", ["-L", executable], { encoding: "utf8" });
 	if (libraries.status !== 0) throw new Error(`otool -L ${executable} failed`);
-	const changes = captureHelperLibraryChanges(libraries.stdout);
-	if (changes.length === 0) {
-		throw new Error(`${executable} links no frameworks from ${appFrameworks}`);
-	}
-	for (const [from, to] of changes) {
+	for (const [from, to] of captureHelperLibraryChanges(libraries.stdout)) {
 		run("install_name_tool", ["-change", from, to, executable], {
 			stdio: ["ignore", "inherit", "ignore"],
 		});

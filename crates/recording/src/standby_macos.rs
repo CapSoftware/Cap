@@ -32,8 +32,9 @@ pub fn launch(spec: String) -> Option<Launch> {
     helper_exe().map(|exe| Launch { exe, spec })
 }
 
-/// The helper runs the app binary from its own bundle,
-/// `<exe dir>/../Helpers/Cap Capture Helper.app/Contents/MacOS/<exe name>`.
+/// The helper runs from its own bundle next to the app,
+/// `<exe dir>/../Helpers/Cap Capture Helper.app/Contents/MacOS/`, as the
+/// small `cap-capture-helper` binary (or a copy of the app binary).
 /// ScreenCaptureKit groups the processes of one bundle: a helper launched
 /// from the app's own bundle while another Cap process is connecting to the
 /// capture service never gets a frame (measured 12-16 on macOS 27: its link
@@ -46,20 +47,24 @@ fn helper_exe() -> Option<std::path::PathBuf> {
         return Some(path.into());
     }
     let exe = std::env::current_exe().ok()?;
-    let bundled = exe
+    let bundle = exe
         .parent()?
-        .join("../Helpers/Cap Capture Helper.app/Contents/MacOS")
-        .join(exe.file_name()?);
-    if bundled.exists() {
-        Some(bundled)
-    } else {
-        tracing::warn!(
-            path = %bundled.display(),
-            "Capture helper bundle missing; helpers run from the app bundle"
-        );
-        Some(exe)
+        .join("../Helpers/Cap Capture Helper.app/Contents/MacOS");
+    for name in [std::ffi::OsStr::new(HELPER_BINARY), exe.file_name()?] {
+        let candidate = bundle.join(name);
+        if candidate.exists() {
+            return Some(candidate);
+        }
     }
+    tracing::warn!(
+        path = %bundle.display(),
+        "Capture helper bundle missing; helpers run from the app bundle"
+    );
+    Some(exe)
 }
+
+/// The helper binary's name inside the helper bundle.
+pub const HELPER_BINARY: &str = "cap-capture-helper";
 
 /// Now on the host clock, in nanoseconds: the clock capture frames carry.
 pub fn host_now_ns() -> u64 {
