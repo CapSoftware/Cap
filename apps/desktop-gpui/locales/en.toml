@@ -211,7 +211,7 @@ seconds_3 = { text = "3 seconds", max_px = 180, size = 12 }
 seconds_5 = { text = "5 seconds", max_px = 180, size = 12 }
 
 [settings.general.recording.confirm_without_mic]
-description = "Require confirmation when no microphone is selected or the selected microphone is unavailable."
+description = "Require confirmation if you haven't made a microphone choice or the selected microphone is unavailable."
 label = "Confirm before recording without a microphone"
 
 [settings.general.recording.studio_sound]

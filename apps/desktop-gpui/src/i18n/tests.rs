@@ -240,7 +240,7 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (
             tr::settings::general::recording::confirm_without_mic::description(),
-            "Require confirmation when no microphone is selected or the \
+            "Require confirmation if you haven't made a microphone choice or the \
                              selected microphone is unavailable."
                 .into(),
         ),

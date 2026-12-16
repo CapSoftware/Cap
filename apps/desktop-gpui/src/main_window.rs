@@ -188,6 +188,23 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
+fn should_confirm_microphone(
+    selected: Option<&str>,
+    microphones: &[MicrophoneOption],
+    turned_off: bool,
+) -> bool {
+    match selected {
+        Some(name) => !microphones.iter().any(|device| device.name == name),
+        None => !turned_off,
+    }
+}
+
+pub(crate) fn remember_microphone_off(off: bool) {
+    if !crate::store::set_recording_microphone_off(off) {
+        tracing::warn!("Could not save whether the microphone is off");
+    }
+}
+
 const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3607,13 +3624,11 @@ impl MainWindow {
         permit: RecordingStartPermit,
         cx: &mut Context<Self>,
     ) {
-        let microphone_available = config.microphone.as_ref().is_some_and(|name| {
-            self.devices
-                .microphones
-                .iter()
-                .any(|device| &device.name == name)
-        });
-        if !microphone_available && crate::store::GeneralSettings::load().confirm_without_microphone
+        if should_confirm_microphone(
+            config.microphone.as_deref(),
+            &self.devices.microphones,
+            crate::store::recording_microphone_off(),
+        ) && crate::store::GeneralSettings::load().confirm_without_microphone
         {
             self.microphone_warning = Some(MicrophoneWarning {
                 config,
@@ -3781,6 +3796,9 @@ impl MainWindow {
             self.microphone_warning = Some(warning);
             cx.notify();
             return;
+        }
+        if warning.config.microphone.is_none() {
+            remember_microphone_off(true);
         }
         warning.config.microphone = None;
         warning.config.mic_feed = None;
@@ -4227,6 +4245,7 @@ impl MainWindow {
         ) {
             tracing::warn!("Could not save the selected microphone");
         }
+        remember_microphone_off(microphone.is_none());
         self.apply_microphone_selection(microphone, cx);
     }
 
@@ -10892,6 +10911,29 @@ mod remembered_device_tests {
             remembered_microphone("Unrequested microphone", &microphones),
             microphones[0]
         );
+    }
+
+    #[test]
+    fn confirms_an_unchosen_or_missing_microphone_but_not_one_turned_off() {
+        let microphones = [MicrophoneOption {
+            name: "Connected microphone".into(),
+            sample_rate: Some(48000),
+            channels: Some(1),
+        }];
+        assert!(should_confirm_microphone(None, &microphones, false));
+        assert!(!should_confirm_microphone(None, &microphones, true));
+        for turned_off in [false, true] {
+            assert!(!should_confirm_microphone(
+                Some("Connected microphone"),
+                &microphones,
+                turned_off
+            ));
+            assert!(should_confirm_microphone(
+                Some("Unplugged microphone"),
+                &microphones,
+                turned_off
+            ));
+        }
     }
 
     #[test]

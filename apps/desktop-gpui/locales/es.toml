@@ -209,7 +209,7 @@ seconds_3 = "3 segundos"
 seconds_5 = "5 segundos"
 
 [settings.general.recording.confirm_without_mic]
-description = "Pide confirmación si no hay ningún micrófono seleccionado o si el micrófono seleccionado no está disponible."
+description = "Pide confirmación si aún no has elegido una opción de micrófono o si el micrófono seleccionado no está disponible."
 label = "Confirmar antes de grabar sin micrófono"
 
 [settings.general.recording.studio_sound]
