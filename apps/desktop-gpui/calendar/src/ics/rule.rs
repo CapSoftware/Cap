@@ -1299,9 +1299,9 @@ fn try_build_fast(
             }
         }
         Frequency::Yearly => match (bymonth, bymonthday, byday_str) {
-            (month_opt, day_opt, None) => {
-                let month = month_opt.unwrap_or(dtstart_wall.date().month());
-                let day = day_opt.unwrap_or(dtstart_wall.date().day() as i8);
+            (None, None, None) | (Some(_), _, None) => {
+                let month = bymonth.unwrap_or(dtstart_wall.date().month());
+                let day = bymonthday.unwrap_or(dtstart_wall.date().day() as i8);
                 if u32::from(day.unsigned_abs()) > max_days_in_month(month) {
                     FastRule::Impossible
                 } else {
@@ -1748,6 +1748,7 @@ mod tests {
             "FREQ=MONTHLY;INTERVAL=2;BYDAY=-1FR;COUNT=24",
             "FREQ=MONTHLY;BYDAY=5MO;COUNT=10",
             "FREQ=YEARLY;COUNT=10",
+            "FREQ=YEARLY;BYMONTH=3;COUNT=6",
             "FREQ=YEARLY;INTERVAL=2;BYMONTH=6;BYMONTHDAY=15;COUNT=8",
             "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=4",
             "FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;COUNT=10",
@@ -1798,6 +1799,26 @@ mod tests {
                     assert_eq!(got, expected, "{text} start={start} anchor={anchor}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn yearly_bymonthday_without_bymonth_falls_back_to_rrule() {
+        let start = wall(2025, 1, 15, 9);
+        for spec in [
+            "FREQ=YEARLY;BYMONTHDAY=15;COUNT=12",
+            "FREQ=YEARLY;BYMONTHDAY=-1;COUNT=12",
+        ] {
+            let rec = build_rule(spec, start, Zone::Utc).unwrap();
+            assert!(
+                matches!(rec.engine, Engine::RRule(_)),
+                "expected rrule fallback for {spec}"
+            );
+            let mut budget = Budget::new(FEED_BUDGET);
+            let got: Vec<NaiveDateTime> = rec.walls(start, start, &mut budget).collect();
+            assert_eq!(got.len(), 12, "{spec} should expand across all 12 months");
+            let months: Vec<u32> = got.iter().map(|dt| dt.month()).collect();
+            assert_eq!(months, (1..=12).collect::<Vec<_>>(), "{spec}");
         }
     }
 }
