@@ -170,6 +170,34 @@ fn loom_import_payload(loom_url: &str, owner_email: Option<&str>, space: Option<
     payload
 }
 
+fn transcript_replace_payload(
+    input: &[u8],
+    expected_revision: Option<String>,
+) -> Result<Value, AgentApiError> {
+    let mut document: Value = serde_json::from_slice(input)
+        .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
+    let expected_revision = expected_revision
+        .or_else(|| {
+            document
+                .get("revision")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or_else(|| {
+            AgentApiError::local(
+                "INVALID_REQUEST",
+                "Provide --expected-revision or a transcript JSON revision",
+            )
+        })?;
+    let cues = document.get_mut("cues").map(Value::take).ok_or_else(|| {
+        AgentApiError::local("INVALID_REQUEST", "Transcript JSON must contain cues")
+    })?;
+    Ok(Value::Object(Map::from_iter([
+        ("expectedRevision".into(), Value::String(expected_revision)),
+        ("cues".into(), cues),
+    ])))
+}
+
 #[derive(Args)]
 struct WaitArgs {
     cap: String,
@@ -1412,39 +1440,16 @@ impl CapsArgs {
                         "Transcript JSON must not exceed 12 MiB",
                     ));
                 }
-                let input = tokio::fs::read(&args.input)
-                    .await
-                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
-                let document: Value = serde_json::from_slice(&input)
-                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
-                let expected_revision = args
-                    .expected_revision
-                    .or_else(|| {
-                        document
-                            .get("revision")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .ok_or_else(|| {
-                        AgentApiError::local(
-                            "INVALID_REQUEST",
-                            "Provide --expected-revision or a transcript JSON revision",
-                        )
+                let payload = {
+                    let input = tokio::fs::read(&args.input).await.map_err(|error| {
+                        AgentApiError::local("INVALID_REQUEST", error.to_string())
                     })?;
-                let cues = document.get("cues").cloned().ok_or_else(|| {
-                    AgentApiError::local("INVALID_REQUEST", "Transcript JSON must contain cues")
-                })?;
+                    transcript_replace_payload(&input, args.expected_revision)?
+                };
                 confirmation::require(args.yes, "Replace the Cap transcript")
                     .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
                 let value = client
-                    .mutate_json_confirmed(
-                        Method::PUT,
-                        &format!("/caps/{id}/transcript"),
-                        &json!({
-                            "expectedRevision": expected_revision,
-                            "cues": cues,
-                        }),
-                    )
+                    .mutate_json_confirmed(Method::PUT, &format!("/caps/{id}/transcript"), &payload)
                     .await?;
                 print_value(&value, resolve_format(global_json, args.format))
                     .map_err(|message| AgentApiError::local("TEMPORARY_UNAVAILABLE", message))
@@ -1846,6 +1851,30 @@ impl CapsArgs {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn transcript_payload_preserves_revision_precedence_and_null_cues() {
+        let input = br#"{"revision":"file","cues":null,"ignored":"content"}"#;
+        assert_eq!(
+            transcript_replace_payload(input, None).unwrap(),
+            json!({"expectedRevision":"file","cues":null})
+        );
+        assert_eq!(
+            transcript_replace_payload(input, Some("explicit".into())).unwrap(),
+            json!({"expectedRevision":"explicit","cues":null})
+        );
+    }
+
+    #[test]
+    fn transcript_payload_rejects_missing_cues_and_invalid_revision() {
+        let missing = transcript_replace_payload(br#"{"revision":"file"}"#, None).unwrap_err();
+        assert_eq!(missing.code, "INVALID_REQUEST");
+        assert_eq!(missing.message, "Transcript JSON must contain cues");
+        let revision =
+            transcript_replace_payload(br#"{"revision":7,"cues":[]}"#, None).unwrap_err();
+        assert_eq!(revision.code, "INVALID_REQUEST");
+        assert!(revision.message.contains("--expected-revision"));
+    }
 
     #[test]
     fn loom_import_payload_omits_unset_optional_fields() {
