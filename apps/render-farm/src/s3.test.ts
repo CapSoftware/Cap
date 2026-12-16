@@ -1,11 +1,4 @@
-import {
-	afterEach,
-	describe,
-	expect,
-	setSystemTime,
-	spyOn,
-	test,
-} from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { decodeXml, S3, type S3Config } from "./s3";
 
 describe("decodeXml", () => {
@@ -148,26 +141,37 @@ describe("S3 signing", () => {
 	}
 
 	test("copy sources use the same escaping while retaining key separators", async () => {
-		const fetchMock = spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				"<CopyPartResult><ETag>&quot;copied&quot;</ETag></CopyPartResult>",
-			),
-		);
+		let capturedPathname: string | undefined;
+		let capturedCopySource: string | null = null;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req) {
+				capturedPathname = new URL(req.url).pathname;
+				capturedCopySource = req.headers.get("x-amz-copy-source");
+				return new Response(
+					"<CopyPartResult><ETag>&quot;copied&quot;</ETag></CopyPartResult>",
+				);
+			},
+		});
 		try {
-			const s3 = new S3({ ...signingConfig });
+			const s3 = new S3({
+				...signingConfig,
+				endpoint: server.url.origin,
+				virtualHost: false,
+			});
 			expect(
 				await s3.uploadPartCopy("out/export.mp4", "upload+id", 2, {
 					bucket: "source-bucket",
 					key: "recordings/it's (final)!*.mp4",
 				}),
 			).toBe('"copied"');
-			const [url, init] = fetchMock.mock.calls[0] ?? [];
-			expect(new URL(String(url)).pathname).toBe("/out/export.mp4");
-			expect(new Headers(init?.headers).get("x-amz-copy-source")).toBe(
+			expect(capturedPathname).toBe("/media/out/export.mp4");
+			expect(capturedCopySource).toBe(
 				"/source-bucket/recordings/it%27s%20%28final%29%21%2A.mp4",
 			);
 		} finally {
-			fetchMock.mockRestore();
+			server.stop(true);
 		}
 	});
 });
