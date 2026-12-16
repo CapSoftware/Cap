@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn convert_nv12_planes_matches_per_pixel_conversion_across_tails_and_padding() {
-        for width in [1usize, 2, 7, 8, 9, 15, 16, 17, 33, 255] {
+        for width in 1usize..=255 {
             for height in [1usize, 2, 3] {
                 let uv_row_bytes = width.div_ceil(2) * 2;
                 for padding in [0usize, 6] {
