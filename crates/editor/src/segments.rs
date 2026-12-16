@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use cap_audio::AudioData;
+use cap_audio::{AudioData, AudioFileDecoder};
 use cap_project::ProjectConfiguration;
 use tracing::warn;
 
@@ -70,6 +70,7 @@ fn decode_music_windows(
     windows: &[(usize, usize)],
     cached: Option<&MusicTrack>,
 ) -> Result<MusicTrack, String> {
+    let mut decoder = AudioFileDecoder::open(path)?;
     windows
         .iter()
         .map(|&(start, end)| {
@@ -79,7 +80,7 @@ fn decode_music_windows(
             {
                 return Ok(Arc::clone(data));
             }
-            AudioData::from_file_range(path, start, end).map(Arc::new)
+            decoder.decode_range(start..end).map(Arc::new)
         })
         .collect()
 }

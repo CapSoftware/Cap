@@ -5583,6 +5583,39 @@ mod tests {
     }
 
     #[test]
+    fn many_short_music_clips_do_not_leak_samples_across_seeks() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = "music.wav";
+        let values = (0..40)
+            .flat_map(|i| [if i % 2 == 0 { 0 } else { i * 500 }, -30_000, 30_000])
+            .collect::<Vec<i16>>();
+        write_step_wav(&dir.path().join(path), &values);
+        let clips = (0..40)
+            .map(|i| {
+                let start = f64::from(i) / 16.0;
+                let mut clip = music_track_segment(path, start, start + 0.0625, 0.0, 0.0);
+                clip.trim_start = f64::from(39 - i) * 3.0;
+                clip
+            })
+            .collect();
+        let project = music_project(clips);
+        let music = crate::load_music_tracks_uncached(&project, dir.path());
+        assert_eq!(music[path].len(), 40);
+        let mut renderer = AudioRenderer::new(vec![]).with_music(music);
+        let pcm = render_export_audio(&mut renderer, &project, 30, 75);
+        assert_eq!(pcm.len(), 40 * 6000);
+        for (i, clip) in pcm.chunks_exact(6000).enumerate() {
+            let value = expected(values[(39 - i) * 3]);
+            assert!(
+                clip.iter()
+                    .all(|&sample| sample.to_bits() == value.to_bits()),
+                "clip {i}"
+            );
+        }
+    }
+
+    #[test]
     fn disjoint_music_reuses_windows_and_matches_continuous_playback_and_export() {
         ffmpeg::init().unwrap();
         let dir = tempfile::tempdir().unwrap();
