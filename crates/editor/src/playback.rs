@@ -9,7 +9,7 @@ use cap_utils::operation_diagnostics::{Field, Operation};
 use futures::stream::{FuturesUnordered, StreamExt};
 use lru::LruCache;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
         Arc, RwLock,
@@ -42,7 +42,12 @@ const MAX_PREFETCH_BUFFER_BYTES: usize = 128 * 1024 * 1024;
 // memory is unchanged; the boost only spends memory while it is earning
 // smoothness back.
 const BOOSTED_PREFETCH_BUFFER_BYTES: usize = 192 * 1024 * 1024;
+const CUT_PREFETCH_BUFFER_BYTES: usize = 320 * 1024 * 1024;
 const BOOST_CLEAN_WINDOW: Duration = Duration::from_secs(6);
+const CUT_PREWARM_LEAD_SECS: f64 = 2.0;
+const SAME_CLIP_CUT_BOOST_LEAD_SECS: f64 = 1.5;
+const SAME_CLIP_JUMP_FORWARD_THRESHOLD_SECS: f64 = 0.5;
+const SAME_CLIP_JUMP_BACKWARD_THRESHOLD_SECS: f64 = 0.05;
 const PARALLEL_DECODE_TASKS: usize = 4;
 const INITIAL_PARALLEL_DECODE_TASKS: usize = 4;
 const FRAME_CACHE_SIZE: usize = 4;
@@ -566,12 +571,188 @@ fn boosted_prefetch_frame_limit(frame_bytes: usize) -> usize {
         .clamp(base, MAX_PREFETCH_BUFFER_SIZE)
 }
 
-fn effective_prefetch_limit(frame_bytes: usize, boosted: bool) -> usize {
-    if boosted {
+fn effective_prefetch_limit(
+    frame_bytes: usize,
+    boosted: bool,
+    approaching_same_clip_cut: bool,
+) -> usize {
+    let steady = if boosted {
         boosted_prefetch_frame_limit(frame_bytes)
     } else {
         prefetch_frame_limit(frame_bytes)
+    };
+    if approaching_same_clip_cut {
+        steady.max(cut_prefetch_frame_limit(frame_bytes))
+    } else {
+        steady
     }
+}
+
+fn cut_prefetch_frame_limit(frame_bytes: usize) -> usize {
+    let base = prefetch_frame_limit(frame_bytes);
+    if frame_bytes == 0 {
+        return base;
+    }
+    (base * 3)
+        .min(CUT_PREFETCH_BUFFER_BYTES / frame_bytes)
+        .clamp(base, MAX_PREFETCH_BUFFER_SIZE)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpcomingCutKind {
+    CrossClip,
+    SameClipJump,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UpcomingCut {
+    timeline_frame: u32,
+    to_segment_index: usize,
+    to_clip: u32,
+    to_source_time: f64,
+    kind: UpcomingCutKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PrewarmKey {
+    seek_generation: u64,
+    to_segment_index: usize,
+    to_clip: u32,
+    to_source_time_bits: u64,
+    requires_camera: bool,
+    camera_offset_bits: u64,
+}
+
+fn prewarm_key(
+    seek_generation: u64,
+    cut: UpcomingCut,
+    project: &ProjectConfiguration,
+) -> PrewarmKey {
+    let camera_offset = project
+        .clips
+        .iter()
+        .find(|v| v.index == cut.to_clip)
+        .map(|v| f64::from(v.offsets.camera))
+        .unwrap_or(0.0);
+    PrewarmKey {
+        seek_generation,
+        to_segment_index: cut.to_segment_index,
+        to_clip: cut.to_clip,
+        to_source_time_bits: cut.to_source_time.to_bits(),
+        requires_camera: project.requires_camera(),
+        camera_offset_bits: camera_offset.to_bits(),
+    }
+}
+
+fn next_seeking_cut(
+    project: &ProjectConfiguration,
+    playback_time: f64,
+    fps: u32,
+    max_lead_secs: f64,
+) -> Option<UpcomingCut> {
+    let timeline = project.timeline.as_ref()?;
+    if timeline.segments.len() < 2 || max_lead_secs <= 0.0 || !playback_time.is_finite() {
+        return None;
+    }
+
+    let mut probe_time = playback_time;
+    let max_steps = timeline
+        .segments
+        .len()
+        .saturating_add(timeline.text_segments.len())
+        .saturating_add(2);
+    for _ in 0..max_steps {
+        let (current, output_end, in_hold) = match timeline.get_frame_mapping(probe_time)? {
+            TimelineFrameMapping::Single { source, output_end } => (source, output_end, false),
+            TimelineFrameMapping::Hold { source, output_end } => (source, output_end, true),
+            TimelineFrameMapping::Transition { .. } => return None,
+        };
+        if !output_end.is_finite() {
+            return None;
+        }
+        let time_until_cut = output_end - playback_time;
+        if time_until_cut <= 0.0 || time_until_cut > max_lead_secs {
+            return None;
+        }
+
+        let mut next_probe = output_end;
+        let mut next_mapping = timeline.get_frame_mapping(next_probe)?;
+        if matches!(
+            &next_mapping,
+            TimelineFrameMapping::Single { source, .. }
+                if !in_hold && source.segment_index == current.segment_index
+        ) {
+            next_probe = next_probe.next_up();
+            next_mapping = timeline.get_frame_mapping(next_probe)?;
+        }
+
+        let outgoing_end = if in_hold {
+            current.source_time
+        } else {
+            current.segment.end
+        };
+        let (next, outgoing_end_source_time) = match next_mapping {
+            TimelineFrameMapping::Single { source, .. } => (source, outgoing_end),
+            TimelineFrameMapping::Hold {
+                source,
+                output_end: hold_end,
+            } => {
+                if source.segment_index == current.segment_index {
+                    if !hold_end.is_finite() || hold_end <= probe_time {
+                        return None;
+                    }
+                    probe_time = hold_end;
+                    continue;
+                }
+                (source, outgoing_end)
+            }
+            TimelineFrameMapping::Transition {
+                incoming, outgoing, ..
+            } => (incoming, outgoing.source_time),
+        };
+
+        if next.segment_index == current.segment_index {
+            if next_probe <= probe_time {
+                return None;
+            }
+            probe_time = next_probe;
+            continue;
+        }
+
+        let from_clip = current.segment.recording_clip;
+        let to_clip = next.segment.recording_clip;
+        if to_clip != from_clip {
+            let timeline_frame = (output_end * f64::from(fps)).ceil().max(0.0) as u32;
+            return Some(UpcomingCut {
+                timeline_frame,
+                to_segment_index: next.segment_index,
+                to_clip,
+                to_source_time: next.source_time,
+                kind: UpcomingCutKind::CrossClip,
+            });
+        }
+
+        let delta = next.source_time - outgoing_end_source_time;
+        if !(-SAME_CLIP_JUMP_BACKWARD_THRESHOLD_SECS..=SAME_CLIP_JUMP_FORWARD_THRESHOLD_SECS)
+            .contains(&delta)
+        {
+            let timeline_frame = (output_end * f64::from(fps)).ceil().max(0.0) as u32;
+            return Some(UpcomingCut {
+                timeline_frame,
+                to_segment_index: next.segment_index,
+                to_clip,
+                to_source_time: next.source_time,
+                kind: UpcomingCutKind::SameClipJump,
+            });
+        }
+
+        if next_probe <= probe_time {
+            return None;
+        }
+        probe_time = next_probe;
+    }
+
+    None
 }
 
 fn observe_prefetched_frame(frame: &PrefetchedFrame, largest_frame_bytes: &mut usize) {
@@ -588,12 +769,13 @@ fn refresh_prefetch_limit(
     limit: &AtomicUsize,
     largest_frame_bytes: usize,
     boost_until: Option<Instant>,
+    approaching_same_clip_cut: bool,
 ) -> usize {
     if largest_frame_bytes == 0 {
         return limit.load(Ordering::Relaxed);
     }
     let boosted = boost_until.is_some_and(|until| Instant::now() < until);
-    let value = effective_prefetch_limit(largest_frame_bytes, boosted);
+    let value = effective_prefetch_limit(largest_frame_bytes, boosted, approaching_same_clip_cut);
     limit.store(value, Ordering::Relaxed);
     value
 }
@@ -953,6 +1135,10 @@ impl Playback {
             let mut frames_decoded: u32 = 0;
             let mut cached_project = prefetch_project.borrow().clone();
             let mut pending_frame: Option<PrefetchedFrame> = None;
+            let mut in_flight_clips: HashMap<u32, (u32, Option<u32>)> =
+                HashMap::with_capacity(PARALLEL_DECODE_TASKS);
+            let mut prewarm_task: Option<tokio_util::task::AbortOnDropHandle<()>> = None;
+            let mut last_prewarmed_cut: Option<PrewarmKey> = None;
 
             loop {
                 if *prefetch_stop_rx.borrow() {
@@ -961,6 +1147,28 @@ impl Playback {
 
                 if prefetch_project.has_changed().unwrap_or(false) {
                     cached_project = prefetch_project.borrow_and_update().clone();
+                    if let Some(prev_key) = last_prewarmed_cut {
+                        let current_frame = *playback_position_rx.borrow();
+                        let speed_scale = if prefetch_preparing_owns_clock.load(Ordering::Acquire) {
+                            1.0
+                        } else {
+                            prefetch_speed.get().as_f64().max(1.0)
+                        };
+                        let still_matches = next_seeking_cut(
+                            &cached_project,
+                            current_frame as f64 / fps_f64,
+                            fps,
+                            CUT_PREWARM_LEAD_SECS * speed_scale,
+                        )
+                        .filter(|cut| cut.kind == UpcomingCutKind::CrossClip)
+                        .is_some_and(|cut| {
+                            prewarm_key(seek_generation, cut, &cached_project) == prev_key
+                        });
+                        if !still_matches {
+                            prewarm_task.take();
+                            last_prewarmed_cut = None;
+                        }
+                    }
                 }
 
                 if request_changed || frame_request_rx.has_changed().unwrap_or(false) {
@@ -996,9 +1204,12 @@ impl Playback {
                         if generation_changed || is_backward_seek || seek_distance > reset_distance
                         {
                             in_flight = FuturesUnordered::new();
+                            in_flight_clips.clear();
                         }
                         if generation_changed {
                             pending_frame = None;
+                            prewarm_task.take();
+                            last_prewarmed_cut = None;
                         }
                     }
                 }
@@ -1047,6 +1258,42 @@ impl Playback {
                     as u32;
                 let max_prefetch_frame = current_playback_frame
                     + (f64::from(max_prefetch_ahead) * speed.as_f64().max(1.0)).ceil() as u32;
+
+                if let Some(cut) = next_seeking_cut(
+                    &cached_project,
+                    current_playback_frame as f64 / fps_f64,
+                    fps,
+                    CUT_PREWARM_LEAD_SECS * speed.as_f64().max(1.0),
+                ) && cut.kind == UpcomingCutKind::CrossClip
+                    && next_prefetch_frame < cut.timeline_frame
+                    && !in_flight_clips.values().any(|&(primary, outgoing)| {
+                        primary == cut.to_clip || outgoing == Some(cut.to_clip)
+                    })
+                {
+                    let key = prewarm_key(seek_generation, cut, &cached_project);
+                    if last_prewarmed_cut != Some(key)
+                        && let Some(target_media) =
+                            prefetch_segment_medias.get(cut.to_clip as usize)
+                    {
+                        last_prewarmed_cut = Some(key);
+                        let decoders = target_media.decoders.clone();
+                        let requires_camera = cached_project.requires_camera();
+                        let target_offsets = cached_project
+                            .clips
+                            .iter()
+                            .find(|v| v.index == cut.to_clip)
+                            .map(|v| v.offsets)
+                            .unwrap_or_default();
+                        let target_time = cut.to_source_time as f32;
+                        prewarm_task.replace(tokio_util::task::AbortOnDropHandle::new(
+                            tokio::spawn(async move {
+                                let _ = decoders
+                                    .get_frames(target_time, requires_camera, true, target_offsets)
+                                    .await;
+                            }),
+                        ));
+                    }
+                }
 
                 let initial_parallel_decode_tasks = INITIAL_PARALLEL_DECODE_TASKS;
                 let parallel_decode_tasks = PARALLEL_DECODE_TASKS;
@@ -1117,6 +1364,8 @@ impl Playback {
                             prefetch_time,
                         );
 
+                        let transition_clip = transition.as_ref().map(|t| t.segment_index);
+                        in_flight_clips.insert(frame_num, (segment_index, transition_clip));
                         in_flight.push(Box::pin(decode_prefetched_frame(PrefetchDecodeRequest {
                             seek_generation,
                             frame_number: frame_num,
@@ -1149,6 +1398,7 @@ impl Playback {
                     }
 
                     Some((generation, frame_num, segment_index, result, transition)) = in_flight.next() => {
+                        in_flight_clips.remove(&frame_num);
                         if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
                             in_flight_guard.remove(&frame_num);
                         }
@@ -1298,10 +1548,23 @@ impl Playback {
                         let _ = playback_position_tx.send(target);
                     }
                 }
+                let warmup_speed = if adopted.is_some() {
+                    1.0
+                } else {
+                    self.preview_speed.get().as_f64().max(1.0)
+                };
+                let approaching_same_clip_cut = next_seeking_cut(
+                    &self.project.borrow(),
+                    frame_number as f64 / fps_f64,
+                    fps,
+                    SAME_CLIP_CUT_BOOST_LEAD_SECS * warmup_speed,
+                )
+                .is_some_and(|cut| cut.kind == UpcomingCutKind::SameClipJump);
                 refresh_prefetch_limit(
                     &prefetch_frame_limit,
                     largest_prefetched_frame_bytes,
                     boost_until,
+                    approaching_same_clip_cut,
                 );
 
                 if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
@@ -1781,10 +2044,18 @@ impl Playback {
                     frame_number = target;
                     let _ = playback_position_tx.send(target);
                 }
+                let approaching_same_clip_cut = next_seeking_cut(
+                    &cached_project,
+                    frame_number as f64 / fps_f64,
+                    fps,
+                    SAME_CLIP_CUT_BOOST_LEAD_SECS * speed.as_f64().max(1.0),
+                )
+                .is_some_and(|cut| cut.kind == UpcomingCutKind::SameClipJump);
                 let limit_now = refresh_prefetch_limit(
                     &prefetch_frame_limit,
                     largest_prefetched_frame_bytes,
                     boost_until,
+                    approaching_same_clip_cut,
                 );
 
                 if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
@@ -3323,5 +3594,208 @@ mod tests {
         assert_eq!(cache.cache.len(), 2);
         assert_eq!(cache.cache_bytes, 20);
         assert!(cache.get(1).is_none());
+    }
+
+    fn timeline_segment(clip: u32, start: f64, end: f64) -> cap_project::TimelineSegment {
+        cap_project::TimelineSegment {
+            recording_clip: clip,
+            timescale: 1.0,
+            start,
+            end,
+            name: None,
+            speed_audio_mode: None,
+            volume: None,
+            hide_cursor: None,
+            voice_eq: None,
+        }
+    }
+
+    fn project_with_segments(
+        segments: Vec<cap_project::TimelineSegment>,
+        transitions: Vec<cap_project::ClipTransition>,
+    ) -> ProjectConfiguration {
+        ProjectConfiguration {
+            timeline: Some(cap_project::TimelineConfiguration {
+                segments,
+                transitions,
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn next_seeking_cut_classifies_cross_clip_jump_and_contiguous_splits() {
+        let cross_clip = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 5.0),
+                timeline_segment(1, 19.5, 24.5),
+            ],
+            Vec::new(),
+        );
+        assert!(next_seeking_cut(&cross_clip, 2.0, 60, 2.0).is_none());
+        let cut = next_seeking_cut(&cross_clip, 3.5, 60, 2.0).expect("cut within lead window");
+        assert_eq!(cut.kind, UpcomingCutKind::CrossClip);
+        assert_eq!(cut.to_clip, 1);
+        assert_eq!(cut.timeline_frame, 300);
+        assert!((cut.to_source_time - 19.5).abs() < 1e-6);
+
+        let same_clip_jump = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 2.0),
+                timeline_segment(0, 14.5, 16.5),
+                timeline_segment(0, 9.5, 11.5),
+            ],
+            Vec::new(),
+        );
+        let forward = next_seeking_cut(&same_clip_jump, 1.0, 60, 1.5).expect("forward jump");
+        assert_eq!(forward.kind, UpcomingCutKind::SameClipJump);
+        assert_eq!(forward.to_clip, 0);
+        assert_eq!(forward.timeline_frame, 120);
+
+        let backward = next_seeking_cut(&same_clip_jump, 3.0, 60, 1.5).expect("backward jump");
+        assert_eq!(backward.kind, UpcomingCutKind::SameClipJump);
+        assert_eq!(backward.to_segment_index, 2);
+        assert!((backward.to_source_time - 9.5).abs() < 1e-6);
+
+        let contiguous = project_with_segments(
+            vec![timeline_segment(0, 0.0, 2.0), timeline_segment(0, 2.0, 4.0)],
+            Vec::new(),
+        );
+        assert!(next_seeking_cut(&contiguous, 1.5, 60, 2.0).is_none());
+        assert!(next_seeking_cut(&contiguous, 3.5, 60, 2.0).is_none());
+
+        let split_before_jump = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 2.0),
+                timeline_segment(0, 2.0, 2.4),
+                timeline_segment(0, 15.0, 18.0),
+            ],
+            Vec::new(),
+        );
+        let walked = next_seeking_cut(&split_before_jump, 1.5, 60, 1.5)
+            .expect("should walk past short contiguous split to upcoming jump");
+        assert_eq!(walked.kind, UpcomingCutKind::SameClipJump);
+        assert_eq!(walked.to_segment_index, 2);
+        assert_eq!(walked.timeline_frame, 144);
+
+        let mut fast_segment = timeline_segment(0, 0.0, 6.0);
+        fast_segment.timescale = 2.0;
+        let scaled = project_with_segments(
+            vec![fast_segment, timeline_segment(0, 18.0, 21.0)],
+            Vec::new(),
+        );
+        assert!(next_seeking_cut(&scaled, 1.0, 60, 1.5).is_none());
+        let scaled_cut =
+            next_seeking_cut(&scaled, 2.0, 60, 1.5).expect("scaled segment ends at 3.0s output");
+        assert_eq!(scaled_cut.kind, UpcomingCutKind::SameClipJump);
+        assert_eq!(scaled_cut.timeline_frame, 180);
+    }
+
+    #[test]
+    fn next_seeking_cut_accounts_for_transition_overlap() {
+        let with_transition = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 4.0),
+                timeline_segment(1, 12.0, 16.0),
+            ],
+            vec![cap_project::ClipTransition {
+                segment_index: 1,
+                kind: ClipTransitionType::CrossFade,
+                duration: 0.5,
+            }],
+        );
+        let cut =
+            next_seeking_cut(&with_transition, 2.5, 60, 2.0).expect("cut before transition start");
+        assert_eq!(cut.kind, UpcomingCutKind::CrossClip);
+        assert_eq!(cut.to_clip, 1);
+        assert_eq!(cut.timeline_frame, 210);
+        assert!((cut.to_source_time - 12.0).abs() < 1e-6);
+        assert!(next_seeking_cut(&with_transition, 3.6, 60, 2.0).is_none());
+
+        let fullscreen_hold = |start: f64, end: f64| -> cap_project::TextSegment {
+            serde_json::from_value(serde_json::json!({
+                "start": start,
+                "end": end,
+                "layout": "fullscreen",
+            }))
+            .unwrap()
+        };
+
+        let mut with_hold_at_cut = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 2.0),
+                timeline_segment(1, 19.5, 21.5),
+            ],
+            Vec::new(),
+        );
+        with_hold_at_cut
+            .timeline
+            .as_mut()
+            .unwrap()
+            .text_segments
+            .push(fullscreen_hold(2.0, 2.5));
+        let hold_cut = next_seeking_cut(&with_hold_at_cut, 1.0, 60, 2.0)
+            .expect("hold starting at cut should still report incoming clip");
+        assert_eq!(hold_cut.kind, UpcomingCutKind::CrossClip);
+        assert_eq!(hold_cut.to_clip, 1);
+        assert_eq!(hold_cut.timeline_frame, 120);
+
+        let mut with_mid_hold = project_with_segments(
+            vec![
+                timeline_segment(0, 0.0, 2.0),
+                timeline_segment(1, 19.5, 21.5),
+            ],
+            Vec::new(),
+        );
+        with_mid_hold
+            .timeline
+            .as_mut()
+            .unwrap()
+            .text_segments
+            .push(fullscreen_hold(1.0, 1.5));
+        let from_inside_hold = next_seeking_cut(&with_mid_hold, 1.2, 60, 2.0)
+            .expect("starting inside a hold should still find the cut after it");
+        assert_eq!(from_inside_hold.kind, UpcomingCutKind::CrossClip);
+        assert_eq!(from_inside_hold.to_clip, 1);
+        assert_eq!(from_inside_hold.timeline_frame, 150);
+    }
+
+    #[test]
+    fn cut_prefetch_limit_widens_for_4k_and_respects_bounds() {
+        let nv12_4k = 3840 * 2160 * 3 / 2;
+        let base = prefetch_frame_limit(nv12_4k);
+        let boosted = boosted_prefetch_frame_limit(nv12_4k);
+        let cut = cut_prefetch_frame_limit(nv12_4k);
+        assert!(cut > boosted);
+        assert!(cut <= base * 3);
+        assert!(cut <= MAX_PREFETCH_BUFFER_SIZE);
+
+        let huge_frame = 64 * 1024 * 1024;
+        assert_eq!(
+            cut_prefetch_frame_limit(huge_frame),
+            prefetch_frame_limit(huge_frame)
+        );
+        assert_eq!(
+            effective_prefetch_limit(huge_frame, false, true),
+            prefetch_frame_limit(huge_frame)
+        );
+        assert_eq!(
+            effective_prefetch_limit(huge_frame, true, true),
+            boosted_prefetch_frame_limit(huge_frame)
+        );
+        assert_eq!(effective_prefetch_limit(nv12_4k, false, false), base);
+        assert_eq!(effective_prefetch_limit(nv12_4k, true, false), boosted);
+        assert_eq!(effective_prefetch_limit(nv12_4k, false, true), cut);
     }
 }
