@@ -2183,12 +2183,10 @@ impl CacheSlot {
         version: u128,
     ) -> Option<Self> {
         let dir = root.join(format!("{:02x}", hash & 0xff));
-        if dir
-            .symlink_metadata()
-            .is_ok_and(|metadata| !metadata.is_dir())
-        {
-            return None;
-        }
+        let usable = match dir.symlink_metadata() {
+            Ok(metadata) => metadata.is_dir(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
         let slot = Self {
             dir,
             prefix: format!("{hash:016x}-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}"),
@@ -2199,19 +2197,29 @@ impl CacheSlot {
         let mut flat = flat
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(versions) = flat.remove(&hash) {
-            for old in versions {
+        if let Some(versions) = flat.get_mut(&hash) {
+            versions.retain(|&old| {
                 let name = format!("{}-{old:x}.jpg", slot.prefix);
                 let source = root.join(&name);
                 let target = slot.dir.join(name);
-                if target.is_file() {
-                    let _ = std::fs::remove_file(source);
-                } else if std::fs::create_dir_all(&slot.dir).is_ok() {
-                    let _ = std::fs::rename(source, target);
+                if old == version
+                    && usable
+                    && !target.is_file()
+                    && std::fs::create_dir_all(&slot.dir).is_ok()
+                    && std::fs::rename(&source, target).is_ok()
+                {
+                    return false;
                 }
+                // A blocked shard must not leave pre-redaction pixels in the
+                // flat cache. Retry next lookup if even deletion failed.
+                std::fs::remove_file(source)
+                    .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+            });
+            if versions.is_empty() {
+                flat.remove(&hash);
             }
         }
-        Some(slot)
+        usable.then_some(slot)
     }
 
     /// A shared-dir slot under an explicit key -- the wallpaper tiles use
@@ -6046,6 +6054,40 @@ mod tests {
             assert!(path.is_file());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_move_clears_the_flat_copy_and_retries_failed_deletions() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let name = |version| {
+            format!(
+                "{:016x}-{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}-{version:x}.jpg",
+                7
+            )
+        };
+        let old = root.join(name(1));
+        let current = root.join(name(2));
+        std::fs::write(&old, b"unredacted").unwrap();
+        std::fs::write(&current, b"current").unwrap();
+        let flat = std::sync::Mutex::new(flat_thumbnails(root));
+
+        // A directory in place of the destination forces rename to fail
+        // even when running the tests as root.
+        let blocked = root.join("07").join(name(2));
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        CacheSlot::shared(root, &flat, 7, 2).unwrap();
+        assert!(!current.exists());
+        assert!(blocked.is_dir());
+        assert_eq!(flat.lock().unwrap()[&7], [1]);
+
+        std::fs::remove_dir(&old).unwrap();
+        std::fs::write(&old, b"unredacted").unwrap();
+        CacheSlot::shared(root, &flat, 7, 3).unwrap();
+        assert!(!old.exists());
+        assert!(flat.lock().unwrap().is_empty());
     }
 
     #[test]
