@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
 	deleteObject: vi.fn(),
 	getInternalSignedObjectUrl: vi.fn(),
 	startAiGeneration: vi.fn(),
+	isBlockedS3Endpoint: vi.fn(),
+	extractAudioViaMediaServer: vi.fn(),
 	updates: [] as Record<string, unknown>[],
 }));
 
@@ -130,6 +132,11 @@ vi.mock("@cap/web-backend/src/Storage/index", () => ({
 	},
 }));
 
+vi.mock("@/lib/s3-endpoint-policy", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/s3-endpoint-policy")>()),
+	isBlockedS3Endpoint: mocks.isBlockedS3Endpoint,
+}));
+
 vi.mock("@/lib/workflow-runtime", () => ({
 	runWorkflowPromise: (value: unknown) => Promise.resolve(value),
 }));
@@ -147,7 +154,7 @@ vi.mock("@/lib/media-client", () => ({
 		audioChannels: 2,
 		sampleRate: 48_000,
 	}),
-	extractAudioViaMediaServer: async () => Buffer.from("audio"),
+	extractAudioViaMediaServer: mocks.extractAudioViaMediaServer,
 	checkHasAudioTrackViaMediaServer: async () => true,
 }));
 
@@ -187,6 +194,8 @@ describe("transcribeVideoWorkflow", () => {
 			pipeValue("https://storage.test/object"),
 		);
 		mocks.startAiGeneration.mockResolvedValue({ success: true, message: "ok" });
+		mocks.isBlockedS3Endpoint.mockResolvedValue(true);
+		mocks.extractAudioViaMediaServer.mockResolvedValue(Buffer.from("audio"));
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => ({
@@ -298,6 +307,104 @@ describe("transcribeVideoWorkflow", () => {
 		});
 	});
 
+	it("extracts speech-sized audio from the media server", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: false,
+		});
+
+		expect(mocks.extractAudioViaMediaServer).toHaveBeenCalledWith(
+			"https://storage.test/object",
+			{ profile: "speech" },
+		);
+	});
+
+	it("uploads the audio bytes when storage is on a private network", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: false,
+		});
+
+		expect(mocks.isBlockedS3Endpoint).toHaveBeenCalledWith(
+			"https://storage.test/object",
+		);
+		expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+		expect(mocks.transcribe.mock.calls[0]?.[0].audio).toBeInstanceOf(Buffer);
+	});
+
+	it("lets AssemblyAI fetch a public audio URL instead of uploading the bytes", async () => {
+		mocks.isBlockedS3Endpoint.mockResolvedValue(false);
+		const fetchMock = vi.fn(async () => new Response(null, { status: 206 }));
+		vi.stubGlobal("fetch", fetchMock);
+
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		const result = await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: false,
+		});
+
+		expect(result.success).toBe(true);
+		expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+		expect(mocks.transcribe.mock.calls[0]?.[0]).toMatchObject({
+			audio: "https://storage.test/object",
+			disfluencies: true,
+		});
+		expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+			"https://storage.test/object",
+			{ method: "GET", headers: { range: "bytes=0-0" } },
+		);
+		expect(mocks.updates.at(-1)).toEqual({ transcriptionStatus: "COMPLETE" });
+	});
+
+	it("uploads the audio bytes when AssemblyAI cannot download the URL", async () => {
+		mocks.isBlockedS3Endpoint.mockResolvedValue(false);
+		mocks.transcribe.mockResolvedValueOnce({
+			id: "download-failed",
+			status: "error",
+			error:
+				"Download error, unable to download https://storage.test/object. Please make sure the file exists and is accessible from the internet.",
+		});
+
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		const result = await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: false,
+		});
+
+		expect(result.success).toBe(true);
+		expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+		expect(mocks.transcribe.mock.calls[0]?.[0].audio).toBe(
+			"https://storage.test/object",
+		);
+		expect(mocks.transcribe.mock.calls[1]?.[0].audio).toBeInstanceOf(Buffer);
+		expect(mocks.updates.at(-1)).toEqual({ transcriptionStatus: "COMPLETE" });
+	});
+
+	it("does not retry URL transcriptions that fail for other reasons", async () => {
+		mocks.isBlockedS3Endpoint.mockResolvedValue(false);
+		mocks.transcribe.mockResolvedValueOnce({
+			id: "failed-transcript",
+			status: "error",
+			error: "Audio could not be decoded",
+		});
+
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		await expect(
+			transcribeVideoWorkflow({
+				videoId: "video-123",
+				userId: "user-456",
+				aiGenerationEnabled: false,
+			}),
+		).rejects.toThrow("Audio could not be decoded");
+		expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+	});
+
 	it("never overwrites the original-timeline transcript of an edited video", async () => {
 		state.editRows = [
 			{
@@ -344,6 +451,8 @@ describe("backfillEditTranscriptWorkflow", () => {
 		mocks.getInternalSignedObjectUrl.mockImplementation(() =>
 			pipeValue("https://storage.test/object"),
 		);
+		mocks.isBlockedS3Endpoint.mockResolvedValue(true);
+		mocks.extractAudioViaMediaServer.mockResolvedValue(Buffer.from("audio"));
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => ({

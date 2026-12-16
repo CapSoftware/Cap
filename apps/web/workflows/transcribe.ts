@@ -17,6 +17,7 @@ import {
 	parseAiGenerationLanguage,
 	Video,
 } from "@cap/web-domain";
+import type { Transcript, TranscriptParams } from "assemblyai";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { Either, Option, Schema } from "effect";
 import { FatalError } from "workflow";
@@ -47,6 +48,7 @@ import {
 	isMediaServerConfigured,
 	probeVideoViaMediaServer,
 } from "@/lib/media-client";
+import { isBlockedS3Endpoint } from "@/lib/s3-endpoint-policy";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
@@ -570,7 +572,9 @@ async function extractAudio(
 			return null;
 		}
 
-		audioBuffer = await extractAudioViaMediaServer(videoUrl);
+		audioBuffer = await extractAudioViaMediaServer(videoUrl, {
+			profile: "speech",
+		});
 	} else {
 		hasAudio = await checkHasAudioTrack(videoUrl);
 		console.log(
@@ -770,12 +774,29 @@ async function extractAudioFromSegmentsImpl(
 	}
 }
 
-async function transcribeWithAssemblyAI(
+// AssemblyAI fetches public audio URLs itself. Private-network URLs (self-hosted
+// MinIO) and URLs it reports it could not download are uploaded as bytes instead.
+async function transcribeStoredAudio(
 	audioUrl: string,
-	language: AiGenerationLanguage,
-	videoDurationMs: number,
-): Promise<TranscriptionArtifacts> {
-	"use step";
+	params: Omit<TranscriptParams, "audio_url">,
+): Promise<Transcript> {
+	const client = createAssemblyAIClient();
+
+	if (!(await isBlockedS3Endpoint(audioUrl))) {
+		const transcript = await client.transcripts.transcribe({
+			...params,
+			audio: audioUrl,
+		});
+		if (
+			transcript.status !== "error" ||
+			!/download error/i.test(transcript.error ?? "")
+		) {
+			return transcript;
+		}
+		console.warn(
+			`[transcribe] AssemblyAI could not download the audio URL (id=${transcript.id}), uploading the audio instead`,
+		);
+	}
 
 	const audioResponse = await fetchStorageUrl(audioUrl);
 	if (!audioResponse.ok) {
@@ -784,11 +805,20 @@ async function transcribeWithAssemblyAI(
 		);
 	}
 
-	const audioBuffer = Buffer.from(await audioResponse.arrayBuffer());
-	const client = createAssemblyAIClient();
+	return client.transcripts.transcribe({
+		...params,
+		audio: Buffer.from(await audioResponse.arrayBuffer()),
+	});
+}
 
-	const transcript = await client.transcripts.transcribe({
-		audio: audioBuffer,
+async function transcribeWithAssemblyAI(
+	audioUrl: string,
+	language: AiGenerationLanguage,
+	videoDurationMs: number,
+): Promise<TranscriptionArtifacts> {
+	"use step";
+
+	const transcript = await transcribeStoredAudio(audioUrl, {
 		...getAssemblyAITranscriptionOptions(language),
 		disfluencies: true,
 	});
@@ -828,17 +858,7 @@ async function transcribeEditTranscriptWithAssemblyAI(
 ): Promise<string> {
 	"use step";
 
-	const audioResponse = await fetchStorageUrl(audioUrl);
-	if (!audioResponse.ok) {
-		throw new Error(
-			`Audio URL not accessible: ${audioResponse.status} ${audioResponse.statusText}`,
-		);
-	}
-
-	const audioBuffer = Buffer.from(await audioResponse.arrayBuffer());
-	const client = createAssemblyAIClient();
-	const transcript = await client.transcripts.transcribe({
-		audio: audioBuffer,
+	const transcript = await transcribeStoredAudio(audioUrl, {
 		...getAssemblyAITranscriptionOptions("auto"),
 		disfluencies: true,
 	});
