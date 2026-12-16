@@ -170,6 +170,7 @@ jobs:
           generate_release_notes: true
 
       - name: Update Discord interaction
+        continue-on-error: true
         if: ${{ inputs.channel == 'stable' && inputs.interactionId != '' && steps.create_tag.outputs.release_published != 'true' }}
         uses: actions/github-script@v7
         with:
@@ -194,10 +195,12 @@ jobs:
                 }
               });
 
-              if(resp.status !== 200) throw new Error(await resp.text());
+              if (!resp.ok) {
+                core.warning(`Discord release-ready update failed (HTTP ${resp.status}).`);
+              }
             }
 
-            main();
+            await main();
 
   build:
     needs: draft
