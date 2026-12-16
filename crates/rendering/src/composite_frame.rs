@@ -667,6 +667,268 @@ mod shader_cache_tests {
     }
 }
 
+#[cfg(test)]
+mod shader_hotpath_tests {
+    use super::*;
+
+    fn test_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("composite-shader-hotpath-test"),
+            ..Default::default()
+        }))
+        .ok()?;
+        Some((adapter, device, queue))
+    }
+
+    fn render_frame(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &CompositeVideoFramePipeline,
+        src_view: &wgpu::TextureView,
+        uniforms: CompositeVideoFrameUniforms,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let uniform_buf = uniforms.to_buffer(device);
+        let bind_group = pipeline.bind_group(device, &uniform_buf, src_view);
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let padded = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(padded * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let out_view = output.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &out_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline.pipeline_for(&uniforms));
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &output,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            output.size(),
+        );
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::Wait).expect("map");
+        let mapped = readback.slice(..).get_mapped_range();
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height as usize {
+            let start = row * padded as usize;
+            pixels.extend_from_slice(&mapped[start..start + (width * 4) as usize]);
+        }
+        pixels
+    }
+
+    #[test]
+    fn shader_variants_mirror_blur_and_shadow_paths_stay_consistent() {
+        let Some((_adapter, device, queue)) = test_device() else {
+            return;
+        };
+        let src_w = 128u32;
+        let src_h = 96u32;
+        let out_w = 96u32;
+        let out_h = 72u32;
+        let mut src_pixels = vec![0u8; (src_w * src_h * 4) as usize];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let i = ((y * src_w + x) * 4) as usize;
+                src_pixels[i] = ((x * 255) / src_w) as u8;
+                src_pixels[i + 1] = ((y * 255) / src_h) as u8;
+                src_pixels[i + 2] = 120;
+                src_pixels[i + 3] = 255;
+            }
+        }
+        let src = CompositeVideoFramePipeline::create_frame_texture(&device, src_w, src_h);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &src,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &src_pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(src_w * 4),
+                rows_per_image: Some(src_h),
+            },
+            src.size(),
+        );
+        let src_view = src.create_view(&Default::default());
+
+        let full = CompositeVideoFramePipeline::new(&device);
+        let plain = CompositeVideoFramePipeline::build(&device, true, false);
+        let sw_gl = CompositeVideoFramePipeline::new_for_software_gl_preview(&device);
+
+        let base = CompositeVideoFrameUniforms {
+            crop_bounds: [0.0, 0.0, src_w as f32, src_h as f32],
+            target_bounds: [12.0, 9.0, 84.0, 63.0],
+            output_size: [out_w as f32, out_h as f32],
+            frame_size: [src_w as f32, src_h as f32],
+            target_size: [72.0, 54.0],
+            rounding_px: 8.0,
+            rounding_type: 1.0,
+            opacity: 1.0,
+            corner_radii: [1.0; 4],
+            ..Default::default()
+        };
+
+        let full_still = render_frame(&device, &queue, &full, &src_view, base, out_w, out_h);
+        let plain_still = render_frame(&device, &queue, &plain, &src_view, base, out_w, out_h);
+        let sw_still = render_frame(&device, &queue, &sw_gl, &src_view, base, out_w, out_h);
+        assert_eq!(full_still, plain_still);
+        assert_eq!(full_still, sw_still);
+        assert_eq!(full_still[3], 0);
+
+        let mut pan = base;
+        pan.motion_blur_vector = [0.08, 0.0];
+        pan.motion_blur_params = [1.0, 0.5, 0.0, 0.0];
+        let pan_unmirrored = render_frame(&device, &queue, &full, &src_view, pan, out_w, out_h);
+        let pan_plain = render_frame(&device, &queue, &plain, &src_view, pan, out_w, out_h);
+        assert_eq!(pan_unmirrored, pan_plain);
+        let mut pan_mirrored = pan;
+        pan_mirrored.mirror_x = 1.0;
+        pan_mirrored.motion_blur_vector = [-0.08, 0.0];
+        let pan_mirrored_px = render_frame(
+            &device,
+            &queue,
+            &full,
+            &src_view,
+            pan_mirrored,
+            out_w,
+            out_h,
+        );
+        for y in 20..52 {
+            for x in 28..68 {
+                let a = ((y * out_w + x) * 4) as usize;
+                let mx = out_w - 1 - x;
+                let b = ((y * out_w + mx) * 4) as usize;
+                for c in 0..4 {
+                    assert!(
+                        pan_unmirrored[a + c].abs_diff(pan_mirrored_px[b + c]) <= 2,
+                        "mirror pan mismatch at ({x},{y}) ch={c}: {} vs {}",
+                        pan_unmirrored[a + c],
+                        pan_mirrored_px[b + c]
+                    );
+                }
+            }
+        }
+
+        let mut path_translucent = pan;
+        path_translucent.motion_blur_kernel = 1.0;
+        path_translucent.opacity = 0.5;
+        path_translucent.shadow = 80.0;
+        path_translucent.shadow_size = 50.0;
+        path_translucent.shadow_opacity = 80.0;
+        path_translucent.shadow_blur = 50.0;
+        let with_shadow = render_frame(
+            &device,
+            &queue,
+            &full,
+            &src_view,
+            path_translucent,
+            out_w,
+            out_h,
+        );
+        let mut path_no_shadow = path_translucent;
+        path_no_shadow.shadow = 0.0;
+        let without_shadow = render_frame(
+            &device,
+            &queue,
+            &full,
+            &src_view,
+            path_no_shadow,
+            out_w,
+            out_h,
+        );
+        let inside_near_edge = (((out_h / 2) * out_w + 18) * 4) as usize;
+        let outside_card = (((out_h / 2) * out_w + 4) * 4) as usize;
+        assert!(with_shadow[inside_near_edge + 3] > without_shadow[inside_near_edge + 3]);
+        assert!(with_shadow[outside_card + 3] > 0);
+        assert_eq!(without_shadow[outside_card + 3], 0);
+
+        let mut zoom = base;
+        zoom.motion_blur_zoom_center = [0.5, 0.5];
+        zoom.motion_blur_params = [2.0, 0.5, 0.08, 0.0];
+        let zoom_full = render_frame(&device, &queue, &full, &src_view, zoom, out_w, out_h);
+        let zoom_plain = render_frame(&device, &queue, &plain, &src_view, zoom, out_w, out_h);
+        assert_eq!(zoom_full, zoom_plain);
+
+        let mut path_opaque = path_translucent;
+        path_opaque.opacity = 1.0;
+        let opaque_with_shadow =
+            render_frame(&device, &queue, &full, &src_view, path_opaque, out_w, out_h);
+        let mut path_opaque_no_shadow = path_opaque;
+        path_opaque_no_shadow.shadow = 0.0;
+        let opaque_without_shadow = render_frame(
+            &device,
+            &queue,
+            &full,
+            &src_view,
+            path_opaque_no_shadow,
+            out_w,
+            out_h,
+        );
+        let center = (((out_h / 2) * out_w + (out_w / 2)) * 4) as usize;
+        assert_eq!(
+            opaque_with_shadow[center..center + 4],
+            opaque_without_shadow[center..center + 4]
+        );
+        assert!(opaque_with_shadow[outside_card + 3] > 0);
+    }
+}
+
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct CompositeVideoFrameUniforms {

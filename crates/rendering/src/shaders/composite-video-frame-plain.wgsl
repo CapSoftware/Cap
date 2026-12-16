@@ -39,6 +39,20 @@ fn sample_detail(
     return sample_frame(uv, crop_bounds_uv);
 }
 
+const DETAIL_SETTLE_MAX_SMEAR_PX: f32 = 2.0;
+
+fn sample_still_layer(
+    sample_target_uv: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    detail: f32,
+    shape_coverage: f32,
+) -> vec4<f32> {
+    var base_color = sample_frame(sample_target_uv, crop_bounds_uv);
+    base_color.a = base_color.a * shape_coverage * uniforms.opacity;
+    return base_color;
+}
+
 fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>) -> vec4<f32> {
     return smeared;
 }

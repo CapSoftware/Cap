@@ -32,7 +32,7 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     for (var i = 0; i < taps; i = i + 1) {
         let percent = (f32(i) + phase) / f32(taps);
         let uv = target_uv + ray * percent;
-        let tap = apply_rounded_corners(sample_layer(uv, crop_bounds_uv, shrink), uv);
+        let tap = apply_rounded_corners_aa(sample_layer(uv, crop_bounds_uv, shrink), uv, 1.0);
         var weight = 1.0;
         if !path_kernel {
             if zoom {

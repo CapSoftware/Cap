@@ -124,8 +124,15 @@ fn path_shadow(
     blur_mode: f32,
     still: vec4<f32>,
 ) -> vec4<f32> {
-    let path_px = blur_path_uv(target_uv, blur_mode) * uniforms.target_size;
+    let path_uv = blur_path_uv(target_uv, blur_mode);
+    let path_px = path_uv * uniforms.target_size;
     if dot(path_px, path_px) <= 1e-6 {
+        return still;
+    }
+    if uniforms.opacity == 1.0
+        && uniforms.preserve_source_alpha <= 0.5
+        && segment_strictly_inside_card(target_uv, target_uv + path_uv)
+    {
         return still;
     }
     let phase = interleaved_noise(p + vec2<f32>(7.0, 3.0));
@@ -138,9 +145,6 @@ fn path_shadow(
     return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
 }
 
-// Equal taps over the whole frame-to-frame path, each pixel starting at its
-// own phase so the streak reads as a smooth smear rather than repeated
-// copies. Returns the premultiplied colour sum and the alpha sum.
 fn path_move_taps(
     target_uv: vec2<f32>,
     velocity_uv: vec2<f32>,
@@ -152,18 +156,36 @@ fn path_move_taps(
     let tap_total = f32(PATH_MOVE_TAPS);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
-    for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-        let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
-        var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-        tap = apply_rounded_corners(tap, sample_uv);
-        accum += tap.rgb * tap.a;
-        alpha_sum += tap.a;
+    let interior = uniforms.preserve_source_alpha <= 0.5
+        && segment_strictly_inside_card(target_uv, target_uv + velocity_uv);
+    if interior {
+        let ds = opaque_downscale_params(crop_bounds_uv, shrink);
+        if ds.enabled {
+            let start_c = cropped_ray_start(target_uv, ds);
+            let delta_c = cropped_ray_delta(velocity_uv, ds);
+            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+                let c = start_c + delta_c * ((f32(i) + phase) / tap_total);
+                accum += sample_opaque_downscale_at(c, ds);
+            }
+        } else {
+            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+                let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
+                accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb;
+            }
+        }
+        alpha_sum = tap_total;
+    } else {
+        for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+            let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
+            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+            tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+            accum += tap.rgb * tap.a;
+            alpha_sum += tap.a;
+        }
     }
     return vec4<f32>(accum, alpha_sum);
 }
 
-// Equal weights along the whole zoom ray, the same path kernel a pan uses.
-// Returns the premultiplied colour sum and the alpha sum.
 fn path_zoom_taps(
     target_uv: vec2<f32>,
     scaled_dir: vec2<f32>,
@@ -174,30 +196,50 @@ fn path_zoom_taps(
     let taps = f32(PATH_ZOOM_TAPS);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
-    for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-        let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
-        var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-        tap = apply_rounded_corners(tap, sample_uv);
-        accum += tap.rgb * tap.a;
-        alpha_sum += tap.a;
+    let interior = uniforms.preserve_source_alpha <= 0.5
+        && segment_strictly_inside_card(target_uv, target_uv + scaled_dir);
+    if interior {
+        let ds = opaque_downscale_params(crop_bounds_uv, shrink);
+        if ds.enabled {
+            let start_c = cropped_ray_start(target_uv, ds);
+            let delta_c = cropped_ray_delta(scaled_dir, ds);
+            for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
+                let c = start_c + delta_c * ((f32(i) + dither) / taps);
+                accum += sample_opaque_downscale_at(c, ds);
+            }
+        } else {
+            for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
+                let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
+                accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb;
+            }
+        }
+        alpha_sum = taps;
+    } else {
+        for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
+            let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
+            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+            tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+            accum += tap.rgb * tap.a;
+            alpha_sum += tap.a;
+        }
     }
     return vec4<f32>(accum, alpha_sum);
 }
 // layer filters: end path_kernel
 
-fn superellipse_norm(p: vec2<f32>, power: f32) -> f32 {
-    let x = pow(abs(p.x), power);
-    let y = pow(abs(p.y), power);
-    return pow(x + y, 1.0 / power);
-}
-
 fn rounded_corner_norm(p: vec2<f32>, rounding_type: f32) -> f32 {
+    if p.x <= 0.0 {
+        return p.y;
+    }
+    if p.y <= 0.0 {
+        return p.x;
+    }
     if rounding_type < 0.5 {
         return length(p);
     }
-
-    let power = 4.0;
-    return superellipse_norm(p, power);
+    let p2 = p * p;
+    let p4 = p2 * p2;
+    return sqrt(sqrt(p4.x + p4.y));
 }
 
 // Radius for the corner of the quadrant `p` (center-relative) falls in.
@@ -221,10 +263,14 @@ fn coverage_from_distance(distance: f32, anti_alias_width: f32) -> f32 {
     return clamp(1.0 - smoothstep(-anti_alias_width, anti_alias_width, distance), 0.0, 1.0);
 }
 
-fn rounded_rect_coverage(p: vec2<f32>, b: vec2<f32>, r: f32, rounding_type: f32) -> f32 {
-    let distance = sdf_rounded_rect(p, b, r, rounding_type);
-    let anti_alias_width = max(fwidth(distance), 1.0);
-
+fn rounded_rect_coverage_aa(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    r: f32,
+    rounding_type: f32,
+    distance: f32,
+    anti_alias_width: f32,
+) -> f32 {
     if distance <= -anti_alias_width {
         return 1.0;
     }
@@ -252,6 +298,22 @@ fn rounded_rect_coverage(p: vec2<f32>, b: vec2<f32>, r: f32, rounding_type: f32)
         anti_alias_width
     );
     return coverage * 0.25;
+}
+
+fn rounded_rect_coverage_with_distance(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    r: f32,
+    rounding_type: f32,
+    distance: f32,
+) -> f32 {
+    let anti_alias_width = max(fwidth(distance), 1.0);
+    return rounded_rect_coverage_aa(p, b, r, rounding_type, distance, anti_alias_width);
+}
+
+fn rounded_rect_coverage(p: vec2<f32>, b: vec2<f32>, r: f32, rounding_type: f32) -> f32 {
+    let distance = sdf_rounded_rect(p, b, r, rounding_type);
+    return rounded_rect_coverage_with_distance(p, b, r, rounding_type, distance);
 }
 
 // Sin-free hash so grain stays stable across GPU drivers.
@@ -352,38 +414,23 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let center = (uniforms.target_bounds.xy + uniforms.target_bounds.zw) * 0.5;
     let size = (uniforms.target_bounds.zw - uniforms.target_bounds.xy) * 0.5;
     
-    let dist = sdf_rounded_rect(p - center, size, corner_radius_for(p - center), uniforms.rounding_type);
+    let rel = p - center;
+    let corner_radius = corner_radius_for(rel);
+    let dist = sdf_rounded_rect(rel, size, corner_radius, uniforms.rounding_type);
 
-    let min_frame_size = min(size.x, size.y);
-    let shadow_enabled = uniforms.shadow > 0.0;
-
-    // Get shadow parameters, either from advanced settings or fallback to basic shadow
-    let shadow_strength = uniforms.shadow / 100.0;
-
-    // Use shadow_strength as a multiplier for all advanced settings
-    let shadow_size = select(
-        shadow_strength * min_frame_size,
-        shadow_strength * (uniforms.shadow_size / 100.0) * min_frame_size,
-        shadow_enabled
-    );
-
-    let shadow_opacity = select(
-        shadow_strength * 0.18,
-        shadow_strength * (uniforms.shadow_opacity / 100.0),
-        shadow_enabled
-    );
-
-    let shadow_blur = select(
-        shadow_strength * min_frame_size * 0.5,
-        shadow_strength * (uniforms.shadow_blur / 100.0) * min_frame_size,
-        shadow_enabled
-    );
-
-    let shadow_dist = dist;
-
-    // Apply blur and size to shadow
-    let shadow_strength_final = smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(shadow_dist));
-    var shadow_color = vec4<f32>(0.0, 0.0, 0.0, shadow_strength_final * shadow_opacity);
+    var shadow_size = 0.0;
+    var shadow_opacity = 0.0;
+    var shadow_blur = 0.0;
+    var shadow_color = vec4<f32>(0.0);
+    if uniforms.shadow > 0.0 {
+        let min_frame_size = min(size.x, size.y);
+        let shadow_strength = uniforms.shadow / 100.0;
+        shadow_size = shadow_strength * (uniforms.shadow_size / 100.0) * min_frame_size;
+        shadow_opacity = shadow_strength * (uniforms.shadow_opacity / 100.0);
+        shadow_blur = shadow_strength * (uniforms.shadow_blur / 100.0) * min_frame_size;
+        let shadow_strength_final = smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(dist));
+        shadow_color = vec4<f32>(0.0, 0.0, 0.0, shadow_strength_final * shadow_opacity);
+    }
 
     let target_uv = (p - uniforms.target_bounds.xy) / uniforms.target_size;
     let crop_bounds_uv = vec4<f32>(uniforms.crop_bounds.xy / uniforms.frame_size, uniforms.crop_bounds.zw / uniforms.frame_size);
@@ -435,18 +482,19 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Evaluate coverage before the apron return so fwidth retains every helper lane.
-    let shape_coverage = rounded_rect_coverage(
-        p - center,
+    let shape_coverage = rounded_rect_coverage_with_distance(
+        rel,
         size,
-        corner_radius_for(p - center),
-        uniforms.rounding_type
+        corner_radius,
+        uniforms.rounding_type,
+        dist
     );
     var border_coverage = 0.0;
     if (uniforms.border_enabled > 0.0) {
         let border_outer_coverage = rounded_rect_coverage(
-            p - center,
+            rel,
             size + vec2<f32>(uniforms.border_width),
-            corner_radius_for(p - center) + uniforms.border_width,
+            corner_radius + uniforms.border_width,
             uniforms.rounding_type
         );
         border_coverage = clamp(border_outer_coverage - shape_coverage, 0.0, 1.0);
@@ -478,17 +526,16 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // layer filters: begin preview_motion
     let detail = detail_amount(crop_bounds_uv);
     let sample_target_uv = clamp(target_uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    var base_color: vec4<f32>;
-    if detail > 0.0 {
-        base_color = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
-    } else {
-        base_color = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
-    }
-    base_color.a = base_color.a * shape_coverage * uniforms.opacity;
-
     let zoom_amount = uniforms.motion_blur_params.z;
 
     if !blur_active {
+        let base_color = sample_still_layer(
+            sample_target_uv,
+            crop_bounds_uv,
+            shrink,
+            detail,
+            shape_coverage,
+        );
         return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
     }
 
@@ -503,6 +550,13 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     if blur_mode < 1.5 {
         let velocity_uv = uniforms.motion_blur_vector;
         if length(velocity_uv) < 1e-5 {
+            let base_color = sample_still_layer(
+                sample_target_uv,
+                crop_bounds_uv,
+                shrink,
+                detail,
+                shape_coverage,
+            );
             return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
         }
 
@@ -516,18 +570,36 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
             alpha_sum = sums.a;
             tap_total = f32(PATH_MOVE_TAPS);
         } else {
-            // 21 taps along [0, 0.95 v], the pixel's own tap counted twice:
-            // t = 0, 0, 1/20 ... 19/20, divided by 21. The streak trails the
-            // motion by just under a frame.
             let k = 20.0;
-
-            for (var i = 0; i < 20; i = i + 1) {
-                let sample_uv = target_uv + velocity_uv * (f32(i) / k);
-                var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                tap = apply_rounded_corners(tap, sample_uv);
-                let weight = select(1.0, 2.0, i == 0);
-                accum += tap.rgb * tap.a * weight;
-                alpha_sum += tap.a * weight;
+            let interior = uniforms.preserve_source_alpha <= 0.5
+                && segment_strictly_inside_card(target_uv, target_uv + velocity_uv);
+            if interior {
+                let ds = opaque_downscale_params(crop_bounds_uv, shrink);
+                if ds.enabled {
+                    let start_c = cropped_ray_start(target_uv, ds);
+                    let delta_c = cropped_ray_delta(velocity_uv, ds);
+                    for (var i = 0; i < 20; i = i + 1) {
+                        let c = start_c + delta_c * (f32(i) / k);
+                        let weight = select(1.0, 2.0, i == 0);
+                        accum += sample_opaque_downscale_at(c, ds) * weight;
+                    }
+                } else {
+                    for (var i = 0; i < 20; i = i + 1) {
+                        let sample_uv = target_uv + velocity_uv * (f32(i) / k);
+                        let weight = select(1.0, 2.0, i == 0);
+                        accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb * weight;
+                    }
+                }
+                alpha_sum = 21.0;
+            } else {
+                for (var i = 0; i < 20; i = i + 1) {
+                    let sample_uv = target_uv + velocity_uv * (f32(i) / k);
+                    var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+                    tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+                    let weight = select(1.0, 2.0, i == 0);
+                    accum += tap.rgb * tap.a * weight;
+                    alpha_sum += tap.a * weight;
+                }
             }
         }
 
@@ -536,12 +608,10 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
             return shadow_color;
         }
         var smeared = vec4(accum / alpha_sum, out_alpha);
-        if detail > 0.0 {
-            smeared = settle_into_detail(
-                smeared,
-                base_color.rgb - sample_layer(sample_target_uv, crop_bounds_uv, shrink).rgb,
-                velocity_uv,
-            );
+        if detail > 0.0 && length(velocity_uv * uniforms.target_size) < DETAIL_SETTLE_MAX_SMEAR_PX {
+            let detailed = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
+            let plain = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
+            smeared = settle_into_detail(smeared, detailed.rgb - plain.rgb, velocity_uv);
         }
         return composite_source_over(
             apply_color_grade(smeared, target_uv, p),
@@ -553,15 +623,16 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let dir = zoom_center - target_uv;
     let center_dist = length(dir);
     if center_dist < 1e-4 || zoom_amount < 1e-4 {
+        let base_color = sample_still_layer(
+            sample_target_uv,
+            crop_bounds_uv,
+            shrink,
+            detail,
+            shape_coverage,
+        );
         return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
     }
 
-    // Radial blur toward the scale origin: ray length grows with distance
-    // from the center (ray = center_dist * amount), parabolic weights peaked
-    // mid-ray, and a per-pixel random phase to dither the 13-tap banding —
-    // all matching the reference zoom filter.
-    // Taps run toward the centre while the frame shrinks and away from it
-    // while it grows, so the smear always trails where the content was.
     let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
     let scaled_dir = dir / center_dist * min(center_dist * min(zoom_amount, 1.0), MAX_ZOOM_RAY_UV)
         * ray_sign;
@@ -578,16 +649,41 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         alpha_sum = sums.a;
         weight_sum = f32(PATH_ZOOM_TAPS);
     } else {
-        for (var i = 0; i < 13; i = i + 1) {
-            let percent = (f32(i) + dither) / max_kernel;
-            let weight = 4.0 * (percent - percent * percent);
-            let sample_uv = target_uv + scaled_dir * percent;
-
-            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners(tap, sample_uv);
-            accum += tap.rgb * tap.a * weight;
-            alpha_sum += tap.a * weight;
-            weight_sum += weight;
+        let interior = uniforms.preserve_source_alpha <= 0.5
+            && segment_strictly_inside_card(target_uv, target_uv + scaled_dir);
+        if interior {
+            let ds = opaque_downscale_params(crop_bounds_uv, shrink);
+            if ds.enabled {
+                let start_c = cropped_ray_start(target_uv, ds);
+                let delta_c = cropped_ray_delta(scaled_dir, ds);
+                for (var i = 0; i < 13; i = i + 1) {
+                    let percent = (f32(i) + dither) / max_kernel;
+                    let weight = 4.0 * (percent - percent * percent);
+                    let c = start_c + delta_c * percent;
+                    accum += sample_opaque_downscale_at(c, ds) * weight;
+                    weight_sum += weight;
+                }
+            } else {
+                for (var i = 0; i < 13; i = i + 1) {
+                    let percent = (f32(i) + dither) / max_kernel;
+                    let weight = 4.0 * (percent - percent * percent);
+                    let sample_uv = target_uv + scaled_dir * percent;
+                    accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb * weight;
+                    weight_sum += weight;
+                }
+            }
+            alpha_sum = weight_sum;
+        } else {
+            for (var i = 0; i < 13; i = i + 1) {
+                let percent = (f32(i) + dither) / max_kernel;
+                let weight = 4.0 * (percent - percent * percent);
+                let sample_uv = target_uv + scaled_dir * percent;
+                var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
+                tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+                accum += tap.rgb * tap.a * weight;
+                alpha_sum += tap.a * weight;
+                weight_sum += weight;
+            }
         }
     }
 
@@ -599,12 +695,10 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         return shadow_color;
     }
     var smeared = vec4(accum / alpha_sum, out_alpha);
-    if detail > 0.0 {
-        smeared = settle_into_detail(
-            smeared,
-            base_color.rgb - sample_layer(sample_target_uv, crop_bounds_uv, shrink).rgb,
-            scaled_dir,
-        );
+    if detail > 0.0 && length(scaled_dir * uniforms.target_size) < DETAIL_SETTLE_MAX_SMEAR_PX {
+        let detailed = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
+        let plain = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
+        smeared = settle_into_detail(smeared, detailed.rgb - plain.rgb, scaled_dir);
     }
     return composite_source_over(
         apply_color_grade(smeared, target_uv, p),
@@ -665,7 +759,24 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let upscale_ratio = max(target_size.x / source_size.x, target_size.y / source_size.y);
         let is_upscaling = upscale_ratio > 1.05;
 
-        let center_sample = textureSample(frame_texture, frame_sampler, cropped_uv);
+        if is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
+            // Four bilinear taps a quarter of the footprint off centre cover
+            // the source texels under the output pixel, which one tap plus an
+            // unsharp mask skipped: text stops aliasing and 1 px lines stop
+            // turning into moire, for one tap fewer than that mask.
+            let reach = scale_ratio / uniforms.frame_size * 0.25;
+            let p0 = clamp(cropped_uv - reach, safe_min, safe_max);
+            let p1 = clamp(cropped_uv + reach, safe_min, safe_max);
+            let p2 = clamp(cropped_uv + vec2<f32>(reach.x, -reach.y), safe_min, safe_max);
+            let p3 = clamp(cropped_uv + vec2<f32>(-reach.x, reach.y), safe_min, safe_max);
+            let box_sum = textureSampleLevel(frame_texture, frame_sampler, p0, 0.0).rgb
+                + textureSampleLevel(frame_texture, frame_sampler, p1, 0.0).rgb
+                + textureSampleLevel(frame_texture, frame_sampler, p2, 0.0).rgb
+                + textureSampleLevel(frame_texture, frame_sampler, p3, 0.0).rgb;
+            return vec4(box_sum * 0.25, 1.0);
+        }
+
+        let center_sample = textureSampleLevel(frame_texture, frame_sampler, cropped_uv, 0.0);
         let center_color = center_sample.rgb;
         let out_alpha = select(1.0, center_sample.a, uniforms.preserve_source_alpha > 0.5);
 
@@ -698,31 +809,18 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         }
 
         if is_downscaling {
-            // Four bilinear taps a quarter of the footprint off centre cover
-            // the source texels under the output pixel, which one tap plus an
-            // unsharp mask skipped: text stops aliasing and 1 px lines stop
-            // turning into moire, for one tap fewer than that mask.
+            // Straight-alpha sources (background removal, transparent
+            // images) keep their old colour under transparent texels. A
+            // hardware bilinear tap mixes that colour in, so these taps
+            // interpolate premultiplied texels instead.
             let reach = scale_ratio / uniforms.frame_size * 0.25;
             let p0 = clamp(cropped_uv - reach, safe_min, safe_max);
             let p1 = clamp(cropped_uv + reach, safe_min, safe_max);
             let p2 = clamp(cropped_uv + vec2<f32>(reach.x, -reach.y), safe_min, safe_max);
             let p3 = clamp(cropped_uv + vec2<f32>(-reach.x, reach.y), safe_min, safe_max);
-
-            if uniforms.preserve_source_alpha > 0.5 {
-                // Straight-alpha sources (background removal, transparent
-                // images) keep their old colour under transparent texels. A
-                // hardware bilinear tap mixes that colour in, so these taps
-                // interpolate premultiplied texels instead.
-                let sum = sample_premultiplied(p0) + sample_premultiplied(p1)
-                    + sample_premultiplied(p2) + sample_premultiplied(p3);
-                return vec4(sum.rgb / max(sum.a, 0.0001), sum.a * 0.25);
-            }
-
-            let box_sum = textureSample(frame_texture, frame_sampler, p0).rgb
-                + textureSample(frame_texture, frame_sampler, p1).rgb
-                + textureSample(frame_texture, frame_sampler, p2).rgb
-                + textureSample(frame_texture, frame_sampler, p3).rgb;
-            return vec4(box_sum * 0.25, out_alpha);
+            let sum = sample_premultiplied(p0) + sample_premultiplied(p1)
+                + sample_premultiplied(p2) + sample_premultiplied(p3);
+            return vec4(sum.rgb / max(sum.a, 0.0001), sum.a * 0.25);
         }
 
         if is_upscaling {
@@ -731,25 +829,29 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
             let offset_x = vec2<f32>(texel_size.x, 0.0);
             let offset_y = vec2<f32>(0.0, texel_size.y);
 
-            let left = textureSample(
+            let left = textureSampleLevel(
                 frame_texture,
                 frame_sampler,
-                clamp(cropped_uv - offset_x, safe_min, safe_max)
+                clamp(cropped_uv - offset_x, safe_min, safe_max),
+                0.0
             ).rgb;
-            let right = textureSample(
+            let right = textureSampleLevel(
                 frame_texture,
                 frame_sampler,
-                clamp(cropped_uv + offset_x, safe_min, safe_max)
+                clamp(cropped_uv + offset_x, safe_min, safe_max),
+                0.0
             ).rgb;
-            let top = textureSample(
+            let top = textureSampleLevel(
                 frame_texture,
                 frame_sampler,
-                clamp(cropped_uv - offset_y, safe_min, safe_max)
+                clamp(cropped_uv - offset_y, safe_min, safe_max),
+                0.0
             ).rgb;
-            let bottom = textureSample(
+            let bottom = textureSampleLevel(
                 frame_texture,
                 frame_sampler,
-                clamp(cropped_uv + offset_y, safe_min, safe_max)
+                clamp(cropped_uv + offset_y, safe_min, safe_max),
+                0.0
             ).rgb;
 
             let blurred = (left + right + top + bottom) * 0.25;
@@ -904,9 +1006,28 @@ fn sample_detail(
 // already weighted by detail_amount()), fading out as the smear grows. A
 // near-zero smear then matches the still sample and the end of a zoom
 // doesn't snap into focus.
+const DETAIL_SETTLE_MAX_SMEAR_PX: f32 = 2.0;
+
+fn sample_still_layer(
+    sample_target_uv: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shrink: ShrinkRing,
+    detail: f32,
+    shape_coverage: f32,
+) -> vec4<f32> {
+    var base_color: vec4<f32>;
+    if detail > 0.0 {
+        base_color = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
+    } else {
+        base_color = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
+    }
+    base_color.a = base_color.a * shape_coverage * uniforms.opacity;
+    return base_color;
+}
+
 fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>) -> vec4<f32> {
     let smear_px = length(smear_uv * uniforms.target_size);
-    let settled = smeared.rgb + detail * (1.0 - smoothstep(0.5, 2.0, smear_px));
+    let settled = smeared.rgb + detail * (1.0 - smoothstep(0.5, DETAIL_SETTLE_MAX_SMEAR_PX, smear_px));
     return vec4(clamp(settled, vec3<f32>(0.0), vec3<f32>(1.0)), smeared.a);
 }
 // layer filters: end shrink_ring_and_detail
@@ -940,16 +1061,88 @@ fn sample_premultiplied(uv: vec2<f32>) -> vec4<f32> {
     return mix(top, bottom, fraction.y);
 }
 
-fn apply_rounded_corners(current_color: vec4<f32>, target_uv: vec2<f32>) -> vec4<f32> {
+struct OpaqueDownscale {
+    enabled: bool,
+    crop_min: vec2<f32>,
+    crop_size: vec2<f32>,
+    safe_min: vec2<f32>,
+    safe_max: vec2<f32>,
+    reach: vec2<f32>,
+};
+
+fn opaque_downscale_params(crop_bounds_uv: vec4<f32>, shrink: ShrinkRing) -> OpaqueDownscale {
+    let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
+    let scale_ratio = uniforms.frame_size * crop_size / uniforms.target_size;
+    let enabled = !shrink.enabled
+        && uniforms.preserve_source_alpha <= 0.5
+        && uniforms.enhance_params.x <= 0.0
+        && max(scale_ratio.x, scale_ratio.y) > 1.1;
+    let texel_offset = 1.0 / uniforms.frame_size;
+    return OpaqueDownscale(
+        enabled,
+        crop_bounds_uv.xy,
+        crop_size,
+        crop_bounds_uv.xy + texel_offset,
+        crop_bounds_uv.zw - texel_offset,
+        scale_ratio / uniforms.frame_size * 0.25,
+    );
+}
+
+fn sample_opaque_downscale_at(c: vec2<f32>, ds: OpaqueDownscale) -> vec3<f32> {
+    let cropped_uv = clamp(c, ds.safe_min, ds.safe_max);
+    let p0 = clamp(cropped_uv - ds.reach, ds.safe_min, ds.safe_max);
+    let p1 = clamp(cropped_uv + ds.reach, ds.safe_min, ds.safe_max);
+    let p2 = clamp(cropped_uv + vec2<f32>(ds.reach.x, -ds.reach.y), ds.safe_min, ds.safe_max);
+    let p3 = clamp(cropped_uv + vec2<f32>(-ds.reach.x, ds.reach.y), ds.safe_min, ds.safe_max);
+    return (textureSampleLevel(frame_texture, frame_sampler, p0, 0.0).rgb
+        + textureSampleLevel(frame_texture, frame_sampler, p1, 0.0).rgb
+        + textureSampleLevel(frame_texture, frame_sampler, p2, 0.0).rgb
+        + textureSampleLevel(frame_texture, frame_sampler, p3, 0.0).rgb) * 0.25;
+}
+
+fn cropped_ray_start(uv: vec2<f32>, ds: OpaqueDownscale) -> vec2<f32> {
+    let mirrored_x = select(uv.x, 1.0 - uv.x, uniforms.mirror_x != 0.0);
+    return vec2<f32>(mirrored_x, uv.y) * ds.crop_size + ds.crop_min;
+}
+
+fn cropped_ray_delta(delta_uv: vec2<f32>, ds: OpaqueDownscale) -> vec2<f32> {
+    let dx = select(delta_uv.x, -delta_uv.x, uniforms.mirror_x != 0.0);
+    return vec2<f32>(dx, delta_uv.y) * ds.crop_size;
+}
+
+fn segment_strictly_inside_card(start_uv: vec2<f32>, end_uv: vec2<f32>) -> bool {
+    let max_mul = max(
+        max(uniforms.corner_radii.x, uniforms.corner_radii.y),
+        max(uniforms.corner_radii.z, uniforms.corner_radii.w)
+    );
+    let inset_px = max(uniforms.rounding_px * max_mul, 0.0) + 2.5;
+    let inset_uv = inset_px / max(uniforms.target_size, vec2<f32>(1.0));
+    let lo = min(start_uv, end_uv);
+    let hi = max(start_uv, end_uv);
+    return lo.x >= inset_uv.x && lo.y >= inset_uv.y
+        && hi.x <= 1.0 - inset_uv.x && hi.y <= 1.0 - inset_uv.y;
+}
+
+fn apply_rounded_corners_aa(
+    current_color: vec4<f32>,
+    target_uv: vec2<f32>,
+    aa_width: f32,
+) -> vec4<f32> {
+    if current_color.a <= 0.0 {
+        return current_color;
+    }
     let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
     let half_size = uniforms.target_size * 0.5;
-    let coverage = rounded_rect_coverage(
+    let radius = corner_radius_for(centered_uv);
+    let distance = sdf_rounded_rect(centered_uv, half_size, radius, uniforms.rounding_type);
+    let coverage = rounded_rect_coverage_aa(
         centered_uv,
         half_size,
-        corner_radius_for(centered_uv),
-        uniforms.rounding_type
+        radius,
+        uniforms.rounding_type,
+        distance,
+        aa_width
     );
-
     return vec4(current_color.rgb, current_color.a * coverage);
 }
 
