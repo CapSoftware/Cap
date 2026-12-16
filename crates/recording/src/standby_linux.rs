@@ -16,8 +16,8 @@ use crate::{
     output_pipeline::{self, StallSendOutcome, send_with_stall_budget_futures},
     sources::screen_capture::{self, CropBounds, X11InputConfig},
     standby::{
-        self, Decision, Gate, HelperMessage, PipelineMessage, RING_DEPTH, Ring, Supervisor,
-        Watchdog, active_stalled,
+        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
+        Supervisor, Watchdog, active_frozen,
     },
 };
 use anyhow::{Context as _, anyhow, bail};
@@ -162,7 +162,7 @@ fn pixel_from_name(name: &str) -> anyhow::Result<ffmpeg::format::Pixel> {
     Ok(pixel)
 }
 
-fn mono_now_ns() -> u64 {
+pub(crate) fn mono_now_ns() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -769,6 +769,9 @@ fn helper_main() -> anyhow::Result<()> {
     let (events_tx, events) = std::sync::mpsc::channel::<HelperEvent>();
     let stop = CancellationToken::new();
     let active = Arc::new(AtomicBool::new(false));
+    // Stamped by the capture side; heartbeats stop when it goes stale, so a
+    // stuck capture loop goes quiet. Zero until capture starts.
+    let liveness = Arc::new(AtomicU64::new(0));
 
     {
         let mut reader = control.try_clone()?;
@@ -823,8 +826,11 @@ fn helper_main() -> anyhow::Result<()> {
                 show_cursor,
             };
             let stop = stop.clone();
+            let liveness = liveness.clone();
             Box::new(move || {
-                screen_capture::capture_x11_for_helper(video, input, video_tx, stop, health_tx)
+                screen_capture::capture_x11_for_helper(
+                    video, input, video_tx, stop, health_tx, liveness,
+                )
             })
         }
         SourceSpec::Wayland {
@@ -851,6 +857,7 @@ fn helper_main() -> anyhow::Result<()> {
                 )
             });
             let stop = stop.clone();
+            let liveness = liveness.clone();
             Box::new(move || {
                 screen_capture::capture_pipewire_for_helper(
                     video,
@@ -862,6 +869,7 @@ fn helper_main() -> anyhow::Result<()> {
                         window,
                         memfd_only,
                         cursor,
+                        liveness: Some(liveness),
                     },
                     video_tx,
                     stop,
@@ -908,6 +916,7 @@ fn helper_main() -> anyhow::Result<()> {
         generation: 0,
         no_slot: 0,
         kept_frames: 0,
+        liveness,
     };
     helper.send(&HelperMessage::Heartbeat)?;
     let result = helper.run(&events, &stop);
@@ -927,9 +936,17 @@ struct HelperLoop<'a> {
     generation: u32,
     no_slot: u64,
     kept_frames: u64,
+    liveness: Arc<AtomicU64>,
 }
 
 impl HelperLoop<'_> {
+    /// Whether the capture side stamped its liveness recently (or has not
+    /// started yet).
+    fn capture_alive(&self) -> bool {
+        let tick = self.liveness.load(Ordering::Acquire);
+        tick == 0 || mono_now_ns().saturating_sub(tick) < 2 * HEARTBEAT_INTERVAL.as_nanos() as u64
+    }
+
     fn send(&mut self, message: &HelperMessage) -> anyhow::Result<()> {
         let mut writer = FdWriter {
             socket: self.socket,
@@ -946,7 +963,7 @@ impl HelperLoop<'_> {
         stop: &CancellationToken,
     ) -> anyhow::Result<()> {
         loop {
-            match events.recv_timeout(PROOF_OF_LIFE) {
+            match events.recv_timeout(Duration::from_millis(10)) {
                 Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
@@ -969,7 +986,7 @@ impl HelperLoop<'_> {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if self.last_sent.elapsed() >= PROOF_OF_LIFE {
+            if self.last_sent.elapsed() >= HEARTBEAT_INTERVAL && self.capture_alive() {
                 self.send(&HelperMessage::Heartbeat)?;
             }
         }
@@ -1167,7 +1184,6 @@ struct Helper {
     spoke: bool,
     /// The newest frame a standby holds.
     latest_ns: Option<u64>,
-    last_message: Instant,
     ready: bool,
     spawned: Instant,
 }
@@ -1282,12 +1298,6 @@ const SPARE_WAIT: Duration = Duration::from_secs(10);
 
 /// A helper that never says anything for this long did not start.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
-/// Linux helpers report in this often, well inside `HEARTBEAT_INTERVAL`.
-/// Some compositors (KWin) deliver an idle screen's frames to one stream and
-/// not the other, so a standby frame newer than the active's is not enough to
-/// call the active frozen: it must also have gone silent.
-const PROOF_OF_LIFE: Duration = Duration::from_millis(50);
-const SILENT_AFTER: Duration = Duration::from_millis(100);
 
 impl Protected {
     /// Opens a spare remote in the background when there is none.
@@ -1461,7 +1471,6 @@ impl Protected {
             dog: Watchdog::new(now),
             spoke: false,
             latest_ns: None,
-            last_message: now,
             ready: false,
             spawned: now,
         };
@@ -1554,7 +1563,7 @@ pub(crate) fn run(
         if stop_token.is_cancelled() {
             break Ok(());
         }
-        let event = protected.events.recv_timeout(Duration::from_millis(20));
+        let event = protected.events.recv_timeout(Duration::from_millis(10));
         let now = Instant::now();
         let mut lost_active: Option<&'static str> = None;
         let mut lost_standby = false;
@@ -1594,7 +1603,6 @@ pub(crate) fn run(
                     continue;
                 };
                 helper.dog.seen(now);
-                helper.last_message = now;
                 helper.spoke = true;
                 if is_active {
                     first_spoke = true;
@@ -1725,20 +1733,23 @@ pub(crate) fn run(
             && let Some(helper) = standby.as_ref()
             && !lost_standby
             && helper.ready
-            && active_stalled(protected.gate.last(), helper.latest_ns)
-            && active
-                .as_ref()
-                .is_some_and(|active| active.last_message.elapsed() >= SILENT_AFTER)
+            && active.as_ref().is_some_and(|active| {
+                active_frozen(
+                    protected.gate.last(),
+                    helper.latest_ns,
+                    active.dog.silent_for(now),
+                )
+            })
         {
             let mono = mono_now_ns();
             let age = |ns: Option<u64>| ns.map(|ns| mono.saturating_sub(ns) as f64 / 1e6);
             tracing::warn!(
-                "Capture helper stall: active newest frame {:?} ms old, standby newest {:?} ms old, active last message {:?} ms ago, active held {}",
+                "Capture helper stall: active newest frame {:?} ms old, standby newest {:?} ms old, active silent {:?} ms, active held {}",
                 age(protected.gate.last()),
                 age(helper.latest_ns),
                 active
                     .as_ref()
-                    .map(|a| a.last_message.elapsed().as_secs_f64() * 1e3),
+                    .map(|a| a.dog.silent_for(now).as_secs_f64() * 1e3),
                 active
                     .as_ref()
                     .map_or(0, |a| a.link.held.load(Ordering::Acquire)),

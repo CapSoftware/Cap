@@ -1194,6 +1194,7 @@ fn capture_wayland(
             video_crop_meta: window,
             keep_shape: window,
             cursor,
+            liveness: None,
         },
         video_tx,
         stop_token,
@@ -1233,8 +1234,16 @@ pub(crate) fn capture_x11_for_helper(
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
+    liveness: Arc<AtomicU64>,
 ) -> anyhow::Result<()> {
-    capture_x11(video_info, input, video_tx, stop_token, health_tx)
+    capture_x11_ticking(
+        video_info,
+        input,
+        video_tx,
+        stop_token,
+        health_tx,
+        Some(liveness),
+    )
 }
 
 /// What a capture helper needs to read a portal stream.
@@ -1246,6 +1255,7 @@ pub(crate) struct HelperPipewireInput {
     pub(crate) window: bool,
     pub(crate) memfd_only: bool,
     pub(crate) cursor: Option<WaylandCursorSender>,
+    pub(crate) liveness: Option<Arc<AtomicU64>>,
 }
 
 /// A capture helper's PipeWire capture: the same stream the app reads in
@@ -1268,6 +1278,7 @@ pub(crate) fn capture_pipewire_for_helper(
             video_crop_meta: input.window,
             keep_shape: input.window,
             cursor: input.cursor,
+            liveness: input.liveness,
         },
         video_tx,
         stop_token,
@@ -1382,6 +1393,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     video_crop_meta: true,
                     keep_shape: false,
                     cursor: None,
+                    liveness: None,
                 },
                 video_tx,
                 stop,
@@ -1461,6 +1473,9 @@ struct PipewireNodeInput {
     keep_shape: bool,
     /// Read each buffer's cursor metadata (`SPA_META_Cursor`) into this.
     cursor: Option<WaylandCursorSender>,
+    /// Stamped every 10 ms by the PipeWire loop, so a capture helper can
+    /// show its capture is still running.
+    liveness: Option<Arc<AtomicU64>>,
 }
 
 fn capture_pipewire_node(
@@ -1621,6 +1636,17 @@ fn capture_pipewire_node(
         )
         .context("connect PipeWire stream to portal node")?;
 
+    let liveness_timer = input.liveness.clone().map(|liveness| {
+        let timer = thread_loop.loop_().add_timer(move |_| {
+            liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
+        });
+        let _ = timer.update_timer(
+            Some(Duration::from_millis(10)),
+            Some(Duration::from_millis(10)),
+        );
+        timer
+    });
+
     thread_loop.start();
 
     while !stop_token.is_cancelled() && !stop_requested.load(Ordering::Relaxed) {
@@ -1632,6 +1658,7 @@ fn capture_pipewire_node(
 
     stop_requested.store(true, Ordering::Relaxed);
     thread_loop.stop();
+    drop(liveness_timer);
 
     let error = fatal_error.lock().take();
     tracing::info!(
@@ -4766,10 +4793,36 @@ fn pactl_default_device(command: &str) -> Option<String> {
 fn capture_x11(
     video_info: VideoInfo,
     input_config: X11InputConfig,
-    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
 ) -> anyhow::Result<()> {
+    capture_x11_ticking(
+        video_info,
+        input_config,
+        video_tx,
+        stop_token,
+        health_tx,
+        None,
+    )
+}
+
+/// [`capture_x11`]; with `liveness`, the loop stamps it at least every 10 ms
+/// so a capture helper can show its capture is still running.
+fn capture_x11_ticking(
+    video_info: VideoInfo,
+    input_config: X11InputConfig,
+    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+    liveness: Option<Arc<AtomicU64>>,
+) -> anyhow::Result<()> {
+    let tick = || {
+        if let Some(liveness) = &liveness {
+            liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
+        }
+    };
+    tick();
     let mut grabber = X11Grabber::new(&input_config)?;
     grabber.output = video_info;
     let output = if input_config.window_id.is_none() {
@@ -4836,10 +4889,24 @@ fn capture_x11(
         next_capture += frame_interval;
         let now = Instant::now();
         if next_capture > now {
-            std::thread::sleep((next_capture - now).min(frame_interval));
+            let wait = (next_capture - now).min(frame_interval);
+            if liveness.is_some() {
+                let until = now + wait;
+                loop {
+                    tick();
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                }
+            } else {
+                std::thread::sleep(wait);
+            }
         } else {
             next_capture = now;
         }
+        tick();
     }
 
     tracing::info!(
@@ -6605,6 +6672,7 @@ mod pipewire_frame_tests {
                         video_crop_meta: false,
                         keep_shape: false,
                         cursor: None,
+                        liveness: None,
                     },
                     video_tx,
                     stop,
