@@ -157,6 +157,8 @@ export const openSourceScreenRecorderContent: SeoPageContent = {
 		title: "Start Recording with the Best Open Source Screen Recorder",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View on GitHub",
+		secondaryButtonHref: "https://github.com/CapSoftware/Cap",
+		secondaryButtonTarget: "_blank",
 	},
 };
 
