@@ -17,7 +17,7 @@ use crate::{
     sources::screen_capture::{self, CropBounds, X11InputConfig},
     standby::{
         self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
-        Supervisor, Watchdog,
+        Supervisor, Watchdog, active_stalled,
     },
 };
 use anyhow::{Context as _, anyhow, bail};
@@ -50,10 +50,14 @@ const PIPEWIRE_FD: RawFd = 4;
 const CURSOR_FD: RawFd = 5;
 
 /// Slots per ring: the standby's kept frames plus frames the recording holds.
-const SLOTS: usize = 8;
+const SLOTS: usize = 12;
 /// Past this many held slots the recording copies a frame out and releases
 /// its slot at once, so the helper never runs out of slots.
 const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
+const _: () = assert!(
+    SLOTS > RING_DEPTH + 2,
+    "the ring needs slots beyond the standby's kept frames"
+);
 const HEADER_LEN: usize = 4096;
 const MAGIC: u32 = 0x4341_5052;
 const MAX_PLANES: usize = 4;
@@ -1032,6 +1036,8 @@ impl HelperLoop<'_> {
             if let Some(old) = self.kept.push(timestamp_ns, slot) {
                 self.free(old);
             }
+            // Lets the recording see a frozen active helper.
+            self.send(&HelperMessage::Latest { timestamp_ns })?;
         }
         Ok(())
     }
@@ -1151,6 +1157,8 @@ struct Helper {
     /// Any message arrived; the watchdog counts only from then, so a slow
     /// process start is not taken for a freeze.
     spoke: bool,
+    /// The newest frame a standby holds.
+    latest_ns: Option<u64>,
     ready: bool,
     spawned: Instant,
 }
@@ -1375,6 +1383,7 @@ impl Protected {
             rings: HashMap::new(),
             dog: Watchdog::new(now),
             spoke: false,
+            latest_ns: None,
             ready: false,
             spawned: now,
         };
@@ -1511,6 +1520,11 @@ pub(crate) fn run(
                 match message {
                     HelperMessage::Hello { .. } | HelperMessage::Heartbeat => {}
                     HelperMessage::Ready => helper.ready = true,
+                    HelperMessage::Latest { timestamp_ns } => {
+                        if !is_active {
+                            helper.latest_ns = Some(timestamp_ns);
+                        }
+                    }
                     HelperMessage::Frame {
                         timestamp_ns, slot, ..
                     } => {
@@ -1621,6 +1635,17 @@ pub(crate) fn run(
         }
         if !lost_standby && let Some(helper) = standby.as_mut() {
             lost_standby = unhealthy(helper).is_some();
+        }
+        // The standby sees screen changes the active has not delivered: the
+        // active is frozen, so promote now instead of waiting for the watchdog.
+        if lost_active.is_none()
+            && active.is_some()
+            && let Some(helper) = standby.as_ref()
+            && !lost_standby
+            && helper.ready
+            && active_stalled(protected.gate.last(), helper.latest_ns)
+        {
+            lost_active = Some("stalled");
         }
 
         if let Some(kind) = lost_active {
