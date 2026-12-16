@@ -1861,12 +1861,11 @@ impl RecoveryManager {
         }
         let requested_validation =
             purpose.video_validation(current.studio_meta().map(|studio| studio.status()));
-        let deep_audit = requested_validation == VideoValidation::Full
-            && matches!(
-                purpose,
-                RecoveryPurpose::Recover | RecoveryPurpose::Finalize
-            )
-            && recording_media_bytes(recording) > DEEP_AUDIT_MEDIA_BYTES;
+        let deep_audit = deep_audit_replaces_full_validation(
+            purpose,
+            requested_validation,
+            recording_media_bytes(recording),
+        );
         let video_validation = if deep_audit {
             VideoValidation::Bounded
         } else {
@@ -5592,6 +5591,16 @@ struct RecoveryStaging<F> {
 }
 
 const DEEP_AUDIT_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
+
+fn deep_audit_replaces_full_validation(
+    purpose: RecoveryPurpose,
+    requested: VideoValidation,
+    media_bytes: u64,
+) -> bool {
+    requested == VideoValidation::Full
+        && matches!(purpose, RecoveryPurpose::Finalize)
+        && media_bytes > DEEP_AUDIT_MEDIA_BYTES
+}
 
 fn recording_media_bytes(recording: &IncompleteRecording) -> u64 {
     let mut total = 0u64;
@@ -9943,7 +9952,8 @@ mod clean_studio_snapshot_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        RecoveryManager, RecoveryPurpose, StudioRecordingStatus, VideoValidation, replace_file,
+        DEEP_AUDIT_MEDIA_BYTES, RecoveryManager, RecoveryPurpose, StudioRecordingStatus,
+        VideoValidation, deep_audit_replaces_full_validation, replace_file,
         start_time_or_display_fallback, valid_recovered_audio, validate_recovered_audio_in_order,
         validate_recovery_track,
     };
@@ -9972,6 +9982,26 @@ mod tests {
             };
             assert_eq!(RecoveryPurpose::Finalize.video_validation(status), expected);
         }
+    }
+
+    #[test]
+    fn interrupted_recovery_keeps_full_video_validation_for_large_media() {
+        let large = DEEP_AUDIT_MEDIA_BYTES + 1;
+        assert!(!deep_audit_replaces_full_validation(
+            RecoveryPurpose::Recover,
+            VideoValidation::Full,
+            large,
+        ));
+        assert!(deep_audit_replaces_full_validation(
+            RecoveryPurpose::Finalize,
+            VideoValidation::Full,
+            large,
+        ));
+        assert!(!deep_audit_replaces_full_validation(
+            RecoveryPurpose::Finalize,
+            VideoValidation::Bounded,
+            large,
+        ));
     }
 
     #[test]
