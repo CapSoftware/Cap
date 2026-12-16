@@ -59,9 +59,9 @@ use windows::{
 
 /// The role argument that starts a capture helper.
 pub const HELPER_ARG: &str = "--capture-helper";
-/// Shared textures per helper: the standby ring, frames queued for the
-/// encoder after a promotion, and one being written.
-const SLOTS: u32 = 8;
+/// Shared textures per helper: the standby ring, plus frames the encoder
+/// still holds after a promotion and one being written.
+const SLOTS: u32 = standby::RING_DEPTH as u32 + 6;
 const KEY: u64 = 0;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const STOP_GRACE: Duration = Duration::from_millis(800);
@@ -268,6 +268,7 @@ impl HelperState {
             if let Some(old) = self.ring.push(timestamp_ns, slot) {
                 self.free(old);
             }
+            writer.send(&HelperMessage::Latest { timestamp_ns });
             if !self.ready {
                 self.ready = true;
                 writer.send(&HelperMessage::Ready);
@@ -557,10 +558,12 @@ unsafe impl Send for SharedFrame {}
 struct SlotRelease {
     to_helper: std_mpsc::Sender<PipelineMessage>,
     slot: u32,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for SlotRelease {
     fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
         let _ = self
             .to_helper
             .send(PipelineMessage::Release { slot: self.slot });
@@ -665,6 +668,7 @@ struct HelperProcess {
     slots: Vec<Arc<OpenedSlot>>,
     hello: bool,
     ready: bool,
+    latest_ns: Option<u64>,
     watchdog: Watchdog,
     spawned: Instant,
 }
@@ -697,6 +701,9 @@ struct Helpers {
     forwarded: u64,
     dropped: u64,
     gaps_ms: Vec<f64>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: usize,
+    stalls: usize,
 }
 
 unsafe impl Send for Helpers {}
@@ -764,6 +771,7 @@ impl Helpers {
             slots: Vec::new(),
             hello: false,
             ready: false,
+            latest_ns: None,
             watchdog: Watchdog::new(now),
             spawned: now,
         });
@@ -963,6 +971,10 @@ impl Helpers {
             }
             HelperMessage::Ready => self.helpers[index].ready = true,
             HelperMessage::Heartbeat => {}
+            HelperMessage::Latest { timestamp_ns } => {
+                self.helpers[index].latest_ns = Some(timestamp_ns);
+                self.check_stall(index);
+            }
             HelperMessage::Frame {
                 timestamp_ns, slot, ..
             } => self.frame(index, timestamp_ns, slot),
@@ -985,6 +997,39 @@ impl Helpers {
         }
     }
 
+    /// A standby frame well past the last frame the active delivered means
+    /// the active is frozen: end it now instead of waiting for the watchdog.
+    fn check_stall(&mut self, standby: usize) {
+        let helper = &self.helpers[standby];
+        if !self.started || self.stopping || helper.role != Role::Standby || !helper.ready {
+            return;
+        }
+        let Some(active) = self.role(Role::Active) else {
+            return;
+        };
+        // With every shared texture of the active still held by the encoder
+        // the active has nowhere to put a frame: that is backpressure, not a
+        // frozen helper.
+        if self.in_flight.load(Ordering::Relaxed) + 1 >= SLOTS as usize {
+            return;
+        }
+        if standby::active_stalled(self.gate.last(), helper.latest_ns) {
+            let id = self.helpers[active].id;
+            warn!(
+                helper = id,
+                behind_ms = helper
+                    .latest_ns
+                    .unwrap_or(0)
+                    .saturating_sub(self.gate.last().unwrap_or(0))
+                    as f64
+                    / 1e6,
+                "Active capture helper stalled"
+            );
+            self.stalls += 1;
+            self.lost(id, "active helper stalled");
+        }
+    }
+
     fn frame(&mut self, index: usize, timestamp_ns: u64, slot: u32) {
         let helper = &self.helpers[index];
         let usable = self.started
@@ -1001,10 +1046,13 @@ impl Helpers {
             _release: SlotRelease {
                 to_helper: helper.to_helper.clone(),
                 slot,
+                in_flight: self.in_flight.clone(),
             },
             width: self.template.width,
             height: self.template.height,
         };
+        let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        self.max_in_flight = self.max_in_flight.max(in_flight);
         let timestamp = Timestamp::PerformanceCounter(PerformanceCounterTimestamp::from_100ns(
             (timestamp_ns / 100) as i64,
         ));
@@ -1105,6 +1153,8 @@ impl Helpers {
             frames = self.forwarded,
             dropped = self.dropped,
             gaps_ms = ?self.gaps_ms,
+            stalls = self.stalls,
+            max_in_flight = self.max_in_flight,
             "Capture helper summary"
         );
     }
@@ -1229,6 +1279,9 @@ pub(crate) async fn setup_source(
         forwarded: 0,
         dropped: 0,
         gaps_ms: Vec::new(),
+        in_flight: Default::default(),
+        max_in_flight: 0,
+        stalls: 0,
     };
 
     let helpers = tokio::task::spawn_blocking(move || -> anyhow::Result<Helpers> {
