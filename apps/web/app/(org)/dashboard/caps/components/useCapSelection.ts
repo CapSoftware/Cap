@@ -21,11 +21,13 @@ export type CapSelection = ReturnType<typeof useCapSelection>;
 
 export function useCapSelection({
 	pageIds,
+	page,
 	enabled = true,
 	totalCount,
 	view,
 }: {
 	pageIds: readonly Video.VideoId[];
+	page?: number;
 	enabled?: boolean;
 	totalCount?: number;
 	view?: SelectAllView;
@@ -85,8 +87,16 @@ export function useCapSelection({
 
 	const clear = useCallback(() => {
 		anchorRef.current = null;
+		selectedRef.current = [];
 		setSelectedState([]);
 	}, []);
+
+	const previousPageRef = useRef(page);
+	useEffect(() => {
+		if (previousPageRef.current === page) return;
+		previousPageRef.current = page;
+		clear();
+	}, [page, clear]);
 
 	const canSelectAllMatching =
 		Boolean(view) &&
