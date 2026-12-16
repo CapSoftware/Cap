@@ -41,16 +41,23 @@ impl Default for GifQuality {
     }
 }
 
-struct PendingFrame {
+// Keep 5 identical frames at each end of a hold (matching gifski's 5-frame temporal
+// denoiser lookahead) and skip only an even count in the middle to preserve odd/even
+// frame parity and full boundary refinement.
+const HOLD_EDGE_FRAMES: u32 = 5;
+
+struct PendingRun {
     img: imgref::ImgVec<RGBA8>,
     start_frame: u32,
+    count: u32,
+    submitted: u32,
 }
 
 /// Wrapper around gifski for encoding GIF animations
 pub struct GifEncoderWrapper {
     collector: Option<Collector>,
     writer_thread: Option<JoinHandle<Result<(), GifEncodingError>>>,
-    pending: Option<PendingFrame>,
+    pending: Option<PendingRun>,
     width: u32,
     height: u32,
     frame_index: u32,
@@ -123,8 +130,7 @@ impl GifEncoderWrapper {
         let h = self.height as usize;
 
         if self.is_duplicate_of_pending(frame_data, bytes_per_row, w, h) {
-            self.frame_index += 1;
-            return Ok(());
+            return self.record_duplicate_frame();
         }
 
         let expected_bytes_per_row = w * 4;
@@ -166,8 +172,7 @@ impl GifEncoderWrapper {
         let h = self.height as usize;
 
         if self.is_duplicate_of_pending(&frame_data, bytes_per_row, w, h) {
-            self.frame_index += 1;
-            return Ok(());
+            return self.record_duplicate_frame();
         }
 
         if bytes_per_row % 4 != 0 || frame_data.len() % 4 != 0 || frame_data.capacity() % 4 != 0 {
@@ -229,18 +234,10 @@ impl GifEncoderWrapper {
         })
     }
 
-    fn fixed_frame_offset(&self) -> Option<f64> {
-        // gifski treats a first-frame pts > 0.01s as a fixed last-frame duration and
-        // subtracts that offset from every frame's pts, preserving 1/fps tail timing
-        // even when preceding frames had multi-frame holds.
-        let step = 1.0 / (self.fps as f64);
-        (step > 0.01).then_some(step)
-    }
-
     fn send_to_collector(
         &mut self,
         img: imgref::ImgVec<RGBA8>,
-        pts: f64,
+        frame_idx: u32,
     ) -> Result<(), GifEncodingError> {
         let collector = self
             .collector
@@ -248,6 +245,7 @@ impl GifEncoderWrapper {
             .ok_or(GifEncodingError::EncoderFinished)?;
 
         let index = self.submitted_frames;
+        let pts = (frame_idx as f64) / (self.fps as f64);
         collector
             .add_frame_rgba(index, img, pts)
             .map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
@@ -256,80 +254,70 @@ impl GifEncoderWrapper {
         Ok(())
     }
 
-    fn queue_unique_frame(&mut self, img: imgref::ImgVec<RGBA8>) -> Result<(), GifEncodingError> {
+    fn record_duplicate_frame(&mut self) -> Result<(), GifEncodingError> {
         let current_frame = self.frame_index;
-        if let Some(pending) = self.pending.take() {
-            let fps = self.fps as f64;
-            if let Some(offset) = self.fixed_frame_offset() {
-                let pts = (pending.start_frame as f64) / fps + offset;
-                self.send_to_collector(pending.img, pts)?;
-            } else {
-                let hold_frames = current_frame - pending.start_frame;
-                if hold_frames >= 2 {
-                    self.send_to_collector(
-                        pending.img.clone(),
-                        (pending.start_frame as f64) / fps,
-                    )?;
-                    self.send_to_collector(pending.img, ((current_frame - 1) as f64) / fps)?;
-                } else {
-                    self.send_to_collector(pending.img, (pending.start_frame as f64) / fps)?;
-                }
+        let (first_submit, head_submit) = {
+            let run = self
+                .pending
+                .as_ref()
+                .ok_or(GifEncodingError::EncoderFinished)?;
+            let first = (run.submitted == 0).then(|| (run.img.clone(), run.start_frame));
+            let head = (run.count < HOLD_EDGE_FRAMES).then(|| (run.img.clone(), current_frame));
+            (first, head)
+        };
+
+        if let Some((img, idx)) = first_submit {
+            self.send_to_collector(img, idx)?;
+            if let Some(run) = self.pending.as_mut() {
+                run.submitted = 1;
+            }
+        }
+        if let Some((img, idx)) = head_submit {
+            self.send_to_collector(img, idx)?;
+            if let Some(run) = self.pending.as_mut() {
+                run.submitted += 1;
             }
         }
 
-        self.pending = Some(PendingFrame {
-            img,
-            start_frame: current_frame,
-        });
+        if let Some(run) = self.pending.as_mut() {
+            run.count += 1;
+        }
         self.frame_index += 1;
         Ok(())
     }
 
-    fn flush_final_pending(&mut self) -> Result<(), GifEncodingError> {
-        let Some(pending) = self.pending.take() else {
+    fn flush_pending_run(&mut self) -> Result<(), GifEncodingError> {
+        let Some(run) = self.pending.take() else {
             return Ok(());
         };
-        let fps = self.fps as f64;
-        let hold_frames = self.frame_index - pending.start_frame;
-
-        if self.submitted_frames == 0 {
-            let total_duration = (self.frame_index as f64) / fps;
-            let pts = if total_duration > 0.01 {
-                total_duration
-            } else {
-                0.0
-            };
-            return self.send_to_collector(pending.img, pts);
+        if run.submitted == 0 {
+            return self.send_to_collector(run.img, run.start_frame);
         }
 
-        if let Some(offset) = self.fixed_frame_offset() {
-            if hold_frames > 1 {
-                self.send_to_collector(
-                    pending.img.clone(),
-                    (pending.start_frame as f64) / fps + offset,
-                )?;
-                self.send_to_collector(
-                    pending.img,
-                    ((self.frame_index - 1) as f64) / fps + offset,
-                )?;
-            } else {
-                self.send_to_collector(pending.img, (pending.start_frame as f64) / fps + offset)?;
-            }
+        let remaining = run.count - run.submitted;
+        if remaining == 0 {
             return Ok(());
         }
 
-        match hold_frames {
-            1 => self.send_to_collector(pending.img, (pending.start_frame as f64) / fps),
-            2 => {
-                self.send_to_collector(pending.img.clone(), (pending.start_frame as f64) / fps)?;
-                self.send_to_collector(pending.img, ((self.frame_index - 1) as f64) / fps)
-            }
-            _ => {
-                self.send_to_collector(pending.img.clone(), (pending.start_frame as f64) / fps)?;
-                self.send_to_collector(pending.img.clone(), ((self.frame_index - 2) as f64) / fps)?;
-                self.send_to_collector(pending.img, ((self.frame_index - 1) as f64) / fps)
-            }
+        let skip = remaining.saturating_sub(HOLD_EDGE_FRAMES) & !1;
+        let tail_start = run.start_frame + run.submitted + skip;
+        let run_end = run.start_frame + run.count;
+        for frame_idx in tail_start..run_end - 1 {
+            self.send_to_collector(run.img.clone(), frame_idx)?;
         }
+        self.send_to_collector(run.img, run_end - 1)
+    }
+
+    fn queue_unique_frame(&mut self, img: imgref::ImgVec<RGBA8>) -> Result<(), GifEncodingError> {
+        self.flush_pending_run()?;
+        self.pending = Some(PendingRun {
+            img,
+            start_frame: self.frame_index,
+            count: 1,
+            submitted: 0,
+        });
+        self.frame_index += 1;
+        Ok(())
     }
 
     /// Finish encoding and close the GIF file
@@ -341,7 +329,7 @@ impl GifEncoderWrapper {
             return Ok(());
         }
 
-        self.flush_final_pending()?;
+        self.flush_pending_run()?;
 
         // Drop the collector to signal that we're done adding frames
         drop(self.collector.take());
@@ -810,7 +798,52 @@ mod tests {
                 gif_frame_delays_cs(&expected),
                 "{label}: GIF delays mismatch"
             );
+            assert_eq!(actual, expected, "{label}: GIF output mismatch");
         }
+    }
+
+    #[test]
+    fn middle_hold_skipping_preserves_gifski_refinement_byte_for_byte() {
+        let (w, h) = (32usize, 24usize);
+        let gradient = |r: u8, g: u8, b: u8, alpha: u8| -> Vec<u8> {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                for x in 0..w {
+                    out.push(r.saturating_add((x % 16) as u8));
+                    out.push(g.saturating_add((y % 16) as u8));
+                    out.push(b.saturating_add(((x + y) % 16) as u8));
+                    out.push(if alpha < 255 && (x + y) % 5 == 0 {
+                        alpha
+                    } else {
+                        255
+                    });
+                }
+            }
+            out
+        };
+
+        let mut frames = Vec::new();
+        for step in 0..6u8 {
+            frames.push(gradient(90 + step * 3, 90 + step * 2, 90 + step * 3, 255));
+        }
+        // Even and odd hold lengths across subtle near-threshold transitions and alpha.
+        for (r, g, b, alpha, hold) in [
+            (112, 104, 112, 255, 16),
+            (118, 108, 118, 255, 17),
+            (130, 120, 130, 180, 13),
+            (200, 60, 80, 255, 22),
+            (40, 180, 120, 255, 12),
+        ] {
+            let f = gradient(r, g, b, alpha);
+            for _ in 0..hold {
+                frames.push(f.clone());
+            }
+        }
+
+        let expected = encode_reference_gifski(w as u32, h as u32, 30, &frames);
+        let (actual, count) = encode_wrapper_frames(w as u32, h as u32, 30, &frames);
+        assert_eq!(count, frames.len() as u32);
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -823,13 +856,13 @@ mod tests {
         let padded_a2 = solid_frame(w, h, padded_stride, [20, 120, 220, 255], 0x55);
         let padded_b = solid_frame(w, h, padded_stride, [220, 120, 20, 255], 0xCC);
 
-        let tight_frames = [vec![tight_a; 10], vec![tight_b; 5]].concat();
+        let tight_frames = [vec![tight_a; 20], vec![tight_b; 15]].concat();
         let (expected, _) = encode_wrapper_frames(w as u32, h as u32, 30, &tight_frames);
 
         let path =
             std::env::temp_dir().join(format!("cap-enc-gif-pad-dedup-{}.gif", std::process::id()));
         let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 30).unwrap();
-        for i in 0..10 {
+        for i in 0..20 {
             let frame = if i % 2 == 0 {
                 padded_a1.clone()
             } else {
@@ -837,12 +870,12 @@ mod tests {
             };
             encoder.add_frame_owned(frame, padded_stride).unwrap();
         }
-        for _ in 0..5 {
+        for _ in 0..15 {
             encoder
                 .add_frame_owned(padded_b.clone(), padded_stride)
                 .unwrap();
         }
-        assert_eq!(encoder.frame_count(), 15);
+        assert_eq!(encoder.frame_count(), 35);
         encoder.finish().unwrap();
         let actual = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
