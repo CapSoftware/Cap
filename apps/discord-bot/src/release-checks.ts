@@ -41,3 +41,20 @@ export function matchesRepositoryClaims(
 		payload.repository_owner === owner
 	);
 }
+
+export function discordNotificationResponse(
+	type: "release-ready" | "release-done",
+	response: Response,
+) {
+	const edit = type === "release-ready";
+	if (!response.ok)
+		return new Response(
+			edit
+				? "Failed to update Discord message"
+				: "Failed to send Discord message",
+			{ status: 502 },
+		);
+	return new Response(
+		edit ? "Successfully updated message" : "Successfully sent message",
+	);
+}
