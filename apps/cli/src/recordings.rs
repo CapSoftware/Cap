@@ -301,17 +301,23 @@ mod tests {
     fn equal_timestamps_fall_back_to_the_path() {
         let root = tempfile::tempdir().unwrap();
         let mut libraries = Vec::new();
-        for (directory, name) in [("c", "C"), ("b", "B"), ("a", "A")] {
+        for (directory, first, second) in [
+            ("c", "C1", "C2"),
+            ("b", "B1", "B2"),
+            ("a", "A1", "A2"),
+        ] {
             let library = root.path().join(directory);
             std::fs::create_dir_all(&library).unwrap();
-            write_recording(&library.join("example.cap"), name);
+            write_recording(&library.join("one.cap"), first);
+            write_recording(&library.join("two.cap"), second);
             libraries.push(library);
         }
+        libraries.reverse();
 
         let rows = collect_rows(&libraries, false, |_| Ok(SystemTime::UNIX_EPOCH)).unwrap();
         assert_eq!(
             rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
-            ["A", "B", "C"]
+            ["A1", "A2", "B1", "B2", "C1", "C2"]
         );
     }
 }
