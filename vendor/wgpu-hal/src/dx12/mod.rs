@@ -1075,6 +1075,7 @@ impl crate::DynShaderModule for ShaderModule {}
 pub(super) enum CompiledShader {
     Dxc(Direct3D::Dxc::IDxcBlob),
     Fxc(Direct3D::ID3DBlob),
+    Cached { key: [u8; 32], bytes: Arc<[u8]> },
 }
 
 impl CompiledShader {
@@ -1088,6 +1089,17 @@ impl CompiledShader {
                 pShaderBytecode: unsafe { shader.GetBufferPointer() },
                 BytecodeLength: unsafe { shader.GetBufferSize() },
             },
+            CompiledShader::Cached { bytes, .. } => Direct3D12::D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytes.as_ptr().cast(),
+                BytecodeLength: bytes.len(),
+            },
+        }
+    }
+
+    fn cache_key(&self) -> Option<[u8; 32]> {
+        match self {
+            CompiledShader::Cached { key, .. } => Some(*key),
+            CompiledShader::Dxc(_) | CompiledShader::Fxc(_) => None,
         }
     }
 
