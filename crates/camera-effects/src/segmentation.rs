@@ -32,12 +32,15 @@ pub struct SegmentationModel {
     requests: Option<mpsc::Sender<InferenceJob>>,
     results: mpsc::Receiver<InferenceJob>,
     job: Option<InferenceJob>,
+    in_flight: bool,
+    generation: u64,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 struct InferenceJob {
     rgba: Vec<u8>,
     mask: Vec<f32>,
+    generation: u64,
     result: anyhow::Result<()>,
 }
 
@@ -46,6 +49,7 @@ impl InferenceJob {
         Self {
             rgba: Vec::with_capacity(4 * MODEL_CHANNEL_SIZE),
             mask: Vec::with_capacity(MODEL_CHANNEL_SIZE),
+            generation: 0,
             result: Ok(()),
         }
     }
@@ -86,6 +90,8 @@ impl SegmentationModel {
                 requests: Some(requests),
                 results,
                 job: Some(InferenceJob::new()),
+                in_flight: false,
+                generation: 0,
                 worker: Some(worker),
             }),
             Ok(Err(error)) => {
@@ -101,20 +107,76 @@ impl SegmentationModel {
         }
     }
 
-    pub fn run_inference(&mut self, rgba_256x256: &[u8]) -> anyhow::Result<&[f32]> {
+    pub(crate) fn is_busy(&self) -> bool {
+        self.in_flight
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.in_flight
+            && let Ok(job) = self.results.try_recv()
+        {
+            self.job = Some(job);
+            self.in_flight = false;
+        }
+    }
+
+    pub(crate) fn submit(&mut self, rgba_256x256: &[u8]) -> anyhow::Result<()> {
+        let stopped = || anyhow::anyhow!("Segmentation thread stopped");
+        if self.in_flight {
+            let stale = self.results.recv().map_err(|_| stopped())?;
+            self.job = Some(stale);
+            self.in_flight = false;
+        }
+
         let mut job = self.job.take().unwrap_or_else(InferenceJob::new);
         job.rgba.clear();
         job.rgba.extend_from_slice(rgba_256x256);
+        job.generation = self.generation;
 
-        let stopped = || anyhow::anyhow!("Segmentation thread stopped");
         self.requests
             .as_ref()
             .ok_or_else(stopped)?
             .send(job)
             .map_err(|_| stopped())?;
-        let job = self.job.insert(self.results.recv().map_err(|_| stopped())?);
-        std::mem::replace(&mut job.result, Ok(()))?;
-        Ok(&job.mask)
+        self.in_flight = true;
+        Ok(())
+    }
+
+    pub(crate) fn collect(&mut self, wait: bool) -> Option<anyhow::Result<(&[f32], &mut Vec<u8>)>> {
+        if !self.in_flight {
+            return None;
+        }
+        let stopped = || anyhow::anyhow!("Segmentation thread stopped");
+        let received = if wait {
+            self.results.recv().map_err(|_| stopped())
+        } else {
+            match self.results.try_recv() {
+                Ok(job) => Ok(job),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err(stopped()),
+            }
+        };
+        self.in_flight = false;
+        let job = match received {
+            Ok(job) => self.job.insert(job),
+            Err(error) => return Some(Err(error)),
+        };
+        if job.generation != self.generation {
+            return None;
+        }
+        let result = std::mem::replace(&mut job.result, Ok(()));
+        Some(result.map(|()| (job.mask.as_slice(), &mut job.rgba)))
+    }
+
+    #[cfg(test)]
+    pub fn run_inference(&mut self, rgba_256x256: &[u8]) -> anyhow::Result<&[f32]> {
+        self.submit(rgba_256x256)?;
+        match self.collect(true) {
+            Some(Ok((mask, _))) => Ok(mask),
+            Some(Err(error)) => Err(error),
+            None => Err(anyhow::anyhow!("Segmentation thread stopped")),
+        }
     }
 }
 
@@ -531,6 +593,33 @@ mod tests {
             })
             .unwrap();
         caller.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires ONNX Runtime"]
+    fn async_submit_collect_and_reset_discard_stale_jobs() {
+        let mut model = super::SegmentationModel::new().unwrap();
+        let rgba_a = vec![128; 4 * MODEL_CHANNEL_SIZE];
+        let rgba_b = vec![64; 4 * MODEL_CHANNEL_SIZE];
+
+        let sync_mask = model.run_inference(&rgba_a).unwrap().to_vec();
+
+        model.submit(&rgba_a).unwrap();
+        assert!(model.is_busy());
+        let (async_mask, returned_rgba) = model.collect(true).unwrap().unwrap();
+        assert_eq!(async_mask, sync_mask.as_slice());
+        assert_eq!(returned_rgba.as_slice(), rgba_a.as_slice());
+        assert!(!model.is_busy());
+
+        model.submit(&rgba_a).unwrap();
+        model.reset();
+        assert!(model.collect(true).is_none());
+        assert!(!model.is_busy());
+
+        model.submit(&rgba_b).unwrap();
+        let (fresh_mask, fresh_rgba) = model.collect(true).unwrap().unwrap();
+        assert_eq!(fresh_mask.len(), MODEL_CHANNEL_SIZE);
+        assert_eq!(fresh_rgba.as_slice(), rgba_b.as_slice());
     }
 
     #[test]
