@@ -8,6 +8,10 @@ use super::screen_conversion::{
     ScreenSender, convert_before_encoding, queue_capacity, screen_queue,
 };
 use super::win::reference_video_frame;
+use super::win_d3d11_nv12::{
+    ConvertOutcome, D3D11Nv12Converter, D3D11Nv12Lease, HW_CHANNEL_CAPACITY, RING_STARVED_HRESULT,
+    record_zero_copy_disabled,
+};
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
@@ -358,6 +362,7 @@ pub struct WindowsFragmentedM4SMuxer {
     health_tx: SharedHealthSender,
     finish_wait: Option<EncoderFinishWait>,
     stop_cut: Option<super::core::StopCut>,
+    d3d_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
 }
 
 pub struct WindowsFragmentedM4SMuxerConfig {
@@ -373,6 +378,7 @@ pub struct WindowsFragmentedM4SMuxerConfig {
         Option<std::sync::mpsc::Sender<cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent>>,
     pub offload_segment_bookkeeping: bool,
     pub finish_wait: Option<EncoderFinishWait>,
+    pub d3d_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
 }
 
 impl Default for WindowsFragmentedM4SMuxerConfig {
@@ -389,6 +395,7 @@ impl Default for WindowsFragmentedM4SMuxerConfig {
             segment_tx: None,
             offload_segment_bookkeeping: false,
             finish_wait: None,
+            d3d_device: None,
         }
     }
 }
@@ -443,6 +450,7 @@ impl Muxer for WindowsFragmentedM4SMuxer {
             health_tx: SharedHealthSender::new(),
             finish_wait: config.finish_wait,
             stop_cut: super::core::StopCut::current(),
+            d3d_device: config.d3d_device,
         };
 
         muxer.start_encoder()?;
@@ -507,12 +515,51 @@ impl WindowsFragmentedM4SMuxer {
             ..Default::default()
         };
 
-        let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
-            self.base_path.clone(),
-            self.video_config,
-            encoder_config,
-            self.timed_fragments,
-        )?;
+        let (raw_w, raw_h) = self
+            .output_size
+            .unwrap_or((self.video_config.width, self.video_config.height));
+        let (out_w, out_h) = (
+            cap_media_info::ensure_even(raw_w),
+            cap_media_info::ensure_even(raw_h),
+        );
+
+        let mut hw_converter = self
+            .d3d_device
+            .as_ref()
+            .filter(|_| !record_zero_copy_disabled())
+            .and_then(|device| {
+                D3D11Nv12Converter::new(device.clone(), self.video_config, out_w, out_h)
+                    .inspect_err(|error| {
+                        debug!(
+                            ?error,
+                            "D3D11 NV12 video processor unavailable, using software screen path"
+                        )
+                    })
+                    .ok()
+            });
+        let mut encoder = if let Some(converter) = &hw_converter {
+            let encoder = unsafe {
+                SegmentedVideoEncoder::init_with_timed_fragments_d3d11_hw(
+                    self.base_path.clone(),
+                    self.video_config,
+                    encoder_config,
+                    self.timed_fragments,
+                    || converter.clone_device_raw(),
+                    converter.ring_owner(),
+                )
+            }?;
+            if !encoder.is_d3d11_hw_input() || encoder.output_dimensions() != (out_w, out_h) {
+                hw_converter = None;
+            }
+            encoder
+        } else {
+            SegmentedVideoEncoder::init_with_timed_fragments(
+                self.base_path.clone(),
+                self.video_config,
+                encoder_config,
+                self.timed_fragments,
+            )?
+        };
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
@@ -525,6 +572,20 @@ impl WindowsFragmentedM4SMuxer {
             encoder.set_segment_callback(tx);
         }
         let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
+        let use_hw_input = Arc::new(AtomicBool::new(hw_converter.is_some()));
+        let hw_cancel_guard = hw_converter.as_ref().map(D3D11Nv12Converter::cancel_guard);
+        let channel_capacity = if hw_converter.is_some() {
+            capacity.clamp(1, HW_CHANNEL_CAPACITY)
+        } else {
+            capacity
+        };
+        if hw_converter.is_some() {
+            info!(
+                input = %format!("{}x{}", self.video_config.width, self.video_config.height),
+                output = %format!("{out_w}x{out_h}"),
+                "Windows M4S muxer enabled zero-copy D3D11 NV12 GPU recording"
+            );
+        }
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -534,9 +595,27 @@ impl WindowsFragmentedM4SMuxer {
         let pause_flag = self.pause.flag();
         let stop_cut = self.stop_cut.clone();
         let instant_origin = super::core::InstantScreenOrigin::current();
-        type ConvertedFrame = (Result<ffmpeg::frame::Video, ::windows::core::Error>, u128);
+        let use_hw_for_encode = Arc::clone(&use_hw_input);
+        let use_hw_for_convert = Arc::clone(&use_hw_input);
+
+        enum ScreenEncodedFrame {
+            Hw(Arc<D3D11Nv12Lease>),
+            Cpu(ffmpeg::frame::Video),
+        }
+
+        impl ScreenEncodedFrame {
+            fn clone_for_repeat(&self) -> Option<Self> {
+                match self {
+                    Self::Hw(lease) => Some(Self::Hw(Arc::clone(lease))),
+                    Self::Cpu(frame) => reference_video_frame(frame).map(Self::Cpu),
+                }
+            }
+        }
+
+        type ConvertedFrame = (Result<ScreenEncodedFrame, ::windows::core::Error>, u128);
         let encode = move |video_rx: Receiver<Option<((), Duration)>>,
                            pixels: Receiver<ConvertedFrame>| {
+            let _hw_cancel_guard = hw_cancel_guard;
             cap_mediafoundation_utils::thread_init();
 
             if ready_tx.send(Ok(())).is_err() {
@@ -544,7 +623,7 @@ impl WindowsFragmentedM4SMuxer {
             }
 
             let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
-            let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
+            let mut last_frame: Option<ScreenEncodedFrame> = None;
             let mut first_timestamp: Option<Duration> = None;
 
             let mut slow_convert_count = 0u32;
@@ -575,7 +654,7 @@ impl WindowsFragmentedM4SMuxer {
                 }
             };
 
-            let encode_frame_fn = |ffmpeg_frame: ffmpeg::frame::Video,
+            let encode_frame_fn = |screen_frame: ScreenEncodedFrame,
                                    timestamp: Duration,
                                    slow_encode_count: &mut u32,
                                    total_frames: &mut u64,
@@ -584,17 +663,87 @@ impl WindowsFragmentedM4SMuxer {
                 let encode_start = std::time::Instant::now();
 
                 let encoded = match encoder.lock() {
-                    Ok(mut enc) => {
-                        let result = enc.queue_frame(ffmpeg_frame, timestamp);
-                        report_encode_result(
-                            &mut enc,
-                            result,
-                            &encode_failures,
-                            &encode_drops,
-                            &health_tx,
-                            "screen",
-                        )
-                    }
+                    Ok(mut enc) => match (screen_frame, enc.is_d3d11_hw_input()) {
+                        (ScreenEncodedFrame::Hw(lease), true) => {
+                            let result = unsafe {
+                                enc.queue_hw_d3d11_texture(
+                                    lease.device_ptr(),
+                                    lease.texture_ptr(),
+                                    Box::new(lease),
+                                    timestamp,
+                                )
+                            };
+                            let ok = report_encode_result(
+                                &mut enc,
+                                result,
+                                &encode_failures,
+                                &encode_drops,
+                                &health_tx,
+                                "screen",
+                            );
+                            if !enc.is_d3d11_hw_input() {
+                                use_hw_for_encode.store(false, Ordering::Release);
+                            }
+                            ok
+                        }
+                        (ScreenEncodedFrame::Hw(lease), false) => {
+                            use_hw_for_encode.store(false, Ordering::Release);
+                            match lease.download_to_nv12_frame() {
+                                Ok(nv12) => {
+                                    let result = enc.queue_frame(nv12, timestamp);
+                                    report_encode_result(
+                                        &mut enc,
+                                        result,
+                                        &encode_failures,
+                                        &encode_drops,
+                                        &health_tx,
+                                        "screen",
+                                    )
+                                }
+                                Err(error) => {
+                                    warn!(
+                                        ?error,
+                                        "Failed to download in-flight D3D11 frame after software fallback"
+                                    );
+                                    encode_drops.borrow_mut().record_drop();
+                                    false
+                                }
+                            }
+                        }
+                        (ScreenEncodedFrame::Cpu(cpu), true) => {
+                            if enc.fallback_from_d3d11_to_software() {
+                                use_hw_for_encode.store(false, Ordering::Release);
+                                let result = enc.queue_frame(cpu, timestamp);
+                                report_encode_result(
+                                    &mut enc,
+                                    result,
+                                    &encode_failures,
+                                    &encode_drops,
+                                    &health_tx,
+                                    "screen",
+                                )
+                            } else {
+                                warn!(
+                                    "Received software screen frame while D3D11 encoder has no available software fallback"
+                                );
+                                encode_drops.borrow_mut().record_drop();
+                                return Err(anyhow!(
+                                    "D3D11 hardware screen recording failed and software fallback encoder could not open"
+                                ));
+                            }
+                        }
+                        (ScreenEncodedFrame::Cpu(cpu), false) => {
+                            let result = enc.queue_frame(cpu, timestamp);
+                            report_encode_result(
+                                &mut enc,
+                                result,
+                                &encode_failures,
+                                &encode_drops,
+                                &health_tx,
+                                "screen",
+                            )
+                        }
+                    },
                     Err(_) => {
                         return Err(anyhow!(
                             "Encoder mutex poisoned - all subsequent frames would be lost"
@@ -634,7 +783,7 @@ impl WindowsFragmentedM4SMuxer {
                     break;
                 }
 
-                let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                let (screen_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
                     Paced::Frame((), ts) => {
                         let (frame, convert_elapsed_ms) = pixels
                             .recv()
@@ -652,26 +801,28 @@ impl WindowsFragmentedM4SMuxer {
                         }
 
                         match frame {
-                            Ok(f) => {
-                                last_ffmpeg_frame = reference_video_frame(&f);
-                                (Some(f), ts)
+                            Ok(screen_frame) => {
+                                last_frame = screen_frame.clone_for_repeat();
+                                (Some(screen_frame), ts)
                             }
                             Err(e) => {
                                 warn!("Failed to convert D3D11 frame: {e:?}");
                                 duplicated_frames += 1;
                                 (
-                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
+                                    last_frame
+                                        .as_ref()
+                                        .and_then(ScreenEncodedFrame::clone_for_repeat),
                                     ts,
                                 )
                             }
                         }
                     }
                     Paced::Repeat(ts) => {
-                        let Some(f) = &last_ffmpeg_frame else {
+                        let Some(f) = &last_frame else {
                             continue;
                         };
                         duplicated_frames += 1;
-                        (reference_video_frame(f), ts)
+                        (f.clone_for_repeat(), ts)
                     }
                     Paced::End => {
                         let mut drained = 0u64;
@@ -717,19 +868,19 @@ impl WindowsFragmentedM4SMuxer {
                     }
                 };
 
-                let Some(ffmpeg_frame) = ffmpeg_frame else {
+                let Some(screen_frame) = screen_frame else {
                     continue;
                 };
 
                 let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
                 if let Err(e) = encode_frame_fn(
-                    ffmpeg_frame,
+                    screen_frame,
                     normalized_ts,
                     &mut slow_encode_count,
                     &mut total_frames,
                     &encoder_clone,
                 ) {
-                    error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
+                    error!(%e, "Windows M4S encoder stopping due to unrecoverable error");
                     return Err(e);
                 }
             }
@@ -757,14 +908,65 @@ impl WindowsFragmentedM4SMuxer {
         let encoder_handle = std::thread::Builder::new()
             .name("win-m4s-screen-converter".to_owned())
             .spawn(move || {
+                const MAX_CONSECUTIVE_GPU_CONVERT_FAILURES: u32 = 3;
                 cap_mediafoundation_utils::thread_init();
+                let mut hw_converter = hw_converter;
+                let mut consecutive_gpu_failures = 0u32;
                 convert_before_encoding(
                     video_rx,
-                    capacity,
+                    channel_capacity,
                     |frame| {
                         let start = std::time::Instant::now();
-                        let pixels = frame.as_ffmpeg();
-                        (pixels, start.elapsed().as_millis())
+                        let converted = if use_hw_for_convert.load(Ordering::Acquire)
+                            && let Some(converter) = hw_converter.as_mut()
+                        {
+                            match converter.convert_texture(frame.texture()) {
+                                Ok(ConvertOutcome::Hw(lease)) => {
+                                    consecutive_gpu_failures = 0;
+                                    Ok(ScreenEncodedFrame::Hw(lease))
+                                }
+                                Ok(ConvertOutcome::ForeignDevice) => match frame.as_ffmpeg() {
+                                    Ok(cpu) => {
+                                        if converter.device_is_healthy()
+                                            && let Ok(lease) = converter.upload_cpu_frame(&cpu)
+                                        {
+                                            consecutive_gpu_failures = 0;
+                                            Ok(ScreenEncodedFrame::Hw(lease))
+                                        } else {
+                                            use_hw_for_convert.store(false, Ordering::Release);
+                                            Ok(ScreenEncodedFrame::Cpu(cpu))
+                                        }
+                                    }
+                                    Err(err) => Err(err),
+                                },
+                                Err(err) => {
+                                    consecutive_gpu_failures =
+                                        consecutive_gpu_failures.saturating_add(1);
+                                    let starved = err.code() == RING_STARVED_HRESULT;
+                                    let healthy = converter.device_is_healthy();
+                                    if starved
+                                        || !healthy
+                                        || consecutive_gpu_failures
+                                            >= MAX_CONSECUTIVE_GPU_CONVERT_FAILURES
+                                    {
+                                        warn!(
+                                            ?err,
+                                            starved,
+                                            healthy,
+                                            failures = consecutive_gpu_failures,
+                                            "Disabling D3D11 zero-copy screen conversion; switching to software fallback"
+                                        );
+                                        use_hw_for_convert.store(false, Ordering::Release);
+                                        frame.as_ffmpeg().map(ScreenEncodedFrame::Cpu)
+                                    } else {
+                                        Err(err)
+                                    }
+                                }
+                            }
+                        } else {
+                            frame.as_ffmpeg().map(ScreenEncodedFrame::Cpu)
+                        };
+                        (converted, start.elapsed().as_millis())
                     },
                     encode,
                 )?
