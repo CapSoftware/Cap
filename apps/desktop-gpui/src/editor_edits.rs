@@ -889,12 +889,7 @@ impl TrackSegmentOps for KeyboardTrackSegment {
     fn split_tail(&self, at: f64) -> Self {
         let mut tail = self.clone();
         tail.start = self.start + at;
-        // Half of a key added by hand is still one added by hand.
-        tail.id = split_id(if cap_project::is_manual_keyboard_segment(self) {
-            "kb-manual"
-        } else {
-            "kb-edit"
-        });
+        tail.id = keyboard_split_id(self);
         tail
     }
 }
@@ -935,6 +930,16 @@ impl TrackSegmentOps for AudioTrackSegment {
 }
 
 /// `${prefix}-split-${Date.now()}-${Math.random().toString(36).slice(2)}`.
+/// Regenerating keys from the recording replaces every `kb-edit` segment, so
+/// a piece of a key added by hand keeps `kb-manual` to survive it.
+fn keyboard_split_id(segment: &KeyboardTrackSegment) -> String {
+    split_id(if cap_project::is_manual_keyboard_segment(segment) {
+        "kb-manual"
+    } else {
+        "kb-edit"
+    })
+}
+
 fn split_id(prefix: &str) -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2359,7 +2364,7 @@ fn rejoin_keyboard_across_holds(segments: &mut Vec<KeyboardTrackSegment>, holds:
         .iter_mut()
         .filter(|segment| segment.id.ends_with(KEYBOARD_CONTINUATION))
     {
-        orphan.id = split_id("kb-edit");
+        orphan.id = keyboard_split_id(orphan);
     }
 }
 
@@ -2462,11 +2467,7 @@ fn split_keyboard_segment(
     at: f64,
 ) -> Option<(KeyboardTrackSegment, KeyboardTrackSegment)> {
     let (head, mut tail) = segment.split_at(at)?;
-    tail.id = split_id(if cap_project::is_manual_keyboard_segment(&head) {
-        "kb-manual"
-    } else {
-        "kb-edit"
-    });
+    tail.id = keyboard_split_id(&head);
     Some((head, tail))
 }
 
@@ -6534,6 +6535,29 @@ mod tests {
                     && segment.keys.is_empty()
             }));
         }
+    }
+
+    #[test]
+    fn an_orphaned_continuation_of_a_hand_added_key_stays_hand_added() {
+        let mut project = hold_project(serde_json::json!([]));
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.keyboard_segments[1].id = "kb-manual-0".into();
+        assert!(place_cards(timeline, &[(5.0, 6.0)]));
+        let continuation = timeline
+            .keyboard_segments
+            .iter_mut()
+            .find(|segment| segment.id == "kb-manual-0-continued")
+            .unwrap();
+        continuation.color_override = Some("#ff0000".into());
+
+        assert!(place_cards(timeline, &[]));
+        let orphan = timeline
+            .keyboard_segments
+            .iter()
+            .find(|segment| segment.color_override.is_some())
+            .unwrap();
+        assert!(cap_project::is_manual_keyboard_segment(orphan));
+        assert_ne!(orphan.id, "kb-manual-0");
     }
 
     #[test]
