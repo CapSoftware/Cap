@@ -1,0 +1,58 @@
+name: Windows writer recovery
+
+on:
+  push:
+    branches: [test/recorder-resilience-windows-1216]
+    paths:
+      - "crates/**"
+      - "Cargo.*"
+      - ".github/workflows/windows-writer-recovery.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  writer:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      CARGO_PROFILE_CI_VERIFY_DEBUG_ASSERTIONS: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-windows-cli-studio
+          save-cache: "true"
+          cache-on-failure: "true"
+      - name: Prepare native libraries
+        shell: pwsh
+        run: |
+          node scripts/setup.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target/ci-verify | Out-Null
+          Copy-Item target/native-deps/dxc/dxcompiler.dll,target/native-deps/dxc/dxil.dll target/ci-verify/
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\target\ffmpeg\bin"
+      - name: Build child writer
+        run: cargo build --locked --profile ci-verify -p cap-muxer
+      - name: Protocol and writer tests
+        run: cargo test --locked --profile ci-verify -p cap-muxer-protocol -p cap-muxer -- --test-threads=1
+      - name: Compare every decoded frame and timestamp across twelve crash schedules
+        id: crash
+        run: cargo test --locked --profile ci-verify -p cap-recording --test oop_muxer -- --include-ignored --test-threads=1
+      - name: Repeat crash matrix
+        if: steps.crash.outcome == 'success'
+        run: cargo test --locked --profile ci-verify -p cap-recording --test oop_muxer -- killed_writers_preserve_every_decoded_frame_and_timestamp --exact
+      - name: Stalled pipe, replay, frame pacing and stop
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --profile ci-verify -p cap-recording --lib -- output_pipeline::oop_muxer output_pipeline::frame_pacing output_pipeline::oop_fragmented_m4s_win screen_stop_ late_stop_ --test-threads=1
+      - name: Verify fragment boundaries and encoder fallback
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --profile ci-verify -p cap-enc-ffmpeg --lib -- timeline_concat mux::segmented_stream video::retired_encoder --test-threads=1
+      - name: Check recording crates
+        if: ${{ !cancelled() }}
+        run: cargo check --locked --profile ci-verify -p cap-recording -p cap-enc-ffmpeg -p cap-muxer
