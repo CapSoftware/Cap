@@ -81,18 +81,6 @@ pub fn requested() -> bool {
     REQUESTED.load(Ordering::Relaxed)
 }
 
-/// How long the writer waits on a silent screen source before it repeats the
-/// last frame. With capture helpers a promoted standby hands over its kept
-/// frames up to `STALL_AFTER` plus one screen change late; repeats written
-/// before they arrive would squeeze them onto one timestamp.
-pub(crate) fn repeat_hold() -> Duration {
-    if requested() {
-        Duration::from_millis(400)
-    } else {
-        Duration::ZERO
-    }
-}
-
 /// What a helper needs to capture exactly what the in-app source would.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HelperConfig {

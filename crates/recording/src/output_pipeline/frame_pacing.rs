@@ -30,8 +30,6 @@ pub(crate) enum Paced<F> {
 
 pub(crate) struct FramePacer {
     interval: Duration,
-    /// Silence before the first repeat; at least `STALL_INTERVALS` frames.
-    hold: Duration,
     last: Option<LastFrame>,
     paused_since: Option<Instant>,
     #[cfg(windows)]
@@ -46,10 +44,8 @@ struct LastFrame {
 
 impl FramePacer {
     pub(crate) fn new(frame_rate: u32) -> Self {
-        let interval = Duration::from_secs_f64(1.0 / f64::from(frame_rate.max(1)));
         Self {
-            interval,
-            hold: interval * STALL_INTERVALS,
+            interval: Duration::from_secs_f64(1.0 / f64::from(frame_rate.max(1))),
             last: None,
             paused_since: None,
             #[cfg(windows)]
@@ -62,16 +58,6 @@ impl FramePacer {
     #[cfg(windows)]
     pub(crate) fn stopping_at(mut self, stop_cut: Option<super::core::StopCut>) -> Self {
         self.stop_cut = stop_cut;
-        self
-    }
-
-    /// Waits at least `hold` of silence before the first repeat. A source
-    /// that delivers frames late on purpose (a capture helper handing over
-    /// the frames it kept) then lands before the repeats instead of behind
-    /// them.
-    #[cfg(windows)]
-    pub(crate) fn repeating_after(mut self, hold: Duration) -> Self {
-        self.hold = self.hold.max(hold);
         self
     }
 
@@ -103,14 +89,14 @@ impl FramePacer {
             let due = self
                 .last
                 .as_ref()
-                .map(|last| last.arrived + self.hold + self.interval * last.repeats);
+                .map(|last| last.arrived + self.interval * (STALL_INTERVALS + last.repeats));
             // A repeat fires about two intervals after the slot it fills, so
             // past this point it would fill a slot after the stop request.
             #[cfg(windows)]
             let stopped = self
                 .stop_cut
                 .as_ref()
-                .is_some_and(|cut| cut.excludes(Instant::now(), self.hold));
+                .is_some_and(|cut| cut.excludes(Instant::now(), self.interval * STALL_INTERVALS));
             #[cfg(not(windows))]
             let stopped = false;
             let received = match due {
@@ -244,33 +230,6 @@ mod tests {
             repeats.len() <= 1,
             "repeats after the stop request: {repeats:?}"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_longer_hold_lets_late_frames_in_before_any_repeat() {
-        let (tx, rx) = sync_channel(8);
-        let mut pacer = FramePacer::new(FPS).repeating_after(INTERVAL * 6);
-        let paused = AtomicBool::new(false);
-        tx.send(Some((1u32, at(0)))).unwrap();
-        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(1, _)));
-        let sender = std::thread::spawn(move || {
-            // Later than the default three-interval stall, inside the hold.
-            std::thread::sleep(INTERVAL * 4);
-            tx.send(Some((2, at(1)))).unwrap();
-            tx.send(Some((3, at(2)))).unwrap();
-            tx.send(None).unwrap();
-        });
-        let mut seen = Vec::new();
-        loop {
-            match pacer.next(&rx, &paused) {
-                Paced::Frame(n, ts) => seen.push((n, ts)),
-                Paced::Repeat(ts) => panic!("repeat at {ts:?} before the late frames"),
-                Paced::End => break,
-            }
-        }
-        sender.join().unwrap();
-        assert_eq!(seen, vec![(2, at(1)), (3, at(2))]);
     }
 
     #[test]

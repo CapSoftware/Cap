@@ -376,9 +376,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                     return Err(err);
                 }
 
-                let mut pacer = FramePacer::new(video_config.fps())
-                    .stopping_at(stop_cut)
-                    .repeating_after(crate::standby_windows::repeat_hold());
+                let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
                 let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
                 let mut last_timestamp: Option<Duration> = None;
                 let mut first_timestamp: Option<Duration> = None;
