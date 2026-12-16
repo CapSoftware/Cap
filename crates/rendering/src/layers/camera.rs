@@ -205,9 +205,11 @@ impl CameraLayer {
                                             next_texture,
                                             frame_size,
                                         );
-                                        self.last_recording_time = Some(recording_time);
-                                        self.last_frame_storage = Some(frame_storage);
-                                        self.current_texture = next_texture;
+                                        self.show_uploaded_frame(
+                                            next_texture,
+                                            recording_time,
+                                            frame_storage,
+                                        );
                                         return;
                                     }
                                 } else {
@@ -296,10 +298,7 @@ impl CameraLayer {
                 }
             }
 
-            self.last_recording_time = Some(recording_time);
-            self.last_frame_storage = Some(frame_storage);
-            self.current_texture = next_texture;
-            self.frame_generation += 1;
+            self.show_uploaded_frame(next_texture, recording_time, frame_storage);
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -545,10 +544,7 @@ impl CameraLayer {
 
             #[cfg(target_os = "macos")]
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
-            self.last_recording_time = Some(recording_time);
-            self.last_frame_storage = Some(frame_storage);
-            self.current_texture = next_texture;
-            self.frame_generation += 1;
+            self.show_uploaded_frame(next_texture, recording_time, frame_storage);
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -556,6 +552,18 @@ impl CameraLayer {
 
     pub fn source_time_for_blur(&self) -> Option<f32> {
         self.last_recording_time.filter(|_| !self.hidden)
+    }
+
+    fn show_uploaded_frame(
+        &mut self,
+        texture: usize,
+        recording_time: f32,
+        frame_storage: DecodedFrameStorageIdentity,
+    ) {
+        self.last_recording_time = Some(recording_time);
+        self.last_frame_storage = Some(frame_storage);
+        self.current_texture = texture;
+        self.frame_generation += 1;
     }
 
     pub fn frame_generation(&self) -> u64 {
