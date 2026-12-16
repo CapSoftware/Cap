@@ -1208,16 +1208,21 @@ impl WaylandInputConfig {
         !self.window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire)
     }
 
-    /// Another PipeWire remote on this share's portal session, for a capture
-    /// helper. It asks the portal nothing the user sees.
-    pub(crate) async fn open_remote(&self) -> anyhow::Result<OwnedFd> {
-        let proxy: Screencast<'static> = Screencast::new()
-            .await
-            .context("connect to XDG Desktop Portal ScreenCast")?;
-        proxy
-            .open_pipe_wire_remote(&self.portal_session.session)
-            .await
-            .context("open PipeWire remote for a capture helper")
+    /// Opens another PipeWire remote on this share's portal session, for a
+    /// capture helper. It asks the portal nothing the user sees.
+    pub(crate) fn remote_opener(
+        &self,
+    ) -> impl std::future::Future<Output = anyhow::Result<OwnedFd>> + Send + 'static {
+        let session = self.portal_session.session.clone();
+        async move {
+            let proxy: Screencast<'static> = Screencast::new()
+                .await
+                .context("connect to XDG Desktop Portal ScreenCast")?;
+            proxy
+                .open_pipe_wire_remote(&session)
+                .await
+                .context("open PipeWire remote for a capture helper")
+        }
     }
 }
 

@@ -1269,7 +1269,16 @@ pub(crate) struct Protected {
     gate: Gate,
     stats: Stats,
     dead: Vec<Child>,
+    /// A PipeWire remote opened ahead of need, so starting a standby never
+    /// waits on the portal.
+    spare: Arc<Mutex<Option<OwnedFd>>>,
+    refilling: Arc<AtomicBool>,
 }
+
+/// How long starting a helper may wait on the portal for a PipeWire remote.
+const REMOTE_WAIT: Duration = Duration::from_secs(2);
+/// How long opening a spare remote in the background may take.
+const SPARE_WAIT: Duration = Duration::from_secs(10);
 
 /// A helper that never says anything for this long did not start.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1281,15 +1290,66 @@ const PROOF_OF_LIFE: Duration = Duration::from_millis(50);
 const SILENT_AFTER: Duration = Duration::from_millis(100);
 
 impl Protected {
-    fn spawn(&mut self) -> anyhow::Result<Helper> {
+    /// Opens a spare remote in the background when there is none.
+    fn refill(&self) {
+        let HelperSource::Wayland { input, runtime } = &self.source else {
+            return;
+        };
+        if self
+            .spare
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+            || self.refilling.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let open = input.remote_opener();
+        let spare = self.spare.clone();
+        let refilling = self.refilling.clone();
+        runtime.spawn(async move {
+            match tokio::time::timeout(SPARE_WAIT, open).await {
+                Ok(Ok(fd)) => *spare.lock().unwrap_or_else(|e| e.into_inner()) = Some(fd),
+                Ok(Err(error)) => tracing::warn!(%error, "Could not open a spare PipeWire remote"),
+                Err(_) => tracing::warn!(
+                    "The screen-cast portal did not open a spare PipeWire remote in time"
+                ),
+            }
+            refilling.store(false, Ordering::Release);
+        });
+    }
+
+    /// A PipeWire remote for a new helper: the spare, or with `wait`, a new
+    /// one the portal must give within `REMOTE_WAIT`.
+    fn remote(&self, wait: bool) -> anyhow::Result<OwnedFd> {
+        let HelperSource::Wayland { input, runtime } = &self.source else {
+            bail!("not a Wayland capture");
+        };
+        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(fd) = spare {
+            self.refill();
+            return Ok(fd);
+        }
+        if !wait {
+            self.refill();
+            bail!("no PipeWire remote ready yet");
+        }
+        let fd = runtime
+            .block_on(tokio::time::timeout(REMOTE_WAIT, input.remote_opener()))
+            .map_err(|_| anyhow!("the screen-cast portal did not answer in time"))??;
+        self.refill();
+        Ok(fd)
+    }
+
+    /// Starts a helper. Without `wait` it never blocks on the portal.
+    fn spawn(&mut self, wait: bool) -> anyhow::Result<Helper> {
         let id = self.next_id;
         self.next_id += 1;
         let (ours, theirs) = UnixStream::pair().context("create helper socket")?;
         let wayland_fd = match &self.source {
             HelperSource::X11(_) => None,
-            HelperSource::Wayland { input, runtime } => Some(
-                runtime
-                    .block_on(input.open_remote())
+            HelperSource::Wayland { .. } => Some(
+                self.remote(wait)
                     .context("open a PipeWire remote for the capture helper")?,
             ),
         };
@@ -1458,8 +1518,10 @@ pub(crate) fn run(
         gate: Gate::default(),
         stats: Stats::default(),
         dead: Vec::new(),
+        spare: Arc::new(Mutex::new(None)),
+        refilling: Arc::new(AtomicBool::new(false)),
     };
-    let first = match protected.spawn() {
+    let first = match protected.spawn(true) {
         Ok(helper) => helper,
         Err(error) => {
             tracing::warn!(%error, "Capture helper could not start; capturing in the app");
@@ -1468,7 +1530,8 @@ pub(crate) fn run(
     };
     protected.activate(&first, None);
     let mut active = Some(first);
-    let mut standby = match protected.spawn() {
+    let mut standby_retry: Option<Instant> = None;
+    let mut standby = match protected.spawn(false) {
         Ok(helper) => {
             tracing::info!(
                 "Capture helper {} standby, pid {}",
@@ -1478,12 +1541,12 @@ pub(crate) fn run(
             Some(helper)
         }
         Err(error) => {
-            tracing::warn!(%error, "Standby capture helper could not start");
+            tracing::info!(%error, "Standby capture helper not started yet");
+            standby_retry = Some(Instant::now() + Duration::from_millis(100));
             None
         }
     };
     let mut pending: Option<PendingSwitch> = None;
-    let mut standby_retry: Option<Instant> = None;
     let mut first_spoke = false;
     let result = loop {
         if stop_token.is_cancelled() {
@@ -1716,7 +1779,7 @@ pub(crate) fn run(
                     standby_retry = Some(now);
                 }
                 Decision::ColdRestart => {
-                    match protected.spawn() {
+                    match protected.spawn(true) {
                         Ok(helper) => {
                             protected.activate(&helper, protected.gate.last());
                             active = Some(helper);
@@ -1758,7 +1821,7 @@ pub(crate) fn run(
             && now >= at
         {
             standby_retry = None;
-            match protected.spawn() {
+            match protected.spawn(false) {
                 Ok(helper) => {
                     tracing::info!(
                         "Capture helper {} standby, pid {}",
@@ -1768,8 +1831,8 @@ pub(crate) fn run(
                     standby = Some(helper);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "Standby capture helper could not start");
-                    standby_retry = Some(now + Duration::from_secs(1));
+                    tracing::debug!(%error, "Standby capture helper not started yet");
+                    standby_retry = Some(now + Duration::from_millis(250));
                 }
             }
         }
