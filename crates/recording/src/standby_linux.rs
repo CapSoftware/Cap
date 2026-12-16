@@ -1256,6 +1256,7 @@ struct Helper {
     /// The newest frame a standby holds.
     ready: bool,
     spawned: Instant,
+    exited_at: Option<Instant>,
 }
 
 impl Helper {
@@ -1366,6 +1367,9 @@ pub(crate) struct Protected {
 const REMOTE_WAIT: Duration = Duration::from_secs(2);
 /// How long opening a spare remote in the background may take.
 const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// How long after a helper process exits its closed socket may still be on
+/// the way.
+const EXIT_GRACE: Duration = Duration::from_millis(200);
 /// At most one stall switch per this long.
 const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
 /// How long a recording may go without any capture helper before it fails.
@@ -1561,6 +1565,7 @@ impl Protected {
             spoke: false,
             ready: false,
             spawned: now,
+            exited_at: None,
         };
         tracing::info!("Capture helper {} started, pid {}", id, helper.pid());
         Ok(helper)
@@ -1811,7 +1816,16 @@ pub(crate) fn run(
             }
         }
         let unhealthy = |helper: &mut Helper| -> Option<&'static str> {
+            // A helper that exits says why first; its socket closing (Closed)
+            // comes after that message. The process exit alone counts only
+            // once its last messages had time to arrive.
             if matches!(helper.child.try_wait(), Ok(Some(_))) {
+                helper.exited_at.get_or_insert(now);
+            }
+            if helper
+                .exited_at
+                .is_some_and(|at| now.duration_since(at) >= EXIT_GRACE)
+            {
                 Some("exited")
             } else if helper.spoke && helper.dog.expired(now) {
                 Some("frozen")
