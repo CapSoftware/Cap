@@ -145,6 +145,11 @@ fn packed_4byte(format: Pixel) -> bool {
     )
 }
 
+pub(crate) fn has_box_kernel(source: (u32, u32), output: (u32, u32)) -> bool {
+    exact_downscale(source.0, source.1, output.0, output.1, 2, 1)
+        || exact_downscale(source.0, source.1, output.0, output.1, 4, 3)
+}
+
 /// `src * dst_over == dst * src_over` on both axes. 2× is (2, 1). 4:3 is (4, 3).
 fn exact_downscale(
     src_w: u32,

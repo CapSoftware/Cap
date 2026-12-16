@@ -915,6 +915,7 @@ async fn create_pipeline(
                 output_size: Some(output_resolution),
                 shared_pause_state: None,
                 segment_tx: segment_tx_for_video,
+                offload_segment_bookkeeping: false,
             })
             .await?
     } else {
@@ -1584,7 +1585,15 @@ async fn build_instant_recording_actor(
                     )
                 })
             });
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            let max_capture_size = max_output_size.and_then(|max_output_size| {
+                let size = inputs.capture_target.physical_size()?;
+                linux_capture_size_limit(
+                    (size.width() as u32, size.height() as u32),
+                    max_output_size,
+                )
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let max_capture_size = None;
 
             #[cfg(any(target_os = "macos", windows))]
@@ -1811,7 +1820,21 @@ fn current_time_f64() -> f64 {
         .as_secs_f64()
 }
 
-#[cfg(target_os = "macos")]
+// Scaling at capture only pays off where the capture scaler has a box kernel
+// (exact 2x or 4:3). For other ratios it falls back to swscale bilinear, which
+// is slower than letting the encoder scale (1080p to 720p: 8.6 ms vs 3.3 ms).
+#[cfg(target_os = "linux")]
+fn linux_capture_size_limit(native: (u32, u32), max_output_size: u32) -> Option<(u32, u32)> {
+    let limit = capture_size_constraint(native, max_output_size);
+    let captured = crate::sources::screen_capture::constrained_capture_size(
+        scap_targets::bounds::PhysicalSize::new(native.0 as f64, native.1 as f64),
+        Some(limit),
+    );
+    let captured = (captured.width() as u32, captured.height() as u32);
+    crate::sources::screen_capture::has_box_kernel(native, captured).then_some(limit)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn capture_size_constraint(input: (u32, u32), max_output_size: u32) -> (u32, u32) {
     let aspect_ratio = input.0 as f64 / input.1 as f64;
     let max_short_edge = (max_output_size as f64 / 16.0 * 9.0) as u32;
@@ -2041,7 +2064,7 @@ mod tests {
         assert!(stored.is_none());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn capture_size_constraint_preserves_instant_output_axis() {
         assert_eq!(
@@ -2060,6 +2083,75 @@ mod tests {
             capture_size_constraint((1440, 5120), 1920),
             (1080, u32::MAX)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_scales_at_capture_only_with_a_box_kernel() {
+        for (native, limit) in [
+            ((2560, 1440), 1920),
+            ((3840, 2160), 1920),
+            ((2560, 1440), 1280),
+            ((5120, 2880), 3840),
+            ((3440, 1440), 1920),
+            ((1440, 2560), 1920),
+            ((2160, 3840), 1920),
+        ] {
+            assert!(
+                linux_capture_size_limit(native, limit).is_some(),
+                "{native:?} at {limit}"
+            );
+        }
+        for (native, limit) in [
+            ((1920, 1080), 1280),
+            ((1920, 1080), 1920),
+            ((2880, 1800), 1920),
+            ((1366, 768), 1280),
+            ((5120, 2880), 1920),
+        ] {
+            assert_eq!(
+                linux_capture_size_limit(native, limit),
+                None,
+                "{native:?} at {limit}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn constrained_capture_matches_the_instant_encoder_size() {
+        use scap_targets::bounds::PhysicalSize;
+
+        for limit in [1280, 1920, 3840] {
+            for size in [
+                (1280, 720),
+                (1366, 768),
+                (1920, 1080),
+                (1920, 1200),
+                (2256, 1504),
+                (2560, 1440),
+                (2560, 1600),
+                (2880, 1800),
+                (3024, 1964),
+                (3440, 1440),
+                (3840, 2160),
+                (5120, 1440),
+                (1080, 1920),
+                (1440, 5120),
+                (1001, 777),
+            ] {
+                let captured = crate::sources::screen_capture::constrained_capture_size(
+                    PhysicalSize::new(size.0 as f64, size.1 as f64),
+                    Some(capture_size_constraint(size, limit)),
+                );
+                let captured = (captured.width() as u32, captured.height() as u32);
+                assert_eq!(
+                    capped_screen_size(captured, limit),
+                    captured,
+                    "{size:?} at {limit}"
+                );
+            }
+        }
     }
 
     #[test]
