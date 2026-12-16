@@ -1334,8 +1334,10 @@ impl Protected {
             self.refill();
             bail!("no PipeWire remote ready yet");
         }
+        // The timer must be made inside the runtime.
+        let open = input.remote_opener();
         let fd = runtime
-            .block_on(tokio::time::timeout(REMOTE_WAIT, input.remote_opener()))
+            .block_on(async move { tokio::time::timeout(REMOTE_WAIT, open).await })
             .map_err(|_| anyhow!("the screen-cast portal did not answer in time"))??;
         self.refill();
         Ok(fd)
