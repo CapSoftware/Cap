@@ -1,0 +1,24 @@
+--- a/src/screencasting/pw_utils.rs
++++ b/src/screencasting/pw_utils.rs
+@@ -1014,17 +1014,10 @@
+         let sync_fd = match sync_point.export() {
+             Some(sync_fd) => Some(sync_fd),
+             None => {
+-                // There are two main ways this can happen. First is that the SyncPoint is
+-                // pre-signalled, then the buffer is already ready and no waiting is needed. Second
+-                // is that the SyncPoint is potentially still not signalled, but exporting a fence
+-                // fd had failed. In this case, there's not much we can do (perhaps do a blocking
+-                // wait for the SyncPoint, which itself might fail).
+-                //
+-                // So let's hope for the best and mark the buffer as submittable. We do not reuse
+-                // the original SyncPoint because if we do hit the second case (when it's not
+-                // signalled), then without a sync fd we cannot schedule a queue upon its
+-                // completion, effectively going stuck. It's better to queue an incomplete buffer
+-                // than getting stuck.
++                if sync_point.wait().is_err() {
++                    return_unused_buffer(&self.stream, pw_buffer);
++                    return;
++                }
+                 sync_point = SyncPoint::signaled();
+                 None
+             }

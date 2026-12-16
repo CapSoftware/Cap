@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	router: { refresh: (): void => mocks.refresh() },
 	loadSource: vi.fn(),
 	hlsConfig: {} as { startPosition?: number },
+	player: null as { readonly liveSyncPosition: number | null } | null,
 	hlsSupported: true,
 	startLoad: vi.fn(),
 }));
@@ -86,9 +87,18 @@ vi.mock("hls.js", () => ({
 			FRAG_LOAD_ERROR: "fragLoadError",
 			KEY_LOAD_ERROR: "keyLoadError",
 		};
-		config = mocks.hlsConfig;
+		config: { startPosition?: number };
 		loadSource = mocks.loadSource;
-		attachMedia() {}
+		constructor(config: { startPosition?: number }) {
+			mocks.hlsConfig = config;
+			this.config = config;
+		}
+		get liveSyncPosition() {
+			return 12;
+		}
+		attachMedia() {
+			mocks.player = this;
+		}
 		startLoad = mocks.startLoad;
 		stopLoad = mocks.stopLoad;
 		destroy() {}
@@ -157,6 +167,7 @@ describe("Instant player readiness and failure UX", () => {
 		mocks.handlers.clear();
 		mocks.loadSource.mockReset();
 		mocks.hlsConfig = {};
+		mocks.player = null;
 		mocks.hlsSupported = true;
 		mocks.startLoad.mockReset();
 		container = document.createElement("div");
@@ -169,7 +180,7 @@ describe("Instant player readiness and failure UX", () => {
 		container.remove();
 		vi.unstubAllGlobals();
 	});
-	const render = () =>
+	const render = (previewMode?: "background") =>
 		act(async () => {
 			root.render(
 				createElement(HLSVideoPlayer, {
@@ -182,6 +193,7 @@ describe("Instant player readiness and failure UX", () => {
 					chaptersSrc: "",
 					captionsSrc: "",
 					isLiveSegments: true,
+					previewMode,
 					hasActiveUpload: true,
 					allowSegmentProbeDuringUpload: true,
 				}),
@@ -191,6 +203,17 @@ describe("Instant player readiness and failure UX", () => {
 		act(async () => {
 			videoRef.current?.dispatchEvent(new Event("loadeddata"));
 		});
+
+	it("plays a growing recording from zero without live seeks on playlist reload", async () => {
+		await render();
+		expect(mocks.hlsConfig.startPosition).toBe(0);
+		expect(mocks.player?.liveSyncPosition).toBeNull();
+	});
+
+	it("keeps the background preview synced to the live recording", async () => {
+		await render("background");
+		expect(mocks.player?.liveSyncPosition).toBe(12);
+	});
 
 	it("waits for a decoded frame, not just a parsed playlist", async () => {
 		await render();
@@ -458,6 +481,7 @@ describe("Instant player readiness and failure UX", () => {
 			const probe = String(vi.mocked(fetch).mock.calls[0]?.[0]);
 			expect(probe).toContain("videoType=segments-status");
 			expect(probe).toContain(expected);
+			expect(mocks.player?.liveSyncPosition).toBeNull();
 		},
 	);
 

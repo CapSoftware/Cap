@@ -18,10 +18,12 @@ import {
 	createGoogleDriveResumableUpload,
 	findGoogleDriveFileByObjectKey,
 	GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
 	getGoogleDriveRateLimitDelayMs,
 	getGoogleDriveRecordingDownload,
 	getGoogleDriveRecordingResponse,
+	isGoogleDriveStorageFull,
 	syncGoogleDriveVideoNames,
 } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 import { getGoogleDriveVideoNames } from "../../../../packages/web-backend/src/Storage/google-drive-names";
@@ -164,7 +166,7 @@ const makeRepoHarness = (videos: VideoForNameSync[] = []): RepoHarness => {
 			storageIntegrationId: Storage.StorageIntegrationId,
 			key: string,
 		) =>
-			Effect.succeed(
+			Effect.sync(() =>
 				Option.fromNullable(
 					objects.get(objectMapKey(storageIntegrationId, key)),
 				).pipe(Option.map(snapshotObject)),
@@ -2450,5 +2452,195 @@ describe("Google Drive uploads with a stored checksum", () => {
 		await expect(
 			Effect.runPromise(access.putObjectWithChecksum(resultKey, '{"a":1}')),
 		).resolves.toEqual({ sha256Checksum: null });
+	});
+});
+
+describe("Google Drive storage quota", () => {
+	const warningKey = ".cap-warnings/video-1/DO_NOT_EDIT_OR_DELETE.txt";
+	const segmentKey = `${videoOwnerId}/${videoId}/segments/video/init.mp4`;
+	const driveError = (reason: string) =>
+		JSON.stringify({
+			error: { code: 403, errors: [{ reason, domain: "usageLimits" }] },
+		});
+	const folderHarness = () => {
+		const harness = makeRepoHarness();
+		for (const key of [".cap-folders/video-1", ".cap-folders/video-1/segments"])
+			harness.putObject(
+				storedObjectInput(key, `${key}-id`, {
+					contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+				}),
+			);
+		return harness;
+	};
+	const upload = (harness: RepoHarness) =>
+		Effect.runPromiseExit(
+			createGoogleDriveResumableUpload(
+				harness.repo,
+				makeConfig(),
+				{
+					integrationId,
+					ownerId: integrationOwnerId,
+					videoId,
+					key: segmentKey,
+					contentType: "video/mp4",
+				},
+				makeTokenStore(),
+			),
+		);
+	const fullDrive = () =>
+		vi.fn(async (input: string | URL | Request) =>
+			String(input).includes("/files/generateIds")
+				? jsonResponse({ ids: ["claimed-warning-id"] })
+				: new Response(driveError("storageQuotaExceeded"), { status: 403 }),
+		);
+
+	it.each([
+		["storageQuotaExceeded", true],
+		["userRateLimitExceeded", false],
+		["rateLimitExceeded", false],
+		["insufficientPermissions", false],
+		["dailyLimitExceeded", false],
+	])("treats a 403 %s as storage full: %s", async (reason, full) => {
+		const error = new Storage.StorageError({
+			cause: new Storage.StorageError({
+				cause: new GoogleDriveRequestError(403, driveError(reason)),
+			}),
+		});
+		const exit = Exit.fail(error);
+
+		expect(isGoogleDriveStorageFull(error)).toBe(full);
+		expect(isGoogleDriveStorageFull(exit)).toBe(full);
+		expect(
+			isGoogleDriveStorageFull(
+				await Effect.runPromise(Effect.fail(error)).catch((thrown) => thrown),
+			),
+		).toBe(full);
+	});
+
+	it("does not read other statuses or bodies as storage full", () => {
+		expect(
+			isGoogleDriveStorageFull(
+				new GoogleDriveRequestError(429, driveError("storageQuotaExceeded")),
+			),
+		).toBe(false);
+		expect(
+			isGoogleDriveStorageFull(new GoogleDriveRequestError(403, "not json")),
+		).toBe(false);
+		expect(isGoogleDriveStorageFull(new Error("storageQuotaExceeded"))).toBe(
+			false,
+		);
+	});
+
+	it("fails an upload into a full Drive at once and drops its reservation", async () => {
+		const harness = folderHarness();
+		vi.stubGlobal("fetch", fullDrive());
+
+		const exit = await upload(harness);
+
+		expect(isGoogleDriveStorageFull(exit)).toBe(true);
+		expect(fetch).toHaveBeenCalledTimes(3);
+		expect(harness.objects.has(objectMapKey(integrationId, warningKey))).toBe(
+			false,
+		);
+	});
+
+	const driveWithRoom = () =>
+		vi.fn(async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.includes("/files/generateIds"))
+				return jsonResponse({ ids: [`id-${Math.random()}`] });
+			if (url.includes("uploadType=resumable"))
+				return response(200, { Location: "https://upload.test/segment" });
+			return jsonResponse({ id: "created" });
+		});
+	const segmentsFolderKey = ".cap-folders/video-1/segments";
+	const driveCalls = (part: string) =>
+		vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(part))
+			.length;
+	const onReads = (
+		harness: RepoHarness,
+		key: string,
+		onRead: (count: number) => void = () => undefined,
+	) => {
+		const read = harness.repo.getObjectByKey;
+		let count = 0;
+		Object.assign(harness.repo, {
+			getObjectByKey: ((id, objectKey) =>
+				Effect.suspend(() => {
+					if (objectKey === key) onRead(++count);
+					return read(id, objectKey);
+				})) as typeof read,
+		});
+		return () => count;
+	};
+	const pendingFolder = (harness: RepoHarness) => {
+		const folder = harness.objects.get(
+			objectMapKey(integrationId, segmentsFolderKey),
+		);
+		if (!folder) throw new Error("missing folder");
+		folder.uploadStatus = "pending";
+		return folder;
+	};
+
+	it("does not wait for a notice file another request is writing", async () => {
+		const harness = folderHarness();
+		harness.putObject(
+			storedObjectInput(warningKey, "other-warning-id", {
+				status: "pending",
+				contentType: "text/plain",
+			}),
+		);
+		const reads = onReads(harness, warningKey);
+		vi.stubGlobal("fetch", driveWithRoom());
+
+		const exit = await upload(harness);
+
+		expect(Exit.isSuccess(exit) && exit.value).toBe(
+			"https://upload.test/segment",
+		);
+		expect(reads()).toBe(1);
+		expect(driveCalls("uploadType=multipart")).toBe(0);
+	});
+
+	it("still waits for a folder another request completes", async () => {
+		const harness = folderHarness();
+		const folder = pendingFolder(harness);
+		const reads = onReads(harness, segmentsFolderKey, (count) => {
+			if (count === 2) folder.uploadStatus = "complete";
+		});
+		vi.stubGlobal("fetch", driveWithRoom());
+
+		const exit = await upload(harness);
+
+		expect(Exit.isSuccess(exit) && exit.value).toBe(
+			"https://upload.test/segment",
+		);
+		expect(reads()).toBe(2);
+		expect(
+			vi
+				.mocked(fetch)
+				.mock.calls.filter(
+					([, init]) =>
+						requestBody(init)?.mimeType === GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+				),
+		).toHaveLength(0);
+	});
+
+	it("takes over a folder reservation its creator dropped instead of polling it", async () => {
+		const harness = folderHarness();
+		const folderMapKey = objectMapKey(integrationId, segmentsFolderKey);
+		pendingFolder(harness);
+		const reads = onReads(harness, segmentsFolderKey, (count) => {
+			if (count === 2) harness.objects.delete(folderMapKey);
+		});
+		vi.stubGlobal("fetch", driveWithRoom());
+
+		const exit = await upload(harness);
+
+		expect(Exit.isSuccess(exit) && exit.value).toBe(
+			"https://upload.test/segment",
+		);
+		expect(reads()).toBe(3);
+		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
 	});
 });

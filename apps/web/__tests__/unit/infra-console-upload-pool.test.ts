@@ -70,6 +70,7 @@ const video = (
 	externalUserId: null,
 	duration: null,
 	createdAt: new Date(),
+	test: false,
 	state,
 });
 
