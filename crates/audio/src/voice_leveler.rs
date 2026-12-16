@@ -17,6 +17,7 @@ const FIR_CENTER: usize = 15;
 const FIR_LOOKAHEAD: usize = FIR_TAPS - 1 - FIR_CENTER;
 const FIR_SKIP_THRESHOLD: f32 = 0.35;
 const FIR_INTERSAMPLE_HEADROOM: f32 = 1.01;
+const PEAK_HOLD_LEN: usize = FIR_LOOKAHEAD + 1;
 
 const FIR_PHASE_1: [f32; FIR_TAPS] = [
     -5.280_166e-5,
@@ -305,6 +306,9 @@ enum LimiterMode {
 struct LookaheadLimiter {
     buffer: [[f32; 2]; LIMITER_ATTACK_SAMPLES],
     peaks: [f32; LIMITER_ATTACK_SAMPLES],
+    hold: [f32; PEAK_HOLD_LEN],
+    hold_pos: usize,
+    hold_active: usize,
     pos: usize,
     primed: usize,
     att: f64,
@@ -317,6 +321,9 @@ impl LookaheadLimiter {
         Self {
             buffer: [[0.0; 2]; LIMITER_ATTACK_SAMPLES],
             peaks: [0.0; LIMITER_ATTACK_SAMPLES],
+            hold: [0.0; PEAK_HOLD_LEN],
+            hold_pos: 0,
+            hold_active: 0,
             pos: 0,
             primed: 0,
             att: 1.0,
@@ -327,6 +334,21 @@ impl LookaheadLimiter {
 
     #[inline]
     fn push(&mut self, sample: [f32; 2], peak: f32) -> Option<[f32; 2]> {
+        self.hold[self.hold_pos] = peak;
+        self.hold_pos += 1;
+        if self.hold_pos == PEAK_HOLD_LEN {
+            self.hold_pos = 0;
+        }
+        let eff_peak = if peak > LIMITER_LIMIT_F32 {
+            self.hold_active = FIR_LOOKAHEAD;
+            self.hold.iter().copied().fold(peak, f32::max)
+        } else if self.hold_active > 0 {
+            self.hold_active -= 1;
+            self.hold.iter().copied().fold(peak, f32::max)
+        } else {
+            peak
+        };
+
         let oldest = self.buffer[self.pos];
         let oldest_peak = self.peaks[self.pos];
         if oldest_peak > LIMITER_LIMIT_F32 {
@@ -341,23 +363,46 @@ impl LookaheadLimiter {
             Some([oldest[0] * gain, oldest[1] * gain])
         };
 
-        self.buffer[self.pos] = sample;
-        self.peaks[self.pos] = peak;
+        let cur_slot = self.pos;
+        self.buffer[cur_slot] = sample;
+        self.peaks[cur_slot] = eff_peak;
         self.pos += 1;
         if self.pos == LIMITER_ATTACK_SAMPLES {
             self.pos = 0;
         }
 
+        let back_steps = if peak > LIMITER_LIMIT_F32 {
+            let max_back = FIR_CENTER.min(self.primed.saturating_sub(1));
+            for k in 1..=max_back {
+                let prev_slot = (cur_slot + LIMITER_ATTACK_SAMPLES - k) % LIMITER_ATTACK_SAMPLES;
+                self.peaks[prev_slot] = self.peaks[prev_slot].max(peak);
+            }
+            max_back
+        } else {
+            0
+        };
+
         if matches!(self.mode, LimiterMode::Attack { remaining: 0 }) {
             self.rescan_lookahead();
-        } else if peak > LIMITER_LIMIT_F32 {
-            let req = LIMITER_LIMIT / f64::from(peak);
-            let slope = (req - self.att) / LIMITER_ATTACK_SAMPLES as f64;
-            if slope < self.delta {
-                self.delta = slope;
-                self.mode = LimiterMode::Attack {
-                    remaining: LIMITER_ATTACK_SAMPLES,
-                };
+        } else if eff_peak > LIMITER_LIMIT_F32 {
+            if peak > LIMITER_LIMIT_F32 {
+                let dist = LIMITER_ATTACK_SAMPLES - back_steps;
+                let req = LIMITER_LIMIT / f64::from(peak);
+                let slope = (req - self.att) / dist as f64;
+                if slope < self.delta {
+                    self.delta = slope;
+                    self.mode = LimiterMode::Attack { remaining: dist };
+                }
+            }
+            if eff_peak > peak {
+                let req = LIMITER_LIMIT / f64::from(eff_peak);
+                let slope = (req - self.att) / LIMITER_ATTACK_SAMPLES as f64;
+                if slope < self.delta {
+                    self.delta = slope;
+                    self.mode = LimiterMode::Attack {
+                        remaining: LIMITER_ATTACK_SAMPLES,
+                    };
+                }
             }
         }
 
@@ -628,8 +673,8 @@ mod tests {
         let (rust_iso_lufs, rust_tp) = measure_ebur128(&rust_iso, 1);
         let (ff_iso_lufs, ff_tp) = measure_ebur128(&ff_iso, 1);
         assert!(
-            rust_tp <= -1.45,
-            "expected rust true peak <= -1.45 dBTP on hot 12kHz intersample test, got {rust_tp:.3} (ffmpeg={ff_tp:.3})"
+            rust_tp <= -1.5,
+            "expected rust true peak <= -1.5 dBTP on hot 12kHz intersample test, got {rust_tp:.3} (ffmpeg={ff_tp:.3})"
         );
         assert!(
             (rust_iso_lufs - ff_iso_lufs).abs() < 0.15,
@@ -694,6 +739,59 @@ mod tests {
             "start-of-stream burst exceeded -1.5 dBTP ceiling: {burst3_tp:.3} dBTP"
         );
 
+        let loud_profile = VoiceProfile {
+            gain_db: 18.0,
+            makeup_db: 6.0,
+        };
+        let mut loud_hf_burst = vec![0.0_f32; 48_000];
+        for (i, &val) in pattern.iter().enumerate() {
+            loud_hf_burst[20_000 + i] = 0.8 * val;
+        }
+        let rust_loud_hf = run_native_flushed(&loud_hf_burst, 1, loud_profile);
+        let (_, loud_hf_tp) = measure_ebur128(&rust_loud_hf, 1);
+        assert!(
+            loud_hf_tp <= -1.5,
+            "loud high-frequency burst exceeded -1.5 dBTP ceiling: {loud_hf_tp:.3} dBTP"
+        );
+
+        let mut exp_hf_ramp = vec![0.0_f32; 48_000];
+        for i in 0..40 {
+            let sign = if i % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            exp_hf_ramp[20_000 + i] = 0.05 * 1.15_f32.powi(i as i32) * sign;
+        }
+        let rust_exp_hf = run_native_flushed(&exp_hf_ramp, 1, loud_profile);
+        let (_, exp_hf_tp) = measure_ebur128(&rust_exp_hf, 1);
+        assert!(
+            exp_hf_tp <= -1.5,
+            "exponential high-frequency ramp exceeded -1.5 dBTP ceiling: {exp_hf_tp:.3} dBTP"
+        );
+
+        let mut loud_start_stereo = vec![0.0_f32; 48_000 * 2];
+        for (i, &val) in pattern3.iter().enumerate() {
+            loud_start_stereo[i * 2] = 0.9 * val;
+            loud_start_stereo[i * 2 + 1] = -0.6 * val;
+        }
+        let rust_loud_start = run_native_flushed(&loud_start_stereo, 2, loud_profile);
+        let (_, loud_start_tp) = measure_ebur128(&rust_loud_start, 2);
+        assert!(
+            loud_start_tp <= -1.5,
+            "loud stereo start-of-stream burst exceeded -1.5 dBTP ceiling: {loud_start_tp:.3} dBTP"
+        );
+
+        let mut chirp = vec![0.0_f32; 48_000];
+        let mut phase = 0.0_f64;
+        for (i, sample) in chirp.iter_mut().enumerate() {
+            let freq = 6_000.0 + 17_900.0 * (i as f64 / 48_000.0);
+            phase += std::f64::consts::TAU * freq / 48_000.0;
+            *sample = (0.9 * phase.sin()) as f32;
+        }
+        let rust_chirp = run_native_flushed(&chirp, 1, loud_profile);
+        let (_, chirp_tp) = measure_ebur128(&rust_chirp, 1);
+        assert!(
+            chirp_tp <= -1.5,
+            "loud high-frequency chirp exceeded -1.5 dBTP ceiling: {chirp_tp:.3} dBTP"
+        );
+
         for profile in [
             VoiceProfile {
                 gain_db: 12.0,
@@ -715,7 +813,7 @@ mod tests {
                     "channels={channels} profile={profile:?}: LUFS differed: rust={rust_lufs:.2}, ffmpeg={ff_lufs:.2}"
                 );
                 assert!(
-                    rust_tp <= -1.45,
+                    rust_tp <= -1.5,
                     "channels={channels} profile={profile:?}: true peak {rust_tp:.2} dBTP exceeded ceiling (ffmpeg={ff_tp:.2})"
                 );
             }
