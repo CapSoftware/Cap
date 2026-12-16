@@ -1548,6 +1548,7 @@ pub async fn render_video_to_channel(
     }
     let mut span_tracker = frame_spans::FrameSpanTracker::new();
     let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
+    let mut last_was_transition = false;
 
     let mut layers = RendererLayers::new_for_project_export(
         constants,
@@ -1609,6 +1610,11 @@ pub async fn render_video_to_channel(
             // cached layer frames must be cleared to upload the new picture.
             layers.reset_frame_state();
         }
+        let in_transition = transition_mapping.is_some();
+        if last_was_transition && !in_transition {
+            layers.reset_frame_state();
+        }
+        last_was_transition = in_transition;
 
         let clip_config = project
             .clips
@@ -1749,7 +1755,7 @@ pub async fn render_video_to_channel(
 
             let spans_enabled = frame_spans::enabled();
             let defer_prepared_layers = spans_enabled && uniforms.has_prepared_dynamic_layers();
-            let span_key = spans_enabled.then(|| frame_spans::FrameSpanKey {
+            let span_key = (spans_enabled && !in_transition).then(|| frame_spans::FrameSpanKey {
                 fingerprint: clip_span_fingerprint(
                     segment_clip_index,
                     segment_index,
@@ -2290,6 +2296,7 @@ async fn render_video_to_channel_nv12_impl(
     }
     let mut span_tracker = frame_spans::FrameSpanTracker::new();
     let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
+    let mut last_was_transition = false;
 
     let layers_reuse_key = LAYERS_REUSE_KEY.lock().ok().and_then(|key| key.clone());
     let mut layers = layers_reuse_key
@@ -2368,6 +2375,11 @@ async fn render_video_to_channel_nv12_impl(
             // cached layer frames must be cleared to upload the new picture.
             layers.reset_frame_state();
         }
+        let in_transition = transition_mapping.is_some();
+        if last_was_transition && !in_transition {
+            layers.reset_frame_state();
+        }
+        last_was_transition = in_transition;
 
         let clip_config = project
             .clips
@@ -2520,20 +2532,21 @@ async fn render_video_to_channel_nv12_impl(
 
             let defer_prepared_layers =
                 span_optimizations && uniforms.has_prepared_dynamic_layers();
-            let span_key = span_optimizations.then(|| frame_spans::FrameSpanKey {
-                fingerprint: clip_span_fingerprint(
-                    segment_clip_index,
-                    segment_index,
-                    uniforms.frame_span_fingerprint(
-                        &segment_frames,
-                        &render_segment.cursor,
-                        render_segment.render_display,
+            let span_key =
+                (span_optimizations && !in_transition).then(|| frame_spans::FrameSpanKey {
+                    fingerprint: clip_span_fingerprint(
+                        segment_clip_index,
+                        segment_index,
+                        uniforms.frame_span_fingerprint(
+                            &segment_frames,
+                            &render_segment.cursor,
+                            render_segment.render_display,
+                        ),
                     ),
-                ),
-                render_display: render_segment.render_display,
-                screen_frame: segment_frames.screen_frame.clone(),
-                camera_frame: segment_frames.camera_frame.clone(),
-            });
+                    render_display: render_segment.render_display,
+                    screen_frame: segment_frames.screen_frame.clone(),
+                    camera_frame: segment_frames.camera_frame.clone(),
+                });
             let span_static = span_optimizations
                 && transition_mapping.is_none()
                 && (last_successful_frame.is_some() || in_flight.has_pending())
