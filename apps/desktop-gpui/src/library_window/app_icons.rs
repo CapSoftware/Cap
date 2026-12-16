@@ -192,7 +192,12 @@ fn unpremultiply(pixels: &mut [u8]) {
 /// the icon theme folders. Plain file reads, so it is tested on every OS.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod freedesktop {
-    use std::path::{Path, PathBuf};
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{Arc, LazyLock, Mutex},
+        time::SystemTime,
+    };
 
     pub struct Dirs {
         /// `.../share` roots, most specific first.
@@ -242,51 +247,108 @@ pub(crate) mod freedesktop {
         themed(dirs, &icon, size)
     }
 
-    fn desktop_icon(dirs: &Dirs, names: &[&str], display: &str) -> Option<String> {
-        let mut by_name = None;
-        for root in &dirs.data {
-            let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
-                continue;
-            };
-            let mut entries: Vec<PathBuf> = entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
-                .collect();
-            entries.sort();
-            for path in entries {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default();
-                let Ok(text) = std::fs::read_to_string(&path) else {
+    const MAX_CACHED_INDEXES: usize = 8;
+
+    type DirStamp = Vec<(PathBuf, Option<SystemTime>)>;
+
+    struct DesktopIndex {
+        /// Lowercased `.desktop` file stem or `Exec` binary name -> earliest `(rank, icon)`
+        /// in `(dirs.data, sorted_path)` priority order.
+        by_id: HashMap<String, (usize, String)>,
+        /// Lowercased `Name=` field -> first icon seen in priority order.
+        by_name: HashMap<String, String>,
+    }
+
+    impl DesktopIndex {
+        fn build(dirs: &Dirs) -> Self {
+            let mut by_id: HashMap<String, (usize, String)> = HashMap::new();
+            let mut by_name: HashMap<String, String> = HashMap::new();
+            let mut rank = 0usize;
+
+            for root in &dirs.data {
+                let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
                     continue;
                 };
-                let entry = Entry::parse(&text);
-                let Some(icon) = entry.icon else {
-                    continue;
-                };
-                let matches_id = names.iter().any(|n| {
-                    stem.eq_ignore_ascii_case(n)
-                        || entry
-                            .exec
-                            .as_deref()
-                            .is_some_and(|exec| exec.eq_ignore_ascii_case(n))
-                });
-                if matches_id {
-                    return Some(icon);
-                }
-                if by_name.is_none()
-                    && entry
-                        .name
-                        .as_deref()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(display))
-                {
-                    by_name = Some(icon);
+                let mut entries: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+                    .collect();
+                entries.sort();
+                for path in entries {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let entry = Entry::parse(&text);
+                    let Some(icon) = entry.icon else {
+                        continue;
+                    };
+                    by_id
+                        .entry(stem.to_ascii_lowercase())
+                        .or_insert_with(|| (rank, icon.clone()));
+                    if let Some(exec) = entry.exec {
+                        by_id
+                            .entry(exec.to_ascii_lowercase())
+                            .or_insert_with(|| (rank, icon.clone()));
+                    }
+                    if let Some(name) = entry.name {
+                        by_name.entry(name.to_ascii_lowercase()).or_insert(icon);
+                    }
+                    rank += 1;
                 }
             }
+
+            Self { by_id, by_name }
         }
-        by_name
+
+        fn lookup(&self, names: &[&str], display: &str) -> Option<String> {
+            if let Some((_, icon)) = names
+                .iter()
+                .filter_map(|n| self.by_id.get(&n.to_ascii_lowercase()))
+                .min_by_key(|(rank, _)| *rank)
+            {
+                return Some(icon.clone());
+            }
+            self.by_name.get(&display.to_ascii_lowercase()).cloned()
+        }
+    }
+
+    static DESKTOP_INDEX_CACHE: LazyLock<Mutex<Vec<(DirStamp, Arc<DesktopIndex>)>>> =
+        LazyLock::new(|| Mutex::new(Vec::new()));
+
+    fn dir_stamp(dirs: &Dirs) -> DirStamp {
+        dirs.data
+            .iter()
+            .map(|root| {
+                let app_dir = root.join("applications");
+                let modified = std::fs::metadata(&app_dir).and_then(|m| m.modified()).ok();
+                (app_dir, modified)
+            })
+            .collect()
+    }
+
+    fn desktop_index(dirs: &Dirs) -> Arc<DesktopIndex> {
+        let stamp = dir_stamp(dirs);
+        let mut cache = DESKTOP_INDEX_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, index)) = cache.iter().find(|(cached, _)| *cached == stamp) {
+            return Arc::clone(index);
+        }
+        let index = Arc::new(DesktopIndex::build(dirs));
+        if cache.len() >= MAX_CACHED_INDEXES {
+            cache.remove(0);
+        }
+        cache.push((stamp, Arc::clone(&index)));
+        index
+    }
+
+    fn desktop_icon(dirs: &Dirs, names: &[&str], display: &str) -> Option<String> {
+        desktop_index(dirs).lookup(names, display)
     }
 
     #[derive(Default)]
@@ -514,6 +576,68 @@ mod tests {
             let image = load(&svg, 64).unwrap();
             assert_eq!(image.get_pixel(32, 32).0, [0x58, 0x65, 0xf2, 255]);
             assert_eq!(icon_path(&dirs, &["teams"], "Microsoft Teams", 64), None);
+        }
+
+        #[test]
+        fn desktop_index_preserves_precedence_and_invalidates_on_directory_change() {
+            let tmp = tempfile::tempdir().unwrap();
+            let user_share = tmp.path().join("user_share");
+            let sys_share = tmp.path().join("sys_share");
+
+            // Earlier root has only a display-name match; later root has an id match.
+            // The id match in the later root must still win over the display-name fallback.
+            write(
+                &user_share.join("applications/a-display-only.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=other-bin\nIcon=display-icon\n",
+            );
+            write(
+                &sys_share.join("applications/z-id-match.desktop"),
+                b"[Desktop Entry]\nName=Zoom Workplace\nExec=/opt/zoom/zoom-bin %U\nIcon=id-icon\n",
+            );
+            // Two files matching two candidate names: earlier sorted path must win
+            // regardless of the order of `names`.
+            write(
+                &sys_share.join("applications/01-first.desktop"),
+                b"[Desktop Entry]\nName=First\nExec=beta-bin\nIcon=first-icon\n",
+            );
+            write(
+                &sys_share.join("applications/02-second.desktop"),
+                b"[Desktop Entry]\nName=Second\nExec=alpha-bin\nIcon=second-icon\n",
+            );
+            png(&sys_share.join("pixmaps/display-icon.png"), 64);
+            png(&sys_share.join("pixmaps/id-icon.png"), 64);
+            png(&sys_share.join("pixmaps/first-icon.png"), 64);
+            png(&sys_share.join("pixmaps/second-icon.png"), 64);
+
+            let dirs = Dirs {
+                data: vec![user_share.clone(), sys_share.clone()],
+            };
+
+            let zoom = icon_path(&dirs, &["zoom-bin"], "Zoom", 64).unwrap();
+            assert!(zoom.ends_with("pixmaps/id-icon.png"), "{zoom:?}");
+
+            // Display fallback still works when no id matches.
+            let display_only = icon_path(&dirs, &["nonexistent"], "Zoom", 64).unwrap();
+            assert!(
+                display_only.ends_with("pixmaps/display-icon.png"),
+                "{display_only:?}"
+            );
+
+            // File priority beats candidate-slice order.
+            let multi = icon_path(&dirs, &["alpha-bin", "beta-bin"], "Other", 64).unwrap();
+            assert!(multi.ends_with("pixmaps/first-icon.png"), "{multi:?}");
+
+            // Newly installed app invalidates the directory mtime stamp and is found.
+            assert_eq!(icon_path(&dirs, &["webex"], "Webex", 64), None);
+            png(&user_share.join("pixmaps/webex.png"), 64);
+            // Ensure directory mtime advances on filesystems with coarse timestamp resolution.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            write(
+                &user_share.join("applications/webex.desktop"),
+                b"[Desktop Entry]\nName=Webex\nExec=webex\nIcon=webex\n",
+            );
+            let webex = icon_path(&dirs, &["webex"], "Webex", 64).unwrap();
+            assert!(webex.ends_with("pixmaps/webex.png"), "{webex:?}");
         }
     }
 
