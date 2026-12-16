@@ -517,11 +517,16 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
             let _ = events_tx.send(HelperEvent::Done);
         }
     });
+    // WGC calls the capture callback only when a frame arrives, so the
+    // heartbeat runs on its own thread but goes out under the capture state
+    // lock: a callback stuck inside it silences the helper.
     std::thread::spawn({
         let writer = writer.clone();
+        let state = state.clone();
         move || {
             loop {
                 std::thread::sleep(standby::HEARTBEAT_INTERVAL / 2);
+                let _capture = state.lock().unwrap_or_else(|e| e.into_inner());
                 if writer.idle_for() >= standby::HEARTBEAT_INTERVAL
                     && !writer.send(&HelperMessage::Heartbeat)
                 {
@@ -1017,8 +1022,9 @@ impl Helpers {
         }
     }
 
-    /// A standby frame well past the last frame the active delivered means
-    /// the active is frozen: end it now instead of waiting for the watchdog.
+    /// The standby holds a frame well past the last one the active delivered
+    /// and the active has gone quiet: end it now instead of waiting for the
+    /// watchdog. Checked on every standby report and on the timer tick.
     fn check_stall(&mut self, standby: usize) {
         let helper = &self.helpers[standby];
         if !self.started || self.stopping || helper.role != Role::Standby || !helper.ready {
@@ -1027,16 +1033,18 @@ impl Helpers {
         let Some(active) = self.role(Role::Active) else {
             return;
         };
+        let silent_for = self.helpers[active].watchdog.silent_for(Instant::now());
         // With every shared texture of the active still held by the encoder
         // the active has nowhere to put a frame: that is backpressure, not a
         // frozen helper.
         if self.in_flight.load(Ordering::Relaxed) + 1 >= SLOTS as usize {
             return;
         }
-        if standby::active_stalled(self.gate.last(), helper.latest_ns) {
+        if standby::active_frozen(self.gate.last(), helper.latest_ns, silent_for) {
             let id = self.helpers[active].id;
             warn!(
                 helper = id,
+                silent_ms = silent_for.as_secs_f64() * 1000.0,
                 behind_ms = helper
                     .latest_ns
                     .unwrap_or(0)
@@ -1110,6 +1118,9 @@ impl Helpers {
     }
 
     fn check(&mut self) {
+        if let Some(standby) = self.role(Role::Standby) {
+            self.check_stall(standby);
+        }
         let now = Instant::now();
         let mut lost = Vec::new();
         for helper in &mut self.helpers {
