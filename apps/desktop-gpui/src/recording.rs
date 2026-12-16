@@ -26,6 +26,8 @@ pub use cap_recording::feeds::camera::DeviceOrModelID;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod host;
+#[cfg(windows)]
+pub(crate) mod capture_helper_windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
@@ -3773,6 +3775,10 @@ async fn start_attempt_with_upload(
                 builder = builder
                     .with_excluded_windows(excluded_windows.clone())
                     .with_hide_desktop_icons(settings.hide_desktop_icons);
+            }
+            #[cfg(windows)]
+            {
+                builder = capture_helper_windows::apply(builder, &settings, &config.target);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);

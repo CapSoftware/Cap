@@ -98,6 +98,8 @@ impl ScreenCaptureFormat for Direct3DCapture {
 pub enum ScreenFrame {
     Captured(scap_direct3d::Frame),
     Scaled(ScaledScreenFrame),
+    /// A frame a capture helper shared with the pipeline.
+    Shared(crate::standby_windows::SharedFrame),
 }
 
 pub struct ScaledScreenFrame {
@@ -115,6 +117,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.texture(),
             ScreenFrame::Scaled(scaled) => &scaled.texture,
+            ScreenFrame::Shared(shared) => shared.texture(),
         }
     }
 
@@ -122,6 +125,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.width(),
             ScreenFrame::Scaled(scaled) => scaled.width,
+            ScreenFrame::Shared(shared) => shared.width(),
         }
     }
 
@@ -129,6 +133,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.height(),
             ScreenFrame::Scaled(scaled) => scaled.height,
+            ScreenFrame::Shared(shared) => shared.height(),
         }
     }
 
@@ -138,6 +143,7 @@ impl ScreenFrame {
                 use scap_ffmpeg::AsFFmpeg;
                 frame.as_ffmpeg()
             }
+            ScreenFrame::Shared(shared) => shared.as_ffmpeg(),
             ScreenFrame::Scaled(scaled) => {
                 let ffmpeg_pixel = match scaled.pixel_format {
                     scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
@@ -179,7 +185,7 @@ struct FrameScalerState {
 
 unsafe impl Send for FrameScalerState {}
 
-struct WindowsFrameScaler {
+pub(crate) struct WindowsFrameScaler {
     target_width: u32,
     target_height: u32,
     pixel_format: scap_direct3d::PixelFormat,
@@ -188,7 +194,7 @@ struct WindowsFrameScaler {
 }
 
 impl WindowsFrameScaler {
-    fn new(
+    pub(crate) fn new(
         target_width: u32,
         target_height: u32,
         pixel_format: scap_direct3d::PixelFormat,
@@ -208,7 +214,7 @@ impl WindowsFrameScaler {
         self.state = None;
     }
 
-    fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
+    pub(crate) fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
 
@@ -711,6 +717,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
                 settings,
                 d3d_device: self.d3d_device.clone(),
                 refresh_pacing: pacing.is_ok(),
+                capture_helpers: false,
             },
             self.system_audio.then_some(SystemAudioSourceConfig),
         ))
@@ -730,6 +737,15 @@ pub struct VideoSourceConfig {
     settings: scap_direct3d::Settings,
     pub d3d_device: ID3D11Device,
     refresh_pacing: bool,
+    capture_helpers: bool,
+}
+
+impl VideoSourceConfig {
+    /// Capture in two helper processes with failover (protected recording).
+    pub fn with_capture_helpers(mut self, capture_helpers: bool) -> Self {
+        self.capture_helpers = capture_helpers;
+        self
+    }
 }
 pub struct VideoSource {
     video_info: VideoInfo,
@@ -737,13 +753,27 @@ pub struct VideoSource {
     first_frame: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
+impl VideoSource {
+    pub(crate) fn from_parts(
+        video_info: VideoInfo,
+        ctrl_tx: std::sync::mpsc::SyncSender<VideoControl>,
+        first_frame: oneshot::Receiver<Result<(), String>>,
+    ) -> Self {
+        Self {
+            video_info,
+            ctrl_tx,
+            first_frame: Some(first_frame),
+        }
+    }
+}
+
 type SharedFirstScreenFrameSender = Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>>;
 
 #[derive(Clone)]
-struct FirstScreenFrame(SharedFirstScreenFrameSender);
+pub(crate) struct FirstScreenFrame(pub(crate) SharedFirstScreenFrameSender);
 
 impl FirstScreenFrame {
-    fn complete(&self, result: Result<(), String>) {
+    pub(crate) fn complete(&self, result: Result<(), String>) {
         if let Ok(mut sender) = self.0.lock()
             && let Some(sender) = sender.take()
         {
@@ -763,7 +793,7 @@ async fn wait_for_first_screen_frame(
         .map_err(anyhow::Error::msg)
 }
 
-enum VideoControl {
+pub(crate) enum VideoControl {
     Start(oneshot::Sender<anyhow::Result<()>>),
     Stop(oneshot::Sender<anyhow::Result<()>>),
     Restart,
@@ -780,7 +810,10 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 /// wait for it: calls into a removed device have been seen never to return.
 /// The pipeline reads the report once every one of its tasks has ended; an
 /// answer that arrives after that is not shown for this recording.
-fn ask_device_state_at_stop(device: &ID3D11Device, report: impl FnOnce(bool) + Send + 'static) {
+pub(crate) fn ask_device_state_at_stop(
+    device: &ID3D11Device,
+    report: impl FnOnce(bool) + Send + 'static,
+) {
     let device = device.clone();
     let stop_requested = std::time::Instant::now();
     let spawned = std::thread::Builder::new()
@@ -1055,6 +1088,7 @@ impl output_pipeline::VideoSource for VideoSource {
             settings,
             d3d_device,
             refresh_pacing,
+            capture_helpers,
         }: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
         ctx: &mut output_pipeline::SetupCtx,
@@ -1062,6 +1096,23 @@ impl output_pipeline::VideoSource for VideoSource {
     where
         Self: Sized,
     {
+        if capture_helpers {
+            let parts = crate::standby_windows::SourceParts {
+                video_info,
+                display_id: display_id.clone(),
+                window_id: window_id.clone(),
+                settings: settings.clone(),
+                d3d_device: d3d_device.clone(),
+                refresh_pacing,
+            };
+            match crate::standby_windows::setup_source(parts, video_tx.clone(), ctx).await {
+                Ok(source) => return Ok(source),
+                Err(error) => warn!(
+                    error = %format!("{error:#}"),
+                    "Capture helpers unavailable; capturing in the app"
+                ),
+            }
+        }
         let (error_tx, mut error_rx) = mpsc::channel::<CaptureClosureEvent>(4);
         let (ctrl_tx, ctrl_rx) = std::sync::mpsc::sync_channel::<VideoControl>(4);
         let monitor_ctrl_tx = ctrl_tx.clone();

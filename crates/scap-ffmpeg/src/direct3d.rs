@@ -70,7 +70,7 @@ thread_local! {
 
 // A fresh multi-megabyte allocation per frame is served by fresh OS pages on Windows, so every
 // capture paid page-fault and zeroing costs several times the copy itself (~2ms per 1080p frame).
-fn pooled_frame(format: Pixel, width: u32, height: u32) -> Result<Video, AsFFmpegError> {
+pub fn pooled_frame(format: Pixel, width: u32, height: u32) -> Result<Video, AsFFmpegError> {
     debug_assert!(matches!(format, Pixel::RGBA | Pixel::BGRA));
     FRAME_POOL.with_borrow_mut(|slot| {
         if slot

@@ -2933,6 +2933,8 @@ pub struct ActorBuilder {
     hide_desktop_icons: bool,
     start_gate: Option<RecordingStartGate>,
     pretty_name: Option<String>,
+    #[cfg(windows)]
+    capture_helpers: bool,
 }
 
 impl ActorBuilder {
@@ -2966,7 +2968,16 @@ impl ActorBuilder {
             hide_desktop_icons: false,
             start_gate: None,
             pretty_name: None,
+            #[cfg(windows)]
+            capture_helpers: false,
         }
+    }
+
+    /// Capture the screen in two helper processes with failover.
+    #[cfg(windows)]
+    pub fn with_capture_helpers(mut self, capture_helpers: bool) -> Self {
+        self.capture_helpers = capture_helpers;
+        self
     }
 
     #[cfg(target_os = "macos")]
@@ -3087,6 +3098,8 @@ impl ActorBuilder {
             bail!("{AUDIO_ONLY_NEEDS_A_SOURCE}");
         }
         let recording_dir = self.output_path.clone();
+        #[cfg(windows)]
+        crate::standby_windows::set_requested(self.capture_helpers && !audio_only);
         #[cfg(target_os = "linux")]
         let lifecycle = self.lifetime.lifecycle.clone();
         #[cfg(target_os = "linux")]
@@ -4594,6 +4607,9 @@ async fn create_segment_pipeline(
         };
         #[cfg(not(target_os = "linux"))]
         let (capture_source, system_audio) = screen_config.to_sources().await?;
+        #[cfg(windows)]
+        let capture_source =
+            capture_source.with_capture_helpers(crate::standby_windows::requested());
         #[cfg(target_os = "linux")]
         {
             start_time = Timestamps::now();

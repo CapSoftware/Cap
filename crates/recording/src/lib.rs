@@ -22,6 +22,8 @@ pub mod screenshot;
 pub mod sources;
 pub mod standby;
 #[cfg(windows)]
+pub mod standby_windows;
+#[cfg(windows)]
 mod stop_progress;
 #[cfg(target_os = "macos")]
 pub mod studio_host;
