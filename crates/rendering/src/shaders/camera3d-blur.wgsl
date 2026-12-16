@@ -90,6 +90,39 @@ fn blur_amount(gl_uv: vec2<f32>) -> f32 {
     return pow(t, curve) * strength;
 }
 
+const BOKEH_TAPS = array<vec3<f32>, 30>(
+    vec3<f32>(1.0000000, 0.0000000, 0.8),
+    vec3<f32>(0.3090170, -0.9510565, 0.8),
+    vec3<f32>(-0.8090170, -0.5877853, 0.8),
+    vec3<f32>(-0.8090170, 0.5877853, 0.8),
+    vec3<f32>(0.3090170, 0.9510565, 0.8),
+    vec3<f32>(2.0000000, 0.0000000, 0.9),
+    vec3<f32>(1.6180340, -1.1755705, 0.9),
+    vec3<f32>(0.6180340, -1.9021130, 0.9),
+    vec3<f32>(-0.6180340, -1.9021130, 0.9),
+    vec3<f32>(-1.6180340, -1.1755705, 0.9),
+    vec3<f32>(-2.0000000, 0.0000000, 0.9),
+    vec3<f32>(-1.6180340, 1.1755705, 0.9),
+    vec3<f32>(-0.6180340, 1.9021130, 0.9),
+    vec3<f32>(0.6180340, 1.9021130, 0.9),
+    vec3<f32>(1.6180340, 1.1755705, 0.9),
+    vec3<f32>(3.0000000, 0.0000000, 1.0),
+    vec3<f32>(2.7406364, -1.2202099, 1.0),
+    vec3<f32>(2.0073918, -2.2294345, 1.0),
+    vec3<f32>(0.9270510, -2.8531695, 1.0),
+    vec3<f32>(-0.3135854, -2.9835657, 1.0),
+    vec3<f32>(-1.5000000, -2.5980762, 1.0),
+    vec3<f32>(-2.4270510, -1.7633558, 1.0),
+    vec3<f32>(-2.9344428, -0.6237351, 1.0),
+    vec3<f32>(-2.9344428, 0.6237351, 1.0),
+    vec3<f32>(-2.4270510, 1.7633558, 1.0),
+    vec3<f32>(-1.5000000, 2.5980762, 1.0),
+    vec3<f32>(-0.3135854, 2.9835657, 1.0),
+    vec3<f32>(0.9270510, 2.8531695, 1.0),
+    vec3<f32>(2.0073918, 2.2294345, 1.0),
+    vec3<f32>(2.7406364, 1.2202099, 1.0),
+);
+
 fn gaussian(gl_uv: vec2<f32>, screen_uv: vec2<f32>, horizontal: bool) -> vec4<f32> {
     let coc = blur_amount(gl_uv);
     let center = textureSampleLevel(t_source, s_source, screen_uv, 0.0);
@@ -105,22 +138,45 @@ fn gaussian(gl_uv: vec2<f32>, screen_uv: vec2<f32>, horizontal: bool) -> vec4<f3
     // flat ceiling (the scaled cap at 8K) bounds per-fragment cost.
     let radius_cap = min(resolution.y * (40.0 / 1080.0), 160.0);
     let radius = i32(min(coc, radius_cap));
+    if (radius <= 0) {
+        return center;
+    }
+
+    let axis = select(vec2<f32>(0.0, texel.y), vec2<f32>(texel.x, 0.0), horizontal);
     let sigma = coc * 0.5;
     let inv_sigma2 = 1.0 / (2.0 * sigma * sigma);
+    let step_factor = exp(-inv_sigma2);
+    let step_delta = step_factor * step_factor;
 
-    var color = vec4<f32>(0.0);
-    var total = 0.0;
-    for (var i = -radius; i <= radius; i++) {
-        let fi = f32(i);
-        let weight = exp(-fi * fi * inv_sigma2);
-        var offset: vec2<f32>;
-        if (horizontal) {
-            offset = vec2<f32>(texel.x * fi, 0.0);
-        } else {
-            offset = vec2<f32>(0.0, texel.y * fi);
-        }
-        color += textureSampleLevel(t_source, s_source, screen_uv + offset, 0.0) * weight;
-        total += weight;
+    var color = center;
+    var total = 1.0;
+    var w = step_factor;
+    var ratio = step_factor * step_delta;
+
+    var i = 1;
+    while (i + 1 <= radius) {
+        let w0 = w;
+        let w1 = w0 * ratio;
+        let pair_w = w0 + w1;
+        let offset = axis * (f32(i) + w1 / pair_w);
+        color += (
+            textureSampleLevel(t_source, s_source, screen_uv + offset, 0.0)
+            + textureSampleLevel(t_source, s_source, screen_uv - offset, 0.0)
+        ) * pair_w;
+        total += 2.0 * pair_w;
+
+        ratio *= step_delta;
+        w = w1 * ratio;
+        ratio *= step_delta;
+        i += 2;
+    }
+    if (i <= radius) {
+        let offset = axis * f32(i);
+        color += (
+            textureSampleLevel(t_source, s_source, screen_uv + offset, 0.0)
+            + textureSampleLevel(t_source, s_source, screen_uv - offset, 0.0)
+        ) * w;
+        total += 2.0 * w;
     }
     return color / max(total, 1e-6);
 }
@@ -138,27 +194,18 @@ fn bokeh(gl_uv: vec2<f32>, screen_uv: vec2<f32>) -> vec4<f32> {
     let resolution = u.params2.yz;
     let texel = 1.0 / max(resolution, vec2<f32>(1.0));
     let aspect = resolution.x / max(resolution.y, 1.0);
-    let ring_step = coc / 3.0;
+    let scale = vec2<f32>(texel.y / aspect, texel.y) * (coc / 3.0);
 
     var acc = center;
     var wsum = 1.0;
-    for (var ring = 1; ring <= 3; ring++) {
-        let ring_samples = ring * 5;
-        let r = f32(ring) * ring_step;
-        let ring_weight = mix(1.0, f32(ring) / 3.0, 0.3);
-        for (var j = 0; j < 15; j++) {
-            if (j >= ring_samples) {
-                break;
-            }
-            let a = 6.28318530718 * f32(j) / f32(ring_samples);
-            let offset = vec2<f32>(cos(a) / aspect, sin(a)) * r * texel.y;
-            // texel.y scale + /aspect on x keeps the disc circular on screen.
-            let s = textureSampleLevel(t_source, s_source, screen_uv + vec2<f32>(offset.x, -offset.y), 0.0);
-            let luma = dot(s.rgb, vec3<f32>(0.299, 0.587, 0.114));
-            let gain = 1.0 + smoothstep(0.7, 1.0, luma) * 1.5;
-            acc += s * ring_weight * gain;
-            wsum += ring_weight * gain;
-        }
+    for (var i = 0u; i < 30u; i++) {
+        let tap = BOKEH_TAPS[i];
+        let s = textureSampleLevel(t_source, s_source, screen_uv + tap.xy * scale, 0.0);
+        let luma = dot(s.rgb, vec3<f32>(0.299, 0.587, 0.114));
+        let gain = 1.0 + smoothstep(0.7, 1.0, luma) * 1.5;
+        let weight = tap.z * gain;
+        acc += s * weight;
+        wsum += weight;
     }
     return acc / wsum;
 }
