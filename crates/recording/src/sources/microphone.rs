@@ -19,6 +19,52 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const MICROPHONE_TARGET_CHANNELS: u16 = 1;
+const VIRTUAL_INPUT_TARGET_CHANNELS: u16 = 2;
+
+/// Virtual inputs (Loopback, BlackHole) carry a finished stereo mix, so they
+/// keep both channels. Physical mics are recorded in mono.
+fn microphone_target_channels(feed_lock: &MicrophoneFeedLock) -> usize {
+    target_channels_for(
+        feed_lock.audio_info().channels,
+        is_virtual_input(feed_lock.device_name()),
+    )
+}
+
+fn target_channels_for(source_channels: usize, is_virtual: bool) -> usize {
+    if is_virtual && source_channels == usize::from(VIRTUAL_INPUT_TARGET_CHANNELS) {
+        usize::from(VIRTUAL_INPUT_TARGET_CHANNELS)
+    } else {
+        usize::from(MICROPHONE_TARGET_CHANNELS)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_virtual_input(device_name: &str) -> bool {
+    use cidre::core_audio::{DeviceTransportType, System};
+
+    let Ok(devices) = System::devices() else {
+        return false;
+    };
+    devices
+        .iter()
+        .find(|device| {
+            device
+                .name()
+                .is_ok_and(|name| name.to_string() == device_name)
+                && device.streams().is_ok_and(|streams| {
+                    streams
+                        .iter()
+                        .any(|stream| stream.direction().is_ok_and(|dir| dir == 1))
+                })
+        })
+        .and_then(|device| device.transport_type().ok())
+        .is_some_and(|transport| transport == DeviceTransportType::VIRTUAL)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_virtual_input(_device_name: &str) -> bool {
+    false
+}
 
 const SILENCE_TIMEOUT_WIRED: Duration = Duration::from_millis(100);
 const SILENCE_TIMEOUT_WIRELESS: Duration = Duration::from_millis(200);
@@ -330,15 +376,25 @@ struct MicResampler {
     source_rate: u32,
     source_channels: u16,
     source_format: SampleFormat,
+    centre_mono: bool,
 }
 
 impl MicResampler {
+    /// `centre_mono` downmixes the source to mono and places it in both
+    /// channels of a stereo target at -3 dB, the way a mono mic track plays.
     fn create(
         source_rate: u32,
         source_channels: u16,
         source_format: SampleFormat,
         target_info: &AudioInfo,
+        centre_mono: bool,
     ) -> Option<Self> {
+        let centre_mono = centre_mono && target_info.channels == 2;
+        let resampled_info = if centre_mono {
+            target_info.with_channels(1)
+        } else {
+            *target_info
+        };
         let ffmpeg_fmt = ffmpeg_sample_format_for(source_format)?;
         let source_info = AudioInfo::new_raw(ffmpeg_fmt, source_rate, source_channels);
 
@@ -357,9 +413,9 @@ impl MicResampler {
                 source_info.sample_rate,
             ),
             (
-                target_info.sample_format,
-                target_info.channel_layout(),
-                target_info.sample_rate,
+                resampled_info.sample_format,
+                resampled_info.channel_layout(),
+                resampled_info.sample_rate,
             ),
         )
         .ok()?;
@@ -369,11 +425,15 @@ impl MicResampler {
             source_rate,
             source_channels,
             source_format,
+            centre_mono,
         })
     }
 
-    fn matches(&self, rate: u32, channels: u16, format: SampleFormat) -> bool {
-        self.source_rate == rate && self.source_channels == channels && self.source_format == format
+    fn matches(&self, rate: u32, channels: u16, format: SampleFormat, centre_mono: bool) -> bool {
+        self.source_rate == rate
+            && self.source_channels == channels
+            && self.source_format == format
+            && self.centre_mono == centre_mono
     }
 
     fn resample(
@@ -417,6 +477,10 @@ impl MicResampler {
             return None;
         }
 
+        if self.centre_mono {
+            output = centre_mono_frame(&output)?;
+        }
+
         // Timestamp the output with the input frame's capture time, NOT capture minus
         // the swr delay. The muxer builds the audio timeline from capture timestamps +
         // sample counts and reconciles overlaps; subtracting the resampler's (pre-run)
@@ -425,6 +489,27 @@ impl MicResampler {
         // ran badly out of sync. Sample-count continuity already keeps duration correct.
         Some(AudioFrame::new(output, timestamp))
     }
+}
+
+fn centre_mono_frame(mono: &ffmpeg::frame::Audio) -> Option<ffmpeg::frame::Audio> {
+    if mono.channels() != 1
+        || mono.format() != ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed)
+    {
+        return None;
+    }
+    let samples = mono.samples();
+    let input = &mono.plane::<f32>(0)[..samples];
+    let mut stereo =
+        ffmpeg::frame::Audio::new(mono.format(), samples, ffmpeg::ChannelLayout::STEREO);
+    stereo.set_rate(mono.rate());
+    let output = stereo.data_mut(0);
+    for (index, sample) in input.iter().enumerate() {
+        let value = (sample * std::f32::consts::FRAC_1_SQRT_2).to_ne_bytes();
+        let offset = index * 8;
+        output[offset..offset + 4].copy_from_slice(&value);
+        output[offset + 4..offset + 8].copy_from_slice(&value);
+    }
+    Some(stereo)
 }
 
 #[cfg(target_os = "linux")]
@@ -671,6 +756,9 @@ impl Microphone {
                         audio_info.sample_rate * audio_info.channels as u32,
                     );
                     let mut resampler: Option<MicResampler> = None;
+                    // A stereo track that switched to a mic recorded in mono
+                    // elsewhere keeps that mic centred instead of split.
+                    let mut centre_mono = false;
                     let mut silence_mode = false;
                     let mut silence_start: Option<Instant> = None;
                     let reconnect_in_flight = Arc::new(AtomicBool::new(false));
@@ -798,6 +886,8 @@ impl Microphone {
                                 {
                                     device_name = feed_lock.device_name().to_string();
                                 }
+                                centre_mono = audio_info.channels == 2
+                                    && microphone_target_channels(&feed_lock) == 1;
                                 reconnect_attempts = 0;
                                 next_reconnect_after = MIC_RECONNECT_AFTER;
                                 if silence_mode {
@@ -848,14 +938,19 @@ impl Microphone {
                                     emit_health(&health_tx, PipelineHealthEvent::SourceRestarted);
                                 }
 
-                                let target_matches_source = frame.sample_rate
-                                    == audio_info.sample_rate
+                                let target_matches_source = !centre_mono
+                                    && frame.sample_rate == audio_info.sample_rate
                                     && frame.channels as usize == audio_info.channels
                                     && ffmpeg_sample_format_for(frame.format)
                                         == Some(audio_info.sample_format);
 
                                 let resampler_matches = resampler.as_ref().is_some_and(|r| {
-                                    r.matches(frame.sample_rate, frame.channels, frame.format)
+                                    r.matches(
+                                        frame.sample_rate,
+                                        frame.channels,
+                                        frame.format,
+                                        centre_mono,
+                                    )
                                 });
 
                                 if !target_matches_source && !resampler_matches {
@@ -884,6 +979,7 @@ impl Microphone {
                                         frame.channels,
                                         frame.format,
                                         &audio_info,
+                                        centre_mono,
                                     );
                                     logged_current_source = Some(new_source);
                                 } else if target_matches_source && resampler.is_some() {
@@ -1303,11 +1399,12 @@ impl AudioSource for Microphone {
         audio_tx: mpsc::Sender<AudioFrame>,
         ctx: &mut crate::SetupCtx,
     ) -> impl Future<Output = anyhow::Result<Self>> + 'static {
+        let target_channels = microphone_target_channels(&feed_lock);
         Self::setup_with_channels(
             feed_lock,
             audio_tx,
             ctx,
-            usize::from(MICROPHONE_TARGET_CHANNELS),
+            target_channels,
             None,
             #[cfg(target_os = "linux")]
             LinuxSourceLoss::FailRecording,
@@ -1386,11 +1483,12 @@ impl AudioSource for SwitchableMicrophone {
         audio_tx: mpsc::Sender<AudioFrame>,
         ctx: &mut crate::SetupCtx,
     ) -> impl Future<Output = anyhow::Result<Self>> + 'static {
+        let target_channels = microphone_target_channels(&config.lock);
         let setup = Microphone::setup_with_channels(
             config.lock,
             audio_tx,
             ctx,
-            usize::from(MICROPHONE_TARGET_CHANNELS),
+            target_channels,
             Some(config.switch_requests),
             #[cfg(target_os = "linux")]
             LinuxSourceLoss::FailRecording,
@@ -1636,6 +1734,15 @@ mod tests {
     }
 
     #[test]
+    fn only_stereo_virtual_inputs_keep_two_channels() {
+        assert_eq!(target_channels_for(2, true), 2);
+        assert_eq!(target_channels_for(16, true), 1);
+        assert_eq!(target_channels_for(1, true), 1);
+        assert_eq!(target_channels_for(2, false), 1);
+        assert_eq!(target_channels_for(6, false), 1);
+    }
+
+    #[test]
     fn target_info_uses_output_rate_and_mono() {
         let device_info = AudioInfo {
             sample_format: Sample::F32(Type::Packed),
@@ -1661,21 +1768,66 @@ mod tests {
     fn resampler_detects_mismatch_between_source_and_target() {
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
 
-        assert!(MicResampler::create(32000, 1, SampleFormat::F32, &target).is_some());
-        assert!(MicResampler::create(44100, 2, SampleFormat::I16, &target).is_some());
-        assert!(MicResampler::create(96000, 2, SampleFormat::F32, &target).is_some());
-        assert!(MicResampler::create(48000, 16, SampleFormat::F32, &target).is_some());
+        assert!(MicResampler::create(32000, 1, SampleFormat::F32, &target, false).is_some());
+        assert!(MicResampler::create(44100, 2, SampleFormat::I16, &target, false).is_some());
+        assert!(MicResampler::create(96000, 2, SampleFormat::F32, &target, false).is_some());
+        assert!(MicResampler::create(48000, 16, SampleFormat::F32, &target, false).is_some());
     }
 
     #[test]
     fn resampler_matches_detects_same_source() {
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let resampler =
-            MicResampler::create(32000, 1, SampleFormat::F32, &target).expect("resampler");
-        assert!(resampler.matches(32000, 1, SampleFormat::F32));
-        assert!(!resampler.matches(48000, 1, SampleFormat::F32));
-        assert!(!resampler.matches(32000, 2, SampleFormat::F32));
-        assert!(!resampler.matches(32000, 1, SampleFormat::I16));
+            MicResampler::create(32000, 1, SampleFormat::F32, &target, false).expect("resampler");
+        assert!(resampler.matches(32000, 1, SampleFormat::F32, false));
+        assert!(!resampler.matches(48000, 1, SampleFormat::F32, false));
+        assert!(!resampler.matches(32000, 2, SampleFormat::F32, false));
+        assert!(!resampler.matches(32000, 1, SampleFormat::I16, false));
+        assert!(!resampler.matches(32000, 1, SampleFormat::F32, true));
+    }
+
+    #[test]
+    fn centre_mono_matches_a_mono_track_panned_to_both_channels() {
+        use cap_timestamp::Timestamp;
+        use std::time::Instant;
+
+        const FRAME_SAMPLES: usize = 480;
+        let mut payload = Vec::with_capacity(FRAME_SAMPLES * 2 * 4);
+        for index in 0..FRAME_SAMPLES {
+            let left = ((index as f32) * 0.05).sin() * 0.6;
+            let right = ((index as f32) * 0.011).cos() * 0.2;
+            payload.extend_from_slice(&left.to_ne_bytes());
+            payload.extend_from_slice(&right.to_ne_bytes());
+        }
+
+        let mono_target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
+        let stereo_target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 2);
+        let mut mono = MicResampler::create(48000, 2, SampleFormat::F32, &mono_target, false)
+            .expect("mono resampler");
+        let mut centred = MicResampler::create(48000, 2, SampleFormat::F32, &stereo_target, true)
+            .expect("centre resampler");
+        let timestamp = Timestamp::Instant(Instant::now());
+
+        let mono = mono
+            .resample(&payload, 48000, 2, SampleFormat::F32, timestamp)
+            .expect("mono frame");
+        let centred = centred
+            .resample(&payload, 48000, 2, SampleFormat::F32, timestamp)
+            .expect("centred frame");
+
+        assert_eq!(centred.inner.channels(), 2);
+        assert_eq!(centred.inner.samples(), mono.inner.samples());
+        let mono = &mono.inner.plane::<f32>(0)[..mono.inner.samples()];
+        let bytes = centred.inner.data(0);
+        let mut energy = 0.0f32;
+        for (index, expected) in mono.iter().enumerate() {
+            let left = f32::from_ne_bytes(bytes[index * 8..index * 8 + 4].try_into().unwrap());
+            let right = f32::from_ne_bytes(bytes[index * 8 + 4..index * 8 + 8].try_into().unwrap());
+            assert_eq!(left, right);
+            assert!((left - expected * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+            energy += left.abs();
+        }
+        assert!(energy > 1.0);
     }
 
     #[test]
@@ -1685,7 +1837,7 @@ mod tests {
 
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let mut resampler =
-            MicResampler::create(32000, 2, SampleFormat::F32, &target).expect("resampler");
+            MicResampler::create(32000, 2, SampleFormat::F32, &target, false).expect("resampler");
 
         const FRAME_SAMPLES: usize = 1024;
         const FRAME_COUNT: usize = 64;
@@ -1721,7 +1873,7 @@ mod tests {
 
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let mut resampler =
-            MicResampler::create(96000, 2, SampleFormat::F32, &target).expect("resampler");
+            MicResampler::create(96000, 2, SampleFormat::F32, &target, false).expect("resampler");
 
         const FRAME_SAMPLES: usize = 1024;
         const FRAME_COUNT: usize = 64;
@@ -1756,7 +1908,7 @@ mod tests {
 
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let mut resampler =
-            MicResampler::create(48000, 16, SampleFormat::F32, &target).expect("resampler");
+            MicResampler::create(48000, 16, SampleFormat::F32, &target, false).expect("resampler");
 
         const FRAME_SAMPLES: usize = 960;
         const CHANNELS: usize = 16;
@@ -1790,8 +1942,9 @@ mod tests {
         // named `channel_layout()` masks diverge. Before the layout fix, swr rejected
         // every frame for these counts and the mic track was silent.
         for channels in [3u16, 4, 5, 6] {
-            let mut resampler = MicResampler::create(48000, channels, SampleFormat::F32, &target)
-                .unwrap_or_else(|| panic!("resampler for {channels}ch"));
+            let mut resampler =
+                MicResampler::create(48000, channels, SampleFormat::F32, &target, false)
+                    .unwrap_or_else(|| panic!("resampler for {channels}ch"));
 
             // Distinct non-zero signal per channel so a correct downmix carries energy
             // (a silent/dropped result is distinguishable from a real mixdown).
@@ -1833,7 +1986,7 @@ mod tests {
 
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let mut resampler =
-            MicResampler::create(44100, 2, SampleFormat::F32, &target).expect("resampler");
+            MicResampler::create(44100, 2, SampleFormat::F32, &target, false).expect("resampler");
 
         const FRAME_SAMPLES: usize = 1024;
         const CHANNELS: usize = 2;
@@ -1897,7 +2050,7 @@ mod tests {
 
         let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48000, 1);
         let mut resampler =
-            MicResampler::create(32000, 2, SampleFormat::F32, &target).expect("resampler");
+            MicResampler::create(32000, 2, SampleFormat::F32, &target, false).expect("resampler");
 
         const FRAME_SAMPLES: usize = 1120; // ~35ms at 32k
         const CHANNELS: usize = 2;
