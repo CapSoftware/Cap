@@ -2016,8 +2016,10 @@ impl PendingReadback {
             self.unmap();
             return Err(RenderingError::BufferMapWaitingFailed);
         };
-        let mut data_vec = if self.export_deadlines {
-            recycled.take().unwrap_or_default()
+        let mut data_vec = if self.recycle_readback_frames {
+            recycled
+                .take(active_bytes.saturating_add(24))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -2036,7 +2038,7 @@ impl PendingReadback {
             phase.finish("frame_ready");
         }
         let data = Arc::new(data_vec);
-        if self.export_deadlines && self.recycle_readback_frames {
+        if self.recycle_readback_frames {
             recycled.keep(&data);
         }
         Ok(RenderedFrame {
@@ -2058,17 +2060,18 @@ impl Drop for PendingReadback {
 
 const MAX_RECYCLED_READBACK_FRAMES: usize = 8;
 
-/// Export readbacks are handed downstream as `Arc<Vec<u8>>`; keeping a clone
+/// RGBA readbacks are handed downstream as `Arc<Vec<u8>>`; keeping a clone
 /// lets the next readback reuse a frame once every consumer has dropped it.
 #[derive(Default)]
 struct RecycledReadbackFrames(Vec<Arc<Vec<u8>>>);
 
 impl RecycledReadbackFrames {
-    fn take(&mut self) -> Option<Vec<u8>> {
+    fn take(&mut self, min_capacity: usize) -> Option<Vec<u8>> {
         let index = self
             .0
             .iter()
-            .position(|data| Arc::strong_count(data) == 1)?;
+            .position(|data| Arc::strong_count(data) == 1 && data.capacity() >= min_capacity)
+            .or_else(|| self.0.iter().position(|data| Arc::strong_count(data) == 1))?;
         let mut data = Arc::try_unwrap(self.0.swap_remove(index)).ok()?;
         data.clear();
         Some(data)
@@ -2938,13 +2941,13 @@ mod recycled_readback_tests {
         recycled.keep(&frame);
         let held = frame.clone();
         drop(frame);
-        assert!(recycled.take().is_none());
+        assert!(recycled.take(64).is_none());
         drop(held);
-        let reused = recycled.take().expect("released frame is reused");
+        let reused = recycled.take(64).expect("released frame is reused");
         assert!(reused.is_empty());
         assert!(reused.capacity() >= 64);
         assert_eq!(reused.as_ptr(), address);
-        assert!(recycled.take().is_none());
+        assert!(recycled.take(64).is_none());
     }
 
     #[test]
@@ -2957,6 +2960,95 @@ mod recycled_readback_tests {
             recycled.keep(frame);
         }
         assert_eq!(recycled.0.len(), MAX_RECYCLED_READBACK_FRAMES);
+    }
+
+    #[test]
+    fn recycled_readback_frames_prefer_sufficient_capacity() {
+        let mut recycled = RecycledReadbackFrames::default();
+        let small = Arc::new(vec![1u8; 64]);
+        let large = Arc::new(vec![2u8; 4096]);
+        let small_ptr = small.as_ptr();
+        let large_ptr = large.as_ptr();
+        recycled.keep(&small);
+        recycled.keep(&large);
+        drop(small);
+        drop(large);
+
+        let taken_large = recycled.take(4096).expect("matching capacity buffer");
+        assert_eq!(taken_large.as_ptr(), large_ptr);
+
+        let taken_fallback = recycled.take(4096).expect("fallback released buffer");
+        assert_eq!(taken_fallback.as_ptr(), small_ptr);
+    }
+
+    #[tokio::test]
+    async fn playback_readback_recycles_buffers_only_when_enabled() {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+        else {
+            eprintln!("No graphics adapter available for playback readback recycling test");
+            return;
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .expect("graphics device");
+        let buffer = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("playback readback recycling"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+        let mut recycled = RecycledReadbackFrames::default();
+
+        let run_readback = |recycle: bool| {
+            let submission = queue.submit([]);
+            let (tx, rx) = oneshot::channel();
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    tx.send(result).expect("map receiver");
+                });
+            PendingReadback {
+                gl: GlContextLock::for_device(&device),
+                readiness_phase: None,
+                rx,
+                submission,
+                mapped: true,
+                buffer: buffer.clone(),
+                padded_bytes_per_row: 256,
+                width: 64,
+                height: 1,
+                frame_number: 1,
+                frame_rate: 60,
+                export_deadlines: false,
+                recycle_readback_frames: recycle,
+            }
+        };
+
+        let first = run_readback(true)
+            .wait(&device, &mut recycled)
+            .await
+            .expect("first playback readback");
+        let first_ptr = first.data.as_ptr();
+        drop(first);
+
+        let second = run_readback(true)
+            .wait(&device, &mut recycled)
+            .await
+            .expect("second playback readback");
+        assert_eq!(second.data.as_ptr(), first_ptr);
+        drop(second);
+
+        let mut owned_pool = RecycledReadbackFrames::default();
+        let owned = run_readback(false)
+            .wait(&device, &mut owned_pool)
+            .await
+            .expect("owned playback readback");
+        assert_eq!(Arc::strong_count(&owned.data), 1);
+        assert!(owned_pool.0.is_empty());
     }
 }
 
