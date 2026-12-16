@@ -7,7 +7,7 @@ enum Packed422 {
     Yuyv,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 struct Job {
     src: *const u8,
     src_stride: usize,
@@ -25,7 +25,7 @@ struct Job {
     nv12: bool,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
     if plane >= frame.planes() {
         return None;
@@ -34,7 +34,7 @@ fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
     if raw <= 0 { None } else { Some(raw as usize) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
     if row_bytes == 0 || height == 0 {
         return true;
@@ -48,9 +48,57 @@ fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
         .is_some_and(|need| need <= len)
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+unsafe fn scalar_tail<const NV12: bool>(job: &Job, top: usize, x_start: usize) {
+    let mut x = x_start;
+    while x < job.width {
+        unsafe {
+            let (y0, y1, u0, v0) = load_macro(job, top, x);
+            let (y2, y3, u1, v1) = load_macro(job, top + 1, x);
+            *job.y.add(top * job.y_stride + x) = y0;
+            *job.y.add(top * job.y_stride + x + 1) = y1;
+            *job.y.add((top + 1) * job.y_stride + x) = y2;
+            *job.y.add((top + 1) * job.y_stride + x + 1) = y3;
+            let cx = x / 2;
+            let cy = top / 2;
+            let u = avg(u0, u1);
+            let v = avg(v0, v1);
+            if NV12 {
+                let dst = job.uv.add(cy * job.uv_stride + cx * 2);
+                *dst = u;
+                *dst.add(1) = v;
+            } else {
+                *job.u.add(cy * job.u_stride + cx) = u;
+                *job.v.add(cy * job.v_stride + cx) = v;
+            }
+        }
+        x += 2;
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+unsafe fn load_macro(job: &Job, row: usize, x: usize) -> (u8, u8, u8, u8) {
+    unsafe {
+        let pixel = job.src.add(row * job.src_stride + x * 2);
+        let b0 = *pixel;
+        let b1 = *pixel.add(1);
+        let b2 = *pixel.add(2);
+        let b3 = *pixel.add(3);
+        match job.kind {
+            Packed422::Uyvy => (b1, b3, b0, b2),
+            Packed422::Yuyv => (b0, b2, b1, b3),
+        }
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn avg(a: u8, b: u8) -> u8 {
+    ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
+}
+
 /// Same-size UYVY422 or YUYV422 into `dst` when both dimensions are even,
-/// AVX2 is available at runtime, and `dst` is YUV420P or NV12. Any other
-/// input returns false so the caller keeps swscale.
+/// SIMD is available, and `dst` is YUV420P or NV12. Any other input returns
+/// false so the caller keeps swscale.
 pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     if src.width() != dst.width() || src.height() != dst.height() {
         return false;
@@ -73,13 +121,14 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     if width == 0 || height == 0 {
         return true;
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = (kind, nv12);
         false
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
+        #[cfg(target_arch = "x86_64")]
         if !std::arch::is_x86_feature_detected!("avx2") {
             return false;
         }
@@ -149,8 +198,14 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
             uv_stride,
             nv12,
         };
-        // SAFETY: AVX2 was detected, and `covers` checked every active plane.
-        unsafe { avx2::execute(&job) };
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            avx2::execute(&job);
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            neon::execute(&job);
+        }
         true
     }
 }
@@ -168,7 +223,7 @@ pub(crate) fn convert_or_scale(
 mod avx2 {
     use std::arch::x86_64::*;
 
-    use super::{Job, Packed422};
+    use super::{Job, Packed422, scalar_tail};
 
     #[target_feature(enable = "avx2")]
     pub(super) unsafe fn execute(job: &Job) {
@@ -339,50 +394,92 @@ mod avx2 {
             -1, -1, -1, -1, -1, -1, -1, -1, -1,
         )
     }
+}
 
-    unsafe fn scalar_tail<const NV12: bool>(job: &Job, top: usize, x_start: usize) {
-        let mut x = x_start;
-        while x < job.width {
-            unsafe {
-                let (y0, y1, u0, v0) = load_macro(job, top, x);
-                let (y2, y3, u1, v1) = load_macro(job, top + 1, x);
-                *job.y.add(top * job.y_stride + x) = y0;
-                *job.y.add(top * job.y_stride + x + 1) = y1;
-                *job.y.add((top + 1) * job.y_stride + x) = y2;
-                *job.y.add((top + 1) * job.y_stride + x + 1) = y3;
-                let cx = x / 2;
-                let cy = top / 2;
-                let u = avg(u0, u1);
-                let v = avg(v0, v1);
-                if NV12 {
-                    let dst = job.uv.add(cy * job.uv_stride + cx * 2);
-                    *dst = u;
-                    *dst.add(1) = v;
-                } else {
-                    *job.u.add(cy * job.u_stride + cx) = u;
-                    *job.v.add(cy * job.v_stride + cx) = v;
-                }
-            }
-            x += 2;
-        }
-    }
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use std::arch::aarch64::*;
 
-    unsafe fn load_macro(job: &Job, row: usize, x: usize) -> (u8, u8, u8, u8) {
+    use super::{Job, Packed422, scalar_tail};
+
+    pub(super) unsafe fn execute(job: &Job) {
         unsafe {
-            let pixel = job.src.add(row * job.src_stride + x * 2);
-            let b0 = *pixel;
-            let b1 = *pixel.add(1);
-            let b2 = *pixel.add(2);
-            let b3 = *pixel.add(3);
-            match job.kind {
-                Packed422::Uyvy => (b1, b3, b0, b2),
-                Packed422::Yuyv => (b0, b2, b1, b3),
+            match (job.kind, job.nv12) {
+                (Packed422::Uyvy, true) => convert_frame::<true, true>(job),
+                (Packed422::Uyvy, false) => convert_frame::<true, false>(job),
+                (Packed422::Yuyv, true) => convert_frame::<false, true>(job),
+                (Packed422::Yuyv, false) => convert_frame::<false, false>(job),
             }
         }
     }
 
-    fn avg(a: u8, b: u8) -> u8 {
-        ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
+    #[inline(always)]
+    unsafe fn load16<const UYVY: bool>(ptr: *const u8) -> (uint8x16_t, uint8x16_t) {
+        let lanes = unsafe { vld2q_u8(ptr) };
+        if UYVY {
+            (lanes.1, lanes.0)
+        } else {
+            (lanes.0, lanes.1)
+        }
+    }
+
+    unsafe fn convert_frame<const UYVY: bool, const NV12: bool>(job: &Job) {
+        unsafe {
+            let mut top = 0;
+            while top < job.height {
+                let src0 = job.src.add(top * job.src_stride);
+                let src1 = job.src.add((top + 1) * job.src_stride);
+                let y0 = job.y.add(top * job.y_stride);
+                let y1 = job.y.add((top + 1) * job.y_stride);
+                let cy = top / 2;
+                let mut x = 0;
+                while x + 32 <= job.width {
+                    let (y0_lo, uv0_lo) = load16::<UYVY>(src0.add(x * 2));
+                    let (y0_hi, uv0_hi) = load16::<UYVY>(src0.add(x * 2 + 32));
+                    vst1q_u8(y0.add(x), y0_lo);
+                    vst1q_u8(y0.add(x + 16), y0_hi);
+
+                    let (y1_lo, uv1_lo) = load16::<UYVY>(src1.add(x * 2));
+                    let (y1_hi, uv1_hi) = load16::<UYVY>(src1.add(x * 2 + 32));
+                    vst1q_u8(y1.add(x), y1_lo);
+                    vst1q_u8(y1.add(x + 16), y1_hi);
+
+                    let uv_lo = vrhaddq_u8(uv0_lo, uv1_lo);
+                    let uv_hi = vrhaddq_u8(uv0_hi, uv1_hi);
+                    if NV12 {
+                        let dst_uv = job.uv.add(cy * job.uv_stride + x);
+                        vst1q_u8(dst_uv, uv_lo);
+                        vst1q_u8(dst_uv.add(16), uv_hi);
+                    } else {
+                        let cx = x / 2;
+                        vst1q_u8(job.u.add(cy * job.u_stride + cx), vuzp1q_u8(uv_lo, uv_hi));
+                        vst1q_u8(job.v.add(cy * job.v_stride + cx), vuzp2q_u8(uv_lo, uv_hi));
+                    }
+                    x += 32;
+                }
+                if x + 16 <= job.width {
+                    let (y0_lo, uv0_lo) = load16::<UYVY>(src0.add(x * 2));
+                    let (y1_lo, uv1_lo) = load16::<UYVY>(src1.add(x * 2));
+                    vst1q_u8(y0.add(x), y0_lo);
+                    vst1q_u8(y1.add(x), y1_lo);
+                    let uv = vrhaddq_u8(uv0_lo, uv1_lo);
+                    if NV12 {
+                        vst1q_u8(job.uv.add(cy * job.uv_stride + x), uv);
+                    } else {
+                        let cx = x / 2;
+                        let lo = vget_low_u8(uv);
+                        let hi = vget_high_u8(uv);
+                        vst1_u8(job.u.add(cy * job.u_stride + cx), vuzp1_u8(lo, hi));
+                        vst1_u8(job.v.add(cy * job.v_stride + cx), vuzp2_u8(lo, hi));
+                    }
+                    x += 16;
+                }
+                if x < job.width {
+                    scalar_tail::<NV12>(job, top, x);
+                }
+                top += 2;
+            }
+        }
     }
 }
 
@@ -391,12 +488,16 @@ mod tests {
     use super::*;
     use ffmpeg::software::scaling::{self, flag::Flags};
 
-    fn avx2_ready() -> bool {
+    fn simd_ready() -> bool {
         #[cfg(target_arch = "x86_64")]
         {
             std::arch::is_x86_feature_detected!("avx2")
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        {
+            true
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             false
         }
@@ -618,7 +719,7 @@ mod tests {
         let mut sws = frame::Video::new(dst_format, width, height);
         let mut scaler = fast_scaler(format, dst_format, width, height);
         scaler.run(&src, &mut sws).unwrap();
-        if avx2_ready() {
+        if simd_ready() {
             assert!(
                 try_convert(&src, &mut kernel),
                 "{format:?} {width}x{height} -> {dst_format:?}"
@@ -647,6 +748,7 @@ mod tests {
             (18, 4),
             (32, 8),
             (48, 6),
+            (50, 4),
             (64, 48),
             (66, 40),
             (320, 180),
@@ -662,7 +764,15 @@ mod tests {
     fn even_nv12_matches_where_the_encoder_outputs_nv12() {
         ffmpeg::init().unwrap();
         for format in [Pixel::UYVY422, Pixel::YUYV422] {
-            for (width, height) in [(16u32, 2u32), (18, 4), (64, 48), (66, 40)] {
+            for (width, height) in [
+                (16u32, 2u32),
+                (18, 4),
+                (32, 8),
+                (48, 6),
+                (50, 4),
+                (64, 48),
+                (66, 40),
+            ] {
                 check_even(format, width, height, Pixel::NV12);
             }
         }
@@ -848,7 +958,7 @@ mod tests {
             })
             .unwrap_or_else(|| "unknown".into());
         println!("cpu: {model}");
-        println!("avx2: {}", avx2_ready());
+        println!("simd: {}", simd_ready());
         println!("warmup 5 excluded; median is the middle of 31 sorted samples");
         for format in [Pixel::UYVY422, Pixel::YUYV422] {
             for (width, height) in [(1280u32, 720u32), (1920, 1080), (3840, 2160)] {
