@@ -20,6 +20,30 @@ mod segments;
 mod telemetry;
 mod thumbnail;
 
+pub(crate) fn clip_identity_at(
+    project: &cap_project::ProjectConfiguration,
+    time: f64,
+    fallback_clip: usize,
+) -> (usize, Option<usize>) {
+    let Some(timeline) = project.timeline.as_ref() else {
+        return (fallback_clip, None);
+    };
+    match timeline.get_frame_mapping(time) {
+        Some(
+            cap_project::TimelineFrameMapping::Single { source, .. }
+            | cap_project::TimelineFrameMapping::Hold { source, .. },
+        ) => (
+            source.segment.recording_clip as usize,
+            Some(source.segment_index),
+        ),
+        Some(cap_project::TimelineFrameMapping::Transition { incoming, .. }) => (
+            incoming.segment.recording_clip as usize,
+            Some(incoming.segment_index),
+        ),
+        None => (fallback_clip, None),
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 pub use audio::set_progressive_audio_allocation_limit;
 pub use audio::{

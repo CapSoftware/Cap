@@ -1452,6 +1452,7 @@ impl EditorInstance {
         tokio::spawn(async move {
             let mut prefetch_cancel_token: Option<CancellationToken> = None;
             let mut last_presented: Option<Instant> = None;
+            let mut last_preview_clip: Option<(usize, Option<usize>)> = None;
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
@@ -1873,7 +1874,13 @@ impl EditorInstance {
                                 }
                                 .with_quality(RenderQuality::PausedPreview);
 
-                                if still_now {
+                                let clip_identity =
+                                    crate::clip_identity_at(&project, frame_time, clip_index);
+                                let clip_changed = last_preview_clip != Some(clip_identity);
+                                if clip_changed {
+                                    last_preview_clip = Some(clip_identity);
+                                }
+                                if still_now || clip_changed {
                                     self.renderer.forget_last_frame().await;
                                 }
                                 let render_confirmed = if let Some((

@@ -588,6 +588,7 @@ async fn run_preview(
             duration,
         })
     });
+    let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
     'requests: loop {
         control.check()?;
         decoders.check()?;
@@ -611,6 +612,11 @@ async fn run_preview(
                 )
             })?;
         let index = timeline_segment.recording_clip as usize;
+        let clip_identity = crate::clip_identity_at(&project, frame_time, index);
+        if last_clip_identity != Some(clip_identity) {
+            last_clip_identity = Some(clip_identity);
+            layers.reset_frame_state();
+        }
         let offsets = project
             .clips
             .iter()
