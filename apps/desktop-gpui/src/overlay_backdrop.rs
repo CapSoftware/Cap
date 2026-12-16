@@ -8,7 +8,9 @@
 //! through [`crate::ui::glass::Backdrop`].
 //!
 //! Linux has no way to leave a window out of a capture short of unmapping
-//! it, so its panes keep the plain fallback fill.
+//! it, so its panes keep the plain fallback fill. X11 can still grab a
+//! display before a picker maps over it, which is all a frozen screen needs
+//! ([`still_supported`]).
 
 use std::{
     sync::{
@@ -47,6 +49,93 @@ static LAST_CAPTURE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn enabled() -> bool {
     SUPPORTED && !DISABLED.load(Ordering::Relaxed)
+}
+
+/// Whether a display can be grabbed before a picker opens over it
+/// ([`capture_display_bgra`]): everywhere the backdrop works, and on Linux,
+/// where nothing has to be left out of a grab taken before the picker maps
+/// (X11 directly, Wayland through one portal screenshot of the desktop).
+pub fn still_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        SUPPORTED
+    }
+}
+
+/// [`capture_display_bgra`] for every display. On Wayland one portal
+/// screenshot covers them all, so the picker waits for one round trip.
+pub async fn capture_displays_bgra(
+    displays: Vec<DisplayId>,
+    cx: &mut AsyncApp,
+) -> Vec<(DisplayId, image::RgbaImage)> {
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return capture_wayland_bgra(displays, cx).await;
+    }
+    let mut grabbed = Vec::new();
+    for display in displays {
+        if let Some(image) = capture_display_bgra(display.clone(), cx).await {
+            grabbed.push((display, image));
+        }
+    }
+    grabbed
+}
+
+#[cfg(target_os = "linux")]
+async fn capture_wayland_bgra(
+    displays: Vec<DisplayId>,
+    cx: &mut AsyncApp,
+) -> Vec<(DisplayId, image::RgbaImage)> {
+    let captured = gpui_tokio::Tokio::spawn(cx, async move {
+        let captured = tokio::time::timeout(
+            TIMEOUT,
+            cap_recording::screenshot::capture_wayland_displays(),
+        )
+        .await;
+        if let Ok(Ok(images)) = &captured {
+            let images = images.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::target_thumbnails::wayland_desktop::remember(images)
+            });
+        }
+        captured
+    })
+    .await;
+    let images = match captured {
+        Ok(Ok(Ok(images))) => {
+            crate::screenshot::wayland_screenshots_allowed();
+            images
+        }
+        Ok(Ok(Err(error))) => {
+            tracing::info!("overlay backdrop: Wayland desktop capture failed: {error:#}");
+            return Vec::new();
+        }
+        Ok(Err(_)) => {
+            tracing::info!("overlay backdrop: Wayland desktop capture timed out");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::debug!(%error, "overlay backdrop: capture task failed");
+            return Vec::new();
+        }
+    };
+    cx.background_executor()
+        .spawn(async move {
+            images
+                .into_iter()
+                .filter(|(id, _)| displays.contains(id))
+                .map(|(id, image)| {
+                    let mut image = image::DynamicImage::ImageRgb8(image).into_rgba8();
+                    cap_gpui_kernels::frame::swap_red_blue(&mut image);
+                    (id, image)
+                })
+                .collect()
+        })
+        .await
 }
 
 #[cfg(debug_assertions)]
@@ -134,6 +223,25 @@ pub async fn capture(
     }
 }
 
+/// `display` as it is now, in gpui's BGRA order, for a picker that has not
+/// opened yet (the frozen screen). `None` where there is no such capture.
+/// The desktop of `display` alone, as `capture_display_bgra` lays it out:
+/// the wallpaper and the desktop icons, no app windows.
+#[cfg(target_os = "macos")]
+pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+    mac::desktop_bgra(display)
+}
+
+pub async fn capture_display_bgra(
+    display: DisplayId,
+    cx: &mut AsyncApp,
+) -> Option<image::RgbaImage> {
+    if !still_supported() {
+        return None;
+    }
+    capture_bgra(display, cx).await
+}
+
 /// The display's pixels in gpui's BGRA order. macOS hands them over in
 /// that order already; elsewhere the shared screenshot path is RGB.
 #[cfg(target_os = "macos")]
@@ -151,7 +259,7 @@ async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::Rg
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
     let captured = gpui_tokio::Tokio::spawn(cx, async move {
         tokio::time::timeout(
@@ -214,9 +322,177 @@ mod mac {
 
     /// Display images are 32-bit little-endian with the alpha byte skipped,
     /// so in memory they are BGRX: one copy per row, and alpha set opaque.
+    /// While [`super::exclude_from_grabs`] names windows, the display is put
+    /// together from every other on-screen window instead.
     pub fn display_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+        let excluded = super::excluded_windows();
+        if !excluded.is_empty() {
+            return display_bgra_without(display, &excluded);
+        }
         let display = scap_targets::Display::from_id(display)?;
         let image = unsafe { CGDisplayCreateImage(display.raw_handle().inner().id) };
+        unsafe { image_bgra(image) }
+    }
+
+    /// The display as on screen, less the windows numbered in `excluded`,
+    /// at the display's full size.
+    fn display_bgra_without(display: &DisplayId, excluded: &[u32]) -> Option<image::RgbaImage> {
+        on_screen_bgra(display, None, |_, number| {
+            !excluded.contains(&(number as u32))
+        })
+    }
+
+    /// The display's desktop alone: every on-screen window below the normal
+    /// level (the wallpaper, the desktop icons, anything covering them), no
+    /// app windows and no menu bar, at the display's full size.
+    pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+        on_screen_bgra(display, None, |layer, _| {
+            crate::capture_overlay::is_desktop_layer(layer)
+        })
+    }
+
+    /// The on-screen windows `keep` accepts (by layer and window number),
+    /// drawn front to back over the display's bounds at its full size.
+    /// `rect` is a part of the display in points from its top-left; `None`
+    /// takes the whole display.
+    pub(super) fn on_screen_bgra(
+        display: &DisplayId,
+        rect: Option<(f64, f64, f64, f64)>,
+        keep: impl Fn(i64, i64) -> bool,
+    ) -> Option<image::RgbaImage> {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::CFType;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGRect {
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+            fn CGWindowListCreateImageFromArray(
+                bounds: CGRect,
+                windows: CFArrayRef,
+                options: u32,
+            ) -> CGImageRef;
+            fn CGDisplayBounds(display: u32) -> CGRect;
+            fn CGWindowLevelForKey(key: i32) -> i32;
+            static kCGWindowNumber: CFStringRef;
+            static kCGWindowLayer: CFStringRef;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFArrayCreate(
+                allocator: *const c_void,
+                values: *const *const c_void,
+                count: isize,
+                callbacks: *const c_void,
+            ) -> CFArrayRef;
+        }
+        const ON_SCREEN_ONLY: u32 = 1 << 0;
+        const BEST_RESOLUTION: u32 = 1 << 3;
+        const CURSOR_LEVEL_KEY: i32 = 19;
+
+        let display = scap_targets::Display::from_id(display)?;
+        let screen = unsafe { CGDisplayBounds(display.raw_handle().inner().id) };
+        let bounds = match rect {
+            Some((x, y, width, height)) => CGRect {
+                x: screen.x + x,
+                y: screen.y + y,
+                width,
+                height,
+            },
+            None => screen,
+        };
+        let list = unsafe {
+            let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
+            if raw.is_null() {
+                return None;
+            }
+            CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+        };
+        let (number_key, layer_key) = unsafe {
+            (
+                CFString::wrap_under_get_rule(kCGWindowNumber),
+                CFString::wrap_under_get_rule(kCGWindowLayer),
+            )
+        };
+        // The window server lists its cursor as a window while it draws it
+        // in software; a capture never shows it unless asked.
+        let cursor_level = i64::from(unsafe { CGWindowLevelForKey(CURSOR_LEVEL_KEY) });
+        // Front to back, as listed; the image draws them in that order.
+        let ids: Vec<*const c_void> = list
+            .iter()
+            .filter_map(|window| {
+                let field = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i64();
+                let number = field(&number_key)?;
+                let layer = field(&layer_key)?;
+                (super::below_cursor(layer, cursor_level) && keep(layer, number))
+                    .then_some(number as usize as *const c_void)
+            })
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let image = unsafe {
+            let array = CFArrayCreate(
+                std::ptr::null(),
+                ids.as_ptr(),
+                ids.len() as isize,
+                std::ptr::null(),
+            );
+            if array.is_null() {
+                return None;
+            }
+            let array = CFArray::<CFType>::wrap_under_create_rule(array);
+            CGWindowListCreateImageFromArray(bounds, array.as_concrete_TypeRef(), BEST_RESOLUTION)
+        };
+        unsafe { image_bgra(image) }
+    }
+
+    /// Whether any window numbered in `numbers` is in the window server's
+    /// on-screen list.
+    pub fn any_on_screen(numbers: &[u32]) -> bool {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::CFType;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+            static kCGWindowNumber: CFStringRef;
+        }
+        const ON_SCREEN_ONLY: u32 = 1 << 0;
+        const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+
+        let list = unsafe {
+            let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0);
+            if raw.is_null() {
+                return false;
+            }
+            CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+        };
+        let number_key = unsafe { CFString::wrap_under_get_rule(kCGWindowNumber) };
+        list.iter().any(|window| {
+            window
+                .find(&number_key)
+                .and_then(|number| number.downcast::<CFNumber>())
+                .and_then(|number| number.to_i64())
+                .is_some_and(|number| numbers.contains(&(number as u32)))
+        })
+    }
+
+    /// A 32-bit CGImage as BGRA rows, opaque; the image is released.
+    unsafe fn image_bgra(image: CGImageRef) -> Option<image::RgbaImage> {
         if image.is_null() {
             return None;
         }
@@ -246,6 +522,97 @@ mod mac {
     }
 }
 
+/// Whether any window numbered in `numbers` is on screen, as the window
+/// server lists them. False where it cannot be asked.
+pub fn any_on_screen(numbers: &[u32]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::any_on_screen(numbers)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = numbers;
+        false
+    }
+}
+
+/// Cap's own windows to leave out of the screen grabs above (the
+/// screenshot cards, History and the Studio stack while a picker opens).
+static EXCLUDED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Names the windows the next grabs leave out; an empty list ends it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn below_cursor(layer: i64, cursor_level: i64) -> bool {
+    layer < cursor_level
+}
+
+pub fn exclude_from_grabs(windows: Vec<u32>) {
+    if let Ok(mut excluded) = EXCLUDED.lock() {
+        *excluded = windows;
+    }
+}
+
+/// The recording controls bar, which a recording always leaves out of its own
+/// capture. Every grab leaves it out while it is up, picker or not.
+static CONTROLS: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+pub fn exclude_controls_from_grabs(window: Option<u32>) {
+    if let Ok(mut controls) = CONTROLS.lock() {
+        *controls = window;
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn controls_window() -> Option<u32> {
+    CONTROLS.lock().ok().and_then(|controls| *controls)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn excluded_windows() -> Vec<u32> {
+    let mut excluded = EXCLUDED
+        .lock()
+        .map(|excluded| excluded.clone())
+        .unwrap_or_default();
+    with_controls(&mut excluded, controls_window());
+    excluded
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn with_controls(excluded: &mut Vec<u32>, controls: Option<u32>) {
+    if let Some(controls) = controls
+        && !excluded.contains(&controls)
+    {
+        excluded.push(controls);
+    }
+}
+
+/// `display`, or `rect` of it in points from its top-left, as on screen less
+/// the recording controls bar. `None` while no bar is up.
+#[cfg(target_os = "macos")]
+pub fn grab_without_controls(
+    display: &DisplayId,
+    rect: Option<(f64, f64, f64, f64)>,
+) -> Option<image::RgbaImage> {
+    let controls = controls_window()?;
+    mac::on_screen_bgra(display, rect, |_, number| number as u32 != controls)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn grab_without_picker(
+    display: &DisplayId,
+    rect: (f64, f64, f64, f64),
+    picker: &[u32],
+) -> Option<image::RgbaImage> {
+    if picker.is_empty() {
+        return None;
+    }
+    let controls = controls_window();
+    mac::on_screen_bgra(display, Some(rect), |_, number| {
+        let id = number as u32;
+        !picker.contains(&id) && controls != Some(id)
+    })
+}
+
 /// Whether a capture of `size` pixels can stand in for an overlay drawn at
 /// `logical` points: the same shape, within a pixel's rounding.
 pub fn fits(size: (u32, u32), logical: (f32, f32)) -> bool {
@@ -265,6 +632,35 @@ pub fn native(window: &Window) -> Option<crate::platform::NativeWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_controls_bar_joins_every_grab_exclusion_while_it_is_up() {
+        let mut picker = vec![7, 9];
+        with_controls(&mut picker, Some(42));
+        assert_eq!(picker, vec![7, 9, 42]);
+        with_controls(&mut picker, Some(42));
+        assert_eq!(picker, vec![7, 9, 42]);
+        let mut none = Vec::new();
+        with_controls(&mut none, None);
+        assert!(none.is_empty());
+
+        exclude_controls_from_grabs(Some(42));
+        assert_eq!(controls_window(), Some(42));
+        assert!(excluded_windows().contains(&42));
+        exclude_controls_from_grabs(None);
+        assert_eq!(controls_window(), None);
+        assert!(!excluded_windows().contains(&42));
+    }
+
+    #[test]
+    fn a_rebuilt_display_leaves_the_cursor_out() {
+        let cursor = 2_147_483_630;
+        assert!(below_cursor(0, cursor));
+        assert!(below_cursor(25, cursor));
+        assert!(below_cursor(-2_147_483_623, cursor));
+        assert!(!below_cursor(cursor, cursor));
+        assert!(!below_cursor(cursor + 1, cursor));
+    }
 
     #[test]
     fn a_capture_fits_an_overlay_of_the_same_shape() {

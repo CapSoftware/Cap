@@ -367,7 +367,7 @@ fn realtime_loop() {
 /// time each marker becomes audible and where the video clock stands at that
 /// moment, and reports how far apart they are over the whole run. It takes as
 /// long as it measures, so it only runs on request:
-/// `CAP_VERIFY_SYNC_SPEED=2 CAP_VERIFY_SYNC_SECS=300 cargo test -p cap-verify
+/// `CAP_VERIFY_SYNC_LATENCY_MS=220 CAP_VERIFY_SYNC_SPEED=1 CAP_VERIFY_SYNC_SECS=125 cargo test -p cap-verify
 /// --test playback preview_speed_av_sync -- --ignored --nocapture`.
 #[test]
 #[ignore = "real-time measurement that runs for minutes"]
@@ -395,6 +395,9 @@ fn preview_speed_av_sync() {
     let speed = cap_editor::PreviewSpeed::from_f64(env("CAP_VERIFY_SYNC_SPEED", 2.0))
         .expect("CAP_VERIFY_SYNC_SPEED must be an offered preview speed");
     let seconds = env("CAP_VERIFY_SYNC_SECS", 300.0);
+    let latency_ms = env("CAP_VERIFY_SYNC_LATENCY_MS", 0.0);
+    let latency = Duration::from_secs_f64(latency_ms / 1000.0);
+    let reported = Duration::from_secs_f64(env("CAP_VERIFY_SYNC_REPORTED_MS", latency_ms) / 1000.0);
     let duration = (seconds * speed.as_f64() + 10.0).ceil();
     let spec = FixtureSpec {
         name: format!("av-sync-{duration:.0}s"),
@@ -427,6 +430,7 @@ fn preview_speed_av_sync() {
         let mut quiet = usize::MAX;
         let silence = (ONSET_SILENCE_SECS * rate) as usize;
         Box::new(move |block: &[f32], deadline: Instant| {
+            let deadline = deadline.checked_sub(reported).unwrap() + latency;
             for (index, frame) in block.chunks(channels).enumerate() {
                 if frame[0].abs() >= ONSET_LEVEL {
                     if quiet >= silence {
@@ -444,7 +448,7 @@ fn preview_speed_av_sync() {
     };
 
     let rt = common::runtime();
-    let result: Result<(), String> = rt.block_on(async {
+    let result: Result<Instant, String> = rt.block_on(async {
         let meta = project.meta.studio_meta().ok_or("not studio")?.clone();
         let recordings = cap_rendering::ProjectRecordingsMeta::new(&project.path, &meta)?;
         let constants = Arc::new(
@@ -481,7 +485,9 @@ fn preview_speed_av_sync() {
             project: project_rx,
             segment_medias: segments,
             music: cap_editor::MusicTracks::new(),
-            audio_output: Arc::new(cap_editor::AudioOutput::new_headless(tap)),
+            audio_output: Arc::new(cap_editor::AudioOutput::new_headless_with_latency(
+                tap, reported,
+            )),
             telemetry: None,
             preview_speed: cap_editor::PreviewSpeedHandle::new(speed),
         };
@@ -490,24 +496,78 @@ fn preview_speed_av_sync() {
             .await
             .map_err(|e| format!("playback start: {e:?}"))?;
         tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+        let end = Instant::now();
+        if speed.is_normal() {
+            assert!(handle.seek(0));
+            tokio::time::sleep(latency + Duration::from_millis(900)).await;
+        }
         handle.stop();
         tokio::time::sleep(Duration::from_millis(300)).await;
         renderer.stop().await;
-        Ok(())
+        Ok(end)
     });
-    result.expect("real-time playback");
+    let end = result.expect("real-time playback");
 
     let frames = std::mem::take(&mut *frames.lock().unwrap());
-    let onsets = std::mem::take(&mut *onsets.lock().unwrap());
+    let mut onsets = std::mem::take(&mut *onsets.lock().unwrap());
+    let after = onsets.split_off(onsets.partition_point(|time| *time < end));
     let first = frames.first().expect("no video frames were delivered").0;
-    let video_secs = |at: Instant| -> Option<f64> {
+    let last_video_frame = |at: Instant| {
         let index = frames.partition_point(|(time, _)| *time <= at);
-        let (time, frame) = frames.get(index.checked_sub(1)?)?;
+        frames.get(index.checked_sub(1)?)
+    };
+    let video_secs = |at: Instant| -> Option<f64> {
+        let (time, frame) = last_video_frame(at)?;
         Some(
             f64::from(*frame) / f64::from(PLAYBACK_FPS)
                 + at.saturating_duration_since(*time).as_secs_f64() * speed.as_f64(),
         )
     };
+    if speed.is_normal() {
+        let last_frame = last_video_frame(end).unwrap().0;
+        let mut worst = 0.0_f64;
+        let mut worst_frame = 0.0_f64;
+        let mut count = 0;
+        for (index, onset) in onsets
+            .iter()
+            .take_while(|at| **at <= last_frame)
+            .enumerate()
+        {
+            let video = video_secs(*onset).expect("audio preceded the first frame");
+            let frame = last_video_frame(*onset).unwrap().1;
+            let frame_error = schedule[index] - f64::from(frame) / f64::from(PLAYBACK_FPS);
+            let error = schedule[index] - video;
+            assert!(
+                error.abs() <= 0.04 && frame_error.abs() <= 0.04 + 1.0 / f64::from(PLAYBACK_FPS),
+                "marker {index}: clock {error:+.4}s, frame {frame_error:+.4}s at {latency:?} output delay"
+            );
+            worst = worst.max(error.abs());
+            worst_frame = worst_frame.max(frame_error.abs());
+            count += 1;
+        }
+        let through = video_secs(last_frame).unwrap() - 0.04;
+        assert!(count >= schedule.partition_point(|time| *time < through));
+        eprintln!(
+            "{latency:?} output delay: {count} markers from startup, worst clock error {:.2} ms, worst delivered frame error {:.2} ms",
+            worst * 1000.0,
+            worst_frame * 1000.0
+        );
+        let resumed = frames
+            .iter()
+            .find(|(at, frame)| *at >= end && *frame == 0)
+            .expect("seek did not show the first frame")
+            .0;
+        let mut replayed = after.into_iter().filter(|at| *at >= resumed);
+        for expected in schedule.iter().take(2) {
+            let at = replayed.next().expect("missing marker after live seek");
+            let error = expected - video_secs(at).unwrap();
+            assert!(error.abs() <= 0.04, "after seek to zero: {error:+.4}s");
+            eprintln!(
+                "after seek to zero: marker {expected:.3}s, error {:+.2} ms",
+                error * 1000.0
+            );
+        }
+    }
     let mut drifts: Vec<(f64, f64)> = Vec::new();
     for onset in &onsets {
         if onset.saturating_duration_since(first).as_secs_f64() < WARMUP_SECS {

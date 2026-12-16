@@ -30,11 +30,13 @@ import {
 } from "drizzle-orm";
 import { type Array, Effect } from "effect";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
 import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
 import { runPromise } from "@/lib/server";
 import { Caps } from "./Caps";
+import { TeamPathSlot } from "./components/TeamPathSlot";
 
 // Helper function to fetch shared spaces data for videos
 const getSharedSpacesForVideos = Effect.fn(function* (
@@ -214,8 +216,8 @@ export async function CapsPageView({
 			isScreenshot: videos.isScreenshot,
 			duration: videos.duration,
 			public: videos.public,
-			totalComments: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'text' THEN ${comments.id} END)`,
-			totalReactions: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'emoji' THEN ${comments.id} END)`,
+			totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'text')`,
+			totalReactions: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'emoji')`,
 			sharedOrganizations: sql<
 				{
 					id: string;
@@ -246,8 +248,8 @@ export async function CapsPageView({
 		})
 		.from(videos)
 		.innerJoin(capsPage, eq(videos.id, capsPage.id))
-		.leftJoin(comments, eq(videos.id, comments.videoId))
-		.leftJoin(organizations, eq(videos.orgId, organizations.id))
+		.leftJoin(sharedVideos, eq(videos.id, sharedVideos.videoId))
+		.leftJoin(organizations, eq(sharedVideos.organizationId, organizations.id))
 		.leftJoin(users, eq(videos.ownerId, users.id))
 		.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 		.groupBy(
@@ -399,6 +401,15 @@ export async function CapsPageView({
 			analyticsEnabled={Boolean(
 				serverEnv().TINYBIRD_TOKEN && serverEnv().TINYBIRD_HOST,
 			)}
+			teamPath={
+				!isArchivedView &&
+				(serverEnv().CAP_TEAM_PATH_CARD ||
+					serverEnv().CAP_WORKSPACE_DISCOVERY) ? (
+					<Suspense fallback={null}>
+						<TeamPathSlot />
+					</Suspense>
+				) : null
+			}
 		/>
 	);
 }

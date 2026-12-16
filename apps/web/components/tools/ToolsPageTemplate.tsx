@@ -72,9 +72,11 @@ const _LeftBlueHue = () => {
 export const ToolsPageTemplate = ({
 	content,
 	toolComponent,
+	afterFeatures,
 }: {
 	content: ToolPageContent;
 	toolComponent: ReactNode;
+	afterFeatures?: ReactNode;
 }) => {
 	useEffect(() => {
 		const animateClouds = () => {
@@ -184,6 +186,8 @@ export const ToolsPageTemplate = ({
 							)}
 						</div>
 					</div>
+
+					{afterFeatures}
 
 					{content.faqs && (
 						<div className="mb-12 md:mb-20">
