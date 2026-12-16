@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::model::{Mark, Span};
-use crate::spans::{marks_covering, normalize_spans};
+use crate::spans::{normalize_spans, sweep_runs};
 
 const TAGS: &[(&str, Mark)] = &[
     ("u", Mark::Underline),
@@ -869,31 +869,20 @@ impl<'a> Exporter<'a> {
                 mark: s.mark.clone(),
             })
             .collect();
-        let mut cuts = vec![range.start, range.end];
-        for span in &inner {
-            cuts.push(span.range.start);
-            cuts.push(span.range.end);
+        let swept = sweep_runs(&inner, range.clone());
+        let mut runs: Vec<(Range<usize>, Vec<Mark>)> = Vec::with_capacity(swept.len());
+        let mut code_runs: Vec<bool> = Vec::with_capacity(swept.len());
+        for run in swept {
+            let is_code = run.marks.contains(&Mark::Code);
+            let marks = run
+                .marks
+                .iter()
+                .filter(|m| self.tags || **m != Mark::Code)
+                .cloned()
+                .collect();
+            runs.push((run.range, marks));
+            code_runs.push(is_code);
         }
-        cuts.sort_unstable();
-        cuts.dedup();
-        let runs: Vec<(Range<usize>, Vec<Mark>)> = cuts
-            .windows(2)
-            .map(|pair| {
-                let marks = marks_covering(&inner, pair[0]..pair[1]);
-                (
-                    pair[0]..pair[1],
-                    marks
-                        .iter()
-                        .filter(|m| self.tags || **m != Mark::Code)
-                        .cloned()
-                        .collect(),
-                )
-            })
-            .collect();
-        let code_runs: Vec<bool> = cuts
-            .windows(2)
-            .map(|pair| marks_covering(&inner, pair[0]..pair[1]).contains(&Mark::Code))
-            .collect();
         let mut stack: Vec<Mark> = Vec::new();
         for (index, (run, marks)) in runs.iter().enumerate() {
             if let Some(first_stale) = stack.iter().position(|m| !marks.contains(m)) {

@@ -111,10 +111,14 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
             .then(a.mark.cmp(&b.mark))
     });
     let mut exclusive_end = 0;
+    let mut clamped_exclusive = false;
     let mut result: Vec<Span> = Vec::with_capacity(merged.len());
     for mut span in merged {
         if span.mark.is_exclusive() {
-            span.range.start = span.range.start.max(exclusive_end);
+            if span.range.start < exclusive_end {
+                span.range.start = exclusive_end;
+                clamped_exclusive = true;
+            }
             if span.range.is_empty() {
                 continue;
             }
@@ -122,13 +126,15 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
         }
         result.push(span);
     }
-    result.sort_by(|a, b| {
-        a.range
-            .start
-            .cmp(&b.range.start)
-            .then(a.range.end.cmp(&b.range.end))
-            .then(a.mark.cmp(&b.mark))
-    });
+    if clamped_exclusive {
+        result.sort_by(|a, b| {
+            a.range
+                .start
+                .cmp(&b.range.start)
+                .then(a.range.end.cmp(&b.range.end))
+                .then(a.mark.cmp(&b.mark))
+        });
+    }
     *spans = result;
 }
 
@@ -221,6 +227,85 @@ pub(crate) fn carve(spans: &mut Vec<Span>, range: Range<usize>, matches: impl Fn
     *spans = out;
 }
 
+pub(crate) fn sweep_runs(spans: &[Span], bounds: Range<usize>) -> Vec<Run> {
+    if bounds.start >= bounds.end {
+        return Vec::new();
+    }
+    if spans.is_empty() {
+        return vec![Run {
+            range: bounds,
+            marks: MarkSet::new(),
+        }];
+    }
+
+    // Event tags: 0 = end, 1 = start, 2 = cut-only (preserves cut points for
+    // unnormalized empty/inverted spans).
+    let mut events: Vec<(usize, u8, usize)> = Vec::with_capacity(spans.len() * 2);
+    for (idx, span) in spans.iter().enumerate() {
+        let start = span.range.start.clamp(bounds.start, bounds.end);
+        let end = span.range.end.clamp(bounds.start, bounds.end);
+        if start < end {
+            events.push((start, 1, idx));
+            events.push((end, 0, idx));
+        } else {
+            if start > bounds.start && start < bounds.end {
+                events.push((start, 2, idx));
+            }
+            if end != start && end > bounds.start && end < bounds.end {
+                events.push((end, 2, idx));
+            }
+        }
+    }
+    events.sort_unstable_by_key(|&(pos, tag, _)| (pos, tag));
+
+    let mut active: Vec<(&Mark, usize)> = Vec::new();
+    let mut out = Vec::with_capacity(events.len() + 1);
+    let mut prev = bounds.start;
+    let mut cursor = 0;
+
+    while cursor < events.len() {
+        let pos = events[cursor].0;
+        if pos > prev {
+            let marks = MarkSet(active.iter().map(|(m, _)| (*m).clone()).collect());
+            out.push(Run {
+                range: prev..pos,
+                marks,
+            });
+            prev = pos;
+        }
+        while cursor < events.len() && events[cursor].0 == pos {
+            let (_, tag, idx) = events[cursor];
+            let mark = &spans[idx].mark;
+            match tag {
+                0 => {
+                    if let Ok(p) = active.binary_search_by(|(m, _)| (*m).cmp(mark)) {
+                        if active[p].1 > 1 {
+                            active[p].1 -= 1;
+                        } else {
+                            active.remove(p);
+                        }
+                    }
+                }
+                1 => match active.binary_search_by(|(m, _)| (*m).cmp(mark)) {
+                    Ok(p) => active[p].1 += 1,
+                    Err(p) => active.insert(p, (mark, 1)),
+                },
+                _ => {}
+            }
+            cursor += 1;
+        }
+    }
+
+    if prev < bounds.end {
+        let marks = MarkSet(active.iter().map(|(m, _)| (*m).clone()).collect());
+        out.push(Run {
+            range: prev..bounds.end,
+            marks,
+        });
+    }
+    out
+}
+
 pub(crate) fn marks_covering(spans: &[Span], range: Range<usize>) -> MarkSet {
     let mut set = MarkSet::new();
     for span in spans {
@@ -240,23 +325,7 @@ pub(crate) fn marks_covering(spans: &[Span], range: Range<usize>) -> MarkSet {
 
 impl Block {
     pub fn runs(&self) -> Vec<Run> {
-        let len = self.text.len();
-        if len == 0 {
-            return Vec::new();
-        }
-        let mut cuts = vec![0, len];
-        for span in &self.spans {
-            cuts.push(span.range.start.min(len));
-            cuts.push(span.range.end.min(len));
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
-        cuts.windows(2)
-            .map(|pair| Run {
-                range: pair[0]..pair[1],
-                marks: marks_covering(&self.spans, pair[0]..pair[1]),
-            })
-            .collect()
+        sweep_runs(&self.spans, 0..self.text.len())
     }
 
     pub fn marks_at(&self, offset: usize) -> MarkSet {
@@ -375,5 +444,107 @@ impl Block {
             }
         }
         covered >= range.end
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use crate::model::BlockId;
+
+    fn naive_runs(block: &Block) -> Vec<Run> {
+        let len = block.text.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let mut cuts = vec![0, len];
+        for span in &block.spans {
+            cuts.push(span.range.start.min(len));
+            cuts.push(span.range.end.min(len));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        cuts.windows(2)
+            .map(|pair| Run {
+                range: pair[0]..pair[1],
+                marks: marks_covering(&block.spans, pair[0]..pair[1]),
+            })
+            .collect()
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn sweep_line_runs_matches_naive_on_edge_and_random_cases() {
+        let marks = [
+            Mark::Bold,
+            Mark::Italic,
+            Mark::Underline,
+            Mark::Strike,
+            Mark::Code,
+            Mark::Link {
+                url: "https://cap.so".into(),
+            },
+            Mark::Mention { id: "u1".into() },
+        ];
+
+        let empty = Block::paragraph(BlockId(1), "");
+        assert_eq!(empty.runs(), naive_runs(&empty));
+
+        let plain = Block::paragraph(BlockId(1), "hello world");
+        assert_eq!(plain.runs(), naive_runs(&plain));
+
+        let mut tricky = Block::paragraph(BlockId(1), "abcdefghij");
+        tricky.spans = vec![
+            Span {
+                range: 2..2,
+                mark: Mark::Bold,
+            },
+            Span {
+                range: 8..3,
+                mark: Mark::Italic,
+            },
+            Span {
+                range: 0..20,
+                mark: Mark::Underline,
+            },
+            Span {
+                range: 15..25,
+                mark: Mark::Code,
+            },
+            Span {
+                range: 1..6,
+                mark: Mark::Bold,
+            },
+            Span {
+                range: 3..8,
+                mark: Mark::Bold,
+            },
+        ];
+        assert_eq!(tricky.runs(), naive_runs(&tricky));
+
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        for case in 0..200 {
+            let text_len = ((next() % 80) + 1) as usize;
+            let text = "a".repeat(text_len);
+            let span_count = (next() % 40) as usize;
+            let mut spans = Vec::with_capacity(span_count);
+            for _ in 0..span_count {
+                let a = (next() % (text_len as u64 + 6)) as usize;
+                let b = (next() % (text_len as u64 + 6)) as usize;
+                let mark = marks[(next() as usize) % marks.len()].clone();
+                spans.push(Span { range: a..b, mark });
+            }
+            let mut block = Block::paragraph(BlockId(1), text);
+            block.spans = spans;
+            assert_eq!(block.runs(), naive_runs(&block), "raw case {case}");
+            normalize_spans(&block.text, &mut block.spans);
+            assert_eq!(block.runs(), naive_runs(&block), "normalized case {case}");
+        }
     }
 }
