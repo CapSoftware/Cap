@@ -375,15 +375,23 @@ describe("POST /api/analytics/track", () => {
 			firstViewEmailSentAt: null,
 		};
 
+		const notification =
+			Promise.withResolvers<
+				Parameters<typeof createAnonymousViewNotification>[0]
+			>();
+		vi.mocked(createAnonymousViewNotification).mockImplementationOnce(
+			async (input) => {
+				notification.resolve(input);
+			},
+		);
+
 		await track({ videoId: VIDEO_ID, sessionId: "fresh-session" });
 
-		await vi.waitFor(() =>
-			expect(createAnonymousViewNotification).toHaveBeenCalledWith(
-				expect.objectContaining({
-					videoId: VIDEO_ID,
-					sessionId: "fresh-session",
-				}),
-			),
+		expect(await notification.promise).toEqual(
+			expect.objectContaining({
+				videoId: VIDEO_ID,
+				sessionId: "fresh-session",
+			}),
 		);
 	});
 });
