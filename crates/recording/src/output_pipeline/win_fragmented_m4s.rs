@@ -347,6 +347,7 @@ pub struct WindowsFragmentedM4SMuxer {
     preset: H264Preset,
     bpp: f32,
     output_size: Option<(u32, u32)>,
+    d3d_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     state: Option<EncoderState>,
     pause: SharedPauseState,
     frame_drops: FrameDropTracker,
@@ -367,6 +368,7 @@ pub struct WindowsFragmentedM4SMuxerConfig {
     pub bpp: f32,
     pub video_bitrate: Option<u32>,
     pub output_size: Option<(u32, u32)>,
+    pub d3d_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx:
@@ -384,6 +386,7 @@ impl Default for WindowsFragmentedM4SMuxerConfig {
             bpp: H264EncoderBuilder::QUALITY_BPP,
             video_bitrate: None,
             output_size: None,
+            d3d_device: None,
             shared_pause_state: None,
             disk_space_callback: None,
             segment_tx: None,
@@ -430,6 +433,7 @@ impl Muxer for WindowsFragmentedM4SMuxer {
                 config.output_size,
             ),
             output_size: config.output_size,
+            d3d_device: config.d3d_device,
             state: None,
             pause,
             frame_drops: FrameDropTracker::new(
@@ -504,6 +508,7 @@ impl WindowsFragmentedM4SMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            d3d11_device: self.d3d_device.clone(),
             ..Default::default()
         };
 
@@ -513,6 +518,16 @@ impl WindowsFragmentedM4SMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
+        let d3d11_hw = encoder.d3d11_hw_frames();
+        let hw_active = Arc::new(AtomicBool::new(d3d11_hw.is_some()));
+        // Keep the in-flight converted queue bounded when using a fixed-size
+        // D3D11/QSV hardware surface pool so queued frames cannot exhaust the
+        // pool while the encoder holds reference surfaces.
+        let capacity = if d3d11_hw.is_some() {
+            capacity.clamp(1, 6)
+        } else {
+            capacity
+        };
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
@@ -534,6 +549,7 @@ impl WindowsFragmentedM4SMuxer {
         let pause_flag = self.pause.flag();
         let stop_cut = self.stop_cut.clone();
         let instant_origin = super::core::InstantScreenOrigin::current();
+        let hw_active_encode = hw_active.clone();
         type ConvertedFrame = (Result<ffmpeg::frame::Video, ::windows::core::Error>, u128);
         let encode = move |video_rx: Receiver<Option<((), Duration)>>,
                            pixels: Receiver<ConvertedFrame>| {
@@ -586,14 +602,18 @@ impl WindowsFragmentedM4SMuxer {
                 let encoded = match encoder.lock() {
                     Ok(mut enc) => {
                         let result = enc.queue_frame(ffmpeg_frame, timestamp);
-                        report_encode_result(
+                        let encoded = report_encode_result(
                             &mut enc,
                             result,
                             &encode_failures,
                             &encode_drops,
                             &health_tx,
                             "screen",
-                        )
+                        );
+                        if !enc.is_d3d11_hw_input() && hw_active_encode.load(Ordering::Relaxed) {
+                            hw_active_encode.store(false, Ordering::Release);
+                        }
+                        encoded
                     }
                     Err(_) => {
                         return Err(anyhow!(
@@ -763,7 +783,24 @@ impl WindowsFragmentedM4SMuxer {
                     capacity,
                     |frame| {
                         let start = std::time::Instant::now();
-                        let pixels = frame.as_ffmpeg();
+                        let pixels = if hw_active.load(Ordering::Acquire) {
+                            if let Some(hw) = &d3d11_hw {
+                                match hw.convert_texture(frame.texture()) {
+                                    Ok(hw_frame) => Ok(hw_frame),
+                                    Err(error) => {
+                                        warn!(
+                                            %error,
+                                            "D3D11 zero-copy texture conversion failed, falling back to CPU readback"
+                                        );
+                                        frame.as_ffmpeg()
+                                    }
+                                }
+                            } else {
+                                frame.as_ffmpeg()
+                            }
+                        } else {
+                            frame.as_ffmpeg()
+                        };
                         (pixels, start.elapsed().as_millis())
                     },
                     encode,

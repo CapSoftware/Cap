@@ -335,6 +335,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                     })
                     .await
             } else {
+                let d3d_device = screen_capture.d3d_device.clone();
                 OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
                     .with_timestamps(start_time)
@@ -346,6 +347,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         bpp,
                         video_bitrate,
                         output_size,
+                        d3d_device: Some(d3d_device),
                         shared_pause_state,
                         disk_space_callback: None,
                         segment_tx: None,
@@ -388,6 +390,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         start_gate: Option<RecordingStartGate>,
         segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     ) -> anyhow::Result<OutputPipeline> {
+        let d3d_device = screen_capture.d3d_device.clone();
         OutputPipeline::builder(segments_dir)
             .with_video::<screen_capture::VideoSource>(screen_capture)
             .with_timestamps(start_time)
@@ -399,6 +402,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 bpp: H264EncoderBuilder::INSTANT_MODE_BPP,
                 video_bitrate: None,
                 output_size: Some(output_size),
+                d3d_device: Some(d3d_device),
                 shared_pause_state: None,
                 disk_space_callback: None,
                 segment_tx,

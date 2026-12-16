@@ -13,6 +13,8 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::base::{EncoderBase, PacketSink};
 use crate::video::HwUpload;
+#[cfg(windows)]
+use crate::video::d3d11_hw::{D3D11HwFrames, D3D11HwTarget};
 use crate::video::h264_packet::H264PacketEncoder;
 use crate::video::hardware_crash::{self, HardwareEncoderSession};
 use crate::video::isolated_self_test;
@@ -118,6 +120,8 @@ pub enum H264EncoderError {
     SelfTest(String),
     #[error("VideoToolbox hardware input unavailable: {0}")]
     VideoToolboxHwInput(String),
+    #[error("D3D11 hardware input unavailable: {0}")]
+    D3D11HwInput(String),
     #[error("VA-API: {0}")]
     Vaapi(String),
 }
@@ -440,6 +444,8 @@ impl H264EncoderBuilder {
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
+            #[cfg(windows)]
+            d3d11_hw: None,
             software_fallback: None,
             #[cfg(test)]
             injected_failure: None,
@@ -484,6 +490,8 @@ impl H264EncoderBuilder {
             hw_upload,
             #[cfg(target_os = "macos")]
             videotoolbox_hw: None,
+            #[cfg(windows)]
+            d3d11_hw: None,
             software_fallback: None,
             #[cfg(test)]
             injected_failure: None,
@@ -536,6 +544,184 @@ impl H264EncoderBuilder {
             self.external_conversion,
             self.crf,
         )
+    }
+
+    /// Builds a Windows hardware H.264 encoder (`h264_nvenc`, `h264_amf`, or
+    /// `h264_qsv`) backed by an `AV_HWDEVICE_TYPE_D3D11VA` context wrapping
+    /// `d3d_device`. Screen frames are converted and scaled on the GPU via
+    /// `ID3D11VideoProcessor` directly into the encoder's NV12 surface pool,
+    /// avoiding GPU-to-CPU readback, CPU conversion, and CPU-to-GPU re-upload.
+    ///
+    /// Fails (so the caller can fall back to the software-frame path) when
+    /// software encoding is forced, CRF is requested, the target exceeds the
+    /// hardware throughput ceiling, or no D3D11-capable hardware encoder opens.
+    #[cfg(windows)]
+    pub fn build_d3d11_hw_input(
+        self,
+        d3d_device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        output: &mut format::context::Output,
+    ) -> Result<H264Encoder, H264EncoderError> {
+        let input_config = self.input_config;
+        let software_fallback = Box::new(self.clone());
+
+        if self.crf.is_some()
+            || force_software_encoder()
+            || requires_software_encoder(&input_config, self.preset, self.is_export)
+        {
+            return Err(H264EncoderError::D3D11HwInput(
+                "software encoder required for this configuration".to_string(),
+            ));
+        }
+
+        let (raw_width, raw_height) = self
+            .output_size
+            .unwrap_or((input_config.width, input_config.height));
+        let output_width = ensure_even(raw_width);
+        let output_height = ensure_even(raw_height);
+        if output_width == 0 || output_height == 0 {
+            return Err(H264EncoderError::InvalidOutputDimensions {
+                width: output_width,
+                height: output_height,
+            });
+        }
+
+        let candidates = get_codec_and_options(
+            &input_config,
+            self.preset,
+            self.encoder_priority_override,
+            self.is_export,
+            self.crf,
+        );
+
+        let fps_f32 = input_config.frame_rate.0 as f32 / input_config.frame_rate.1.max(1) as f32;
+        let fps_u32 = fps_f32.round().max(1.0) as u32;
+        let bitrate = get_bitrate(output_width, output_height, fps_f32, self.bpp);
+        let thread_count = thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(1);
+
+        let mut last_error = None;
+
+        for (codec, mut encoder_options) in candidates {
+            let codec_name = codec.name().to_string();
+            let Some(target) = D3D11HwTarget::for_codec(&codec_name) else {
+                continue;
+            };
+            if codec_name == "h264_qsv" {
+                // QSV look_ahead forces legacy EU-based rate control (VDENC: OFF),
+                // which fails with MFX_ERR_DEVICE_FAILED (-17) on modern Intel GPUs
+                // (Gen 11+) and buffers 40 frames of VRAM during live recording.
+                encoder_options.set("look_ahead", "0");
+            }
+
+            let hardware_session = HardwareEncoderSession::begin(&codec_name);
+
+            let hw_frames = match D3D11HwFrames::new(
+                d3d_device.clone(),
+                output_width,
+                output_height,
+                fps_u32,
+                target,
+            ) {
+                Ok(frames) => Arc::new(frames),
+                Err(error) => {
+                    debug!(
+                        encoder = %codec_name,
+                        %error,
+                        "D3D11 hardware frames context unavailable, trying next candidate"
+                    );
+                    last_error = Some(H264EncoderError::D3D11HwInput(error.to_string()));
+                    continue;
+                }
+            };
+
+            let open_result = (|| -> Result<encoder::Video, ffmpeg::Error> {
+                let mut encoder_ctx = context::Context::new_with_codec(codec);
+                encoder_ctx.set_threading(Config::count(thread_count));
+                let mut encoder = encoder_ctx.encoder().video()?;
+
+                encoder.set_width(output_width);
+                encoder.set_height(output_height);
+                encoder.set_format(target.encoder_pixel_format());
+                encoder.set_time_base(input_config.time_base);
+                encoder.set_frame_rate(Some(input_config.frame_rate));
+                encoder.set_colorspace(color::Space::BT709);
+                encoder.set_color_range(color::Range::MPEG);
+                unsafe {
+                    (*encoder.as_mut_ptr()).color_primaries =
+                        ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                    (*encoder.as_mut_ptr()).color_trc =
+                        ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+                }
+                encoder.set_bit_rate(bitrate);
+                if !self.is_export {
+                    encoder.set_max_bit_rate(bitrate * 3 / 2);
+                }
+
+                unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) };
+
+                encoder.open_as_with(codec, encoder_options)
+            })();
+
+            match open_result {
+                Ok(encoder) => {
+                    let mut output_stream = output.add_stream(codec)?;
+                    let stream_index = output_stream.index();
+                    output_stream.set_time_base((1, H264Encoder::TIME_BASE));
+                    output_stream.set_rate(input_config.frame_rate);
+                    output_stream.set_parameters(&encoder);
+
+                    info!(
+                        encoder = %codec_name,
+                        input_width = input_config.width,
+                        input_height = input_config.height,
+                        output_width,
+                        output_height,
+                        fps = fps_f32,
+                        ?target,
+                        "Selected hardware H264 encoder with zero-copy D3D11 input"
+                    );
+
+                    return Ok(H264Encoder {
+                        base: EncoderBase::new(stream_index),
+                        encoder,
+                        converter: None,
+                        output_format: target.encoder_pixel_format(),
+                        output_width,
+                        output_height,
+                        input_format: input_config.pixel_format,
+                        input_width: input_config.width,
+                        input_height: input_config.height,
+                        converted_frame_pool: None,
+                        hw_upload: HwUpload::default(),
+                        #[cfg(target_os = "macos")]
+                        videotoolbox_hw: None,
+                        d3d11_hw: Some(hw_frames),
+                        software_fallback: Some(software_fallback),
+                        #[cfg(test)]
+                        injected_failure: None,
+                        #[cfg(test)]
+                        handover_drain_failure: None,
+                        hardware_session: Some(hardware_session),
+                        past_ceiling_hardware: false,
+                    });
+                }
+                Err(error) => {
+                    debug!(
+                        encoder = %codec_name,
+                        %error,
+                        "D3D11 zero-copy encoder open failed, trying next candidate"
+                    );
+                    last_error = Some(H264EncoderError::FFmpeg(error));
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            H264EncoderError::D3D11HwInput(
+                "no D3D11-capable hardware encoder available".to_string(),
+            )
+        }))
     }
 
     /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
@@ -652,6 +838,8 @@ impl H264EncoderBuilder {
             converted_frame_pool: None,
             hw_upload: HwUpload::default(),
             videotoolbox_hw: Some(Arc::new(hw_frames)),
+            #[cfg(windows)]
+            d3d11_hw: None,
             software_fallback: Some(software_fallback),
             #[cfg(test)]
             injected_failure: None,
@@ -1194,6 +1382,8 @@ pub struct H264Encoder {
     hw_upload: HwUpload,
     #[cfg(target_os = "macos")]
     videotoolbox_hw: Option<Arc<VideoToolboxHwFrames>>,
+    #[cfg(windows)]
+    d3d11_hw: Option<Arc<D3D11HwFrames>>,
     software_fallback: Option<Box<H264EncoderBuilder>>,
     #[cfg(test)]
     injected_failure: Option<InjectedCodecFailure>,
@@ -1239,6 +1429,21 @@ impl H264Encoder {
 
     pub fn builder(input_config: VideoInfo) -> H264EncoderBuilder {
         H264EncoderBuilder::new(input_config)
+    }
+
+    /// Whether this encoder was built with
+    /// [`H264EncoderBuilder::build_d3d11_hw_input`] and accepts GPU-resident
+    /// D3D11/QSV frames produced by [`Self::d3d11_hw_frames`].
+    #[cfg(windows)]
+    pub fn is_d3d11_hw_input(&self) -> bool {
+        self.d3d11_hw.is_some()
+    }
+
+    /// Returns the shared D3D11 hardware frame converter for encoders built
+    /// with [`H264EncoderBuilder::build_d3d11_hw_input`].
+    #[cfg(windows)]
+    pub fn d3d11_hw_frames(&self) -> Option<Arc<D3D11HwFrames>> {
+        self.d3d11_hw.clone()
     }
 
     /// Whether this encoder was built with
@@ -1362,6 +1567,10 @@ impl H264Encoder {
         self.converted_frame_pool = opened.converted_frame_pool;
         self.output_format = opened.output_format;
         self.hw_upload = opened.hw_upload;
+        #[cfg(windows)]
+        {
+            self.d3d11_hw = None;
+        }
         #[cfg(test)]
         {
             self.injected_failure = None;
@@ -1416,6 +1625,7 @@ impl H264Encoder {
             encoder: std::mem::replace(&mut self.encoder, opened.encoder),
             hardware_session: self.hardware_session.take(),
             hw_upload: std::mem::replace(&mut self.hw_upload, opened.hw_upload),
+            d3d11_hw: self.d3d11_hw.take(),
             #[cfg(test)]
             hold,
         });
@@ -1580,14 +1790,48 @@ impl H264Encoder {
             frame = download_videotoolbox_frame(&frame).map_err(QueueFrameError::Converter)?;
         }
 
+        #[cfg(windows)]
+        if matches!(frame.format(), format::Pixel::D3D11 | format::Pixel::QSV)
+            && !matches!(
+                self.output_format,
+                format::Pixel::D3D11 | format::Pixel::QSV
+            )
+        {
+            frame = crate::video::d3d11_hw::download_hw_frame(&frame)
+                .map_err(QueueFrameError::Converter)?;
+        }
+
         self.base
             .update_pts(&mut frame, timestamp, &mut self.encoder);
 
-        let frame_to_send = if let Some(converter) = &mut self.converter {
+        let frame_to_send = if frame.format() == self.output_format
+            && frame.width() == self.output_width
+            && frame.height() == self.output_height
+        {
+            &frame
+        } else if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().unwrap();
-            super::convert_or_scale(&frame, converted, converter)
+            if frame.format() != self.input_format
+                || frame.width() != self.input_width
+                || frame.height() != self.input_height
+            {
+                let mut ad_hoc = ffmpeg::software::scaling::Context::get(
+                    frame.format(),
+                    frame.width(),
+                    frame.height(),
+                    self.output_format,
+                    self.output_width,
+                    self.output_height,
+                    ffmpeg::software::scaling::Flags::BILINEAR,
+                )
                 .map_err(QueueFrameError::Converter)?;
+                super::convert_or_scale(&frame, converted, &mut ad_hoc)
+                    .map_err(QueueFrameError::Converter)?;
+            } else {
+                super::convert_or_scale(&frame, converted, converter)
+                    .map_err(QueueFrameError::Converter)?;
+            }
             converted.set_pts(pts);
             converted as &frame::Video
         } else {

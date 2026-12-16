@@ -762,6 +762,11 @@ pub struct SegmentedVideoEncoderConfig {
     /// [`SegmentedVideoEncoder::queue_hw_pixel_buffer`]) before falling back
     /// to the software-frame path. Ignored on other platforms.
     pub prefer_videotoolbox_hw_input: bool,
+    /// On Windows, when set, try to open a D3D11 zero-copy hardware encoder
+    /// (`h264_nvenc`, `h264_amf`, or `h264_qsv` derived from D3D11VA) backed
+    /// by this device before falling back to the software-frame path.
+    #[cfg(windows)]
+    pub d3d11_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     pub video_encoder: VideoEncoderChoice,
 }
 
@@ -773,6 +778,8 @@ impl Default for SegmentedVideoEncoderConfig {
             bpp: H264EncoderBuilder::QUALITY_BPP,
             output_size: None,
             prefer_videotoolbox_hw_input: false,
+            #[cfg(windows)]
+            d3d11_device: None,
             video_encoder: VideoEncoderChoice::Automatic,
         }
     }
@@ -893,7 +900,25 @@ impl SegmentedVideoEncoder {
         } else {
             None
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let hw_attempt = if let Some(d3d_device) = config.d3d11_device {
+            match builder
+                .clone()
+                .build_d3d11_hw_input(d3d_device, &mut output)
+            {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    tracing::info!(
+                        %error,
+                        "D3D11 zero-copy input unavailable, using software frame path"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
         let hw_attempt: Option<H264Encoder> = None;
 
         let encoder = match hw_attempt {
@@ -1045,6 +1070,18 @@ impl SegmentedVideoEncoder {
         self.mux
             .with_target(|mux| mux.storage_call = Some(call.clone()));
         call
+    }
+
+    /// Whether this encoder is running with zero-copy D3D11 hardware input.
+    #[cfg(windows)]
+    pub fn is_d3d11_hw_input(&self) -> bool {
+        self.encoder.is_d3d11_hw_input()
+    }
+
+    /// Returns the shared D3D11 hardware frame converter for zero-copy input.
+    #[cfg(windows)]
+    pub fn d3d11_hw_frames(&self) -> Option<Arc<crate::video::d3d11_hw::D3D11HwFrames>> {
+        self.encoder.d3d11_hw_frames()
     }
 
     /// Whether frames should be queued as CVPixelBuffers via

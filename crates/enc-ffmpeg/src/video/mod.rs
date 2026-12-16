@@ -1,6 +1,8 @@
 use ffmpeg::frame;
 
 pub mod colour;
+#[cfg(windows)]
+pub mod d3d11_hw;
 pub mod h264;
 pub mod h264_packet;
 pub mod hardware_crash;
