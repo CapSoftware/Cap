@@ -7,7 +7,7 @@ use ffmpeg::{
 use std::{
     ffi::{c_int, c_void},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
 };
 
@@ -36,7 +36,7 @@ impl AudioData {
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::decode(path.as_ref(), None, true)
+        Self::decode(path.as_ref(), None)
     }
 
     pub fn from_file_range(
@@ -47,203 +47,27 @@ impl AudioData {
         Self::decode(
             path.as_ref(),
             Some(source_start_sample..source_end_sample.max(source_start_sample)),
-            true,
         )
     }
 
-    fn decode(path: &Path, range: Option<Range<usize>>, allow_seek: bool) -> Result<Self, String> {
-        let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
-            .map_err(|e| format!("Input Open / {e}"))?;
-        let input_stream = input_ctx
-            .streams()
-            .best(ffmpeg::media::Type::Audio)
-            .ok_or_else(|| "No Stream".to_string())?;
-
-        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
-            .map_err(|e| format!("AudioData Parameters / {e}"))?;
-        let mut decoder = decoder_ctx
-            .decoder()
-            .audio()
-            .map_err(|e| format!("Set Parameters / {e}"))?;
-
-        let source_channels = decoder.channels().max(1);
-        if decoder.channel_layout().is_empty() {
-            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
-        }
-        let stream_time_base = input_stream.time_base();
-        decoder.set_packet_time_base(stream_time_base);
-
-        let target_channels = target_channels_for_source(source_channels);
-        let target_channel_layout = ChannelLayout::default(target_channels as i32);
-        let mut resampler = resampling::Context::get_with(
-            decoder.format(),
-            decoder.channel_layout(),
-            decoder.rate(),
-            AudioData::SAMPLE_FORMAT,
-            target_channel_layout,
-            AudioData::SAMPLE_RATE,
-            high_quality_resampler_options(),
-        )
-        .map_err(|e| format!("Resampler / {e}"))?;
-
-        let index = input_stream.index();
-        let stream_start_time = input_stream.start_time();
-        let stream_start_time = if stream_start_time == i64::MIN {
-            0
-        } else {
-            stream_start_time
-        };
-        let stream_time_base = f64::from(stream_time_base);
-        let stream_duration = input_stream.duration();
-        let source_start_sample = range.as_ref().map_or(0, |window| window.start);
-        let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
-        let mut sought = false;
-
-        if allow_seek && source_start_sample > AudioData::SAMPLE_RATE as usize * 2 {
-            let seek_sample =
-                source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
-            let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
-                + stream_start_time as f64 * stream_time_base;
-            let seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
-            sought = input_ctx.seek(seek_timestamp, ..seek_timestamp).is_ok();
-        }
-
-        let mut decoded_frame = ffmpeg::frame::Audio::empty();
-        let mut resampler_output = ResamplerOutput::new();
-        let mut samples = Vec::new();
+    fn decode(path: &Path, range: Option<Range<usize>>) -> Result<Self, String> {
+        let mut reader = AudioRangeReader::open(path, range.clone())?;
         let compressed_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let mut samples = Vec::new();
         let _ = samples.try_reserve(decoded_sample_capacity(
-            stream_duration,
-            stream_time_base,
-            target_channels,
+            reader.stream_duration,
+            reader.stream_time_base,
+            reader.channels,
             range.as_ref(),
             compressed_bytes,
         ));
-        let mut resampled_samples = Vec::new();
-        let mut next_source_sample = if sought { None } else { Some(0usize) };
-        let mut complete = source_start_sample == covered_source_end_sample;
-
-        'packets: for (stream, packet) in input_ctx.packets() {
-            if complete {
-                break;
-            }
-            if stream.index() != index {
-                continue;
-            }
-
-            decoder
-                .send_packet(&packet)
-                .map_err(|e| format!("Send Packet / {e}"))?;
-
-            while decoder.receive_frame(&mut decoded_frame).is_ok() {
-                if range.is_none() {
-                    run_resampler(
-                        &mut resampler,
-                        &decoded_frame,
-                        &mut resampler_output,
-                        &mut samples,
-                    )?;
-                    continue;
-                }
-
-                if next_source_sample.is_none() {
-                    let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
-                    else {
-                        return Self::decode(path, range, false);
-                    };
-                    let position = ((timestamp.saturating_sub(stream_start_time)) as f64
-                        * stream_time_base
-                        * AudioData::SAMPLE_RATE as f64)
-                        .round()
-                        .max(0.0) as usize;
-                    if position > source_start_sample {
-                        return Self::decode(path, range, false);
-                    }
-                    next_source_sample = Some(position);
-                }
-
-                resampled_samples.clear();
-                run_resampler(
-                    &mut resampler,
-                    &decoded_frame,
-                    &mut resampler_output,
-                    &mut resampled_samples,
-                )?;
-                complete = append_sample_window(
-                    &mut samples,
-                    &resampled_samples,
-                    &mut next_source_sample,
-                    target_channels,
-                    source_start_sample,
-                    covered_source_end_sample,
-                );
-                if complete {
-                    break 'packets;
-                }
-            }
-        }
-
-        if !complete {
-            decoder.send_eof().map_err(|e| format!("Send EOF / {e}"))?;
-
-            while decoder.receive_frame(&mut decoded_frame).is_ok() {
-                if range.is_none() {
-                    run_resampler(
-                        &mut resampler,
-                        &decoded_frame,
-                        &mut resampler_output,
-                        &mut samples,
-                    )?;
-                    continue;
-                }
-
-                resampled_samples.clear();
-                run_resampler(
-                    &mut resampler,
-                    &decoded_frame,
-                    &mut resampler_output,
-                    &mut resampled_samples,
-                )?;
-                complete = append_sample_window(
-                    &mut samples,
-                    &resampled_samples,
-                    &mut next_source_sample,
-                    target_channels,
-                    source_start_sample,
-                    covered_source_end_sample,
-                );
-                if complete {
-                    break;
-                }
-            }
-
-            if !complete {
-                if range.is_some() {
-                    resampled_samples.clear();
-                    flush_resampler(
-                        &mut resampler,
-                        &mut resampler_output,
-                        &mut resampled_samples,
-                    )?;
-                    append_sample_window(
-                        &mut samples,
-                        &resampled_samples,
-                        &mut next_source_sample,
-                        target_channels,
-                        source_start_sample,
-                        covered_source_end_sample,
-                    );
-                } else {
-                    flush_resampler(&mut resampler, &mut resampler_output, &mut samples)?;
-                }
-            }
-        }
+        while reader.read_into(&mut samples)? {}
 
         Ok(AudioData {
             samples,
-            channels: target_channels,
-            source_start_sample,
-            covered_source_end_sample,
+            channels: reader.channels,
+            source_start_sample: range.as_ref().map_or(0, |window| window.start),
+            covered_source_end_sample: range.as_ref().map_or(usize::MAX, |window| window.end),
         })
     }
 
@@ -311,6 +135,243 @@ impl AudioData {
             source_start_sample: 0,
             covered_source_end_sample: usize::MAX,
         }
+    }
+}
+
+/// Streams what [`AudioData::from_file_range`] (or [`AudioData::from_file`]
+/// without a range) would decode, a packet at a time, so a long source never
+/// has to be held in memory at once.
+pub struct AudioRangeReader {
+    path: PathBuf,
+    input_ctx: ffmpeg::format::context::Input,
+    decoder: ffmpeg::decoder::Audio,
+    resampler: resampling::Context,
+    resampler_output: ResamplerOutput,
+    decoded_frame: FFAudio,
+    resampled: Vec<f32>,
+    stream_index: usize,
+    stream_start_time: i64,
+    stream_time_base: f64,
+    stream_duration: i64,
+    channels: u16,
+    range: Option<Range<usize>>,
+    next_source_sample: Option<usize>,
+    finished: bool,
+}
+
+enum FrameOutcome {
+    Continue,
+    Complete,
+    Restart,
+}
+
+impl AudioRangeReader {
+    pub fn open(path: impl AsRef<Path>, range: Option<Range<usize>>) -> Result<Self, String> {
+        let range = range.map(|window| window.start..window.end.max(window.start));
+        Self::open_with(path.as_ref(), range, true)
+    }
+
+    fn open_with(
+        path: &Path,
+        range: Option<Range<usize>>,
+        allow_seek: bool,
+    ) -> Result<Self, String> {
+        let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
+            .map_err(|e| format!("Input Open / {e}"))?;
+        let input_stream = input_ctx
+            .streams()
+            .best(ffmpeg::media::Type::Audio)
+            .ok_or_else(|| "No Stream".to_string())?;
+
+        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
+            .map_err(|e| format!("AudioData Parameters / {e}"))?;
+        let mut decoder = decoder_ctx
+            .decoder()
+            .audio()
+            .map_err(|e| format!("Set Parameters / {e}"))?;
+
+        let source_channels = decoder.channels().max(1);
+        if decoder.channel_layout().is_empty() {
+            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
+        }
+        let stream_time_base = input_stream.time_base();
+        decoder.set_packet_time_base(stream_time_base);
+
+        let channels = target_channels_for_source(source_channels);
+        let resampler = resampling::Context::get_with(
+            decoder.format(),
+            decoder.channel_layout(),
+            decoder.rate(),
+            AudioData::SAMPLE_FORMAT,
+            ChannelLayout::default(channels as i32),
+            AudioData::SAMPLE_RATE,
+            high_quality_resampler_options(),
+        )
+        .map_err(|e| format!("Resampler / {e}"))?;
+
+        let stream_index = input_stream.index();
+        let stream_start_time = input_stream.start_time();
+        let stream_start_time = if stream_start_time == i64::MIN {
+            0
+        } else {
+            stream_start_time
+        };
+        let stream_time_base = f64::from(stream_time_base);
+        let stream_duration = input_stream.duration();
+        let source_start_sample = range.as_ref().map_or(0, |window| window.start);
+        let mut sought = false;
+
+        if allow_seek && source_start_sample > AudioData::SAMPLE_RATE as usize * 2 {
+            let seek_sample =
+                source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
+            let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
+                + stream_start_time as f64 * stream_time_base;
+            let seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
+            sought = input_ctx.seek(seek_timestamp, ..seek_timestamp).is_ok();
+        }
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            input_ctx,
+            decoder,
+            resampler,
+            resampler_output: ResamplerOutput::new(),
+            decoded_frame: FFAudio::empty(),
+            resampled: Vec::new(),
+            stream_index,
+            stream_start_time,
+            stream_time_base,
+            stream_duration,
+            channels,
+            finished: range
+                .as_ref()
+                .is_some_and(|window| window.start == window.end),
+            range,
+            next_source_sample: if sought { None } else { Some(0) },
+        })
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Appends the next decoded packet's interleaved 48 kHz samples, if any,
+    /// and returns whether more may follow.
+    pub fn read_into(&mut self, samples: &mut Vec<f32>) -> Result<bool, String> {
+        if self.finished {
+            return Ok(false);
+        }
+
+        while let Some((stream, packet)) = self.input_ctx.packets().next() {
+            if stream.index() != self.stream_index {
+                continue;
+            }
+
+            self.decoder
+                .send_packet(&packet)
+                .map_err(|e| format!("Send Packet / {e}"))?;
+
+            while self.decoder.receive_frame(&mut self.decoded_frame).is_ok() {
+                match self.take_frame(samples, true)? {
+                    FrameOutcome::Continue => {}
+                    FrameOutcome::Complete => {
+                        self.finished = true;
+                        return Ok(false);
+                    }
+                    FrameOutcome::Restart => {
+                        *self = Self::open_with(&self.path, self.range.clone(), false)?;
+                        return self.read_into(samples);
+                    }
+                }
+            }
+            return Ok(true);
+        }
+
+        self.finished = true;
+        self.decoder
+            .send_eof()
+            .map_err(|e| format!("Send EOF / {e}"))?;
+        while self.decoder.receive_frame(&mut self.decoded_frame).is_ok() {
+            if let FrameOutcome::Complete = self.take_frame(samples, false)? {
+                return Ok(false);
+            }
+        }
+
+        let Some(range) = self.range.clone() else {
+            flush_resampler(&mut self.resampler, &mut self.resampler_output, samples)?;
+            return Ok(false);
+        };
+        self.resampled.clear();
+        flush_resampler(
+            &mut self.resampler,
+            &mut self.resampler_output,
+            &mut self.resampled,
+        )?;
+        append_sample_window(
+            samples,
+            &self.resampled,
+            &mut self.next_source_sample,
+            self.channels,
+            range.start,
+            range.end,
+        );
+        Ok(false)
+    }
+
+    fn take_frame(
+        &mut self,
+        samples: &mut Vec<f32>,
+        locate_start: bool,
+    ) -> Result<FrameOutcome, String> {
+        let Some(range) = self.range.clone() else {
+            run_resampler(
+                &mut self.resampler,
+                &self.decoded_frame,
+                &mut self.resampler_output,
+                samples,
+            )?;
+            return Ok(FrameOutcome::Continue);
+        };
+
+        if locate_start && self.next_source_sample.is_none() {
+            let Some(timestamp) = self
+                .decoded_frame
+                .timestamp()
+                .or_else(|| self.decoded_frame.pts())
+            else {
+                return Ok(FrameOutcome::Restart);
+            };
+            let position = ((timestamp.saturating_sub(self.stream_start_time)) as f64
+                * self.stream_time_base
+                * AudioData::SAMPLE_RATE as f64)
+                .round()
+                .max(0.0) as usize;
+            if position > range.start {
+                return Ok(FrameOutcome::Restart);
+            }
+            self.next_source_sample = Some(position);
+        }
+
+        self.resampled.clear();
+        run_resampler(
+            &mut self.resampler,
+            &self.decoded_frame,
+            &mut self.resampler_output,
+            &mut self.resampled,
+        )?;
+        let complete = append_sample_window(
+            samples,
+            &self.resampled,
+            &mut self.next_source_sample,
+            self.channels,
+            range.start,
+            range.end,
+        );
+        Ok(if complete {
+            FrameOutcome::Complete
+        } else {
+            FrameOutcome::Continue
+        })
     }
 }
 
@@ -1032,6 +1093,30 @@ mod tests {
             assert!(range.covers_source_range(start, end));
             assert!(rms(range.samples()) > 0.01);
         }
+    }
+
+    #[test]
+    fn corrupt_source_is_rejected_before_any_selected_sample_is_mixed() {
+        let _ = ffmpeg::init();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt_tail.wav");
+        write_pcm_wav(&path, AudioData::SAMPLE_RATE, 32_768, &[2_000]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let data_size = 32_768 * 2 + 1_u32;
+        bytes[4..8].copy_from_slice(&(36 + data_size).to_le_bytes());
+        bytes[40..44].copy_from_slice(&data_size.to_le_bytes());
+        bytes.push(0x7f);
+        std::fs::write(&path, bytes).unwrap();
+
+        let open = |range: Range<usize>| {
+            let mut reader = AudioRangeReader::open(&path, Some(range)).unwrap();
+            crate::TranscriptionSourceStream::new(1, 0, move |samples: &mut Vec<f32>| {
+                reader.read_into(samples)
+            })
+        };
+
+        assert!(open(72_000..480_000).is_err());
+        assert!(open(0..480_000).is_ok());
     }
 
     #[test]

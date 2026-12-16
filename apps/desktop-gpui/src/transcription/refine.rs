@@ -21,8 +21,8 @@ use super::{
     REFINEMENT_THREADS, TUNING, TranscriptionAudioOffset, Tuning, VerbatimOptions, align,
     aligns_words_in, caption_segments_from_groups, finish_words_tuned,
     invalidate_whisper_cache_for_path, is_parakeet_model, load_word_aligner,
-    lock_transcription_worker_slot, model_files_present, model_path, read_wav_16k_mono,
-    restore_source_timestamps, with_transcription_audio,
+    lock_transcription_worker_slot, model_files_present, model_path, restore_source_timestamps,
+    with_transcription_audio,
 };
 
 const REQUEST_FILE: &str = "caption-refinement.json";
@@ -329,7 +329,7 @@ const MAX_RANGES: usize = 4096;
 
 /// The request's ranges, read from a file beside the project, clamped to the
 /// recording and merged so no audio is extracted twice.
-fn sanitized_ranges(
+pub(super) fn sanitized_ranges(
     request: &RefinementRequest,
     recording_durations: &[f64],
 ) -> Result<Vec<Range<f64>>, String> {
@@ -368,11 +368,13 @@ fn to_concatenated_time(time: f32, offsets: &[TranscriptionAudioOffset]) -> Opti
 /// Refines `input`, the project's source-timed captions, by hearing the same
 /// audio the first pass heard. Runs on the calling thread with each model on
 /// [`REFINEMENT_THREADS`] threads, one model loaded at a time. `Ok(None)`
-/// once `stop` is set.
+/// once `stop` is set. `first_pass_audio` is heard instead of decoding the
+/// recording again when it was extracted for the same ranges.
 pub fn refine_blocking(
     project_path: &Path,
     request: &RefinementRequest,
     input: &[CaptionSegment],
+    first_pass_audio: Option<super::TranscriptionAudio>,
     recording_durations: &[f64],
     runtime: Option<tokio::runtime::Handle>,
     stop: &AtomicBool,
@@ -393,12 +395,12 @@ pub fn refine_blocking(
         ..VerbatimOptions::default()
     };
     let segments = with_transcription_audio(
+        first_pass_audio,
         project_path,
         &ranges,
         recording_durations,
         stop,
-        |audio_path, offsets| {
-            let samples = read_wav_16k_mono(audio_path)?;
+        |samples, offsets| {
             let groups = input
                 .iter()
                 .filter(|segment| !segment.words.is_empty())
@@ -426,7 +428,7 @@ pub fn refine_blocking(
                         Some(REFINEMENT_THREADS),
                     ) {
                         Ok(mut parakeet) => super::recover_unheard_speech(
-                            &samples,
+                            samples,
                             words,
                             &mut parakeet,
                             options.parakeet_subword_words,
@@ -443,7 +445,7 @@ pub fn refine_blocking(
                 load_word_aligner(runtime.as_ref())
             };
             let pass = Pass {
-                samples: &samples,
+                samples,
                 language: &request.language,
                 options: &options,
                 tuning: &TUNING,

@@ -35,14 +35,16 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio};
+use cap_audio::{
+    AudioRangeReader, TranscriptionSourceStream, mix_transcription_take, transcription_frame_count,
+};
 use cap_project::{
     CaptionSegment, CaptionSettings, CaptionTrackSegment, CaptionWord, CaptionsData,
     ProjectConfiguration, RecordingMeta, StudioRecordingMeta, TimelineConfiguration,
     TimelineSegment,
 };
 use ffmpeg::{
-    ChannelLayout, codec as avcodec,
+    ChannelLayout,
     format::{self as avformat},
     software::resampling,
 };
@@ -1524,25 +1526,13 @@ fn release_parakeet_now() {}
 const DECODE_SAMPLE_RATE: u32 = 48_000;
 /// `WHISPER_SAMPLE_RATE` (`captions.rs:66`).
 const WHISPER_SAMPLE_RATE: u32 = 16_000;
-
-fn decode_transcription_source(
-    path: &Path,
-    offset_secs: f64,
-    range: Range<f64>,
-) -> Result<TranscriptionAudioSource, String> {
-    let rate = f64::from(DECODE_SAMPLE_RATE);
-    let start = (range.start * rate).round() as i64;
-    let end = (range.end * rate).round() as i64;
-    let offset = (offset_secs * rate).round() as i64;
-    let source_start = (start + offset).max(0) as usize;
-    let source_end = (end + offset).max(0) as usize;
-    let decoded = cap_audio::AudioData::from_file_range(path, source_start, source_end)?;
-    Ok(TranscriptionAudioSource {
-        channels: usize::from(decoded.channels()),
-        samples: decoded.into_samples(),
-        offset_secs: (start + offset - source_start as i64) as f64 / rate,
-    })
-}
+/// Sources are decoded and mixed this many 48 kHz frames at a time, so an
+/// hour-long recording never sits in memory at the decode rate.
+const MIX_WINDOW_FRAMES: usize = DECODE_SAMPLE_RATE as usize * 5;
+/// The 16 kHz WAV these samples used to round-trip through fed its resampler
+/// 1024 frames at a time (`pcm_s16le` has no frame size); keeping that
+/// cadence keeps the resampled length and samples the models hear unchanged.
+const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 
 /// `normalize_audio_for_transcription` (`captions.rs:885-915`).
 fn normalize_audio_for_transcription(samples: &mut [f32]) -> f32 {
@@ -1556,39 +1546,236 @@ fn normalize_audio_for_transcription(samples: &mut [f32]) -> f32 {
 }
 
 fn transcription_gain(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 1.0;
-    }
-
-    let peak = samples
-        .iter()
-        .fold(0.0_f32, |max, sample| max.max(sample.abs()));
-    if peak <= f32::EPSILON {
-        return 1.0;
-    }
-
-    let rms =
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt();
-    if rms <= f32::EPSILON {
-        return 1.0;
-    }
-
-    let target_rms = 0.08_f32;
-    let desired_gain = (target_rms / rms).clamp(1.0, 8.0);
-    let peak_limited_gain = 0.98 / peak;
-    desired_gain.min(peak_limited_gain)
+    let mut levels = TranscriptionLevels::default();
+    levels.add(samples);
+    levels.gain()
 }
 
-fn extract_project_audio(
+/// Peak and mean square of a signal seen in pieces, accumulated in the same
+/// order and precision as one pass over the whole signal would.
+#[derive(Default)]
+struct TranscriptionLevels {
+    peak: f32,
+    sum_squares: f32,
+    samples: usize,
+}
+
+impl TranscriptionLevels {
+    fn add(&mut self, samples: &[f32]) {
+        for sample in samples {
+            self.peak = self.peak.max(sample.abs());
+            self.sum_squares += sample * sample;
+        }
+        self.samples += samples.len();
+    }
+
+    fn add_silence(&mut self, samples: usize) {
+        self.samples += samples;
+    }
+
+    fn gain(&self) -> f32 {
+        if self.samples == 0 || self.peak <= f32::EPSILON {
+            return 1.0;
+        }
+
+        let rms = (self.sum_squares / self.samples as f32).sqrt();
+        if rms <= f32::EPSILON {
+            return 1.0;
+        }
+
+        let target_rms = 0.08_f32;
+        let desired_gain = (target_rms / rms).clamp(1.0, 8.0);
+        let peak_limited_gain = 0.98 / self.peak;
+        desired_gain.min(peak_limited_gain)
+    }
+}
+
+/// 48 kHz mono in, 16 kHz mono out, with one resampler across every piece
+/// pushed so window edges leave no seams.
+struct TranscriptionResampler {
+    resampler: resampling::Context,
+    input: ffmpeg::frame::Audio,
+    output: ffmpeg::frame::Audio,
+    staged: usize,
+    samples: Vec<f32>,
+}
+
+impl TranscriptionResampler {
+    const FORMAT: avformat::Sample = avformat::Sample::F32(avformat::sample::Type::Packed);
+
+    fn new(expected_input_frames: usize) -> Result<Self, String> {
+        let resampler = resampling::Context::get(
+            Self::FORMAT,
+            ChannelLayout::MONO,
+            DECODE_SAMPLE_RATE,
+            Self::FORMAT,
+            ChannelLayout::MONO,
+            WHISPER_SAMPLE_RATE,
+        )
+        .map_err(|e| format!("Failed to create resampler: {e}"))?;
+        let mut input =
+            ffmpeg::frame::Audio::new(Self::FORMAT, RESAMPLE_CHUNK_FRAMES, ChannelLayout::MONO);
+        input.set_rate(DECODE_SAMPLE_RATE);
+        let output =
+            ffmpeg::frame::Audio::new(Self::FORMAT, RESAMPLE_CHUNK_FRAMES, ChannelLayout::MONO);
+        let mut samples = Vec::new();
+        samples
+            .try_reserve_exact(
+                (expected_input_frames / (DECODE_SAMPLE_RATE / WHISPER_SAMPLE_RATE) as usize)
+                    .saturating_add(RESAMPLE_CHUNK_FRAMES),
+            )
+            .map_err(|_| "Transcription audio is too large".to_string())?;
+        Ok(Self {
+            resampler,
+            input,
+            output,
+            staged: 0,
+            samples,
+        })
+    }
+
+    fn push(&mut self, mut samples: &[f32]) -> Result<(), String> {
+        while !samples.is_empty() {
+            let count = (RESAMPLE_CHUNK_FRAMES - self.staged).min(samples.len());
+            let (chunk, rest) = samples.split_at(count);
+            let staged = &mut self.input.data_mut(0)[self.staged * 4..(self.staged + count) * 4];
+            for (bytes, sample) in staged.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
+                *bytes = sample.to_ne_bytes();
+            }
+            self.staged += count;
+            samples = rest;
+            if self.staged == RESAMPLE_CHUNK_FRAMES {
+                self.run()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_silence(&mut self, mut frames: usize) -> Result<(), String> {
+        let silence = [0.0; RESAMPLE_CHUNK_FRAMES];
+        while frames > 0 {
+            let count = frames.min(silence.len());
+            self.push(&silence[..count])?;
+            frames -= count;
+        }
+        Ok(())
+    }
+
+    fn run(&mut self) -> Result<(), String> {
+        self.input.set_samples(self.staged);
+        self.output.set_samples(RESAMPLE_CHUNK_FRAMES);
+        self.resampler
+            .run(&self.input, &mut self.output)
+            .map_err(|e| format!("Failed to resample transcription audio: {e}"))?;
+        let produced = &self.output.data(0)[..self.output.samples() * 4];
+        self.samples.extend(
+            produced
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| f32::from_ne_bytes(*bytes)),
+        );
+        self.staged = 0;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<f32>, String> {
+        if self.staged > 0 {
+            self.run()?;
+        }
+        Ok(self.samples)
+    }
+}
+
+/// Applies the transcription gain and rounds to the 16-bit grid the WAV
+/// used to store, so the models hear the samples they always have.
+fn finish_transcription_samples(samples: &mut [f32], gain: f32) {
+    let scale = if (gain - 1.0).abs() > 0.01 {
+        gain * 32768.0
+    } else {
+        32768.0
+    };
+    for sample in samples {
+        *sample = f32::from((*sample * scale).round_ties_even() as i16) / 32768.0;
+    }
+}
+
+/// Mixes takes at 48 kHz a window at a time, measuring the transcription
+/// gain and resampling to 16 kHz as it goes.
+struct TranscriptionAudioBuilder {
+    levels: TranscriptionLevels,
+    resampler: TranscriptionResampler,
+    frames: usize,
+}
+
+impl TranscriptionAudioBuilder {
+    fn new(expected_frames: usize) -> Result<Self, String> {
+        Ok(Self {
+            levels: TranscriptionLevels::default(),
+            resampler: TranscriptionResampler::new(expected_frames)?,
+            frames: 0,
+        })
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.levels.add(samples);
+        self.resampler.push(samples)?;
+        self.frames += samples.len();
+        Ok(())
+    }
+
+    fn push_silence(&mut self, frames: usize) -> Result<(), String> {
+        self.levels.add_silence(frames);
+        self.resampler.push_silence(frames)?;
+        self.frames += frames;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<f32>, String> {
+        let gain = self.levels.gain();
+        if (gain - 1.0).abs() > 0.01 {
+            tracing::info!("Applied transcription audio gain: {gain:.2}x");
+        }
+        let mut samples = self.resampler.finish()?;
+        finish_transcription_samples(&mut samples, gain);
+        Ok(samples)
+    }
+}
+
+type SourceReader = Box<dyn FnMut(&mut Vec<f32>) -> Result<bool, String>>;
+
+fn open_transcription_source(
+    path: &Path,
+    offset_secs: f64,
+    range: Range<f64>,
+) -> Result<TranscriptionSourceStream<SourceReader>, String> {
+    let rate = f64::from(DECODE_SAMPLE_RATE);
+    let start = (range.start * rate).round() as i64;
+    let end = (range.end * rate).round() as i64;
+    let offset = (offset_secs * rate).round() as i64;
+    let source_start = (start + offset).max(0) as usize;
+    let source_end = (end + offset).max(0) as usize;
+    let mut reader = AudioRangeReader::open(path, Some(source_start..source_end))?;
+    TranscriptionSourceStream::new(
+        usize::from(reader.channels()),
+        (start + offset - source_start as i64) as isize,
+        Box::new(move |samples: &mut Vec<f32>| reader.read_into(samples)),
+    )
+}
+
+fn transcription_tracks(
     meta: &RecordingMeta,
     studio: &StudioRecordingMeta,
-    recording_durations: &[f64],
-    range: Range<f64>,
-    final_samples: &mut Vec<f32>,
-) -> Result<bool, String> {
-    let tracks: Vec<Vec<(&cap_project::AudioMeta, f64)>> = match studio {
+) -> Vec<Vec<(PathBuf, f64)>> {
+    match studio {
         StudioRecordingMeta::SingleSegment { segment } => {
-            vec![segment.audio.iter().map(|audio| (audio, 0.0)).collect()]
+            vec![
+                segment
+                    .audio
+                    .iter()
+                    .map(|audio| (meta.path(&audio.path), 0.0))
+                    .collect(),
+            ]
         }
         StudioRecordingMeta::MultipleSegments { inner } => inner
             .segments
@@ -1603,54 +1790,147 @@ fn extract_project_audio(
                     (segment.mic.as_ref(), f64::from(offsets.mic)),
                 ]
                 .into_iter()
-                .filter_map(|(audio, offset)| Some((audio?, offset)))
+                .filter_map(|(audio, offset)| Some((meta.path(&audio?.path), offset)))
                 .collect()
             })
             .collect(),
-    };
+    }
+}
+
+/// Appends `range` of the project's audio; `false`, with nothing appended,
+/// when none of its sources could be decoded.
+fn append_project_range(
+    builder: &mut TranscriptionAudioBuilder,
+    tracks: &[Vec<(PathBuf, f64)>],
+    recording_durations: &[f64],
+    range: Range<f64>,
+    stop: &AtomicBool,
+) -> Result<bool, String> {
     if tracks.len() != recording_durations.len() {
         return Err("Recording durations do not match the recording metadata".to_string());
     }
-    let initial_len = final_samples.len();
     let mut any_audio = false;
+    let mut held_silence = 0;
     let mut take_start = 0.0;
-    for (tracks, duration) in tracks.into_iter().zip(recording_durations) {
+    for (sources, duration) in tracks.iter().zip(recording_durations) {
         let start = (range.start - take_start).max(0.0);
         let end = (range.end - take_start).min(*duration);
         take_start += duration;
         if start >= end {
             continue;
         }
-        let mut sources = Vec::new();
-        for (audio, offset) in tracks {
-            let path = meta.path(&audio.path);
+        let frames = transcription_frame_count(end - start, DECODE_SAMPLE_RATE)
+            .map_err(|error| format!("Failed to assemble transcription audio: {error}"))?;
+        let mut streams = Vec::new();
+        for (path, offset) in sources {
             if !path.exists() {
                 continue;
             }
-            match decode_transcription_source(&path, offset, start..end) {
-                Ok(source) => {
-                    any_audio = true;
-                    sources.push(source);
-                }
+            match open_transcription_source(path, *offset, start..end) {
+                Ok(stream) => streams.push(stream),
                 Err(error) => tracing::warn!(
                     path = %path.display(),
                     "Failed to process audio source: {error}"
                 ),
             }
         }
-        let take = TranscriptionAudioTake {
-            display_duration_secs: end - start,
-            sources,
-        };
-        append_transcription_audio(final_samples, &take, DECODE_SAMPLE_RATE)
-            .map_err(|error| format!("Failed to assemble transcription audio: {error}"))?;
-    }
-    if !any_audio {
-        final_samples.truncate(initial_len);
+        any_audio |= !streams.is_empty();
+        if !any_audio {
+            held_silence += frames;
+            continue;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err("Audio extraction stopped".to_string());
+        }
+        builder.push_silence(std::mem::take(&mut held_silence))?;
+        mix_transcription_take(frames, &mut streams, MIX_WINDOW_FRAMES, |window| {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Audio extraction stopped".to_string());
+            }
+            builder.push(window)
+        })?;
     }
     Ok(any_audio)
 }
 
+/// The project's audio over `ranges` as the caption models hear it: 16 kHz
+/// mono, normalized, each range's audio following the last. Kept from the
+/// first pass so refinement can hear it without decoding the recording again.
+pub struct TranscriptionAudio {
+    project_path: PathBuf,
+    ranges: Vec<Range<f64>>,
+    recording_durations: Vec<f64>,
+    samples: Vec<f32>,
+    offsets: Vec<TranscriptionAudioOffset>,
+}
+
+impl TranscriptionAudio {
+    fn matches(
+        &self,
+        project_path: &Path,
+        ranges: &[Range<f64>],
+        recording_durations: &[f64],
+    ) -> bool {
+        self.project_path == project_path
+            && self.ranges == ranges
+            && self.recording_durations == recording_durations
+    }
+}
+
+fn extract_transcription_audio(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+    stop: &AtomicBool,
+) -> Result<TranscriptionAudio, String> {
+    ffmpeg::init().map_err(|e| format!("Failed to initialise ffmpeg: {e}"))?;
+    let meta = RecordingMeta::load_for_project(project_path)
+        .map_err(|e| format!("Failed to read recording metadata: {e}"))?;
+    let Some(studio) = meta.studio_meta() else {
+        return Err("Only studio recordings can be transcribed".to_string());
+    };
+    studio.ensure_ordinary_media_access(&meta.project_path)?;
+    let tracks = transcription_tracks(&meta, studio);
+
+    let rate = f64::from(DECODE_SAMPLE_RATE);
+    let expected_frames = ranges.iter().fold(0_usize, |frames, range| {
+        frames.saturating_add(((range.end - range.start).max(0.0) * rate).round() as usize)
+    });
+    let mut builder = TranscriptionAudioBuilder::new(expected_frames)?;
+    let mut offsets = Vec::new();
+    for range in ranges {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Audio extraction stopped".to_string());
+        }
+        let start = builder.frames;
+        if !append_project_range(
+            &mut builder,
+            &tracks,
+            recording_durations,
+            range.clone(),
+            stop,
+        )? {
+            continue;
+        }
+        offsets.push(TranscriptionAudioOffset {
+            concatenated_start: start as f64 / rate,
+            source_start: range.start,
+            length: (builder.frames - start) as f64 / rate,
+        });
+    }
+    if offsets.is_empty() {
+        return Err("No audio sources found in the selected timeline".to_string());
+    }
+    Ok(TranscriptionAudio {
+        project_path: project_path.to_path_buf(),
+        ranges: ranges.to_vec(),
+        recording_durations: recording_durations.to_vec(),
+        samples: builder.finish()?,
+        offsets,
+    })
+}
+
+#[cfg(test)]
 /// The samples of a 16 kHz mono 16-bit PCM WAV, read past its header and any
 /// extra chunks so the first sample lands at time zero.
 fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>, String> {
@@ -1700,113 +1980,6 @@ fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>, String> {
         offset = body.saturating_add(size).saturating_add(size & 1);
     }
     Err(format!("{} has no audio data", path.display()))
-}
-
-/// The WAV encode half of the recording-directory arm
-/// (`captions.rs:372-515`): 48kHz f32 mono in, 16kHz s16le mono WAV out.
-fn write_wav_16k_mono(mixed_samples: &[f32], output_path: &Path) -> Result<(), String> {
-    let mut output =
-        avformat::output(&output_path).map_err(|e| format!("Failed to create output file: {e}"))?;
-
-    let codec = avcodec::encoder::find_by_name("pcm_s16le")
-        .ok_or_else(|| "PCM encoder not found".to_string())?;
-
-    let mut encoder = avcodec::Context::new()
-        .encoder()
-        .audio()
-        .map_err(|e| format!("Failed to create encoder: {e}"))?;
-
-    encoder.set_rate(WHISPER_SAMPLE_RATE as i32);
-    let channel_layout = ChannelLayout::MONO;
-    encoder.set_channel_layout(channel_layout);
-    encoder.set_format(avformat::Sample::I16(avformat::sample::Type::Packed));
-
-    let mut encoder = encoder
-        .open_as(codec)
-        .map_err(|e| format!("Failed to open encoder: {e}"))?;
-
-    let mut stream = output
-        .add_stream(codec)
-        .map_err(|e| format!("Failed to add stream: {e}"))?;
-    stream.set_parameters(&encoder);
-
-    output
-        .write_header()
-        .map_err(|e| format!("Failed to write header: {e}"))?;
-
-    let mut resampler = resampling::Context::get(
-        avformat::Sample::F32(avformat::sample::Type::Packed),
-        channel_layout,
-        DECODE_SAMPLE_RATE,
-        avformat::Sample::I16(avformat::sample::Type::Packed),
-        channel_layout,
-        WHISPER_SAMPLE_RATE,
-    )
-    .map_err(|e| format!("Failed to create resampler: {e}"))?;
-
-    let frame_size = encoder.frame_size() as usize;
-    let frame_size = if frame_size == 0 { 1024 } else { frame_size };
-
-    for chunk in mixed_samples.chunks(frame_size) {
-        let mut input_frame = ffmpeg::frame::Audio::new(
-            avformat::Sample::F32(avformat::sample::Type::Packed),
-            chunk.len(),
-            channel_layout,
-        );
-        input_frame.set_rate(DECODE_SAMPLE_RATE);
-
-        // SAFETY: reinterpreting the f32 chunk as its little-endian bytes for
-        // the frame copy, exactly as the Tauri encoder does.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(chunk.as_ptr() as *const u8, std::mem::size_of_val(chunk))
-        };
-        input_frame.data_mut(0)[0..bytes.len()].copy_from_slice(bytes);
-
-        let mut output_frame = ffmpeg::frame::Audio::new(
-            avformat::Sample::I16(avformat::sample::Type::Packed),
-            frame_size,
-            ChannelLayout::MONO,
-        );
-        output_frame.set_rate(WHISPER_SAMPLE_RATE);
-
-        if let Err(error) = resampler.run(&input_frame, &mut output_frame) {
-            tracing::error!("Failed to resample chunk: {error}");
-            continue;
-        }
-
-        if let Err(error) = encoder.send_frame(&output_frame) {
-            tracing::error!("Failed to send frame to encoder: {error}");
-            continue;
-        }
-
-        loop {
-            let mut packet = ffmpeg::Packet::empty();
-            if encoder.receive_packet(&mut packet).is_err() {
-                break;
-            }
-            if let Err(error) = packet.write_interleaved(&mut output) {
-                tracing::error!("Failed to write packet: {error}");
-            }
-        }
-    }
-
-    encoder
-        .send_eof()
-        .map_err(|e| format!("Failed to send EOF: {e}"))?;
-
-    loop {
-        let mut packet = ffmpeg::Packet::empty();
-        if encoder.receive_packet(&mut packet).is_err() {
-            break;
-        }
-        packet
-            .write_interleaved(&mut output)
-            .map_err(|e| format!("Failed to write final packet: {e}"))?;
-    }
-
-    output
-        .write_trailer()
-        .map_err(|e| format!("Failed to write trailer: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2508,8 +2681,6 @@ fn process_with_parakeet(
 // Transcribe entry point
 // ---------------------------------------------------------------------------
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 struct TranscriptionAudioOffset {
     concatenated_start: f64,
     source_start: f64,
@@ -2609,13 +2780,15 @@ pub fn transcribe_blocking(
     } else {
         release_whisper_context_after_transcription();
     }
+    let (segments, audio) = result?;
     Ok(Transcript {
-        segments: result?,
+        segments,
         refinement: RefinementRequest::new(
             model,
             language,
             &cap_project::transcription_source_ranges(timeline, recording_durations),
         ),
+        audio: Some(audio),
     })
 }
 
@@ -2626,15 +2799,13 @@ fn transcribe_project_first_pass(
     language: &str,
     timeline: Option<&TimelineConfiguration>,
     recording_durations: &[f64],
-) -> Result<Vec<CaptionSegment>, String> {
-    transcribe_project_with(project_path, timeline, recording_durations, |audio_path| {
-        let samples = read_wav_16k_mono(audio_path)?;
+) -> Result<(Vec<CaptionSegment>, TranscriptionAudio), String> {
+    transcribe_project_with(project_path, timeline, recording_durations, |samples| {
         let options = VerbatimOptions::default().first_pass();
-        let groups =
-            decode_first_pass(model, model_file, language, &samples, &options, None, None)?;
+        let groups = decode_first_pass(model, model_file, language, samples, &options, None, None)?;
         let groups = finish_words_tuned(
             groups,
-            &samples,
+            samples,
             &options,
             None,
             &TUNING,
@@ -2944,94 +3115,49 @@ fn keep_parakeet_loaded() {}
 pub struct Transcript {
     pub segments: Vec<CaptionSegment>,
     pub refinement: RefinementRequest,
+    pub audio: Option<TranscriptionAudio>,
 }
 
-/// Extracts `ranges` of the project's audio, as one 16 kHz mono WAV, and runs
-/// `engine` on it with where each range landed.
+/// Runs `engine` on `ranges` of the project's audio, hearing `first_pass`
+/// instead of decoding the recording again when it covers the same ranges.
 fn with_transcription_audio<T>(
+    first_pass: Option<TranscriptionAudio>,
     project_path: &Path,
     ranges: &[Range<f64>],
     recording_durations: &[f64],
     stop: &AtomicBool,
-    engine: impl FnOnce(&Path, &[TranscriptionAudioOffset]) -> Result<T, String>,
+    engine: impl FnOnce(&[f32], &[TranscriptionAudioOffset]) -> Result<T, String>,
 ) -> Result<T, String> {
-    ffmpeg::init().map_err(|e| format!("Failed to initialise ffmpeg: {e}"))?;
-    let meta = RecordingMeta::load_for_project(project_path)
-        .map_err(|e| format!("Failed to read recording metadata: {e}"))?;
-    let Some(studio) = meta.studio_meta() else {
-        return Err("Only studio recordings can be transcribed".to_string());
-    };
-    studio.ensure_ordinary_media_access(&meta.project_path)?;
-    let temp_dir = std::env::temp_dir().join(format!(
-        "cap-gpui-transcription-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("Failed to create temporary directory: {e}"))?;
-    let audio_path = temp_dir.join("audio.wav");
-
-    let result = (|| {
-        let mut samples = Vec::new();
-        let mut offsets = Vec::new();
-        for range in ranges.iter().cloned() {
-            if stop.load(Ordering::Relaxed) {
-                return Err("Audio extraction stopped".to_string());
-            }
-            let start = samples.len();
-            if !extract_project_audio(
-                &meta,
-                studio,
-                recording_durations,
-                range.clone(),
-                &mut samples,
-            )? {
-                continue;
-            }
-            offsets.push(TranscriptionAudioOffset {
-                concatenated_start: start as f64 / f64::from(DECODE_SAMPLE_RATE),
-                source_start: range.start,
-                length: (samples.len() - start) as f64 / f64::from(DECODE_SAMPLE_RATE),
-            });
-        }
-        if offsets.is_empty() {
-            return Err("No audio sources found in the selected timeline".to_string());
-        }
-        let gain = normalize_audio_for_transcription(&mut samples);
-        if (gain - 1.0).abs() > 0.01 {
-            tracing::info!("Applied transcription audio gain: {gain:.2}x");
-        }
-        write_wav_16k_mono(&samples, &audio_path)?;
-        drop(samples);
-        engine(&audio_path, &offsets)
-    })();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    result
+    let audio =
+        match first_pass.filter(|audio| audio.matches(project_path, ranges, recording_durations)) {
+            Some(audio) => audio,
+            None => extract_transcription_audio(project_path, ranges, recording_durations, stop)?,
+        };
+    engine(&audio.samples, &audio.offsets)
 }
 
 pub const NO_SPEECH: &str = "No speech detected in the audio";
 
-/// [`with_transcription_audio`] over the timeline's ranges, with `engine`'s
-/// segments moved back to source time.
+/// Runs `engine` on the timeline's audio, with its segments moved back to
+/// source time.
 fn transcribe_project_with(
     project_path: &Path,
     timeline: Option<&TimelineConfiguration>,
     recording_durations: &[f64],
-    engine: impl FnOnce(&Path) -> Result<Vec<CaptionSegment>, String>,
-) -> Result<Vec<CaptionSegment>, String> {
+    engine: impl FnOnce(&[f32]) -> Result<Vec<CaptionSegment>, String>,
+) -> Result<(Vec<CaptionSegment>, TranscriptionAudio), String> {
     let ranges = cap_project::transcription_source_ranges(timeline, recording_durations);
-    let segments = with_transcription_audio(
+    let audio = extract_transcription_audio(
         project_path,
         &ranges,
         recording_durations,
         &AtomicBool::new(false),
-        |path, offsets| Ok(restore_source_timestamps(engine(path)?, offsets)),
     )?;
+    let segments = restore_source_timestamps(engine(&audio.samples)?, &audio.offsets);
     if segments.is_empty() {
         return Err(NO_SPEECH.to_string());
     }
-    Ok(segments)
+    Ok((segments, audio))
 }
 
 // ---------------------------------------------------------------------------
@@ -6112,5 +6238,354 @@ mod tests {
             "Caption model not found. Please download it first"
         );
         assert_eq!(caption_generation_error_message("boom"), "boom");
+    }
+
+    fn noise(seed: u32, len: usize, amplitude: f32) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state as i32) as f32 / i32::MAX as f32 * amplitude
+            })
+            .collect()
+    }
+
+    fn tone(frames: usize, channels: usize, hz: f32, amplitude: f32) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|frame| {
+                let phase = std::f32::consts::TAU * hz * frame as f32 / DECODE_SAMPLE_RATE as f32;
+                std::iter::repeat_n(phase.sin() * amplitude, channels)
+            })
+            .collect()
+    }
+
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    /// What the removed WAV round trip produced: the whole 48 kHz mix
+    /// normalized at once, resampled to 16-bit 1024 frames at a time, and
+    /// read back.
+    fn wav_round_trip(mut mixed: Vec<f32>) -> (f32, Vec<f32>) {
+        let gain = normalize_audio_for_transcription(&mut mixed);
+        let float = avformat::Sample::F32(avformat::sample::Type::Packed);
+        let int = avformat::Sample::I16(avformat::sample::Type::Packed);
+        let mut resampler = resampling::Context::get(
+            float,
+            ChannelLayout::MONO,
+            DECODE_SAMPLE_RATE,
+            int,
+            ChannelLayout::MONO,
+            WHISPER_SAMPLE_RATE,
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        for chunk in mixed.chunks(RESAMPLE_CHUNK_FRAMES) {
+            let mut input = ffmpeg::frame::Audio::new(float, chunk.len(), ChannelLayout::MONO);
+            input.set_rate(DECODE_SAMPLE_RATE);
+            for (bytes, sample) in input
+                .data_mut(0)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(chunk)
+            {
+                *bytes = sample.to_ne_bytes();
+            }
+            let mut resampled =
+                ffmpeg::frame::Audio::new(int, RESAMPLE_CHUNK_FRAMES, ChannelLayout::MONO);
+            resampled.set_rate(WHISPER_SAMPLE_RATE);
+            resampler.run(&input, &mut resampled).unwrap();
+            output.extend(
+                resampled.data(0)[..resampled.samples() * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| f32::from(i16::from_ne_bytes(*bytes)) / 32768.0),
+            );
+        }
+        (gain, output)
+    }
+
+    struct TestSource {
+        samples: Vec<f32>,
+        channels: usize,
+        offset_frames: isize,
+    }
+
+    /// Takes as (frames, sources); a take without sources is a silent gap.
+    fn streamed(takes: &[(usize, Vec<TestSource>)], window: usize, read: usize) -> (f32, Vec<f32>) {
+        ffmpeg::init().unwrap();
+        let expected = takes.iter().map(|(frames, _)| frames).sum();
+        let mut builder = TranscriptionAudioBuilder::new(expected).unwrap();
+        for (frames, sources) in takes {
+            if sources.is_empty() {
+                builder.push_silence(*frames).unwrap();
+                continue;
+            }
+            let mut streams: Vec<_> = sources
+                .iter()
+                .map(|source| {
+                    let mut position = 0;
+                    let samples = &source.samples;
+                    let channels = source.channels;
+                    TranscriptionSourceStream::new(
+                        channels,
+                        source.offset_frames,
+                        move |output: &mut Vec<f32>| {
+                            let end = (position + read * channels).min(samples.len());
+                            output.extend_from_slice(&samples[position..end]);
+                            position = end;
+                            Ok(position < samples.len())
+                        },
+                    )
+                    .unwrap()
+                })
+                .collect();
+            mix_transcription_take(*frames, &mut streams, window, |samples| {
+                builder.push(samples)
+            })
+            .unwrap();
+        }
+        let gain = builder.levels.gain();
+        (gain, builder.finish().unwrap())
+    }
+
+    fn whole_mix(takes: &[(usize, Vec<TestSource>)]) -> Vec<f32> {
+        let rate = f64::from(DECODE_SAMPLE_RATE);
+        let takes: Vec<_> = takes
+            .iter()
+            .map(|(frames, sources)| cap_editor::TranscriptionAudioTake {
+                display_duration_secs: *frames as f64 / rate,
+                sources: sources
+                    .iter()
+                    .map(|source| cap_editor::TranscriptionAudioSource {
+                        samples: source.samples.clone(),
+                        channels: source.channels,
+                        offset_secs: source.offset_frames as f64 / rate,
+                    })
+                    .collect(),
+            })
+            .collect();
+        cap_editor::assemble_transcription_audio(&takes, DECODE_SAMPLE_RATE).unwrap()
+    }
+
+    fn multi_take_recording(mic_amplitude: f32) -> Vec<(usize, Vec<TestSource>)> {
+        vec![
+            (
+                158_437,
+                vec![
+                    TestSource {
+                        samples: tone(140_000, 2, 330.0, 0.05),
+                        channels: 2,
+                        offset_frames: -9_600,
+                    },
+                    TestSource {
+                        samples: noise(3, 170_000, mic_amplitude),
+                        channels: 1,
+                        offset_frames: 2_400,
+                    },
+                ],
+            ),
+            (52_801, Vec::new()),
+            (
+                96_000,
+                vec![TestSource {
+                    samples: tone(80_000, 2, 1_250.0, 0.03),
+                    channels: 2,
+                    offset_frames: 0,
+                }],
+            ),
+            (
+                250_013,
+                vec![
+                    TestSource {
+                        samples: noise(11, 250_013, mic_amplitude),
+                        channels: 1,
+                        offset_frames: 0,
+                    },
+                    TestSource {
+                        samples: noise(17, 2 * 260_000, 0.01),
+                        channels: 2,
+                        offset_frames: 10_000,
+                    },
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn streamed_extraction_matches_the_whole_mix_wav_round_trip() {
+        for mic_amplitude in [0.01, 0.3, 1.4] {
+            let takes = multi_take_recording(mic_amplitude);
+            let (expected_gain, expected) = wav_round_trip(whole_mix(&takes));
+            let (gain, actual) = streamed(&takes, MIX_WINDOW_FRAMES, 1_024);
+
+            assert_eq!(gain.to_bits(), expected_gain.to_bits(), "{mic_amplitude}");
+            assert_eq!(actual.len(), expected.len());
+            let mut different = 0;
+            for (actual, expected) in actual.iter().zip(&expected) {
+                let delta = (actual - expected).abs();
+                assert!(
+                    delta <= 1.0 / 32768.0,
+                    "{mic_amplitude}: {actual} vs {expected}"
+                );
+                different += usize::from(delta > 0.0);
+            }
+            assert!(
+                different * 1_000 <= expected.len(),
+                "{mic_amplitude}: {different} of {} samples differ",
+                expected.len()
+            );
+            for (window, read) in [(1_000, 1), (4_801, 1_024), (1 << 20, 4_096)] {
+                let (_, other) = streamed(&takes, window, read);
+                assert_eq!(bits(&other), bits(&actual), "window {window}, read {read}");
+            }
+        }
+    }
+
+    #[test]
+    fn resampler_state_carries_across_pushes() {
+        ffmpeg::init().unwrap();
+        let signal = tone(3 * DECODE_SAMPLE_RATE as usize, 1, 440.0, 0.5);
+        let resample = |sizes: &[usize]| {
+            let mut resampler = TranscriptionResampler::new(signal.len()).unwrap();
+            let mut rest = signal.as_slice();
+            for size in sizes.iter().cycle() {
+                if rest.is_empty() {
+                    break;
+                }
+                let (piece, tail) = rest.split_at((*size).min(rest.len()));
+                resampler.push(piece).unwrap();
+                rest = tail;
+            }
+            resampler.finish().unwrap()
+        };
+        let whole = resample(&[signal.len()]);
+        assert!(
+            whole.len().abs_diff(signal.len() / 3) <= 32,
+            "{}",
+            whole.len()
+        );
+        for sizes in [
+            &[1][..],
+            &[1_023, 1_025],
+            &[MIX_WINDOW_FRAMES / 7, 17],
+            &[48_000],
+        ] {
+            assert_eq!(bits(&resample(sizes)), bits(&whole), "{sizes:?}");
+        }
+        let largest_step = 0.5 * std::f32::consts::TAU * 440.0 / WHISPER_SAMPLE_RATE as f32;
+        for pair in whole[64..whole.len() - 64].windows(2) {
+            assert!((pair[1] - pair[0]).abs() <= largest_step * 1.02);
+        }
+    }
+
+    #[test]
+    fn levels_seen_in_pieces_match_the_whole_signal() {
+        let mut whole = Vec::new();
+        let mut levels = TranscriptionLevels::default();
+        for (index, len) in [1, 4_799, 240_000, 3, 96_001].into_iter().enumerate() {
+            let piece = noise(index as u32 + 1, len, 0.02 + index as f32 * 0.1);
+            levels.add(&piece);
+            whole.extend_from_slice(&piece);
+            let silence = 1_000 * index;
+            levels.add_silence(silence);
+            whole.extend(std::iter::repeat_n(0.0, silence));
+        }
+        let peak = whole
+            .iter()
+            .fold(0.0_f32, |max, sample| max.max(sample.abs()));
+        let sum_squares = whole.iter().map(|sample| sample * sample).sum::<f32>();
+
+        assert_eq!(levels.samples, whole.len());
+        assert_eq!(levels.peak.to_bits(), peak.to_bits());
+        assert_eq!(levels.sum_squares.to_bits(), sum_squares.to_bits());
+        assert_eq!(
+            levels.gain().to_bits(),
+            transcription_gain(&whole).to_bits()
+        );
+        assert_eq!(TranscriptionLevels::default().gain(), 1.0);
+    }
+
+    #[test]
+    fn finished_samples_sit_on_the_16_bit_grid() {
+        let mut samples = vec![
+            0.0,
+            0.5,
+            -0.25,
+            1.5,
+            -1.5,
+            1.0 / 65536.0,
+            3.0 / 65536.0,
+            f32::NAN,
+        ];
+        finish_transcription_samples(&mut samples, 1.005);
+        assert_eq!(
+            samples,
+            vec![
+                0.0,
+                0.5,
+                -0.25,
+                32767.0 / 32768.0,
+                -1.0,
+                0.0,
+                2.0 / 32768.0,
+                0.0
+            ]
+        );
+        let mut boosted = vec![0.1, -0.1];
+        finish_transcription_samples(&mut boosted, 2.0);
+        assert_eq!(boosted, vec![6554.0 / 32768.0, -6554.0 / 32768.0]);
+    }
+
+    #[test]
+    fn refinement_hears_the_first_pass_audio_for_the_same_ranges() {
+        let project = Path::new("/nonexistent/cap-refinement-project");
+        let ranges = [0.0..2.0, 3.0..4.5];
+        let durations = [5.0];
+        let first_pass = || TranscriptionAudio {
+            project_path: project.to_path_buf(),
+            ranges: ranges.to_vec(),
+            recording_durations: durations.to_vec(),
+            samples: vec![0.25; 56_000],
+            offsets: vec![TranscriptionAudioOffset {
+                concatenated_start: 0.0,
+                source_start: 0.0,
+                length: 3.5,
+            }],
+        };
+        let stop = AtomicBool::new(false);
+
+        let audio = first_pass();
+        let buffer = audio.samples.as_ptr();
+        let heard = with_transcription_audio(
+            Some(audio),
+            project,
+            &ranges,
+            &durations,
+            &stop,
+            |samples, offsets| Ok((samples.as_ptr(), samples.len(), offsets.len())),
+        )
+        .unwrap();
+        assert_eq!(heard, (buffer, 56_000, 1));
+
+        let other = Path::new("/nonexistent/other-project");
+        for (path, ranges, durations) in [
+            (project, &[0.0..2.0][..], &durations[..]),
+            (project, &ranges[..], &[6.0][..]),
+            (other, &ranges[..], &durations[..]),
+        ] {
+            let error = with_transcription_audio(
+                Some(first_pass()),
+                path,
+                ranges,
+                durations,
+                &stop,
+                |_, _| -> Result<(), String> { panic!("mismatched audio must not be heard") },
+            )
+            .unwrap_err();
+            assert!(error.contains("recording metadata"), "{error}");
+        }
     }
 }

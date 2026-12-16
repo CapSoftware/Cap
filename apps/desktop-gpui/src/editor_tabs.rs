@@ -5279,8 +5279,9 @@ impl EditorWindow {
             };
 
             let result = match result {
-                Ok(transcript) => this
-                    .update_in(cx, |this, window, cx| {
+                Ok(mut transcript) => {
+                    let audio = transcript.audio.take();
+                    this.update_in(cx, |this, window, cx| {
                         let current_ranges = transcription_source_ranges(
                             this.project.timeline.as_ref(),
                             &recording_durations,
@@ -5301,15 +5302,17 @@ impl EditorWindow {
                         );
                         Ok(())
                     })
-                    .unwrap_or(Ok(())),
+                    .unwrap_or(Ok(()))
+                    .map(|()| audio)
+                }
                 Err(error) => Err(error),
             };
 
             match result {
-                Ok(()) => {
+                Ok(audio) => {
                     transcription::finish_generation(&project_path, None);
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.refine_caption_timings(window, cx);
+                        this.refine_caption_timings(audio, window, cx);
                     });
                 }
                 Err(error) if error == transcription::NO_SPEECH => {
@@ -5336,7 +5339,14 @@ impl EditorWindow {
     /// background, then swaps the refined times in. Started after a
     /// transcript is shown and again whenever the project opens, so an
     /// interrupted refinement resumes; a finished one leaves no request.
-    pub(crate) fn refine_caption_timings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `audio` is the first pass's, handed on so refinement need not decode
+    /// the recording again.
+    pub(crate) fn refine_caption_timings(
+        &mut self,
+        audio: Option<transcription::TranscriptionAudio>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.project_ready() {
             return;
         }
@@ -5375,6 +5385,7 @@ impl EditorWindow {
                                 &task_path,
                                 &task_request,
                                 &input,
+                                audio,
                                 &recording_durations,
                                 Some(runtime),
                                 &task_stop,
@@ -5441,6 +5452,7 @@ impl EditorWindow {
         let transcription::Transcript {
             segments,
             refinement,
+            ..
         } = transcript;
         if let Err(error) = transcription::save_refinement_request(&self.project_path, &refinement)
         {

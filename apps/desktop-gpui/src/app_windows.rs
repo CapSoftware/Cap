@@ -9149,7 +9149,7 @@ fn load_editor_project_candidate(
                 view.set_project(config, window, cx);
                 view.set_instance(instance.clone());
                 view.apply_pending_auto_zoom(window, cx);
-                view.refine_caption_timings(window, cx);
+                view.refine_caption_timings(None, window, cx);
             })
             .is_err()
         {
