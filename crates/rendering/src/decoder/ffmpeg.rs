@@ -2553,64 +2553,6 @@ mod cache_tests {
     }
 }
 
-// pub fn find_decoder(
-//     s: &format::context::Input,
-//     st: &format::stream::Stream,
-//     codec_id: codec::Id,
-// ) -> Option<Codec> {
-//     unsafe {
-//         use ffmpeg::media::Type;
-//         let codec = match st.parameters().medium() {
-//             Type::Video => Some((*s.as_ptr()).video_codec),
-//             Type::Audio => Some((*s.as_ptr()).audio_codec),
-//             Type::Subtitle => Some((*s.as_ptr()).subtitle_codec),
-//             _ => None,
-//         };
-
-//         if let Some(codec) = codec {
-//             if !codec.is_null() {
-//                 return Some(Codec::wrap(codec));
-//             }
-//         }
-
-//         let found = avcodec_find_decoder(codec_id.into());
-
-//         if found.is_null() {
-//             return None;
-//         }
-//         Some(Codec::wrap(found))
-//     }
-// }
-
-// struct PeekableReceiver<T> {
-//     rx: mpsc::Receiver<T>,
-//     peeked: Option<T>,
-// }
-
-// impl<T> PeekableReceiver<T> {
-//     fn peek(&mut self) -> Option<&T> {
-//         if self.peeked.is_some() {
-//             self.peeked.as_ref()
-//         } else {
-//             match self.rx.try_recv() {
-//                 Ok(value) => {
-//                     self.peeked = Some(value);
-//                     self.peeked.as_ref()
-//                 }
-//                 Err(_) => None,
-//             }
-//         }
-//     }
-
-//     fn recv(&mut self) -> Result<T, mpsc::RecvError> {
-//         if let Some(value) = self.peeked.take() {
-//             Ok(value)
-//         } else {
-//             self.rx.recv()
-//         }
-//     }
-// }
-
 #[cfg(test)]
 mod managed_frame_tests {
     use super::*;

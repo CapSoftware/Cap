@@ -236,9 +236,5 @@ export function useCaptionContext(): CaptionContextValue {
 	return context;
 }
 
-export function useCaptionContextOptional(): CaptionContextValue | null {
-	return useContext(CaptionContext);
-}
-
-export { SUPPORTED_LANGUAGES };
 export type { LanguageCode };
+export { SUPPORTED_LANGUAGES };

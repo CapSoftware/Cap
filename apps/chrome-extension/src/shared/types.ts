@@ -1,6 +1,5 @@
 import type {
 	DetectedDisplayRecordingMode,
-	RecordingPipeline,
 	UploadStatus,
 	VideoId,
 } from "@cap/recorder-core";
@@ -39,10 +38,7 @@ export type CapturePreferences = {
 
 export type WebcamShape = "round" | "square" | "full";
 export type WebcamPosition =
-	| "top-left"
-	| "top-right"
-	| "bottom-left"
-	| "bottom-right";
+	"top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export type WebcamSettings = {
 	enabled: boolean;
@@ -583,11 +579,7 @@ export type SharedUiState = {
 };
 
 export type CameraPreviewErrorReason =
-	| "permissions-policy"
-	| "permission"
-	| "not-found"
-	| "in-use"
-	| "unknown";
+	"permissions-policy" | "permission" | "not-found" | "in-use" | "unknown";
 
 // Events the camera preview iframe reports to the overlay that embeds it.
 // They travel iframe → service worker → chrome.tabs.sendMessage so the host
@@ -615,9 +607,3 @@ export type CameraPreviewEventRelay = {
 
 export type InstantRecordingCreation =
 	typeof Video.InstantRecordingCreateSuccess.Type;
-
-export type RecorderSession = {
-	videoId: VideoId;
-	shareUrl: string;
-	pipeline: RecordingPipeline;
-};

@@ -986,13 +986,6 @@ impl CompositeUniformsBuffer {
     }
 }
 
-// pub struct CompositeFrameResources {
-//     pub bind_group: wgpu::BindGroup,
-//     pub bind_group_layout: wgpu::BindGroupLayout,
-//     pub uniforms_buffer: wgpu::Buffer,
-//     pub sampler: wgpu::Sampler,
-// }
-
 /// composite-video-frame.wgsl with each region between `// layer filters:
 /// begin <name>` and `// layer filters: end <name>` replaced by the section of
 /// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.

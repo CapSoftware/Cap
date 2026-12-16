@@ -13,16 +13,6 @@ export const nanoIdLong = customAlphabet(
 	nanoIdLongLength,
 );
 
-export const nanoIdToken = customAlphabet(
-	"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-	32,
-);
-
-export type VideoMetadata = {
-	resolution: string;
-	framerate: string;
-};
-
 const placeholderNames = new Set(["your", "yourname", "null", "undefined"]);
 
 export function isPlaceholderName(value: string | null | undefined) {

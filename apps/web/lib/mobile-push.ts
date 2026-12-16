@@ -20,11 +20,7 @@ import {
 } from "@/lib/apns";
 
 export type PushNotificationType =
-	| "view"
-	| "comment"
-	| "reply"
-	| "reaction"
-	| "anon_view";
+	"view" | "comment" | "reply" | "reaction" | "anon_view";
 
 const VIEW_PUSH_WINDOW_MS = 10 * 60 * 1000;
 const BODY_MAX_LENGTH = 140;
@@ -137,20 +133,6 @@ async function send(
 		await db()
 			.delete(mobilePushTokens)
 			.where(inArray(mobilePushTokens.token, invalid));
-	}
-}
-
-export async function deliverPushToUser(
-	userId: string,
-	message: PushMessage,
-): Promise<void> {
-	try {
-		const config = apnsConfig();
-		if (!config) return;
-		const targets = await liveTokens(userId);
-		if (targets.length > 0) await send(config, targets, message);
-	} catch (error) {
-		console.error("Failed to deliver push notification", error);
 	}
 }
 

@@ -64,11 +64,6 @@ const BLUR_SIGMA: f32 = 6.;
 /// the tab's size it looks the same, for a small part of the work.
 const FROST_SHRINK: u32 = 4;
 
-/// What the capture itself asked for, on top of the settings: one type with
-/// the capture overlay's (⌃ copies, ⇧ skips the background preset).
-#[allow(unused_imports)]
-pub use crate::capture_overlay::CaptureOptions;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Job {
     Copy,

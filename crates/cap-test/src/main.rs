@@ -12,8 +12,7 @@ mod suites;
 use config::TestConfig;
 use discovery::DiscoveredHardware;
 use matrix::{CompatMatrixRunner, MatrixRunner};
-#[allow(unused_imports)]
-use results::{ResultsSummary, TestResults};
+use results::TestResults;
 
 #[derive(Parser)]
 #[command(name = "cap-test")]

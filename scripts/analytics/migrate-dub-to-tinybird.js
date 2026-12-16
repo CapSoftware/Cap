@@ -3507,18 +3507,6 @@ export const REGIONS = {
 	"SS-EW": "Western Equatoria",
 };
 
-export const CONTINENTS = {
-	AF: "Africa",
-	AN: "Antarctica",
-	AS: "Asia",
-	EU: "Europe",
-	NA: "North America",
-	OC: "Oceania",
-	SA: "South America",
-};
-
-export const CONTINENT_CODES = Object.keys(CONTINENTS);
-
 export const COUNTRIES_TO_CONTINENTS = {
 	AF: "AS", // Afghanistan - Asia
 	AL: "EU", // Albania - Europe
@@ -4024,39 +4012,6 @@ export const COUNTRIES = {
 	SS: "South Sudan",
 	XK: "Kosovo",
 };
-
-export const COUNTRY_CODES = Object.keys(COUNTRIES);
-
-export const EU_COUNTRY_CODES = [
-	"AT",
-	"BE",
-	"BG",
-	"CY",
-	"CZ",
-	"DE",
-	"DK",
-	"EE",
-	"ES",
-	"FI",
-	"FR",
-	"GB",
-	"GR",
-	"HR",
-	"HU",
-	"IE",
-	"IT",
-	"LT",
-	"LU",
-	"LV",
-	"MT",
-	"NL",
-	"PL",
-	"PT",
-	"RO",
-	"SE",
-	"SI",
-	"SK",
-];
 
 function usageAndExit(message, code = 1) {
 	if (message) console.error(message);

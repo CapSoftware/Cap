@@ -102,26 +102,6 @@ export function isMediaServerConfigured(): boolean {
 	return !!env.MEDIA_SERVER_URL && !!env.MEDIA_SERVER_WEBHOOK_SECRET;
 }
 
-export async function checkMediaServerHealth(): Promise<{
-	status: string;
-	ffmpeg: { available: boolean; version?: string };
-}> {
-	const mediaServerUrl = serverEnv().MEDIA_SERVER_URL;
-	if (!mediaServerUrl) {
-		throw new Error("MEDIA_SERVER_URL is not configured");
-	}
-
-	const response = await fetch(`${mediaServerUrl}/health`, {
-		method: "GET",
-	});
-
-	if (!response.ok) {
-		throw new Error(`Media server health check failed: ${response.status}`);
-	}
-
-	return response.json();
-}
-
 export async function checkHasAudioTrackViaMediaServer(
 	videoUrl: string,
 ): Promise<boolean> {
@@ -421,10 +401,7 @@ export async function readMediaServerVideoJob(
 }
 
 export type MediaServerJobCancel =
-	| "cancelled"
-	| "finished"
-	| "missing"
-	| "failed";
+	"cancelled" | "finished" | "missing" | "failed";
 
 const JOB_CANCEL_TIMEOUT_MS = 5_000;
 

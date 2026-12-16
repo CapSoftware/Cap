@@ -4547,16 +4547,6 @@ impl ProjectUniforms {
         })
     }
 
-    #[allow(unused)]
-    fn get_padding(options: &RenderOptions, project: &ProjectConfiguration) -> f64 {
-        let crop = Self::get_crop(options, project);
-
-        let basis = u32::max(crop.size.x, crop.size.y);
-        let padding_factor = Self::auto_padding_factor(project);
-
-        basis as f64 * padding_factor
-    }
-
     pub fn get_base_size(options: &RenderOptions, project: &ProjectConfiguration) -> (u32, u32) {
         let crop = Self::get_crop(options, project);
         if let Some(ratio) = Self::even_padding_ratio(project) {
