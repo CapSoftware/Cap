@@ -128,6 +128,7 @@ unsafe fn convert_range(job: &Job, x0: usize, x1: usize, y0: usize, y1: usize) {
     }
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 struct BoxJob {
     src: *const u8,
     src_stride: usize,
