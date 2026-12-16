@@ -1,0 +1,810 @@
+use crate::VoiceProfile;
+use std::collections::VecDeque;
+
+const SAMPLE_RATE: f64 = 48_000.0;
+const COMP_RATIO: f64 = 2.0;
+const COMP_ATTACK_MS: f64 = 15.0;
+const COMP_RELEASE_MS: f64 = 180.0;
+const COMP_KNEE: f64 = 2.828;
+
+const LIMITER_LIMIT: f64 = 0.841_395;
+const LIMITER_LIMIT_F32: f32 = 0.841_395;
+const LIMITER_ATTACK_SAMPLES: usize = 240;
+const LIMITER_RELEASE_SAMPLES: f64 = 0.080 * SAMPLE_RATE;
+
+const FIR_TAPS: usize = 32;
+const FIR_CENTER: usize = 15;
+const FIR_LOOKAHEAD: usize = FIR_TAPS - 1 - FIR_CENTER;
+const FIR_SKIP_THRESHOLD: f32 = 0.35;
+const FIR_INTERSAMPLE_HEADROOM: f32 = 1.01;
+
+const FIR_PHASE_1: [f32; FIR_TAPS] = [
+    -5.280_166e-5,
+    0.000_176_861_7,
+    -0.000_440_451_3,
+    0.000_932_645_3,
+    -0.001_773_241,
+    0.003_116_868,
+    -0.005_158_73,
+    0.008_145_849,
+    -0.012_402_14,
+    0.018_385_89,
+    -0.026_825_18,
+    0.039_060_16,
+    -0.058_034_79,
+    0.091_949_54,
+    -0.175_454_4,
+    0.899_393_3,
+    0.297_319_7,
+    -0.122_235,
+    0.072_143_35,
+    -0.047_398_49,
+    0.032_342_05,
+    -0.022_235_7,
+    0.015_141_38,
+    -0.010_090_89,
+    0.006_516_138,
+    -0.004_036_492,
+    0.002_371_017,
+    -0.001_300_598,
+    0.000_651_251_4,
+    -0.000_286_321_9,
+    0.000_101_867_1,
+    -2.265_393e-5,
+];
+
+const FIR_PHASE_2: [f32; FIR_TAPS] = [
+    -5.055_211e-5,
+    0.000_191_805_8,
+    -0.000_505_010_8,
+    0.001_106_163,
+    -0.002_153_298,
+    0.003_852_17,
+    -0.006_463_443,
+    0.010_315_87,
+    -0.015_835_2,
+    0.023_610_1,
+    -0.034_546_12,
+    0.050_245_78,
+    -0.074_064_93,
+    0.114_728_5,
+    -0.204_424_6,
+    0.633_992_8,
+    0.633_992_8,
+    -0.204_424_6,
+    0.114_728_5,
+    -0.074_064_93,
+    0.050_245_78,
+    -0.034_546_12,
+    0.023_610_1,
+    -0.015_835_2,
+    0.010_315_87,
+    -0.006_463_443,
+    0.003_852_17,
+    -0.002_153_298,
+    0.001_106_163,
+    -0.000_505_010_8,
+    0.000_191_805_8,
+    -5.055_211e-5,
+];
+
+const MAX_ABS_DB: f32 = 120.0;
+const MAX_INPUT_SAMPLE: f32 = 1.0e6;
+
+fn db_to_linear(db: f32) -> f64 {
+    if db.is_finite() {
+        10.0_f64.powf(f64::from(db.clamp(-MAX_ABS_DB, MAX_ABS_DB)) / 20.0)
+    } else {
+        1.0
+    }
+}
+
+#[inline]
+fn sanitize_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-MAX_INPUT_SAMPLE, MAX_INPUT_SAMPLE)
+    } else {
+        0.0
+    }
+}
+
+fn hermite_interpolation(x: f64, x0: f64, x1: f64, p0: f64, p1: f64, m0: f64, m1: f64) -> f64 {
+    let width = x1 - x0;
+    let t = (x - x0) / width;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let ct0 = p0;
+    let ct1 = m0 * width;
+    let ct2 = -3.0 * p0 - 2.0 * m0 * width + 3.0 * p1 - m1 * width;
+    let ct3 = 2.0 * p0 + m0 * width - 2.0 * p1 + m1 * width;
+    ct3 * t3 + ct2 * t2 + ct1 * t + ct0
+}
+
+struct VoiceCompressor {
+    input_gain: f64,
+    makeup_gain: f64,
+    threshold: f64,
+    lin_knee_start_sq: f64,
+    lin_knee_stop_sq: f64,
+    knee_start: f64,
+    knee_stop: f64,
+    compressed_knee_stop: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    lin_slope: f64,
+}
+
+impl VoiceCompressor {
+    fn new(channels: usize, profile: VoiceProfile) -> Self {
+        let threshold = if channels == 1 {
+            f64::from(0.125_f32 * std::f32::consts::SQRT_2)
+        } else {
+            0.125
+        };
+        let lin_knee_sqrt = COMP_KNEE.sqrt();
+        let lin_knee_start = threshold / lin_knee_sqrt;
+        let lin_knee_stop = threshold * lin_knee_sqrt;
+        let thres = threshold.ln();
+        let knee_start = lin_knee_start.ln();
+        let knee_stop = lin_knee_stop.ln();
+        let compressed_knee_stop = thres + (knee_stop - thres) / COMP_RATIO;
+        let attack_coeff = (1.0 / (COMP_ATTACK_MS * SAMPLE_RATE / 4000.0)).min(1.0);
+        let release_coeff = (1.0 / (COMP_RELEASE_MS * SAMPLE_RATE / 4000.0)).min(1.0);
+
+        Self {
+            input_gain: db_to_linear(profile.gain_db),
+            makeup_gain: db_to_linear(profile.makeup_db),
+            threshold,
+            lin_knee_start_sq: lin_knee_start * lin_knee_start,
+            lin_knee_stop_sq: lin_knee_stop * lin_knee_stop,
+            knee_start,
+            knee_stop,
+            compressed_knee_stop,
+            attack_coeff,
+            release_coeff,
+            lin_slope: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process_frame(&mut self, channels: usize, frame: [f32; 2]) -> [f32; 2] {
+        let s0 = f64::from(frame[0]) * self.input_gain;
+        let s1 = f64::from(frame[1]) * self.input_gain;
+        let avg_abs = if channels == 1 {
+            s0.abs()
+        } else {
+            0.5 * (s0.abs() + s1.abs())
+        };
+        let abs_sq = avg_abs * avg_abs;
+        let coeff = if abs_sq > self.lin_slope {
+            self.attack_coeff
+        } else {
+            self.release_coeff
+        };
+        self.lin_slope += (abs_sq - self.lin_slope) * coeff;
+
+        let gain = if self.lin_slope <= self.lin_knee_start_sq {
+            self.makeup_gain
+        } else if self.lin_slope >= self.lin_knee_stop_sq {
+            (self.threshold / self.lin_slope.sqrt()).sqrt() * self.makeup_gain
+        } else {
+            let slope = 0.5 * self.lin_slope.ln();
+            let delta = hermite_interpolation(
+                slope,
+                self.knee_start,
+                self.knee_stop,
+                self.knee_start,
+                self.compressed_knee_stop,
+                1.0,
+                1.0 / COMP_RATIO,
+            );
+            (delta - slope).exp() * self.makeup_gain
+        };
+
+        [(s0 * gain) as f32, (s1 * gain) as f32]
+    }
+}
+
+struct TruePeakDetector {
+    history: [[f32; FIR_TAPS * 2]; 2],
+    write_pos: usize,
+    quiet_run: usize,
+    primed: usize,
+}
+
+impl TruePeakDetector {
+    fn new() -> Self {
+        Self {
+            history: [[0.0; FIR_TAPS * 2]; 2],
+            write_pos: 0,
+            quiet_run: FIR_TAPS,
+            primed: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, channels: usize, sample: [f32; 2]) -> Option<([f32; 2], f32)> {
+        let pos = self.write_pos;
+        self.history[0][pos] = sample[0];
+        self.history[0][pos + FIR_TAPS] = sample[0];
+        if channels == 2 {
+            self.history[1][pos] = sample[1];
+            self.history[1][pos + FIR_TAPS] = sample[1];
+        }
+        let max_in = if channels == 1 {
+            sample[0].abs()
+        } else {
+            sample[0].abs().max(sample[1].abs())
+        };
+        if max_in < FIR_SKIP_THRESHOLD {
+            self.quiet_run = (self.quiet_run + 1).min(FIR_TAPS);
+        } else {
+            self.quiet_run = 0;
+        }
+        self.write_pos = (pos + 1) & (FIR_TAPS - 1);
+
+        if self.primed < FIR_LOOKAHEAD {
+            self.primed += 1;
+            return None;
+        }
+        if self.primed == FIR_LOOKAHEAD {
+            for k in 1..=FIR_CENTER {
+                let dst = FIR_TAPS - k;
+                for ch in 0..channels {
+                    let reflected = self.history[ch][k];
+                    self.history[ch][dst] = reflected;
+                    self.history[ch][dst + FIR_TAPS] = reflected;
+                }
+            }
+            self.primed += 1;
+        }
+
+        let start = self.write_pos;
+        let center = [
+            self.history[0][start + FIR_CENTER],
+            if channels == 2 {
+                self.history[1][start + FIR_CENTER]
+            } else {
+                0.0
+            },
+        ];
+
+        let mut peak = if channels == 1 {
+            center[0].abs()
+        } else {
+            center[0].abs().max(center[1].abs())
+        };
+
+        if self.quiet_run < FIR_TAPS {
+            for ch in 0..channels {
+                let win = &self.history[ch][start..start + FIR_TAPS];
+                let mut p1 = 0.0_f32;
+                let mut p2 = 0.0_f32;
+                let mut p3 = 0.0_f32;
+                for (k, &x) in win.iter().enumerate() {
+                    p1 += x * FIR_PHASE_1[k];
+                    p2 += x * FIR_PHASE_2[k];
+                    p3 += x * FIR_PHASE_1[FIR_TAPS - 1 - k];
+                }
+                let intersample = p1.abs().max(p2.abs()).max(p3.abs()) * FIR_INTERSAMPLE_HEADROOM;
+                peak = peak.max(intersample);
+            }
+        }
+
+        Some((center, peak))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LimiterMode {
+    Idle,
+    Attack { remaining: usize },
+    Release,
+}
+
+struct LookaheadLimiter {
+    buffer: [[f32; 2]; LIMITER_ATTACK_SAMPLES],
+    peaks: [f32; LIMITER_ATTACK_SAMPLES],
+    pos: usize,
+    primed: usize,
+    att: f64,
+    delta: f64,
+    mode: LimiterMode,
+}
+
+impl LookaheadLimiter {
+    fn new() -> Self {
+        Self {
+            buffer: [[0.0; 2]; LIMITER_ATTACK_SAMPLES],
+            peaks: [0.0; LIMITER_ATTACK_SAMPLES],
+            pos: 0,
+            primed: 0,
+            att: 1.0,
+            delta: 0.0,
+            mode: LimiterMode::Idle,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, sample: [f32; 2], peak: f32) -> Option<[f32; 2]> {
+        let oldest = self.buffer[self.pos];
+        let oldest_peak = self.peaks[self.pos];
+        if oldest_peak > LIMITER_LIMIT_F32 {
+            self.att = self.att.min(LIMITER_LIMIT / f64::from(oldest_peak));
+        }
+
+        let emitted = if self.primed < LIMITER_ATTACK_SAMPLES {
+            self.primed += 1;
+            None
+        } else {
+            let gain = self.att as f32;
+            Some([oldest[0] * gain, oldest[1] * gain])
+        };
+
+        self.buffer[self.pos] = sample;
+        self.peaks[self.pos] = peak;
+        self.pos += 1;
+        if self.pos == LIMITER_ATTACK_SAMPLES {
+            self.pos = 0;
+        }
+
+        if matches!(self.mode, LimiterMode::Attack { remaining: 0 }) {
+            self.rescan_lookahead();
+        } else if peak > LIMITER_LIMIT_F32 {
+            let req = LIMITER_LIMIT / f64::from(peak);
+            let slope = (req - self.att) / LIMITER_ATTACK_SAMPLES as f64;
+            if slope < self.delta {
+                self.delta = slope;
+                self.mode = LimiterMode::Attack {
+                    remaining: LIMITER_ATTACK_SAMPLES,
+                };
+            }
+        }
+
+        match self.mode {
+            LimiterMode::Idle => {}
+            LimiterMode::Attack { remaining } => {
+                self.att = (self.att + self.delta).clamp(0.0, 1.0);
+                self.mode = LimiterMode::Attack {
+                    remaining: remaining.saturating_sub(1),
+                };
+            }
+            LimiterMode::Release => {
+                self.att += self.delta;
+                if self.att >= 1.0 {
+                    self.att = 1.0;
+                    self.delta = 0.0;
+                    self.mode = LimiterMode::Idle;
+                }
+            }
+        }
+
+        emitted
+    }
+
+    fn rescan_lookahead(&mut self) {
+        let mut best_delta = if self.att < 1.0 {
+            (1.0 - self.att) / LIMITER_RELEASE_SAMPLES
+        } else {
+            0.0
+        };
+        let mut best_dist = 0usize;
+
+        for k in 0..LIMITER_ATTACK_SAMPLES {
+            let idx = (self.pos + k) % LIMITER_ATTACK_SAMPLES;
+            let p = self.peaks[idx];
+            if p > LIMITER_LIMIT_F32 {
+                let dist = k + 1;
+                let req = LIMITER_LIMIT / f64::from(p);
+                let slope = (req - self.att) / dist as f64;
+                if slope < best_delta || (best_dist > 0 && slope <= best_delta) {
+                    best_delta = slope;
+                    best_dist = dist;
+                }
+            }
+        }
+
+        if best_dist > 0 {
+            self.delta = best_delta;
+            self.mode = LimiterMode::Attack {
+                remaining: best_dist,
+            };
+        } else if self.att < 1.0 {
+            self.delta = best_delta;
+            self.mode = LimiterMode::Release;
+        } else {
+            self.delta = 0.0;
+            self.mode = LimiterMode::Idle;
+        }
+    }
+}
+
+pub(crate) struct VoiceLeveler {
+    channels: usize,
+    compressor: VoiceCompressor,
+    detector: TruePeakDetector,
+    limiter: LookaheadLimiter,
+}
+
+impl VoiceLeveler {
+    pub(crate) fn new(channels: u16, profile: VoiceProfile) -> Self {
+        let channels = usize::from(channels.clamp(1, 2));
+        Self {
+            channels,
+            compressor: VoiceCompressor::new(channels, profile),
+            detector: TruePeakDetector::new(),
+            limiter: LookaheadLimiter::new(),
+        }
+    }
+
+    pub(crate) fn process(&mut self, samples: &[f32], output: &mut VecDeque<f32>) {
+        output.reserve(samples.len());
+        let mut batch = [0.0_f32; 960];
+        let mut batch_len = 0usize;
+
+        if self.channels == 1 {
+            for &sample in samples {
+                let s = sanitize_sample(sample);
+                let compressed = self.compressor.process_frame(1, [s, 0.0]);
+                if let Some((delayed, peak)) = self.detector.push(1, compressed)
+                    && let Some(limited) = self.limiter.push(delayed, peak)
+                {
+                    batch[batch_len] = limited[0];
+                    batch_len += 1;
+                    if batch_len == batch.len() {
+                        output.extend(&batch[..batch_len]);
+                        batch_len = 0;
+                    }
+                }
+            }
+        } else {
+            for pair in samples.chunks_exact(2) {
+                let s0 = sanitize_sample(pair[0]);
+                let s1 = sanitize_sample(pair[1]);
+                let compressed = self.compressor.process_frame(2, [s0, s1]);
+                if let Some((delayed, peak)) = self.detector.push(2, compressed)
+                    && let Some(limited) = self.limiter.push(delayed, peak)
+                {
+                    batch[batch_len] = limited[0];
+                    batch[batch_len + 1] = limited[1];
+                    batch_len += 2;
+                    if batch_len == batch.len() {
+                        output.extend(&batch[..batch_len]);
+                        batch_len = 0;
+                    }
+                }
+            }
+        }
+
+        if batch_len > 0 {
+            output.extend(&batch[..batch_len]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice_level::VoiceFilter;
+
+    fn test_speech_like_signal(frames: usize, channels: u16) -> Vec<f32> {
+        let ch = usize::from(channels);
+        let mut out = Vec::with_capacity(frames * ch);
+        for i in 0..frames {
+            let t = i as f32 / 48_000.0;
+            let env = (std::f32::consts::TAU * 3.5 * t).sin().max(0.0);
+            let tone = 0.22 * (std::f32::consts::TAU * 180.0 * t).sin()
+                + 0.11 * (std::f32::consts::TAU * 540.0 * t).sin()
+                + 0.06 * (std::f32::consts::TAU * 1_800.0 * t).sin();
+            let s = env * tone;
+            out.push(s);
+            if ch == 2 {
+                out.push(s * 0.85);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn compressor_matches_ffmpeg_acompressor_closely() {
+        ffmpeg::init().unwrap();
+        let profile = VoiceProfile {
+            gain_db: 9.0,
+            makeup_db: 2.5,
+        };
+        for channels in [1u16, 2] {
+            let input = test_speech_like_signal(48_000, channels);
+            let threshold = if channels == 1 {
+                0.125 * std::f32::consts::SQRT_2
+            } else {
+                0.125
+            };
+            let filter_desc = format!(
+                "volume={}dB,acompressor=threshold={threshold}:ratio=2:attack=15:release=180:knee=2.828:makeup=1,volume={}dB",
+                profile.gain_db, profile.makeup_db
+            );
+            let mut ff = VoiceFilter::new(channels, &filter_desc).unwrap();
+            let mut expected = VecDeque::with_capacity(input.len());
+            for chunk in input.chunks(4_800 * usize::from(channels)) {
+                ff.process(chunk, &mut expected).unwrap();
+            }
+
+            let mut comp = VoiceCompressor::new(usize::from(channels), profile);
+            let mut actual = Vec::with_capacity(input.len());
+            let ch = usize::from(channels);
+            for frame in input.chunks_exact(ch) {
+                let pair = if ch == 1 {
+                    [frame[0], 0.0]
+                } else {
+                    [frame[0], frame[1]]
+                };
+                let out = comp.process_frame(ch, pair);
+                actual.push(out[0]);
+                if ch == 2 {
+                    actual.push(out[1]);
+                }
+            }
+
+            let n = expected.len().min(actual.len());
+            assert_eq!(n, input.len());
+            let max_diff = expected
+                .iter()
+                .zip(actual.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff < 5e-4,
+                "channels={channels}: compressor diverged from FFmpeg by {max_diff}"
+            );
+        }
+    }
+
+    fn measure_ebur128(samples: &[f32], channels: u16) -> (f32, f32) {
+        let mut filter =
+            VoiceFilter::new(channels, "ebur128=peak=true:metadata=1:framelog=quiet").unwrap();
+        let mut lufs = f32::NEG_INFINITY;
+        let mut tp_linear = 0.0_f32;
+        let mut record = |frame: &ffmpeg::frame::Audio| {
+            if let Some(v) = frame.metadata().get("lavfi.r128.I")
+                && let Ok(parsed) = v.parse::<f32>()
+                && parsed.is_finite()
+            {
+                lufs = parsed;
+            }
+            if let Some(v) = frame.metadata().get("lavfi.r128.true_peak")
+                && let Ok(parsed) = v.parse::<f32>()
+                && parsed.is_finite()
+            {
+                tp_linear = tp_linear.max(parsed);
+            }
+        };
+        for chunk in samples.chunks(4_800 * usize::from(channels)) {
+            filter.process_with_meta(chunk, &mut record).unwrap();
+        }
+        filter.flush_with_meta(&mut record).unwrap();
+        let tp_dbtp = if tp_linear > 0.0 {
+            20.0 * tp_linear.log10()
+        } else {
+            f32::NEG_INFINITY
+        };
+        (lufs, tp_dbtp)
+    }
+
+    fn run_native_flushed(samples: &[f32], channels: u16, profile: VoiceProfile) -> Vec<f32> {
+        let mut leveler = VoiceLeveler::new(channels, profile);
+        let mut out = VecDeque::with_capacity(samples.len());
+        leveler.process(samples, &mut out);
+        let tail = vec![0.0_f32; (LIMITER_ATTACK_SAMPLES + FIR_LOOKAHEAD) * usize::from(channels)];
+        leveler.process(&tail, &mut out);
+        out.into_iter().take(samples.len()).collect()
+    }
+
+    fn run_ffmpeg_flushed(samples: &[f32], channels: u16, profile: VoiceProfile) -> Vec<f32> {
+        let mut ff = VoiceFilter::new(channels, &profile.filter(channels)).unwrap();
+        let mut out = VecDeque::with_capacity(samples.len());
+        for chunk in samples.chunks(4_800 * usize::from(channels)) {
+            ff.process(chunk, &mut out).unwrap();
+        }
+        ff.flush(&mut out).unwrap();
+        out.into_iter().take(samples.len()).collect()
+    }
+
+    #[test]
+    fn true_peak_limiter_catches_intersample_peaks_and_matches_ffmpeg_loudness() {
+        ffmpeg::init().unwrap();
+
+        let hot_profile = VoiceProfile {
+            gain_db: 12.0,
+            makeup_db: 6.0,
+        };
+        let intersample: Vec<f32> = (0..24_000)
+            .map(|i| {
+                let fade = (i as f32 / 480.0).min(1.0);
+                fade * (std::f32::consts::TAU * 0.25 * (i as f32 - 0.5)).cos()
+            })
+            .collect();
+        let rust_iso = run_native_flushed(&intersample, 1, hot_profile);
+        let ff_iso = run_ffmpeg_flushed(&intersample, 1, hot_profile);
+        let (rust_iso_lufs, rust_tp) = measure_ebur128(&rust_iso, 1);
+        let (ff_iso_lufs, ff_tp) = measure_ebur128(&ff_iso, 1);
+        assert!(
+            rust_tp <= -1.45,
+            "expected rust true peak <= -1.45 dBTP on hot 12kHz intersample test, got {rust_tp:.3} (ffmpeg={ff_tp:.3})"
+        );
+        assert!(
+            (rust_iso_lufs - ff_iso_lufs).abs() < 0.15,
+            "hot 12kHz LUFS differed: rust={rust_iso_lufs:.2}, ffmpeg={ff_iso_lufs:.2}"
+        );
+
+        let mut nyquist_burst = vec![0.0_f32; 48_000];
+        let pattern = [
+            1.0_f32, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, -1.0, -1.0, -1.0, 1.0, -1.0,
+            1.0,
+        ];
+        for (i, &val) in pattern.iter().enumerate() {
+            nyquist_burst[20_000 + i] = 0.5 * val;
+        }
+        let rust_burst = run_native_flushed(&nyquist_burst, 1, VoiceProfile::default());
+        let (_, burst_tp) = measure_ebur128(&rust_burst, 1);
+        assert!(
+            burst_tp <= -1.5,
+            "nyquist phase-reversing burst exceeded -1.5 dBTP ceiling: {burst_tp:.3} dBTP"
+        );
+
+        let mut threshold_burst = vec![0.0_f32; 48_000];
+        let pattern2 = [
+            -1.0_f32, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
+            -1.0,
+        ];
+        for (i, &val) in pattern2.iter().enumerate() {
+            threshold_burst[20_000 + i] = 0.2709 * val;
+        }
+        let rust_burst2 = run_native_flushed(
+            &threshold_burst,
+            1,
+            VoiceProfile {
+                gain_db: 0.0,
+                makeup_db: 6.0206,
+            },
+        );
+        let (_, burst2_tp) = measure_ebur128(&rust_burst2, 1);
+        assert!(
+            burst2_tp <= -1.5,
+            "threshold burst exceeded -1.5 dBTP ceiling: {burst2_tp:.3} dBTP"
+        );
+
+        let mut start_burst = vec![0.0_f32; 48_000];
+        let pattern3 = [
+            -1.0_f32, 1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, 1.0,
+        ];
+        for (i, &val) in pattern3.iter().enumerate() {
+            start_burst[i] = 0.33 * val;
+        }
+        let rust_burst3 = run_native_flushed(
+            &start_burst,
+            1,
+            VoiceProfile {
+                gain_db: 0.0,
+                makeup_db: 6.0,
+            },
+        );
+        let (_, burst3_tp) = measure_ebur128(&rust_burst3, 1);
+        assert!(
+            burst3_tp <= -1.5,
+            "start-of-stream burst exceeded -1.5 dBTP ceiling: {burst3_tp:.3} dBTP"
+        );
+
+        for profile in [
+            VoiceProfile {
+                gain_db: 12.0,
+                makeup_db: 2.0,
+            },
+            VoiceProfile {
+                gain_db: 18.0,
+                makeup_db: 4.0,
+            },
+        ] {
+            for channels in [1u16, 2] {
+                let speech = test_speech_like_signal(96_000, channels);
+                let rust_vec = run_native_flushed(&speech, channels, profile);
+                let ff_vec = run_ffmpeg_flushed(&speech, channels, profile);
+                let (rust_lufs, rust_tp) = measure_ebur128(&rust_vec, channels);
+                let (ff_lufs, ff_tp) = measure_ebur128(&ff_vec, channels);
+                assert!(
+                    (rust_lufs - ff_lufs).abs() < 0.2,
+                    "channels={channels} profile={profile:?}: LUFS differed: rust={rust_lufs:.2}, ffmpeg={ff_lufs:.2}"
+                );
+                assert!(
+                    rust_tp <= -1.45,
+                    "channels={channels} profile={profile:?}: true peak {rust_tp:.2} dBTP exceeded ceiling (ffmpeg={ff_tp:.2})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn limiter_handles_double_transients_release_stereo_link_and_extreme_inputs() {
+        let mut mono = vec![0.0_f32; 12_000];
+        mono[1_000] = 1.5;
+        mono[1_050] = 3.0;
+        mono[1_120] = 1.2;
+        mono[8_000] = 0.1;
+        let out = run_native_flushed(&mono, 1, VoiceProfile::default());
+        assert!(
+            out.iter()
+                .all(|v| v.is_finite() && v.abs() <= LIMITER_LIMIT_F32 + 1e-4)
+        );
+        assert!(
+            (out[8_000] - 0.1).abs() < 1e-3,
+            "expected gain to recover after release, got {}",
+            out[8_000]
+        );
+
+        let mut stereo = vec![0.0_f32; 4_000 * 2];
+        stereo[1_000 * 2] = 2.0;
+        stereo[1_000 * 2 + 1] = 0.5;
+        let stereo_out = run_native_flushed(&stereo, 2, VoiceProfile::default());
+        let ratio_l = stereo_out[1_000 * 2] / 2.0;
+        let ratio_r = stereo_out[1_000 * 2 + 1] / 0.5;
+        assert!(
+            (ratio_l - ratio_r).abs() < 1e-5,
+            "stereo channels must share attenuation: L={ratio_l}, R={ratio_r}"
+        );
+        assert!(stereo_out[1_000 * 2].abs() <= LIMITER_LIMIT_F32 + 1e-4);
+
+        let extreme_profile = VoiceProfile {
+            gain_db: 10_000.0,
+            makeup_db: 10_000.0,
+        };
+        let mut extreme = VoiceLeveler::new(2, extreme_profile);
+        let mut q = VecDeque::new();
+        extreme.process(&[], &mut q);
+        assert!(q.is_empty());
+        let nasty = [
+            0.0,
+            f32::MAX,
+            -f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.25,
+        ];
+        extreme.process(&nasty, &mut q);
+        extreme.process(&vec![0.0; 1_024], &mut q);
+        assert!(q.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn fir_phases_have_unit_dc_gain_fractional_delay_and_valid_skip_bound() {
+        let sum1: f32 = FIR_PHASE_1.iter().sum();
+        let sum2: f32 = FIR_PHASE_2.iter().sum();
+        assert!((sum1 - 1.0).abs() < 1e-5);
+        assert!((sum2 - 1.0).abs() < 1e-5);
+
+        let l1_p1: f32 = FIR_PHASE_1.iter().map(|c| c.abs()).sum();
+        let l1_p2: f32 = FIR_PHASE_2.iter().map(|c| c.abs()).sum();
+        assert!(
+            FIR_SKIP_THRESHOLD * FIR_INTERSAMPLE_HEADROOM * l1_p1.max(l1_p2) < LIMITER_LIMIT_F32
+        );
+
+        for (phase_idx, frac) in [(1, 0.25_f64), (2, 0.50), (3, 0.75)] {
+            let f = 1_000.0 / 48_000.0;
+            let eval: f64 = (0..FIR_TAPS)
+                .map(|k| {
+                    let x = (std::f64::consts::TAU * f * (k as f64 - FIR_CENTER as f64)).cos();
+                    let h = match phase_idx {
+                        1 => f64::from(FIR_PHASE_1[k]),
+                        2 => f64::from(FIR_PHASE_2[k]),
+                        _ => f64::from(FIR_PHASE_1[FIR_TAPS - 1 - k]),
+                    };
+                    x * h
+                })
+                .sum();
+            let expected = (std::f64::consts::TAU * f * frac).cos();
+            assert!(
+                (eval - expected).abs() < 1e-4,
+                "phase {phase_idx} fractional delay error: got {eval}, expected {expected}"
+            );
+        }
+    }
+}
