@@ -141,11 +141,54 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return output;
 }
 
-fn sample_cursor(uv: vec2<f32>) -> vec4<f32> {
-    // Keep implicit mip derivatives uniform across the sprite boundary.
-    let color = textureSample(t_cursor, s_cursor, uv);
-    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    return select(vec4<f32>(0.0), color, inside);
+const SLAB_EPS: f32 = 1e-5;
+
+fn sample_cursor(uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> vec4<f32> {
+    if !(all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleGrad(t_cursor, s_cursor, uv, duv_dx, duv_dy);
+}
+
+fn segment_box_range(
+    uv: vec2<f32>,
+    delta: vec2<f32>,
+    box_min: vec2<f32>,
+    box_max: vec2<f32>,
+) -> vec2<f32> {
+    let lo = box_min - vec2<f32>(SLAB_EPS);
+    let hi = box_max + vec2<f32>(SLAB_EPS);
+    var t_min = 0.0;
+    var t_max = 1.0;
+    if (abs(delta.x) > 1e-6) {
+        let inv_x = 1.0 / delta.x;
+        let tx0 = (lo.x - uv.x) * inv_x;
+        let tx1 = (hi.x - uv.x) * inv_x;
+        t_min = max(t_min, min(tx0, tx1));
+        t_max = min(t_max, max(tx0, tx1));
+    } else if (uv.x + max(delta.x, 0.0) < lo.x || uv.x + min(delta.x, 0.0) > hi.x) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    if (abs(delta.y) > 1e-6) {
+        let inv_y = 1.0 / delta.y;
+        let ty0 = (lo.y - uv.y) * inv_y;
+        let ty1 = (hi.y - uv.y) * inv_y;
+        t_min = max(t_min, min(ty0, ty1));
+        t_max = min(t_max, max(ty0, ty1));
+    } else if (uv.y + max(delta.y, 0.0) < lo.y || uv.y + min(delta.y, 0.0) > hi.y) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return vec2<f32>(t_min, t_max);
+}
+
+fn own_hit_range(uv: vec2<f32>, ray_uv: vec2<f32>, velocity_uv: vec2<f32>) -> vec2<f32> {
+    let box_min = -max(vec2<f32>(0.0), velocity_uv);
+    let box_max = vec2<f32>(1.0) - min(vec2<f32>(0.0), velocity_uv);
+    return segment_box_range(uv, ray_uv, box_min, box_max);
+}
+
+fn legacy_zoom_weight_sum(dither: f32) -> f32 {
+    return 4.0 * (28.0 + dither - dither * dither) / 13.0;
 }
 
 // Confine the sprite to the display card (screen_bounds is the card's
@@ -246,10 +289,13 @@ fn path_kernel() -> bool {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let duv_dx = dpdx(input.uv);
+    let duv_dy = dpdy(input.uv);
     if (path_kernel()) {
-        return fs_path(input);
+        return fs_path(input, duv_dx, duv_dy);
     }
     let velocity_uv = cursor_velocity_uv();
+    let own_moving = length(velocity_uv) >= 0.005;
     let opacity = uniforms.motion_vector_strength.w;
     let p = input.position.xy;
     let mode = uniforms.screen_blur.x;
@@ -260,16 +306,33 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // to the card where that tap lands, as the screen's own content is.
     var color = vec4<f32>(0.0);
     if (mode < 0.5) {
-        color = own_blurred(input.uv, velocity_uv) * screen_bounds_mask(p);
+        let mask = screen_bounds_mask(p);
+        if (mask > 0.0) {
+            color = own_blurred(input.uv, velocity_uv, own_moving, duv_dx, duv_dy) * mask;
+        }
     } else if (mode < 1.5) {
         let smear_px = uniforms.screen_blur.yz;
-        color = own_blurred(input.uv, velocity_uv) * screen_bounds_mask(p) * 2.0;
-        for (var i = 1; i < 20; i = i + 1) {
-            let offset_px = smear_px * (f32(i) / 20.0);
-            color += own_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv)
-                * screen_bounds_mask(p + offset_px);
+        let smear_uv = px_to_sprite_uv(smear_px);
+        let outer = own_hit_range(input.uv, smear_uv, velocity_uv);
+        if (outer.x <= outer.y) {
+            if (outer.x <= 0.0) {
+                let mask0 = screen_bounds_mask(p);
+                if (mask0 > 0.0) {
+                    color = own_blurred(input.uv, velocity_uv, own_moving, duv_dx, duv_dy) * mask0 * 2.0;
+                }
+            }
+            let i_start = max(1, i32(floor(outer.x * 20.0)));
+            let i_end = min(19, i32(ceil(outer.y * 20.0)));
+            for (var i = i_start; i <= i_end; i = i + 1) {
+                let t = f32(i) / 20.0;
+                let mask = screen_bounds_mask(p + smear_px * t);
+                if (mask > 0.0) {
+                    color += own_blurred(input.uv + smear_uv * t, velocity_uv, own_moving, duv_dx, duv_dy)
+                        * mask;
+                }
+            }
+            color /= 21.0;
         }
-        color /= 21.0;
     } else {
         let card = uniforms.screen_card;
         let card_size = max(card.zw, vec2<f32>(1.0));
@@ -280,21 +343,30 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let amount = min(abs(uniforms.screen_blur.w), 1.0);
         let ray_sign = select(1.0, -1.0, uniforms.screen_blur.w < 0.0);
         if (dist < 1e-4 || amount < 1e-4) {
-            color = own_blurred(input.uv, velocity_uv) * screen_bounds_mask(p);
+            let mask = screen_bounds_mask(p);
+            if (mask > 0.0) {
+                color = own_blurred(input.uv, velocity_uv, own_moving, duv_dx, duv_dy) * mask;
+            }
         } else {
             let ray_px = dir / dist * min(dist * amount, MAX_ZOOM_RAY_UV) * card_size
                 * ray_sign;
-            let dither = interleaved_noise(p);
-            var weight_sum = 0.0;
-            for (var i = 0; i < 13; i = i + 1) {
-                let percent = (f32(i) + dither) / 13.0;
-                let weight = 4.0 * (percent - percent * percent);
-                let offset_px = ray_px * percent;
-                color += own_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv)
-                    * screen_bounds_mask(p + offset_px) * weight;
-                weight_sum += weight;
+            let ray_uv = px_to_sprite_uv(ray_px);
+            let outer = own_hit_range(input.uv, ray_uv, velocity_uv);
+            if (outer.x <= outer.y) {
+                let dither = interleaved_noise(p);
+                let i_start = max(0, i32(floor(outer.x * 13.0 - dither)));
+                let i_end = min(12, i32(ceil(outer.y * 13.0 - dither)));
+                for (var i = i_start; i <= i_end; i = i + 1) {
+                    let percent = (f32(i) + dither) / 13.0;
+                    let mask = screen_bounds_mask(p + ray_px * percent);
+                    if (mask > 0.0) {
+                        let weight = 4.0 * (percent - percent * percent);
+                        color += own_blurred(input.uv + ray_uv * percent, velocity_uv, own_moving, duv_dx, duv_dy)
+                            * mask * weight;
+                    }
+                }
+                color /= legacy_zoom_weight_sum(dither);
             }
-            color /= max(weight_sum, 1e-4);
         }
     }
 
@@ -312,36 +384,62 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 
 // The cursor's own directional smear: 21 taps along [0, 0.95 v], the first
 // counted twice, the same kernel as the display's.
-fn own_blurred(uv: vec2<f32>, velocity_uv: vec2<f32>) -> vec4<f32> {
-    if (length(velocity_uv) < 0.005) {
-        return sample_cursor(uv);
+fn own_blurred(
+    uv: vec2<f32>,
+    velocity_uv: vec2<f32>,
+    own_moving: bool,
+    duv_dx: vec2<f32>,
+    duv_dy: vec2<f32>,
+) -> vec4<f32> {
+    if (!own_moving) {
+        return sample_cursor(uv, duv_dx, duv_dy);
     }
-    var color = sample_cursor(uv) * 2.0;
-    for (var i = 1; i < 20; i = i + 1) {
-        color += sample_cursor(uv + velocity_uv * (f32(i) / 20.0));
+    let t_range = segment_box_range(uv, velocity_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (t_range.x > t_range.y) {
+        return vec4<f32>(0.0);
+    }
+    var color = sample_cursor(uv, duv_dx, duv_dy) * 2.0;
+    let i_start = max(1, i32(floor(t_range.x * 20.0)));
+    let i_end = min(19, i32(ceil(t_range.y * 20.0)));
+    for (var i = i_start; i <= i_end; i = i + 1) {
+        color += sample_cursor(uv + velocity_uv * (f32(i) / 20.0), duv_dx, duv_dy);
     }
     return color / 21.0;
 }
 
-
 // The cursor's own smear with the path kernel: equal taps over its whole
 // move since the previous frame, starting at a per-pixel phase.
-fn own_path_blurred(uv: vec2<f32>, velocity_uv: vec2<f32>, phase: f32) -> vec4<f32> {
-    if (length(velocity_uv) < 0.005) {
-        return sample_cursor(uv);
+fn own_path_blurred(
+    uv: vec2<f32>,
+    velocity_uv: vec2<f32>,
+    own_moving: bool,
+    phase: f32,
+    duv_dx: vec2<f32>,
+    duv_dy: vec2<f32>,
+) -> vec4<f32> {
+    if (!own_moving) {
+        return sample_cursor(uv, duv_dx, duv_dy);
     }
+    let t_range = segment_box_range(uv, velocity_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (t_range.x > t_range.y) {
+        return vec4<f32>(0.0);
+    }
+    let taps = f32(PATH_MOVE_TAPS);
+    let i_start = max(0, i32(floor(t_range.x * taps - phase)));
+    let i_end = min(PATH_MOVE_TAPS - 1, i32(ceil(t_range.y * taps - phase)));
     var color = vec4<f32>(0.0);
-    for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-        color += sample_cursor(uv + velocity_uv * ((f32(i) + phase) / f32(PATH_MOVE_TAPS)));
+    for (var i = i_start; i <= i_end; i = i + 1) {
+        color += sample_cursor(uv + velocity_uv * ((f32(i) + phase) / taps), duv_dx, duv_dy);
     }
-    return color / f32(PATH_MOVE_TAPS);
+    return color / taps;
 }
 
 // `fs_main` for the path kernel: the screen's streak or zoom ray over the
 // cursor and the cursor's own smear both spread equal taps over the whole
 // path, with the screen's taps on the display's own per-pixel phase.
-fn fs_path(input: VertexOutput) -> vec4<f32> {
+fn fs_path(input: VertexOutput, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> vec4<f32> {
     let velocity_uv = cursor_velocity_uv();
+    let own_moving = length(velocity_uv) >= 0.005;
     let opacity = uniforms.motion_vector_strength.w;
     let p = input.position.xy;
     let mode = uniforms.screen_blur.x;
@@ -350,15 +448,34 @@ fn fs_path(input: VertexOutput) -> vec4<f32> {
 
     var color = vec4<f32>(0.0);
     if (mode < 0.5) {
-        color = own_path_blurred(input.uv, velocity_uv, own_phase) * screen_bounds_mask(p);
+        let mask = screen_bounds_mask(p);
+        if (mask > 0.0) {
+            color = own_path_blurred(input.uv, velocity_uv, own_moving, own_phase, duv_dx, duv_dy) * mask;
+        }
     } else if (mode < 1.5) {
         let smear_px = uniforms.screen_blur.yz;
-        for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-            let offset_px = smear_px * ((f32(i) + phase) / f32(PATH_MOVE_TAPS));
-            color += own_path_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv, own_phase)
-                * screen_bounds_mask(p + offset_px);
+        let smear_uv = px_to_sprite_uv(smear_px);
+        let outer = own_hit_range(input.uv, smear_uv, velocity_uv);
+        if (outer.x <= outer.y) {
+            let taps = f32(PATH_MOVE_TAPS);
+            let i_start = max(0, i32(floor(outer.x * taps - phase)));
+            let i_end = min(PATH_MOVE_TAPS - 1, i32(ceil(outer.y * taps - phase)));
+            for (var i = i_start; i <= i_end; i = i + 1) {
+                let t = (f32(i) + phase) / taps;
+                let mask = screen_bounds_mask(p + smear_px * t);
+                if (mask > 0.0) {
+                    color += own_path_blurred(
+                        input.uv + smear_uv * t,
+                        velocity_uv,
+                        own_moving,
+                        own_phase,
+                        duv_dx,
+                        duv_dy,
+                    ) * mask;
+                }
+            }
+            color /= taps;
         }
-        color /= f32(PATH_MOVE_TAPS);
     } else {
         let card = uniforms.screen_card;
         let card_size = max(card.zw, vec2<f32>(1.0));
@@ -367,16 +484,35 @@ fn fs_path(input: VertexOutput) -> vec4<f32> {
         let amount = min(abs(uniforms.screen_blur.w), 1.0);
         let ray_sign = select(1.0, -1.0, uniforms.screen_blur.w < 0.0);
         if (dist < 1e-4 || amount < 1e-4) {
-            color = own_path_blurred(input.uv, velocity_uv, own_phase) * screen_bounds_mask(p);
+            let mask = screen_bounds_mask(p);
+            if (mask > 0.0) {
+                color = own_path_blurred(input.uv, velocity_uv, own_moving, own_phase, duv_dx, duv_dy) * mask;
+            }
         } else {
             let ray_px = dir / dist * min(dist * amount, MAX_ZOOM_RAY_UV) * card_size
                 * ray_sign;
-            for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-                let offset_px = ray_px * ((f32(i) + phase) / f32(PATH_ZOOM_TAPS));
-                color += own_path_blurred(input.uv + px_to_sprite_uv(offset_px), velocity_uv, own_phase)
-                    * screen_bounds_mask(p + offset_px);
+            let ray_uv = px_to_sprite_uv(ray_px);
+            let outer = own_hit_range(input.uv, ray_uv, velocity_uv);
+            if (outer.x <= outer.y) {
+                let taps = f32(PATH_ZOOM_TAPS);
+                let i_start = max(0, i32(floor(outer.x * taps - phase)));
+                let i_end = min(PATH_ZOOM_TAPS - 1, i32(ceil(outer.y * taps - phase)));
+                for (var i = i_start; i <= i_end; i = i + 1) {
+                    let t = (f32(i) + phase) / taps;
+                    let mask = screen_bounds_mask(p + ray_px * t);
+                    if (mask > 0.0) {
+                        color += own_path_blurred(
+                            input.uv + ray_uv * t,
+                            velocity_uv,
+                            own_moving,
+                            own_phase,
+                            duv_dx,
+                            duv_dy,
+                        ) * mask;
+                    }
+                }
+                color /= taps;
             }
-            color /= f32(PATH_ZOOM_TAPS);
         }
     }
 

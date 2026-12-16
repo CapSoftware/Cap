@@ -2347,4 +2347,465 @@ mod tests {
             1.0
         );
     }
+
+    #[test]
+    fn gpu_cursor_main_and_preview_shaders_match_brute_force_reference() {
+        let instance = wgpu::Instance::default();
+        let Some(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            }))
+            .ok()
+        else {
+            eprintln!("skipping cursor GPU shader test: no wgpu adapter available");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("cursor-shader-test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: Default::default(),
+                trace: wgpu::Trace::Off,
+            }))
+        else {
+            eprintln!("skipping cursor GPU shader test: failed to request wgpu device");
+            return;
+        };
+
+        let main_statics = Statics::new(&device, false);
+        let preview_statics = Statics::new(&device, true);
+        let ref_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Cursor brute-force reference"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/cursor.wgsl"),
+                    r#"
+fn ref_sample(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let c = textureSampleGrad(t_cursor, s_cursor, uv, dx, dy);
+    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    return select(vec4<f32>(0.0), c, inside);
+}
+
+fn ref_own(uv: vec2<f32>, vel: vec2<f32>, kernel: bool, phase: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    if length(vel) < 0.005 {
+        return ref_sample(uv, dx, dy);
+    }
+    if kernel {
+        var acc = vec4<f32>(0.0);
+        for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+            acc += ref_sample(uv + vel * ((f32(i) + phase) / f32(PATH_MOVE_TAPS)), dx, dy);
+        }
+        return acc / f32(PATH_MOVE_TAPS);
+    }
+    var acc = ref_sample(uv, dx, dy) * 2.0;
+    for (var i = 1; i < 20; i = i + 1) {
+        acc += ref_sample(uv + vel * (f32(i) / 20.0), dx, dy);
+    }
+    return acc / 21.0;
+}
+
+@fragment
+fn fs_reference(input: VertexOutput) -> @location(0) vec4<f32> {
+    let dx = dpdx(input.uv);
+    let dy = dpdy(input.uv);
+    let vel = cursor_velocity_uv();
+    let p = input.position.xy;
+    let mode = uniforms.screen_blur.x;
+    let kernel = path_kernel();
+    let phase = interleaved_noise(p);
+    let own_phase = interleaved_noise(p + vec2<f32>(13.0, 5.0));
+    var color = vec4<f32>(0.0);
+    if mode < 0.5 {
+        color = ref_own(input.uv, vel, kernel, own_phase, dx, dy) * screen_bounds_mask(p);
+    } else if mode < 1.5 {
+        let smear = uniforms.screen_blur.yz;
+        if kernel {
+            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
+                let off = smear * ((f32(i) + phase) / f32(PATH_MOVE_TAPS));
+                color += ref_own(input.uv + px_to_sprite_uv(off), vel, true, own_phase, dx, dy) * screen_bounds_mask(p + off);
+            }
+            color /= f32(PATH_MOVE_TAPS);
+        } else {
+            color = ref_own(input.uv, vel, false, own_phase, dx, dy) * screen_bounds_mask(p) * 2.0;
+            for (var i = 1; i < 20; i = i + 1) {
+                let off = smear * (f32(i) / 20.0);
+                color += ref_own(input.uv + px_to_sprite_uv(off), vel, false, own_phase, dx, dy) * screen_bounds_mask(p + off);
+            }
+            color /= 21.0;
+        }
+    } else {
+        let card = uniforms.screen_card;
+        let card_size = max(card.zw, vec2<f32>(1.0));
+        let dir = uniforms.screen_blur.yz - (p - card.xy) / card_size;
+        let dist = length(dir);
+        let amount = min(abs(uniforms.screen_blur.w), 1.0);
+        let ray_sign = select(1.0, -1.0, uniforms.screen_blur.w < 0.0);
+        if dist < 1e-4 || amount < 1e-4 {
+            color = ref_own(input.uv, vel, kernel, own_phase, dx, dy) * screen_bounds_mask(p);
+        } else {
+            let ray = dir / dist * min(dist * amount, MAX_ZOOM_RAY_UV) * card_size * ray_sign;
+            if kernel {
+                for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
+                    let off = ray * ((f32(i) + phase) / f32(PATH_ZOOM_TAPS));
+                    color += ref_own(input.uv + px_to_sprite_uv(off), vel, true, own_phase, dx, dy) * screen_bounds_mask(p + off);
+                }
+                color /= f32(PATH_ZOOM_TAPS);
+            } else {
+                var wsum = 0.0;
+                for (var i = 0; i < 13; i = i + 1) {
+                    let t = (f32(i) + phase) / 13.0;
+                    let w = 4.0 * (t - t * t);
+                    let off = ray * t;
+                    color += ref_own(input.uv + px_to_sprite_uv(off), vel, false, own_phase, dx, dy) * screen_bounds_mask(p + off) * w;
+                    wsum += w;
+                }
+                color /= max(wsum, 1e-4);
+            }
+        }
+    }
+    return apply_color_grade(color * uniforms.motion_vector_strength.w, p);
+}
+"#
+                )
+                .into(),
+            ),
+        });
+        let ref_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Cursor Reference Pipeline"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &[&main_statics.bind_group_layout],
+                    push_constant_ranges: &[],
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &ref_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ref_shader,
+                entry_point: Some("fs_reference"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let arrow = cap_cursor_info::CursorShapeMacOS::Arrow
+            .resolve()
+            .expect("macOS arrow asset should resolve");
+        let rasterized = rasterize_svg_cursor(arrow.raw).expect("macOS arrow SVG should rasterize");
+        let mips = premultiplied_rgba_mip_chain(&rasterized.rgba, rasterized.dimensions);
+        let cursor_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: rasterized.dimensions.0,
+                height: rasterized.dimensions.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (mip_level, level) in mips.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &cursor_tex,
+                    mip_level: mip_level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &level.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * level.dimensions.0),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: level.dimensions.0,
+                    height: level.dimensions.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        let main_bg = main_statics.create_bind_group(&device, &cursor_tex);
+        let preview_bg = preview_statics.create_bind_group(&device, &cursor_tex);
+
+        let (w, h) = (320u32, 240u32);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&Default::default());
+        let padded_bpr = (w * 4).div_ceil(256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(padded_bpr) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let render = |ubuf: &wgpu::Buffer,
+                      pipe: &wgpu::RenderPipeline,
+                      bg: &wgpu::BindGroup,
+                      u: &CursorUniforms| {
+            queue.write_buffer(ubuf, 0, bytemuck::bytes_of(u));
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..4, 0..1);
+            }
+            enc.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = readback.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            device.poll(wgpu::PollType::wait()).expect("poll");
+            rx.recv().expect("recv").expect("map");
+            let mapped = slice.get_mapped_range();
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            for row in 0..h as usize {
+                let src_off = row * padded_bpr as usize;
+                let dst_off = row * (w * 4) as usize;
+                out[dst_off..dst_off + (w * 4) as usize]
+                    .copy_from_slice(&mapped[src_off..src_off + (w * 4) as usize]);
+            }
+            drop(mapped);
+            readback.unmap();
+            out
+        };
+
+        let base = CursorUniforms {
+            position_size: [140.0, 100.0, 40.0, 56.0],
+            output_size: [w as f32, h as f32, 0.0, 0.0],
+            screen_bounds: [24.0, 20.0, 296.0, 220.0],
+            motion_vector_strength: [0.0, 0.0, 0.0, 1.0],
+            rotation_params: [0.0, 0.12, 0.18, 0.0],
+            color_adjust_a: [0.0; 4],
+            color_adjust_b: [0.0; 4],
+            grain_params: [0.0; 4],
+            screen_blur: [0.0; 4],
+            screen_card: [24.0, 20.0, 272.0, 200.0],
+            screen_reach: [0.0; 4],
+        };
+
+        let cases = [
+            ("still", base),
+            (
+                "flick-horizontal-unrotated",
+                CursorUniforms {
+                    motion_vector_strength: [64.0, 0.0, 1.0, 1.0],
+                    rotation_params: [0.0; 4],
+                    ..base
+                },
+            ),
+            (
+                "flick-legacy",
+                CursorUniforms {
+                    motion_vector_strength: [64.0, 42.0, 1.0, 1.0],
+                    ..base
+                },
+            ),
+            (
+                "flick-path",
+                CursorUniforms {
+                    motion_vector_strength: [64.0, 42.0, 1.0, 1.0],
+                    screen_reach: [0.0, 1.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "pan+still-legacy",
+                CursorUniforms {
+                    screen_blur: [1.0, -48.0, 32.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "pan+still-path",
+                CursorUniforms {
+                    screen_blur: [1.0, -48.0, 32.0, 0.0],
+                    screen_reach: [0.0, 1.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "pan+flick-legacy",
+                CursorUniforms {
+                    motion_vector_strength: [56.0, -34.0, 1.0, 1.0],
+                    screen_blur: [1.0, -48.0, 32.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "pan+flick-path",
+                CursorUniforms {
+                    motion_vector_strength: [56.0, -34.0, 1.0, 1.0],
+                    screen_blur: [1.0, -48.0, 32.0, 0.0],
+                    screen_reach: [0.0, 1.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "zoom+still-legacy",
+                CursorUniforms {
+                    position_size: [210.0, 140.0, 40.0, 56.0],
+                    screen_blur: [2.0, 0.25, 0.3, -0.35],
+                    screen_reach: [56.0, 0.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "zoom+still-path",
+                CursorUniforms {
+                    position_size: [210.0, 140.0, 40.0, 56.0],
+                    screen_blur: [2.0, 0.25, 0.3, -0.35],
+                    screen_reach: [56.0, 1.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "zoom+flick-path",
+                CursorUniforms {
+                    position_size: [210.0, 140.0, 40.0, 56.0],
+                    motion_vector_strength: [48.0, 32.0, 1.0, 1.0],
+                    screen_blur: [2.0, 0.25, 0.3, -0.35],
+                    screen_reach: [56.0, 1.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "zoom-at-pixel-center",
+                CursorUniforms {
+                    position_size: [140.0, 100.0, 40.0, 56.0],
+                    screen_blur: [2.0, (160.5 - 24.0) / 272.0, (120.5 - 20.0) / 200.0, 0.4],
+                    screen_reach: [48.0, 0.0, 0.0, 0.0],
+                    ..base
+                },
+            ),
+            (
+                "zoom-tiny-amount",
+                CursorUniforms {
+                    screen_blur: [2.0, 0.25, 0.3, 1.0e-5],
+                    ..base
+                },
+            ),
+            (
+                "edge-clipped-graded",
+                CursorUniforms {
+                    position_size: [18.0, 100.0, 40.0, 56.0],
+                    motion_vector_strength: [-40.0, 20.0, 1.0, 0.85],
+                    screen_blur: [1.0, 36.0, -18.0, 0.0],
+                    screen_reach: [0.0, 1.0, 0.0, 0.0],
+                    color_adjust_a: [0.2, 0.15, 0.1, 0.05],
+                    color_adjust_b: [0.05, 0.1, 0.1, 0.2],
+                    grain_params: [0.15, 3.0, 1.0, 0.0],
+                    ..base
+                },
+            ),
+        ];
+
+        for (name, u) in cases {
+            let ref_px = render(&main_statics.uniform_buffer, &ref_pipeline, &main_bg, &u);
+            let main_px = render(
+                &main_statics.uniform_buffer,
+                &main_statics.render_pipeline,
+                &main_bg,
+                &u,
+            );
+            let preview_px = render(
+                &preview_statics.uniform_buffer,
+                &preview_statics.render_pipeline,
+                &preview_bg,
+                &u,
+            );
+            let main_diff = ref_px
+                .iter()
+                .zip(main_px.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            let preview_diff = ref_px
+                .iter()
+                .zip(preview_px.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                main_diff <= 1,
+                "{name}: fs_main vs brute-force reference max diff {main_diff} exceeded 1"
+            );
+            assert!(
+                preview_diff <= 1,
+                "{name}: fs_preview vs brute-force reference max diff {preview_diff} exceeded 1"
+            );
+            assert!(
+                main_px.chunks_exact(4).any(|px| px[3] > 0),
+                "{name}: rendered cursor frame was empty"
+            );
+        }
+    }
 }
