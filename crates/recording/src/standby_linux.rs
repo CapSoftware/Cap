@@ -939,6 +939,8 @@ fn helper_main() -> anyhow::Result<()> {
         generation: 0,
         no_slot: 0,
         kept_frames: 0,
+        activated_at: None,
+        kept_newest: None,
     };
     helper.send(&HelperMessage::Heartbeat)?;
     let result = helper.run(&events, &stop);
@@ -962,6 +964,13 @@ struct HelperLoop<'a> {
     generation: u32,
     no_slot: u64,
     kept_frames: u64,
+    activated_at: Option<u64>,
+    kept_newest: Option<u64>,
+}
+
+fn trace_promotions() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("CAP_TRACE_PROMOTIONS").is_some())
 }
 
 impl HelperLoop<'_> {
@@ -1050,11 +1059,23 @@ impl HelperLoop<'_> {
         // The first frame sets up the ring and says Ready.
         self.ring_for(&frame.inner)?;
         if self.active {
+            if let Some(activated) = self.activated_at.take()
+                && trace_promotions()
+            {
+                let now = mono_now_ns();
+                eprintln!(
+                    "Cap capture helper {}: first live frame {:.1} ms after activation, captured {:.1} ms before it",
+                    std::process::id(),
+                    now.saturating_sub(activated) as f64 / 1e6,
+                    now.saturating_sub(timestamp_ns) as f64 / 1e6
+                );
+            }
             return self.send_frame(timestamp_ns, &frame.inner);
         }
         // The standby keeps its newest frames as captured and copies them
         // into shared memory only if it is promoted.
         drop(self.kept.push(timestamp_ns, frame.inner));
+        self.kept_newest = Some(timestamp_ns);
         // Lets the recording see a frozen active helper. A new stream's first
         // frame is the picture the compositor sends on connect, not a screen
         // change, so on a still screen it would look like the active froze:
@@ -1089,11 +1110,32 @@ impl HelperLoop<'_> {
     }
 
     fn activate(&mut self, after_ns: Option<u64>) -> anyhow::Result<()> {
+        let received = mono_now_ns();
         self.active = true;
         self.active_flag.store(true, Ordering::Release);
+        self.activated_at = Some(received);
+        let kept = self.kept.len();
+        let newest = self.kept_newest.filter(|_| kept > 0);
         let (send, _older) = self.kept.drain_after(after_ns);
+        let sent = send.len();
         for (timestamp_ns, frame) in send {
             self.send_frame(timestamp_ns, &frame)?;
+        }
+        if trace_promotions() {
+            let ms = |ns: u64| ns as f64 / 1e6;
+            eprintln!(
+                "Cap capture helper {}: activated at {received}, kept {kept} sent {sent}, newest kept {} ms before, after {} ms before, flush {:.1} ms",
+                std::process::id(),
+                newest.map_or("none".into(), |n| format!(
+                    "{:.1}",
+                    ms(received.saturating_sub(n))
+                )),
+                after_ns.map_or("none".into(), |n| format!(
+                    "{:.1}",
+                    ms(received.saturating_sub(n))
+                )),
+                ms(mono_now_ns().saturating_sub(received))
+            );
         }
         Ok(())
     }
@@ -1201,13 +1243,28 @@ struct Link {
     arrived_ns: AtomicU64,
     /// The newest frame (active) or kept frame (standby) that arrived.
     newest_ns: AtomicU64,
+    /// When the recording last activated this helper, and when its first
+    /// frame after that arrived (monotonic ns, 0 = not yet).
+    activated_ns: AtomicU64,
+    first_frame_ns: AtomicU64,
 }
 
 impl Link {
     fn arrived(&self, message: &HelperMessage) {
         self.arrived_ns.store(mono_now_ns(), Ordering::Release);
         match message {
-            HelperMessage::Frame { timestamp_ns, .. } | HelperMessage::Latest { timestamp_ns } => {
+            HelperMessage::Frame { timestamp_ns, .. } => {
+                self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
+                if self.activated_ns.load(Ordering::Acquire) > 0 {
+                    let _ = self.first_frame_ns.compare_exchange(
+                        0,
+                        mono_now_ns(),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+            }
+            HelperMessage::Latest { timestamp_ns } => {
                 self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
             }
             _ => {}
@@ -1370,6 +1427,8 @@ const SPARE_WAIT: Duration = Duration::from_secs(10);
 /// How long after a helper process exits its closed socket may still be on
 /// the way.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
+/// A draining helper that sends nothing for this long is stopped.
+const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
 const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
 /// How long a recording may go without any capture helper before it fails.
@@ -1506,6 +1565,8 @@ impl Protected {
             writer: Mutex::new(Some(ours.try_clone()?)),
             held: AtomicUsize::new(0),
             arrived_ns: AtomicU64::new(0),
+            activated_ns: AtomicU64::new(0),
+            first_frame_ns: AtomicU64::new(0),
             newest_ns: AtomicU64::new(0),
         });
         {
@@ -1572,10 +1633,13 @@ impl Protected {
     }
 
     fn activate(&self, helper: &Helper, after_ns: Option<u64>) {
+        helper.link.first_frame_ns.store(0, Ordering::Release);
+        let at = mono_now_ns();
+        helper.link.activated_ns.store(at, Ordering::Release);
         self.active_id.store(helper.link.id, Ordering::Release);
         helper.link.send(&PipelineMessage::Activate { after_ns });
         tracing::info!(
-            "Capture helper {} active, pid {}",
+            "Capture helper {} active, pid {}, at {at}",
             helper.link.id,
             helper.pid()
         );
@@ -1654,6 +1718,10 @@ pub(crate) fn run(
         }
     };
     let mut pending: Option<PendingSwitch> = None;
+    // Make-before-break: after a stall switch the old active keeps feeding
+    // the Gate until the new active's first frame arrives, so a switch away
+    // from a helper that was only slow loses nothing.
+    let mut draining: Option<Helper> = None;
     // Stall switches happen while the old active still runs (a busy machine
     // can delay a live helper past the rule): they are rate-limited instead
     // of spending the replacement budget.
@@ -1670,10 +1738,13 @@ pub(crate) fn run(
         let now = Instant::now();
         let mut lost_active: Option<&'static str> = None;
         let mut lost_standby = false;
+        // The new active delivered (handover) or the old one gave out.
+        let mut handover = false;
+        let mut drain_over = false;
         match event {
             Ok(Event::Ring(id, fd)) => {
                 let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
-                let helper = [active.as_mut(), standby.as_mut()]
+                let helper = [active.as_mut(), standby.as_mut(), draining.as_mut()]
                     .into_iter()
                     .flatten()
                     .find(|helper| helper.link.id == id);
@@ -1695,7 +1766,8 @@ pub(crate) fn run(
             }
             Ok(Event::Message(id, message)) => {
                 let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
-                let helper = [active.as_mut(), standby.as_mut()]
+                let is_draining = draining.as_ref().is_some_and(|helper| helper.link.id == id);
+                let helper = [active.as_mut(), standby.as_mut(), draining.as_mut()]
                     .into_iter()
                     .flatten()
                     .find(|helper| helper.link.id == id);
@@ -1719,9 +1791,12 @@ pub(crate) fn run(
                     } => {
                         helper.link.held.fetch_add(1, Ordering::AcqRel);
                         let link = helper.link.clone();
-                        if !is_active || !protected.gate.accept(timestamp_ns) {
+                        if !(is_active || is_draining) || !protected.gate.accept(timestamp_ns) {
                             link.release(slot);
                             continue;
+                        }
+                        if is_active {
+                            handover = true;
                         }
                         let (generation, index) = split_slot(slot);
                         let Some(view) = helper.rings.get(&generation) else {
@@ -1747,18 +1822,23 @@ pub(crate) fn run(
                                 }
                             }
                         };
-                        if let Some(switch) = pending.take() {
+                        if is_active && let Some(switch) = pending.take() {
                             let gap_ms = switch
                                 .last_ns
                                 .map(|last| timestamp_ns.saturating_sub(last) as f64 / 1e6);
                             if let Some(gap_ms) = gap_ms {
                                 protected.stats.gaps_ms.push(gap_ms);
                             }
+                            let activated = helper.link.activated_ns.load(Ordering::Acquire);
+                            let arrived = helper.link.first_frame_ns.load(Ordering::Acquire);
+                            let arrived_ms = (activated > 0 && arrived >= activated)
+                                .then(|| (arrived - activated) as f64 / 1e6);
                             tracing::info!(
-                                "Capture helper switch ({}): frame gap {} ms, first frame {:.1} ms after the loss",
+                                "Capture helper switch ({}): frame gap {} ms, first frame {:.1} ms after the loss, arrived {} ms after activation",
                                 switch.kind,
                                 gap_ms.map_or("unknown".to_string(), |gap| format!("{gap:.1}")),
-                                switch.lost_at.elapsed().as_secs_f64() * 1e3
+                                switch.lost_at.elapsed().as_secs_f64() * 1e3,
+                                arrived_ms.map_or("unknown".to_string(), |ms| format!("{ms:.1}"))
                             );
                         }
                         protected.stats.forwarded += 1;
@@ -1775,6 +1855,9 @@ pub(crate) fn run(
                             }
                             StallSendOutcome::Disconnected => break Ok(()),
                         }
+                    }
+                    HelperMessage::Failed(_) | HelperMessage::Ended if is_draining => {
+                        drain_over = true;
                     }
                     HelperMessage::Failed(error) => {
                         if is_active {
@@ -1796,7 +1879,11 @@ pub(crate) fn run(
                 }
             }
             Ok(Event::Closed(id)) => {
-                if active.as_ref().is_some_and(|helper| helper.link.id == id) {
+                if draining.as_ref().is_some_and(|helper| helper.link.id == id) {
+                    if let Some(old) = draining.take() {
+                        protected.retire(old);
+                    }
+                } else if active.as_ref().is_some_and(|helper| helper.link.id == id) {
                     lost_active = Some("exited");
                 } else if standby.as_ref().is_some_and(|helper| helper.link.id == id) {
                     lost_standby = true;
@@ -1808,12 +1895,27 @@ pub(crate) fn run(
 
         // Silence counts from when messages arrived, not from when this
         // loop got to them.
-        for helper in [active.as_mut(), standby.as_mut()].into_iter().flatten() {
+        for helper in [active.as_mut(), standby.as_mut(), draining.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             let arrived = helper.link.arrived_ns.load(Ordering::Acquire);
             if arrived > 0 {
                 helper.dog.seen(ns_to_instant(arrived));
                 helper.spoke = true;
             }
+        }
+        if (handover
+            || drain_over
+            || draining
+                .as_ref()
+                .is_some_and(|old| old.dog.silent_for(now) >= DRAIN_LIMIT))
+            && let Some(old) = draining.take()
+        {
+            if handover {
+                tracing::info!("Capture helper {} handed over", old.link.id);
+            }
+            protected.retire(old);
         }
         let unhealthy = |helper: &mut Helper| -> Option<&'static str> {
             // A helper that exits says why first; its socket closing (Closed)
@@ -1898,8 +2000,14 @@ pub(crate) fn run(
                 lost.link.id,
                 lost.pid()
             );
-            protected.retire(lost);
             let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            if kind == "stalled" && standby_ready {
+                if let Some(old) = draining.replace(lost) {
+                    protected.retire(old);
+                }
+            } else {
+                protected.retire(lost);
+            }
             let decision = if kind == "stalled" && standby_ready {
                 last_stall_switch = Some(now);
                 protected.stats.stall_switches += 1;
@@ -2024,7 +2132,10 @@ pub(crate) fn run(
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    for helper in [active.take(), standby.take()].into_iter().flatten() {
+    for helper in [active.take(), standby.take(), draining.take()]
+        .into_iter()
+        .flatten()
+    {
         protected.retire(helper);
     }
     for mut child in protected.dead.drain(..) {
@@ -2101,6 +2212,8 @@ mod tests {
                 writer: Mutex::new(None),
                 held: AtomicUsize::new(1),
                 arrived_ns: AtomicU64::new(0),
+                activated_ns: AtomicU64::new(0),
+                first_frame_ns: AtomicU64::new(0),
                 newest_ns: AtomicU64::new(0),
             });
             let wrapped = view
