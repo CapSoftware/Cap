@@ -21,7 +21,7 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def draw_windows():
+def draw_windows(marker):
     import tkinter as tk
     from ctypes import wintypes
 
@@ -53,7 +53,9 @@ def draw_windows():
     )
     ready = False
     while True:
-        target.configure(background=("#00c0ff", "#00ffff")[int(time.monotonic() * 4) % 2])
+        blue = "d4" if marker and marker.exists() else "ff"
+        green = ("c0", "ff")[int(time.monotonic() * 4) % 2]
+        target.configure(background=f"#00{green}{blue}")
         target.update()
         require(user.GetForegroundWindow() != target_id, "The covered target took focus")
         for fx, fy in [(0.25, 0.25), (0.75, 0.75), (0.5, 0.5)]:
@@ -69,8 +71,11 @@ def draw_windows():
 
 
 @contextmanager
-def windows():
-    child = subprocess.Popen([sys.executable, __file__, "--fixture"], stdout=subprocess.PIPE)
+def windows(marker):
+    command = [sys.executable, __file__, "--fixture"]
+    if marker:
+        command.append(str(marker))
+    child = subprocess.Popen(command, stdout=subprocess.PIPE)
     try:
         ready = child.stdout.readline()
         require(
@@ -179,8 +184,9 @@ def check_pixels(path, red=False, animated=False):
         require(max(greens) - min(greens) > 30, "Covered-window recording froze")
 
 
-def record(studio, directory, project):
-    with windows() as (monitor, (target, cover)):
+def record(studio, directory, project, cli, mode):
+    marker = directory / "after" if mode else None
+    with windows(marker) as (monitor, (target, cover)):
         found = studio.call("targets", kind="windows")["targets"]
         by_id = {item["id"]: item for item in found}
         for handle, title in [(target, TARGET), (cover, COVER)]:
@@ -193,13 +199,14 @@ def record(studio, directory, project):
             studio.call("screenshot", window=handle, image=image)
             check_pixels(image, red=handle == cover)
         require(monitor.poll() is None, "Lost synthetic windows before recording")
+        duration = 30 if mode else 12
         start_time = time.monotonic()
         started = studio.call(
-            "record_start", window=target, project=project, duration_seconds=12, fps=30
+            "record_start", window=target, project=project, duration_seconds=duration, fps=30
         )
         start_elapsed = time.monotonic() - start_time
         recording_id = started["recordingId"]
-        print(f"Detached start returned in {start_elapsed:.2f}s for a 12s recording")
+        print(f"Detached start returned in {start_elapsed:.2f}s for a {duration}s recording")
         try:
             sessions = studio.call("record_status")["sessions"]
             current = next((s for s in sessions if s["recordingId"] == recording_id), None)
@@ -207,7 +214,12 @@ def record(studio, directory, project):
                 current and current["alive"] and current["status"] == "recording",
                 f"Recording was not live after start returned in {start_elapsed:.2f}s: {current}",
             )
-            time.sleep(3)
+            if mode:
+                from windows_writer import exercise
+
+                measured = exercise(cli, current, marker, mode)
+            else:
+                time.sleep(3)
         finally:
             stopped = studio.call("record_stop", recording_id=recording_id)
         require(stopped["recordingMetaExists"], "Missing recording metadata")
@@ -216,6 +228,12 @@ def record(studio, directory, project):
             all(s["recordingId"] != recording_id for s in sessions),
             "Stopped session was not collected",
         )
+
+    if mode:
+        from windows_writer import verify
+
+        (source,) = Path(project).rglob("display.mp4")
+        verify(source, rgb, measured)
 
 
 def edit_and_export(studio, directory, project):
@@ -327,7 +345,10 @@ def reject_damaged_previews(studio, directory):
     print("Both decoders rejected damaged footage without returning an image.")
 
 
-def main(cli):
+def main(cli, mode=None):
+    if mode:
+        require(mode in ("ordinary", "protected", "crash", "stall"), "Unknown writer test")
+        os.environ["CAP_OUT_OF_PROCESS_MUXER"] = "0" if mode == "ordinary" else "1"
     with tempfile.TemporaryDirectory(prefix="cap-studio-") as scratch, Studio(cli) as studio:
         directory = Path(scratch)
         project = str(directory / "Covered window.cap")
@@ -340,20 +361,21 @@ def main(cli):
             },
         )
         studio.send("notifications/initialized", {}, notification=True)
-        record(studio, directory, project)
+        record(studio, directory, project, cli, mode)
         (source,) = Path(project).rglob("display.mp4")
         for filename in ("cursor.json", "keyboard.bin", "keyboard.json"):
             require(
                 not any(Path(project).rglob(filename)), f"Unexpected global input track: {filename}"
             )
         check_pixels(source, animated=True)
-        edit_and_export(studio, directory, project)
-        reject_damaged_previews(studio, directory)
+        if not mode or mode in ("crash", "stall"):
+            edit_and_export(studio, directory, project)
+            reject_damaged_previews(studio, directory)
 
 
 if __name__ == "__main__":
     require(sys.platform == "win32", "This fixture requires a Windows desktop")
     if sys.argv[1] == "--fixture":
-        draw_windows()
+        draw_windows(Path(sys.argv[2]) if len(sys.argv) > 2 else None)
     else:
-        main(Path(sys.argv[1]).resolve(strict=True))
+        main(Path(sys.argv[1]).resolve(strict=True), *sys.argv[2:])

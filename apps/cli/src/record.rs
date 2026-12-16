@@ -197,6 +197,10 @@ impl RecordParams {
         let mut defaults = cap_recording::RecordingDefaults::default();
         defaults.capture_keyboard_events &= !self.window_only && !self.no_keyboard;
         defaults.custom_cursor_capture &= !self.window_only;
+        #[cfg(windows)]
+        {
+            defaults.out_of_process_muxer = cap_recording::oop_muxer::feature_enabled();
+        }
         defaults
     }
 }
