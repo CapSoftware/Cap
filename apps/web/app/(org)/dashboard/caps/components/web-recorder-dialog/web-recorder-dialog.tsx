@@ -9,19 +9,37 @@ import {
 } from "@cap/ui";
 import { AnimatePresence, motion } from "framer-motion";
 import { MonitorIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import {
+	type ReactElement,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
+import { trackEvent } from "@/app/utils/analytics";
 import { useDashboardContext } from "../../../Contexts";
 import {
 	CameraPreviewWindow,
 	type CameraPreviewWindowHandle,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
+import {
+	checkoutNeedsNewTab,
+	shouldOfferCountdownUpgrade,
+	shouldShowLimitUpgradePrompt,
+} from "./free-limit-upgrade";
 import { HowItWorksButton } from "./HowItWorksButton";
 import { HowItWorksPanel } from "./HowItWorksPanel";
 import { InProgressRecordingBar } from "./InProgressRecordingBar";
 import { MicrophoneSelector } from "./MicrophoneSelector";
 import { MicrophoneUnavailablePrompt } from "./MicrophoneUnavailablePrompt";
+import { NoMicrophonePrompt } from "./NoMicrophonePrompt";
+import {
+	rememberNoMicrophoneAnswered,
+	shouldConfirmNoMicrophone,
+} from "./no-microphone-confirm";
 import { RecordingButton } from "./RecordingButton";
 import {
 	type RecordingMode,
@@ -33,6 +51,7 @@ import { SystemAudioToggle } from "./SystemAudioToggle";
 import { useCameraDevices } from "./useCameraDevices";
 import { useDevicePreferences } from "./useDevicePreferences";
 import { useDialogInteractions } from "./useDialogInteractions";
+import { useMediaPermission } from "./useMediaPermission";
 import { useMicrophoneDevices } from "./useMicrophoneDevices";
 import { useWebRecorder } from "./useWebRecorder";
 import {
@@ -40,6 +59,10 @@ import {
 	FREE_PLAN_MAX_RECORDING_MS,
 } from "./web-recorder-constants";
 import { WebRecorderDialogHeader } from "./web-recorder-dialog-header";
+
+const importUpgradeModal = () =>
+	import("@/components/UpgradeModal").then((m) => m.UpgradeModal);
+const UpgradeModal = dynamic(importUpgradeModal, { ssr: false });
 
 const recoveredRecordingTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	dateStyle: "medium",
@@ -56,7 +79,11 @@ const waitForNextFrame = () =>
 		window.requestAnimationFrame(() => resolve());
 	});
 
-export const WebRecorderDialog = () => {
+export const WebRecorderDialog = ({
+	trigger,
+}: {
+	trigger?: ReactElement;
+} = {}) => {
 	const [open, setOpen] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [howItWorksOpen, setHowItWorksOpen] = useState(false);
@@ -64,6 +91,10 @@ export const WebRecorderDialog = () => {
 		useState<RecordingMode>("fullscreen");
 	const [cameraSelectOpen, setCameraSelectOpen] = useState(false);
 	const [micSelectOpen, setMicSelectOpen] = useState(false);
+	const [noMicPromptOpen, setNoMicPromptOpen] = useState(false);
+	const [requestingMic, setRequestingMic] = useState(false);
+	const [limitUpgradeOpen, setLimitUpgradeOpen] = useState(false);
+	const [limitUpgradeMounted, setLimitUpgradeMounted] = useState(false);
 	const dialogContentRef = useRef<HTMLDivElement>(null);
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
@@ -109,6 +140,9 @@ export const WebRecorderDialog = () => {
 	}, [playAudio]);
 
 	const { activeOrganization, user } = useDashboardContext();
+	const limitUpgradeHandlerRef = useRef<
+		((placement: "countdown" | "auto_stop") => void) | null
+	>(null);
 	const organisationId = activeOrganization?.organization.id;
 	const { devices: availableMics, refresh: refreshMics } =
 		useMicrophoneDevices(open);
@@ -121,6 +155,7 @@ export const WebRecorderDialog = () => {
 		selectedMicId,
 		systemAudioEnabled,
 		setSelectedCameraId,
+		isMicExplicitlyOff,
 		handleCameraChange,
 		handleMicChange,
 		handleSystemAudioChange,
@@ -132,6 +167,14 @@ export const WebRecorderDialog = () => {
 	});
 
 	const micEnabled = selectedMicId !== null;
+	const { requestPermission: requestMicPermission } = useMediaPermission(
+		"microphone",
+		open,
+	);
+
+	useEffect(() => {
+		if (micEnabled) setNoMicPromptOpen(false);
+	}, [micEnabled]);
 
 	useEffect(() => {
 		if (
@@ -174,6 +217,9 @@ export const WebRecorderDialog = () => {
 		restartRecording,
 		resetState,
 		dismissRecoveredDownload,
+		isFreePlan,
+		stoppedAtFreeLimit,
+		noteLimitUpgradeOpened,
 	} = useWebRecorder({
 		organisationId,
 		selectedMicId,
@@ -187,7 +233,16 @@ export const WebRecorderDialog = () => {
 		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
+		onFreePlanLimitUpgrade: () => limitUpgradeHandlerRef.current?.("auto_stop"),
 	});
+
+	const openLimitUpgrade = (placement: "countdown" | "auto_stop") => {
+		trackEvent("limit_upgrade_opened", { source: "length_limit", placement });
+		noteLimitUpgradeOpened();
+		setLimitUpgradeMounted(true);
+		setLimitUpgradeOpen(true);
+	};
+	limitUpgradeHandlerRef.current = openLimitUpgrade;
 
 	useEffect(() => {
 		if (
@@ -230,6 +285,7 @@ export const WebRecorderDialog = () => {
 			setRecordingMode("fullscreen");
 			setSettingsOpen(false);
 			setHowItWorksOpen(false);
+			setNoMicPromptOpen(false);
 		}
 		setOpen(next);
 	};
@@ -240,7 +296,7 @@ export const WebRecorderDialog = () => {
 		});
 	};
 
-	const handleStartClick = useCallback(async () => {
+	const beginRecording = useCallback(async () => {
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
@@ -248,6 +304,44 @@ export const WebRecorderDialog = () => {
 
 		await startRecording();
 	}, [recordingMode, startRecording]);
+
+	const handleStartClick = useCallback(async () => {
+		if (
+			shouldConfirmNoMicrophone({
+				micEnabled,
+				micExplicitlyOff: isMicExplicitlyOff(),
+			})
+		) {
+			setNoMicPromptOpen(true);
+			return;
+		}
+
+		await beginRecording();
+	}, [micEnabled, isMicExplicitlyOff, beginRecording]);
+
+	const handleRecordWithoutMicrophone = () => {
+		rememberNoMicrophoneAnswered();
+		setNoMicPromptOpen(false);
+		void beginRecording();
+	};
+
+	const handleTurnOnMicrophone = async () => {
+		setRequestingMic(true);
+		try {
+			if (await requestMicPermission()) {
+				rememberNoMicrophoneAnswered();
+				await refreshMics();
+				setNoMicPromptOpen(false);
+			}
+		} catch (error) {
+			console.error("Microphone permission request failed", error);
+			toast.error(
+				"Unable to access your microphone. Check browser permissions.",
+			);
+		} finally {
+			setRequestingMic(false);
+		}
+	};
 
 	const handleClose = () => {
 		if (!isBusy) {
@@ -269,18 +363,34 @@ export const WebRecorderDialog = () => {
 	const showCameraPreview =
 		selectedCameraId &&
 		(recordingMode !== "camera" || (!isSettingUp && !isBusy));
-	const recordingTimerDisplayMs = user.isPro
-		? durationMs
-		: Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs);
+	const recordingTimerDisplayMs = isFreePlan
+		? Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs)
+		: durationMs;
+	const showLimitUpgradePrompt = shouldShowLimitUpgradePrompt({
+		isFreePlan,
+		stoppedAtFreeLimit,
+		phase,
+	});
+	const offerCountdownUpgrade = shouldOfferCountdownUpgrade({
+		isFreePlan,
+		phase,
+		durationMs,
+	});
 
 	return (
 		<>
 			<Dialog open={open} onOpenChange={handleOpenChange}>
 				<DialogTrigger asChild>
-					<Button variant="blue" size="sm" className="flex items-center gap-2">
-						<MonitorIcon className="size-3.5" />
-						Record in Browser
-					</Button>
+					{trigger ?? (
+						<Button
+							variant="blue"
+							size="sm"
+							className="flex gap-2 items-center px-4 h-9"
+						>
+							<MonitorIcon className="size-3.5" />
+							Record in browser
+						</Button>
+					)}
 				</DialogTrigger>
 				<DialogContent
 					ref={dialogContentRef}
@@ -369,6 +479,12 @@ export const WebRecorderDialog = () => {
 									<MicrophoneUnavailablePrompt
 										onRespond={respondToMicrophoneFailure}
 									/>
+								) : noMicPromptOpen ? (
+									<NoMicrophonePrompt
+										isRequesting={requestingMic}
+										onTurnOnMicrophone={handleTurnOnMicrophone}
+										onRecordWithout={handleRecordWithoutMicrophone}
+									/>
 								) : (
 									<RecordingButton
 										isRecording={isRecording}
@@ -397,6 +513,28 @@ export const WebRecorderDialog = () => {
 											onClick={openCompletedShareUrl}
 										>
 											Open Share Link
+										</Button>
+									</div>
+								)}
+								{showLimitUpgradePrompt && (
+									<div className="rounded-md border border-gray-4 bg-gray-3 px-3 py-3 text-xs text-gray-12">
+										<div className="font-medium">
+											Free recordings stop at{" "}
+											{FREE_PLAN_MAX_RECORDING_MS / 60_000} minutes
+										</div>
+										<div className="mt-1 leading-snug text-gray-11">
+											Cap Pro has no recording limit.
+										</div>
+										<Button
+											variant="dark"
+											size="sm"
+											className="mt-3 w-full"
+											onClick={() => openLimitUpgrade("auto_stop")}
+											onPointerEnter={() => {
+												void importUpgradeModal();
+											}}
+										>
+											Upgrade to Cap Pro
 										</Button>
 									</div>
 								)}
@@ -467,6 +605,19 @@ export const WebRecorderDialog = () => {
 					onResume={resumeRecording}
 					onRestart={restartRecording}
 					isRestarting={isRestarting}
+					onUpgrade={
+						offerCountdownUpgrade
+							? () => openLimitUpgrade("countdown")
+							: undefined
+					}
+				/>
+			)}
+			{limitUpgradeMounted && (
+				<UpgradeModal
+					open={limitUpgradeOpen}
+					onOpenChange={setLimitUpgradeOpen}
+					source="length_limit"
+					checkoutInNewTab={checkoutNeedsNewTab(phase)}
 				/>
 			)}
 			{showCameraPreview && (

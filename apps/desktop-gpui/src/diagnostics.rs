@@ -16,6 +16,10 @@
 //! recording permission), so every entry point here is written to be called
 //! from a background thread and never from the UI one.
 
+pub mod agent_report;
+pub mod frames;
+pub mod snapshot;
+
 use std::{
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
@@ -51,6 +55,8 @@ const KEEP_REPORTS: usize = 5;
 /// window feel endless.
 pub const DEFAULT_DURATION_SECS: u64 = 20;
 
+pub const DURATION_CHOICES_SECS: &[u64] = &[DEFAULT_DURATION_SECS, 40, 60];
+
 /// `CAP_GPUI_SELFTEST_BIN`: an explicit path to the `cap` binary, which wins
 /// over every probe below. The verification harness sets it; nothing else does.
 const SELFTEST_BIN_ENV: &str = "CAP_GPUI_SELFTEST_BIN";
@@ -76,6 +82,9 @@ pub fn logs_dir() -> PathBuf {
     {
         return PathBuf::from(directory);
     }
+    if let Some(profile) = cap_cli_install::app_data_override() {
+        return profile.join("logs");
+    }
     #[cfg(target_os = "macos")]
     {
         dirs::home_dir()
@@ -94,6 +103,15 @@ pub fn logs_dir() -> PathBuf {
 
 pub fn log_tail() -> cap_utils::log_upload::LogBundle {
     cap_utils::log_upload::collect(&logs_dir(), LOG_FILE_PREFIX)
+}
+
+/// What "Upload Logs" sends from Settings > Feedback and the tray alike: the
+/// log tail and a device snapshot. Blocking, so read it off the main thread.
+pub fn log_upload_payload() -> (cap_utils::log_upload::LogBundle, Option<String>) {
+    (
+        log_tail(),
+        serde_json::to_string(&collect_log_diagnostics()).ok(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -619,6 +637,7 @@ fn permissions_snapshot() -> Value {
         "camera": permission_status_str(check.camera),
         "microphone": permission_status_str(check.microphone),
         "accessibility": permission_status_str(check.accessibility),
+        "inputMonitoring": permission_status_str(check.input_monitoring),
     })
 }
 
@@ -651,8 +670,11 @@ fn settings_snapshot() -> Value {
 
     json!({
         "maxFps": settings.max_fps,
+        "maxFpsMatchDisplay": settings.max_fps_match_display,
         "instantModeMaxResolution": settings.instant_mode_max_resolution,
+        "instantModeAutoResolution": settings.instant_mode_auto_resolution,
         "studioRecordingQuality": settings.studio_recording_quality.as_json(),
+        "studioVideoBitrate": settings.studio_video_bitrate(),
         "customCursorCapture": settings.custom_cursor_capture,
         "outOfProcessMuxer": settings.out_of_process_muxer,
         "crashRecoveryRecording": settings.crash_recovery_recording,
@@ -1045,6 +1067,24 @@ mod tests {
                 "--mic"
             ]
         );
+    }
+
+    /// The CLI clamps the sync test's pattern to 14..=120 s
+    /// (`selftest/mod.rs`) and the playback leg to 18..=120 s, so every
+    /// offered duration has to reach the CLI unchanged.
+    #[test]
+    fn every_offered_duration_reaches_the_cli_unclamped() {
+        assert_eq!(DURATION_CHOICES_SECS.first(), Some(&DEFAULT_DURATION_SECS));
+        for seconds in DURATION_CHOICES_SECS {
+            assert!((18..=120).contains(seconds), "{seconds}");
+            let args = sync_test_args(&SyncTestOptions {
+                mode: SyncMode::Both,
+                microphone: false,
+                duration_secs: *seconds,
+            });
+            let at = args.iter().position(|arg| arg == "--duration").unwrap();
+            assert_eq!(args[at + 1], seconds.to_string());
+        }
     }
 
     /// The app never surfaces the recorded project, so every run asks the CLI

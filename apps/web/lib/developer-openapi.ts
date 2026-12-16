@@ -464,6 +464,11 @@ const playbackProperties = {
 		format: "uri",
 		description: "Poster image. Null until ready.",
 	},
+	test: {
+		type: "boolean",
+		description:
+			"True for a video created with a test key. It is free, plays at up to 720p and is deleted 24 hours after it was created.",
+	},
 	takenDown: {
 		type: "boolean",
 		description:
@@ -505,7 +510,7 @@ const videoImportSchema = {
 		errorCode: {
 			type: ["string", "null"],
 			description:
-				"Why the download failed: url_not_allowed, url_unreachable, unsupported_format, too_large, timeout, insufficient_credits, storage_failed or cancelled (the video was deleted). Null otherwise. errorReason on the video says it in words.",
+				"Why the download failed: url_not_allowed, url_unreachable, unsupported_format, too_large, timeout (the host stopped sending), download_timeout (the file did not finish downloading in time), insufficient_credits, storage_failed or cancelled (the video was deleted). Null otherwise. errorReason on the video says it in words.",
 		},
 	},
 };
@@ -614,6 +619,7 @@ export const developerOpenApiSpec = (baseUrl: string) => ({
 			"Use the REST operations (secret `csk_` key, server-side only) to create uploads, list, inspect and delete videos, transcribe audio and video, and read credit usage.",
 			"To upload a video, call createUpload from your server. It creates the video and returns an upload token (`cut_`) for that one video. Send the token from the browser as the Bearer credential of the SDK operations: initiateSdkUpload, presignSdkUploadPart for up to 50 parts at a time, then completeSdkUpload. If the token expires before the upload completes, renewUploadToken returns a new one for the same video and the upload continues with the same uploadId.",
 			"A public `cpk_` key cannot create or upload videos. Only an upload token made with the secret key can.",
+			"Each app also has a free test key (`csk_test_`) that works with no credit. Its videos have `test: true`, are free, are limited to 10 a day per account and two minutes each, play at up to 720p and are deleted 24 hours after they are created. A test key sees only test videos.",
 			`To transcribe a file at a public URL, call createTranscript. To transcribe a file you hold, call createTranscriptUpload, PUT the file to the URL it returns, then call startTranscript. Poll getTranscript every ${DEVELOPER_TRANSCRIPT_POLL_SECONDS} seconds until its status is \`complete\` or \`error\`.`,
 			"",
 			`After completeSdkUpload, poll getDeveloperVideoStatus every ${DEVELOPER_VIDEO_STATUS_POLL_SECONDS} seconds until its status is \`ready\` or \`errored\`. A short video is usually ready on the first check.`,
@@ -739,7 +745,7 @@ export const developerOpenApiSpec = (baseUrl: string) => ({
 			post: {
 				operationId: "importDeveloperVideo",
 				summary: "Import a video from a URL",
-				description: `Creates a video from a file at a public https URL. Cap downloads the file itself, so nothing is uploaded from your side, then encodes it exactly like an upload: poll getDeveloperVideo every ${DEVELOPER_VIDEO_STATUS_POLL_SECONDS} seconds, or wait for the video.ready webhook. Before answering, Cap opens the URL and reads the first bytes, so the usual mistakes come back on this request: a URL that is not public https (400 url_not_allowed), a dead link (422 url_unreachable), a web page, playlist, image or document instead of a video (422 unsupported_format), a file over the ${IMPORT_MAX_BYTES / 1e9} GB limit (413 too_large) and a host that does not answer (422 timeout). The URL must use https on the default port with no username or password, and must point to a public address: private, loopback, link-local and cloud metadata addresses are refused, including when a name resolves to one or redirects to one. Up to ${IMPORT_MAX_REDIRECTS} redirects are followed and each is checked the same way. The download must finish within ${IMPORT_TOTAL_TIMEOUT_MS / 60_000} minutes, and stops if the host sends nothing for ${IMPORT_STALL_TIMEOUT_MS / 1000} seconds. If it fails after this request answered, the video moves to errored with an errorReason that starts "Import failed:". An app can have ${IMPORT_MAX_IN_FLIGHT_PER_APP} imports downloading at once (429 too_many_imports) and one key can start ${IMPORT_MAX_PER_KEY_PER_HOUR} an hour (429 import_rate_limited), both with Retry-After. Billing is the same as an upload: the app's balance must cover the file at its declared size (402), and the video is admitted again on its measured length before it is encoded. For files on your own machine, or larger or slower than this allows, use createUpload. Send an Idempotency-Key so a retried request returns the same video instead of downloading the file twice.`,
+				description: `Creates a video from a file at a public https URL. Cap downloads the file itself, so nothing is uploaded from your side, then encodes it exactly like an upload: poll getDeveloperVideo every ${DEVELOPER_VIDEO_STATUS_POLL_SECONDS} seconds, or wait for the video.ready webhook. Before answering, Cap opens the URL and reads the first bytes, so the usual mistakes come back on this request: a URL that is not public https (400 url_not_allowed), a dead link (422 url_unreachable), a web page, playlist, image or document instead of a video (422 unsupported_format), a file over the ${IMPORT_MAX_BYTES / 1e9} GB limit (413 too_large) and a host that does not answer (422 timeout). The URL must use https on the default port with no username or password, and must point to a public address: private, loopback, link-local and cloud metadata addresses are refused, including when a name resolves to one or redirects to one. Up to ${IMPORT_MAX_REDIRECTS} redirects are followed and each is checked the same way. The whole file must download within ${IMPORT_TOTAL_TIMEOUT_MS / 60_000} minutes, so a 4.7 GB file needs a steady 8 MB/s, and the download stops if the host sends nothing for ${IMPORT_STALL_TIMEOUT_MS / 1000} seconds. If it fails after this request answered, the video moves to errored with an errorReason that starts "Import failed:". A download that runs out of time, or stops without reporting back, ends with import.errorCode download_timeout. An app can have ${IMPORT_MAX_IN_FLIGHT_PER_APP} imports downloading at once (429 too_many_imports) and one key can start ${IMPORT_MAX_PER_KEY_PER_HOUR} an hour (429 import_rate_limited), both with Retry-After. Billing is the same as an upload: the app's balance must cover the file at its declared size (402), and the video is admitted again on its measured length before it is encoded. For files on your own machine, or larger or slower than this allows, use createUpload. Send an Idempotency-Key so a retried request returns the same video instead of downloading the file twice.`,
 				tags: ["Videos"],
 				security: secretAuth,
 				parameters: [importIdempotencyKeyParam],

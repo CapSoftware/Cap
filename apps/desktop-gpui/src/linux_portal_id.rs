@@ -26,6 +26,10 @@ pub fn windows_use_portal_app_id() -> bool {
         && is_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
 }
 
+pub fn is_gnome_session() -> bool {
+    is_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+}
+
 fn is_gnome(current_desktop: &str) -> bool {
     current_desktop
         .split(':')
@@ -86,6 +90,16 @@ pub fn desktop_entry(exec: &Path) -> String {
     )
 }
 
+/// The hidden entry for the self-timer's keys
+/// ([`crate::self_timer_keys::APP_ID`]): the same as Cap's, without
+/// `StartupWMClass`, so the desktop never matches Cap's windows to it.
+pub fn self_timer_entry(exec: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Cap\nIcon=Cap\nExec=env {}\nNoDisplay=true\n",
+        exec_argument(&exec.to_string_lossy())
+    )
+}
+
 /// One quoted `Exec` argument. Inside quotes `"`, `` ` ``, `$` and `\` take a
 /// backslash; the string escape then doubles every backslash, and `%` (a
 /// field code anywhere in the line) becomes `%%`.
@@ -109,13 +123,44 @@ pub enum DesktopEntry {
 
 /// Finds or writes the `.desktop` file for [`PORTAL_APP_ID`].
 pub fn ensure_desktop_entry(user_dir: &Path, dirs: &[PathBuf], exec: &Path) -> DesktopEntry {
-    let file = format!("{PORTAL_APP_ID}.desktop");
+    ensure_entry(PORTAL_APP_ID, &desktop_entry(exec), user_dir, dirs)
+}
+
+/// Finds or writes the `.desktop` file for the self-timer's keys.
+pub fn ensure_self_timer_entry() -> DesktopEntry {
+    let Some((exec, user_dir, dirs)) = entry_place() else {
+        return DesktopEntry::Unavailable;
+    };
+    ensure_entry(
+        crate::self_timer_keys::APP_ID,
+        &self_timer_entry(&exec),
+        &user_dir,
+        &dirs,
+    )
+}
+
+/// Cap's program (the AppImage when it runs as one), where the user's
+/// entries go, and every directory the desktop reads entries from.
+fn entry_place() -> Option<(PathBuf, PathBuf, Vec<PathBuf>)> {
+    let exec = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())?;
+    let (user_dir, dirs) = application_dirs(
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("XDG_DATA_DIRS"),
+        std::env::var_os("HOME"),
+    )?;
+    Some((exec, user_dir, dirs))
+}
+
+fn ensure_entry(id: &str, contents: &str, user_dir: &Path, dirs: &[PathBuf]) -> DesktopEntry {
+    let file = format!("{id}.desktop");
     if dirs.iter().any(|dir| dir.join(&file).is_file()) {
         return DesktopEntry::Found;
     }
     let path = user_dir.join(&file);
     let written =
-        std::fs::create_dir_all(user_dir).and_then(|()| std::fs::write(&path, desktop_entry(exec)));
+        std::fs::create_dir_all(user_dir).and_then(|()| std::fs::write(&path, contents));
     match written {
         Ok(()) => DesktopEntry::Written,
         Err(error) => {
@@ -127,14 +172,14 @@ pub fn ensure_desktop_entry(user_dir: &Path, dirs: &[PathBuf], exec: &Path) -> D
 
 /// The portal can look an entry up before its index has seen the new file and
 /// answer "App info not found". Delays before each retry of a new entry.
-const NEW_ENTRY_RETRY_DELAYS: [Duration; 4] = [
+pub(crate) const NEW_ENTRY_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(50),
     Duration::from_millis(150),
     Duration::from_millis(400),
     Duration::from_millis(1000),
 ];
 
-fn app_info_not_found(error: &str) -> bool {
+pub(crate) fn app_info_not_found(error: &str) -> bool {
     error.contains("App info not found")
 }
 
@@ -154,17 +199,7 @@ pub async fn register() {
         tracing::info!(%id, "portals know Cap from its launcher's unit");
         return;
     }
-    let exec = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok());
-    let Some(exec) = exec else {
-        return;
-    };
-    let Some((user_dir, dirs)) = application_dirs(
-        std::env::var_os("XDG_DATA_HOME"),
-        std::env::var_os("XDG_DATA_DIRS"),
-        std::env::var_os("HOME"),
-    ) else {
+    let Some((exec, user_dir, dirs)) = entry_place() else {
         return;
     };
     let entry = ensure_desktop_entry(&user_dir, &dirs, &exec);
@@ -284,6 +319,28 @@ mod tests {
         // Without a home there is nowhere safe to write.
         assert!(application_dirs(None, None, None).is_none());
         assert!(application_dirs(Some("relative".into()), None, None).is_none());
+    }
+
+    #[test]
+    fn the_self_timer_entry_is_hidden_and_claims_no_windows() {
+        let entry = self_timer_entry(Path::new("/opt/Cap 1%/cap"));
+        assert!(entry.contains("NoDisplay=true"));
+        assert!(!entry.contains("StartupWMClass"));
+        assert_eq!(
+            entry.replace("StartupWMClass=Cap\n", ""),
+            desktop_entry(Path::new("/opt/Cap 1%/cap")).replace("StartupWMClass=Cap\n", "")
+        );
+        let user = tempfile::tempdir().unwrap();
+        let dirs = vec![user.path().to_path_buf()];
+        assert_eq!(
+            ensure_entry("so.cap.Cap.SelfTimer", &entry, user.path(), &dirs),
+            DesktopEntry::Written
+        );
+        assert_eq!(
+            ensure_entry("so.cap.Cap.SelfTimer", &entry, user.path(), &dirs),
+            DesktopEntry::Found
+        );
+        assert!(!user.path().join("so.cap.Cap.desktop").exists());
     }
 
     #[test]

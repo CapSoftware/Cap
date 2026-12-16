@@ -14,6 +14,7 @@ import { setCollectionLogo } from "@/actions/collections/logo";
 import { setSpaceCollectionVisibility } from "@/actions/collections/visibility";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
 import { useDashboardContext } from "../Contexts";
@@ -61,7 +62,10 @@ export const CollectionShareControl = ({
 		setPub(isPublic);
 		setDraft(PublicCollection.resolvePublicPageSettings(settings));
 		toast.error(
-			error instanceof Error ? error.message : "Something went wrong",
+			getClientErrorMessage(
+				error,
+				"Could not save the collection sharing settings.",
+			),
 		);
 	};
 	const onSuccess = () => router.refresh();
@@ -121,7 +125,7 @@ export const CollectionShareControl = ({
 		},
 		onError: (error) =>
 			toast.error(
-				error instanceof Error ? error.message : "Failed to update logo",
+				getClientErrorMessage(error, "Could not update the collection logo."),
 			),
 	});
 
@@ -180,7 +184,7 @@ export const CollectionShareControl = ({
 					<button
 						type="button"
 						onClick={copy}
-						className="group flex gap-2.5 items-center pr-2.5 pl-3 h-10 text-sm rounded-xl border transition-colors border-gray-4 bg-gray-2 hover:bg-gray-3 hover:border-gray-5"
+						className="group flex gap-2 items-center pr-1.5 pl-3.5 h-9 text-sm rounded-full border shadow-[0_1px_2px_rgba(0,0,0,0.05)] transition-colors border-gray-4 bg-gray-1 hover:bg-gray-2 hover:border-gray-5"
 					>
 						<FontAwesomeIcon icon={faGlobe} className="text-blue-9 size-3" />
 						<span className="max-w-[140px] truncate text-gray-11 sm:max-w-[220px]">
@@ -197,12 +201,13 @@ export const CollectionShareControl = ({
 				{canManage && (
 					<Button
 						type="button"
-						variant="gray"
+						variant="secondary"
 						size="sm"
+						className="gap-2 px-4 h-9"
 						disabled={isPending}
 						onClick={() => setOpen(true)}
 					>
-						<FontAwesomeIcon icon={faSliders} className="size-3" />
+						<FontAwesomeIcon icon={faSliders} className="size-3 text-gray-10" />
 						Customize
 					</Button>
 				)}
@@ -215,12 +220,13 @@ export const CollectionShareControl = ({
 		<>
 			<Button
 				type="button"
-				variant="gray"
+				variant="secondary"
 				size="sm"
+				className="gap-2 px-4 h-9"
 				disabled={isPending}
 				onClick={() => setOpen(true)}
 			>
-				<FontAwesomeIcon icon={faGlobe} className="size-3" />
+				<FontAwesomeIcon icon={faGlobe} className="size-3 text-gray-10" />
 				Share
 			</Button>
 			{dialog}

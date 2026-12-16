@@ -302,7 +302,16 @@ const Teams = () => (
 					spaces, and Cap imports each video for the right owner. Bigger
 					libraries run in controlled batches through the Cap CLI or MCP server,
 					or we run the migration with you. We have moved organizations with
-					hundreds of users and tens of thousands of recordings.
+					hundreds of users and tens of thousands of recordings. Team workspaces
+					come with every Cap plan, including Free, and{" "}
+					<Link
+						href="/pricing#pro"
+						className="underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
+					>
+						Cap Pro
+					</Link>{" "}
+					is priced per user, with seats assigned to members of your Cap
+					organization.
 				</p>
 				<div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 					<Link href="/docs/migrating-to-cap" className={BTN_PRIMARY}>

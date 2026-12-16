@@ -7,6 +7,7 @@ import {
 	videos,
 	videoUploads,
 } from "@cap/database/schema";
+import { getCustomThumbnailVersion } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import { Video } from "@cap/web-domain";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
@@ -33,6 +34,7 @@ export type PublicShareVideoCandidate = {
 	width: number | null;
 	height: number | null;
 	duration: number | null;
+	thumbnailVersion?: string | null;
 };
 
 export type PublicShareVideo = Omit<
@@ -42,7 +44,6 @@ export type PublicShareVideo = Omit<
 	| "hasInheritedPassword"
 	| "allowedEmailDomain"
 	| "linkOpenToAnyone"
-	| "isScreenshot"
 	| "hasActiveUpload"
 	| "jobStatus"
 	| "skipProcessing"
@@ -56,8 +57,9 @@ export const isPublicShareVideoCandidateEligible = (
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
 		video.linkOpenToAnyone) &&
-	!video.isScreenshot &&
-	!video.hasActiveUpload &&
+	// Web screenshot uploads never move their upload row past "uploading", and
+	// the share page already ignores that row for screenshots.
+	(!video.hasActiveUpload || video.isScreenshot) &&
 	(video.sourceType !== "MediaConvert" ||
 		video.jobStatus === "COMPLETE" ||
 		video.skipProcessing === true);
@@ -91,6 +93,9 @@ export async function getPublicShareVideo(
 			width: videos.width,
 			height: videos.height,
 			duration: videos.duration,
+			customThumbnailFile: sql<
+				string | null
+			>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.customThumbnail.file'))`,
 		})
 		.from(videos)
 		.innerJoin(
@@ -114,7 +119,8 @@ export async function getPublicShareVideo(
 		.where(and(eq(spaceVideos.videoId, videoId), isNotNull(spaces.password)))
 		.limit(1);
 
-	const { videoSettings, organizationSettings, ...rest } = video;
+	const { videoSettings, organizationSettings, customThumbnailFile, ...rest } =
+		video;
 	const candidate: PublicShareVideoCandidate = {
 		...rest,
 		linkOpenToAnyone: Video.isLinkOpenToAnyone(
@@ -122,6 +128,9 @@ export async function getPublicShareVideo(
 			organizationSettings,
 		),
 		hasInheritedPassword: Boolean(inheritedPassword),
+		thumbnailVersion: getCustomThumbnailVersion({
+			customThumbnail: { file: customThumbnailFile },
+		}),
 	};
 
 	if (!isPublicShareVideoCandidateEligible(candidate)) return null;
@@ -131,9 +140,11 @@ export async function getPublicShareVideo(
 		name: candidate.name,
 		ownerId: candidate.ownerId,
 		ownerName: candidate.ownerName,
+		isScreenshot: candidate.isScreenshot,
 		sourceType: candidate.sourceType,
 		width: candidate.width,
 		height: candidate.height,
 		duration: candidate.duration,
+		thumbnailVersion: candidate.thumbnailVersion,
 	};
 }

@@ -84,6 +84,21 @@ export function parseDeliveryRecord(
 		rangeStart !== null && rangeEnd !== null && rangeEnd >= rangeStart
 			? rangeEnd - rangeStart + 1
 			: null;
+	// CloudFront marks a transfer "Error" when the connection ends early, which
+	// also happens after the whole body was sent (a client that closes as soon
+	// as it has read the range). Only a body shorter than expected is abandoned.
+	// sc-bytes includes the response headers, so a body short by less than the
+	// header size still reads as complete; that difference is negligible. With
+	// no known length the line stays abandoned, the conservative side. The
+	// expected body never exceeds the content length, so a range that runs past
+	// the end of the object cannot make a complete transfer look short.
+	const expectedBody =
+		rangeLength !== null && contentLength !== null
+			? Math.min(rangeLength, contentLength)
+			: (rangeLength ?? contentLength);
+	const abandoned =
+		field(record, "x-edge-result-type") === "Error" &&
+		(expectedBody === null || bytes < expectedBody);
 	return {
 		day,
 		appId,
@@ -92,7 +107,7 @@ export function parseDeliveryRecord(
 		key,
 		rangeStart: rangeStart ?? 0,
 		bytes,
-		abandoned: field(record, "x-edge-result-type") === "Error",
+		abandoned,
 		bodyBytes: Math.min(
 			bytes,
 			contentLength ?? Number.POSITIVE_INFINITY,
@@ -198,10 +213,12 @@ export interface DeliveryVideo {
 	maxResolutionTier: DeveloperVideoResolutionTier;
 	renditions: { name: string; width: number; height: number; bytes: number }[];
 	mp4Bytes: number | null;
+	test?: boolean;
 }
 
 export function readDeliveryVideo(row: {
 	appId: string;
+	test?: boolean;
 	duration: number | null;
 	width: number | null;
 	height: number | null;
@@ -233,6 +250,7 @@ export function readDeliveryVideo(row: {
 		maxResolutionTier: row.maxResolutionTier,
 		renditions,
 		mp4Bytes: typeof mp4Bytes === "number" ? mp4Bytes : null,
+		...(row.test ? { test: true } : {}),
 	};
 }
 
@@ -536,6 +554,8 @@ export async function meterDeliveryLog(
 		lines += 1;
 		const request = parseDeliveryLine(line);
 		if (!request) return;
+		// Test videos are free to watch, so their requests are never metered.
+		if ((await resolver.video(request))?.test) return;
 		if (request.abandoned) {
 			const tier = await abandonedTier(request, resolver);
 			if (tier) tally.abandon(request, tier);
