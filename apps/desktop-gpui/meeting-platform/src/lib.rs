@@ -4,6 +4,11 @@ pub mod resample;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+#[path = "../../../../crates/recording/src/sources/screen_capture/linux/pactl_subscribe.rs"]
+mod pactl_subscribe;
+#[cfg(target_os = "linux")]
+pub use pactl_subscribe::spawn as spawn_pactl_subscribe;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -25,6 +30,10 @@ pub use macos::system_tap::{
 pub use macos::tcc::{
     AudioCapturePermission, audio_capture_permission, request_audio_capture_permission,
 };
+
+/// The name of the device a note's computer audio is read through on macOS.
+/// The app that made it finds it among its own inputs while it exists.
+pub const CAPTURE_DEVICE_NAME: &str = "Cap meeting audio";
 
 /// A screen-reader-free capture whose activation did not complete in time, or
 /// whose earlier activations are still held: the audio system is stuck there.
@@ -59,6 +68,8 @@ pub use windows::follow::{CallOutputWatch, EndpointLoopback, FOLLOW_HELD, join_m
 pub use windows::reader::{ReaderFreeLoopback, running_reader};
 #[cfg(windows)]
 pub use windows::uia::probe_browser;
+#[cfg(target_os = "linux")]
+pub use linux::browser_probe::{accessibility_bus_enabled, probe_browser};
 
 /// Only macOS puts reading other apps behind a permission; elsewhere there is
 /// nothing to grant, so no hint asks for one.
@@ -67,7 +78,7 @@ pub fn accessibility_trusted() -> bool {
     true
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn probe_browser(_pid: u32) -> BrowserProbe {
     BrowserProbe::default()
 }

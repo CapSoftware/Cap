@@ -29,6 +29,7 @@ import { toCameraDevices, toMicrophoneDevices } from "../shared/devices";
 import { isOffscreenRequest } from "../shared/messages";
 import {
 	loadAuth,
+	loadCompletedSpoolIds,
 	loadFailedRecordings,
 	loadLiveRecordingManifests,
 	loadSettings,
@@ -37,6 +38,7 @@ import {
 	removeLiveRecordingManifest,
 	saveFailedRecordings,
 	saveLiveRecordingManifest,
+	setSpoolCleanupPending,
 	upsertFailedRecording,
 } from "../shared/storage";
 import type {
@@ -249,6 +251,7 @@ const runStartCountdown = async (request: StartRecordingRequest) => {
 			tabId: request.tabId,
 			seconds,
 			durationMs,
+			endsAt: Date.now() + durationMs,
 		} satisfies ServiceWorkerRequest,
 		() => {
 			void chrome.runtime.lastError;
@@ -740,6 +743,28 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 	await recording.playbackAudioContext?.close().catch(() => undefined);
 };
 
+const retryCompletedSpoolCleanup = async (sessionId: string) => {
+	await deleteRecoveredRecordingSpool(sessionId);
+	await setSpoolCleanupPending(sessionId, false);
+};
+
+const cleanupUploadedRecording = async (
+	sessionId: string,
+	spool?: RecordingSpool,
+) => {
+	try {
+		if (spool) await spool.dispose();
+		else await deleteRecoveredRecordingSpool(sessionId);
+	} catch {
+		// A successful upload can outlive an IndexedDB outage. Keep its
+		// session out of crash recovery until the bytes can be deleted.
+		await setSpoolCleanupPending(sessionId, true).catch(() => undefined);
+		await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
+	}
+	await removeFailedRecording(sessionId).catch(() => undefined);
+	await removeLiveRecordingManifest(sessionId).catch(() => undefined);
+};
+
 // Reconcile the IndexedDB recording spool with the failed-recording metadata
 // whenever this document starts: drop metadata whose bytes are gone, record
 // spools stranded by a crash so they stay recoverable from the upload page,
@@ -748,10 +773,11 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 // inventory would re-read gigabytes of IndexedDB on each recorder spin-up.
 const sweepOrphanedRecordingSpools = async () => {
 	try {
-		const [sessions, failed, manifests] = await Promise.all([
+		const [sessions, failed, manifests, completed] = await Promise.all([
 			listRecordingSpoolSessions(),
 			loadFailedRecordings(),
 			loadLiveRecordingManifests(),
+			loadCompletedSpoolIds(),
 		]);
 		const now = Date.now();
 		const knownSessions = new Set(failed.map((entry) => entry.sessionId));
@@ -761,7 +787,11 @@ const sweepOrphanedRecordingSpools = async () => {
 		const remainingSessions = new Set<string>();
 		let entries = [...failed];
 
+		for (const sessionId of completed) {
+			await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
+		}
 		for (const orphan of sessions) {
+			if (completed.has(orphan.sessionId)) continue;
 			if (activeRecording?.spool.sessionId === orphan.sessionId) {
 				remainingSessions.add(orphan.sessionId);
 				continue;
@@ -1283,14 +1313,7 @@ const appendMemoryBackupChunk = (recording: ActiveRecording, chunk: Blob) => {
 	}
 };
 
-// The complete recording: the spool when it stayed healthy, otherwise the
-// spooled prefix plus the in-memory continuation. Null once the capped
-// memory backup has overflowed — a truncated local copy must not masquerade
-// as the complete recording.
-const recoverRecordingBlob = async (recording: ActiveRecording) => {
-	if (!recording.spoolFailed) {
-		return recording.spool.recoverBlob();
-	}
+const recoverFailedSpool = async (recording: ActiveRecording) => {
 	if (recording.memoryBackup.overflowed) return null;
 	const spooledBlob = await recording.spool.recoverBlob().catch(() => null);
 	const parts = spooledBlob
@@ -1314,7 +1337,7 @@ const rememberFailedRecording = async (
 		// reading it would upload a truncated file. Persist the full recording
 		// into a fresh spool once, and if that also fails (quota), drop the
 		// partial spool so the entry is never offered as retryable.
-		const fullBlob = await recoverRecordingBlob(recording).catch(() => null);
+		const fullBlob = await recoverFailedSpool(recording).catch(() => null);
 		const replacement =
 			fullBlob && fullBlob.size >= recording.recordedBytes
 				? await RecordingSpool.create({
@@ -1367,28 +1390,19 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 		await recording.stopPromise;
 		await cleanupActiveRecording(recording);
 		await recording.chunkChain;
-		// finalBlob is null when the capped memory backup overflowed. The
-		// streamed parts still carry every byte; the uploader just falls back
-		// to its recorded-bytes counter instead of the local blob's size.
-		const finalBlob = await recoverRecordingBlob(recording);
-		if ((!finalBlob || finalBlob.size === 0) && recording.recordedBytes === 0) {
+		if (recording.recordedBytes === 0) {
 			throw new Error("No recording data was captured");
 		}
+		// Each live chunk carries the cumulative byte count. The uploader
+		// checks it against the parts without rereading the entire spool.
 		await recording.uploader.finalize({
-			finalBlob: finalBlob && finalBlob.size > 0 ? finalBlob : null,
 			durationSeconds: Math.max(1, Math.round(recording.durationMs / 1000)),
 			width: recording.width,
 			height: recording.height,
 			fps: recording.fps,
 			subpath: recording.subpath,
 		});
-		await recording.spool.dispose();
-		await removeFailedRecording(recording.spool.sessionId).catch(
-			() => undefined,
-		);
-		await removeLiveRecordingManifest(recording.spool.sessionId).catch(
-			() => undefined,
-		);
+		await cleanupUploadedRecording(recording.spool.sessionId, recording.spool);
 		status = {
 			phase: "completed",
 			videoId: recording.videoId,
@@ -1660,10 +1674,7 @@ const runFailedUploadRetry = async (
 			fps: failed.fps ?? undefined,
 			subpath,
 		});
-		await deleteRecoveredRecordingSpool(failed.sessionId).catch(
-			() => undefined,
-		);
-		await removeFailedRecording(failed.sessionId).catch(() => undefined);
+		await cleanupUploadedRecording(failed.sessionId);
 		setRetryStatus({
 			phase: "completed",
 			videoId: typedVideoId,

@@ -316,6 +316,8 @@ pub struct ScreenCaptureConfig<TCaptureFormat: ScreenCaptureFormat> {
     #[cfg(target_os = "macos")]
     pub excluded_windows: Vec<WindowId>,
     #[cfg(target_os = "macos")]
+    hide_desktop_icons: bool,
+    #[cfg(target_os = "macos")]
     leave_out_hidden_sinks: bool,
 }
 
@@ -385,6 +387,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> Clone for ScreenCaptureConfig<TCapture
             shareable_content: self.shareable_content.clone(),
             #[cfg(target_os = "macos")]
             excluded_windows: self.excluded_windows.clone(),
+            #[cfg(target_os = "macos")]
+            hide_desktop_icons: self.hide_desktop_icons,
             #[cfg(target_os = "macos")]
             leave_out_hidden_sinks: self.leave_out_hidden_sinks,
         }
@@ -646,6 +650,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
             d3d_device,
             #[cfg(target_os = "macos")]
             shareable_content: shareable_content.retained(),
+            #[cfg(target_os = "macos")]
+            hide_desktop_icons: shareable_content.hide_desktop_icons,
             #[cfg(target_os = "macos")]
             excluded_windows,
             #[cfg(target_os = "macos")]

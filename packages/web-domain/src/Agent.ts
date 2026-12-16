@@ -1007,11 +1007,20 @@ export const AgentDeveloperAppsResponse = Schema.Struct({
 	requestId: Schema.String,
 });
 
+export const AgentDeveloperKeyMode = Schema.Literal("live", "test");
+
 export const AgentDeveloperCredentialsResponse = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(AgentDeveloperKeyMode),
 	publicKey: Schema.String,
 	secretKey: Schema.String,
+	testPublicKey: Schema.optional(Schema.String),
+	testSecretKey: Schema.optional(Schema.String),
 	requestId: Schema.String,
+});
+
+export const AgentDeveloperKeyRotateParams = Schema.Struct({
+	mode: Schema.optional(AgentDeveloperKeyMode),
 });
 
 export const AgentDeveloperAppContextResponse = Schema.Struct({
@@ -1027,6 +1036,7 @@ export const AgentDeveloperAppContextResponse = Schema.Struct({
 		Schema.Struct({
 			id: Schema.String,
 			keyType: Schema.Literal("public", "secret"),
+			mode: Schema.optional(AgentDeveloperKeyMode),
 			keyPrefix: Schema.String,
 			lastUsedAt: Schema.NullOr(Schema.String),
 			revokedAt: Schema.NullOr(Schema.String),
@@ -1121,6 +1131,7 @@ export const AgentDeveloperVideo = Schema.Struct({
 	),
 	transcriptionStatus: Schema.NullOr(Schema.String),
 	takenDown: Schema.optional(Schema.Boolean),
+	test: Schema.optional(Schema.Boolean),
 	hlsUrl: Schema.NullOr(Schema.String),
 	mp4Url: Schema.NullOr(Schema.String),
 	posterUrl: Schema.NullOr(Schema.String),
@@ -1840,6 +1851,7 @@ export class AgentManagementHttpApi extends HttpApiGroup.make("agentManagement")
 			),
 		)
 			.setPath(AgentDeveloperAppPath)
+			.setUrlParams(AgentDeveloperKeyRotateParams)
 			.addSuccess(AgentDeveloperCredentialsResponse),
 	)
 	.add(

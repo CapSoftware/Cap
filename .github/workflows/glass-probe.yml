@@ -14,6 +14,9 @@ on:
       - "apps/desktop-gpui/src/ui/glass.rs"
       - "apps/desktop-gpui/src/glass_probe.rs"
       - "scripts/glass-probe/**"
+      - "scripts/linux-desktop-harness/panics.sh"
+      - "scripts/linux-desktop-harness/panics-test.sh"
+      - "scripts/linux-desktop-harness/check-results.sh"
       - ".github/workflows/glass-probe.yml"
   workflow_dispatch:
 

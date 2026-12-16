@@ -10,7 +10,8 @@ use std::{
 };
 
 use cap_editor::{
-    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, audio_segment_from_decoded,
+    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
+    audio_segment_from_decoded,
 };
 use cap_enc_ffmpeg::mp3::Mp3Encoder;
 use cap_project::ProjectConfiguration;
@@ -89,9 +90,19 @@ pub fn has_audio(
     recordings: &cap_rendering::ProjectRecordingsMeta,
     project: &ProjectConfiguration,
 ) -> bool {
+    has_recorded_or_input_audio(recordings, project)
+        || !cap_editor::music_track_ranges(project).is_empty()
+}
+
+fn has_recorded_or_input_audio(
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    project: &ProjectConfiguration,
+) -> bool {
     crate::tracks::available_tracks(recordings, project)
         .iter()
         .any(|kind| !kind.is_video())
+        || cap_project::input_sounds::key_sounds_enabled(project)
+        || cap_project::input_sounds::click_sounds_enabled(project)
 }
 
 /// Writes the project's edited sound to `output_path` in `format`. The file
@@ -167,7 +178,8 @@ pub async fn export_audio(
         AudioSource::Streaming(Box::new(
             preparation
                 .finish(&segments)
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| error.to_string())?
+                .with_input_sounds(InputSounds::for_segments(&project, &segments)),
         ))
     } else {
         let segments =
@@ -193,7 +205,14 @@ pub async fn export_audio(
             ));
         }
         let music = cap_editor::load_music_tracks_uncached(&project, &recording_meta.project_path);
-        let mut renderer = AudioRenderer::new(audio_segments).with_music(music);
+        if music.is_empty() && !has_recorded_or_input_audio(&recordings, &project) {
+            return Err(TrackExportError::Failed(
+                "Could not read the project's audio files".into(),
+            ));
+        }
+        let mut renderer = AudioRenderer::new(audio_segments)
+            .with_music(music)
+            .with_input_sounds(InputSounds::for_segments(&project, &segments));
         renderer.set_playhead(0.0, &project);
         AudioSource::Renderer(Box::new(renderer))
     };
@@ -221,14 +240,17 @@ pub async fn export_audio(
         let mut sink = AudioSink::create(format, &staged)?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
         let steps_per_second = u64::from(RENDER_STEPS_PER_SECOND);
+        let total_samples = (duration * f64::from(AudioRenderer::SAMPLE_RATE)).ceil() as u64;
         let mut cursor = 0u64;
         for step in 0..u64::from(steps) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(TrackExportError::Cancelled);
             }
-            if let Some((pts, samples)) =
-                audio_frame_budget(step, sample_rate, steps_per_second, cursor)
+            if cursor < total_samples
+                && let Some((pts, samples)) =
+                    audio_frame_budget(step, sample_rate, steps_per_second, cursor)
             {
+                let samples = (samples as u64).min(total_samples - cursor) as usize;
                 cursor = pts as u64 + samples as u64;
                 let written = source.render(samples, &project, &mut sink)?;
                 sink.write_silence(samples.saturating_sub(written))?;
