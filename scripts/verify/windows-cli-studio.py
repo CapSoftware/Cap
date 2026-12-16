@@ -347,8 +347,10 @@ def reject_damaged_previews(studio, directory):
 
 def main(cli, mode=None):
     if mode:
-        require(mode in ("ordinary", "protected", "crash", "stall"), "Unknown writer test")
+        require(mode in ("ordinary", "previous", "protected", "crash", "stall"), "Unknown writer test")
         os.environ["CAP_OUT_OF_PROCESS_MUXER"] = "0" if mode == "ordinary" else "1"
+        if mode == "previous":
+            os.environ["CAP_MUXER_BIN"] = str(cli.parent / "previous" / "cap-muxer.exe")
     with tempfile.TemporaryDirectory(prefix="cap-studio-") as scratch, Studio(cli) as studio:
         directory = Path(scratch)
         project = str(directory / "Covered window.cap")

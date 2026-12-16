@@ -254,9 +254,9 @@ fn cancel_reader(queue: &FrameQueue, reader_handle: std::thread::JoinHandle<()>)
 }
 
 fn run() -> Result<(), MuxerError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     ffmpeg::util::error::register_all();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
 
     let capacity_bytes = resolve_queue_capacity();

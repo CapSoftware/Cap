@@ -1,3 +1,4 @@
+import ctypes
 import itertools
 import json
 import subprocess
@@ -10,6 +11,26 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
+def cycles(pid):
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryProcessCycleTime.argtypes = (wintypes.HANDLE, ctypes.POINTER(ctypes.c_ulonglong))
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        count = ctypes.c_ulonglong()
+        if not kernel.QueryProcessCycleTime(handle, ctypes.byref(count)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return count.value
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def exercise(cli, session, marker, mode):
     import psutil
 
@@ -17,6 +38,8 @@ def exercise(cli, session, marker, mode):
     require(Path(recorder.exe()).samefile(cli), "Unexpected recording executable")
     require(session["recordingId"] in recorder.cmdline(), "Unexpected recording session")
     binary = cli.with_name("cap-muxer.exe")
+    if mode == "previous":
+        binary = cli.parent / "previous" / binary.name
 
     def writer():
         found = []
@@ -51,9 +74,9 @@ def exercise(cli, session, marker, mode):
             time.sleep(0.02)
         raise RuntimeError("No replacement writer")
 
-    def cpu(processes):
-        stats = [p.cpu_times() for p in processes]
-        return sum(s.user + s.system for s in stats)
+    def counters(process):
+        times = process.cpu_times()
+        return times.user + times.system, cycles(process.pid)
 
     begin = time.monotonic()
     time.sleep(1)
@@ -70,18 +93,41 @@ def exercise(cli, session, marker, mode):
         processes = [recorder, child] if child else [recorder]
         samples = []
         started = time.monotonic()
-        initial = cpu(processes)
-        for index in range(60):
-            if index == 30:
+        initial = [counters(p) for p in processes]
+        unique = []
+        for index in range(120):
+            if index == 60:
                 marker.touch()
-            memory = [p.memory_info() for p in processes]
-            samples.append((sum(m.rss for m in memory), sum(m.private for m in memory)))
+            if index % 10 == 0:
+                unique.append([p.memory_full_info().uss for p in processes])
+            samples.append([p.memory_info() for p in processes])
             time.sleep(0.1)
-        usage = 100 * (cpu(processes) - initial) / (time.monotonic() - started)
-        rss, private = (max(values) / 1e6 for values in zip(*samples))
+        final = [counters(p) for p in processes]
+        elapsed = time.monotonic() - started
+        usage = 0
+        for i, process in enumerate(processes):
+            cpu = 100 * (final[i][0] - initial[i][0]) / elapsed
+            usage += cpu
+            rate = (final[i][1] - initial[i][1]) / elapsed / 1e6
+            peak = max(row[i] for row in unique) / 1e6
+            private = max(row[i].private for row in samples) / 1e6
+            print(
+                f"PROCESS {mode} {process.name()} CPU={cpu:.2f}% McyclesPerSec={rate:.2f} unique={peak:.2f}MB private={private:.2f}MB"
+            )
+        rss = max(sum(m.rss for m in row) for row in samples) / 1e6
+        private = max(sum(m.private for m in row) for row in samples) / 1e6
         print(
             f"METRICS {mode} CPU={usage:.2f}% peakWorkingSet={rss:.2f}MB peakPrivate={private:.2f}MB"
         )
+    if child and mode in ("previous", "protected"):
+        libraries = sorted(
+            Path(region.path).name
+            for region in child.memory_maps()
+            if Path(region.path)
+            .name.lower()
+            .startswith(("avformat-", "avfilter-", "avdevice-", "avcodec-"))
+        )
+        print(f"LIBRARIES {mode} {libraries}")
     require(writer() == child, "Writer changed unexpectedly")
     return time.monotonic() - begin
 

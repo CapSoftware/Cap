@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 8
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: ./.github/actions/setup-rust-cache
         with:
@@ -44,6 +45,22 @@ jobs:
       - name: Build CLI and child writer
         id: build
         run: cargo build --locked --profile ci-verify -p cap -p cap-muxer
+      - name: Build the previous writer for a matched comparison
+        shell: pwsh
+        run: |
+          git restore --source=57476bc2af9f69101316f39169225508f856d807 -- crates/cap-muxer/src/main.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --profile ci-verify -p cap -p cap-muxer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target/ci-verify/previous | Out-Null
+          Copy-Item target/ci-verify/cap-muxer.exe target/ci-verify/previous/
+          git restore -- crates/cap-muxer/src/main.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --profile ci-verify -p cap -p cap-muxer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $current = (Get-FileHash target/ci-verify/cap-muxer.exe).Hash
+          $previous = (Get-FileHash target/ci-verify/previous/cap-muxer.exe).Hash
+          if ($current -eq $previous) { throw "Identical writer builds" }
       - name: Install process sampler
         id: sampler
         run: "python -m pip install --only-binary=:all: psutil==7.2.2"
@@ -76,7 +93,7 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: |
-          foreach ($mode in @("ordinary", "protected", "protected", "ordinary", "ordinary", "protected", "protected", "ordinary")) {
+          foreach ($mode in @("ordinary", "previous", "protected", "protected", "previous", "ordinary", "previous", "ordinary", "protected", "protected", "ordinary", "previous")) {
             python -u scripts/verify/windows-cli-studio.py target/ci-verify/cap.exe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
