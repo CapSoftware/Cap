@@ -301,11 +301,8 @@ mod tests {
     fn equal_timestamps_fall_back_to_the_path() {
         let root = tempfile::tempdir().unwrap();
         let mut libraries = Vec::new();
-        for (directory, first, second) in [
-            ("c", "C1", "C2"),
-            ("b", "B1", "B2"),
-            ("a", "A1", "A2"),
-        ] {
+        for (directory, first, second) in [("c", "C1", "C2"), ("b", "B1", "B2"), ("a", "A1", "A2")]
+        {
             let library = root.path().join(directory);
             std::fs::create_dir_all(&library).unwrap();
             write_recording(&library.join("one.cap"), first);
