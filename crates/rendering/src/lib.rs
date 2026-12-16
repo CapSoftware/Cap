@@ -1547,6 +1547,7 @@ pub async fn render_video_to_channel(
         frame_renderer.deliver_owned_frames();
     }
     let mut span_tracker = frame_spans::FrameSpanTracker::new();
+    let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
 
     let mut layers = RendererLayers::new_for_project_export(
         constants,
@@ -1601,6 +1602,13 @@ pub async fn render_video_to_channel(
             break;
         };
         let segment_index = active_timeline_segment_index(project, frame_time);
+        let clip_identity = (segment_clip_index, segment_index);
+        if last_clip_identity != Some(clip_identity) {
+            last_clip_identity = Some(clip_identity);
+            // A new clip can start at the previous clip's recording time, so
+            // cached layer frames must be cleared to upload the new picture.
+            layers.reset_frame_state();
+        }
 
         let clip_config = project
             .clips
@@ -2281,6 +2289,7 @@ async fn render_video_to_channel_nv12_impl(
         frame_renderer.enable_nv12_surface_output();
     }
     let mut span_tracker = frame_spans::FrameSpanTracker::new();
+    let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
 
     let layers_reuse_key = LAYERS_REUSE_KEY.lock().ok().and_then(|key| key.clone());
     let mut layers = layers_reuse_key
@@ -2352,6 +2361,13 @@ async fn render_video_to_channel_nv12_impl(
             break;
         };
         let segment_index = active_timeline_segment_index(project, frame_time);
+        let clip_identity = (segment_clip_index, segment_index);
+        if last_clip_identity != Some(clip_identity) {
+            last_clip_identity = Some(clip_identity);
+            // A new clip can start at the previous clip's recording time, so
+            // cached layer frames must be cleared to upload the new picture.
+            layers.reset_frame_state();
+        }
 
         let clip_config = project
             .clips
