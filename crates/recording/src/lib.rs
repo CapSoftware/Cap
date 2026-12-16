@@ -20,6 +20,7 @@ pub mod recovery;
 mod resolution_limits;
 pub mod screenshot;
 pub mod sources;
+pub mod standby;
 #[cfg(windows)]
 mod stop_progress;
 #[cfg(target_os = "macos")]

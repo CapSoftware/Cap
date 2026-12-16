@@ -1,0 +1,327 @@
+//! Capture failover for protected Studio recordings.
+//!
+//! Two capture helper processes watch the same target. The active helper
+//! feeds the pipeline. The standby keeps its newest `RING_DEPTH` frames and
+//! sends them only when it is promoted, so a helper that dies costs about one
+//! frame instead of a full capture restart. The platform modules own process
+//! launch and frame transport; this module owns the protocol and the rules.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
+
+/// Frames a standby keeps while it waits.
+pub const RING_DEPTH: usize = 3;
+/// How often a helper reports in when it has nothing else to send.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
+/// A helper silent for this long is treated as frozen and killed.
+pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Replacements allowed inside `RESPAWN_WINDOW` before failover gives up.
+pub const RESPAWN_LIMIT: usize = 6;
+pub const RESPAWN_WINDOW: Duration = Duration::from_secs(60);
+/// Largest control message accepted from a helper.
+const MAX_MESSAGE: u32 = 64 * 1024;
+
+/// Sent by a capture helper to the pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HelperMessage {
+    Hello { pid: u32, width: u32, height: u32 },
+    /// The first frame arrived, so a promotion would deliver pictures.
+    Ready,
+    /// A frame in transport slot `slot`, stamped on the shared capture clock.
+    Frame { seq: u64, timestamp_ns: u64, slot: u32 },
+    Heartbeat,
+    Failed(String),
+    Ended,
+}
+
+/// Sent by the pipeline to a capture helper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PipelineMessage {
+    /// Start sending frames: first the kept frames newer than `after_ns`,
+    /// then every new frame.
+    Activate { after_ns: Option<u64> },
+    /// The pipeline no longer reads this slot.
+    Release { slot: u32 },
+    Stop,
+}
+
+pub fn write_message<W: Write, M: Serialize>(writer: &mut W, message: &M) -> io::Result<()> {
+    let body = serde_json::to_vec(message).map_err(io::Error::other)?;
+    let len = u32::try_from(body.len())
+        .ok()
+        .filter(|len| *len <= MAX_MESSAGE)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "message too large"))?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(&body)?;
+    writer.flush()
+}
+
+/// `Ok(None)` means the peer closed the stream between messages.
+pub fn read_message<R: Read, M: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result<Option<M>> {
+    let mut len = [0u8; 4];
+    loop {
+        match reader.read(&mut len[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    reader.read_exact(&mut len[1..])?;
+    let len = u32::from_le_bytes(len);
+    if len > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+    }
+    let mut body = vec![0; len as usize];
+    reader.read_exact(&mut body)?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Lets through only frames newer than the last one forwarded, so frames a
+/// promoted standby kept from before the switch never go backwards in time.
+#[derive(Debug, Default)]
+pub struct Gate {
+    last: Option<u64>,
+}
+
+impl Gate {
+    pub fn accept(&mut self, timestamp_ns: u64) -> bool {
+        if self.last.is_some_and(|last| timestamp_ns <= last) {
+            return false;
+        }
+        self.last = Some(timestamp_ns);
+        true
+    }
+
+    pub fn last(&self) -> Option<u64> {
+        self.last
+    }
+}
+
+/// The standby's side: keeps the newest frames until promotion.
+#[derive(Debug)]
+pub struct Ring<F> {
+    frames: VecDeque<(u64, F)>,
+}
+
+impl<F> Default for Ring<F> {
+    fn default() -> Self {
+        Self {
+            frames: VecDeque::with_capacity(RING_DEPTH),
+        }
+    }
+}
+
+impl<F> Ring<F> {
+    /// Keeps `frame` and returns the frame it pushed out, so the caller can
+    /// give its buffer back to the capture API.
+    pub fn push(&mut self, timestamp_ns: u64, frame: F) -> Option<F> {
+        let dropped = (self.frames.len() == RING_DEPTH)
+            .then(|| self.frames.pop_front().map(|(_, frame)| frame))
+            .flatten();
+        self.frames.push_back((timestamp_ns, frame));
+        dropped
+    }
+
+    /// Kept frames newer than `after_ns`, oldest first. Older ones are
+    /// returned separately so their buffers can be released.
+    pub fn drain_after(&mut self, after_ns: Option<u64>) -> (Vec<(u64, F)>, Vec<F>) {
+        let mut send = Vec::new();
+        let mut drop = Vec::new();
+        for (timestamp, frame) in self.frames.drain(..) {
+            if after_ns.is_none_or(|after| timestamp > after) {
+                send.push((timestamp, frame));
+            } else {
+                drop.push(frame);
+            }
+        }
+        (send, drop)
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+/// Notices a helper that stopped talking without exiting.
+#[derive(Debug, Clone, Copy)]
+pub struct Watchdog {
+    last_seen: Instant,
+}
+
+impl Watchdog {
+    pub fn new(now: Instant) -> Self {
+        Self { last_seen: now }
+    }
+
+    pub fn seen(&mut self, now: Instant) {
+        self.last_seen = now;
+    }
+
+    pub fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_seen) >= HEARTBEAT_TIMEOUT
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// Promote the ready standby and start a new standby.
+    Promote,
+    /// No ready standby: start a new active helper (a longer gap).
+    ColdRestart,
+    /// Too many replacements: fail the recording the usual way.
+    GiveUp,
+}
+
+/// Decides what to do when a helper is lost and limits replacements.
+#[derive(Debug, Default)]
+pub struct Supervisor {
+    replacements: VecDeque<Instant>,
+    promotions: usize,
+    cold_restarts: usize,
+}
+
+impl Supervisor {
+    fn spend(&mut self, now: Instant) -> bool {
+        while self
+            .replacements
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= RESPAWN_WINDOW)
+        {
+            self.replacements.pop_front();
+        }
+        if self.replacements.len() >= RESPAWN_LIMIT {
+            return false;
+        }
+        self.replacements.push_back(now);
+        true
+    }
+
+    pub fn active_lost(&mut self, standby_ready: bool, now: Instant) -> Decision {
+        if !self.spend(now) {
+            return Decision::GiveUp;
+        }
+        if standby_ready {
+            self.promotions += 1;
+            Decision::Promote
+        } else {
+            self.cold_restarts += 1;
+            Decision::ColdRestart
+        }
+    }
+
+    /// Whether a lost standby may be replaced. Recording continues either way.
+    pub fn standby_lost(&mut self, now: Instant) -> bool {
+        self.spend(now)
+    }
+
+    pub fn promotions(&self) -> usize {
+        self.promotions
+    }
+
+    pub fn cold_restarts(&self) -> usize {
+        self.cold_restarts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_and_eof_between_messages_is_clean() {
+        let mut bytes = Vec::new();
+        let sent = [
+            HelperMessage::Hello { pid: 7, width: 1920, height: 1080 },
+            HelperMessage::Frame { seq: 3, timestamp_ns: 99, slot: 1 },
+            HelperMessage::Ended,
+        ];
+        for message in &sent {
+            write_message(&mut bytes, message).unwrap();
+        }
+        let mut reader = bytes.as_slice();
+        for message in &sent {
+            assert_eq!(read_message::<_, HelperMessage>(&mut reader).unwrap().as_ref(), Some(message));
+        }
+        assert_eq!(read_message::<_, HelperMessage>(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn a_cut_message_is_an_error_not_a_clean_end() {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &PipelineMessage::Activate { after_ns: Some(5) }).unwrap();
+        for cut in 1..bytes.len() {
+            assert!(read_message::<_, PipelineMessage>(&mut &bytes[..cut]).is_err(), "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn oversized_length_is_rejected() {
+        let bytes = (MAX_MESSAGE + 1).to_le_bytes();
+        assert!(read_message::<_, HelperMessage>(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn gate_only_moves_forward() {
+        let mut gate = Gate::default();
+        assert!(gate.accept(10));
+        assert!(!gate.accept(10));
+        assert!(!gate.accept(9));
+        assert!(gate.accept(11));
+        assert_eq!(gate.last(), Some(11));
+    }
+
+    #[test]
+    fn ring_keeps_newest_and_drains_only_newer_frames() {
+        let mut ring = Ring::default();
+        assert_eq!(ring.push(1, "a"), None);
+        assert_eq!(ring.push(2, "b"), None);
+        assert_eq!(ring.push(3, "c"), None);
+        assert_eq!(ring.push(4, "d"), Some("a"));
+        let (send, drop) = ring.drain_after(Some(2));
+        assert_eq!(send, vec![(3, "c"), (4, "d")]);
+        assert_eq!(drop, vec!["b"]);
+        assert!(ring.is_empty());
+        ring.push(5, "e");
+        assert_eq!(ring.drain_after(None).0, vec![(5, "e")]);
+    }
+
+    #[test]
+    fn watchdog_expires_after_silence() {
+        let start = Instant::now();
+        let mut dog = Watchdog::new(start);
+        assert!(!dog.expired(start + HEARTBEAT_TIMEOUT - Duration::from_millis(1)));
+        assert!(dog.expired(start + HEARTBEAT_TIMEOUT));
+        dog.seen(start + HEARTBEAT_TIMEOUT);
+        assert!(!dog.expired(start + HEARTBEAT_TIMEOUT));
+    }
+
+    #[test]
+    fn supervisor_promotes_restarts_and_gives_up_inside_the_window() {
+        let start = Instant::now();
+        let mut supervisor = Supervisor::default();
+        assert_eq!(supervisor.active_lost(true, start), Decision::Promote);
+        assert_eq!(supervisor.active_lost(false, start), Decision::ColdRestart);
+        for _ in 2..RESPAWN_LIMIT {
+            assert!(supervisor.standby_lost(start));
+        }
+        assert_eq!(supervisor.active_lost(true, start), Decision::GiveUp);
+        assert!(!supervisor.standby_lost(start));
+        assert_eq!(
+            supervisor.active_lost(true, start + RESPAWN_WINDOW),
+            Decision::Promote
+        );
+        assert_eq!(supervisor.promotions(), 2);
+        assert_eq!(supervisor.cold_restarts(), 1);
+    }
+}
