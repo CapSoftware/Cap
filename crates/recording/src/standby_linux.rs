@@ -907,6 +907,7 @@ fn helper_main() -> anyhow::Result<()> {
         last_sent: Instant::now(),
         generation: 0,
         no_slot: 0,
+        kept_frames: 0,
     };
     helper.send(&HelperMessage::Heartbeat)?;
     let result = helper.run(&events, &stop);
@@ -925,6 +926,7 @@ struct HelperLoop<'a> {
     last_sent: Instant,
     generation: u32,
     no_slot: u64,
+    kept_frames: u64,
 }
 
 impl HelperLoop<'_> {
@@ -1036,8 +1038,14 @@ impl HelperLoop<'_> {
             if let Some(old) = self.kept.push(timestamp_ns, slot) {
                 self.free(old);
             }
-            // Lets the recording see a frozen active helper.
-            self.send(&HelperMessage::Latest { timestamp_ns })?;
+            // Lets the recording see a frozen active helper. A new stream's
+            // first frame is the picture the compositor sends on connect, not
+            // a screen change, so on a still screen it would look like the
+            // active froze: it is not reported.
+            self.kept_frames += 1;
+            if self.kept_frames > 1 {
+                self.send(&HelperMessage::Latest { timestamp_ns })?;
+            }
         }
         Ok(())
     }
