@@ -1336,6 +1336,7 @@ struct Stats {
     forwarded: u64,
     copied: u64,
     late: u64,
+    stall_switches: usize,
 }
 
 struct PendingSwitch {
@@ -1365,6 +1366,10 @@ pub(crate) struct Protected {
 const REMOTE_WAIT: Duration = Duration::from_secs(2);
 /// How long opening a spare remote in the background may take.
 const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// At most one stall switch per this long.
+const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
+/// How long a recording may go without any capture helper before it fails.
+const COLD_GIVE_UP: Duration = Duration::from_secs(10);
 /// Spare remotes kept open, and the count below which more are opened.
 const SPARE_POOL: usize = 3;
 const SPARE_LOW: usize = 2;
@@ -1644,6 +1649,13 @@ pub(crate) fn run(
         }
     };
     let mut pending: Option<PendingSwitch> = None;
+    // Stall switches happen while the old active still runs (a busy machine
+    // can delay a live helper past the rule): they are rate-limited instead
+    // of spending the replacement budget.
+    let mut last_stall_switch: Option<Instant> = None;
+    // No active helper since: a cold restart is waiting for the portal.
+    let mut cold_since: Option<Instant> = None;
+    let mut cold_retry: Option<Instant> = None;
     let mut first_spoke = false;
     let result = loop {
         if stop_token.is_cancelled() {
@@ -1824,6 +1836,7 @@ pub(crate) fn run(
             && let Some(helper) = standby.as_ref()
             && !lost_standby
             && helper.ready
+            && last_stall_switch.is_none_or(|at| now.duration_since(at) >= STALL_SWITCH_GAP)
             && active.as_ref().is_some_and(|active| {
                 active_frozen(
                     protected.gate.last().max(active.link.newest()),
@@ -1873,7 +1886,14 @@ pub(crate) fn run(
             );
             protected.retire(lost);
             let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
-            match protected.supervisor.active_lost(standby_ready, now) {
+            let decision = if kind == "stalled" && standby_ready {
+                last_stall_switch = Some(now);
+                protected.stats.stall_switches += 1;
+                Decision::Promote
+            } else {
+                protected.supervisor.active_lost(standby_ready, now)
+            };
+            match decision {
                 Decision::Promote => {
                     let helper = standby.take().expect("ready standby");
                     protected.activate(&helper, protected.gate.last());
@@ -1891,7 +1911,11 @@ pub(crate) fn run(
                             protected.activate(&helper, protected.gate.last());
                             active = Some(helper);
                         }
-                        Err(error) => break Err(error.context("restart screen capture")),
+                        Err(error) => {
+                            tracing::warn!(%error, "Capture helper restart waits");
+                            cold_since = Some(now);
+                            cold_retry = Some(now + Duration::from_millis(250));
+                        }
                     }
                     pending = Some(PendingSwitch {
                         kind: "cold restart",
@@ -1921,6 +1945,32 @@ pub(crate) fn run(
                 protected.stats.standby_replaced += 1;
             } else {
                 tracing::warn!("Standby capture helper not replaced: too many replacements");
+            }
+        }
+        if active.is_none()
+            && let Some(at) = cold_retry
+            && now >= at
+        {
+            cold_retry = None;
+            let ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            let restarted = if ready {
+                Ok(standby.take().expect("ready standby"))
+            } else {
+                protected.spawn(false).or_else(|_| protected.spawn(true))
+            };
+            match restarted {
+                Ok(helper) => {
+                    protected.activate(&helper, protected.gate.last());
+                    active = Some(helper);
+                    cold_since = None;
+                    standby_retry.get_or_insert(now);
+                }
+                Err(error) => {
+                    if cold_since.is_some_and(|since| now.duration_since(since) > COLD_GIVE_UP) {
+                        break Err(error.context("restart screen capture"));
+                    }
+                    cold_retry = Some(now + Duration::from_millis(250));
+                }
             }
         }
         if standby.is_none()
@@ -1974,7 +2024,7 @@ pub(crate) fn run(
         .collect::<Vec<_>>()
         .join(" ");
     tracing::info!(
-        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, late {}, switch gaps ms [{}]",
+        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, late {}, switch gaps ms [{}], stall switches {}",
         stats.started,
         protected.supervisor.promotions(),
         protected.supervisor.cold_restarts(),
@@ -1982,7 +2032,8 @@ pub(crate) fn run(
         stats.forwarded,
         stats.copied,
         stats.late,
-        gaps
+        gaps,
+        stats.stall_switches
     );
     result
 }
