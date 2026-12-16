@@ -2966,14 +2966,25 @@ mod self_test_tests {
         }
     }
 
-    /// Media Foundation's self-test faulting (set `CAP_H264_SELF_TEST_FAULT`
-    /// to `access_violation` or `abort`) must leave this process running and
-    /// the encoder order moving on to libx264, at the odd sizes that reach
-    /// Intel's transform. Without the fault variable the runner's missing
-    /// hardware transform fails the self-test instead.
-    #[cfg(target_os = "windows")]
+    /// A crashing Media Foundation self-test must fall back even when the
+    /// machine has a working hardware transform at these odd sizes.
+    #[cfg(all(target_os = "windows", debug_assertions))]
     #[test]
     fn media_foundation_self_test_fault_falls_back_to_libx264_at_odd_sizes() {
+        // Keep the fault local to this test and its encoder children. CI also
+        // runs this test with each fault mode explicitly selected.
+        const FAULT: &str = "CAP_H264_SELF_TEST_FAULT";
+        if std::env::var_os(FAULT).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env(FAULT, "abort:h264_mf")
+                .status()
+                .unwrap();
+            assert!(status.success(), "fallback test failed: {status}");
+            return;
+        }
+
         crate::video::isolated_self_test::tests::register_test_host();
         for (width, height) in [(1438, 812), (1366, 768), (1448, 814)] {
             let config = VideoInfo {
@@ -3014,25 +3025,23 @@ mod self_test_tests {
                 .unwrap();
             assert!(packets >= 10, "{width}x{height}: {packets} packets");
 
-            if std::env::var_os("CAP_H264_SELF_TEST_FAULT").is_some() {
-                let (codec, options) = get_codec_and_options(
-                    &config,
-                    H264Preset::Ultrafast,
-                    Some(&["h264_mf"]),
-                    false,
-                    None,
-                )
-                .into_iter()
-                .next()
-                .expect("FFmpeg build has h264_mf");
-                let reason =
-                    cached_hardware_self_test(codec, &options, &config, width, height, 0.3, None)
-                        .unwrap_err();
-                assert!(
-                    reason.starts_with("encoder crashed its isolated self-test process"),
-                    "{width}x{height}: {reason}"
-                );
-            }
+            let (codec, options) = get_codec_and_options(
+                &config,
+                H264Preset::Ultrafast,
+                Some(&["h264_mf"]),
+                false,
+                None,
+            )
+            .into_iter()
+            .next()
+            .expect("FFmpeg build has h264_mf");
+            let reason =
+                cached_hardware_self_test(codec, &options, &config, width, height, 0.3, None)
+                    .unwrap_err();
+            assert!(
+                reason.starts_with("encoder crashed its isolated self-test process"),
+                "{width}x{height}: {reason}"
+            );
         }
     }
 
