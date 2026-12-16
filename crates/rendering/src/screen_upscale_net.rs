@@ -71,15 +71,25 @@ fn buffer_rows(width: u32, height: u32, budget: u64) -> u32 {
     (height + 2 * HALO).min(fitting.max(2 * HALO + TILE[1]))
 }
 
-/// Stripe buffers, sized in texels and tiles rather than by shape: the
-/// shaders index by the current stripe's own width, so any stripe whose
-/// texel and tile counts fit can reuse them.
 struct Stripes {
     texels: u64,
     tiles: u64,
+    params_slots: usize,
+    #[cfg(test)]
     features: [wgpu::Buffer; 2],
-    residual: wgpu::Buffer,
-    flat_tiles: wgpu::Buffer,
+    params: wgpu::Buffer,
+    classify_bind_group: wgpu::BindGroup,
+    deep_bind_groups: Vec<wgpu::BindGroup>,
+    shallow_bind_groups: Vec<wgpu::BindGroup>,
+}
+
+struct Layouts {
+    classify_group0: wgpu::BindGroupLayout,
+    first_group0: wgpu::BindGroupLayout,
+    body_group0: wgpu::BindGroupLayout,
+    last_group0: wgpu::BindGroupLayout,
+    source_only_group1: wgpu::BindGroupLayout,
+    source_target_group1: wgpu::BindGroupLayout,
 }
 
 /// A 2x upscaler for screen content: 3x3 convolutions at the source
@@ -90,6 +100,8 @@ pub struct ScreenUpscaleNet {
     first: wgpu::ComputePipeline,
     body: wgpu::ComputePipeline,
     last: wgpu::ComputePipeline,
+    layouts: Layouts,
+    params_stride: u32,
     deep: Weights,
     shallow: Weights,
     stripes: Option<Stripes>,
@@ -162,21 +174,199 @@ fn tensors(bytes: &[u8], layers: usize) -> Tensors {
     }
 }
 
+fn f32_to_f16_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let exp_unbiased = exp - 127;
+    if exp_unbiased > 15 {
+        return sign | 0x7c00;
+    }
+    if exp_unbiased < -25 {
+        return sign;
+    }
+    if exp_unbiased < -14 {
+        let shift = (-14 - exp_unbiased) as u32;
+        let full = 0x0080_0000 | mant;
+        let half_lsb = 1u32 << (shift + 12);
+        let rounded = full + half_lsb - 1 + ((full >> (shift + 13)) & 1);
+        return sign | ((rounded >> (shift + 13)) as u16);
+    }
+    let half_exp = (exp_unbiased + 15) as u32;
+    let round_bit = 0x0000_1000u32;
+    let rounded = mant + round_bit - 1 + ((mant >> 13) & 1);
+    if (rounded & 0x0080_0000) != 0 {
+        let next_exp = half_exp + 1;
+        if next_exp >= 31 {
+            return sign | 0x7c00;
+        }
+        return sign | ((next_exp as u16) << 10);
+    }
+    sign | ((half_exp as u16) << 10) | ((rounded >> 13) as u16)
+}
+
+fn uniform_entry(binding: u32, dynamic: bool, min_size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: dynamic,
+            min_binding_size: min_size.and_then(std::num::NonZeroU64::new),
+        },
+        count: None,
+    }
+}
+
+fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+impl Layouts {
+    fn new(device: &wgpu::Device) -> Self {
+        let params_size = Some(std::mem::size_of::<Params>() as u64);
+        let make_group0 = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let classify_group0 = make_group0(
+            "Screen upscale classify group 0",
+            &[uniform_entry(0, true, params_size), storage_entry(7, false)],
+        );
+        let first_group0 = make_group0(
+            "Screen upscale first group 0",
+            &[
+                uniform_entry(0, true, params_size),
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(4, false),
+                storage_entry(5, true),
+                storage_entry(6, false),
+                storage_entry(7, false),
+            ],
+        );
+        let body_group0 = make_group0(
+            "Screen upscale body group 0",
+            &[
+                uniform_entry(0, true, params_size),
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(3, true),
+                storage_entry(4, false),
+                storage_entry(5, true),
+                storage_entry(6, false),
+                storage_entry(7, false),
+            ],
+        );
+        let last_group0 = make_group0(
+            "Screen upscale last group 0",
+            &[
+                uniform_entry(0, true, params_size),
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(3, true),
+                storage_entry(5, true),
+                storage_entry(6, false),
+                storage_entry(7, false),
+            ],
+        );
+        let source_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let target_entry = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        };
+        let source_only_group1 =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Screen upscale source group 1"),
+                entries: &[source_entry],
+            });
+        let source_target_group1 =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Screen upscale finish group 1"),
+                entries: &[source_entry, target_entry],
+            });
+        Self {
+            classify_group0,
+            first_group0,
+            body_group0,
+            last_group0,
+            source_only_group1,
+            source_target_group1,
+        }
+    }
+}
+
 impl ScreenUpscaleNet {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module =
-            device.create_shader_module(wgpu::include_wgsl!("shaders/screen-upscale-net.wgsl"));
-        let pipeline = |entry_point: &str| {
+        let use_f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let module = device.create_shader_module(if use_f16 {
+            wgpu::include_wgsl!("shaders/screen-upscale-net-f16.wgsl")
+        } else {
+            wgpu::include_wgsl!("shaders/screen-upscale-net.wgsl")
+        });
+        let layouts = Layouts::new(device);
+        let pipeline = |entry_point: &str, group_layouts: &[&wgpu::BindGroupLayout]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(entry_point),
+                bind_group_layouts: group_layouts,
+                push_constant_ranges: &[],
+            });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry_point),
-                layout: None,
+                layout: Some(&layout),
                 module: &module,
                 entry_point: Some(entry_point),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
-        let buffer = |label: &str, data: &[f32]| {
+        let weight_buffer = |label: &str, data: &[f32]| {
+            if use_f16 {
+                let half_data: Vec<u16> = data.iter().copied().map(f32_to_f16_bits).collect();
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&half_data),
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            } else {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(data),
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            }
+        };
+        let storage = |label: &str, data: &[f32]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents: bytemuck::cast_slice(data),
@@ -197,11 +387,11 @@ impl ScreenUpscaleNet {
                         bias.extend_from_slice(&tensors.readout_bias);
                     }
                     (
-                        buffer(
+                        weight_buffer(
                             "Screen upscale weights",
                             &pack(weights, inputs, CHANNELS, 9),
                         ),
-                        buffer("Screen upscale bias", &bias),
+                        storage("Screen upscale bias", &bias),
                     )
                 })
                 .collect();
@@ -219,15 +409,29 @@ impl ScreenUpscaleNet {
                 .collect();
             Weights {
                 convs,
-                readout: buffer("Screen upscale readout", &readout),
+                readout: weight_buffer("Screen upscale readout", &readout),
             }
         };
 
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(64);
+        let params_stride = (std::mem::size_of::<Params>() as u32).div_ceil(align) * align;
+
         Self {
-            classify: pipeline("classify"),
-            first: pipeline("first"),
-            body: pipeline("body"),
-            last: pipeline("last"),
+            classify: pipeline(
+                "classify",
+                &[&layouts.classify_group0, &layouts.source_only_group1],
+            ),
+            first: pipeline(
+                "first",
+                &[&layouts.first_group0, &layouts.source_only_group1],
+            ),
+            body: pipeline("body", &[&layouts.body_group0]),
+            last: pipeline(
+                "last",
+                &[&layouts.last_group0, &layouts.source_target_group1],
+            ),
+            layouts,
+            params_stride,
             deep: weights(DEEP_WEIGHTS, DEEP_LAYERS),
             shallow: weights(SHALLOW_WEIGHTS, SHALLOW_LAYERS),
             stripes: None,
@@ -236,15 +440,92 @@ impl ScreenUpscaleNet {
         }
     }
 
-    fn ensure_stripes(&mut self, device: &wgpu::Device, width: u32, rows: u32) {
-        let texels = u64::from(width) * u64::from(rows);
-        let tiles = u64::from(width.div_ceil(TILE[0])) * u64::from(rows.div_ceil(TILE[1]));
-        if self
-            .stripes
-            .as_ref()
-            .is_some_and(|stripes| stripes.texels >= texels && stripes.tiles >= tiles)
-        {
-            return;
+    fn build_network_bind_groups(
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        weights: &Weights,
+        params: &wgpu::Buffer,
+        features: &[wgpu::Buffer; 2],
+        residual: &wgpu::Buffer,
+        flat_tiles: &wgpu::Buffer,
+    ) -> Vec<wgpu::BindGroup> {
+        let params_binding = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: params,
+            offset: 0,
+            size: std::num::NonZeroU64::new(std::mem::size_of::<Params>() as u64),
+        });
+        let count = weights.convs.len();
+        weights
+            .convs
+            .iter()
+            .enumerate()
+            .map(|(layer, (layer_weights, bias))| {
+                let last = layer + 1 == count;
+                let layout = if layer == 0 {
+                    &layouts.first_group0
+                } else if last {
+                    &layouts.last_group0
+                } else {
+                    &layouts.body_group0
+                };
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_binding.clone(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: layer_weights.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: bias.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: weights.readout.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: residual.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: flat_tiles.as_entire_binding(),
+                    },
+                ];
+                if layer > 0 {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: features[(layer - 1) % 2].as_entire_binding(),
+                    });
+                }
+                if !last {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: features[layer % 2].as_entire_binding(),
+                    });
+                }
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Screen upscale pass"),
+                    layout,
+                    entries: &entries,
+                })
+            })
+            .collect()
+    }
+
+    fn ensure_stripes(&mut self, device: &wgpu::Device, width: u32, rows: u32, min_slots: usize) {
+        let mut texels = u64::from(width) * u64::from(rows);
+        let mut tiles = u64::from(width.div_ceil(TILE[0])) * u64::from(rows.div_ceil(TILE[1]));
+        let mut slots = min_slots.max(1);
+        if let Some(stripes) = &self.stripes {
+            if stripes.texels >= texels && stripes.tiles >= tiles && stripes.params_slots >= slots {
+                return;
+            }
+            texels = texels.max(stripes.texels);
+            tiles = tiles.max(stripes.tiles);
+            slots = slots.max(stripes.params_slots);
         }
         let buffer = |label: &str, bytes: u64| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -254,15 +535,64 @@ impl ScreenUpscaleNet {
                 mapped_at_creation: false,
             })
         };
+        let features = [
+            buffer("Screen upscale features", texels * FEATURE_BYTES),
+            buffer("Screen upscale features", texels * FEATURE_BYTES),
+        ];
+        let residual = buffer("Screen upscale residual", texels * RESIDUAL_BYTES);
+        let flat_tiles = buffer("Screen upscale flat tiles", tiles * 4);
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Screen upscale params"),
+            size: (slots as u64) * u64::from(self.params_stride),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let classify_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Screen upscale classify"),
+            layout: &self.layouts.classify_group0,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &params,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<Params>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: flat_tiles.as_entire_binding(),
+                },
+            ],
+        });
+        let deep_bind_groups = Self::build_network_bind_groups(
+            device,
+            &self.layouts,
+            &self.deep,
+            &params,
+            &features,
+            &residual,
+            &flat_tiles,
+        );
+        let shallow_bind_groups = Self::build_network_bind_groups(
+            device,
+            &self.layouts,
+            &self.shallow,
+            &params,
+            &features,
+            &residual,
+            &flat_tiles,
+        );
         self.stripes = Some(Stripes {
             texels,
             tiles,
-            features: [
-                buffer("Screen upscale features", texels * FEATURE_BYTES),
-                buffer("Screen upscale features", texels * FEATURE_BYTES),
-            ],
-            residual: buffer("Screen upscale residual", texels * RESIDUAL_BYTES),
-            flat_tiles: buffer("Screen upscale flat tiles", tiles * 4),
+            params_slots: slots,
+            #[cfg(test)]
+            features,
+            params,
+            classify_bind_group,
+            deep_bind_groups,
+            shallow_bind_groups,
         });
     }
 
@@ -287,29 +617,75 @@ impl ScreenUpscaleNet {
         }
         let buffer_rows = buffer_rows(width, height, self.max_stripe_texels);
         let stripe_rows = buffer_rows - 2 * HALO;
-        self.ensure_stripes(device, width, buffer_rows);
+        let stripe_count = height.div_ceil(stripe_rows) as usize;
+        let layer_count = if deep {
+            self.deep.layers()
+        } else {
+            self.shallow.layers()
+        };
+        let reach = layer_count as i32;
+        let slots_needed = stripe_count * layer_count;
+        self.ensure_stripes(device, width, buffer_rows, slots_needed);
         let Some(stripes) = &self.stripes else {
             return;
         };
-        let weights = if deep { &self.deep } else { &self.shallow };
-        let reach = weights.layers() as i32;
 
-        let texture_group =
-            |pipeline: &wgpu::ComputePipeline, binding: u32, view: &wgpu::TextureView| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Screen upscale textures"),
-                    layout: &pipeline.get_bind_group_layout(1),
-                    entries: &[wgpu::BindGroupEntry {
-                        binding,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    }],
-                })
-            };
-        let classify_textures = texture_group(&self.classify, 0, source);
-        let first_textures = texture_group(&self.first, 0, source);
+        let stride = self.params_stride as usize;
+        let mut params_bytes = vec![0u8; slots_needed * stride];
+        let mut stripe_tiles = Vec::with_capacity(stripe_count);
+        let mut start = rect[1];
+        let mut slot = 0usize;
+        while start < rect[3] {
+            let end = (start + stripe_rows).min(rect[3]);
+            let buffer_start = start.saturating_sub(HALO).max(rect[1]);
+            let buffer_end = (end + HALO).min(rect[3]);
+            let rows = buffer_end - buffer_start;
+            let tiles = [width.div_ceil(TILE[0]), rows.div_ceil(TILE[1])];
+            stripe_tiles.push((tiles, slot));
+            for layer in 0..layer_count {
+                let p = Params {
+                    size: [width, rows],
+                    source_origin: [rect[0] as i32, buffer_start as i32],
+                    source_max: [source_size[0] as i32 - 1, source_size[1] as i32 - 1],
+                    write_rows: [start - buffer_start, end - buffer_start],
+                    out_origin: [0, (buffer_start - rect[1]) as i32],
+                    tiles,
+                    flat_range: self.flat_range,
+                    reach,
+                    layer: layer as u32,
+                    pad: 0,
+                };
+                let off = slot * stride;
+                params_bytes[off..off + std::mem::size_of::<Params>()]
+                    .copy_from_slice(bytemuck::bytes_of(&p));
+                slot += 1;
+            }
+            start = end;
+        }
+        let params_staging = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Screen upscale params staging"),
+            contents: &params_bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        encoder.copy_buffer_to_buffer(
+            &params_staging,
+            0,
+            &stripes.params,
+            0,
+            params_bytes.len() as u64,
+        );
+
+        let source_textures = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Screen upscale source textures"),
+            layout: &self.layouts.source_only_group1,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            }],
+        });
         let finish_textures = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Screen upscale textures"),
-            layout: &self.last.get_bind_group_layout(1),
+            label: Some("Screen upscale finish textures"),
+            layout: &self.layouts.source_target_group1,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -322,72 +698,26 @@ impl ScreenUpscaleNet {
             ],
         });
 
+        let layer_bind_groups = if deep {
+            &stripes.deep_bind_groups
+        } else {
+            &stripes.shallow_bind_groups
+        };
+
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Screen upscale network"),
             timestamp_writes: None,
         });
-        let mut start = rect[1];
-        while start < rect[3] {
-            let end = (start + stripe_rows).min(rect[3]);
-            let buffer_start = start.saturating_sub(HALO).max(rect[1]);
-            let buffer_end = (end + HALO).min(rect[3]);
-            let rows = buffer_end - buffer_start;
-            let tiles = [width.div_ceil(TILE[0]), rows.div_ceil(TILE[1])];
-            let params = |layer: usize| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Screen upscale params"),
-                    contents: bytemuck::bytes_of(&Params {
-                        size: [width, rows],
-                        source_origin: [rect[0] as i32, buffer_start as i32],
-                        source_max: [source_size[0] as i32 - 1, source_size[1] as i32 - 1],
-                        write_rows: [start - buffer_start, end - buffer_start],
-                        out_origin: [0, (buffer_start - rect[1]) as i32],
-                        tiles,
-                        flat_range: self.flat_range,
-                        reach,
-                        layer: layer as u32,
-                        pad: 0,
-                    }),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                })
-            };
-            let group = |pipeline: &wgpu::ComputePipeline, entries: &[(u32, &wgpu::Buffer)]| {
-                let entries: Vec<_> = entries
-                    .iter()
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding: *binding,
-                        resource: buffer.as_entire_binding(),
-                    })
-                    .collect();
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Screen upscale pass"),
-                    layout: &pipeline.get_bind_group_layout(0),
-                    entries: &entries,
-                })
-            };
-            let mut dispatch = |pipeline: &wgpu::ComputePipeline,
-                                group: &wgpu::BindGroup,
-                                textures: Option<&wgpu::BindGroup>| {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, group, &[]);
-                if let Some(textures) = textures {
-                    pass.set_bind_group(1, textures, &[]);
-                }
-                pass.dispatch_workgroups(tiles[0], tiles[1], 1);
-            };
+        for (tiles, base_slot) in stripe_tiles {
+            let offset0 = (base_slot as u32) * self.params_stride;
+            pass.set_pipeline(&self.classify);
+            pass.set_bind_group(0, &stripes.classify_bind_group, &[offset0]);
+            pass.set_bind_group(1, &source_textures, &[]);
+            pass.dispatch_workgroups(tiles[0], tiles[1], 1);
 
-            let shared = params(0);
-            dispatch(
-                &self.classify,
-                &group(&self.classify, &[(0, &shared), (7, &stripes.flat_tiles)]),
-                Some(&classify_textures),
-            );
-            let mut input: Option<&wgpu::Buffer> = None;
-            let count = weights.convs.len();
-            for (layer, (layer_weights, bias)) in weights.convs.iter().enumerate() {
-                let output = &stripes.features[layer % 2];
-                let layer_params = params(layer);
-                let last = layer + 1 == count;
+            for (layer, bind) in layer_bind_groups.iter().enumerate() {
+                let offset = ((base_slot + layer) as u32) * self.params_stride;
+                let last = layer + 1 == layer_count;
                 let pipeline = if layer == 0 {
                     &self.first
                 } else if last {
@@ -395,32 +725,15 @@ impl ScreenUpscaleNet {
                 } else {
                     &self.body
                 };
-                let mut entries = vec![
-                    (0, &layer_params),
-                    (1, layer_weights),
-                    (2, bias),
-                    (5, &weights.readout),
-                    (6, &stripes.residual),
-                    (7, &stripes.flat_tiles),
-                ];
-                if !last {
-                    entries.push((4, output));
-                }
-                if let Some(input) = input {
-                    entries.push((3, input));
-                }
-                let bind = group(pipeline, &entries);
-                let textures = if layer == 0 {
-                    Some(&first_textures)
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind, &[offset]);
+                if layer == 0 {
+                    pass.set_bind_group(1, &source_textures, &[]);
                 } else if last {
-                    Some(&finish_textures)
-                } else {
-                    None
-                };
-                dispatch(pipeline, &bind, textures);
-                input = Some(output);
+                    pass.set_bind_group(1, &finish_textures, &[]);
+                }
+                pass.dispatch_workgroups(tiles[0], tiles[1], 1);
             }
-            start = end;
         }
     }
 }
@@ -435,6 +748,7 @@ mod tests {
         pixels: &[u8],
         size: [u32; 2],
         deep: bool,
+        allow_f16: bool,
     ) -> Option<Vec<u8>> {
         let instance = crate::create_wgpu_instance_sync();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -442,8 +756,19 @@ mod tests {
             ..Default::default()
         }))
         .ok()?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        let required_features = if allow_f16 {
+            adapter.features() & wgpu::Features::SHADER_F16
+        } else {
+            wgpu::Features::empty()
+        };
+        if allow_f16 && !required_features.contains(wgpu::Features::SHADER_F16) {
+            eprintln!("adapter lacks SHADER_F16; allow_f16=true falls back to f32");
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features,
+            ..Default::default()
+        }))
+        .ok()?;
         let extent = |width, height| wgpu::Extent3d {
             width,
             height,
@@ -617,29 +942,196 @@ mod tests {
         out
     }
 
+    fn noisy_pattern(size: [u32; 2]) -> Vec<u8> {
+        let mut state = 0x9e37_79b9u32;
+        (0..size[0] * size[1])
+            .flat_map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                [
+                    (state & 0xff) as u8,
+                    ((state >> 8) & 0xff) as u8,
+                    ((state >> 16) & 0xff) as u8,
+                    255,
+                ]
+            })
+            .collect()
+    }
+
     #[test]
     fn gpu_matches_both_networks() {
-        for (deep, bytes, layers) in [
-            (true, DEEP_WEIGHTS, DEEP_LAYERS),
-            (false, SHALLOW_WEIGHTS, SHALLOW_LAYERS),
+        let size = [64u32, 24];
+        for (pixels, max_diff) in [
+            (pattern(size), 1.0 / 255.0 + 1e-4),
+            (noisy_pattern(size), 1.5 / 255.0 + 1e-4),
         ] {
-            gpu_matches(deep, bytes, layers);
+            for allow_f16 in [false, true] {
+                for (deep, bytes, layers) in [
+                    (true, DEEP_WEIGHTS, DEEP_LAYERS),
+                    (false, SHALLOW_WEIGHTS, SHALLOW_LAYERS),
+                ] {
+                    gpu_matches(&pixels, size, deep, bytes, layers, allow_f16, max_diff);
+                }
+            }
         }
     }
 
-    fn gpu_matches(deep: bool, bytes: &[u8], layers: usize) {
-        let size = [64u32, 24];
-        let pixels = pattern(size);
-        let Some(gpu) = upscale(u64::MAX, -1.0, &pixels, size, deep) else {
+    fn gpu_matches(
+        pixels: &[u8],
+        size: [u32; 2],
+        deep: bool,
+        bytes: &[u8],
+        layers: usize,
+        allow_f16: bool,
+        max_diff: f32,
+    ) {
+        let Some(gpu) = upscale(u64::MAX, -1.0, pixels, size, deep, allow_f16) else {
+            eprintln!("skipping screen upscale GPU test: no wgpu adapter available");
             return;
         };
-        let expected = cpu_network(&pixels, size, bytes, layers);
-        let worst = gpu
-            .chunks(4)
-            .zip(expected.chunks(3))
-            .flat_map(|(g, e)| (0..3).map(move |c| (g[c] as f32 / 255.0 - e[c]).abs()))
-            .fold(0.0f32, f32::max);
-        assert!(worst <= 1.0 / 255.0 + 1e-4, "worst difference {worst}");
+        let expected = cpu_network(pixels, size, bytes, layers);
+        let mut worst = 0.0f32;
+        let mut u8_worst = 0u8;
+        for (g, e) in gpu.chunks(4).zip(expected.chunks(3)) {
+            for c in 0..3 {
+                worst = worst.max((g[c] as f32 / 255.0 - e[c]).abs());
+                let eu = (e[c].clamp(0.0, 1.0) * 255.0).round() as u8;
+                u8_worst = u8_worst.max(g[c].abs_diff(eu));
+            }
+        }
+        assert!(
+            u8_worst <= 1 && worst <= max_diff,
+            "allow_f16={allow_f16} deep={deep} worst difference {worst} u8_worst {u8_worst}"
+        );
+    }
+
+    #[test]
+    fn multiple_encodes_share_one_encoder_across_depths() {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: crate::force_software_wgpu_adapter(),
+                ..Default::default()
+            }))
+        else {
+            eprintln!("skipping multi-encode screen upscale test: no wgpu adapter available");
+            return;
+        };
+        let size = [64u32, 24];
+        let pixels = pattern(size);
+        let extent = |w, h| wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        for allow_f16 in [false, true] {
+            let required_features = if allow_f16 {
+                adapter.features() & wgpu::Features::SHADER_F16
+            } else {
+                wgpu::Features::empty()
+            };
+            if allow_f16 && !required_features.contains(wgpu::Features::SHADER_F16) {
+                eprintln!("adapter lacks SHADER_F16; allow_f16=true falls back to f32");
+            }
+            let Ok((device, queue)) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    required_features,
+                    ..Default::default()
+                }))
+            else {
+                return;
+            };
+            let source = device.create_texture_with_data(
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: extent(size[0], size[1]),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &pixels,
+            );
+            let make_target = || {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: extent(size[0] * 2, size[1] * 2),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            };
+            let target_deep = make_target();
+            let target_shallow = make_target();
+            let row_bytes = size[0] * 2 * 4;
+            let buf_bytes = u64::from(row_bytes * size[1] * 2);
+            let make_readback = || {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: buf_bytes,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                })
+            };
+            let rb_deep = make_readback();
+            let rb_shallow = make_readback();
+            let src_view = source.create_view(&Default::default());
+            let mut net = ScreenUpscaleNet::new(&device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            net.encode(
+                &device,
+                &mut encoder,
+                (&src_view, size),
+                [0, 0, size[0], size[1]],
+                &target_deep.create_view(&Default::default()),
+                true,
+            );
+            net.encode(
+                &device,
+                &mut encoder,
+                (&src_view, size),
+                [0, 0, size[0], size[1]],
+                &target_shallow.create_view(&Default::default()),
+                false,
+            );
+            for (tex, rb) in [(&target_deep, &rb_deep), (&target_shallow, &rb_shallow)] {
+                encoder.copy_texture_to_buffer(
+                    tex.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: rb,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(row_bytes),
+                            rows_per_image: None,
+                        },
+                    },
+                    extent(size[0] * 2, size[1] * 2),
+                );
+            }
+            queue.submit([encoder.finish()]);
+            rb_deep.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            rb_shallow.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::PollType::Wait).expect("poll");
+            let got_deep = rb_deep.slice(..).get_mapped_range().to_vec();
+            let got_shallow = rb_shallow.slice(..).get_mapped_range().to_vec();
+            let exp_deep =
+                upscale(u64::MAX, FLAT_RANGE, &pixels, size, true, allow_f16).expect("single deep");
+            let exp_shallow = upscale(u64::MAX, FLAT_RANGE, &pixels, size, false, allow_f16)
+                .expect("single shallow");
+            assert_eq!(got_deep, exp_deep, "allow_f16={allow_f16} deep mismatch");
+            assert_eq!(
+                got_shallow, exp_shallow,
+                "allow_f16={allow_f16} shallow mismatch"
+            );
+        }
     }
 
     #[test]
@@ -661,7 +1153,7 @@ mod tests {
         let mut net = ScreenUpscaleNet::new(&device);
         for (width, height) in [(512u32, 1800u32), (3000, 512), (512, 1800)] {
             let rows = buffer_rows(width, height, MAX_STRIPE_TEXELS);
-            net.ensure_stripes(&device, width, rows);
+            net.ensure_stripes(&device, width, rows, 1);
             let stripes = net.stripes.as_ref().expect("stripes");
             assert!(
                 stripes.features[0].size() <= MAX_STRIPE_TEXELS * FEATURE_BYTES,
@@ -675,25 +1167,63 @@ mod tests {
     fn stripes_join_without_seams() {
         let size = [64u32, 72];
         let pixels = pattern(size);
-        let Some(whole) = upscale(u64::MAX, FLAT_RANGE, &pixels, size, true) else {
-            return;
-        };
-        let striped = upscale(1, FLAT_RANGE, &pixels, size, true).expect("second render");
-        assert_eq!(whole.len(), (size[0] * size[1] * 16) as usize);
-        assert_eq!(whole, striped);
+        for allow_f16 in [false, true] {
+            let Some(whole) = upscale(u64::MAX, FLAT_RANGE, &pixels, size, true, allow_f16) else {
+                eprintln!("skipping screen upscale seam test: no wgpu adapter available");
+                return;
+            };
+            let striped =
+                upscale(1, FLAT_RANGE, &pixels, size, true, allow_f16).expect("second render");
+            assert_eq!(whole.len(), (size[0] * size[1] * 16) as usize);
+            assert_eq!(whole, striped, "allow_f16={allow_f16}");
+        }
     }
 
     #[test]
     fn flat_tiles_keep_the_flat_colour() {
         let size = [64u32, 32];
         let pixels = pattern(size);
-        let Some(out) = upscale(u64::MAX, FLAT_RANGE, &pixels, size, false) else {
-            return;
-        };
-        for y in 0..size[1] * 2 {
-            for x in 0..8 {
-                let i = ((y * size[0] * 2 + x) * 4) as usize;
-                assert_eq!(&out[i..i + 3], &[40, 44, 52], "texel {x},{y}");
+        for allow_f16 in [false, true] {
+            let Some(out) = upscale(u64::MAX, FLAT_RANGE, &pixels, size, false, allow_f16) else {
+                eprintln!("skipping screen upscale flat-tile test: no wgpu adapter available");
+                return;
+            };
+            for y in 0..size[1] * 2 {
+                for x in 0..8 {
+                    let i = ((y * size[0] * 2 + x) * 4) as usize;
+                    assert_eq!(
+                        &out[i..i + 3],
+                        &[40, 44, 52],
+                        "allow_f16={allow_f16} texel {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn f32_to_f16_rounding_and_weights() {
+        assert_eq!(f32_to_f16_bits(0.0), 0x0000);
+        assert_eq!(f32_to_f16_bits(-0.0), 0x8000);
+        assert_eq!(f32_to_f16_bits(1.0), 0x3c00);
+        assert_eq!(f32_to_f16_bits(-2.0), 0xc000);
+        assert_eq!(f32_to_f16_bits(65504.0), 0x7bff);
+        assert_eq!(f32_to_f16_bits(65520.0), 0x7c00);
+        assert_eq!(f32_to_f16_bits(-70000.0), 0xfc00);
+        assert_eq!(f32_to_f16_bits(f32::INFINITY), 0x7c00);
+        assert_eq!(f32_to_f16_bits(f32::NEG_INFINITY), 0xfc00);
+        assert_ne!(f32_to_f16_bits(f32::NAN) & 0x03ff, 0);
+        assert_eq!(f32_to_f16_bits(2.0f32.powi(-25)), 0x0000);
+        assert_eq!(f32_to_f16_bits(2.0f32.powi(-25).next_up()), 0x0001);
+        assert_eq!(f32_to_f16_bits(2.0f32.powi(-24)), 0x0001);
+        assert_eq!(f32_to_f16_bits(2.0f32.powi(-14) - 2.0f32.powi(-25)), 0x0400);
+        assert_eq!(f32_to_f16_bits(1.0 + 2.0f32.powi(-11)), 0x3c00);
+        assert_eq!(f32_to_f16_bits(1.0 + 3.0 * 2.0f32.powi(-11)), 0x3c02);
+
+        for bytes in [DEEP_WEIGHTS, SHALLOW_WEIGHTS] {
+            for w in decode_weights(bytes) {
+                let h = f32_to_f16_bits(w);
+                assert_ne!(h & 0x7c00, 0x7c00, "weight {w} overflowed f16");
             }
         }
     }

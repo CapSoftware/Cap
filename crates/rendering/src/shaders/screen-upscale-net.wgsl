@@ -309,6 +309,10 @@ fn finish_pixel(p: vec2<i32>, r: vec4<f32>) {
 // never stored. Flat tiles keep the bilinear result.
 @compute @workgroup_size(8, 8)
 fn last(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
+    let tile_y0 = group.y * u32(TILE.y);
+    if tile_y0 + u32(TILE.y) <= params.write_rows.x || tile_y0 >= params.write_rows.y {
+        return;
+    }
     let pa = vec2<i32>(i32(id.x) * 2, i32(id.y));
     let pb = pa + vec2<i32>(1, 0);
     var ra = vec4<f32>(0.0);

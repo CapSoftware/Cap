@@ -3312,6 +3312,9 @@ async fn request_rendering_device(
     {
         required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
     }
+    if adapter.features().contains(wgpu::Features::SHADER_F16) {
+        required_features |= wgpu::Features::SHADER_F16;
+    }
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("cap-rendering-device"),
