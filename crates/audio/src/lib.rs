@@ -1,5 +1,6 @@
 mod audio_data;
 mod calibration_store;
+mod energy;
 mod latency;
 mod progressive;
 mod renderer;
@@ -12,6 +13,7 @@ mod voice_tone;
 
 pub use audio_data::*;
 pub use calibration_store::*;
+pub use energy::*;
 pub use latency::*;
 pub use progressive::*;
 pub use renderer::*;

@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 /// 5 ms hops: fine enough to land a cut between two syllables, coarse enough
 /// that a two hour recording costs under 6 MB.
-pub const HOP_SECONDS: f64 = 0.005;
-const SAMPLE_RATE: f64 = 48_000.0;
+pub const HOP_SECONDS: f64 = cap_audio::ENERGY_HOP_SECONDS;
 pub const MIN_SILENCE: f64 = 0.2;
 const DIGITAL_SILENCE_DB: f32 = -90.0;
 const FLOOR_PERCENTILE: f64 = 0.02;
@@ -29,51 +28,15 @@ pub struct EnvelopeTrack<'a> {
 }
 
 pub fn clip_envelope(tracks: &[EnvelopeTrack<'_>], duration: f64) -> Vec<f32> {
-    let hop = (HOP_SECONDS * SAMPLE_RATE).round() as i64;
-    let hops = ((duration.max(0.0) * SAMPLE_RATE).ceil() as i64 + hop - 1) / hop;
-    let mut sums = vec![0.0f64; hops.max(0) as usize];
-    let mut counts = vec![0u32; sums.len()];
-    for track in tracks {
-        let channels = usize::from(track.channels.max(1));
-        let offset = (track.offset_seconds * SAMPLE_RATE).round() as i64;
-        let mut frame: i64 = 0;
-        let mut channel = 0usize;
-        let mut mixed = 0.0f64;
-        'slices: for slice in &track.slices {
-            for sample in *slice {
-                mixed += f64::from(*sample);
-                channel += 1;
-                if channel < channels {
-                    continue;
-                }
-                let source = frame - offset;
-                frame += 1;
-                channel = 0;
-                let mono = mixed / channels as f64;
-                mixed = 0.0;
-                if source < 0 {
-                    continue;
-                }
-                let index = (source / hop) as usize;
-                if index >= sums.len() {
-                    break 'slices;
-                }
-                sums[index] += mono * mono;
-                counts[index] += 1;
-            }
-        }
-    }
-    let per_track = tracks.len().max(1) as f64;
-    sums.iter()
-        .zip(&counts)
-        .map(|(sum, count)| {
-            if *count == 0 {
-                0.0
-            } else {
-                (sum / f64::from(*count) * per_track) as f32
-            }
+    let audio_tracks: Vec<cap_audio::EnergyEnvelopeTrack<'_>> = tracks
+        .iter()
+        .map(|track| cap_audio::EnergyEnvelopeTrack {
+            slices: &track.slices,
+            channels: track.channels,
+            offset_seconds: track.offset_seconds,
         })
-        .collect()
+        .collect();
+    cap_audio::clip_energy_envelope(&audio_tracks, duration)
 }
 
 impl EnergyEnvelope {
@@ -198,12 +161,7 @@ fn silence_threshold(smoothed: &[f32], window: usize) -> f32 {
 }
 
 pub fn clip_silences(clip: &[f32]) -> (f32, Vec<Range<usize>>) {
-    let smoothed: Vec<f32> = (0..clip.len())
-        .map(|index| {
-            let window = &clip[index.saturating_sub(1)..(index + 2).min(clip.len())];
-            window.iter().sum::<f32>() / window.len() as f32
-        })
-        .collect();
+    let smoothed = cap_audio::smooth_energy_envelope(clip);
     let min_hops = (MIN_SILENCE / HOP_SECONDS).round() as usize;
     let threshold = silence_threshold(&smoothed, min_hops);
     let quiet = from_db(threshold) - 1e-10;
