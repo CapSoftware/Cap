@@ -1217,6 +1217,23 @@ pub fn concatenate_m4s_segments_with_init(
     result
 }
 
+pub fn concatenate_reserved_video(
+    init: &Path,
+    segments: &[PathBuf],
+    reserved: &Path,
+) -> Result<(), RemuxError> {
+    if segments.is_empty() {
+        return Err(RemuxError::NoFragments);
+    }
+    crate::segmented_input::with_input(
+        std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
+        |input| {
+            let mut output = avformat::output_as(reserved, "mp4")?;
+            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+        },
+    )
+}
+
 pub fn concatenate_m4s_segments_with_init_validated(
     init_path: &Path,
     segments: &[PathBuf],

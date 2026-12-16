@@ -40,9 +40,11 @@ import { Cause, Exit, Option } from "effect";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { currentUserIsPro } from "@/actions/billing/plan-status";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useUploadingContext } from "../../UploadingContext";
 import { sendProgressUpdate } from "../sendProgressUpdate";
+import { upgradedBeforeLimit } from "./free-limit-upgrade";
 import type { RecordingMode } from "./RecordingModeSelector";
 import {
 	loadRecoveredRecordingSpools,
@@ -70,6 +72,7 @@ interface UseWebRecorderOptions {
 	onRecordingSurfaceDetected?: (mode: RecordingMode) => void;
 	onRecordingStart?: () => void;
 	onRecordingStop?: () => void;
+	onFreePlanLimitUpgrade?: () => void;
 }
 
 const INSTANT_UPLOAD_REQUEST_INTERVAL_MS = 1000;
@@ -133,6 +136,7 @@ export const useWebRecorder = ({
 	onRecordingSurfaceDetected,
 	onRecordingStart,
 	onRecordingStop,
+	onFreePlanLimitUpgrade,
 }: UseWebRecorderOptions) => {
 	const [phase, setPhase] = useState<RecorderPhase>("idle");
 	const phaseRef = useRef<RecorderPhase>("idle");
@@ -251,6 +255,12 @@ export const useWebRecorder = ({
 	const chunkStartGuardTimeoutRef = useRef<number | null>(null);
 	const lastInstantChunkAtRef = useRef<number | null>(null);
 	const freePlanAutoStopTriggeredRef = useRef(false);
+	const [stoppedAtFreeLimit, setStoppedAtFreeLimit] = useState(false);
+	const [upgradedDuringSession, setUpgradedDuringSession] = useState(false);
+	const limitUpgradeOpenedRef = useRef(false);
+	const limitToastIdRef = useRef<string | number | null>(null);
+	const onFreePlanLimitUpgradeRef = useRef(onFreePlanLimitUpgrade);
+	onFreePlanLimitUpgradeRef.current = onFreePlanLimitUpgrade;
 	const shareUrlOpenedRef = useRef(false);
 	const errorDownloadUrlRef = useRef<string | null>(null);
 	const stopInFlightRef = useRef(false);
@@ -602,7 +612,7 @@ export const useWebRecorder = ({
 		[deleteVideo],
 	);
 
-	const isFreePlan = !isProUser;
+	const isFreePlan = !isProUser && !upgradedDuringSession;
 
 	const stopInstantChunkInterval = useCallback(() => {
 		if (!dataRequestIntervalRef.current) return;
@@ -1455,14 +1465,60 @@ export const useWebRecorder = ({
 			!freePlanAutoStopTriggeredRef.current
 		) {
 			freePlanAutoStopTriggeredRef.current = true;
-			toast.info(
-				"Free plan recordings are limited to 5 minutes. Recording stopped automatically.",
-			);
-			stopRecording().catch((error) => {
-				console.error("Failed to stop recording at free plan limit", error);
+			const stopAtLimit = () => {
+				setStoppedAtFreeLimit(true);
+				limitToastIdRef.current = toast.info(
+					"Free plan recordings are limited to 5 minutes. Recording stopped automatically.",
+					{
+						duration: 10_000,
+						action: {
+							label: "Upgrade",
+							onClick: () => onFreePlanLimitUpgradeRef.current?.(),
+						},
+					},
+				);
+				stopRecordingRef.current?.().catch((error) => {
+					console.error("Failed to stop recording at free plan limit", error);
+				});
+			};
+			if (!limitUpgradeOpenedRef.current) {
+				stopAtLimit();
+				return;
+			}
+			// Checkout opened during this recording, so a payment that has
+			// already landed lifts the limit instead of cutting the take.
+			const generation = setupGenerationRef.current;
+			void upgradedBeforeLimit(currentUserIsPro).then((upgraded) => {
+				if (
+					generation !== setupGenerationRef.current ||
+					(phaseRef.current !== "recording" && phaseRef.current !== "paused")
+				)
+					return;
+				if (upgraded) {
+					setUpgradedDuringSession(true);
+					toast.success("You're on Cap Pro now. Keep recording.");
+					return;
+				}
+				stopAtLimit();
 			});
 		}
-	}, [durationMs, isFreePlan, phase, stopRecording]);
+	}, [durationMs, isFreePlan, phase]);
+
+	useEffect(() => {
+		if (phase === "recording" || phase === "idle") setStoppedAtFreeLimit(false);
+	}, [phase]);
+
+	useEffect(
+		() => () => {
+			if (limitToastIdRef.current !== null)
+				toast.dismiss(limitToastIdRef.current);
+		},
+		[],
+	);
+
+	const noteLimitUpgradeOpened = useCallback(() => {
+		limitUpgradeOpenedRef.current = true;
+	}, []);
 
 	const restartRecording = useCallback(async () => {
 		if (isRestarting) return;
@@ -1545,6 +1601,9 @@ export const useWebRecorder = ({
 		resetState,
 		dismissRecoveredDownload,
 		isRestarting,
+		isFreePlan,
+		stoppedAtFreeLimit,
+		noteLimitUpgradeOpened,
 		isBrowserSupported,
 		unsupportedReason,
 		supportsDisplayRecording,

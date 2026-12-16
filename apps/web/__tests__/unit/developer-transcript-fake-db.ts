@@ -300,6 +300,10 @@ function project(rows: Row[], fields: Record<string, unknown> | undefined) {
 	);
 }
 
+// Mirrors the NOT NULL DEFAULT false the test column has in MySQL.
+const columnDefaults = (table: Table): Row =>
+	"test" in (table as object) ? { test: false } : {};
+
 export function createFakeDatabase(defaults: Map<Table, () => Row>) {
 	let tables = new Map<Table, Row[]>();
 	let clock = Date.parse("2026-11-11T10:00:00.000Z");
@@ -435,6 +439,7 @@ export function createFakeDatabase(defaults: Map<Table, () => Row>) {
 				}
 				const timestamp = now();
 				rows.push({
+					...columnDefaults(table),
 					...(defaults.get(table)?.() ?? {}),
 					createdAt: timestamp,
 					updatedAt: timestamp,
@@ -525,6 +530,7 @@ export function createFakeDatabase(defaults: Map<Table, () => Row>) {
 		seed(table: Table, row: Row) {
 			const timestamp = now();
 			const seeded = {
+				...columnDefaults(table),
 				...(defaults.get(table)?.() ?? {}),
 				createdAt: timestamp,
 				updatedAt: timestamp,

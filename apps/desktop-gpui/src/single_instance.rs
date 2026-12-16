@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+pub(crate) mod stop_review;
+
 #[cfg(windows)]
 static INSTANCE_MUTEX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
@@ -665,7 +668,17 @@ const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
-type LinuxReopenActions = Vec<crate::deeplink::DeepLinkAction>;
+type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq)]
+struct LinuxReopenRequest {
+    actions: LinuxReopenActions,
+    /// Sign-in links, for the sign-in in progress ([`crate::auth`]).
+    sign_in: Vec<String>,
+    /// The launcher's activation token (`CAPACTV1` frames).
+    token: Option<String>,
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -763,20 +776,41 @@ fn write_linux_reopen_actions(
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::DeepLinkAction> {
+fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlAction> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "Invalid forwarded Cap action URL",
         )
     };
-    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES
-        || !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
-    {
+    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES {
+        return Err(invalid());
+    }
+    if let Some(path) = crate::deeplink::image_file_url(raw) {
+        return Ok(crate::deeplink::UrlAction::OpenImage(path));
+    }
+    if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
     let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::DeepLinkAction::try_from(&url).map_err(|_| invalid())
+    crate::deeplink::parse_url(&url).map_err(|_| invalid())
+}
+
+/// A sign-in link the browser opens, which a relaunch hands to the running
+/// instance's sign-in as the URL event does on macOS. The sign-in checks the
+/// rest and drops anything it did not ask for.
+#[cfg(target_os = "linux")]
+fn linux_reopen_sign_in_link(raw: &str) -> bool {
+    raw.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
+        && (raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
+        && reqwest::Url::parse(raw).is_ok_and(|url| {
+            matches!(
+                crate::deeplink::parse_url(&url),
+                Err(crate::deeplink::ActionParseFromUrlError::NotAction)
+            ) && url
+                .query_pairs()
+                .any(|(key, _)| key == "api_key" || key == "token")
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -786,7 +820,9 @@ fn linux_reopen_action_payload(
     let mut payload = Vec::new();
     for (count, argument) in arguments
         .into_iter()
-        .filter(|argument| parse_linux_reopen_action(argument).is_ok())
+        .filter(|argument| {
+            parse_linux_reopen_action(argument).is_ok() || linux_reopen_sign_in_link(argument)
+        })
         .enumerate()
     {
         if count == MAX_LINUX_REOPEN_ACTIONS
@@ -808,7 +844,7 @@ fn read_linux_reopen_actions(
     reader: &mut impl std::io::Read,
     owner: LinuxInstanceIdentity,
 ) -> std::io::Result<LinuxReopenActions> {
-    read_linux_reopen_request(reader, owner).map(|(actions, _)| actions)
+    read_linux_reopen_request(reader, owner).map(|request| request.actions)
 }
 
 /// The longest activation token a relaunch forwards. Compositors issue short
@@ -833,13 +869,14 @@ fn launch_activation_token() -> Option<String> {
         .filter(|token| valid_activation_token(token))
 }
 
-/// A forwarded relaunch: its actions, and the activation token it came with
-/// (`CAPACTV1` frames, which carry the token ahead of the actions).
+/// A forwarded relaunch: its actions, its sign-in links and the activation
+/// token it came with (`CAPACTV1` frames, which carry the token ahead of the
+/// actions).
 #[cfg(target_os = "linux")]
 fn read_linux_reopen_request(
     reader: &mut impl std::io::Read,
     owner: LinuxInstanceIdentity,
-) -> std::io::Result<(LinuxReopenActions, Option<String>)> {
+) -> std::io::Result<LinuxReopenRequest> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -850,7 +887,7 @@ fn read_linux_reopen_request(
     reader.read_exact(&mut request)?;
     let mut header = linux_reopen_payload(owner);
     if request == header {
-        return Ok((Vec::new(), None));
+        return Ok(LinuxReopenRequest::default());
     }
     let mut activation = header;
     activation[..8].copy_from_slice(b"CAPACTV1");
@@ -888,9 +925,12 @@ fn read_linux_reopen_request(
     let mut payload = vec![0; size];
     reader.read_exact(&mut payload)?;
     let mut remaining = payload.as_slice();
-    let mut actions = Vec::new();
+    let mut forwarded = LinuxReopenRequest {
+        token,
+        ..LinuxReopenRequest::default()
+    };
     while !remaining.is_empty() {
-        if actions.len() == MAX_LINUX_REOPEN_ACTIONS {
+        if forwarded.actions.len() + forwarded.sign_in.len() == MAX_LINUX_REOPEN_ACTIONS {
             return Err(invalid());
         }
         let (size, rest) = remaining.split_first_chunk::<4>().ok_or_else(invalid)?;
@@ -898,10 +938,14 @@ fn read_linux_reopen_request(
             .split_at_checked(u32::from_be_bytes(*size) as usize)
             .ok_or_else(invalid)?;
         let raw = std::str::from_utf8(raw).map_err(|_| invalid())?;
-        actions.push(parse_linux_reopen_action(raw)?);
+        match parse_linux_reopen_action(raw) {
+            Ok(action) => forwarded.actions.push(action),
+            Err(_) if linux_reopen_sign_in_link(raw) => forwarded.sign_in.push(raw.to_owned()),
+            Err(error) => return Err(error),
+        }
         remaining = rest;
     }
-    Ok((actions, token))
+    Ok(forwarded)
 }
 
 /// Writes a relaunch for the running instance, with the activation token
@@ -985,12 +1029,28 @@ fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
     requests: &flume::Sender<LinuxReopenActions>,
+    sign_in: impl Fn(&str),
 ) -> std::io::Result<()> {
     use std::io::Write;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(250)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_millis(250)))?;
     linux_peer(stream)?;
-    let (actions, token) = read_linux_reopen_request(stream, owner)?;
+    let LinuxReopenRequest {
+        actions,
+        sign_in: links,
+        token,
+    } = read_linux_reopen_request(stream, owner)?;
+    // Before the actions are queued: a relaunch that is not acknowledged is
+    // resent without its sign-in links, so they are never handed over twice.
+    if !links.is_empty() {
+        tracing::info!(
+            count = links.len(),
+            "passing forwarded sign-in links to the sign-in in progress"
+        );
+        for link in &links {
+            sign_in(link);
+        }
+    }
     if let Some(token) = token {
         *pending_activation_token()
             .lock()
@@ -1021,8 +1081,14 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
         .name("cap-gpui-activation".into())
         .spawn(move || {
             for connection in listener.incoming() {
-                let result = connection
-                    .and_then(|mut stream| receive_linux_reopen(&mut stream, owner, &requests));
+                let result = connection.and_then(|mut stream| {
+                    receive_linux_reopen(
+                        &mut stream,
+                        owner,
+                        &requests,
+                        crate::auth::submit_deep_link,
+                    )
+                });
                 if let Err(error) = result {
                     tracing::warn!(%error, "Rejected a Cap GPUI activation request");
                 }
@@ -1099,28 +1165,66 @@ fn closed_without_queueing(error: &std::io::Error) -> bool {
     )
 }
 
+/// Sends a relaunch to the running instance. An instance from before
+/// activation tokens hangs up on a frame that carries one, and one from before
+/// sign-in forwarding on a sign-in link; neither has queued anything then, so
+/// each is sent again without it.
+#[cfg(target_os = "linux")]
+fn send_linux_relaunch(
+    address: std::os::unix::net::SocketAddr,
+    owner: LinuxInstanceIdentity,
+    forwarded: &[u8],
+    actions: &[u8],
+    token: Option<&str>,
+) -> std::io::Result<()> {
+    let deliver = |payload: &[u8]| match send_linux_reopen_with_token(
+        address.clone(),
+        owner,
+        payload,
+        token,
+    ) {
+        Err(error) if token.is_some() && closed_without_queueing(&error) => {
+            tracing::info!(%error, "the running Cap refused the activation token; reopening without it");
+            send_linux_reopen(address.clone(), owner, payload)
+        }
+        result => result,
+    };
+    match deliver(forwarded) {
+        Err(error) if forwarded != actions && closed_without_queueing(&error) => {
+            tracing::info!(%error, "the running Cap refused the sign-in link; reopening without it");
+            deliver(actions)
+        }
+        result => result,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn forward_linux_reopen(path: &Path, pid: u32) -> std::io::Result<()> {
-    let actions = linux_reopen_action_payload(std::env::args().skip(1))?;
+    let arguments = std::env::args()
+        .skip(1)
+        .map(crate::deeplink::launch_argument)
+        .collect::<Vec<_>>();
+    let forwarded = linux_reopen_action_payload(arguments.iter().cloned())?;
+    let actions = linux_reopen_action_payload(
+        arguments
+            .into_iter()
+            .filter(|argument| !linux_reopen_sign_in_link(argument)),
+    )?;
+    if forwarded != actions {
+        tracing::info!("forwarding a sign-in link to the running Cap");
+    }
     let owner = linux_instance_identity(pid)?;
     let address = linux_reopen_address(path, owner)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("cap-gpui-reopen-request".into())
         .spawn(move || {
-            // An instance from before activation tokens rejects the frame
-            // that carries one; it still reopens without it.
             let token = launch_activation_token();
             if token.is_some() {
                 tracing::info!("forwarding the launcher's activation token");
             }
-            let result = match send_linux_reopen_with_token(address.clone(), owner, &actions, token.as_deref()) {
-                Err(error) if token.is_some() && closed_without_queueing(&error) => {
-                    tracing::info!(%error, "the running Cap refused the activation token; reopening without it");
-                    send_linux_reopen(address, owner, &actions)
-                }
-                result => result,
-            };
+            let result =
+                send_linux_relaunch(address, owner, &forwarded, &actions, token.as_deref());
             let _ = send.send(result);
         })?;
     receive.recv_timeout(LINUX_REOPEN_TIMEOUT).map_err(|_| {
@@ -1180,7 +1284,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
             cx.update(|cx| {
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_action(action);
+                        crate::deeplink::submit_url_action(action);
                     }
                     return;
                 }
@@ -1549,6 +1653,7 @@ fn forward_windows_deep_links(path: &Path, pid: u32) -> bool {
 
     let urls = std::env::args()
         .skip(1)
+        .map(crate::deeplink::launch_argument)
         .filter(|argument| is_forwardable_deep_link(argument))
         .collect::<Vec<_>>();
     if urls.is_empty() {
@@ -1645,8 +1750,9 @@ fn parse_forwarding_endpoint(contents: &str) -> Option<ForwardingEndpoint> {
 fn is_forwardable_deep_link(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
-        && reqwest::Url::parse(url)
+        && (reqwest::Url::parse(url)
             .is_ok_and(|parsed| matches!(parsed.scheme(), "cap-desktop" | "cap"))
+            || crate::deeplink::image_file_url(url).is_some())
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -2078,6 +2184,14 @@ mod tests {
         assert!(is_forwardable_deep_link("cap://action?value=test"));
         assert!(!is_forwardable_deep_link("https://cap.so"));
         assert!(!is_forwardable_deep_link("cap-desktop-evil://auth"));
+        let image = if cfg!(windows) {
+            "file:///C:/Shots/shot.png"
+        } else {
+            "file:///Shots/shot.png"
+        };
+        assert!(is_forwardable_deep_link(image));
+        assert!(!is_forwardable_deep_link("file:///Shots/notes.txt"));
+        assert!(!is_forwardable_deep_link("file://server/Shots/shot.png"));
         assert!(!is_forwardable_deep_link(&format!(
             "cap://action?value={}",
             "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
@@ -2910,7 +3024,7 @@ int main(int argc, char **argv) {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_reopen_tests {
     use super::*;
-    use crate::deeplink::DeepLinkAction;
+    use crate::deeplink::{DeepLinkAction, ScreenshotUrlAction, UrlAction};
     use std::io::{Read, Write};
     use std::os::{
         linux::net::SocketAddrExt,
@@ -2990,7 +3104,10 @@ mod linux_reopen_tests {
         assert_eq!(&bare[..8], b"CAPACTV1");
         assert_eq!(
             read_linux_reopen_request(&mut bare.as_slice(), owner).unwrap(),
-            (Vec::new(), Some("gnome-shell/Cap/1234-5-host_TIME7".to_string()))
+            LinuxReopenRequest {
+                token: Some("gnome-shell/Cap/1234-5-host_TIME7".to_string()),
+                ..LinuxReopenRequest::default()
+            }
         );
 
         let payload =
@@ -2999,7 +3116,11 @@ mod linux_reopen_tests {
         write_linux_reopen_request(&mut with_actions, owner, &payload, Some("token")).unwrap();
         assert_eq!(
             read_linux_reopen_request(&mut with_actions.as_slice(), owner).unwrap(),
-            (vec![DeepLinkAction::StopRecording], Some("token".to_string()))
+            LinuxReopenRequest {
+                actions: vec![DeepLinkAction::StopRecording.into()],
+                sign_in: Vec::new(),
+                token: Some("token".to_string()),
+            }
         );
 
         // A token with spaces or control characters is not a compositor's.
@@ -3030,7 +3151,7 @@ mod linux_reopen_tests {
         for _ in 0..3 {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(owner, &[])).unwrap();
-            receive_linux_reopen(&mut server, owner, &requests).unwrap();
+            receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
             let mut reply = [0];
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
@@ -3074,7 +3195,7 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut stream, owner, &requests)
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {})
         });
         send_linux_reopen(address, owner, &[]).unwrap();
         worker.join().unwrap().unwrap();
@@ -3096,12 +3217,42 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        receive_linux_reopen(&mut server, owner, &requests).unwrap();
+        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
-        assert_eq!(received.recv().unwrap(), expected);
+        assert_eq!(
+            received.recv().unwrap(),
+            expected
+                .into_iter()
+                .map(UrlAction::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A screenshot URL that launches a second Cap reaches the running one,
+    /// in order with action URLs, and never a URL outside the list.
+    #[test]
+    fn screenshot_urls_are_forwarded_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload = linux_reopen_action_payload([
+            "cap-desktop://screenshot/area".to_string(),
+            "cap://screenshot/pin-last".to_string(),
+            "cap-desktop://screenshot/record".to_string(),
+            action_url(&DeepLinkAction::StopRecording),
+        ])
+        .unwrap();
+        assert_eq!(
+            read_linux_reopen_actions(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            vec![
+                UrlAction::Screenshot(ScreenshotUrlAction::Shot(
+                    crate::screenshot_entry::ShotAction::Area
+                )),
+                UrlAction::Screenshot(ScreenshotUrlAction::PinLast),
+                DeepLinkAction::StopRecording.into(),
+            ]
+        );
     }
 
     #[test]
@@ -3113,7 +3264,7 @@ mod linux_reopen_tests {
         requests.send(Vec::new()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         drop(server);
         let mut reply = [0];
         assert!(client.read_exact(&mut reply).is_err());
@@ -3178,7 +3329,7 @@ mod linux_reopen_tests {
             b"".as_slice(),
             b"not a URL",
             b"https://action?value=%22stop_recording%22",
-            b"cap://auth?token=private-secret",
+            b"cap://auth?private-secret",
             b"cap://action?value=private-secret",
             b"cap://action?value=%22private-secret%22",
             b"cap://action?value=%FF\xff",
@@ -3187,11 +3338,123 @@ mod linux_reopen_tests {
             client
                 .write_all(&packet(owner, &raw_action_payload(raw)))
                 .unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert!(!error.to_string().contains("private-secret"));
             assert!(received.is_empty());
         }
+    }
+
+    #[test]
+    fn an_image_in_the_arguments_is_forwarded_as_a_file_open() {
+        let path = "/Shots/My Shot.png";
+        let argument = crate::deeplink::launch_argument(path.into());
+        assert_eq!(
+            parse_linux_reopen_action(&argument).unwrap(),
+            UrlAction::OpenImage(path.into())
+        );
+        assert!(!linux_reopen_action_payload([argument]).unwrap().is_empty());
+        assert!(
+            linux_reopen_action_payload(
+                ["/Shots/notes.txt".into(), "Shots/shot.png".into()]
+                    .map(crate::deeplink::launch_argument)
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    /// The browser opens a sign-in link with a second Cap, which hands it to
+    /// the sign-in in the running one, as the URL event does on macOS. The
+    /// relaunch still reopens Cap as before.
+    #[test]
+    fn a_relaunch_hands_its_sign_in_link_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        for link in [
+            "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc",
+            "cap://signin?type=token&token=token-1&user_id=user-1&expires=1&state=abc",
+            "cap://auth?token=private-secret",
+        ] {
+            assert!(linux_reopen_sign_in_link(link), "{link}");
+            let payload =
+                linux_reopen_action_payload([link.to_string(), "--foreground".into()]).unwrap();
+            assert!(!payload.is_empty(), "{link} was not forwarded");
+            let (requests, received) = flume::bounded(1);
+            let (mut server, mut client) = UnixStream::pair().unwrap();
+            client.write_all(&packet(owner, &payload)).unwrap();
+            let links = std::sync::Mutex::new(Vec::new());
+            receive_linux_reopen(&mut server, owner, &requests, |link| {
+                links.lock().unwrap().push(link.to_string())
+            })
+            .unwrap();
+            let mut reply = [0];
+            client.read_exact(&mut reply).unwrap();
+            assert_eq!(reply, [1]);
+            assert_eq!(links.into_inner().unwrap(), vec![link.to_string()]);
+            assert!(received.recv().unwrap().is_empty());
+        }
+    }
+
+    /// Only a link that carries credentials and is not an action goes to the
+    /// sign-in; actions still run as actions.
+    #[test]
+    fn only_links_with_credentials_go_to_the_sign_in() {
+        for raw in [
+            "cap-desktop://signin",
+            "cap-desktop://signin?user_id=user-1&state=abc",
+            "cap-desktop://signin?apikey=key-1&user_id=user-1",
+            "https://cap.so/signin?api_key=key-1&user_id=user-1",
+            "file:///signin?api_key=key-1",
+            "cap://action?api_key=key-1&user_id=user-1",
+            "cap://action?value=%22stop_recording%22&token=token-1",
+            "cap://settings?token=token-1",
+        ] {
+            assert!(!linux_reopen_sign_in_link(raw), "{raw}");
+        }
+        let oversized = format!(
+            "cap-desktop://signin?api_key={}",
+            "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
+        );
+        assert!(!linux_reopen_sign_in_link(&oversized));
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let action = "cap://action?value=%22stop_recording%22&token=token-1".to_string();
+        let payload = linux_reopen_action_payload([action]).unwrap();
+        assert_eq!(
+            read_linux_reopen_request(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            LinuxReopenRequest {
+                actions: vec![DeepLinkAction::StopRecording.into()],
+                ..LinuxReopenRequest::default()
+            }
+        );
+    }
+
+    /// A Cap from before sign-in forwarding hangs up on a sign-in link. The
+    /// relaunch then reopens it without the link, as it did before.
+    #[test]
+    fn an_older_instance_is_reopened_without_the_sign_in_link() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
+            "cap-gpui-sign-in-fallback-{}",
+            crate::store::new_uuid_v4()
+        ))
+        .unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let (requests, received) = flume::bounded(1);
+        let worker = std::thread::spawn(move || {
+            let (mut older, _) = listener.accept().unwrap();
+            let request = read_linux_reopen_request(&mut older, owner).unwrap();
+            assert_eq!(request.sign_in.len(), 1);
+            drop(older);
+            let (mut stream, _) = listener.accept().unwrap();
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {
+                panic!("the resent relaunch must not carry the sign-in link")
+            })
+        });
+        let link = "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc";
+        let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
+        send_linux_relaunch(address, owner, &forwarded, &[], None).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(received.recv().unwrap().is_empty());
     }
 
     #[test]
@@ -3205,12 +3468,12 @@ mod linux_reopen_tests {
             let raw = format!("{scheme}://action?value=%22stop_recording%22");
             assert_eq!(
                 parse_linux_reopen_action(&raw).unwrap(),
-                DeepLinkAction::StopRecording
+                DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
         }
         for raw in [
-            "cap://auth?token=private-secret",
+            "cap://auth?private-secret",
             "cap://action?value=private-secret",
         ] {
             assert!(
@@ -3239,7 +3502,7 @@ mod linux_reopen_tests {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&complete[..size]).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
-            assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+            assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
             assert!(received.is_empty());
         }
         for malformed in [vec![0; 3], 10_u32.to_be_bytes().to_vec()] {
@@ -3265,7 +3528,7 @@ mod linux_reopen_tests {
         for stale in [stale_pid, stale_start, stale_boot] {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(stale, &payload)).unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(received.is_empty());
         }
@@ -3280,7 +3543,7 @@ mod linux_reopen_tests {
             .write_all(&linux_reopen_payload(owner)[..55])
             .unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         assert!(received.is_empty());
     }
 
