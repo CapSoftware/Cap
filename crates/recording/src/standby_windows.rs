@@ -59,9 +59,10 @@ use windows::{
 
 /// The role argument that starts a capture helper.
 pub const HELPER_ARG: &str = "--capture-helper";
-/// Shared textures per helper: the standby ring, plus frames the encoder
-/// still holds after a promotion and one being written.
-const SLOTS: u32 = standby::RING_DEPTH as u32 + 6;
+/// Shared textures per helper: the standby ring, which reaches the encoder
+/// in one burst at a promotion, plus room for the next frame while the
+/// encoder reads that burst. Measured: never more than the ring in flight.
+const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
 const KEY: u64 = 0;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const STOP_GRACE: Duration = Duration::from_millis(800);
@@ -80,6 +81,18 @@ pub fn requested() -> bool {
     REQUESTED.load(Ordering::Relaxed)
 }
 
+/// How long the writer waits on a silent screen source before it repeats the
+/// last frame. With capture helpers a promoted standby hands over its kept
+/// frames up to `STALL_AFTER` plus one screen change late; repeats written
+/// before they arrive would squeeze them onto one timestamp.
+pub(crate) fn repeat_hold() -> Duration {
+    if requested() {
+        Duration::from_millis(400)
+    } else {
+        Duration::ZERO
+    }
+}
+
 /// What a helper needs to capture exactly what the in-app source would.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HelperConfig {
@@ -94,7 +107,6 @@ pub struct HelperConfig {
     pub cursor: Option<bool>,
     pub border_required: Option<bool>,
     pub min_update_interval_ns: Option<u64>,
-    pub fps: Option<u32>,
     pub even_dimensions: bool,
     pub follow_item_size: bool,
     pub cadence_interval_hns: Option<i64>,
@@ -361,7 +373,13 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
     let mut input = io::BufReader::new(io::stdin());
     let config: HelperConfig = standby::read_message(&mut input)?
         .ok_or_else(|| anyhow!("pipeline closed before configuring the helper"))?;
-    cap_mediafoundation_utils::thread_init();
+    // Windows Graphics Capture needs WinRT on this thread; the helper never
+    // touches Media Foundation, so it skips `thread_init`'s MFStartup.
+    let _ = unsafe {
+        windows::Win32::System::WinRT::RoInitialize(
+            windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+        )
+    };
 
     let device = crate::capture_pipeline::create_d3d_device().context("create D3D11 device")?;
     let luid = adapter_luid(&device)?;
@@ -416,7 +434,9 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
             front: 0,
             back: 1,
         }),
-        fps: config.fps,
+        // Only sizes WGC's own frame pool. Every frame is copied out inside the
+        // callback, so the smallest pool is enough.
+        fps: None,
         even_dimensions: config.even_dimensions,
         follow_item_size: config.follow_item_size,
     };
@@ -1241,7 +1261,6 @@ pub(crate) async fn setup_source(
         cursor: settings.is_cursor_capture_enabled,
         border_required: settings.is_border_required,
         min_update_interval_ns: settings.min_update_interval.map(|d| d.as_nanos() as u64),
-        fps: settings.fps,
         even_dimensions: settings.even_dimensions,
         follow_item_size: settings.follow_item_size,
         cadence_interval_hns,
