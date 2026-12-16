@@ -346,12 +346,17 @@ pub async fn run_still_renderer(
     let decoded = DecodedFrame::new_with_arc(source.rgba.clone(), source.width, source.height);
     let limit = constants.device.limits().max_texture_dimension_2d;
 
-    let mut frame_renderer = FrameRenderer::new(&constants);
-    let mut layers = RendererLayers::new_with_options(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-    );
+    let mut renderer = None;
+    let create_renderer = || {
+        (
+            FrameRenderer::new(&constants),
+            RendererLayers::new_with_options(
+                &constants.device,
+                &constants.queue,
+                constants.is_software_adapter,
+            ),
+        )
+    };
 
     let mut dirty = true;
     loop {
@@ -369,10 +374,11 @@ pub async fn run_still_renderer(
                         target_time_ns: 0,
                     })
                 } else {
+                    let (frame_renderer, layers) = renderer.get_or_insert_with(&create_renderer);
                     render_still(
                         &constants,
-                        &mut frame_renderer,
-                        &mut layers,
+                        frame_renderer,
+                        layers,
                         &decoded,
                         &update.config,
                         None,
@@ -404,10 +410,11 @@ pub async fn run_still_renderer(
                     let _ = reply.send(Ok(raw));
                     continue;
                 }
+                let (frame_renderer, layers) = renderer.get_or_insert_with(&create_renderer);
                 let result = render_export_rgba(
                     &constants,
-                    &mut frame_renderer,
-                    &mut layers,
+                    frame_renderer,
+                    layers,
                     &decoded,
                     &config,
                 )
@@ -6001,6 +6008,17 @@ mod tests {
                 value: [0, 0, 0],
                 alpha: 0,
             };
+            let (reply, receive) = tokio::sync::oneshot::channel();
+            export_tx
+                .send(ExportRequest::Render {
+                    config: styled.clone(),
+                    reply,
+                })
+                .await
+                .expect("renderer stopped before styled export");
+            let styled_export = receive.await.unwrap().unwrap();
+            assert_eq!((styled_export.width, styled_export.height), (640, 360));
+            assert_eq!(&styled_export.rgba[4..8], &expected[4..8]);
             config_tx
                 .send(ConfigUpdate {
                     revision: 1,
