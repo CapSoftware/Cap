@@ -696,6 +696,14 @@ impl DecodedFrame {
         self
     }
 
+    #[cfg(target_os = "windows")]
+    fn with_verified_clip(mut self) -> Self {
+        if let Some(sample) = &mut self.presentation {
+            sample.verified_clip = true;
+        }
+        self
+    }
+
     pub fn byte_len(&self) -> usize {
         if !self.data.is_empty() {
             return self.data.len();

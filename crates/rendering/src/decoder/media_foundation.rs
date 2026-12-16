@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
@@ -9,9 +9,15 @@ use std::{
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
-use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage};
+use super::{
+    DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage,
+    in_requested_cell, matches_presentation_time, presented_by,
+};
 
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Container timescale rounding tolerance when verifying that two consecutive
+/// MediaFoundation samples have no missing/dropped frame gap between them (1 ms).
+const CONTIGUOUS_TOLERANCE_100NS: i64 = 10_000;
 
 struct DecoderHealthMonitor {
     consecutive_errors: u32,
@@ -186,31 +192,34 @@ impl MFDecoder {
             } else {
                 30
             };
-            let mut requests = FrameRequests::new(readahead_frames);
+            let mut requests = FrameRequests::<
+                cap_video_decode::NV12Sample,
+                oneshot::Sender<DecodedFrame>,
+            >::new(readahead_frames);
+            let mut clips = MfClipSamples::<cap_video_decode::NV12Sample>::new();
+            let make_nv12_frame = |sample: cap_video_decode::NV12Sample| {
+                let data = sample.data;
+                DecodedFrame::new_nv12_with_arc(
+                    data.data,
+                    video_width,
+                    video_height,
+                    data.y_stride,
+                    data.uv_stride,
+                )
+                .with_matrix(matrix)
+                .with_presentation_secs(sample.pts as f64 / 10_000_000.0)
+                .with_sample_duration(sample.duration_100ns as f64 / 10_000_000.0)
+            };
+            let make_black_frame = || {
+                DecodedFrame::new(
+                    vec![0u8; (video_width * video_height * 4) as usize],
+                    video_width,
+                    video_height,
+                )
+            };
             let answer = |sender: oneshot::Sender<DecodedFrame>,
                           frame: Option<cap_video_decode::NV12Sample>| {
-                let _ = sender.send(frame.map_or_else(
-                    || {
-                        DecodedFrame::new(
-                            vec![0u8; (video_width * video_height * 4) as usize],
-                            video_width,
-                            video_height,
-                        )
-                    },
-                    |sample| {
-                        let data = sample.data;
-                        DecodedFrame::new_nv12_with_arc(
-                            data.data,
-                            video_width,
-                            video_height,
-                            data.y_stride,
-                            data.uv_stride,
-                        )
-                        .with_matrix(matrix)
-                        .with_presentation_secs(sample.pts as f64 / 10_000_000.0)
-                        .with_sample_duration(sample.duration_100ns as f64 / 10_000_000.0)
-                    },
-                ));
+                let _ = sender.send(frame.map_or_else(make_black_frame, make_nv12_frame));
             };
 
             loop {
@@ -227,9 +236,47 @@ impl MFDecoder {
                     let Some(message) = message else {
                         return;
                     };
-                    let VideoDecoderMessage::GetFrame(time, _, sender) = message;
+                    let VideoDecoderMessage::GetFrame(time, request, sender) = message;
                     if sender.is_closed() {
                         continue;
+                    }
+
+                    if let Some(end) = request.exact.as_ref().and_then(|exact| exact.clip_end) {
+                        if !clips.active {
+                            requests.reset_position();
+                            for retired in requests.take_retired() {
+                                decoder.recycle_nv12_buffer(retired.data.data);
+                            }
+                        }
+
+                        health.record_request();
+                        let mut source = LiveClipSource {
+                            decoder: &mut decoder,
+                            health: &mut health,
+                        };
+                        let clip_answer = clips.read(time, end, fps, &mut source);
+                        let frame = match clip_answer {
+                            Some(ans) => {
+                                let mut frame = make_nv12_frame(ans.sample);
+                                if ans.verified_start {
+                                    frame = frame.with_verified_start();
+                                }
+                                if ans.verified_clip {
+                                    frame = frame.with_verified_clip();
+                                }
+                                frame
+                            }
+                            None => make_black_frame(),
+                        };
+                        let _ = sender.send(frame);
+                        continue;
+                    }
+
+                    if clips.leave(&mut LiveClipSource {
+                        decoder: &mut decoder,
+                        health: &mut health,
+                    }) {
+                        requests.reset_position();
                     }
 
                     let frame = super::request_frame(time, fps);
@@ -249,6 +296,14 @@ impl MFDecoder {
                     }
                 }
                 requests.waiting.retain(|(_, sender)| !sender.is_closed());
+
+                if clips.active && !matches!(requests.next_step(), Step::Wait) {
+                    clips.leave(&mut LiveClipSource {
+                        decoder: &mut decoder,
+                        health: &mut health,
+                    });
+                    requests.reset_position();
+                }
 
                 let answers = match requests.next_step() {
                     Step::Wait => Vec::new(),
@@ -419,18 +474,28 @@ impl<T: Clone, R> FrameRequests<T, R> {
         position < latest.saturating_add(self.readahead_frames) && !evicts_shown
     }
 
-    fn seeked(&mut self, frame: u32) {
+    fn clear_cache(&mut self) {
         self.retired.extend(
             std::mem::take(&mut self.cache)
                 .into_values()
                 .map(|(sample, _)| sample),
         );
         self.cache_bytes = 0;
+    }
+
+    fn seeked(&mut self, frame: u32) {
+        self.clear_cache();
         self.seeked_to = Some(frame);
     }
 
     fn take_retired(&mut self) -> Vec<T> {
         std::mem::take(&mut self.retired)
+    }
+
+    fn reset_position(&mut self) {
+        self.clear_cache();
+        self.seeked_to = None;
+        self.latest_request = None;
     }
 
     // A waiting frame the decoder jumped past has no sample at or below it since the seek, so
@@ -482,6 +547,255 @@ impl<T: Clone, R> FrameRequests<T, R> {
                 (reply, nearest.cloned())
             })
             .collect()
+    }
+}
+
+trait ClipSource<T> {
+    fn seek(&mut self, target_100ns: i64) -> Result<(), String>;
+    fn read_next(&mut self) -> Result<Option<(i64, i64, usize, T)>, String>;
+    fn recycle(&mut self, sample: T);
+}
+
+struct LiveClipSource<'a> {
+    decoder: &'a mut cap_video_decode::MediaFoundationDecoder,
+    health: &'a mut DecoderHealthMonitor,
+}
+
+impl ClipSource<cap_video_decode::NV12Sample> for LiveClipSource<'_> {
+    fn seek(&mut self, target_100ns: i64) -> Result<(), String> {
+        self.decoder.seek(target_100ns)
+    }
+
+    fn read_next(
+        &mut self,
+    ) -> Result<Option<(i64, i64, usize, cap_video_decode::NV12Sample)>, String> {
+        let decode_start = Instant::now();
+        match self.decoder.read_nv12() {
+            Ok(Some(sample)) => {
+                self.health.record_success(decode_start.elapsed());
+                let pts = sample.pts;
+                let dur = sample.duration_100ns;
+                let bytes = sample.data.data.len();
+                Ok(Some((pts, dur, bytes, sample)))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => {
+                self.health.record_error();
+                warn!(
+                    consecutive_errors = self.health.consecutive_errors,
+                    "MediaFoundation clip read error: {e}"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn recycle(&mut self, sample: cap_video_decode::NV12Sample) {
+        self.decoder.recycle_nv12_buffer(sample.data.data);
+    }
+}
+
+struct ClipSample<T> {
+    pts_100ns: i64,
+    duration_100ns: i64,
+    secs: f64,
+    verified_start: bool,
+    contiguous_from_prev: bool,
+    bytes: usize,
+    sample: T,
+}
+
+struct ClipAnswer<T> {
+    sample: T,
+    verified_clip: bool,
+    verified_start: bool,
+}
+
+/// Presentation-order sample buffer for `FrameDeadline::Clip` requests on
+/// MediaFoundation. Mirrors `ffmpeg::presentation::ClipSamples` so exports and
+/// exact previews select the same frame without falling through to a second
+/// software FFmpeg decode on every frame, while leaving `verified_clip` false
+/// whenever a non-contiguous timestamp gap, premature EOF hold, or read error
+/// requires FFmpeg verification.
+struct MfClipSamples<T> {
+    frames: VecDeque<ClipSample<T>>,
+    opening_secs: Option<f64>,
+    at_start: bool,
+    eof: bool,
+    active: bool,
+    needs_seek: bool,
+    saw_error: bool,
+}
+
+impl<T: Clone> MfClipSamples<T> {
+    fn new() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            opening_secs: None,
+            at_start: true,
+            eof: false,
+            active: false,
+            needs_seek: false,
+            saw_error: false,
+        }
+    }
+    fn leave(&mut self, source: &mut impl ClipSource<T>) -> bool {
+        self.begin_seek(source);
+        std::mem::take(&mut self.active)
+    }
+
+    fn begin_seek(&mut self, source: &mut impl ClipSource<T>) {
+        for entry in self.frames.drain(..) {
+            source.recycle(entry.sample);
+        }
+        self.at_start = false;
+        self.eof = false;
+        self.saw_error = false;
+        self.needs_seek = true;
+    }
+
+    fn includes(secs: f64, time: f32, end: f64, fps: u32) -> bool {
+        secs < end && presented_by(secs, time, fps)
+    }
+
+    fn read(
+        &mut self,
+        time: f32,
+        end: f64,
+        fps: u32,
+        source: &mut impl ClipSource<T>,
+    ) -> Option<ClipAnswer<T>> {
+        self.active = true;
+        let seek_time = time.min(end as f32).max(0.0);
+        let far_from_start = self.frames.is_empty()
+            && self.at_start
+            && fps > 0
+            && f64::from(seek_time) * f64::from(fps) > FRAME_CACHE_SIZE as f64;
+        let below_window = !self.at_start
+            && self
+                .frames
+                .front()
+                .is_some_and(|sample| !Self::includes(sample.secs, time, end, fps));
+        let far_ahead = !self.eof
+            && fps > 0
+            && self.frames.back().is_some_and(|sample| {
+                (f64::from(seek_time) - sample.secs) * f64::from(fps) > FRAME_CACHE_SIZE as f64
+            });
+
+        if self.needs_seek || self.saw_error || far_from_start || below_window || far_ahead {
+            self.begin_seek(source);
+            let seek_100ns = (f64::from(seek_time) * 10_000_000.0).floor() as i64;
+            if let Err(error) = source.seek(seek_100ns) {
+                warn!("MediaFoundation clip seek failed: {error}");
+                self.saw_error = true;
+                return None;
+            }
+            self.needs_seek = false;
+        }
+
+        while !self.eof {
+            if let Some(last) = self.frames.back().map(|sample| sample.secs)
+                && (!Self::includes(last, time, end, fps)
+                    || matches_presentation_time(last, time, fps))
+            {
+                break;
+            }
+            match source.read_next() {
+                Ok(Some((pts_100ns, duration_100ns, bytes, sample))) => {
+                    let secs = pts_100ns as f64 / 10_000_000.0;
+                    if !secs.is_finite() || self.frames.back().is_some_and(|prev| prev.secs > secs)
+                    {
+                        source.recycle(sample);
+                        self.saw_error = true;
+                        return None;
+                    }
+                    if self.at_start && self.opening_secs.is_none() {
+                        self.opening_secs = Some(secs);
+                    }
+                    let contiguous_from_prev = match self.frames.back() {
+                        Some(prev) => {
+                            prev.duration_100ns > 0
+                                && pts_100ns
+                                    <= prev
+                                        .pts_100ns
+                                        .saturating_add(prev.duration_100ns)
+                                        .saturating_add(CONTIGUOUS_TOLERANCE_100NS)
+                        }
+                        None => self.at_start,
+                    };
+                    let verified_start = self.frames.is_empty() && Some(secs) == self.opening_secs;
+                    self.frames.push_back(ClipSample {
+                        pts_100ns,
+                        duration_100ns,
+                        secs,
+                        verified_start,
+                        contiguous_from_prev,
+                        bytes,
+                        sample,
+                    });
+                    while self.frames.len() > 2
+                        && (self.frames.len() > 8
+                            || self.frames.iter().map(|entry| entry.bytes).sum::<usize>()
+                                > MAX_FRAME_CACHE_BYTES)
+                    {
+                        if let Some(evicted) = self.frames.pop_front() {
+                            source.recycle(evicted.sample);
+                        }
+                        self.at_start = false;
+                    }
+                }
+                Ok(None) => {
+                    self.eof = true;
+                    break;
+                }
+                Err(_) => {
+                    self.saw_error = true;
+                    return None;
+                }
+            }
+        }
+
+        let next = self
+            .frames
+            .partition_point(|sample| Self::includes(sample.secs, time, end, fps));
+        let current = next.checked_sub(1);
+        let picked_next = self.frames.get(next).is_some_and(|sample| {
+            sample.secs < end
+                && (sample.verified_start
+                    || (in_requested_cell(sample.secs, time, fps)
+                        && current.is_some_and(|idx| {
+                            !in_requested_cell(self.frames[idx].secs, time, fps)
+                        })))
+        });
+        let index = if picked_next { next } else { current? };
+        let selected = &self.frames[index];
+        if !selected.secs.is_finite() || selected.secs >= end {
+            return None;
+        }
+
+        let verified_clip = if picked_next {
+            (selected.verified_start && in_requested_cell(selected.secs, time, fps))
+                || (current.is_some() && selected.contiguous_from_prev)
+        } else if matches_presentation_time(selected.secs, time, fps) {
+            true
+        } else if let Some(after) = self.frames.get(next) {
+            after.contiguous_from_prev
+        } else if selected.duration_100ns > 0 {
+            let next_secs =
+                selected.pts_100ns.saturating_add(selected.duration_100ns) as f64 / 10_000_000.0;
+            !presented_by(next_secs, time, fps)
+                && (in_requested_cell(selected.secs, time, fps)
+                    || next_secs >= end
+                    || !in_requested_cell(next_secs, time, fps))
+        } else {
+            false
+        };
+
+        Some(ClipAnswer {
+            sample: selected.sample.clone(),
+            verified_clip,
+            verified_start: selected.verified_start,
+        })
     }
 }
 
@@ -724,5 +1038,202 @@ mod tests {
         assert_eq!(stream.run(&mut requests), [(1, Some(1))]);
         requests.request(5, 2);
         assert_eq!(stream.run(&mut requests), [(2, Some(5))]);
+    }
+
+    #[derive(Default)]
+    struct FakeClipStream {
+        seek_to_start: bool,
+        samples: Vec<(i64, i64, usize)>,
+        pos: usize,
+        seeks: usize,
+        live_buffers: usize,
+        peak_live_buffers: usize,
+        recycled: usize,
+    }
+
+    impl ClipSource<usize> for FakeClipStream {
+        fn seek(&mut self, target_100ns: i64) -> Result<(), String> {
+            self.seeks += 1;
+            if self.seek_to_start {
+                self.pos = 0;
+                return Ok(());
+            }
+            self.pos = self
+                .samples
+                .iter()
+                .rposition(|(pts, _, _)| *pts <= target_100ns)
+                .unwrap_or(0);
+            Ok(())
+        }
+
+        fn read_next(&mut self) -> Result<Option<(i64, i64, usize, usize)>, String> {
+            let Some(&(pts, dur, id)) = self.samples.get(self.pos) else {
+                return Ok(None);
+            };
+            self.pos += 1;
+            self.live_buffers += 1;
+            self.peak_live_buffers = self.peak_live_buffers.max(self.live_buffers);
+            Ok(Some((pts, dur, 1, id)))
+        }
+
+        fn recycle(&mut self, _sample: usize) {
+            self.recycled += 1;
+            self.live_buffers = self.live_buffers.saturating_sub(1);
+        }
+    }
+
+    impl FakeClipStream {
+        fn new(samples: Vec<(i64, i64, usize)>) -> Self {
+            Self {
+                samples,
+                ..Self::default()
+            }
+        }
+
+        fn read_clip(
+            &mut self,
+            clips: &mut MfClipSamples<usize>,
+            time: f32,
+            end: f64,
+            fps: u32,
+        ) -> Option<ClipAnswer<usize>> {
+            clips.read(time, end, fps, self)
+        }
+    }
+
+    #[test]
+    fn clip_samples_verify_camera_microsecond_jitter_and_multi_sample_cells() {
+        let mut clips = MfClipSamples::new();
+        let mut stream = FakeClipStream::new(vec![
+            (0, 110, 0),
+            (110, 110, 1),
+            (220, 333_220, 2),
+            (333_440, 333_220, 3),
+            (666_667, 333_440, 4),
+            (1_000_110, 333_440, 5),
+        ]);
+
+        let expected = [(0, 0), (1, 2), (2, 3), (3, 3), (4, 4)];
+        for (frame, want_id) in expected {
+            let time = frame as f32 / 60.0;
+            let ans = stream.read_clip(&mut clips, time, 10.0, 60).unwrap();
+            assert_eq!(ans.sample, want_id, "frame {frame}");
+            assert!(ans.verified_clip, "frame {frame} should be verified");
+        }
+        assert_eq!(stream.seeks, 0);
+    }
+
+    #[test]
+    fn clip_samples_verify_100ns_quantized_60fps_stream() {
+        let mut clips = MfClipSamples::new();
+        let samples = (0..10)
+            .map(|i| {
+                let pts = ((i as i64) * 10_000_000 + 30) / 60;
+                let next = (((i + 1) as i64) * 10_000_000 + 30) / 60;
+                (pts, next - pts, i)
+            })
+            .collect();
+        let mut stream = FakeClipStream::new(samples);
+
+        for frame in 0..9 {
+            let ans = stream
+                .read_clip(&mut clips, frame as f32 / 60.0, 10.0, 60)
+                .unwrap();
+            assert_eq!(ans.sample, frame);
+            assert!(ans.verified_clip, "frame {frame} should be verified");
+        }
+    }
+
+    #[test]
+    fn clip_samples_reject_verification_across_dropped_gop_gap() {
+        let mut clips = MfClipSamples::new();
+        let mut stream = FakeClipStream::new(vec![
+            (0, 333_333, 0),
+            (333_333, 333_333, 1),
+            // Simulated dropped frames: gap from 0.067s to 0.500s
+            (5_000_000, 333_333, 15),
+        ]);
+
+        let ans0 = stream.read_clip(&mut clips, 0.0, 10.0, 30).unwrap();
+        assert_eq!(ans0.sample, 0);
+        assert!(ans0.verified_clip);
+
+        let ans_gap = stream.read_clip(&mut clips, 0.2, 10.0, 30).unwrap();
+        assert_eq!(ans_gap.sample, 1);
+        assert!(
+            !ans_gap.verified_clip,
+            "non-contiguous gap must trigger FFmpeg verifier"
+        );
+    }
+
+    #[test]
+    fn clip_samples_reject_verification_past_eof_last_sample_duration() {
+        let mut clips = MfClipSamples::new();
+        let mut stream = FakeClipStream::new(vec![(0, 333_333, 0), (333_333, 333_333, 1)]);
+
+        let inside = stream.read_clip(&mut clips, 0.05, 10.0, 30).unwrap();
+        assert_eq!(inside.sample, 1);
+        assert!(inside.verified_clip);
+
+        let past_eof = stream.read_clip(&mut clips, 0.5, 10.0, 30).unwrap();
+        assert_eq!(past_eof.sample, 1);
+        assert!(
+            !past_eof.verified_clip,
+            "holding past last sample duration at EOF must trigger FFmpeg verifier"
+        );
+    }
+
+    #[test]
+    fn clip_samples_use_half_open_eof_duration_interval() {
+        let mut clips = MfClipSamples::new();
+        // Last sample covers [1.0s, 1.0 + 1/30s).
+        let mut stream = FakeClipStream::new(vec![(10_000_000, 333_333, 0)]);
+
+        let inside = stream
+            .read_clip(&mut clips, 1.0 + 1.0 / 60.0, 10.0, 60)
+            .unwrap();
+        assert!(
+            inside.verified_clip,
+            "time strictly inside final sample duration should be verified"
+        );
+
+        let exact_end = stream
+            .read_clip(&mut clips, 1.0 + 1.0 / 30.0, 10.0, 30)
+            .unwrap();
+        assert!(
+            !exact_end.verified_clip,
+            "time at exact expiration of final sample must remain unverified"
+        );
+    }
+
+    #[test]
+    fn clip_samples_recycle_evicted_buffers_during_long_gop_read() {
+        let mut clips = MfClipSamples::new();
+        let mut source =
+            FakeClipStream::new((0..220).map(|i| (i as i64 * 333_333, 333_333, i)).collect());
+        source.seek_to_start = true;
+        let target_secs = 200.0f32 / 30.0;
+        let ans = clips.read(target_secs, 10.0, 30, &mut source).unwrap();
+        assert_eq!(ans.sample, 200);
+        assert!(ans.verified_clip);
+        assert!(
+            source.peak_live_buffers <= 9,
+            "evicted buffers must recycle during read(); peak live was {}",
+            source.peak_live_buffers
+        );
+        assert!(source.recycled >= 190);
+        clips.leave(&mut source);
+        assert_eq!(source.live_buffers, 0);
+    }
+
+    #[test]
+    fn mode_switch_reset_preserves_waiting_ordinary_requests() {
+        let mut requests = FrameRequests::<usize, usize>::new(0);
+        assert!(requests.request(100, 42).is_none());
+        requests.reset_position();
+        // Waiting ordinary request must remain queued and drive a fresh seek
+        // instead of being prematurely answered with None or a stale frame.
+        assert_eq!(requests.waiting.len(), 1);
+        assert!(matches!(requests.next_step(), Step::Seek(100)));
     }
 }
