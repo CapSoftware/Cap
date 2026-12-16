@@ -412,3 +412,27 @@ fn legacy_caption_ending_at_a_reordered_cut_keeps_its_source_end() {
         }
     }
 }
+
+#[test]
+fn zero_length_caption_and_word_stay_empty_at_a_reordered_cut() {
+    for clips in [2, 128] {
+        let (mut project, durations) = fixture(clips, 5);
+        project.timeline.as_mut().unwrap().segments.swap(0, 1);
+        let segments = &mut project.captions.as_mut().unwrap().segments;
+        segments.truncate(1);
+        let caption = &mut segments[0];
+        caption.start = 2.0;
+        caption.end = 2.0;
+        caption.words.truncate(1);
+        caption.words[0].start = 2.0;
+        caption.words[0].end = 2.0;
+
+        synchronize_captions(&mut project, &durations);
+
+        let caption = &project.captions.as_ref().unwrap().segments[0];
+        assert_eq!((caption.start, caption.end), (0.0, 0.0));
+        let word = &caption.words[0];
+        assert_eq!((word.start, word.end), (0.0, 0.0));
+        assert!(project.timeline.unwrap().caption_segments.is_empty());
+    }
+}

@@ -596,20 +596,29 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 })
             })
         };
+        let source_range = |start: f32, end: f32| {
+            let source_start = to_source(start, false)?;
+            let source_end = if start == end {
+                source_start
+            } else {
+                to_source(end, true)?
+            };
+            Some((source_start, source_end))
+        };
         captions.segments = captions
             .segments
             .iter()
             .filter_map(|caption| {
-                let start = to_source(caption.start, false)?;
-                let end = to_source(caption.end, true)?;
+                let (start, end) = source_range(caption.start, caption.end)?;
                 let words = caption
                     .words
                     .iter()
                     .filter_map(|word| {
+                        let (start, end) = source_range(word.start, word.end)?;
                         Some(CaptionWord {
                             text: word.text.clone(),
-                            start: to_source(word.start, false)?,
-                            end: to_source(word.end, true)?,
+                            start,
+                            end,
                         })
                     })
                     .collect();
