@@ -47,7 +47,24 @@ jobs:
       - name: Install process sampler
         id: sampler
         run: "python -m pip install --only-binary=:all: psutil==7.2.2"
+      - name: Build Windows Graphics Capture failover probe
+        id: capture
+        if: ${{ !cancelled() && steps.sampler.outcome == 'success' }}
+        run: cargo build --locked --profile ci-verify -p cap-recording --example windows-standby
+      - name: Compare single, cold and warm capture with one encoder
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $env:CAP_MUXER_BIN = (Resolve-Path target/ci-verify/cap-muxer.exe).Path
+          $failed = 0
+          foreach ($mode in @("ordinary", "cold", "warm1", "warm2")) {
+            python -u scripts/verify/windows-standby.py target/ci-verify/examples/windows-standby.exe $mode
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          exit $failed
       - name: Kill two writers while capturing a covered window, then edit and export
+        if: ${{ !cancelled() && steps.sampler.outcome == 'success' }}
         timeout-minutes: 6
         run: python -u scripts/verify/windows-cli-studio.py target/ci-verify/cap.exe crash
       - name: Suspend the writer and require automatic recovery
@@ -66,3 +83,6 @@ jobs:
       - name: Check CLI
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo check --locked --profile ci-verify -p cap
+      - name: Check capture probe
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        run: cargo check --locked --profile ci-verify -p cap-recording --example windows-standby
