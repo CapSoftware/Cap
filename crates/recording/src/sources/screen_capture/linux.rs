@@ -125,6 +125,10 @@ pub(crate) struct WaylandInputConfig {
 
 struct WaylandPortalSession {
     session: Arc<Session<'static, Screencast<'static>>>,
+    /// Set for a protected recording: a portal that never confirms the close
+    /// must not keep the recording open, so after the bounded wait the close
+    /// counts as done.
+    finish_on_timeout: Arc<AtomicBool>,
     pending_start: Option<ashpd::zbus::Proxy<'static>>,
     close_on_drop: Option<tokio::sync::oneshot::Sender<Option<ashpd::zbus::Proxy<'static>>>>,
 }
@@ -140,10 +144,12 @@ impl Drop for WaylandPortalSession {
 impl WaylandPortalSession {
     fn new(session: Session<'static, Screencast<'static>>) -> Self {
         let session = Arc::new(session);
+        let finish_on_timeout = Arc::new(AtomicBool::new(false));
         let (close_on_drop, dropped) =
             tokio::sync::oneshot::channel::<Option<ashpd::zbus::Proxy<'static>>>();
         let close = {
             let session = session.clone();
+            let finish_on_timeout = finish_on_timeout.clone();
             async move {
                 // GNOME can leave the chooser alive and crash on the next Start
                 // if its session disappears before the outstanding request.
@@ -156,28 +162,35 @@ impl WaylandPortalSession {
                         tracing::warn!("Screen share request closure was not acknowledged");
                     }
                 }
-                let failure =
-                    match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
-                        Ok(Ok(())) => return Ok(()),
-                        Ok(Err(error)) => error,
-                        Err(_) => {
-                            return match portal_close_confirmed(
-                                PortalCloseFailure::TimedOut,
-                                wayland_compositor_alive(),
-                            ) {
-                                Some(reason) => {
-                                    tracing::info!(
-                                        reason,
-                                        "Wayland screen capture portal session counted as closed"
-                                    );
-                                    Ok(())
-                                }
-                                None => Err(anyhow!(
-                                    "Wayland screen capture portal session close timed out"
-                                )),
-                            };
-                        }
-                    };
+                let failure = match tokio::time::timeout(Duration::from_secs(3), session.close())
+                    .await
+                {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(error)) => error,
+                    Err(_) => {
+                        return match portal_close_confirmed(
+                            PortalCloseFailure::TimedOut,
+                            wayland_compositor_alive(),
+                        ) {
+                            Some(reason) => {
+                                tracing::info!(
+                                    reason,
+                                    "Wayland screen capture portal session counted as closed"
+                                );
+                                Ok(())
+                            }
+                            None if finish_on_timeout.load(Ordering::Acquire) => {
+                                tracing::warn!(
+                                    "Wayland screen capture portal did not confirm the close; finishing the recording"
+                                );
+                                Ok(())
+                            }
+                            None => Err(anyhow!(
+                                "Wayland screen capture portal session close timed out"
+                            )),
+                        };
+                    }
+                };
                 let kind = portal_method_error(&failure)
                     .map_or(PortalCloseFailure::Other, PortalCloseFailure::Method);
                 if let Some(reason) = portal_close_confirmed(kind, wayland_compositor_alive()) {
@@ -185,6 +198,10 @@ impl WaylandPortalSession {
                         reason,
                         "Wayland screen capture portal session counted as closed"
                     );
+                    return Ok(());
+                }
+                if finish_on_timeout.load(Ordering::Acquire) {
+                    tracing::warn!(error = %failure, "Wayland screen capture portal did not close the session; finishing the recording");
                     return Ok(());
                 }
                 Err(failure).context("close Wayland screen capture portal session")
@@ -201,6 +218,7 @@ impl WaylandPortalSession {
         }
         Self {
             session,
+            finish_on_timeout,
             pending_start: None,
             close_on_drop: Some(close_on_drop),
         }
@@ -1207,6 +1225,14 @@ impl WaylandInputConfig {
     /// decides it.
     pub(crate) fn memfd_only(&self) -> bool {
         !self.window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire)
+    }
+
+    /// A protected recording finishes even if the portal never confirms
+    /// that the share closed.
+    pub(crate) fn finish_close_on_timeout(&self) {
+        self.portal_session
+            .finish_on_timeout
+            .store(true, Ordering::Release);
     }
 
     /// Opens another PipeWire remote on this share's portal session, for a

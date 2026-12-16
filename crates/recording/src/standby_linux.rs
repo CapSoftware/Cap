@@ -1350,7 +1350,7 @@ pub(crate) struct Protected {
     dead: Vec<Child>,
     /// A PipeWire remote opened ahead of need, so starting a standby never
     /// waits on the portal.
-    spare: Arc<Mutex<Option<OwnedFd>>>,
+    spare: Arc<Mutex<Vec<OwnedFd>>>,
     refilling: Arc<AtomicBool>,
 }
 
@@ -1358,6 +1358,9 @@ pub(crate) struct Protected {
 const REMOTE_WAIT: Duration = Duration::from_secs(2);
 /// How long opening a spare remote in the background may take.
 const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// Spare remotes kept open, and the count below which more are opened.
+const SPARE_POOL: usize = 3;
+const SPARE_LOW: usize = 2;
 
 /// A helper that never says anything for this long did not start.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1368,37 +1371,44 @@ impl Protected {
         let HelperSource::Wayland { input, runtime } = &self.source else {
             return;
         };
-        if self
-            .spare
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-            || self.refilling.swap(true, Ordering::AcqRel)
-        {
+        let have = self.spare.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if have >= SPARE_LOW || self.refilling.swap(true, Ordering::AcqRel) {
             return;
         }
-        let open = input.remote_opener();
+        // Opened together, so a recording with a switch or two asks the
+        // portal nothing after it starts.
+        let opens = (have..SPARE_POOL)
+            .map(|_| input.remote_opener())
+            .collect::<Vec<_>>();
         let spare = self.spare.clone();
         let refilling = self.refilling.clone();
         runtime.spawn(async move {
-            match tokio::time::timeout(SPARE_WAIT, open).await {
-                Ok(Ok(fd)) => *spare.lock().unwrap_or_else(|e| e.into_inner()) = Some(fd),
-                Ok(Err(error)) => tracing::warn!(%error, "Could not open a spare PipeWire remote"),
-                Err(_) => tracing::warn!(
-                    "The screen-cast portal did not open a spare PipeWire remote in time"
-                ),
+            for open in opens {
+                match tokio::time::timeout(SPARE_WAIT, open).await {
+                    Ok(Ok(fd)) => spare.lock().unwrap_or_else(|e| e.into_inner()).push(fd),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "Could not open a spare PipeWire remote");
+                        break;
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "The screen-cast portal did not open a spare PipeWire remote in time"
+                        );
+                        break;
+                    }
+                }
             }
             refilling.store(false, Ordering::Release);
         });
     }
 
-    /// A PipeWire remote for a new helper: the spare, or with `wait`, a new
+    /// A PipeWire remote for a new helper: a spare, or with `wait`, a new
     /// one the portal must give within `REMOTE_WAIT`.
     fn remote(&self, wait: bool) -> anyhow::Result<OwnedFd> {
         let HelperSource::Wayland { input, runtime } = &self.source else {
             bail!("not a Wayland capture");
         };
-        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
         if let Some(fd) = spare {
             self.refill();
             return Ok(fd);
@@ -1595,9 +1605,12 @@ pub(crate) fn run(
         gate: Gate::default(),
         stats: Stats::default(),
         dead: Vec::new(),
-        spare: Arc::new(Mutex::new(None)),
+        spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
     };
+    if let HelperSource::Wayland { input, .. } = &protected.source {
+        input.finish_close_on_timeout();
+    }
     let first = match protected.spawn(true) {
         Ok(helper) => helper,
         Err(error) => {
@@ -2107,9 +2120,11 @@ mod tests {
 
     #[test]
     fn instants_survive_the_monotonic_round_trip() {
-        let at = Instant::now() - Duration::from_millis(40);
+        let at = Instant::now()
+            .checked_sub(Duration::from_millis(40))
+            .unwrap_or_else(Instant::now);
         let back = ns_to_instant(instant_to_ns(at));
-        assert!(back.max(at) - back.min(at) < Duration::from_micros(200));
+        assert!(back.max(at).duration_since(back.min(at)) < Duration::from_micros(200));
     }
 
     #[test]
