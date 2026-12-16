@@ -332,7 +332,7 @@ pub(crate) mod freedesktop {
         let stamp = dir_stamp(dirs);
         let mut cache = DESKTOP_INDEX_CACHE
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, index)) = cache.iter().find(|(cached, _)| *cached == stamp) {
             return Arc::clone(index);
         }
