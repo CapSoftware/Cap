@@ -758,6 +758,8 @@ struct PipewireCaptureState {
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
     importer: Option<linux_dmabuf_import::DmaBufImporter>,
     imported: Vec<u8>,
+    /// A capture helper's shared ring: frames are read straight into it.
+    slots: Option<Arc<crate::standby_linux::SlotFrames>>,
 }
 
 impl PipewireCaptureState {
@@ -1213,6 +1215,7 @@ fn capture_wayland(
             keep_shape: window,
             cursor,
             liveness: None,
+            slots: None,
         },
         video_tx,
         stop_token,
@@ -1283,6 +1286,8 @@ pub(crate) struct HelperPipewireInput {
     pub(crate) memfd_only: bool,
     pub(crate) cursor: Option<WaylandCursorSender>,
     pub(crate) liveness: Option<Arc<AtomicU64>>,
+    /// The helper's shared ring, for frames written where the recording reads them.
+    pub(crate) slots: Option<Arc<crate::standby_linux::SlotFrames>>,
 }
 
 /// A capture helper's PipeWire capture: the same stream the app reads in
@@ -1306,6 +1311,7 @@ pub(crate) fn capture_pipewire_for_helper(
             keep_shape: input.window,
             cursor: input.cursor,
             liveness: input.liveness,
+            slots: input.slots,
         },
         video_tx,
         stop_token,
@@ -1421,6 +1427,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     keep_shape: false,
                     cursor: None,
                     liveness: None,
+                    slots: None,
                 },
                 video_tx,
                 stop,
@@ -1503,6 +1510,8 @@ struct PipewireNodeInput {
     /// Stamped every 10 ms by the PipeWire loop, so a capture helper can
     /// show its capture is still running.
     liveness: Option<Arc<AtomicU64>>,
+    /// A capture helper's shared ring: frames are read straight into it.
+    slots: Option<Arc<crate::standby_linux::SlotFrames>>,
 }
 
 fn capture_pipewire_node(
@@ -1566,6 +1575,7 @@ fn capture_pipewire_node(
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
         imported: Vec::new(),
+        slots: input.slots,
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -2233,7 +2243,12 @@ fn process_pipewire_frame(
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
+        frame_from_pipewire_data(
+            &mut datas[0],
+            state.format,
+            crop_bounds,
+            state.slots.as_deref(),
+        )?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -2444,6 +2459,7 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
+    slots: Option<&crate::standby_linux::SlotFrames>,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
@@ -2525,7 +2541,10 @@ fn frame_from_pipewire_data(
     };
     let row_bytes = crop_width * bytes_per_pixel;
 
-    let mut frame = ffmpeg::frame::Video::new(pixel_format, crop_width as u32, crop_height as u32);
+    let (width, height) = (crop_width as u32, crop_height as u32);
+    let mut frame = slots
+        .and_then(|slots| slots.frame(pixel_format, width, height))
+        .unwrap_or_else(|| ffmpeg::frame::Video::new(pixel_format, width, height));
     let target_stride = frame.stride(0);
     if target_stride < row_bytes {
         bail!(
@@ -6715,6 +6734,7 @@ mod pipewire_frame_tests {
                         keep_shape: false,
                         cursor: None,
                         liveness: None,
+                        slots: None,
                     },
                     video_tx,
                     stop,
@@ -6796,7 +6816,7 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
@@ -6854,7 +6874,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         unsafe {
@@ -6916,7 +6936,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         (0..height)
