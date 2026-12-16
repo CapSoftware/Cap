@@ -336,7 +336,6 @@ fn split_slot(slot: u32) -> (u32, usize) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SlotState {
     Free,
-    Kept,
     Sent,
 }
 
@@ -829,7 +828,13 @@ fn helper_main() -> anyhow::Result<()> {
             let liveness = liveness.clone();
             Box::new(move || {
                 screen_capture::capture_x11_for_helper(
-                    video, input, video_tx, stop, health_tx, liveness,
+                    video,
+                    input,
+                    video_tx,
+                    stop,
+                    health_tx,
+                    liveness,
+                    RING_DEPTH + 4,
                 )
             })
         }
@@ -928,7 +933,7 @@ struct HelperLoop<'a> {
     socket: &'a UnixStream,
     rings: HashMap<u32, RingWriter>,
     current: Option<u32>,
-    kept: Ring<u32>,
+    kept: Ring<ffmpeg::frame::Video>,
     active: bool,
     active_flag: Arc<AtomicBool>,
     seq: u64,
@@ -1032,60 +1037,53 @@ impl HelperLoop<'_> {
             _ => Instant::now(),
         };
         let timestamp_ns = instant_to_ns(at);
-        let generation = self.ring_for(&frame.inner)?;
+        // The first frame sets up the ring and says Ready.
+        self.ring_for(&frame.inner)?;
+        if self.active {
+            return self.send_frame(timestamp_ns, &frame.inner);
+        }
+        // The standby keeps its newest frames as captured and copies them
+        // into shared memory only if it is promoted.
+        drop(self.kept.push(timestamp_ns, frame.inner));
+        // Lets the recording see a frozen active helper. A new stream's first
+        // frame is the picture the compositor sends on connect, not a screen
+        // change, so on a still screen it would look like the active froze:
+        // it is not reported.
+        self.kept_frames += 1;
+        if self.kept_frames > 1 {
+            self.send(&HelperMessage::Latest { timestamp_ns })?;
+        }
+        Ok(())
+    }
+
+    fn send_frame(
+        &mut self,
+        timestamp_ns: u64,
+        frame: &ffmpeg::frame::Video,
+    ) -> anyhow::Result<()> {
+        let generation = self.ring_for(frame)?;
         let ring = self.rings.get_mut(&generation).expect("current ring");
         let Some(index) = ring.acquire() else {
             self.no_slot += 1;
             return Ok(());
         };
-        ring.write(index, &frame.inner);
-        drop(frame);
-        let slot = slot_id(generation, index);
-        if self.active {
-            ring.states[index] = SlotState::Sent;
-            let seq = self.seq;
-            self.seq += 1;
-            self.send(&HelperMessage::Frame {
-                seq,
-                timestamp_ns,
-                slot,
-            })?;
-        } else {
-            ring.states[index] = SlotState::Kept;
-            if let Some(old) = self.kept.push(timestamp_ns, slot) {
-                self.free(old);
-            }
-            // Lets the recording see a frozen active helper. A new stream's
-            // first frame is the picture the compositor sends on connect, not
-            // a screen change, so on a still screen it would look like the
-            // active froze: it is not reported.
-            self.kept_frames += 1;
-            if self.kept_frames > 1 {
-                self.send(&HelperMessage::Latest { timestamp_ns })?;
-            }
-        }
-        Ok(())
+        ring.write(index, frame);
+        ring.states[index] = SlotState::Sent;
+        let seq = self.seq;
+        self.seq += 1;
+        self.send(&HelperMessage::Frame {
+            seq,
+            timestamp_ns,
+            slot: slot_id(generation, index),
+        })
     }
 
     fn activate(&mut self, after_ns: Option<u64>) -> anyhow::Result<()> {
         self.active = true;
         self.active_flag.store(true, Ordering::Release);
-        let (send, dropped) = self.kept.drain_after(after_ns);
-        for slot in dropped {
-            self.free(slot);
-        }
-        for (timestamp_ns, slot) in send {
-            let (generation, index) = split_slot(slot);
-            if let Some(ring) = self.rings.get_mut(&generation) {
-                ring.states[index] = SlotState::Sent;
-            }
-            let seq = self.seq;
-            self.seq += 1;
-            self.send(&HelperMessage::Frame {
-                seq,
-                timestamp_ns,
-                slot,
-            })?;
+        let (send, _older) = self.kept.drain_after(after_ns);
+        for (timestamp_ns, frame) in send {
+            self.send_frame(timestamp_ns, &frame)?;
         }
         Ok(())
     }
@@ -1146,6 +1144,27 @@ struct Link {
     id: u64,
     writer: Mutex<Option<UnixStream>>,
     held: AtomicUsize,
+    /// Stamped by the reader thread as messages arrive, so a recording that
+    /// is busy encoding never mistakes its own backlog for a silent helper.
+    arrived_ns: AtomicU64,
+    /// The newest frame (active) or kept frame (standby) that arrived.
+    newest_ns: AtomicU64,
+}
+
+impl Link {
+    fn arrived(&self, message: &HelperMessage) {
+        self.arrived_ns.store(mono_now_ns(), Ordering::Release);
+        match message {
+            HelperMessage::Frame { timestamp_ns, .. } | HelperMessage::Latest { timestamp_ns } => {
+                self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
+            }
+            _ => {}
+        }
+    }
+
+    fn newest(&self) -> Option<u64> {
+        Some(self.newest_ns.load(Ordering::Acquire)).filter(|ns| *ns > 0)
+    }
 }
 
 impl Link {
@@ -1183,7 +1202,6 @@ struct Helper {
     /// process start is not taken for a freeze.
     spoke: bool,
     /// The newest frame a standby holds.
-    latest_ns: Option<u64>,
     ready: bool,
     spawned: Instant,
 }
@@ -1416,9 +1434,12 @@ impl Protected {
             id,
             writer: Mutex::new(Some(ours.try_clone()?)),
             held: AtomicUsize::new(0),
+            arrived_ns: AtomicU64::new(0),
+            newest_ns: AtomicU64::new(0),
         });
         {
             let events_tx = self.events_tx.clone();
+            let arrivals = link.clone();
             let mut reader = FdReader {
                 socket: ours,
                 fds: Vec::new(),
@@ -1429,6 +1450,7 @@ impl Protected {
                     loop {
                         match standby::read_message::<_, HelperMessage>(&mut reader) {
                             Ok(Some(message)) => {
+                                arrivals.arrived(&message);
                                 if matches!(message, HelperMessage::Hello { .. })
                                     && let Some(fd) = reader.fds.pop()
                                     && events_tx.send(Event::Ring(id, fd)).is_err()
@@ -1470,7 +1492,6 @@ impl Protected {
             rings: HashMap::new(),
             dog: Watchdog::new(now),
             spoke: false,
-            latest_ns: None,
             ready: false,
             spawned: now,
         };
@@ -1610,11 +1631,7 @@ pub(crate) fn run(
                 match message {
                     HelperMessage::Hello { .. } | HelperMessage::Heartbeat => {}
                     HelperMessage::Ready => helper.ready = true,
-                    HelperMessage::Latest { timestamp_ns } => {
-                        if !is_active {
-                            helper.latest_ns = Some(timestamp_ns);
-                        }
-                    }
+                    HelperMessage::Latest { .. } => {}
                     HelperMessage::Frame {
                         timestamp_ns, slot, ..
                     } => {
@@ -1707,6 +1724,15 @@ pub(crate) fn run(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
         }
 
+        // Silence counts from when messages arrived, not from when this
+        // loop got to them.
+        for helper in [active.as_mut(), standby.as_mut()].into_iter().flatten() {
+            let arrived = helper.link.arrived_ns.load(Ordering::Acquire);
+            if arrived > 0 {
+                helper.dog.seen(ns_to_instant(arrived));
+                helper.spoke = true;
+            }
+        }
         let unhealthy = |helper: &mut Helper| -> Option<&'static str> {
             if matches!(helper.child.try_wait(), Ok(Some(_))) {
                 Some("exited")
@@ -1735,8 +1761,8 @@ pub(crate) fn run(
             && helper.ready
             && active.as_ref().is_some_and(|active| {
                 active_frozen(
-                    protected.gate.last(),
-                    helper.latest_ns,
+                    protected.gate.last().max(active.link.newest()),
+                    helper.link.newest(),
                     active.dog.silent_for(now),
                 )
             })
@@ -1745,8 +1771,11 @@ pub(crate) fn run(
             let age = |ns: Option<u64>| ns.map(|ns| mono.saturating_sub(ns) as f64 / 1e6);
             tracing::warn!(
                 "Capture helper stall: active newest frame {:?} ms old, standby newest {:?} ms old, active silent {:?} ms, active held {}",
-                age(protected.gate.last()),
-                age(helper.latest_ns),
+                age(protected
+                    .gate
+                    .last()
+                    .max(active.as_ref().and_then(|a| a.link.newest()))),
+                age(helper.link.newest()),
                 active
                     .as_ref()
                     .map(|a| a.dog.silent_for(now).as_secs_f64() * 1e3),
@@ -1941,6 +1970,8 @@ mod tests {
                 id: 1,
                 writer: Mutex::new(None),
                 held: AtomicUsize::new(1),
+                arrived_ns: AtomicU64::new(0),
+                newest_ns: AtomicU64::new(0),
             });
             let wrapped = view
                 .wrap(

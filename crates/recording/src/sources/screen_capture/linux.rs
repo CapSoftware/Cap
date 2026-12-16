@@ -1235,6 +1235,7 @@ pub(crate) fn capture_x11_for_helper(
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
     liveness: Arc<AtomicU64>,
+    publish_slots: usize,
 ) -> anyhow::Result<()> {
     capture_x11_ticking(
         video_info,
@@ -1242,7 +1243,7 @@ pub(crate) fn capture_x11_for_helper(
         video_tx,
         stop_token,
         health_tx,
-        Some(liveness),
+        Some((liveness, publish_slots)),
     )
 }
 
@@ -4807,16 +4808,18 @@ fn capture_x11(
     )
 }
 
-/// [`capture_x11`]; with `liveness`, the loop stamps it at least every 10 ms
-/// so a capture helper can show its capture is still running.
+/// [`capture_x11`]; for a capture helper, the loop stamps the liveness at
+/// least every 10 ms so the helper can show its capture is still running, and
+/// keeps up to the given number of shared-memory frames out without copying.
 fn capture_x11_ticking(
     video_info: VideoInfo,
     input_config: X11InputConfig,
     mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
-    liveness: Option<Arc<AtomicU64>>,
+    helper: Option<(Arc<AtomicU64>, usize)>,
 ) -> anyhow::Result<()> {
+    let (liveness, publish_slots) = helper.unzip();
     let tick = || {
         if let Some(liveness) = &liveness {
             liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
@@ -4824,6 +4827,9 @@ fn capture_x11_ticking(
     };
     tick();
     let mut grabber = X11Grabber::new(&input_config)?;
+    if let Some(slots) = publish_slots {
+        grabber.set_publish_slots(slots);
+    }
     grabber.output = video_info;
     let output = if input_config.window_id.is_none() {
         xfwm::Output::recording(
@@ -4964,6 +4970,7 @@ const SHM_PLANE_PADDING: usize = 64;
 struct ShmPool {
     conn: Arc<RustConnection>,
     slots: Vec<ShmSegment>,
+    publish_slots: usize,
     scratch: Option<ShmSegment>,
     logged_copy_fallback: bool,
 }
@@ -4973,6 +4980,7 @@ impl ShmPool {
         Self {
             conn,
             slots: vec![segment],
+            publish_slots: X11_SHM_PUBLISH_SLOTS,
             scratch: None,
             logged_copy_fallback: false,
         }
@@ -4999,7 +5007,7 @@ impl ShmPool {
             return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
         }
 
-        if !force_copy && self.slots.len() < X11_SHM_PUBLISH_SLOTS {
+        if !force_copy && self.slots.len() < self.publish_slots {
             self.slots.push(
                 ShmSegment::new(&self.conn, required)
                     .context("allocate X11 shared-memory frame")?,
@@ -5334,6 +5342,14 @@ impl X11Grabber {
                 self.scanline_pad
             )
         })
+    }
+
+    /// How many shared-memory frames may be out at once before frames are
+    /// copied instead.
+    pub fn set_publish_slots(&mut self, slots: usize) {
+        if let GrabBackend::Shm(pool) = &mut self.backend {
+            pool.publish_slots = slots.max(X11_SHM_PUBLISH_SLOTS);
+        }
     }
 
     pub fn uses_shm(&self) -> bool {
