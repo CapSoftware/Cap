@@ -2,20 +2,18 @@ import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { db } from "@cap/database";
 import {
+	AD_CLICK_COOKIE,
+	adClickFromSearchParams,
 	DUB_CLICK_ID_COOKIE,
 	dubCookieDomain,
 	parseDubClickId,
+	serializeAdClick,
 } from "@cap/database/referrals";
 import { organizations } from "@cap/database/schema";
 import { buildEnv, serverEnv } from "@cap/env";
 import { eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { type NextRequest, NextResponse, userAgent } from "next/server";
-import {
-	AD_CLICK_COOKIE,
-	adClickFromSearchParams,
-	serializeAdClick,
-} from "@/lib/ad-click";
 import {
 	agentMarkdownResponse,
 	DOCS_MARKDOWN_ROUTE,

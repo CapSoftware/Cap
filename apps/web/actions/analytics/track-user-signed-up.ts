@@ -2,10 +2,10 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
+import { AD_CLICK_COOKIE, parseAdClickCookie } from "@cap/database/referrals";
 import { users } from "@cap/database/schema";
 import { sql } from "drizzle-orm";
 import { cookies } from "next/headers";
-import { AD_CLICK_COOKIE, parseAdClickCookie } from "@/lib/ad-click";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
 
 const SIGNUP_TRACKING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
