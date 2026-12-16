@@ -1113,6 +1113,12 @@ impl HelperLoop<'_> {
     }
 }
 
+/// Capture counts as stuck once it has not ticked for this long. A busy
+/// machine can hold a working capture thread back well past `SILENT_AFTER`,
+/// so heartbeats only stop for a capture that is clearly not running; a
+/// frozen helper process goes silent at once either way.
+const CAPTURE_STUCK_AFTER: Duration = Duration::from_millis(250);
+
 /// Reports in every `HEARTBEAT_INTERVAL` when nothing else went out, from
 /// its own thread so copying a frame never delays it, and only while the
 /// capture side stamps `liveness`: a stuck capture goes quiet.
@@ -1132,7 +1138,8 @@ fn spawn_heartbeats(
                 std::thread::sleep(HEARTBEAT_INTERVAL / 4);
                 let now = mono_now_ns();
                 let tick = liveness.load(Ordering::Acquire);
-                let capture_alive = tick == 0 || now.saturating_sub(tick) < 2 * interval;
+                let capture_alive =
+                    tick == 0 || now.saturating_sub(tick) < CAPTURE_STUCK_AFTER.as_nanos() as u64;
                 if !capture_alive
                     || now.saturating_sub(last_sent.load(Ordering::Acquire)) < interval
                 {
