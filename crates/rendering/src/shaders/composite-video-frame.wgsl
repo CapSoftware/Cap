@@ -129,9 +129,14 @@ fn path_shadow(
     if dot(path_px, path_px) <= 1e-6 {
         return still;
     }
+    let extra_margin = select(
+        dither_fwidth_margin_px(path_uv, f32(PATH_MOVE_TAPS)),
+        dither_fwidth_margin_px(path_uv, f32(PATH_ZOOM_TAPS)) + 2.0,
+        blur_mode >= 1.5,
+    );
     if uniforms.opacity == 1.0
         && uniforms.preserve_source_alpha <= 0.5
-        && segment_strictly_inside_card(target_uv, target_uv + path_uv)
+        && segment_strictly_inside_card(target_uv, target_uv + path_uv, extra_margin)
     {
         return still;
     }
@@ -156,8 +161,13 @@ fn path_move_taps(
     let tap_total = f32(PATH_MOVE_TAPS);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
+    let quad_uv = quad_center_target_uv(p);
     let interior = uniforms.preserve_source_alpha <= 0.5
-        && segment_strictly_inside_card(target_uv, target_uv + velocity_uv);
+        && segment_strictly_inside_card(
+            quad_uv,
+            quad_uv + velocity_uv,
+            dither_fwidth_margin_px(velocity_uv, tap_total) + 1.0,
+        );
     if interior {
         let ds = opaque_downscale_params(crop_bounds_uv, shrink);
         if ds.enabled {
@@ -178,7 +188,7 @@ fn path_move_taps(
         for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
             let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
             var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+            tap = apply_rounded_corners(tap, sample_uv);
             accum += tap.rgb * tap.a;
             alpha_sum += tap.a;
         }
@@ -187,6 +197,7 @@ fn path_move_taps(
 }
 
 fn path_zoom_taps(
+    p: vec2<f32>,
     target_uv: vec2<f32>,
     scaled_dir: vec2<f32>,
     crop_bounds_uv: vec4<f32>,
@@ -196,8 +207,14 @@ fn path_zoom_taps(
     let taps = f32(PATH_ZOOM_TAPS);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
+    let quad_uv = quad_center_target_uv(p);
+    let quad_dir = zoom_ray_uv(quad_uv);
     let interior = uniforms.preserve_source_alpha <= 0.5
-        && segment_strictly_inside_card(target_uv, target_uv + scaled_dir);
+        && segment_strictly_inside_card(
+            quad_uv,
+            quad_uv + quad_dir,
+            dither_fwidth_margin_px(quad_dir, taps) + 4.0,
+        );
     if interior {
         let ds = opaque_downscale_params(crop_bounds_uv, shrink);
         if ds.enabled {
@@ -218,7 +235,7 @@ fn path_zoom_taps(
         for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
             let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
             var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+            tap = apply_rounded_corners(tap, sample_uv);
             accum += tap.rgb * tap.a;
             alpha_sum += tap.a;
         }
@@ -263,14 +280,15 @@ fn coverage_from_distance(distance: f32, anti_alias_width: f32) -> f32 {
     return clamp(1.0 - smoothstep(-anti_alias_width, anti_alias_width, distance), 0.0, 1.0);
 }
 
-fn rounded_rect_coverage_aa(
+fn rounded_rect_coverage_with_distance(
     p: vec2<f32>,
     b: vec2<f32>,
     r: f32,
     rounding_type: f32,
     distance: f32,
-    anti_alias_width: f32,
 ) -> f32 {
+    let anti_alias_width = max(fwidth(distance), 1.0);
+
     if distance <= -anti_alias_width {
         return 1.0;
     }
@@ -298,17 +316,6 @@ fn rounded_rect_coverage_aa(
         anti_alias_width
     );
     return coverage * 0.25;
-}
-
-fn rounded_rect_coverage_with_distance(
-    p: vec2<f32>,
-    b: vec2<f32>,
-    r: f32,
-    rounding_type: f32,
-    distance: f32,
-) -> f32 {
-    let anti_alias_width = max(fwidth(distance), 1.0);
-    return rounded_rect_coverage_aa(p, b, r, rounding_type, distance, anti_alias_width);
 }
 
 fn rounded_rect_coverage(p: vec2<f32>, b: vec2<f32>, r: f32, rounding_type: f32) -> f32 {
@@ -571,8 +578,9 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
             tap_total = f32(PATH_MOVE_TAPS);
         } else {
             let k = 20.0;
+            let quad_uv = quad_center_target_uv(p);
             let interior = uniforms.preserve_source_alpha <= 0.5
-                && segment_strictly_inside_card(target_uv, target_uv + velocity_uv);
+                && segment_strictly_inside_card(quad_uv, quad_uv + velocity_uv, 1.0);
             if interior {
                 let ds = opaque_downscale_params(crop_bounds_uv, shrink);
                 if ds.enabled {
@@ -595,7 +603,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
                 for (var i = 0; i < 20; i = i + 1) {
                     let sample_uv = target_uv + velocity_uv * (f32(i) / k);
                     var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                    tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+                    tap = apply_rounded_corners(tap, sample_uv);
                     let weight = select(1.0, 2.0, i == 0);
                     accum += tap.rgb * tap.a * weight;
                     alpha_sum += tap.a * weight;
@@ -644,13 +652,19 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     var weight_sum = 0.0;
 
     if path_kernel {
-        let sums = path_zoom_taps(target_uv, scaled_dir, crop_bounds_uv, shrink, dither);
+        let sums = path_zoom_taps(p, target_uv, scaled_dir, crop_bounds_uv, shrink, dither);
         accum = sums.rgb;
         alpha_sum = sums.a;
         weight_sum = f32(PATH_ZOOM_TAPS);
     } else {
+        let quad_uv = quad_center_target_uv(p);
+        let quad_dir = zoom_ray_uv(quad_uv);
         let interior = uniforms.preserve_source_alpha <= 0.5
-            && segment_strictly_inside_card(target_uv, target_uv + scaled_dir);
+            && segment_strictly_inside_card(
+                quad_uv,
+                quad_uv + quad_dir,
+                dither_fwidth_margin_px(quad_dir, max_kernel) + 4.0,
+            );
         if interior {
             let ds = opaque_downscale_params(crop_bounds_uv, shrink);
             if ds.enabled {
@@ -679,7 +693,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
                 let weight = 4.0 * (percent - percent * percent);
                 let sample_uv = target_uv + scaled_dir * percent;
                 var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                tap = apply_rounded_corners_aa(tap, sample_uv, 1.0);
+                tap = apply_rounded_corners(tap, sample_uv);
                 accum += tap.rgb * tap.a * weight;
                 alpha_sum += tap.a * weight;
                 weight_sum += weight;
@@ -1110,12 +1124,37 @@ fn cropped_ray_delta(delta_uv: vec2<f32>, ds: OpaqueDownscale) -> vec2<f32> {
     return vec2<f32>(dx, delta_uv.y) * ds.crop_size;
 }
 
-fn segment_strictly_inside_card(start_uv: vec2<f32>, end_uv: vec2<f32>) -> bool {
+fn quad_center_target_uv(p: vec2<f32>) -> vec2<f32> {
+    let quad_p = floor(p * 0.5) * 2.0 + vec2<f32>(1.0);
+    return (quad_p - uniforms.target_bounds.xy) / uniforms.target_size;
+}
+
+fn zoom_ray_uv(uv: vec2<f32>) -> vec2<f32> {
+    let dir = uniforms.motion_blur_zoom_center - uv;
+    let center_dist = length(dir);
+    let zoom_amount = uniforms.motion_blur_params.z;
+    if center_dist < 1e-4 || zoom_amount < 1e-4 {
+        return vec2<f32>(0.0);
+    }
+    let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
+    return dir / center_dist * min(center_dist * min(zoom_amount, 1.0), MAX_ZOOM_RAY_UV) * ray_sign;
+}
+
+fn dither_fwidth_margin_px(ray_uv: vec2<f32>, taps: f32) -> f32 {
+    let ray_px = abs(ray_uv * uniforms.target_size);
+    return (ray_px.x + ray_px.y) * (2.0 / taps);
+}
+
+fn segment_strictly_inside_card(
+    start_uv: vec2<f32>,
+    end_uv: vec2<f32>,
+    extra_margin_px: f32,
+) -> bool {
     let max_mul = max(
         max(uniforms.corner_radii.x, uniforms.corner_radii.y),
         max(uniforms.corner_radii.z, uniforms.corner_radii.w)
     );
-    let inset_px = max(uniforms.rounding_px * max_mul, 0.0) + 2.5;
+    let inset_px = max(uniforms.rounding_px * max_mul, 0.0) + 2.5 + extra_margin_px;
     let inset_uv = inset_px / max(uniforms.target_size, vec2<f32>(1.0));
     let lo = min(start_uv, end_uv);
     let hi = max(start_uv, end_uv);
@@ -1123,26 +1162,16 @@ fn segment_strictly_inside_card(start_uv: vec2<f32>, end_uv: vec2<f32>) -> bool 
         && hi.x <= 1.0 - inset_uv.x && hi.y <= 1.0 - inset_uv.y;
 }
 
-fn apply_rounded_corners_aa(
-    current_color: vec4<f32>,
-    target_uv: vec2<f32>,
-    aa_width: f32,
-) -> vec4<f32> {
-    if current_color.a <= 0.0 {
-        return current_color;
-    }
+fn apply_rounded_corners(current_color: vec4<f32>, target_uv: vec2<f32>) -> vec4<f32> {
     let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
     let half_size = uniforms.target_size * 0.5;
-    let radius = corner_radius_for(centered_uv);
-    let distance = sdf_rounded_rect(centered_uv, half_size, radius, uniforms.rounding_type);
-    let coverage = rounded_rect_coverage_aa(
+    let coverage = rounded_rect_coverage(
         centered_uv,
         half_size,
-        radius,
-        uniforms.rounding_type,
-        distance,
-        aa_width
+        corner_radius_for(centered_uv),
+        uniforms.rounding_type
     );
+
     return vec4(current_color.rgb, current_color.a * coverage);
 }
 

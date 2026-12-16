@@ -91,6 +91,7 @@ fn path_move_taps(
 }
 
 fn path_zoom_taps(
+    p: vec2<f32>,
     target_uv: vec2<f32>,
     scaled_dir: vec2<f32>,
     crop_bounds_uv: vec4<f32>,
