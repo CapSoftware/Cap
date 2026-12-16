@@ -49,7 +49,7 @@ pub(crate) struct CropView {
 }
 
 impl CropView {
-    fn to_screen(&self, x: f64, y: f64) -> (f32, f32) {
+    fn to_screen(self, x: f64, y: f64) -> (f32, f32) {
         (
             self.origin.0 + x as f32 * self.scale,
             self.origin.1 + y as f32 * self.scale,
@@ -81,8 +81,37 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
     }
 }
 
+fn preview_size(area: Bounds<Pixels>, source: (u32, u32), scale_factor: f32) -> (u32, u32) {
+    let fit = |size| fit_view(area, size, IRect::of_size(size)).scale;
+    let scale = fit(source).max(fit((source.1, source.0))) * scale_factor;
+    let longest = source.0.max(source.1);
+    let target = ((longest as f32 * scale.min(1.)).ceil() as u32).next_multiple_of(128);
+    model::fitted_size(source, target)
+}
+
+fn bounded_preview(mut composed: RgbaImage, size: (u32, u32)) -> RgbaImage {
+    let size = (size.0.min(composed.width()), size.1.min(composed.height()));
+    if composed.dimensions() == size {
+        composed
+    } else {
+        cap_gpui_kernels::screenshot::premultiply(&mut composed);
+        let mut preview = image::imageops::thumbnail(&composed, size.0, size.1);
+        cap_gpui_kernels::screenshot::demultiply(&mut preview);
+        preview
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreviewRequest {
+    size: (u32, u32),
+    turns: u8,
+    flip_h: bool,
+    flip_v: bool,
+}
+
 pub(crate) struct CropMode {
-    composed: Option<Arc<RgbaImage>>,
+    preview: Option<RgbaImage>,
+    requested: Option<PreviewRequest>,
     image: Option<Arc<RenderImage>>,
     /// The image's edge colour, which the canvas around it takes.
     backdrop: Option<Hsla>,
@@ -184,7 +213,7 @@ fn percent_of(value: u32, base: u32) -> String {
 }
 
 fn compose_and_orient(
-    composed: Arc<RgbaImage>,
+    preview: &RgbaImage,
     quarter_turns: u8,
     flip_horizontal: bool,
     flip_vertical: bool,
@@ -195,7 +224,7 @@ fn compose_and_orient(
         flip_vertical,
         ..CanvasEdit::default()
     };
-    let out = model::render((*composed).clone(), &[], &edit, 0).ok()?;
+    let out = model::render(preview.clone(), &[], &edit, 0).ok()?;
     Some(crate::library::rgba_to_render_image(out.image))
 }
 
@@ -215,7 +244,7 @@ fn load_composed(bundle: &std::path::Path, edit: &CanvasEdit) -> Option<RgbaImag
 
 impl ScreenshotEditorWindow {
     pub(crate) fn enter_crop_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.crop.is_some() || self.canvas.reloading {
+        if self.canvas.crop.is_some() || self.canvas.reloading || self.canvas.importing {
             return;
         }
         let Some(info) = self.canvas.info.clone() else {
@@ -280,41 +309,12 @@ impl ScreenshotEditorWindow {
             fields.push((field, input));
         }
 
-        let bundle = self.bundle.clone();
-        let edit = info.edit.clone();
-        let (turns, flip_h, flip_v) = (
-            info.edit.quarter_turns,
-            info.edit.flip_horizontal,
-            info.edit.flip_vertical,
-        );
-        let image_task = cx.spawn_in(window, async move |this, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move {
-                    let composed = Arc::new(load_composed(&bundle, &edit)?);
-                    let backdrop = backdrop_color(&composed);
-                    let image = compose_and_orient(composed.clone(), turns, flip_h, flip_v)?;
-                    Some((composed, image, backdrop))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                if let Some(mode) = this.canvas.crop.as_mut()
-                    && let Some((composed, image, backdrop)) = loaded
-                {
-                    mode.composed = Some(composed);
-                    mode.image = Some(image);
-                    mode.backdrop = Some(backdrop);
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-
         self.canvas.crop = Some(CropMode {
-            composed: None,
+            preview: None,
+            requested: None,
             image: None,
             backdrop: None,
-            image_task: Some(image_task),
+            image_task: None,
             composed_size,
             quarter_turns: info.edit.quarter_turns,
             flip_horizontal: info.edit.flip_horizontal,
@@ -394,26 +394,63 @@ impl ScreenshotEditorWindow {
         let Some(mode) = self.canvas.crop.as_mut() else {
             return;
         };
-        let Some(composed) = mode.composed.clone() else {
+        let Some(area) = mode.area.get() else {
             return;
         };
-        let (turns, flip_h, flip_v) = (mode.quarter_turns, mode.flip_horizontal, mode.flip_vertical);
+        let request = PreviewRequest {
+            size: preview_size(area, mode.composed_size, window.scale_factor()),
+            turns: mode.quarter_turns,
+            flip_h: mode.flip_horizontal,
+            flip_v: mode.flip_vertical,
+        };
+        if mode.image_task.is_some() || mode.requested == Some(request) {
+            return;
+        }
+        let previous = mode.requested.replace(request);
+        let cached = mode.preview.take();
+        let bundle = self.bundle.clone();
+        let edit = mode.start.clone();
         mode.image_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let image = cx
+            let loaded = cx
                 .background_executor()
-                .spawn(async move { compose_and_orient(composed, turns, flip_h, flip_v) })
+                .spawn(async move {
+                    let (pixels, backdrop) = if let Some(preview) = cached
+                        && previous.is_some_and(|old| {
+                            old.size.0 >= request.size.0 && old.size.1 >= request.size.1
+                        }) {
+                        (preview, None)
+                    } else {
+                        let composed = load_composed(&bundle, &edit)?;
+                        let backdrop = backdrop_color(&composed);
+                        (composed, Some(backdrop))
+                    };
+                    let preview = bounded_preview(pixels, request.size);
+                    let image = compose_and_orient(
+                        &preview,
+                        request.turns,
+                        request.flip_h,
+                        request.flip_v,
+                    )?;
+                    Some((preview, image, backdrop))
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                if let Some(mode) = this.canvas.crop.as_mut()
-                    && let Some(image) = image
-                    && (mode.quarter_turns, mode.flip_horizontal, mode.flip_vertical)
-                        == (turns, flip_h, flip_v)
-                {
-                    if let Some(previous) = mode.image.replace(image) {
+                let Some(mode) = this.canvas.crop.as_mut() else {
+                    return;
+                };
+                mode.image_task = None;
+                if let Some((preview, image, backdrop)) = loaded {
+                    mode.preview = Some(preview);
+                    mode.backdrop = backdrop.or(mode.backdrop);
+                    if (mode.quarter_turns, mode.flip_horizontal, mode.flip_vertical)
+                        == (request.turns, request.flip_h, request.flip_v)
+                        && let Some(previous) = mode.image.replace(image)
+                    {
                         let _ = window.drop_image(previous);
                     }
-                    cx.notify();
                 }
+                this.reorient_crop_image(window, cx);
+                cx.notify();
             })
             .ok();
         }));
@@ -1008,6 +1045,8 @@ impl ScreenshotEditorWindow {
             return div().flex_1().into_any_element();
         };
         let area_cell = mode.area.clone();
+        let requested_size = mode.requested.map(|request| request.size);
+        let source = mode.composed_size;
         let entity = cx.entity().downgrade();
         let image_size = mode.oriented_size();
         let view = mode
@@ -1025,11 +1064,22 @@ impl ScreenshotEditorWindow {
             .bg(mode.backdrop.unwrap_or_else(|| gpui::rgb(0x111111).into()))
             .child(
                 gpui::canvas(
-                    move |bounds, _window, cx| {
-                        if area_cell.get() != Some(bounds) {
+                    move |bounds, window, cx| {
+                        let changed = area_cell.get() != Some(bounds);
+                        if changed
+                            || requested_size
+                                != Some(preview_size(bounds, source, window.scale_factor()))
+                        {
                             area_cell.set(Some(bounds));
                             if let Some(entity) = entity.upgrade() {
-                                cx.defer(move |cx| entity.update(cx, |_, cx| cx.notify()));
+                                window.defer(cx, move |window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.reorient_crop_image(window, cx);
+                                        if changed {
+                                            cx.notify();
+                                        }
+                                    });
+                                });
                             }
                         }
                     },
@@ -1504,6 +1554,178 @@ pub(crate) fn fill_label(fill: CanvasFill) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(width), px(height)),
+        )
+    }
+
+    #[test]
+    fn preview_covers_both_orientations_at_device_scale() {
+        let viewport = area(1280., 800.);
+        for (source, single, retina) in [
+            ((8192, 4096), (1152, 576), (2304, 1152)),
+            ((1440, 8000), (207, 1152), (415, 2304)),
+            ((8000, 1440), (1152, 207), (2304, 415)),
+            ((4097, 2161), (1152, 608), (2304, 1215)),
+            ((1, 8191), (1, 1152), (1, 2304)),
+            ((321, 233), (321, 233), (321, 233)),
+        ] {
+            assert_eq!(preview_size(viewport, source, 1.), single);
+            assert_eq!(preview_size(viewport, source, 2.), retina);
+            assert_eq!(preview_size(area(1281., 801.), source, 2.), retina);
+            assert_eq!(preview_size(area(800., 1280.), source, 2.), retina);
+        }
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_darken_preview_edges() {
+        let mut source = RgbaImage::new(2, 1);
+        source.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
+        let preview = bounded_preview(source, (1, 1));
+        assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn bounded_pixels_follow_every_rotation_and_reflection() {
+        let original = RgbaImage::from_fn(513, 257, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+        let preview = bounded_preview(original, (256, 128));
+        for turns in 0..4 {
+            for horizontal in [false, true] {
+                for vertical in [false, true] {
+                    let rendered =
+                        compose_and_orient(&preview, turns, horizontal, vertical).unwrap();
+                    let (w, h) = preview.dimensions();
+                    let (width, height) = model::turned_size((w, h), turns);
+                    let bytes = rendered.as_bytes(0).unwrap();
+                    for (x, y, pixel) in preview.enumerate_pixels() {
+                        let (mut u, mut v) = match turns {
+                            0 => (x, y),
+                            1 => (h - 1 - y, x),
+                            2 => (w - 1 - x, h - 1 - y),
+                            _ => (y, w - 1 - x),
+                        };
+                        if horizontal {
+                            u = width - 1 - u;
+                        }
+                        if vertical {
+                            v = height - 1 - v;
+                        }
+                        let offset = ((v * width + u) * 4) as usize;
+                        assert_eq!(
+                            &bytes[offset..offset + 4],
+                            &[pixel[2], pixel[1], pixel[0], pixel[3]]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn preview_rebuild_preserves_full_resolution_layered_crop(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let original =
+            RgbaImage::from_fn(1025, 513, |x, y| image::Rgba([x as u8, 13, y as u8, 255]));
+        let layer = RgbaImage::from_pixel(101, 71, image::Rgba([21, 42, 84, 128]));
+        original.save(bundle.join("original.png")).unwrap();
+        layer.save(bundle.join("layer.png")).unwrap();
+        let edit = CanvasEdit {
+            layers: vec![model::CanvasLayer {
+                file: "layer.png".into(),
+                x: -20,
+                y: 30,
+            }],
+            crop: Some(IRect::new(11, 23, 901, 405)),
+            ..CanvasEdit::default()
+        };
+        let cx = cx.add_empty_window();
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| ScreenshotEditorWindow::new(bundle, window, cx)));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: edit.clone(),
+                inset: 0,
+                original: original.dimensions(),
+                layer_sizes: vec![layer.dimensions()],
+                transform: model::Affine::IDENTITY,
+            });
+            editor.enter_crop_mode(window, cx);
+            editor
+                .canvas
+                .crop
+                .as_ref()
+                .unwrap()
+                .area
+                .set(Some(area(300., 300.)));
+            editor.reorient_crop_image(window, cx);
+            editor.rotate_crop(true, window, cx);
+            editor.flip_crop(true, window, cx);
+        });
+        cx.run_until_parked();
+        let first = editor.update_in(cx, |editor, window, cx| {
+            let mode = editor.canvas.crop.as_ref().unwrap();
+            let preview = mode.preview.as_ref().unwrap();
+            assert_eq!(
+                preview.dimensions(),
+                preview_size(area(300., 300.), (1045, 513), window.scale_factor())
+            );
+            assert_eq!(
+                mode.image.as_ref().unwrap().as_bytes(0),
+                compose_and_orient(preview, 1, true, false)
+                    .unwrap()
+                    .as_bytes(0)
+            );
+            let first = Arc::downgrade(mode.image.as_ref().unwrap());
+            mode.area.set(Some(area(600., 600.)));
+            editor.reorient_crop_image(window, cx);
+            first
+        });
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none());
+        editor.update_in(cx, |editor, window, cx| {
+            let mode = editor.canvas.crop.as_ref().unwrap();
+            let expected = CanvasEdit {
+                crop: Some(IRect::new(23, 11, 405, 901)),
+                quarter_turns: 1,
+                flip_horizontal: true,
+                ..edit.clone()
+            };
+            assert_eq!(mode.edit(), expected);
+            let layers = [(layer, -20, 30)];
+            let out = model::render(original.clone(), &layers, &mode.edit(), 0)
+                .unwrap()
+                .image;
+            assert_eq!(out.dimensions(), (405, 901));
+            let png =
+                cap_gpui_kernels::codec::encode_png_rgba(&out, out.width(), out.height()).unwrap();
+            let reference = model::render(original, &layers, &edit, 0).unwrap().image;
+            let transposed = RgbaImage::from_fn(405, 901, |x, y| *reference.get_pixel(y, x));
+            assert_eq!(
+                png,
+                cap_gpui_kernels::codec::encode_png_rgba(&transposed, 405, 901).unwrap()
+            );
+            std::fs::remove_file(project.path().join("original.png")).unwrap();
+            mode.area.set(Some(area(300., 300.)));
+            editor.reorient_crop_image(window, cx);
+            editor.flip_crop(false, window, cx);
+        });
+        cx.run_until_parked();
+        editor.update_in(cx, |editor, window, cx| {
+            let mode = editor.canvas.crop.as_ref().unwrap();
+            let pixels = mode.preview.as_ref().unwrap();
+            assert_eq!(
+                pixels.dimensions(),
+                preview_size(area(300., 300.), (1045, 513), window.scale_factor())
+            );
+            let preview = Arc::downgrade(mode.image.as_ref().unwrap());
+            editor.cancel_crop_mode(window, cx);
+            assert!(preview.upgrade().is_none());
+        });
+    }
 
     #[test]
     fn percent_sizes_read_against_the_crop() {
