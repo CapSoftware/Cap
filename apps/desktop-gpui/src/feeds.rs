@@ -491,6 +491,18 @@ fn bubble_preview_dims(
         .map(|divisor| (width / divisor, height / divisor))
 }
 
+/// Inline in the picker, every screen's overlay draws the bubble and reports
+/// its device size. The largest since the last frame wins, so screens of
+/// different scales do not flip the preview between resolutions.
+#[cfg(any(not(target_os = "macos"), test))]
+fn take_preview_target(reported: &AtomicU64, last: &mut u64) -> (u32, u32) {
+    let fresh = reported.swap(0, Ordering::Relaxed);
+    if fresh != 0 {
+        *last = fresh;
+    }
+    ((*last >> 32) as u32, *last as u32)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
     let CameraPreviewWorkerConfig {
@@ -506,6 +518,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
     let mut processor = None;
     let mut previous_blur = 0;
     let mut blur_failed = false;
+    let mut bubble = 0;
     #[cfg(target_os = "linux")]
     let mut recording: Option<RecordingCameraWorker> = None;
     loop {
@@ -647,13 +660,13 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         let max_dims = blur_mode
             .map(|_| crate::camera_blur_portable::MAX_DIMS)
             .or_else(|| {
-                let target = target.load(Ordering::Relaxed);
+                let target = take_preview_target(&target, &mut bubble);
                 preview_only
                     .then(|| {
                         bubble_preview_dims(
                             frame.inner.format(),
                             (frame.inner.width(), frame.inner.height()),
-                            ((target >> 32) as u32, target as u32),
+                            target,
                         )
                     })
                     .flatten()
@@ -1019,7 +1032,7 @@ impl Feeds {
 
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn set_camera_preview_target(&self, width: u32, height: u32) {
-        self.camera_preview_target.store(
+        self.camera_preview_target.fetch_max(
             (u64::from(width) << 32) | u64::from(height),
             Ordering::Relaxed,
         );
@@ -2612,6 +2625,23 @@ mod tests {
             Some((640, 360))
         );
         assert_eq!(bubble_preview_dims(YUYV422, (1279, 720), (230, 230)), None);
+    }
+
+    #[test]
+    fn preview_target_takes_the_largest_report_and_keeps_it_until_the_next() {
+        let pack = |width: u64, height: u64| (width << 32) | height;
+        let reported = AtomicU64::new(0);
+        let mut last = 0;
+        assert_eq!(take_preview_target(&reported, &mut last), (0, 0));
+
+        reported.fetch_max(pack(230, 230), Ordering::Relaxed);
+        reported.fetch_max(pack(460, 460), Ordering::Relaxed);
+        reported.fetch_max(pack(345, 345), Ordering::Relaxed);
+        assert_eq!(take_preview_target(&reported, &mut last), (460, 460));
+        assert_eq!(take_preview_target(&reported, &mut last), (460, 460));
+
+        reported.fetch_max(pack(200, 200), Ordering::Relaxed);
+        assert_eq!(take_preview_target(&reported, &mut last), (200, 200));
     }
 
     #[test]

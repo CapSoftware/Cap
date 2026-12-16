@@ -1395,15 +1395,6 @@ impl CameraPreviewView {
 
 impl Render for CameraPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(not(target_os = "macos"))]
-        {
-            let viewport = window.viewport_size();
-            let scale = window.scale_factor();
-            Feeds::global(cx).read(cx).set_camera_preview_target(
-                (f32::from(viewport.width) * scale).ceil() as u32,
-                (f32::from(viewport.height) * scale).ceil() as u32,
-            );
-        }
         #[cfg(target_os = "macos")]
         if self.painted_cutout_frame.as_ref().is_some_and(|painted| {
             self.cutout_frame
@@ -1556,6 +1547,26 @@ impl Render for CameraPreviewView {
             );
         }
 
+        // The window's viewport also holds the toolbar, and inline in the
+        // picker it is the whole screen: only the laid-out preview tells the
+        // worker how many pixels the bubble shows.
+        #[cfg(not(target_os = "macos"))]
+        {
+            container = container.child(
+                gpui::canvas(
+                    |bounds, window, cx| {
+                        let (width, height) = preview_target(bounds.size, window.scale_factor());
+                        Feeds::global(cx)
+                            .read(cx)
+                            .set_camera_preview_target(width, height);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+
         #[cfg(not(target_os = "macos"))]
         if let Some(image) = self.latest_frame.clone() {
             self.paints.fetch_add(1, Ordering::Relaxed);
@@ -1669,6 +1680,31 @@ impl Render for CameraPreviewView {
         }
 
         container
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn preview_target(size: gpui::Size<gpui::Pixels>, scale: f32) -> (u32, u32) {
+    let device = |logical: gpui::Pixels| (f32::from(logical) * scale).ceil() as u32;
+    (device(size.width), device(size.height))
+}
+
+#[cfg(test)]
+mod preview_target_tests {
+    use super::*;
+
+    #[test]
+    fn covers_the_preview_in_device_pixels() {
+        let size = gpui::size(px(230.), px(129.4));
+        assert_eq!(preview_target(size, 1.), (230, 130));
+        assert_eq!(preview_target(size, 1.5), (345, 195));
+        assert_eq!(preview_target(size, 2.), (460, 259));
+    }
+
+    #[test]
+    fn an_empty_preview_asks_for_nothing() {
+        let size = gpui::size(px(0.), px(0.));
+        assert_eq!(preview_target(size, 2.), (0, 0));
     }
 }
 
