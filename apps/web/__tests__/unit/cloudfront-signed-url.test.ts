@@ -1,12 +1,15 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+	cloudFrontExpiresAt,
+	cloudFrontSigningAlgorithm,
 	createCloudFrontSignedUrl,
 	getCloudFrontObjectUrl,
+	isCloudFrontSignedUrl,
 } from "../../../../packages/web-backend/src/S3Buckets/cloudfront-signed-url";
 
-const { privateKey } = generateKeyPairSync("rsa", {
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
 	modulusLength: 2048,
 	privateKeyEncoding: { type: "pkcs1", format: "pem" },
 	publicKeyEncoding: { type: "spki", format: "pem" },
@@ -14,13 +17,13 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 const bucketUrl = "https://cdn.example.com";
 
-const sign = (key: string) =>
+const sign = (key: string, expiresAt = 1_900_000_000) =>
 	createCloudFrontSignedUrl({
 		bucketUrl,
 		key,
 		keyPairId: "K2JCJMDEHXQW5F",
 		privateKey,
-		expiresAt: 1_900_000_000,
+		expiresAt,
 	});
 
 const decodePolicy = (signedUrl: string) => {
@@ -81,5 +84,135 @@ describe("createCloudFrontSignedUrl", () => {
 			"https://cdn.example.com/user/video/my%20clip%20%281%29.mp4",
 		);
 		expect(baseOf(signedUrl)).toBe(resourceOf(signedUrl));
+	});
+
+	it("gives the same URL for the same key and expiry, and another for a later expiry", () => {
+		const signedUrl = sign("user/video/result.mp4");
+
+		expect(sign("user/video/result.mp4")).toBe(signedUrl);
+		expect(sign("user/video/result.mp4", 1_900_000_001)).not.toBe(signedUrl);
+		expect(sign("user/video/other.mp4")).not.toBe(signedUrl);
+	});
+});
+
+describe("isCloudFrontSignedUrl", () => {
+	it("recognises what the signer returns and nothing else", () => {
+		expect(isCloudFrontSignedUrl(sign("user/video/result.mp4"))).toBe(true);
+		expect(
+			isCloudFrontSignedUrl(
+				"https://bucket.s3.us-east-1.amazonaws.com/user/video/result.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=64800&X-Amz-Signature=abc",
+			),
+		).toBe(false);
+		expect(isCloudFrontSignedUrl("https://cdn.example.com/a.mp4")).toBe(false);
+		expect(isCloudFrontSignedUrl("not a url")).toBe(false);
+	});
+});
+
+describe("cloudFrontExpiresAt", () => {
+	const now = 1_794_500_000_999;
+
+	it("counts from now when no signing date is given", () => {
+		expect(cloudFrontExpiresAt(undefined, now)).toBe(1_794_503_600);
+		expect(cloudFrontExpiresAt({}, now)).toBe(1_794_503_600);
+		expect(cloudFrontExpiresAt({ expiresIn: 43_200 }, now)).toBe(
+			Math.floor((now + 43_200 * 1000) / 1000),
+		);
+	});
+
+	it("counts from the signing date when one is given", () => {
+		const signingDate = new Date("2026-11-12T12:00:00.000Z");
+		const expected = signingDate.getTime() / 1000 + 600;
+
+		expect(cloudFrontExpiresAt({ signingDate, expiresIn: 600 }, now)).toBe(
+			expected,
+		);
+		expect(
+			cloudFrontExpiresAt(
+				{ signingDate: signingDate.toISOString(), expiresIn: 600 },
+				now,
+			),
+		).toBe(expected);
+		expect(
+			cloudFrontExpiresAt(
+				{ signingDate: signingDate.getTime() / 1000, expiresIn: 600 },
+				now,
+			),
+		).toBe(expected);
+		expect(
+			cloudFrontExpiresAt(
+				{ signingDate: String(signingDate.getTime() / 1000), expiresIn: 600 },
+				now,
+			),
+		).toBe(expected);
+	});
+
+	it("counts from now when the signing date cannot be read", () => {
+		expect(
+			cloudFrontExpiresAt({ signingDate: "not a date", expiresIn: 600 }, now),
+		).toBe(Math.floor((now + 600_000) / 1000));
+		expect(
+			cloudFrontExpiresAt(
+				{ signingDate: new Date(Number.NaN), expiresIn: 600 },
+				now,
+			),
+		).toBe(Math.floor((now + 600_000) / 1000));
+	});
+});
+
+describe("CloudFront signing algorithm", () => {
+	const signWith = (algorithm?: "SHA256") =>
+		new URL(
+			createCloudFrontSignedUrl({
+				bucketUrl,
+				key: "user/video/result.mp4",
+				keyPairId: "K2JCJMDEHXQW5F",
+				privateKey,
+				expiresAt: 1_900_000_000,
+				algorithm,
+			}),
+		);
+
+	const verifies = (signed: URL, algorithm: string) => {
+		const policy = Buffer.from(
+			(signed.searchParams.get("Policy") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		const signature = Buffer.from(
+			(signed.searchParams.get("Signature") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		return createVerify(algorithm).update(policy).verify(publicKey, signature);
+	};
+
+	it("reads the flag as SHA256 only when it is 1", () => {
+		expect(cloudFrontSigningAlgorithm("1")).toBe("SHA256");
+		expect(cloudFrontSigningAlgorithm(" 1 ")).toBe("SHA256");
+		for (const value of [undefined, "", "0", "true", "SHA256"]) {
+			expect(cloudFrontSigningAlgorithm(value)).toBeUndefined();
+		}
+	});
+
+	it("signs with SHA-1 and no Hash-Algorithm parameter by default", () => {
+		const signed = signWith();
+
+		expect(signed.searchParams.has("Hash-Algorithm")).toBe(false);
+		expect(verifies(signed, "RSA-SHA1")).toBe(true);
+	});
+
+	it("signs with SHA-256 and names it in the URL when asked", () => {
+		const signed = signWith("SHA256");
+
+		expect(signed.searchParams.get("Hash-Algorithm")).toBe("SHA256");
+		expect(verifies(signed, "RSA-SHA256")).toBe(true);
+		expect(verifies(signed, "RSA-SHA1")).toBe(false);
+		expect(signed.searchParams.get("Policy")).toBe(
+			signWith().searchParams.get("Policy"),
+		);
 	});
 });

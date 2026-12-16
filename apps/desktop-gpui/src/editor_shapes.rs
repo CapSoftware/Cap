@@ -555,7 +555,7 @@ pub fn nudged(
     )
 }
 
-pub fn convert_kind(segment: &mut ShapeSegment, kind: ShapeKind, aspect: f64) {
+pub fn convert_kind(segment: &mut ShapeSegment, kind: ShapeKind, aspect: f64, badge_number: u32) {
     if segment.kind == kind {
         return;
     }
@@ -581,23 +581,20 @@ pub fn convert_kind(segment: &mut ShapeSegment, kind: ShapeKind, aspect: f64) {
         segment.from = XY::new(center.x - w / 2., center.y - h / 2.);
         segment.to = XY::new(center.x + w / 2., center.y + h / 2.);
     }
-    let keep = (
-        segment.stroke_color.clone(),
-        segment.start,
-        segment.end,
-        segment.number,
-    );
+    let keep = (segment.stroke_color.clone(), segment.start, segment.end);
     segment.apply_kind_defaults();
     if kind != ShapeKind::Badge && kind != ShapeKind::Highlight {
         segment.stroke_color = keep.0;
     }
     segment.start = keep.1;
     segment.end = keep.2;
-    segment.number = keep.3;
+    if kind == ShapeKind::Badge {
+        segment.number = badge_number;
+    }
 }
 
 use crate::editor_canvas::CanvasSelection;
-use crate::editor_edits::{self as edits, Selection};
+use crate::editor_edits::{self as edits, Selection, free_lane};
 use crate::editor_timeline::TrackKind;
 use crate::editor_window::EditorWindow;
 use crate::i18n::tr;
@@ -766,23 +763,7 @@ fn paint_chrome(chrome: &ShapeChrome, bounds: Bounds<Pixels>, window: &mut Windo
     }
 }
 
-pub fn free_lane(segments: &[ShapeSegment], start: f64, end: f64) -> u32 {
-    let used = edits::used_lane_count(segments);
-    (0..used)
-        .find(|lane| {
-            !segments
-                .iter()
-                .any(|segment| segment.track == *lane && segment.start < end && start < segment.end)
-        })
-        .unwrap_or(used)
-}
-
-pub fn pasted(
-    shapes: &[ShapeSegment],
-    time: f64,
-    total: f64,
-    offset: (f64, f64),
-) -> Vec<ShapeSegment> {
+pub fn pasted(shapes: &[ShapeSegment], time: f64, offset: (f64, f64)) -> Vec<ShapeSegment> {
     let Some(first) = shapes
         .iter()
         .map(|shape| shape.start)
@@ -790,27 +771,13 @@ pub fn pasted(
     else {
         return Vec::new();
     };
-    let last = shapes
-        .iter()
-        .map(|shape| shape.end)
-        .max_by(f64::total_cmp)
-        .unwrap_or(first);
-    let span = (last - first).max(0.);
-    let start = if total > 0. {
-        time.clamp(0., (total - span).max(0.))
-    } else {
-        time.max(0.)
-    };
-    let shift = start - first;
+    let shift = time.max(0.) - first;
     shapes
         .iter()
         .map(|shape| {
             let mut copy = shape.clone();
             copy.start += shift;
             copy.end += shift;
-            if total > 0. {
-                copy.end = copy.end.min(total);
-            }
             copy.translate(offset.0, offset.1);
             copy
         })
@@ -1006,10 +973,7 @@ impl EditorWindow {
 
     fn new_shape_length(&self, window: &Window) -> f64 {
         let viewport_width: f32 = window.viewport_size().width.into();
-        let total = self.total_duration();
-        NEW_SHAPE_SECONDS
-            .max(self.secs_per_pixel(viewport_width) * 80.)
-            .min(total)
+        NEW_SHAPE_SECONDS.max(self.secs_per_pixel(viewport_width) * 80.)
     }
 
     fn shape_placement(&self, time: f64, length: f64) -> Option<(u32, f64, f64)> {
@@ -1558,10 +1522,9 @@ impl EditorWindow {
         if self.shape_clipboard.is_empty() {
             return false;
         }
-        let total = self.total_duration();
         let step = self.copy_offset();
         let mut offset = (0., 0.);
-        let mut copies = pasted(&self.shape_clipboard, self.playhead.max(0.), total, offset);
+        let mut copies = pasted(&self.shape_clipboard, self.playhead.max(0.), offset);
         for _ in 0..12 {
             let overlaps = copies.iter().any(|copy| {
                 self.shape_segments().iter().any(|segment| {
@@ -1575,7 +1538,7 @@ impl EditorWindow {
                 break;
             }
             offset = (offset.0 + step.0, offset.1 + step.1);
-            copies = pasted(&self.shape_clipboard, self.playhead.max(0.), total, offset);
+            copies = pasted(&self.shape_clipboard, self.playhead.max(0.), offset);
         }
         let mut placed: Vec<ShapeSegment> = self.shape_segments().to_vec();
         for copy in &mut copies {
@@ -1695,7 +1658,7 @@ impl EditorWindow {
             .px(px(6.))
             .py(px(2.))
             .rounded(px(4.))
-            .bg(Hsla::from(theme.blue_9))
+            .bg(Hsla::from(theme.editor.accent_fill))
             .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
@@ -1865,8 +1828,8 @@ impl EditorWindow {
                         .flex_col()
                         .rounded(px(12.))
                         .border_1()
-                        .border_color(Hsla::from(theme.editor.line))
-                        .bg(Hsla::from(theme.editor.card))
+                        .border_color(theme.editor.pop_line())
+                        .bg(theme.editor.pop_bg())
                         .shadow(theme.editor.pop_shadow())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().flex().flex_col().gap(px(2.)).p(px(6.)).children(
@@ -2062,11 +2025,12 @@ impl EditorWindow {
                 return;
             };
             this.last_shape_kind = next;
+            let badge_number = cap_project::next_badge_number(this.shape_segments());
             this.edit_shape_segment("shape-kind", index, window, cx, move |segment| {
                 if segment.kind == next {
                     return false;
                 }
-                convert_kind(segment, next, aspect);
+                convert_kind(segment, next, aspect, badge_number);
                 true
             });
         }));
@@ -2944,7 +2908,7 @@ mod tests {
         rect.stroke_color = "#00FF00".into();
         rect.start = 3.;
         rect.end = 7.;
-        convert_kind(&mut rect, ShapeKind::Badge, 16. / 9.);
+        convert_kind(&mut rect, ShapeKind::Badge, 16. / 9., 1);
         let bounds = rect.rect();
         assert!(close(bounds.w * 16. / 9., bounds.h));
         assert!(close(bounds.center().x, 0.4) && close(bounds.center().y, 0.3));
@@ -2953,9 +2917,29 @@ mod tests {
 
         let mut arrow = shape(ShapeKind::Arrow, (0.2, 0.2), (0.6, 0.2));
         arrow.stroke_color = "#00FF00".into();
-        convert_kind(&mut arrow, ShapeKind::Rectangle, 16. / 9.);
+        convert_kind(&mut arrow, ShapeKind::Rectangle, 16. / 9., 1);
         assert!(arrow.rect().h >= 0.02 - 1e-12);
         assert_eq!(arrow.stroke_color, "#00FF00");
+    }
+
+    #[test]
+    fn a_shape_turned_into_a_badge_takes_the_next_step_number() {
+        let badge = |number| ShapeSegment {
+            kind: ShapeKind::Badge,
+            number,
+            ..Default::default()
+        };
+        let shapes = [badge(1), badge(2), badge(3)];
+        let mut arrow = shape(ShapeKind::Arrow, (0.2, 0.2), (0.4, 0.4));
+        convert_kind(
+            &mut arrow,
+            ShapeKind::Badge,
+            16. / 9.,
+            cap_project::next_badge_number(&shapes),
+        );
+        assert_eq!(arrow.number, 4);
+        convert_kind(&mut arrow, ShapeKind::Ellipse, 16. / 9., 9);
+        assert_eq!(arrow.number, 4);
     }
 
     fn timed(start: f64, end: f64, track: u32) -> ShapeSegment {
@@ -2973,13 +2957,13 @@ mod tests {
         assert_eq!(free_lane(&shapes, 5., 7.), 0);
         assert_eq!(free_lane(&shapes, 4., 6.), 1);
         assert_eq!(free_lane(&shapes, 3., 4.5), 2);
-        assert_eq!(free_lane(&[], 0., 1.), 0);
+        assert_eq!(free_lane::<ShapeSegment>(&[], 0., 1.), 0);
     }
 
     #[test]
-    fn pastes_keep_relative_timing_and_stay_inside_the_timeline() {
+    fn pastes_keep_relative_timing_even_past_the_video() {
         let copied = [timed(10., 12., 0), timed(11., 15., 1)];
-        let pasted_at = pasted(&copied, 2., 60., (0.01, 0.02));
+        let pasted_at = pasted(&copied, 2., (0.01, 0.02));
         assert_eq!(
             pasted_at
                 .iter()
@@ -2989,14 +2973,14 @@ mod tests {
         );
         assert!(close(pasted_at[0].from.x, copied[0].from.x + 0.01));
         assert!(close(pasted_at[0].to.y, copied[0].to.y + 0.02));
-        let near_end = pasted(&copied, 58., 60., (0., 0.));
-        assert_eq!(near_end[1].end, 60.);
-        assert_eq!(near_end[0].start, 55.);
-        assert!(pasted(&[], 1., 60., (0., 0.)).is_empty());
-        let longer_than_timeline = pasted(&[timed(0., 90., 0)], 5., 60., (0., 0.));
+        let near_end = pasted(&copied, 58., (0., 0.));
+        assert_eq!(near_end[1].end, 63.);
+        assert_eq!(near_end[0].start, 58.);
+        assert!(pasted(&[], 1., (0., 0.)).is_empty());
+        let longer_than_timeline = pasted(&[timed(0., 90., 0)], 5., (0., 0.));
         assert_eq!(
             (longer_than_timeline[0].start, longer_than_timeline[0].end),
-            (0., 60.)
+            (5., 95.)
         );
     }
 

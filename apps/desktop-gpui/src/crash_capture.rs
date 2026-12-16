@@ -15,8 +15,8 @@
 //!   is where Rust reports a stack overflow and native libraries complain;
 //! - a session marker, so the next launch logs that the previous one ended
 //!   without a clean quit (a kill, an out-of-memory kill, or a crash no
-//!   handler could see), and whether camera background blur was running when
-//!   it did.
+//!   handler could see), whether camera background blur was running when it
+//!   did, and which hardware video encoders were live.
 
 use std::{
     fs::{File, OpenOptions},
@@ -42,11 +42,39 @@ static CRASH_LOG: OnceLock<File> = OnceLock::new();
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 /// How the previous session ended, when it did not quit cleanly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UncleanEnd {
     /// A camera background blur session was alive, or ended within
     /// [`BLUR_DISARM_LINGER`], when the process died.
     pub blur_active: bool,
+    /// Hardware video encoders that were open, or being opened, when the
+    /// process died (FFmpeg names).
+    pub hardware_encoders: Vec<String>,
+    /// What the fault handler wrote, if the session died in a native crash it
+    /// saw.
+    pub native_crash: Option<NativeCrash>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeCrash {
+    /// The faulting module's file name (Windows only); `None` when the
+    /// address was in no loaded module or the platform does not record one.
+    pub module: Option<String>,
+}
+
+#[cfg(any(test, all(debug_assertions, target_os = "linux")))]
+pub(crate) fn trigger_test_fault() -> ! {
+    // A Rust null dereference is undefined behavior. The faulting instruction must
+    // live in Cap for module attribution, even inside the Linux signal handler.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        std::arch::asm!("mov {0}, [{0}]", inout(reg) 0usize => _, options(nostack));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!("ldr {0}, [{0}]", inout(reg) 0usize => _, options(nostack));
+    }
+    std::process::abort()
 }
 
 /// Call once, right after logging starts and before any other thread work.
@@ -77,8 +105,10 @@ pub fn install(logs_dir: &Path) {
 pub fn begin_session(logs_dir: &Path) -> Option<UncleanEnd> {
     let previous = report_previous_session(logs_dir);
     capture_stderr(logs_dir);
-    previous.map(|marker| UncleanEnd {
+    previous.map(|(marker, crash_log)| UncleanEnd {
         blur_active: marker_has_blur(&marker),
+        hardware_encoders: marker_hardware_encoders(&marker),
+        native_crash: previous_native_crash(&crash_log),
     })
 }
 
@@ -118,6 +148,20 @@ pub fn exit_blur_session() {
         });
 }
 
+/// Marks a hardware video encoder as live, for
+/// `cap_enc_ffmpeg::hardware_crash::set_hardware_encoder_observer`. Nestable.
+pub fn enter_hardware_encoder(name: &str) {
+    if let Some(session) = lock_session().as_mut() {
+        session.enter_encoder(name);
+    }
+}
+
+pub fn exit_hardware_encoder(name: &str) {
+    if let Some(session) = lock_session().as_mut() {
+        session.exit_encoder(name);
+    }
+}
+
 fn lock_session() -> std::sync::MutexGuard<'static, Option<Session>> {
     SESSION
         .lock()
@@ -132,6 +176,8 @@ struct Session {
     /// blur ran again after it was scheduled.
     blur_generation: u64,
     blur_armed: bool,
+    /// Live hardware encoders and how many of each.
+    encoders: Vec<(String, u32)>,
 }
 
 impl Session {
@@ -142,13 +188,45 @@ impl Session {
             blur_depth: 0,
             blur_generation: 0,
             blur_armed: false,
+            encoders: Vec::new(),
         };
         session.write().then_some(session)
     }
 
     fn write(&self) -> bool {
         let blur = if self.blur_armed { " blur=1" } else { "" };
-        std::fs::write(&self.path, format!("{}{blur}\n", self.header)).is_ok()
+        let encoders = if self.encoders.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = self
+                .encoders
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            format!(" hwenc={}", names.join(","))
+        };
+        std::fs::write(&self.path, format!("{}{blur}{encoders}\n", self.header)).is_ok()
+    }
+
+    fn enter_encoder(&mut self, name: &str) {
+        match self.encoders.iter_mut().find(|(live, _)| live == name) {
+            Some((_, count)) => *count += 1,
+            None => {
+                self.encoders.push((name.to_owned(), 1));
+                self.write();
+            }
+        }
+    }
+
+    fn exit_encoder(&mut self, name: &str) {
+        let Some(index) = self.encoders.iter().position(|(live, _)| live == name) else {
+            return;
+        };
+        self.encoders[index].1 -= 1;
+        if self.encoders[index].1 == 0 {
+            self.encoders.remove(index);
+            self.write();
+        }
     }
 
     fn enter_blur(&mut self) {
@@ -178,6 +256,53 @@ fn marker_has_blur(marker: &str) -> bool {
     marker.split_whitespace().any(|field| field == "blur=1")
 }
 
+fn marker_hardware_encoders(marker: &str) -> Vec<String> {
+    marker
+        .split_whitespace()
+        .filter_map(|field| field.strip_prefix("hwenc="))
+        .flat_map(|names| names.split(','))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The crash the previous session's fault handler recorded, if any: the last
+/// native crash line after the last "previous session ended" line, which the
+/// launch after every unclean end writes.
+fn previous_native_crash(crash_log: &str) -> Option<NativeCrash> {
+    let since_last_report = crash_log
+        .rfind(PREVIOUS_SESSION_ENDED)
+        .and_then(|index| crash_log[index..].find('\n').map(|end| index + end))
+        .map_or(crash_log, |end| &crash_log[end..]);
+    let line = since_last_report
+        .lines()
+        .map(str::trim)
+        .rfind(|line| line.starts_with("native crash:"))?;
+    let module = line
+        .rsplit_once(" in ")
+        .and_then(|(_, module)| module.split_once("+0x"))
+        .map(|(module, _)| module.to_owned())
+        .filter(|module| !module.is_empty());
+    Some(NativeCrash { module })
+}
+
+/// The previous session's crash lines, from the record and the copy
+/// [`install`] set aside if the record had grown past its limit.
+fn read_crash_log(logs_dir: &Path) -> String {
+    const TAIL: u64 = 64 * 1024;
+    let tail = |path: PathBuf| {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let mut bytes = Vec::new();
+        if let Ok(mut file) = File::open(path) {
+            let length = file.metadata().map_or(0, |metadata| metadata.len());
+            let _ = file.seek(SeekFrom::Start(length.saturating_sub(TAIL)));
+            let _ = file.take(TAIL).read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    tail(logs_dir.join(format!("{CRASH_FILE}-previous"))) + &tail(logs_dir.join(CRASH_FILE))
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -188,15 +313,23 @@ fn record(text: &str) {
     }
 }
 
-fn report_previous_session(logs_dir: &Path) -> Option<String> {
+/// Written straight to the crash record: a failed launch exits before the
+/// tracing queue drains.
+pub fn record_startup_failure(error: &str) {
+    record(&format!("{} startup failed: {error}\n", now()));
+}
+
+const PREVIOUS_SESSION_ENDED: &str = "previous session ended without a clean quit";
+
+/// The previous session's marker and, when there is one, the crash record
+/// as it stood before this launch reported it.
+fn report_previous_session(logs_dir: &Path) -> Option<(String, String)> {
     let marker = logs_dir.join(SESSION_FILE);
-    let previous = previous_session(std::fs::read_to_string(&marker).ok().as_deref());
-    if let Some(previous) = &previous {
+    let previous = previous_session(std::fs::read_to_string(&marker).ok().as_deref())
+        .map(|previous| (previous, read_crash_log(logs_dir)));
+    if let Some((previous, _)) = &previous {
         tracing::error!(previous = %previous, "the previous Cap session ended without a clean quit");
-        record(&format!(
-            "{} previous session ended without a clean quit: {previous}\n",
-            now()
-        ));
+        record(&format!("{} {PREVIOUS_SESSION_ENDED}: {previous}\n", now()));
     }
     let header = format!(
         "pid={} started={} version={}",
@@ -246,6 +379,7 @@ fn install_panic_hook() {
             now()
         ));
         tracing::error!(%thread, %location, %message, "panic");
+        crate::startup::report_panic(&message, &location);
         previous(info);
     }));
 }
@@ -339,7 +473,11 @@ mod native {
     /// previous action (Rust's own stack-overflow reporter for SIGSEGV and
     /// SIGBUS) and returns, so the fault repeats into it, or re-raises an
     /// asynchronous signal like SIGABRT.
-    extern "C" fn handler(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    extern "C" fn handler(
+        signal: libc::c_int,
+        info: *mut libc::siginfo_t,
+        _context: *mut libc::c_void,
+    ) {
         let mut line = Line::new();
         line.push(b"native crash: signal ");
         line.push_decimal(signal as u64);
@@ -361,12 +499,312 @@ mod native {
         }
         unsafe {
             libc::write(libc::STDERR_FILENO, line.bytes.as_ptr().cast(), line.len);
+            #[cfg(target_os = "linux")]
+            faulting_module::write_line(_context, fd);
             if let Some(index) = SIGNALS.iter().position(|candidate| *candidate == signal) {
                 let previous = (&raw const PREVIOUS[index]).cast::<libc::sigaction>();
                 libc::sigaction(signal, previous, std::ptr::null_mut());
             }
             if signal == libc::SIGABRT || signal == libc::SIGTRAP {
                 libc::raise(signal);
+            }
+        }
+    }
+
+    /// Linux: a second crash line naming the file the faulting instruction is
+    /// in (`native crash: pc 0x... in libva.so.2+0x...`), so the next launch
+    /// can blame a hardware video library or driver as Windows does from its
+    /// exception record. The signal line is already written when this runs, so
+    /// a failure here, a fault included, leaves the record as it was.
+    ///
+    /// Async-signal-safe: `open`, `read`, `close` and `write` only, integer
+    /// formatting into fixed buffers, no allocation and no locks. The one
+    /// read buffer is static and taken by the first crashing thread only. At
+    /// most [`MAX_MAPS_BYTES`] of `/proc/self/maps` are read.
+    #[cfg(target_os = "linux")]
+    pub(super) mod faulting_module {
+        use std::{
+            ffi::CStr,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+
+        use super::Line;
+
+        pub(super) const MAX_MAPS_BYTES: usize = 4 << 20;
+        const NAME_BYTES: usize = 96;
+        const READ_BYTES: usize = 4096;
+
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        static mut READ_BUFFER: [u8; READ_BYTES] = [0; READ_BYTES];
+
+        /// Tests only: fault inside the lookup, as a broken `/proc` or a bug
+        /// here would.
+        #[cfg(test)]
+        pub(in crate::crash_capture) static FAULT_IN_LOOKUP: AtomicBool = AtomicBool::new(false);
+
+        pub(super) fn write_line(context: *mut libc::c_void, fd: libc::c_int) {
+            let pc = program_counter(context);
+            if pc == 0 || TAKEN.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            // SAFETY: `TAKEN` hands the buffer to one thread for the rest of
+            // the process.
+            let buffer = unsafe { &mut *(&raw mut READ_BUFFER) };
+            let (Some(found), _) = find(c"/proc/self/maps", pc, buffer) else {
+                return;
+            };
+            let mut line = Line::new();
+            line.push(b"native crash: pc 0x");
+            line.push_hex(pc);
+            line.push(b" in ");
+            line.push(found.name());
+            line.push(b"+0x");
+            line.push_hex(found.offset);
+            line.push(b"\n");
+            unsafe {
+                if fd >= 0 {
+                    libc::write(fd, line.bytes.as_ptr().cast(), line.len);
+                }
+                libc::write(libc::STDERR_FILENO, line.bytes.as_ptr().cast(), line.len);
+            }
+        }
+
+        fn program_counter(context: *mut libc::c_void) -> u64 {
+            if context.is_null() {
+                return 0;
+            }
+            pc_of(unsafe { &*context.cast::<libc::ucontext_t>() })
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        fn pc_of(context: &libc::ucontext_t) -> u64 {
+            context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        fn pc_of(context: &libc::ucontext_t) -> u64 {
+            context.uc_mcontext.pc
+        }
+
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        fn pc_of(_: &libc::ucontext_t) -> u64 {
+            0
+        }
+
+        /// The mapping holding `pc` in the maps file at `path`, and how many
+        /// bytes were read to find it (never more than [`MAX_MAPS_BYTES`]).
+        pub(super) fn find(path: &CStr, pc: u64, buffer: &mut [u8]) -> (Option<Found>, usize) {
+            let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            if fd < 0 {
+                return (None, 0);
+            }
+            let mut scan = Scan::new(pc);
+            let mut total = 0;
+            let mut found = None;
+            while total < MAX_MAPS_BYTES {
+                let want = buffer.len().min(MAX_MAPS_BYTES - total);
+                let count = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), want) };
+                if count <= 0 {
+                    break;
+                }
+                #[cfg(test)]
+                if FAULT_IN_LOOKUP.load(Ordering::Relaxed) {
+                    crate::crash_capture::trigger_test_fault()
+                }
+                let count = count as usize;
+                total += count;
+                found = scan.feed(&buffer[..count.min(buffer.len())]);
+                if found.is_some() {
+                    break;
+                }
+            }
+            unsafe { libc::close(fd) };
+            (found, total)
+        }
+
+        pub(super) struct Found {
+            name: [u8; NAME_BYTES],
+            name_len: usize,
+            /// Offset of `pc` in the mapped file.
+            pub(super) offset: u64,
+        }
+
+        impl Found {
+            pub(super) fn name(&self) -> &[u8] {
+                &self.name[..self.name_len]
+            }
+        }
+
+        /// Reads `/proc/<pid>/maps` lines a byte at a time, keeping only the
+        /// numbers and the path's last component (cut to [`NAME_BYTES`]).
+        pub(super) struct Scan {
+            pc: u64,
+            field: u8,
+            start: u64,
+            end: u64,
+            file_offset: u64,
+            path_started: bool,
+            is_file: bool,
+            name: [u8; NAME_BYTES],
+            name_len: usize,
+        }
+
+        impl Scan {
+            pub(super) fn new(pc: u64) -> Self {
+                Self {
+                    pc,
+                    field: 0,
+                    start: 0,
+                    end: 0,
+                    file_offset: 0,
+                    path_started: false,
+                    is_file: false,
+                    name: [0; NAME_BYTES],
+                    name_len: 0,
+                }
+            }
+
+            pub(super) fn feed(&mut self, bytes: &[u8]) -> Option<Found> {
+                for &byte in bytes {
+                    if byte == b'\n' {
+                        let hit = self.is_file
+                            && self.name_len > 0
+                            && self.start <= self.pc
+                            && self.pc < self.end;
+                        if hit {
+                            return Some(Found {
+                                name: self.name,
+                                name_len: self.name_len,
+                                offset: (self.pc - self.start).wrapping_add(self.file_offset),
+                            });
+                        }
+                        *self = Self::new(self.pc);
+                        continue;
+                    }
+                    // start-end perms offset dev inode   path
+                    match (self.field, byte) {
+                        (0, b'-') => self.field = 1,
+                        (0, _) => self.start = hex(self.start, byte),
+                        (1, b' ') => self.field = 2,
+                        (1, _) => self.end = hex(self.end, byte),
+                        (2, b' ') => self.field = 3,
+                        (3, b' ') => self.field = 4,
+                        (3, _) => self.file_offset = hex(self.file_offset, byte),
+                        (4, b' ') => self.field = 5,
+                        (5, b' ') => self.field = 6,
+                        (6, b' ') if !self.path_started => {}
+                        (6, _) if !self.path_started => {
+                            self.path_started = true;
+                            self.is_file = byte == b'/';
+                        }
+                        (6, b'/') => self.name_len = 0,
+                        (6, _) => {
+                            if self.name_len < NAME_BYTES {
+                                self.name[self.name_len] = byte;
+                                self.name_len += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+        }
+
+        fn hex(value: u64, digit: u8) -> u64 {
+            let nibble = match digit {
+                b'0'..=b'9' => digit - b'0',
+                b'a'..=b'f' => digit - b'a' + 10,
+                b'A'..=b'F' => digit - b'A' + 10,
+                _ => return value,
+            };
+            (value << 4) | u64::from(nibble)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::{MAX_MAPS_BYTES, Scan, find};
+
+            const MAPS: &str = "\
+55d0c0000000-55d0c0200000 r-xp 00001000 fd:01 1234                       /opt/Cap/cap-gpui
+7f0000000000-7f0000021000 rw-p 00000000 00:00 0 
+7f1000000000-7f1000080000 r-xp 00012000 fd:01 99    /usr/lib/x86_64-linux-gnu/libva.so.2.2000.0
+7f2000000000-7f2000400000 r-xp 00000000 fd:01 98    /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so (deleted)
+7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]
+";
+
+            fn name_at(pc: u64, chunk: usize) -> Option<(String, u64)> {
+                let mut scan = Scan::new(pc);
+                MAPS.as_bytes()
+                    .chunks(chunk)
+                    .find_map(|bytes| scan.feed(bytes))
+                    .map(|found| {
+                        (
+                            String::from_utf8_lossy(found.name()).into_owned(),
+                            found.offset,
+                        )
+                    })
+            }
+
+            #[test]
+            fn maps_lines_name_the_file_and_offset_at_any_read_size() {
+                for chunk in [1, 2, 7, 64, 4096] {
+                    assert_eq!(
+                        name_at(0x7f1000000010, chunk),
+                        Some(("libva.so.2.2000.0".into(), 0x12010)),
+                        "{chunk}"
+                    );
+                    assert_eq!(
+                        name_at(0x55d0c01fffff, chunk),
+                        Some(("cap-gpui".into(), 0x200fff))
+                    );
+                    assert_eq!(
+                        name_at(0x7f2000000000, chunk),
+                        Some(("iHD_drv_video.so (deleted)".into(), 0))
+                    );
+                    // Anonymous memory, the stack, and no mapping at all.
+                    assert_eq!(name_at(0x7f0000000100, chunk), None);
+                    assert_eq!(name_at(0x7ffd00000100, chunk), None);
+                    assert_eq!(name_at(0x10, chunk), None);
+                    // The end address is outside the mapping.
+                    assert_eq!(name_at(0x7f1000080000, chunk), None);
+                }
+            }
+
+            #[test]
+            fn a_long_path_keeps_the_start_of_its_file_name() {
+                let long = format!(
+                    "7f00-7fff r-xp 00000000 fd:01 1 /{}/{}\n",
+                    "d".repeat(4000),
+                    "x".repeat(300)
+                );
+                let mut scan = Scan::new(0x7f10);
+                let found = scan.feed(long.as_bytes()).unwrap();
+                assert_eq!(found.name(), "x".repeat(96).as_bytes());
+            }
+
+            #[test]
+            fn the_maps_read_is_bounded() {
+                let mut buffer = [0u8; 4096];
+                // An endless file stops at the limit.
+                let (found, read) = find(c"/dev/zero", 0x1000, &mut buffer);
+                assert!(found.is_none());
+                assert_eq!(read, MAX_MAPS_BYTES);
+                let (found, read) = find(c"/nonexistent/maps", 0x1000, &mut buffer);
+                assert!(found.is_none());
+                assert_eq!(read, 0);
+            }
+
+            #[test]
+            fn this_process_maps_name_its_own_code() {
+                let mut buffer = [0u8; 4096];
+                let pc = this_process_maps_name_its_own_code as usize as u64;
+                let (found, read) = find(c"/proc/self/maps", pc, &mut buffer);
+                assert!(read > 0 && read <= MAX_MAPS_BYTES);
+                let own = std::env::current_exe().unwrap();
+                let own = own.file_name().unwrap().to_string_lossy().into_owned();
+                let name = String::from_utf8_lossy(found.unwrap().name()).into_owned();
+                assert_eq!(name, own[..own.len().min(96)]);
             }
         }
     }
@@ -629,7 +1067,10 @@ mod native {
 
 #[cfg(test)]
 mod marker_tests {
-    use super::{Session, marker_has_blur, previous_session, trim_if_over};
+    use super::{
+        NativeCrash, Session, marker_hardware_encoders, marker_has_blur, previous_native_crash,
+        previous_session, trim_if_over,
+    };
     use std::io::Write as _;
 
     #[test]
@@ -684,6 +1125,96 @@ mod marker_tests {
         assert!(!marker_has_blur("pid=1 started=x version=0.6.2 blur=10"));
     }
 
+    #[test]
+    fn the_marker_names_live_hardware_encoders_until_they_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(super::SESSION_FILE);
+        let header = "pid=41 started=2026-10-25T00:00:00.000Z version=0.6.2".to_string();
+        let mut session = Session::create(path.clone(), header).unwrap();
+        let live = || marker_hardware_encoders(&std::fs::read_to_string(&path).unwrap());
+        assert!(live().is_empty());
+
+        // Screen and camera on Media Foundation, then NVENC's self-test.
+        session.enter_encoder("h264_mf");
+        session.enter_encoder("h264_mf");
+        session.enter_encoder("h264_nvenc");
+        assert_eq!(live(), ["h264_mf", "h264_nvenc"]);
+        session.exit_encoder("h264_nvenc");
+        session.exit_encoder("h264_mf");
+        assert_eq!(live(), ["h264_mf"]);
+        session.enter_blur();
+        assert!(marker_has_blur(&std::fs::read_to_string(&path).unwrap()));
+        assert_eq!(live(), ["h264_mf"]);
+        session.exit_encoder("h264_mf");
+        session.exit_encoder("h264_mf");
+        assert!(live().is_empty());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("pid=41 started=")
+        );
+    }
+
+    #[test]
+    fn only_the_previous_sessions_native_crash_is_read() {
+        let intel = "native crash: unhandled exception 0xc0000005 at 0x00007ffda598ccd0 in mfx_mft_h264ve_64.dll+0x0013ccd0\r\n";
+        let reported = "2026-11-01T14:54:57.910Z previous session ended without a clean quit: pid=13204 started=2026-11-01T14:53:29.189Z version=0.6.2\n";
+        let mfx = Some(NativeCrash {
+            module: Some("mfx_mft_h264ve_64.dll".into()),
+        });
+
+        assert_eq!(previous_native_crash(""), None);
+        assert_eq!(previous_native_crash(intel), mfx);
+        // Already reported by the launch after it: not this session's.
+        assert_eq!(previous_native_crash(&format!("{intel}{reported}")), None);
+        assert_eq!(
+            previous_native_crash(&format!("{intel}{reported}{intel}")),
+            mfx
+        );
+        // A panic is not a native crash; a fault outside any module has none.
+        assert_eq!(
+            previous_native_crash(&format!(
+                "{reported}2026-11-01T15:00:00.000Z panic thread=main at x.rs:1:1: boom\n"
+            )),
+            None
+        );
+        assert_eq!(
+            previous_native_crash(
+                "native crash: unhandled exception 0xc0000005 at 0x0000000000000010\r\n"
+            ),
+            Some(NativeCrash { module: None })
+        );
+        assert_eq!(
+            previous_native_crash(
+                "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000000 pid 7\n"
+            ),
+            Some(NativeCrash { module: None })
+        );
+        // Linux adds the faulting file on a second line.
+        assert_eq!(
+            previous_native_crash(
+                "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000008 pid 7\n\
+                 native crash: pc 0x00007875aa99e9eb in libva.so.2+0x00000000000079eb\n"
+            ),
+            Some(NativeCrash {
+                module: Some("libva.so.2".into())
+            })
+        );
+    }
+
+    #[test]
+    fn hardware_encoders_are_read_from_the_marker() {
+        assert!(marker_hardware_encoders("pid=1 started=x version=0.6.2 blur=1").is_empty());
+        assert_eq!(
+            marker_hardware_encoders("pid=1 started=x version=0.6.2 hwenc=h264_mf"),
+            ["h264_mf"]
+        );
+        assert_eq!(
+            marker_hardware_encoders("pid=1 started=x version=0.6.2 blur=1 hwenc=h264_mf,h264_qsv"),
+            ["h264_mf", "h264_qsv"]
+        );
+    }
+
     /// The writer keeps its handle open across a trim and must keep writing
     /// at the new end, not at its old offset.
     #[test]
@@ -712,6 +1243,8 @@ mod process_tests {
 
     const CHILD: &str = "CAP_CRASH_CAPTURE_CHILD";
     const LOGS: &str = "CAP_CRASH_CAPTURE_LOGS";
+    #[cfg(target_os = "linux")]
+    const LIBVA_MISSING: i32 = 42;
 
     fn child(kind: &str) -> bool {
         if std::env::var(CHILD).as_deref() != Ok(kind) {
@@ -721,7 +1254,7 @@ mod process_tests {
         super::install(Path::new(&logs));
         super::begin_session(Path::new(&logs));
         match kind {
-            "fault" => unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) },
+            "fault" => super::trigger_test_fault(),
             "overflow" => {
                 #[allow(unconditional_recursion)]
                 fn recurse(depth: u64) -> u64 {
@@ -732,9 +1265,33 @@ mod process_tests {
                 std::hint::black_box(recurse(0));
             }
             "panic" => panic!("crash capture test panic"),
+            #[cfg(target_os = "linux")]
+            "abort" => std::process::abort(),
+            #[cfg(target_os = "linux")]
+            "lookup-fault" => {
+                super::native::faulting_module::FAULT_IN_LOOKUP
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                super::trigger_test_fault()
+            }
+            #[cfg(target_os = "linux")]
+            "libva-fault" => unsafe {
+                let libva = libc::dlopen(c"libva.so.2".as_ptr(), libc::RTLD_NOW);
+                if libva.is_null() {
+                    std::process::exit(LIBVA_MISSING);
+                }
+                let initialize: unsafe extern "C" fn(
+                    *mut libc::c_void,
+                    *mut libc::c_int,
+                    *mut libc::c_int,
+                ) -> libc::c_int =
+                    std::mem::transmute(libc::dlsym(libva, c"vaInitialize".as_ptr()));
+                let (mut major, mut minor) = (0, 0);
+                // Not a VADisplay: libva reads through it and faults.
+                initialize(8 as *mut libc::c_void, &mut major, &mut minor);
+            },
             "blur-fault" => {
                 super::enter_blur_session();
-                unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                super::trigger_test_fault()
             }
             "native-stderr" => {
                 let line = b"written by native code\n";
@@ -762,6 +1319,8 @@ mod process_tests {
         captured_stderr: String,
         session: String,
         success: bool,
+        #[cfg(target_os = "linux")]
+        signal: Option<i32>,
     }
 
     fn run(test: &str, kind: &str) -> Died {
@@ -781,6 +1340,8 @@ mod process_tests {
             captured_stderr: read(super::STDERR_FILE),
             session: read(super::SESSION_FILE),
             success: status.status.success(),
+            #[cfg(target_os = "linux")]
+            signal: std::os::unix::process::ExitStatusExt::signal(&status.status),
         }
     }
 
@@ -891,5 +1452,97 @@ mod process_tests {
             "{}",
             died.crashes
         );
+    }
+
+    /// The record and what the next launch reads from it, on Linux.
+    #[cfg(target_os = "linux")]
+    fn linux_crash(test: &str, kind: &str) -> (Died, Option<String>) {
+        let died = run(&format!("crash_capture::process_tests::{test}"), kind);
+        println!("--- {kind}\n{}", died.crashes);
+        let module = super::previous_native_crash(&died.crashes).and_then(|crash| crash.module);
+        (died, module)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signal_lines(crashes: &str) -> Vec<&str> {
+        crashes
+            .lines()
+            .filter(|line| line.starts_with("native crash: signal "))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_a_fault_names_the_file_it_happened_in() {
+        if child("fault") {
+            return;
+        }
+        let (died, module) = linux_crash("linux_a_fault_names_the_file_it_happened_in", "fault");
+        assert_eq!(died.signal, Some(libc::SIGSEGV));
+        assert_eq!(signal_lines(&died.crashes).len(), 1, "{}", died.crashes);
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(module.as_deref(), Some(&own[..own.len().min(96)]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_an_abort_is_recorded_in_the_c_library() {
+        if child("abort") {
+            return;
+        }
+        let (died, module) = linux_crash("linux_an_abort_is_recorded_in_the_c_library", "abort");
+        assert_eq!(died.signal, Some(libc::SIGABRT));
+        assert!(
+            signal_lines(&died.crashes)[0].starts_with("native crash: signal 6 (SIGABRT)"),
+            "{}",
+            died.crashes
+        );
+        let module = module.unwrap();
+        assert!(module.starts_with("libc.so"), "{module}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_a_fault_inside_libva_names_libva() {
+        if child("libva-fault") {
+            return;
+        }
+        let (died, module) = linux_crash("linux_a_fault_inside_libva_names_libva", "libva-fault");
+        if died.signal.is_none() {
+            eprintln!("libva.so.2 is not installed here; skipping");
+            return;
+        }
+        assert_eq!(died.signal, Some(libc::SIGSEGV));
+        // The mapped file, not the soname link: libva.so.2.<version>.
+        let module = module.unwrap_or_default();
+        assert!(module.starts_with("libva.so.2"), "{}", died.crashes);
+    }
+
+    /// A fault inside the module lookup leaves the one line the handler
+    /// wrote before it, exactly as before the lookup existed, and the process
+    /// still dies of the original signal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_a_fault_in_the_module_lookup_keeps_the_signal_line() {
+        if child("lookup-fault") {
+            return;
+        }
+        let (died, module) = linux_crash(
+            "linux_a_fault_in_the_module_lookup_keeps_the_signal_line",
+            "lookup-fault",
+        );
+        assert_eq!(died.signal, Some(libc::SIGSEGV));
+        let lines: Vec<&str> = died.crashes.lines().collect();
+        assert_eq!(lines.len(), 1, "{}", died.crashes);
+        assert!(
+            lines[0].starts_with(
+                "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000000 pid "
+            ),
+            "{}",
+            died.crashes
+        );
+        assert_eq!(module, None);
+        assert!(super::previous_native_crash(&died.crashes).is_some());
     }
 }

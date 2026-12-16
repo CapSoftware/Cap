@@ -135,6 +135,7 @@ actions!(
         /// Settings… -- ⌘, on macOS, Ctrl+, on Windows and Linux.
         OpenSettings,
         OpenFile,
+        NewBlankProject,
         ImportMedia,
         Changelog,
         HelpDashboard,
@@ -158,6 +159,45 @@ actions!(
     ]
 );
 
+pub mod timeline {
+    gpui::actions!(
+        cap_timeline,
+        [
+            SplitAtPlayhead,
+            TrimStartToPlayhead,
+            TrimEndToPlayhead,
+            MarkIn,
+            MarkOut,
+            ClearInAndOut,
+            DeleteRange,
+            SelectRangeTool,
+            ZoomIn,
+            ZoomOut,
+            ZoomToFit,
+        ]
+    );
+}
+
+pub const EDITOR_KEY_CONTEXT: &str = "CapEditor";
+
+/// Only modified shortcuts are bound here. A bare letter bound as a key
+/// binding is matched before a text field ever sees it, so I, O, Q and W stay
+/// in the editor's own key handler.
+pub(crate) fn timeline_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(
+            "secondary-k",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-b",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+    ]
+}
+
 /// Bind the keys, register the handlers, install the menu bar. Called once from
 /// `main`, after [`crate::app_windows::init`] -- every handler reaches into the
 /// window registry.
@@ -167,6 +207,7 @@ pub fn init(cx: &mut App) {
     // text field's own `TextInput`-scoped bindings (and, for the editor, its
     // `on_key_down` project-undo). A global binding here would shadow both.
     cx.bind_keys(bindings());
+    cx.bind_keys(timeline_bindings());
 
     cx.on_action(|_: &About, cx: &mut App| {
         cx.spawn(async move |_| platform::show_about_panel(APP_NAME, app_version()))
@@ -177,7 +218,7 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &HideSelf, cx: &mut App| cx.hide());
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
-    cx.on_action(|_: &Quit, cx: &mut App| quit(cx));
+    cx.on_action(|_: &Quit, cx: &mut App| quit(QuitSource::AppMenu, cx));
     cx.on_action(|_: &OpenFile, cx: &mut App| {
         let (files, directories) = if cfg!(target_os = "macos") {
             (true, false)
@@ -199,13 +240,18 @@ pub fn init(cx: &mut App) {
         })
         .detach();
     });
+    cx.on_action(|_: &NewBlankProject, cx: &mut App| {
+        crate::audio_project::open_blank_in_editor(cx);
+    });
     cx.on_action(|_: &ImportMedia, cx: &mut App| {
         crate::import::pick_and_import_media(cx);
     });
     cx.on_action(|_: &Changelog, cx: &mut App| {
         app_windows::open_settings(crate::settings_window::Page::Changelog, cx)
     });
-    cx.on_action(|_: &HelpDashboard, cx: &mut App| cx.open_url("https://cap.so/dashboard"));
+    cx.on_action(|_: &HelpDashboard, cx: &mut App| {
+        cx.open_url(&format!("{}/dashboard", crate::auth::server_url()));
+    });
     cx.on_action(|_: &HelpDocs, cx: &mut App| cx.open_url("https://cap.so/docs"));
     cx.on_action(|_: &HelpFaq, cx: &mut App| cx.open_url("https://cap.so/faq"));
     cx.on_action(|_: &HelpSelfHosting, cx: &mut App| cx.open_url("https://cap.so/self-hosting"));
@@ -375,6 +421,7 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             name: tr::menu::file::title().into(),
             disabled: false,
             items: vec![
+                MenuItem::action(tr::menu::file::new_blank_project(), NewBlankProject),
                 MenuItem::action(tr::menu::file::open_file(), OpenFile),
                 MenuItem::action(tr::menu::file::import_media(), ImportMedia),
                 MenuItem::separator(),
@@ -401,6 +448,28 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
                     text_input::SelectAll,
                     OsAction::SelectAll,
                 ),
+            ],
+        },
+        Menu {
+            name: tr::menu::timeline::title().into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr::menu::timeline::split(), timeline::SplitAtPlayhead),
+                MenuItem::action(
+                    tr::menu::timeline::trim_start(),
+                    timeline::TrimStartToPlayhead,
+                ),
+                MenuItem::action(tr::menu::timeline::trim_end(), timeline::TrimEndToPlayhead),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::mark_in(), timeline::MarkIn),
+                MenuItem::action(tr::menu::timeline::mark_out(), timeline::MarkOut),
+                MenuItem::action(tr::menu::timeline::clear_range(), timeline::ClearInAndOut),
+                MenuItem::action(tr::menu::timeline::delete_range(), timeline::DeleteRange),
+                MenuItem::action(tr::menu::timeline::select_tool(), timeline::SelectRangeTool),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::zoom_in(), timeline::ZoomIn),
+                MenuItem::action(tr::menu::timeline::zoom_out(), timeline::ZoomOut),
+                MenuItem::action(tr::menu::timeline::zoom_to_fit(), timeline::ZoomToFit),
             ],
         },
         Menu {
@@ -496,6 +565,15 @@ fn with_key_native(cx: &mut App, action: fn(&platform::NativeWindow)) {
 /// `api.prevent_close()` and hides the window instead
 /// (`apps/desktop/src-tauri/src/lib.rs:5644-5697`).
 pub fn close_key_window(cx: &mut App) {
+    // A pin under the pointer takes ⌘W (a key pin handles it itself).
+    if crate::pinned_screenshots::close_hovered(cx) {
+        return;
+    }
+    // Recent is on top while it is open, so it closes first.
+    if crate::capture_history::is_open(cx) {
+        cx.defer(crate::capture_history::close);
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;
@@ -564,6 +642,13 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
             app_windows::request_close_main(cx);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if handle
+            .update(cx, |_, window, _| request_x11_close(window))
+            .unwrap_or(false)
+        {
+            return;
+        }
         let native = handle
             .update(cx, |_, window, _| platform::native_window(window))
             .ok()
@@ -577,7 +662,84 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
     });
 }
 
+/// X11's form of `performClose:`: the window manager's close request
+/// (`WM_DELETE_WINDOW`), sent to the window itself, so it closes exactly as
+/// its title bar's close button closes it. Windows the window manager does
+/// not manage (override-redirect panels such as the controls bar and the
+/// camera bubble) have no close button and are left alone, as `⌘W` leaves
+/// them on macOS. False when nothing was sent.
+#[cfg(target_os = "linux")]
+fn request_x11_close(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => match u32::try_from(handle.window) {
+            Ok(id) => id,
+            Err(_) => return false,
+        },
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return false,
+    };
+    let send = || -> anyhow::Result<bool> {
+        let (connection, _) = x11rb::connect(None)?;
+        if connection
+            .get_window_attributes(id)?
+            .reply()?
+            .override_redirect
+        {
+            return Ok(false);
+        }
+        let atom = |name: &[u8]| -> anyhow::Result<u32> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        let protocols = atom(b"WM_PROTOCOLS")?;
+        let delete = atom(b"WM_DELETE_WINDOW")?;
+        let event =
+            ClientMessageEvent::new(32, id, protocols, [delete, x11rb::CURRENT_TIME, 0, 0, 0]);
+        connection
+            .send_event(false, id, EventMask::NO_EVENT, event)?
+            .check()?;
+        connection.flush()?;
+        Ok(true)
+    };
+    match send() {
+        Ok(sent) => {
+            if sent {
+                tracing::info!("close window: sent the X11 close request");
+            }
+            sent
+        }
+        Err(error) => {
+            tracing::warn!(%error, "close window: X11 close request failed");
+            false
+        }
+    }
+}
+
 const QUIT_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug)]
+pub enum QuitSource {
+    AppMenu,
+    Tray,
+    #[cfg(target_os = "macos")]
+    NativeTermination,
+    #[cfg(target_os = "macos")]
+    NativeQuitHandlerUnavailable,
+    #[cfg(target_os = "windows")]
+    MainWindowClose,
+    /// SIGTERM or logind's PrepareForShutdown: logout, shutdown or `kill`.
+    #[cfg(target_os = "linux")]
+    SessionEnd,
+    UpdateInstaller,
+    UpdateRelaunchFailed,
+    Relaunch,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuitAction {
@@ -669,6 +831,18 @@ impl QuitGate {
 struct QuitCoordinator {
     gate: QuitGate,
     observer: Option<Subscription>,
+    /// The session error showing when Quit was chosen. A pause or resume
+    /// failure stays in `error` while the recording carries on; only an error
+    /// raised after the request means the stop itself failed.
+    error_at_request: Option<String>,
+    /// A logout, shutdown or SIGTERM is waiting: nobody can answer a dialog,
+    /// so a stop that fails or runs out of time quits with its files kept.
+    #[cfg(target_os = "linux")]
+    session_end: bool,
+}
+
+fn quit_stop_failed(error: Option<&str>, error_at_request: Option<&str>) -> bool {
+    error.is_some() && error != error_at_request
 }
 
 impl Global for QuitCoordinator {}
@@ -686,7 +860,81 @@ fn quit_phase(phase: Phase, ui_cleanup_pending: bool) -> Phase {
     }
 }
 
-pub fn quit(cx: &mut App) {
+/// Quitting from the menu, the tray or the main window's own Close while a
+/// meeting records asks first: the rest of the meeting would not be
+/// recorded. Cap itself, the system and updates quit without asking.
+fn source_confirms_meeting(source: QuitSource) -> bool {
+    match source {
+        QuitSource::AppMenu | QuitSource::Tray => true,
+        // Alt+F4 and the taskbar's Close arrive as WM_CLOSE. A shutdown or
+        // sign-off never does (it comes as WM_QUERYENDSESSION and
+        // WM_ENDSESSION), so this dialog cannot hold one up.
+        #[cfg(target_os = "windows")]
+        QuitSource::MainWindowClose => true,
+        _ => false,
+    }
+}
+
+fn confirms_meeting(source: QuitSource, cx: &App) -> bool {
+    source_confirms_meeting(source)
+        && crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).is_recording())
+}
+
+static ASKING_TO_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Held while the quit question is open, so pressing Alt+F4 or choosing Quit
+/// again does not stack a second one.
+struct QuitQuestion;
+
+impl QuitQuestion {
+    fn open() -> Option<Self> {
+        ASKING_TO_QUIT
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+            .then_some(Self)
+    }
+}
+
+impl Drop for QuitQuestion {
+    fn drop(&mut self) {
+        ASKING_TO_QUIT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub fn quit(source: QuitSource, cx: &mut App) {
+    if confirms_meeting(source, cx) {
+        let Some(question) = QuitQuestion::open() else {
+            return;
+        };
+        tracing::info!(?source, "quit requested during a meeting; asking first");
+        cx.spawn(async move |cx| {
+            let quit = platform::confirm_dialog(
+                tr::dialog::quit::meeting_title(),
+                tr::dialog::quit::meeting_message(),
+                tr::dialog::quit::meeting_quit(),
+                tr::dialog::quit::meeting_keep(),
+                false,
+            );
+            drop(question);
+            if quit {
+                let _ = cx.update(|cx| quit_now(source, cx));
+            } else {
+                tracing::info!("quit canceled to keep recording the meeting");
+            }
+        })
+        .detach();
+        return;
+    }
+    quit_now(source, cx);
+}
+
+fn quit_now(source: QuitSource, cx: &mut App) {
+    tracing::info!(?source, "quit requested");
     let session = RecordingSession::global(cx);
     if !cx.has_global::<QuitCoordinator>() {
         cx.set_global(QuitCoordinator::default());
@@ -699,12 +947,33 @@ pub fn quit(cx: &mut App) {
         .gate
         .request(quit_phase(phase, finishing))
     else {
+        // A quit already under way becomes a session end too, so it cannot
+        // stop at a dialog nobody will answer.
+        #[cfg(target_os = "linux")]
+        if matches!(source, QuitSource::SessionEnd) {
+            cx.global_mut::<QuitCoordinator>().session_end = true;
+        }
         return;
     };
+    #[cfg(target_os = "linux")]
+    let session_end = matches!(source, QuitSource::SessionEnd);
+    #[cfg(target_os = "linux")]
+    {
+        cx.global_mut::<QuitCoordinator>().session_end = session_end;
+    }
     if action == QuitAction::Exit {
         apply_quit_action(action, cx);
         return;
     }
+    cx.global_mut::<QuitCoordinator>().error_at_request = session.read(cx).error.clone();
+    #[cfg(target_os = "linux")]
+    let stop_timeout = if session_end {
+        crate::linux_session_end::SESSION_END_STOP_TIMEOUT
+    } else {
+        QUIT_STOP_TIMEOUT
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stop_timeout = QUIT_STOP_TIMEOUT;
 
     tracing::info!("quit requested during a recording; stopping it first");
     let observer = cx.observe(&session, move |_, cx| {
@@ -712,7 +981,7 @@ pub fn quit(cx: &mut App) {
     });
     cx.global_mut::<QuitCoordinator>().observer = Some(observer);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(QUIT_STOP_TIMEOUT).await;
+        cx.background_executor().timer(stop_timeout).await;
         cx.update(|cx| advance_pending_quit(generation, true, cx));
     })
     .detach();
@@ -740,7 +1009,10 @@ fn advance_pending_quit(generation: u64, timed_out: bool, cx: &mut App) {
         session.read(cx).phase,
         app_windows::clean_capture_owned(cx) || crate::recording::studio_thumbnails_pending(),
     );
-    let failed = session.read(cx).error.is_some();
+    let failed = quit_stop_failed(
+        session.read(cx).error.as_deref(),
+        cx.global::<QuitCoordinator>().error_at_request.as_deref(),
+    );
     let action = cx
         .global_mut::<QuitCoordinator>()
         .gate
@@ -756,6 +1028,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
                 if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                    #[cfg(target_os = "linux")]
+                    if cx.global::<QuitCoordinator>().session_end {
+                        tracing::error!(
+                            %error,
+                            "the session is ending; quitting although editor changes could not be saved"
+                        );
+                        cx.quit();
+                        return;
+                    }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
@@ -771,6 +1052,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         }
         QuitAction::Failed | QuitAction::TimedOut => {
             cx.global_mut::<QuitCoordinator>().observer = None;
+            #[cfg(target_os = "linux")]
+            if cx.global::<QuitCoordinator>().session_end {
+                tracing::warn!(
+                    ?action,
+                    "the session is ending; quitting with the recording files kept for recovery"
+                );
+                quit_with_unconfirmed_recording(cx);
+                return;
+            }
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
                 let message = match session.error.as_deref() {
                     Some(error) => {
@@ -928,6 +1218,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -941,22 +1232,96 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         })
         .unwrap_or(false);
 
+    let meeting_panel = !crate::meetings_ui::MeetingWindows::panel_windows(cx).is_empty();
+    let meeting_dock = !crate::meetings_ui::MeetingWindows::dock_windows(cx).is_empty();
+    let library_dock = crate::library_window::is_open(cx);
     let windows = cx.global::<AppWindows>();
     let panel = windows.camera.is_some()
         || windows.controls.is_some()
         || !windows.overlays.is_empty()
-        || teleprompter_visible;
+        || teleprompter_visible
+        || meeting_panel;
     let dock = main_visible
         || windows.settings.is_some()
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
-        || !windows.editors.is_empty();
+        || !windows.editors.is_empty()
+        || meeting_dock
+        || library_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn dashboard_menu_uses_the_current_server(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(directory.path().join("store.json")));
+        cx.update(init);
+        let cases = [
+            (None, "https://cap.so/dashboard"),
+            (
+                Some("https://cap.example.com/"),
+                "https://cap.example.com/dashboard",
+            ),
+            (
+                Some("http://localhost:3000"),
+                "http://localhost:3000/dashboard",
+            ),
+            (Some(""), "https://cap.so/dashboard"),
+        ];
+        let mut opened = Vec::new();
+        for (server, _) in cases {
+            if let Some(server) = server {
+                assert!(store::set_store_setting(
+                    store::GENERAL_SETTINGS,
+                    "serverUrl",
+                    serde_json::Value::String(server.into()),
+                ));
+            }
+            cx.update(|cx| cx.dispatch_action(&HelpDashboard));
+            opened.push(cx.opened_url());
+        }
+        store::set_test_tauri_store_path(None);
+        for (actual, (_, expected)) in opened.iter().zip(cases) {
+            assert_eq!(actual.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn closing_the_main_window_asks_during_a_meeting_like_quit_does() {
+        assert!(source_confirms_meeting(QuitSource::AppMenu));
+        assert!(source_confirms_meeting(QuitSource::Tray));
+        #[cfg(target_os = "windows")]
+        assert!(source_confirms_meeting(QuitSource::MainWindowClose));
+        for source in [
+            QuitSource::UpdateInstaller,
+            QuitSource::UpdateRelaunchFailed,
+            QuitSource::Relaunch,
+        ] {
+            assert!(!source_confirms_meeting(source), "{source:?}");
+        }
+        #[cfg(target_os = "macos")]
+        for source in [
+            QuitSource::NativeTermination,
+            QuitSource::NativeQuitHandlerUnavailable,
+        ] {
+            assert!(!source_confirms_meeting(source), "{source:?}");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(!source_confirms_meeting(QuitSource::SessionEnd));
+    }
+
+    #[test]
+    fn a_second_quit_while_the_question_is_open_asks_nothing_more() {
+        let first = QuitQuestion::open().expect("first question opens");
+        assert!(QuitQuestion::open().is_none());
+        drop(first);
+        assert!(QuitQuestion::open().is_some(), "answering frees it again");
+    }
 
     #[test]
     fn quit_waits_for_recording_ui_restoration() {
@@ -1054,6 +1419,37 @@ mod tests {
         );
         assert_eq!(
             gate.advance(generation, Phase::Idle, false, false),
+            QuitAction::Exit
+        );
+    }
+
+    /// A failed pause leaves its message in the session error while the
+    /// recording carries on. Quitting then has to stop and exit, not report
+    /// that message as a failed stop and leave Cap open.
+    #[test]
+    fn an_error_from_before_quit_does_not_fail_the_stop() {
+        let pause_error = "Pause failed. Use Stop if recording cannot continue safely.";
+        assert!(!quit_stop_failed(None, None));
+        assert!(!quit_stop_failed(Some(pause_error), Some(pause_error)));
+        assert!(quit_stop_failed(Some("Stop task failed."), None));
+        assert!(quit_stop_failed(
+            Some("Stop task failed."),
+            Some(pause_error)
+        ));
+
+        let mut gate = QuitGate::default();
+        let (generation, action) = gate.request(Phase::Recording { paused: false }).unwrap();
+        assert_eq!(action, QuitAction::Stop);
+        for phase in [Phase::Recording { paused: false }, Phase::Stopping] {
+            let failed = quit_stop_failed(Some(pause_error), Some(pause_error));
+            assert_eq!(
+                gate.advance(generation, phase, failed, false),
+                QuitAction::Wait
+            );
+        }
+        let failed = quit_stop_failed(Some(pause_error), Some(pause_error));
+        assert_eq!(
+            gate.advance(generation, Phase::Idle, failed, false),
             QuitAction::Exit
         );
     }
@@ -1260,6 +1656,7 @@ mod tests {
             .map(describe)
             .collect();
         let expected_file_items = vec![
+            "New Blank Project".into(),
             "Open File…".into(),
             "Import Media…".into(),
             "-".into(),
@@ -1295,6 +1692,24 @@ mod tests {
                         "Copy".into(),
                         "Paste".into(),
                         "Select All".into(),
+                    ]
+                ),
+                (
+                    "Timeline".into(),
+                    vec![
+                        "Split at Playhead".into(),
+                        "Trim Start to Playhead".into(),
+                        "Trim End to Playhead".into(),
+                        "-".into(),
+                        "Mark In".into(),
+                        "Mark Out".into(),
+                        "Clear In and Out".into(),
+                        "Delete Range".into(),
+                        "Select Range Tool".into(),
+                        "-".into(),
+                        "Zoom In".into(),
+                        "Zoom Out".into(),
+                        "Zoom to Fit".into(),
                     ]
                 ),
                 ("View".into(), vec!["Enter Full Screen".into()]),

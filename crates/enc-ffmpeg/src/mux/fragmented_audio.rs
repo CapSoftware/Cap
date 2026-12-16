@@ -40,6 +40,8 @@ pub enum FinishError {
     AlreadyFinished,
     #[error("{0}")]
     WriteTrailerFailed(ffmpeg::Error),
+    #[error("Output writer did not finish")]
+    StorageStalled(#[from] crate::mux::write_behind::StorageStalled),
 }
 
 fn option_result(value: i32) -> Result<(), ffmpeg::Error> {
@@ -178,7 +180,7 @@ impl FragmentedAudioFile {
                 },
                 |output: &mut AudioOutput, flush_result| (flush_result, output.0.write_trailer()),
             )
-            .map_err(|stalled| FinishError::WriteTrailerFailed(stalled.into()))?;
+            .map_err(FinishError::StorageStalled)?;
         finish_result(flush_result, trailer_result)
     }
 }
@@ -426,7 +428,7 @@ mod publication_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod recording_encoder_tests {
     use super::*;
     use ffmpeg::{
@@ -439,7 +441,7 @@ mod recording_encoder_tests {
     const RATE: u32 = 48_000;
     const FRAME_SAMPLES: usize = 960;
     const CLICK_SAMPLES: usize = 1;
-    const FFMPEG_AAC_PRIMING: usize = 1_024;
+    const FFMPEG_AAC_PRIMING: usize = AACEncoder::FFMPEG_AAC_PRIMING as usize;
 
     fn timeline_with_clicks(total: usize, clicks: &[usize]) -> Vec<f32> {
         let mut timeline = vec![0.0_f32; total];
@@ -508,6 +510,7 @@ mod recording_encoder_tests {
         (samples, track_end, bytes)
     }
 
+    #[cfg(target_os = "macos")]
     fn encode_recording_variable(
         prefer_audiotoolbox: bool,
         channels: u16,
@@ -607,6 +610,7 @@ mod recording_encoder_tests {
             .expect("no decoded samples")
     }
 
+    #[cfg(target_os = "macos")]
     fn click_positions(samples: &[f32]) -> Vec<usize> {
         let mut positions = Vec::new();
         let mut index = 0;
@@ -623,7 +627,7 @@ mod recording_encoder_tests {
     }
 
     #[test]
-    fn recording_audio_click_decodes_at_the_same_sample_with_both_encoders() {
+    fn recording_audio_click_retains_the_expected_priming_samples() {
         for channels in [1u16, 2] {
             let timeline = timeline_with_clicks(96_000, &[24_000]);
             let ranges = [(0usize, 96_000usize)];
@@ -636,15 +640,19 @@ mod recording_encoder_tests {
                 "FFmpeg aac decoded the click at {ffmpeg_click} for {channels}ch"
             );
 
-            let (at_samples, _, _) = encode_recording(true, channels, &timeline, &ranges);
-            let at_click = click_index(&at_samples);
-            assert!(
-                at_click.abs_diff(ffmpeg_click) <= 4,
-                "AudioToolbox decoded the click at {at_click}, FFmpeg at {ffmpeg_click} ({channels}ch)"
-            );
+            #[cfg(target_os = "macos")]
+            {
+                let (at_samples, _, _) = encode_recording(true, channels, &timeline, &ranges);
+                let at_click = click_index(&at_samples);
+                assert!(
+                    at_click.abs_diff(ffmpeg_click) <= 4,
+                    "AudioToolbox decoded the click at {at_click}, FFmpeg at {ffmpeg_click} ({channels}ch)"
+                );
+            }
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_silence_filled_gap_decodes_the_same_with_both_encoders() {
         let frame_sizes = [441, 960, 1000, 512, 4800];
@@ -686,6 +694,7 @@ mod recording_encoder_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_track_ends_where_the_ffmpeg_track_ends() {
         let timeline = vec![0.0_f32; 47_123];
@@ -700,6 +709,7 @@ mod recording_encoder_tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_uses_audiotoolbox_on_macos() {
         if std::env::var_os("CAP_RECORDING_FFMPEG_AAC").is_some_and(|v| !v.is_empty()) {
@@ -711,6 +721,7 @@ mod recording_encoder_tests {
         assert_eq!(file.encoder().codec_name().as_deref(), Some("aac_at"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_silence_stays_small() {
         let timeline = vec![0.0_f32; 480_000];

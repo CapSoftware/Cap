@@ -223,6 +223,7 @@ pub struct TeleprompterWindow {
     script_input: Entity<ui::TextInputState>,
     _script_events: gpui::Subscription,
     _recording_events: gpui::Subscription,
+    _quit_events: gpui::Subscription,
     /// Track rects, captured in prepaint: the window is resizable, so neither
     /// pill's width is known here.
     speed_track: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -233,10 +234,25 @@ pub struct TeleprompterWindow {
     /// of keystrokes one write.
     save_task: Option<gpui::Task<()>>,
     playback: Option<gpui::Task<()>>,
+    /// Linux cannot keep a window out of a capture, so the header says
+    /// whether this one shows in the video. See [`linux_shows_in_recordings`].
+    #[cfg(target_os = "linux")]
+    shows_in_recordings: bool,
+    /// A Wayland surface has no window opacity, so the window draws its own
+    /// when gpui runs on Wayland. X11 keeps `_NET_WM_WINDOW_OPACITY`
+    /// ([`set_x11_opacity`]), so nothing fades twice.
+    #[cfg(target_os = "linux")]
+    draws_own_opacity: bool,
 }
 
 impl TeleprompterWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::theme::bind_window(window, cx);
+        let theme = Theme::for_window(window, cx, true);
+        Self::with_theme(theme, window, cx)
+    }
+
+    fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = TeleprompterState::load();
         let save = Rc::new(RefCell::new(PendingSave {
             state: state.clone(),
@@ -251,6 +267,11 @@ impl TeleprompterWindow {
             closing.borrow_mut().flush();
             cx.defer(crate::app_windows::teleprompter_closed);
             true
+        });
+        let quit_events = cx.on_app_quit(|this, _| {
+            this.save_task = None;
+            this.save.borrow_mut().flush();
+            async {}
         });
 
         let script_input = cx.new(|cx| {
@@ -279,8 +300,20 @@ impl TeleprompterWindow {
         let session = RecordingSession::global(cx);
         let mut playback_state = PlaybackState::default();
         playback_state.update_recording(session.read(cx).phase, session.read(cx).pause_uncertain());
+        #[cfg(target_os = "linux")]
+        let shows_in_recordings = linux_shows_in_recordings(
+            crate::app_windows::uses_wayland(),
+            live_capture_target(session.read(cx)),
+        );
         let recording_events = cx.observe_in(&session, window, |this, session, window, cx| {
             let session = session.read(cx);
+            #[cfg(target_os = "linux")]
+            {
+                this.shows_in_recordings = linux_shows_in_recordings(
+                    crate::app_windows::uses_wayland(),
+                    live_capture_target(session),
+                );
+            }
             let was_running = this.playback_state.running();
             this.playback_state
                 .update_recording(session.phase, session.pause_uncertain());
@@ -293,9 +326,8 @@ impl TeleprompterWindow {
             window.refresh();
         });
 
-        crate::theme::bind_window(window, cx);
         Self {
-            theme: Theme::for_window(window, cx, true),
+            theme,
             state,
             settings_open: false,
             playback_state,
@@ -305,12 +337,17 @@ impl TeleprompterWindow {
             script_input,
             _script_events: script_events,
             _recording_events: recording_events,
+            _quit_events: quit_events,
             speed_track: Rc::new(Cell::new(None)),
             opacity_track: Rc::new(Cell::new(None)),
             dragging: None,
             save,
             save_task: None,
             playback: None,
+            #[cfg(target_os = "linux")]
+            shows_in_recordings,
+            #[cfg(target_os = "linux")]
+            draws_own_opacity: cx.compositor_name() == "Wayland",
         }
     }
 
@@ -549,6 +586,8 @@ impl TeleprompterWindow {
     /// from a task -- changing a window's alpha re-enters gpui's own window
     /// callbacks.
     fn apply_window_alpha(&self, window: &Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        set_x11_opacity(window, self.window_alpha());
         let Some(native) = platform::native_window(window) else {
             return;
         };
@@ -581,7 +620,7 @@ impl Render for TeleprompterWindow {
         });
         let theme = self.theme;
 
-        div()
+        let root = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             // `cap-window-shell relative flex h-screen w-screen flex-col
@@ -607,7 +646,14 @@ impl Render for TeleprompterWindow {
             // `z-30` on the popover, over a footer that makes no stacking
             // context of its own -- so it paints last.
             .children(self.render_settings_popover(cx))
-            .children(self.render_slider_drag_layer(cx))
+            .children(self.render_slider_drag_layer(cx));
+
+        #[cfg(target_os = "linux")]
+        let root = root.when(self.draws_own_opacity, |root| {
+            root.opacity(self.window_alpha() as f32)
+        });
+
+        root
     }
 }
 
@@ -627,6 +673,17 @@ impl TeleprompterWindow {
     /// to the trailing edge. The traffic lights are AppKit's, at (14, 14).
     fn render_header(&self, _window: &Window) -> impl IntoElement {
         let theme = self.theme;
+        #[cfg(not(target_os = "linux"))]
+        let (icon, note) = ("icons/eye-off.svg", tr::dialog::teleprompter::hidden());
+        #[cfg(target_os = "linux")]
+        let (icon, note) = if self.shows_in_recordings {
+            (
+                "icons/eye.svg",
+                tr::dialog::teleprompter::shows_in_recordings(),
+            )
+        } else {
+            ("icons/eye-off.svg", tr::dialog::teleprompter::hidden())
+        };
 
         let header = div()
             .flex()
@@ -659,7 +716,7 @@ impl TeleprompterWindow {
                     .text_color(Hsla::from(theme.gray_9))
                     .child(
                         svg()
-                            .path("icons/eye-off.svg")
+                            .path(icon)
                             .size(px(12.))
                             .flex_shrink_0()
                             .text_color(Hsla::from(theme.gray_9)),
@@ -667,7 +724,7 @@ impl TeleprompterWindow {
                     .child(if self.playback_state.recording_paused {
                         tr::dialog::teleprompter::paused()
                     } else {
-                        tr::dialog::teleprompter::hidden()
+                        note
                     }),
             );
 
@@ -1110,6 +1167,44 @@ impl TeleprompterWindow {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn quitting_flushes_debounced_script_and_settings(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store");
+        std::fs::write(
+            &path,
+            r#"{"teleprompter":{"script":"Saved script.","futureSetting":true},"otherSection":{"keep":true}}"#,
+        )
+        .unwrap();
+        store::set_test_tauri_store_path(Some(path.clone()));
+        cx.update(|cx| {
+            RecordingSession::init(cx);
+        });
+        let view = {
+            let cx = cx.add_empty_window();
+            let view = cx.update(|window, cx| {
+                cx.new(|cx| TeleprompterWindow::with_theme(Theme::light(), window, cx))
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.type_script(" New ending. 中文 👋", window, cx);
+                view.change_font_size(FONT_SIZE_STEP, window, cx);
+            });
+            view
+        };
+        cx.quit();
+        drop(view);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        store::set_test_tauri_store_path(None);
+        assert_eq!(
+            saved["teleprompter"]["script"],
+            "Saved script. New ending. 中文 👋"
+        );
+        assert_eq!(saved["teleprompter"]["fontSize"], 32.);
+        assert_eq!(saved["teleprompter"]["futureSetting"], true);
+        assert_eq!(saved["otherSection"]["keep"], true);
+    }
+
     #[test]
     fn recording_pause_preserves_manual_playback_intent() {
         let mut playback = PlaybackState {
@@ -1232,5 +1327,181 @@ mod tests {
         assert_eq!(stepped(0.51, WPM_MIN, WPM_MAX, WPM_STEP), 210.);
         assert_eq!(stepped(0., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 45.);
         assert_eq!(stepped(1., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 100.);
+    }
+}
+
+/// The header note only Linux shows. Named here so the other builds do not
+/// warn that it is never used.
+#[cfg(not(target_os = "linux"))]
+const _: fn() -> &'static str = tr::dialog::teleprompter::shows_in_recordings;
+
+/// Whether the teleprompter shows in the recording, for the header note on
+/// Linux, where no desktop can leave one window out of a capture. X11 keeps
+/// the teleprompter on screen during a Display or Area recording, so it is in
+/// that video, and in the next one while nothing records. Wayland hides every
+/// Cap window for those recordings, and when it cannot, the window is in the
+/// video. A Window recording, or one with no screen, never has it.
+#[cfg(target_os = "linux")]
+fn linux_shows_in_recordings(
+    wayland: bool,
+    recording: Option<&cap_recording::sources::screen_capture::ScreenCaptureTarget>,
+) -> bool {
+    use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    match recording {
+        None => !wayland,
+        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => true,
+        Some(
+            ScreenCaptureTarget::Window { .. }
+            | ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly,
+        ) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn live_capture_target(
+    session: &RecordingSession,
+) -> Option<&cap_recording::sources::screen_capture::ScreenCaptureTarget> {
+    (session.phase != Phase::Idle)
+        .then(|| session.capture_target())
+        .flatten()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_header_tests {
+    use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    use super::linux_shows_in_recordings;
+
+    fn display() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Display {
+            id: "1".parse().unwrap(),
+        }
+    }
+
+    fn area() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Area {
+            screen: "1".parse().unwrap(),
+            bounds: LogicalBounds::new(
+                LogicalPosition::new(10., 10.),
+                LogicalSize::new(640., 360.),
+            ),
+        }
+    }
+
+    fn window() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Window {
+            id: "1".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn x11_teleprompter_shows_in_screen_recordings() {
+        assert!(linux_shows_in_recordings(false, None));
+        assert!(linux_shows_in_recordings(false, Some(&display())));
+        assert!(linux_shows_in_recordings(false, Some(&area())));
+    }
+
+    #[test]
+    fn window_recordings_never_show_the_teleprompter() {
+        for wayland in [false, true] {
+            assert!(!linux_shows_in_recordings(wayland, Some(&window())));
+            assert!(!linux_shows_in_recordings(
+                wayland,
+                Some(&ScreenCaptureTarget::CameraOnly)
+            ));
+            assert!(!linux_shows_in_recordings(
+                wayland,
+                Some(&ScreenCaptureTarget::AudioOnly)
+            ));
+        }
+    }
+
+    #[test]
+    fn wayland_teleprompter_note_follows_the_recording() {
+        assert!(!linux_shows_in_recordings(true, None));
+        assert!(linux_shows_in_recordings(true, Some(&display())));
+        assert!(linux_shows_in_recordings(true, Some(&area())));
+    }
+}
+
+/// X11's form of the opacity effect: `_NET_WM_WINDOW_OPACITY` on the window
+/// and on the frame the window manager put around it, which is what
+/// compositing managers read. Without one, nothing on X11 is see-through.
+/// True once it is set with the frame there: a property set before the
+/// window manager takes the window does not survive it.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_x11_opacity(window: &Window, alpha: f64) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => match u32::try_from(handle.window) {
+            Ok(id) => id,
+            Err(_) => return false,
+        },
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return false,
+    };
+    let set = || -> anyhow::Result<bool> {
+        let (connection, screen) = x11rb::connect(None)?;
+        let root = connection
+            .setup()
+            .roots
+            .get(screen)
+            .map(|screen| screen.root)
+            .ok_or_else(|| anyhow::anyhow!("no X screen"))?;
+        let atom = connection
+            .intern_atom(false, b"_NET_WM_WINDOW_OPACITY")?
+            .reply()?
+            .atom;
+        // The window and its top-level frame, if the window manager made one.
+        let mut targets = vec![id];
+        let mut current = id;
+        loop {
+            let parent = connection.query_tree(current)?.reply()?.parent;
+            if parent == root || parent == x11rb::NONE {
+                if current != id {
+                    targets.push(current);
+                }
+                break;
+            }
+            current = parent;
+        }
+        let value = (alpha.clamp(0., 1.) * f64::from(u32::MAX)).round() as u32;
+        let framed = targets.len() > 1;
+        for target in targets {
+            if alpha >= 1. {
+                connection.delete_property(target, atom)?.check()?;
+            } else {
+                connection
+                    .change_property32(
+                        PropMode::REPLACE,
+                        target,
+                        atom,
+                        AtomEnum::CARDINAL,
+                        &[value],
+                    )?
+                    .check()?;
+            }
+        }
+        connection.flush()?;
+        Ok(framed)
+    };
+    match set() {
+        Ok(framed) => {
+            tracing::info!(alpha, framed, "teleprompter X11 opacity");
+            framed
+        }
+        Err(error) => {
+            tracing::debug!(%error, "teleprompter X11 opacity not set");
+            false
+        }
     }
 }

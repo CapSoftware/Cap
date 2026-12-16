@@ -214,7 +214,6 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								setOptimisticComments={setOptimisticComments}
 								handleCommentSuccess={handleCommentSuccess}
 								isOwnerOrMember={isOwnerOrMember}
-								isOwner={isOwner}
 								onSeek={onSeek}
 								videoId={data.id}
 								ownerName={data.owner.name}
@@ -233,6 +232,10 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 							onEditingStateChange={setSummaryEditingState}
 							onSeek={onSeek}
 							isSummaryDisabled={videoSettings?.disableSummary}
+							areChaptersDisabled={
+								videoSettings?.disableChapters ??
+								data.orgSettings?.disableChapters
+							}
 							initialAiData={aiData || undefined}
 							aiGenerationEnabled={aiGenerationEnabled}
 						/>

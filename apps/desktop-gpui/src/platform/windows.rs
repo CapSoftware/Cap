@@ -5,20 +5,25 @@ use gpui::{ForegroundExecutor, Window, WindowAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindowAsync, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_CLOSE, WM_NCACTIVATE,
+    DefWindowProcW, GWL_EXSTYLE, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
+    GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+    LWA_ALPHA, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WM_NCACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 use super::{ForcedAppearance, MaterialKind, PanelBehavior};
 
 mod capture_exclusion;
+pub mod file_drag;
 mod hidden_frame;
 mod session_end;
+mod url_prompt;
 mod url_scheme;
+
+pub use url_prompt::url_scheme_prompt;
 
 #[derive(Clone, Copy)]
 pub struct NativeWindow(isize);
@@ -55,11 +60,20 @@ struct DisplayGeometry {
 }
 
 fn native_handle(window: &Window) -> Option<isize> {
+    // Test builds only ever have gpui's test windows, which panic when asked
+    // for a platform handle instead of returning an error.
+    if cfg!(test) {
+        return None;
+    }
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return None;
     };
     Some(handle.hwnd.get())
+}
+
+pub fn window_hwnd(window: &Window) -> Option<isize> {
+    native_handle(window)
 }
 
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
@@ -143,12 +157,32 @@ pub fn target_overlay_level() -> isize {
     1
 }
 
+pub fn screenshot_picker_level() -> isize {
+    target_overlay_level()
+}
+
+pub fn recording_area_level() -> isize {
+    1
+}
+
+pub fn under_picker_level() -> isize {
+    1
+}
+
 pub fn teleprompter_level() -> isize {
     1
 }
 
 pub fn set_window_alpha(_native: &NativeWindow, _alpha: f64) -> f64 {
     1.
+}
+
+/// Whether windows can be left out of screen captures here: Windows 10 2004
+/// (build 19041) and later, on a desktop that is not remote or streamed
+/// (where [`set_window_capture_hidden`] keeps windows visible on purpose).
+pub fn capture_exclusion_available() -> bool {
+    capture_exclusion::exclusion_build_supported()
+        && capture_exclusion::streamed_display_reason().is_none()
 }
 
 /// Whether the window is already left out of screen captures.
@@ -182,9 +216,46 @@ pub fn set_window_capture_hidden(native: &NativeWindow, hidden: bool) -> usize {
     }
 }
 
-pub fn set_window_click_through(_native: &NativeWindow, _click_through: bool) -> bool {
-    false
+/// Let the mouse fall through to whatever is under the window. Windows hit
+/// tests past a window only when it is both layered and transparent; full
+/// opacity keeps a layered window drawn exactly as before. Restyling sends
+/// the window messages, so call it with no gpui borrow held.
+pub fn set_window_click_through(native: &NativeWindow, click_through: bool) -> bool {
+    let hwnd = native.hwnd();
+    let bits = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let wanted = if click_through {
+            style | bits
+        } else {
+            style & !bits
+        };
+        if wanted != style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+            if click_through {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        (style & bits == bits) == click_through
+    }
 }
+
+/// Windows shows and closes these popups without a system fade already.
+pub fn set_window_unanimated(_native: &NativeWindow) {}
+
+pub fn set_draw_cursor() {}
+
+pub fn reset_cursor() {}
 
 pub fn restore_borderless_style(_native: &NativeWindow) {}
 
@@ -391,6 +462,8 @@ pub fn set_window_logical_frame(native: &NativeWindow, x: f64, y: f64, width: f6
     set_physical_frame(native, physical);
 }
 
+pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
+
 pub fn place_overlay_panel(
     native: &NativeWindow,
     x: f64,
@@ -440,6 +513,10 @@ pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
 
 pub fn kick_display_link(_window: &Window) {}
 
+pub fn take_key_only_on_click(_window: &Window) {}
+
+pub fn take_key_only_when_active(_window: &Window) {}
+
 pub fn hide_native(native: &NativeWindow) {
     unsafe {
         ShowWindowAsync(native.hwnd(), SW_HIDE);
@@ -457,6 +534,24 @@ pub fn show_native(native: &NativeWindow) {
     }
 }
 
+pub fn show_native_on_active_space(native: &NativeWindow) {
+    show_native(native);
+}
+
+/// [`show_native`] without activating the window: it is shown (restored if
+/// minimized) and put on top, and the app in use keeps the foreground.
+pub fn show_native_quietly(native: &NativeWindow) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    unsafe {
+        ShowWindowAsync(native.hwnd(), SW_SHOWNOACTIVATE);
+        // Windows keeps another app's foreground window above a plain HWND_TOP
+        // from a background app; through the topmost band and straight back
+        // lands it on top of the ordinary windows, still not activated.
+        SetWindowPos(native.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(native.hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+    }
+}
+
 pub fn order_front_native(native: &NativeWindow) {
     unsafe {
         SetWindowPos(
@@ -470,6 +565,8 @@ pub fn order_front_native(native: &NativeWindow) {
         );
     }
 }
+
+pub fn set_panel_level(_native: &NativeWindow, _level: isize) {}
 
 /// Synchronous on purpose: `order_front_native`'s posted `HWND_TOP` lands
 /// after an overlay's own activation and loses to it.
@@ -554,6 +651,10 @@ pub fn maximize_if_larger_than_work_area(window: &Window, cx: &gpui::App) {
 
 pub fn window_is_visible(window: &Window) -> bool {
     native_handle(window).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd as HWND) != 0 })
+}
+
+pub fn window_is_minimized(window: &Window) -> bool {
+    native_handle(window).is_some_and(|hwnd| unsafe { IsIconic(hwnd as HWND) != 0 })
 }
 
 pub fn show_window_without_focus(window: &Window) {
@@ -650,8 +751,6 @@ pub fn install_url_scheme_handler() {
     url_scheme::install();
 }
 
-pub fn set_dock_icon(_png: &[u8]) {}
-
 pub fn save_file_panel(suggested: &str, extensions: &[&str]) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
     if !extensions.is_empty() {
@@ -735,6 +834,14 @@ pub fn register_escape_hotkey() {}
 
 pub fn unregister_escape_hotkey() {}
 
+pub fn return_hotkey_events() -> flume::Receiver<()> {
+    flume::unbounded().1
+}
+
+pub fn register_return_hotkey() {}
+
+pub fn unregister_return_hotkey() {}
+
 #[cfg(test)]
 mod tests {
     use super::{Rect, logical_to_physical, overlap_is_visible, physical_to_logical, to_rect};
@@ -781,12 +888,18 @@ mod tests {
     }
 }
 
-pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
-    false
+pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
+    native_handle(window)
+        .is_some_and(|hwnd| file_drag::begin(hwnd, path, None, false, |_| {}))
 }
 
 pub fn system_settings_frame() -> Option<(f64, f64, f64, f64)> {
     None
+}
+
+/// macOS raises an app-control prompt; Windows has no such prompt.
+pub fn app_control_prompt_visible() -> bool {
+    false
 }
 
 pub fn system_settings_frontmost() -> bool {

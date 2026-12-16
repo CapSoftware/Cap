@@ -9,6 +9,9 @@ import {
 	hasMediaServerSecret,
 	validateMediaServerSecret,
 } from "../lib/auth";
+import { HLS_LADDER_TIER_NAMES } from "../lib/hls-ladder";
+import { encodeHlsLadder } from "../lib/hls-ladder-encode";
+import { posterThumbnailOptions } from "../lib/infra-poster";
 import type {
 	Job,
 	RecordingErrorCode,
@@ -17,6 +20,7 @@ import type {
 import {
 	beginRecordingProcessing,
 	beginRecordingVerification,
+	canAcceptNewInfraVideoProcess,
 	canAcceptNewVideoProcess,
 	claimRecordingWorker,
 	createJob,
@@ -43,14 +47,29 @@ import {
 	trackBackgroundTask,
 } from "../lib/lifecycle";
 import { logReason } from "../lib/log-redaction";
-import { PROCESS_TIMEOUT_MS, UPLOAD_TIMEOUT_MS } from "../lib/media-common";
+import { MediaAddressError } from "../lib/media-address-guard";
+import {
+	createGuardedMediaFetch,
+	encodeCapForRequestedLength,
+	exceedsRequestedLength,
+	LENGTH_LIMIT_ERROR_PREFIX,
+	PROCESS_TIMEOUT_MS,
+	runsPastRequestedLength,
+	UPLOAD_TIMEOUT_MS,
+} from "../lib/media-common";
 import {
 	getTimeoutMs as getEditRenderTimeoutMs,
 	renderEditedVideo,
 } from "../lib/media-edit";
 import {
+	INPUT_POLICY_VIOLATION,
+	MediaInputPolicyError,
+} from "../lib/media-input-policy";
+import {
 	canAcceptNewProbeOperation as canAcceptNewProbeProcess,
 	getActiveProbeOperationCount as getActiveProbeProcessCount,
+	isUnreadableMediaInput,
+	MediaInputNotAccessibleError,
 	probeTrackSpans,
 	probeVideo,
 	probeVideoFile,
@@ -84,7 +103,19 @@ import {
 	uploadToS3,
 } from "../lib/media-video";
 import { encodeAttemptsBudgetMs } from "../lib/nvenc-encoder";
-import { findJobOnPeer, isPeerLookup } from "../lib/peer-jobs";
+import {
+	findJobOnPeer,
+	isPeerLookup,
+	lookUpJobOnPeers,
+} from "../lib/peer-jobs";
+import {
+	prefetchLookupSchema,
+	prefetchRequestSchema,
+	processVideoOptionsFor,
+	runProgressivePrefetch,
+	type SpeculativeOutcome,
+	takeSpeculativeOutput,
+} from "../lib/progressive-prefetch";
 import {
 	MAX_PREVERIFIED_RUN_BYTES,
 	type PreverifiedRunPayload,
@@ -129,7 +160,9 @@ const RECORDING_VERIFICATION_RETRY_ERROR =
 	"Recording verification temporarily unavailable (503)";
 const MEDIA_ENGINE_ERROR_CODE = ["FF", "MPEG_ERROR"].join("");
 const PROBE_ERROR_CODE = ["FF", "PROBE_ERROR"].join("");
+const UNREADABLE_INPUT_CODE = "UNREADABLE_INPUT";
 const VIDEO_BUSY_RETRY_AFTER_SECONDS = 15;
+const PEER_LOOKUP_RETRY_AFTER_SECONDS = 5;
 const VIDEO_MEMORY_PRESSURE_ERROR =
 	"SERVER_BUSY: container memory pressure is too high";
 const MUX_FAILURE_LOG_LENGTH = 1_000;
@@ -210,6 +243,33 @@ const processSchema = z.object({
 	remuxOnly: z.boolean().optional(),
 	normalizeH264Level: z.boolean().optional(),
 	importedOriginal: z.boolean().optional(),
+	infra: z.boolean().optional(),
+	maxOutputSeconds: z.number().positive().optional(),
+	prefetch: prefetchLookupSchema.optional(),
+	progressiveArm: z.enum(["prefetch", "control"]).optional(),
+});
+
+const ladderSchema = z.object({
+	videoId: z.string(),
+	userId: z.string(),
+	videoUrl: z.string().url(),
+	inputExtension: z.string().optional(),
+	maxTier: z.enum(HLS_LADDER_TIER_NAMES).optional(),
+	range: z
+		.object({
+			startSeconds: z.number().int().min(0),
+			durationSeconds: z.number().int().positive().optional(),
+		})
+		.optional(),
+	includeAudio: z.boolean().optional(),
+	uploads: z.record(
+		z.string().regex(/^[A-Za-z0-9_-]+\.(m3u8|m4s)$/),
+		z.string().url(),
+	),
+	thumbnailPresignedUrl: z.string().url().optional(),
+	webhookUrl: z.string().url().optional(),
+	webhookSecret: z.string().optional(),
+	infra: z.boolean().optional(),
 });
 
 export function isCompleteRecovery(
@@ -551,6 +611,22 @@ video.post("/probe", async (c) => {
 		const metadata = await probeVideo(result.data.videoUrl);
 		return c.json({ metadata });
 	} catch (err) {
+		if (isUnreadableMediaInput(err)) {
+			const details = err instanceof Error ? err.message : String(err);
+			console.warn("[video/probe] Unreadable input:", details);
+			return c.json(
+				{
+					error: "Media input cannot be used",
+					code:
+						err instanceof MediaInputPolicyError
+							? INPUT_POLICY_VIOLATION
+							: UNREADABLE_INPUT_CODE,
+					details,
+				},
+				422,
+			);
+		}
+
 		console.error("[video/probe] Error:", err);
 
 		if (isBusyError(err)) {
@@ -613,15 +689,15 @@ video.post("/thumbnail", async (c) => {
 	try {
 		const metadata = await probeVideo(result.data.videoUrl);
 
+		// Only the options the caller set: an explicit undefined would replace
+		// the default and reach FFmpeg as NaN.
+		const { videoUrl, ...requested } = result.data;
 		const thumbnailData = await generateThumbnail(
-			result.data.videoUrl,
+			videoUrl,
 			metadata.duration,
-			{
-				timestamp: result.data.timestamp,
-				width: result.data.width,
-				height: result.data.height,
-				quality: result.data.quality,
-			},
+			Object.fromEntries(
+				Object.entries(requested).filter(([, value]) => value !== undefined),
+			),
 		);
 
 		return new Response(Buffer.from(thumbnailData), {
@@ -631,6 +707,43 @@ video.post("/thumbnail", async (c) => {
 			},
 		});
 	} catch (err) {
+		const details = err instanceof Error ? err.message : String(err);
+		if (isUnreadableMediaInput(err) || err instanceof MediaAddressError) {
+			console.warn("[video/thumbnail] Unusable input:", details);
+			return c.json(
+				{
+					error: "Media input cannot be used",
+					code:
+						err instanceof MediaInputPolicyError ||
+						err instanceof MediaAddressError
+							? INPUT_POLICY_VIOLATION
+							: UNREADABLE_INPUT_CODE,
+					details,
+				},
+				422,
+			);
+		}
+		// The host answered that the file is not there or not ours to read,
+		// which asking again will not change.
+		if (
+			err instanceof MediaInputNotAccessibleError &&
+			err.status !== null &&
+			err.status >= 400 &&
+			err.status < 500 &&
+			err.status !== 408 &&
+			err.status !== 429
+		) {
+			console.warn("[video/thumbnail] Input not accessible:", err.status);
+			return c.json(
+				{
+					error: "Media input cannot be used",
+					code: "INPUT_NOT_ACCESSIBLE",
+					details: `${details} (HTTP ${err.status})`,
+				},
+				422,
+			);
+		}
+
 		console.error("[video/thumbnail] Error:", err);
 
 		if (isBusyError(err)) {
@@ -864,7 +977,11 @@ video.on("POST", ["/process", "/import"], async (c) => {
 		result.data.priority === "bulk" &&
 		capacity.effectiveMaxVideoProcesses > 1 &&
 		capacity.activeVideoProcesses >= capacity.effectiveMaxVideoProcesses - 1;
-	if (bulkCapacityReached || !canAcceptNewVideoProcess()) {
+	if (
+		bulkCapacityReached ||
+		!canAcceptNewVideoProcess() ||
+		(result.data.infra === true && !canAcceptNewInfraVideoProcess(false))
+	) {
 		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
 		return c.json(getBusyResponseBody(capacity), 503);
 	}
@@ -882,6 +999,7 @@ video.on("POST", ["/process", "/import"], async (c) => {
 
 	const jobId = generateJobId();
 	const job = createJob(jobId, videoId, userId, webhookUrl, webhookSecret);
+	if (result.data.infra === true) job.infraMp4 = true;
 
 	void trackBackgroundTask(
 		withMediaTransfers(32 * 1024 ** 3, () =>
@@ -918,6 +1036,179 @@ video.on("POST", ["/process", "/import"], async (c) => {
 		jobId,
 		status: "queued",
 		message: "Video processing started",
+	});
+});
+
+const DEFAULT_MAX_PREFETCHES = 8;
+const PREFETCH_DRAIN_CHECK_MS = 1_000;
+interface ActivePrefetch {
+	controller: AbortController;
+	sourceComplete: boolean;
+}
+const activePrefetches = new Set<ActivePrefetch>();
+let prefetchDrainWatch: ReturnType<typeof setInterval> | undefined;
+
+export function maxPrefetchesFromEnv(
+	env: Record<string, string | undefined> = process.env,
+): number {
+	const value = Number.parseInt(env.MEDIA_SERVER_MAX_PREFETCHES ?? "", 10);
+	return Number.isFinite(value) && value >= 0 ? value : DEFAULT_MAX_PREFETCHES;
+}
+
+// A prefetch runs as long as the recording it follows, so it is not one of the
+// tasks a shutdown waits for: draining cancels every prefetch. A worker with no
+// room for another job cancels the ones still following a recording, which are
+// the long-running ones; a prefetch that has its whole upload is about to be
+// taken by its own job and is left to finish.
+export function prefetchesToCancel<T extends { sourceComplete: boolean }>(
+	prefetches: Iterable<T>,
+	worker: { draining: boolean; full: boolean },
+): T[] {
+	return [...prefetches].filter(
+		(prefetch) => worker.draining || (worker.full && !prefetch.sourceComplete),
+	);
+}
+
+function watchPrefetches() {
+	if (prefetchDrainWatch) return;
+	prefetchDrainWatch = setInterval(() => {
+		for (const prefetch of prefetchesToCancel(activePrefetches, {
+			draining: isDraining(),
+			full: !canAcceptNewVideoProcess(),
+		}))
+			prefetch.controller.abort();
+		if (activePrefetches.size === 0) {
+			clearInterval(prefetchDrainWatch);
+			prefetchDrainWatch = undefined;
+		}
+	}, PREFETCH_DRAIN_CHECK_MS);
+}
+
+video.post("/prefetch", async (c) => {
+	if (!validateMediaServerSecret(c)) {
+		return c.json({ error: "Unauthorized" }, 401);
+	}
+	const parsed = prefetchRequestSchema.safeParse(await c.req.json());
+	if (!parsed.success) {
+		return c.json({ error: "Invalid request", code: "INVALID_REQUEST" }, 400);
+	}
+	if (
+		isDraining() ||
+		!canAcceptNewVideoProcess() ||
+		activePrefetches.size >= maxPrefetchesFromEnv()
+	) {
+		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
+		return c.json({ error: "Prefetch capacity reached", code: "BUSY" }, 503);
+	}
+	const request = parsed.data;
+	const prefetch: ActivePrefetch = {
+		controller: new AbortController(),
+		sourceComplete: false,
+	};
+	activePrefetches.add(prefetch);
+	watchPrefetches();
+	void runProgressivePrefetch(request, prefetch.controller.signal, {
+		onSourceComplete: () => {
+			prefetch.sourceComplete = true;
+		},
+	})
+		.then((result) => {
+			logVideoEvent("video_prefetch_finished", {
+				videoId: request.videoId,
+				...result,
+			});
+		})
+		.catch((error: unknown) => {
+			logVideoEvent("video_prefetch_finished", {
+				videoId: request.videoId,
+				outcome: "failed",
+				reason: logReason(error),
+			});
+		})
+		.finally(() => {
+			activePrefetches.delete(prefetch);
+		});
+	return c.json({ accepted: true }, 202);
+});
+
+video.post("/ladder", async (c) => {
+	if (!validateMediaServerSecret(c)) {
+		return c.json({ error: "Unauthorized" }, 401);
+	}
+
+	let body: unknown;
+	try {
+		body = await c.req.json();
+	} catch {
+		return c.json({ error: "Invalid request", code: "INVALID_REQUEST" }, 400);
+	}
+	const result = ladderSchema.safeParse(body);
+	if (!result.success) {
+		return c.json(
+			{
+				error: "Invalid request",
+				code: "INVALID_REQUEST",
+				details: result.error.message,
+			},
+			400,
+		);
+	}
+
+	if (isDraining()) {
+		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
+		return c.json(
+			{
+				...getBusyResponseBody(getVideoCapacitySnapshot()),
+				details: DRAINING_DETAILS,
+			},
+			503,
+		);
+	}
+	const infraHeavyLadder =
+		result.data.infra === true &&
+		(result.data.maxTier === "1440p" || result.data.maxTier === "2160p");
+	if (
+		!canAcceptNewVideoProcess() ||
+		(result.data.infra === true &&
+			!canAcceptNewInfraVideoProcess(
+				infraHeavyLadder,
+				result.data.range !== undefined,
+			))
+	) {
+		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
+		return c.json(getBusyResponseBody(getVideoCapacitySnapshot()), 503);
+	}
+
+	const { videoId, userId, webhookUrl, webhookSecret } = result.data;
+	const jobId = generateJobId();
+	const job = createJob(jobId, videoId, userId, webhookUrl, webhookSecret);
+	if (infraHeavyLadder) job.infraHeavyLadder = true;
+
+	void trackBackgroundTask(
+		withMediaTransfers(32 * 1024 ** 3, () =>
+			encodeLadderAsync(job.jobId, result.data),
+		).catch((err) => {
+			console.error(`[video/ladder] Async error for job ${jobId}:`, err);
+			const currentJob = getJob(jobId);
+			if (
+				currentJob &&
+				currentJob.phase !== "error" &&
+				currentJob.phase !== "complete" &&
+				currentJob.phase !== "cancelled"
+			) {
+				updateJob(jobId, {
+					phase: "error",
+					error: err instanceof Error ? err.message : String(err),
+					message: "Encoding failed (unhandled)",
+				});
+			}
+		}),
+	);
+
+	return c.json({
+		jobId,
+		status: "queued",
+		message: "Ladder encoding started",
 	});
 });
 
@@ -1102,14 +1393,7 @@ async function processWithResilientRetry(
 	outputFile: TempFileHandle;
 	lastResortRepairFile: TempFileHandle | null;
 }> {
-	const processOptions = {
-		maxWidth: options.maxWidth,
-		maxHeight: options.maxHeight,
-		crf: options.crf,
-		preset: options.preset,
-		remuxOnly: options.remuxOnly,
-		normalizeH264Level: options.normalizeH264Level,
-	};
+	const processOptions = processVideoOptionsFor(options);
 
 	const onProgress = (progress: number, message: string) => {
 		const scaledProgress = 10 + progress * 0.7;
@@ -1321,6 +1605,153 @@ async function verifyUploadedVideo(
 	throw lastError ?? new Error("Uploaded video verification failed");
 }
 
+async function encodeLadderAsync(
+	jobId: string,
+	options: z.infer<typeof ladderSchema>,
+): Promise<void> {
+	if (!getJob(jobId)) return;
+
+	const abortController = new AbortController();
+	const signal = abortController.signal;
+	updateJob(jobId, { abortController });
+	let inputTempFile: TempFileHandle | null = null;
+	let cleanupLadder: (() => Promise<void>) | null = null;
+
+	try {
+		updateJob(jobId, {
+			phase: "downloading",
+			progress: 0,
+			message: "Downloading source video...",
+		});
+		const downloadingJob = getJob(jobId);
+		if (downloadingJob) void sendWebhook(downloadingJob);
+
+		const input = await withJobHeartbeat(jobId, () =>
+			downloadVideoToTemp(options.videoUrl, options.inputExtension, signal),
+		);
+		inputTempFile = input;
+		updateJob(jobId, { inputTempFile: input });
+
+		updateJob(jobId, {
+			phase: "probing",
+			progress: 5,
+			message: "Analyzing source video...",
+		});
+		const metadata = await withJobHeartbeat(jobId, () =>
+			probeVideoFile(input.path),
+		);
+		signal.throwIfAborted();
+		updateJob(jobId, { metadata });
+		extendJobLifetimeForWork(
+			jobId,
+			getProcessTimeoutMs(metadata.duration, PROCESS_TIMEOUT_MS),
+			metadata.fileSize,
+		);
+
+		updateJob(jobId, {
+			phase: "processing",
+			progress: 10,
+			message: "Encoding renditions...",
+		});
+		const processingJob = getJob(jobId);
+		if (processingJob) void sendWebhook(processingJob);
+
+		const ladder = await withJobHeartbeat(jobId, () =>
+			encodeHlsLadder(
+				input.path,
+				metadata,
+				{
+					maxTier: options.maxTier,
+					range: options.range,
+					includeAudio: options.includeAudio,
+				},
+				(progress, message) => {
+					updateJob(jobId, {
+						progress: Math.min(80, 10 + progress * 0.7),
+						message,
+					});
+				},
+				signal,
+			),
+		);
+		cleanupLadder = ladder.cleanup;
+
+		const missing = ladder.files.filter((file) => !options.uploads[file.name]);
+		if (missing.length > 0) {
+			throw new Error(
+				`No upload target for ${missing.map((file) => file.name).join(", ")}`,
+			);
+		}
+
+		updateJob(jobId, {
+			phase: "uploading",
+			progress: 80,
+			message: "Uploading renditions...",
+		});
+		const uploadingJob = getJob(jobId);
+		if (uploadingJob) void sendWebhook(uploadingJob);
+
+		await withJobHeartbeat(jobId, async () => {
+			const uploadsStopped = new AbortController();
+			const uploadSignal = AbortSignal.any([signal, uploadsStopped.signal]);
+			const uploads = ladder.files.map((file) =>
+				uploadFileToS3(
+					file.path,
+					options.uploads[file.name] as string,
+					file.contentType,
+					uploadSignal,
+				).catch((error) => {
+					uploadsStopped.abort();
+					throw error;
+				}),
+			);
+			const posterUrl = options.thumbnailPresignedUrl;
+			const poster = posterUrl
+				? generateThumbnail(
+						ladder.poster.path,
+						ladder.poster.durationSeconds,
+						posterThumbnailOptions(options.infra),
+						uploadSignal,
+					)
+						.then((image) =>
+							uploadToS3(image, posterUrl, "image/jpeg", uploadSignal),
+						)
+						.catch((error) => {
+							uploadsStopped.abort();
+							throw error;
+						})
+				: null;
+			const failed = (await Promise.allSettled([...uploads, poster])).find(
+				(upload) => upload.status === "rejected",
+			);
+			if (failed?.status === "rejected") throw failed.reason;
+		});
+		signal.throwIfAborted();
+
+		updateJob(jobId, {
+			phase: "complete",
+			progress: 100,
+			message: "Encoding complete",
+			ladder: ladder.result,
+		});
+		const completedJob = getJob(jobId);
+		if (completedJob) await sendWebhook(completedJob);
+	} catch (err) {
+		if (!signal.aborted) {
+			console.error(`[video/ladder] Error encoding job ${jobId}:`, err);
+		}
+		const updatedJob = updateJob(jobId, {
+			phase: "error",
+			error: err instanceof Error ? err.message : String(err),
+			message: "Encoding failed",
+		});
+		if (updatedJob) await sendWebhook(updatedJob);
+	} finally {
+		await cleanupLadder?.();
+		await cleanupTempFiles([inputTempFile]);
+	}
+}
+
 async function editVideoAsync(
 	jobId: string,
 	sourceUrl: string,
@@ -1489,8 +1920,6 @@ async function editVideoAsync(
 		if (completedJob) {
 			await sendWebhook(completedJob);
 		}
-
-		setTimeout(() => deleteJob(jobId), 5 * 60 * 1000);
 	} catch (err) {
 		if (!signal.aborted) {
 			console.error(`[video/edit] Error editing job ${jobId}:`, err);
@@ -1502,12 +1931,8 @@ async function editVideoAsync(
 			message: "Edit failed",
 		});
 
-		try {
-			if (updatedJob) {
-				await sendWebhook(updatedJob);
-			}
-		} finally {
-			setTimeout(() => deleteJob(jobId), 5 * 60 * 1000);
+		if (updatedJob) {
+			await sendWebhook(updatedJob);
 		}
 	} finally {
 		await cleanupTempFiles([inputTempFile, outputTempFile]);
@@ -1539,6 +1964,7 @@ async function processVideoAsync(
 	let outputUploaded = false;
 	let sourceValidation: Promise<boolean> = Promise.resolve(false);
 	const validationStopped = new AbortController();
+	const validationSkipped = new AbortController();
 	const sourceRejected = new AbortController();
 	const abortPendingUploads = async () => {
 		const targets = [
@@ -1553,6 +1979,15 @@ async function processVideoAsync(
 			),
 		);
 	};
+
+	const timing = {
+		startedAt: performance.now(),
+		downloadedAt: 0,
+		probedAt: 0,
+		processedAt: 0,
+	};
+	let prefetchOutcome: SpeculativeOutcome | undefined;
+	let prefetchWaitMs: number | undefined;
 
 	try {
 		updateJob(jobId, {
@@ -1573,6 +2008,7 @@ async function processVideoAsync(
 			),
 		);
 		inputTempFile = input;
+		timing.downloadedAt = performance.now();
 		updateJob(jobId, { inputTempFile: input });
 		if (options.existingOutput) {
 			const existing = options.existingOutput;
@@ -1622,7 +2058,11 @@ async function processVideoAsync(
 			sourceValidation = withJobHeartbeat(jobId, () =>
 				validateVideoInput(
 					input.path,
-					AbortSignal.any([signal, validationStopped.signal]),
+					AbortSignal.any([
+						signal,
+						validationStopped.signal,
+						validationSkipped.signal,
+					]),
 				),
 			).then(
 				(condition) => {
@@ -1634,7 +2074,7 @@ async function processVideoAsync(
 					return condition === "damaged";
 				},
 				(error) => {
-					sourceRejected.abort();
+					if (!validationSkipped.signal.aborted) sourceRejected.abort();
 					throw error;
 				},
 			);
@@ -1667,7 +2107,13 @@ async function processVideoAsync(
 		).catch(rejectUnrecoverableSource);
 		repairedTempFile = repairedFile;
 		signal.throwIfAborted();
+		timing.probedAt = performance.now();
 		updateJob(jobId, { metadata });
+		if (exceedsRequestedLength(metadata, options.maxOutputSeconds)) {
+			throw new Error(
+				`${LENGTH_LIMIT_ERROR_PREFIX}: the source runs longer than ${options.maxOutputSeconds} seconds`,
+			);
+		}
 		extendJobLifetimeForWork(
 			jobId,
 			getProcessTimeoutMs(metadata.duration, PROCESS_TIMEOUT_MS),
@@ -1685,20 +2131,70 @@ async function processVideoAsync(
 		});
 		void sendWebhook(job);
 
+		const encodeOptions = options.maxOutputSeconds
+			? {
+					...options,
+					maxOutputSeconds: encodeCapForRequestedLength(
+						options.maxOutputSeconds,
+					),
+				}
+			: options;
+		const lookup = options.existingOutput ? undefined : options.prefetch;
+		const speculative = lookup
+			? await withJobHeartbeat(jobId, () =>
+					takeSpeculativeOutput({
+						lookup,
+						sourcePath: input.path,
+						processingInputPath,
+						metadata,
+						options: processVideoOptionsFor(encodeOptions),
+						signal: workSignal,
+					}),
+				).catch((error: unknown) => {
+					signal.throwIfAborted();
+					console.warn("[video/process] Prefetch lookup failed", {
+						jobId,
+						videoId: options.videoId,
+						reason: logReason(error),
+					});
+					return { outcome: "error" as const, output: null, waitedMs: 0 };
+				})
+			: null;
+		if (speculative) {
+			prefetchOutcome = speculative.outcome;
+			prefetchWaitMs = Math.round(speculative.waitedMs);
+		}
+		// The prefetch decoded these same bytes as strictly while they uploaded,
+		// so its verdict stands in for the decode this job started.
+		if (
+			speculative?.output &&
+			speculative.sourceCondition &&
+			isWebm &&
+			!options.importedOriginal
+		) {
+			validationSkipped.abort();
+			sourceValidation = Promise.resolve(
+				speculative.sourceCondition === "damaged",
+			);
+		}
+
 		const processed = options.existingOutput
 			? { outputFile: input, lastResortRepairFile: null }
-			: await processWithResilientRetry(
-					processingInputPath,
-					input.path,
-					metadata,
-					options,
-					isWebm,
-					jobId,
-					workSignal,
-				).catch(rejectUnrecoverableSource);
+			: speculative?.output
+				? { outputFile: speculative.output, lastResortRepairFile: null }
+				: await processWithResilientRetry(
+						processingInputPath,
+						input.path,
+						metadata,
+						encodeOptions,
+						isWebm,
+						jobId,
+						workSignal,
+					).catch(rejectUnrecoverableSource);
 		outputTempFile = processed.outputFile;
 		lastResortRepairFile = processed.lastResortRepairFile;
 		const outputPath = processed.outputFile.path;
+		timing.processedAt = performance.now();
 		updateJob(jobId, { outputTempFile: processed.outputFile });
 		recoveringDamagedSource = await sourceValidation;
 		if (options.importedOriginal || recoveringDamagedSource) {
@@ -1738,6 +2234,18 @@ async function processVideoAsync(
 			)
 				throw new Error(DAMAGED_INPUT_MESSAGE);
 		}
+		// The encode stops just past the requested length, so an output that
+		// runs past it came from a source longer than its probe showed: it is
+		// refused, not published cut short.
+		if (options.maxOutputSeconds && !options.existingOutput) {
+			const output = await withJobHeartbeat(jobId, () =>
+				probeVideoFile(outputPath),
+			);
+			if (runsPastRequestedLength(output.duration, options.maxOutputSeconds))
+				throw new Error(
+					`${LENGTH_LIMIT_ERROR_PREFIX}: the source runs longer than ${options.maxOutputSeconds} seconds`,
+				);
+		}
 		if (
 			options.maxImportBytes &&
 			file(outputPath).size > options.maxImportBytes
@@ -1758,7 +2266,12 @@ async function processVideoAsync(
 		const previewAbort = new AbortController();
 		const previewSignal = AbortSignal.any([signal, previewAbort.signal]);
 		const thumbnailRender = thumbnailPresignedUrl
-			? generateThumbnail(outputPath, metadata.duration, {}, previewSignal)
+			? generateThumbnail(
+					outputPath,
+					metadata.duration,
+					posterThumbnailOptions(options.infra),
+					previewSignal,
+				)
 			: undefined;
 		const previewGifRender = previewGifPresignedUrl
 			? generatePreviewGif(outputPath, metadata.duration, {}, previewSignal)
@@ -1845,6 +2358,21 @@ async function processVideoAsync(
 			progress: 100,
 			message: "Processing complete",
 		});
+		const completedAt = performance.now();
+		logVideoEvent("video_process_completed", {
+			jobId,
+			videoId: options.videoId,
+			durationMs: Math.round(completedAt - timing.startedAt),
+			downloadMs: Math.round(timing.downloadedAt - timing.startedAt),
+			probeMs: Math.round(timing.probedAt - timing.downloadedAt),
+			processMs: Math.round(timing.processedAt - timing.probedAt),
+			finishMs: Math.round(completedAt - timing.processedAt),
+			progressiveArm: options.progressiveArm,
+			prefetch: prefetchOutcome,
+			prefetchWaitMs,
+			mediaSeconds: metadata.duration,
+			sourceBytes: metadata.fileSize,
+		});
 		const completedJob = getJob(jobId);
 		if (completedJob) {
 			await sendWebhook(completedJob);
@@ -1862,8 +2390,6 @@ async function processVideoAsync(
 				webhookUrl: options.webhookUrl,
 				webhookSecret: options.webhookSecret,
 			});
-
-		setTimeout(() => deleteJob(jobId), 5 * 60 * 1000);
 	} catch (err) {
 		await abortPendingUploads();
 		if (!signal.aborted) {
@@ -1922,11 +2448,23 @@ video.get("/process/:jobId/status", async (c) => {
 			!isPeerLookup(c.req.raw) &&
 			!accept?.includes("text/event-stream")
 		) {
-			const owner = await findJobOnPeer(
+			const lookup = await lookUpJobOnPeers(
 				`/video/process/${encodeURIComponent(jobId)}/status`,
 				"GET",
 			);
-			if (owner) return owner;
+			if (lookup.found) return lookup.found;
+			if (lookup.outcome === "unavailable") {
+				c.header("Retry-After", PEER_LOOKUP_RETRY_AFTER_SECONDS.toString());
+				return c.json(
+					{
+						error: "Could not ask every media server about this job",
+						code: "PEER_LOOKUP_FAILED",
+						instanceId: getInstanceId(),
+						pid: process.pid,
+					},
+					503,
+				);
+			}
 		}
 		return c.json(
 			{
@@ -2902,7 +3440,9 @@ async function loadPreverifiedRuns(
 				const url = urls[next++];
 				if (!url) return;
 				try {
-					const response = await fetch(url, { signal: budget });
+					const response = await createGuardedMediaFetch(url, {
+						fetchImpl: fetch,
+					})(url, { signal: budget });
 					const text = response.ok
 						? await readBoundedText(response, MAX_PREVERIFIED_RUN_BYTES)
 						: null;

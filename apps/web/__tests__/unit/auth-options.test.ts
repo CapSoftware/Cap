@@ -36,6 +36,12 @@ const mocks = vi.hoisted(() => ({
 		) => Adapter
 	>(() => ({})),
 	isCap: undefined as string | undefined,
+	disposableSignup: vi.fn<(email: string) => Promise<boolean>>(
+		async () => false,
+	),
+	recordProvenEmail: vi.fn<(...args: unknown[]) => Promise<boolean>>(
+		async () => true,
+	),
 }));
 
 const env = vi.hoisted(() => ({
@@ -77,6 +83,14 @@ vi.mock("@cap/database/auth/sso", () => ({
 
 vi.mock("../../../../packages/database/auth/drizzle-adapter", () => ({
 	DrizzleAdapter: mocks.adapter,
+}));
+
+vi.mock("../../../../packages/database/auth/disposable-signup", () => ({
+	isDisposableEmailSignup: mocks.disposableSignup,
+}));
+
+vi.mock("../../../../packages/database/auth/proven-email", () => ({
+	recordProvenEmail: mocks.recordProvenEmail,
 }));
 
 const WORKOS_ACCOUNT: Account = {
@@ -516,6 +530,77 @@ describe("authOptions", () => {
 		});
 	});
 
+	it("expires existing sessions once the account's current email is blocked", async () => {
+		const { encode } = await import("next-auth/jwt");
+		const secret = "next-auth-secret";
+		const token = await encode({
+			token: { id: "user-1", email: "before@open.example", sessionVersion: 0 },
+			secret,
+		});
+		const stored = (email: string) =>
+			mocks.select.mockReturnValueOnce({
+				from: () => ({
+					where: () => ({
+						limit: async () => [{ authSessionVersion: 0, email }],
+					}),
+				}),
+			} as never);
+		env.CAP_BLOCKED_SIGNUP_DOMAINS = "blocked.example";
+
+		stored("before@open.example");
+		await expect(decodeSessionToken({ token, secret })).resolves.toMatchObject({
+			id: "user-1",
+		});
+		stored("after@blocked.example");
+		await expect(decodeSessionToken({ token, secret })).resolves.toBeNull();
+		env.CAP_BLOCKED_SIGNUP_DOMAINS = undefined;
+	});
+
+	it("sends new accounts on disposable addresses to the login page with DisposableEmail", async () => {
+		mocks.disposableSignup.mockImplementation(
+			async (email) => email === "new@throwaway.example",
+		);
+		const callbacks = callbacksFor(authOptions(CONTEXT));
+
+		await expect(
+			callbacks.signIn({
+				user: { id: "new@throwaway.example", email: "New@Throwaway.example" },
+				account: {
+					provider: "email",
+					providerAccountId: "new@throwaway.example",
+					type: "email",
+				},
+				email: { verificationRequest: true },
+			}),
+		).resolves.toBe("/login?error=DisposableEmail");
+		await expect(
+			callbacks.signIn({
+				user: { id: "u1", email: "new@throwaway.example" },
+				account: { provider: "google", providerAccountId: "g1", type: "oauth" },
+			}),
+		).resolves.toBe("/login?error=DisposableEmail");
+		await expect(
+			callbacks.signIn({
+				user: { id: "u2", email: "person@company.example" },
+				account: { provider: "google", providerAccountId: "g2", type: "oauth" },
+			}),
+		).resolves.toBe(true);
+		mocks.disposableSignup.mockReset();
+		mocks.disposableSignup.mockResolvedValue(false);
+	});
+
+	it("does not run the disposable check for SSO sign-ins", async () => {
+		mocks.disposableSignup.mockClear();
+		mocks.validate.mockResolvedValueOnce(IDENTITY);
+		const callbacks = callbacksFor(authOptions(CONTEXT));
+		await callbacks.signIn({
+			user: AUTHENTICATED_USER,
+			account: WORKOS_ACCOUNT,
+			profile: PROFILE as never,
+		});
+		expect(mocks.disposableSignup).not.toHaveBeenCalled();
+	});
+
 	it("does not block anyone when CAP_BLOCKED_SIGNUP_DOMAINS is unset", async () => {
 		const callbacks = callbacksFor(authOptions(CONTEXT));
 		await expect(
@@ -684,6 +769,51 @@ describe("authOptions", () => {
 		expect(mocks.select).not.toHaveBeenCalled();
 	});
 
+	it("stamps the sign-in time only when someone signs in", async () => {
+		const options = authOptions(CONTEXT);
+		const callbacks = callbacksFor(options);
+		const account = { ...WORKOS_ACCOUNT, provider: "google" };
+		await callbacks.signIn({
+			user: AUTHENTICATED_USER,
+			account,
+			profile: PROFILE,
+		});
+		const before = Math.floor(Date.now() / 1000);
+		const signedIn = await callbacks.jwt({
+			token: { id: "old-user", email: PROFILE.email },
+			user: AUTHENTICATED_USER,
+			account,
+		});
+		const after = Math.floor(Date.now() / 1000);
+		expect(signedIn.authTime).toBeGreaterThanOrEqual(before);
+		expect(signedIn.authTime).toBeLessThanOrEqual(after);
+		expect(signedIn.authMethod).toBe("google");
+
+		const refreshed = await callbacks.jwt({ token: { ...signedIn } } as never);
+		expect(refreshed.authTime).toBe(signedIn.authTime);
+		expect(refreshed.authMethod).toBe("google");
+
+		const updated = await callbacks.jwt({
+			token: { ...signedIn },
+			trigger: "update",
+			session: { authTime: after + 100_000, authMethod: "email" },
+		} as never);
+		expect(updated.authTime).toBe(signedIn.authTime);
+		expect(updated.authMethod).toBe("google");
+
+		const legacy = await callbacks.jwt({
+			token: { email: AUTHENTICATED_USER.email },
+		} as never);
+		expect(legacy.authTime).toBeUndefined();
+
+		const session = await options.callbacks?.session?.({
+			session: { user: {}, expires: "" },
+			token: { id: AUTHENTICATED_USER.id, authTime: 1234, authMethod: "email" },
+		} as never);
+		expect((session as { authTime?: number }).authTime).toBe(1234);
+		expect((session as { authMethod?: string }).authMethod).toBe("email");
+	});
+
 	it.each(["workos", "google", "apple"])(
 		"anchors %s tokens to the authenticated user ID instead of token email",
 		async (provider) => {
@@ -726,4 +856,95 @@ describe("authOptions", () => {
 			}
 		},
 	);
+});
+
+describe("proven email on sign-in", () => {
+	const signInEvent = (options: NextAuthOptions) => {
+		const event = options.events?.signIn;
+		if (!event) throw new Error("The signIn event is missing");
+		return event;
+	};
+
+	beforeEach(() => {
+		mocks.recordProvenEmail.mockReset();
+		mocks.recordProvenEmail.mockResolvedValue(true);
+		mocks.validate.mockReset();
+	});
+
+	it("hands the provider, its profile and its ID token to the recorder", async () => {
+		const profile = { id: "google-sub", email: "alex@company.example" };
+		await signInEvent(authOptions())({
+			user: AUTHENTICATED_USER,
+			account: {
+				...WORKOS_ACCOUNT,
+				provider: "google",
+				id_token: "header.claims.signature",
+			},
+			profile,
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith("authenticated-user", {
+			provider: "google",
+			profile,
+			idToken: "header.claims.signature",
+			oneTapEmail: undefined,
+			ssoEmail: null,
+		});
+	});
+
+	it("passes the One Tap token email from the authorized user", async () => {
+		await signInEvent(authOptions())({
+			user: { ...AUTHENTICATED_USER, provenEmail: "alex@company.example" },
+			account: {
+				provider: "google-one-tap",
+				providerAccountId: "authenticated-user",
+				type: "credentials",
+			},
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith(
+			"authenticated-user",
+			expect.objectContaining({
+				provider: "google-one-tap",
+				oneTapEmail: "alex@company.example",
+			}),
+		);
+	});
+
+	it("uses the validated SSO identity, not the raw profile", async () => {
+		mocks.validate.mockResolvedValue(IDENTITY);
+		const options = authOptions(CONTEXT);
+		await callbacksFor(options).signIn({
+			user: AUTHENTICATED_USER,
+			account: WORKOS_ACCOUNT,
+			profile: PROFILE,
+		});
+		await signInEvent(options)({
+			user: AUTHENTICATED_USER,
+			account: WORKOS_ACCOUNT,
+			profile: { ...PROFILE, email: "someone@elsewhere.example" },
+			isNewUser: false,
+		} as never);
+		expect(mocks.recordProvenEmail).toHaveBeenCalledWith(
+			"authenticated-user",
+			expect.objectContaining({
+				provider: "workos",
+				ssoEmail: IDENTITY.email,
+			}),
+		);
+	});
+
+	it("never fails a sign-in when recording fails", async () => {
+		mocks.recordProvenEmail.mockRejectedValue(new Error("db down"));
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		await expect(
+			signInEvent(authOptions())({
+				user: AUTHENTICATED_USER,
+				account: { ...WORKOS_ACCOUNT, provider: "google" },
+				profile: { email: "alex@company.example", email_verified: true },
+				isNewUser: false,
+			} as never),
+		).resolves.toBeUndefined();
+		error.mockRestore();
+	});
 });

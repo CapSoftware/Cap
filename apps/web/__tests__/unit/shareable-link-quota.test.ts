@@ -17,16 +17,23 @@ const VIDEO = Video.VideoId.make("video-1");
 
 let videoRow: unknown[] | undefined;
 let earlierVideos: number;
+let imported: number | string | bigint;
+let predatesPause: boolean;
 
 beforeEach(() => {
 	videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "canceled", null];
 	earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
+	imported = 0;
+	predatesPause = false;
 	mocks.query.mockReset().mockImplementation(async (query: string) => {
+		if (query.includes("`subscription_retention`")) {
+			return { rows: predatesPause ? [[VIDEO]] : [] };
+		}
 		if (query.includes("left join `users`")) {
 			return { rows: videoRow ? [videoRow] : [] };
 		}
 		if (query.includes("count(")) {
-			return { rows: [[earlierVideos]] };
+			return { rows: [[earlierVideos, imported]] };
 		}
 		throw new Error(`unexpected query: ${query}`);
 	});
@@ -60,6 +67,64 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 		videoRow = ["user-owner", "2026-08-01 12:00:00", 0, null, null];
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
 		expect(countQueries()).toBe(0);
+	});
+
+	it("never locks an imported video, however many came before it", async () => {
+		earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH * 10;
+		for (const value of [1, "1", 1n]) {
+			imported = value;
+			expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
+		}
+	});
+
+	it("still locks a non-imported video whatever type the driver returns", async () => {
+		for (const value of [0, "0", 0n]) {
+			imported = value;
+			expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(true);
+		}
+	});
+
+	it("leaves imported videos out of the allowance count", async () => {
+		await isVideoLockedByShareableLinkLimit(VIDEO);
+		const call = mocks.query.mock.calls.find(([query]) =>
+			String(query).includes("count("),
+		);
+		const query = String(call?.[0]);
+		const params: unknown[] = call?.[1] ?? [];
+		expect(query).toContain(
+			"exists (select `id` from `imported_videos` where `imported_videos`.`id` = ?)",
+		);
+		expect(params[0]).toBe(VIDEO);
+		expect(query).toContain(
+			"not exists (select `id` from `imported_videos` where `imported_videos`.`id` = `videos`.`id`)",
+		);
+	});
+
+	it("keeps a paused owner's video made before the pause shareable", async () => {
+		videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "paused", null];
+		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(true);
+
+		predatesPause = true;
+		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
+		const pauseQuery = String(
+			mocks.query.mock.calls.find(([query]) =>
+				String(query).includes("`subscription_retention`"),
+			)?.[0],
+		);
+		expect(pauseQuery).toContain("`users`.`stripeSubscriptionStatus` = ?");
+		expect(pauseQuery).toContain(
+			"`videos`.`createdAt` < `subscription_retention`.`pauseStartsAt`",
+		);
+	});
+
+	it("does not look up a pause for videos under the allowance", async () => {
+		earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH - 1;
+		await isVideoLockedByShareableLinkLimit(VIDEO);
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("`subscription_retention`"),
+			),
+		).toBe(false);
 	});
 
 	it("treats a missing video as unlocked", async () => {

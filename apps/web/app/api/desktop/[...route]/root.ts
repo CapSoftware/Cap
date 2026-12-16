@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
@@ -20,12 +21,13 @@ import {
 import { OrganizationBrandingPatchBody } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
 import { type ImageUpload, Organisation } from "@cap/web-domain";
-import { zValidator } from "@hono/zod-validator";
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { type Context, Hono } from "hono";
 import type Stripe from "stripe";
 import { z } from "zod";
+import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
+import { planPriceId } from "@/lib/checkout/plans";
 import {
 	createWithReferralDiscount,
 	referralDiscountForCheckout,
@@ -36,10 +38,12 @@ import {
 	confirmedDesktopLogWebhookUrl,
 	createDesktopLogUpload,
 } from "@/lib/desktop-log-upload";
+import { recordingLimitStillApplies } from "@/lib/free-plan-duration";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
+import { zValidator } from "@/utils/zod-validator";
 import { withAuth, withOptionalAuth } from "../../utils";
 import {
 	canEditOrganizationBranding,
@@ -114,7 +118,7 @@ async function getDesktopProfileUser(c: Context) {
 			})
 			.from(users)
 			.innerJoin(authApiKeys, eq(users.id, authApiKeys.userId))
-			.where(eq(authApiKeys.id, authHeader))
+			.where(authApiKeyRowFor(authHeader))
 			.limit(1);
 
 		if (!user || isBlockedAccountEmail(user.email)) return null;
@@ -277,10 +281,23 @@ app.post(
 	),
 	async (c) => {
 		const { feedback, os, version } = c.req.valid("form");
-		const userEmail = c.get("user").email;
+		const user = c.get("user");
+		const userEmail = user.email;
+
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.DESKTOP_FEEDBACK, {
+				headers: c.req.raw.headers,
+				key: `desktop-feedback:${user.id}`,
+			})
+		) {
+			return c.json(
+				{ error: "Too many feedback submissions" },
+				{ status: 429 },
+			);
+		}
 
 		try {
-			await sendEmail({
+			const delivery = await sendEmail({
 				email: "hello@cap.so",
 				subject: `New Feedback from ${userEmail}`,
 				react: Feedback({
@@ -293,6 +310,9 @@ app.post(
 				replyTo: userEmail,
 				fromOverride: "Richie from Cap <richie@send.cap.so>",
 			});
+			if (delivery?.error || !delivery?.data?.id?.trim()) {
+				throw new Error("Email provider did not accept the feedback");
+			}
 
 			return c.json({
 				success: true,
@@ -364,9 +384,20 @@ app.get("/plan", withAuth, async (c) => {
 		}
 	}
 
+	const videoId = c.req.query("videoId");
+	const recordingLimitApplies = videoId
+		? await recordingLimitStillApplies(user.id, videoId).catch((error) => {
+				console.error("[GET] Error reading the recording limit:", error);
+				return true;
+			})
+		: undefined;
+
 	return c.json({
 		upgraded: isSubscribed,
 		stripeSubscriptionStatus: user.stripeSubscriptionStatus,
+		...(recordingLimitApplies === undefined
+			? {}
+			: { recording_limit_applies: recordingLimitApplies }),
 	});
 });
 
@@ -576,12 +607,20 @@ app.post(
 					{
 						message: "Invalid priceId",
 					},
-				),
+				)
+				.optional(),
 			platform: z.literal("mobile").optional(),
 		}),
 	),
 	async (c) => {
-		const { priceId, platform } = c.req.valid("json");
+		const body = c.req.valid("json");
+		const { platform } = body;
+		const priceId =
+			body.priceId ??
+			planPriceId(
+				"monthly",
+				serverEnv().VERCEL_ENV === "production" ? "production" : "development",
+			);
 		const user = c.get("user");
 		const checkoutPlatform = platform ?? "desktop";
 
@@ -602,6 +641,15 @@ app.post(
 				{ code: "billing_unavailable", error: true },
 				{ status: 503 },
 			);
+		}
+
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.CHECKOUT, {
+				key: `checkout:${user.id}`,
+				headers: c.req.raw.headers,
+			})
+		) {
+			return c.json({ error: true, code: "rate_limited" }, { status: 429 });
 		}
 
 		// Starts now so the Dub lookup overlaps the Stripe customer calls below.
@@ -647,6 +695,11 @@ app.post(
 				.where(eq(users.id, user.id));
 
 			customerId = customer.id;
+		}
+
+		if (customerId && (await hasLiveProSubscription(customerId))) {
+			console.log("[POST] Error: Stripe customer already has Pro");
+			return c.json({ error: true, subscription: true }, { status: 400 });
 		}
 
 		console.log("[POST] Creating checkout session");
