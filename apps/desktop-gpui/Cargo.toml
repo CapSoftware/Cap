@@ -196,9 +196,9 @@ futures-util = "0.3"
 getrandom = "0.2"
 dirs = "6"
 dunce = "1.0.5"
-# Caption transcription (`src/transcription.rs`): the engine pin 0.6.0
-# shipped, so model files it downloaded keep loading identically.
-whisper-rs = "0.11.0"
+# Caption transcription (`src/transcription.rs`). It must keep loading the
+# model files Cap 0.6.0 downloaded.
+whisper-rs = "0.16.0"
 
 [build-dependencies]
 cap-i18n-build = { path = "i18n-build" }
@@ -374,6 +374,9 @@ cidre = { git = "https://github.com/CapSoftware/cidre", rev = "bf84b67079a8", fe
     "vt",
     "vn",
 ], default-features = false }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+whisper-rs = { version = "0.16.0", features = ["metal"] }
 
 # parakeet-rs has no Intel-macOS ONNX Runtime build, so those Macs get the
 # Whisper caption models only.

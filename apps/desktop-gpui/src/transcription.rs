@@ -1920,9 +1920,7 @@ fn detect_whisper_language(
     state
         .full(params, &samples[..window])
         .map_err(|e| format!("Failed to detect the spoken language: {e}"))?;
-    let id = state
-        .full_lang_id_from_state()
-        .map_err(|e| format!("Failed to read the detected language: {e}"))?;
+    let id = state.full_lang_id_from_state();
     whisper_rs::get_lang_str(id).ok_or_else(|| format!("Unknown Whisper language id {id}"))
 }
 
@@ -1985,39 +1983,27 @@ fn process_with_whisper(
         .full(params, &audio_data_f32[..])
         .map_err(|e| format!("Failed to run Whisper transcription: {e}"))?;
 
-    let num_segments = state
-        .full_n_segments()
-        .map_err(|e| format!("Failed to get number of segments: {e}"))?;
-
     let mut groups = Vec::new();
 
-    for i in 0..num_segments {
-        let start_i64 = state
-            .full_get_segment_t0(i)
-            .map_err(|e| format!("Failed to get segment start time: {e}"))?;
-
-        let start_time = (start_i64 as f32) / 100.0;
+    for segment in state.as_iter() {
+        let start_time = (segment.start_timestamp() as f32) / 100.0;
 
         let mut words = Vec::new();
-        let num_tokens = state
-            .full_n_tokens(i)
-            .map_err(|e| format!("Failed to get token count: {e}"))?;
-
         let mut current_word = String::new();
         let mut word_start: Option<f32> = None;
         let mut word_end: f32 = start_time;
 
-        for t in 0..num_tokens {
-            let token_text = state.full_get_token_text(i, t).unwrap_or_default();
+        for t in 0..segment.n_tokens() {
+            let Some(token) = segment.get_token(t) else {
+                continue;
+            };
+            let token_text = token.to_str().unwrap_or_default();
 
-            if is_special_token(&token_text) {
+            if is_special_token(token_text) {
                 continue;
             }
 
-            let Some(data) = state.full_get_token_data(i, t).ok() else {
-                continue;
-            };
-
+            let data = token.token_data();
             let token_start = (data.t0 as f32) / 100.0;
             let token_end = (data.t1 as f32) / 100.0;
 
@@ -2037,7 +2023,7 @@ fn process_with_whisper(
                 if word_start.is_none() {
                     word_start = Some(token_start);
                 }
-                current_word.push_str(&token_text);
+                current_word.push_str(token_text);
             }
             word_end = token_end;
         }
@@ -4002,6 +3988,34 @@ mod tests {
                 }
             }
             Err(error) => panic!("parakeet_seconds={seconds:.2} error={error}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "needs CAP_WHISPER_BENCH_MODEL and CAP_WHISPER_BENCH_WAV"]
+    fn benchmark_whisper_transcription() {
+        let model = std::env::var("CAP_WHISPER_BENCH_MODEL").expect("CAP_WHISPER_BENCH_MODEL");
+        let wav =
+            PathBuf::from(std::env::var("CAP_WHISPER_BENCH_WAV").expect("CAP_WHISPER_BENCH_WAV"));
+        let samples = read_wav_16k_mono(&wav).expect("16 kHz mono WAV");
+        let started = std::time::Instant::now();
+        let options = VerbatimOptions::default();
+        let result = get_whisper_context(&model)
+            .and_then(|context| process_with_whisper(&samples, context, "en", &[], &options));
+        let seconds = started.elapsed().as_secs_f64();
+        match result {
+            Ok(groups) => {
+                let words: Vec<&CaptionWord> = groups.iter().flatten().collect();
+                println!("whisper_seconds={seconds:.2} words={}", words.len());
+                if let Ok(path) = std::env::var("CAP_WHISPER_BENCH_WORDS") {
+                    let dump: String = words
+                        .iter()
+                        .map(|w| format!("{}\t{:.2}\t{:.2}\n", w.text, w.start, w.end))
+                        .collect();
+                    std::fs::write(path, dump).expect("write words");
+                }
+            }
+            Err(error) => panic!("whisper_seconds={seconds:.2} error={error}"),
         }
     }
 
