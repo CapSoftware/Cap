@@ -22,6 +22,41 @@ const EGL_DMA_BUF_PLANE0_PITCH_EXT: egl::Attrib = 0x3274;
 const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: egl::Attrib = 0x3443;
 const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: egl::Attrib = 0x3444;
 const EGL_NO_CONTEXT: egl::EGLContext = std::ptr::null_mut();
+const GL_BGRA_EXT: u32 = 0x80E1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DmaBufPlane {
+    pub fd: RawFd,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub width: u32,
+    pub height: u32,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReadRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadbackPixelFormat {
+    Bgra,
+    Rgba,
+}
+
+impl ReadbackPixelFormat {
+    pub(super) fn ffmpeg_pixel(self) -> ffmpeg::format::Pixel {
+        match self {
+            Self::Bgra => ffmpeg::format::Pixel::BGRZ,
+            Self::Rgba => ffmpeg::format::Pixel::RGBA,
+        }
+    }
+}
 
 pub(super) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 pub(super) const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
@@ -63,10 +98,13 @@ struct GpuImporter {
     display: egl::Display,
     context: egl::Context,
     gl: Option<glow::Context>,
+    supports_bgra_read: bool,
+    current_thread: Option<std::thread::ThreadId>,
     image_target_texture: ImageTargetTexture,
     query_modifiers: QueryDmaBufModifiers,
     framebuffer: Option<glow::Framebuffer>,
     texture: Option<glow::Texture>,
+    validated_format: Option<(u32, u64)>,
     /// The kernel driver of the GPU's render node (`amdgpu`, `nvidia`, ...).
     driver: Option<String>,
     /// The GPU's render node, which identifies it between recordings.
@@ -156,50 +194,103 @@ impl DmaBufImporter {
         all
     }
 
-    /// Reads one single-plane DMA-BUF into `out` as tightly packed RGBA,
-    /// starting with the GPU that read the last frame.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn read_rgba(
+    pub(super) fn preferred_format(&self) -> ReadbackPixelFormat {
+        if self.gpus[self.last].supports_bgra_read {
+            ReadbackPixelFormat::Bgra
+        } else {
+            ReadbackPixelFormat::Rgba
+        }
+    }
+
+    pub(super) fn release_current(&mut self) {
+        for gpu in &mut self.gpus {
+            gpu.release();
+        }
+    }
+
+    fn try_read_on_gpu(
         &mut self,
-        fd: RawFd,
-        fourcc: u32,
-        modifier: u64,
-        width: u32,
-        height: u32,
-        offset: u32,
-        stride: u32,
+        gpu: usize,
+        plane: DmaBufPlane,
+        region: ReadRegion,
         out: &mut [u8],
-    ) -> anyhow::Result<()> {
-        let exporter = dma_buf_exporter(fd);
+    ) -> anyhow::Result<ReadbackPixelFormat> {
+        let this_thread = std::thread::current().id();
+        for (index, other) in self.gpus.iter_mut().enumerate() {
+            if index != gpu && other.current_thread == Some(this_thread) {
+                other.release();
+            }
+        }
+        let format = self.gpus[gpu].read_region(plane, region, out)?;
+        if self.last != gpu || !self.remembered {
+            *LAST_IMPORT_NODE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = self.gpus[gpu].node.clone();
+            self.remembered = true;
+        }
+        self.last = gpu;
+        Ok(format)
+    }
+
+    pub(super) fn read_region(
+        &mut self,
+        plane: DmaBufPlane,
+        region: ReadRegion,
+        out: &mut [u8],
+    ) -> anyhow::Result<ReadbackPixelFormat> {
+        if self.gpus.len() == 1 {
+            if !self.supported(0, plane.fourcc).contains(&plane.modifier) {
+                bail!(
+                    "no GPU imports modifier {:#x} for {:#x}",
+                    plane.modifier,
+                    plane.fourcc
+                );
+            }
+            return self.try_read_on_gpu(0, plane, region, out);
+        }
+
+        let mut last_error = None;
+        let tried_fast = if self.remembered
+            && self
+                .supported(self.last, plane.fourcc)
+                .contains(&plane.modifier)
+        {
+            match self.try_read_on_gpu(self.last, plane, region, out) {
+                Ok(format) => return Ok(format),
+                Err(error) => {
+                    last_error = Some(error);
+                    Some(self.last)
+                }
+            }
+        } else {
+            None
+        };
+
+        let exporter = dma_buf_exporter(plane.fd);
         let drivers = self
             .gpus
             .iter()
             .map(|gpu| gpu.driver.as_deref())
             .collect::<Vec<_>>();
         let order = import_order(&drivers, exporter.as_deref(), self.last);
-        let mut last_error = None;
         for gpu in order {
-            if !self.supported(gpu, fourcc).contains(&modifier) {
+            if tried_fast == Some(gpu)
+                || !self.supported(gpu, plane.fourcc).contains(&plane.modifier)
+            {
                 continue;
             }
-            match self.gpus[gpu].read_rgba(fd, fourcc, modifier, width, height, offset, stride, out)
-            {
-                Ok(()) => {
-                    if self.last != gpu || !self.remembered {
-                        *LAST_IMPORT_NODE
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            self.gpus[gpu].node.clone();
-                        self.remembered = true;
-                    }
-                    self.last = gpu;
-                    return Ok(());
-                }
+            match self.try_read_on_gpu(gpu, plane, region, out) {
+                Ok(format) => return Ok(format),
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error
-            .unwrap_or_else(|| anyhow!("no GPU imports modifier {modifier:#x} for {fourcc:#x}")))
+        Err(last_error.unwrap_or_else(|| {
+            anyhow!(
+                "no GPU imports modifier {:#x} for {:#x}",
+                plane.modifier,
+                plane.fourcc
+            )
+        }))
     }
 }
 
@@ -311,10 +402,13 @@ impl GpuImporter {
             display,
             context,
             gl: None,
+            supports_bgra_read: false,
+            current_thread: None,
             image_target_texture,
             query_modifiers,
             framebuffer: None,
             texture: None,
+            validated_format: None,
             driver,
             node,
         };
@@ -324,9 +418,14 @@ impl GpuImporter {
     }
 
     fn make_current(&mut self) -> anyhow::Result<()> {
+        let this_thread = std::thread::current().id();
+        if self.current_thread == Some(this_thread) {
+            return Ok(());
+        }
         self.egl
             .make_current(self.display, None, None, Some(self.context))
             .context("make the EGL context current")?;
+        self.current_thread = Some(this_thread);
         if self.gl.is_none() {
             let egl = &self.egl;
             let gl = unsafe {
@@ -335,14 +434,23 @@ impl GpuImporter {
                         .map_or(std::ptr::null(), |f| f as *const c_void)
                 })
             };
+            self.supports_bgra_read = gl
+                .supported_extensions()
+                .contains("GL_EXT_read_format_bgra");
+            unsafe {
+                gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            }
             self.gl = Some(gl);
         }
         Ok(())
     }
 
     /// Lets another thread make the context current.
-    pub(super) fn release(&self) {
-        let _ = self.egl.make_current(self.display, None, None, None);
+    pub(super) fn release(&mut self) {
+        if self.current_thread == Some(std::thread::current().id()) {
+            let _ = self.egl.make_current(self.display, None, None, None);
+            self.current_thread = None;
+        }
     }
 
     /// The modifiers this GPU can import `fourcc` with and render to, so a
@@ -375,69 +483,83 @@ impl GpuImporter {
             .collect()
     }
 
-    /// Reads one single-plane DMA-BUF into `out` as tightly packed RGBA.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn read_rgba(
+    pub(super) fn read_region(
         &mut self,
-        fd: RawFd,
-        fourcc: u32,
-        modifier: u64,
-        width: u32,
-        height: u32,
-        offset: u32,
-        stride: u32,
+        plane: DmaBufPlane,
+        region: ReadRegion,
         out: &mut [u8],
-    ) -> anyhow::Result<()> {
-        let needed = width as usize * height as usize * 4;
-        if out.len() < needed {
+    ) -> anyhow::Result<ReadbackPixelFormat> {
+        if region.x.saturating_add(region.width) > plane.width
+            || region.y.saturating_add(region.height) > plane.height
+        {
             bail!(
-                "RGBA readback buffer holds {} bytes, needs {needed}",
-                out.len()
+                "readback region ({}, {}, {}x{}) exceeds DMA-BUF bounds ({}x{})",
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+                plane.width,
+                plane.height
             );
+        }
+        let needed = region.width as usize * region.height as usize * 4;
+        if out.len() < needed {
+            bail!("readback buffer holds {} bytes, needs {needed}", out.len());
         }
         self.make_current()?;
         let attributes = [
             egl::WIDTH as egl::Attrib,
-            width as egl::Attrib,
+            plane.width as egl::Attrib,
             egl::HEIGHT as egl::Attrib,
-            height as egl::Attrib,
+            plane.height as egl::Attrib,
             EGL_LINUX_DRM_FOURCC_EXT,
-            fourcc as egl::Attrib,
+            plane.fourcc as egl::Attrib,
             EGL_DMA_BUF_PLANE0_FD_EXT,
-            fd as egl::Attrib,
+            plane.fd as egl::Attrib,
             EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-            offset as egl::Attrib,
+            plane.offset as egl::Attrib,
             EGL_DMA_BUF_PLANE0_PITCH_EXT,
-            stride as egl::Attrib,
+            plane.stride as egl::Attrib,
             EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-            (modifier & 0xffff_ffff) as egl::Attrib,
+            (plane.modifier & 0xffff_ffff) as egl::Attrib,
             EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-            (modifier >> 32) as egl::Attrib,
+            (plane.modifier >> 32) as egl::Attrib,
             egl::ATTRIB_NONE,
         ];
-        let image = self
-            .egl
-            .create_image(
-                self.display,
-                unsafe { egl::Context::from_ptr(EGL_NO_CONTEXT) },
-                EGL_LINUX_DMA_BUF_EXT,
-                unsafe { egl::ClientBuffer::from_ptr(std::ptr::null_mut()) },
-                &attributes,
-            )
-            .context("import the DMA-BUF into EGL")?;
-        let result = self.read_image(&image, width, height, &mut out[..needed]);
+        let image = match self.egl.create_image(
+            self.display,
+            unsafe { egl::Context::from_ptr(EGL_NO_CONTEXT) },
+            EGL_LINUX_DMA_BUF_EXT,
+            unsafe { egl::ClientBuffer::from_ptr(std::ptr::null_mut()) },
+            &attributes,
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                self.release();
+                return Err(error).context("import the DMA-BUF into EGL");
+            }
+        };
+        let result = self.read_image(
+            &image,
+            (plane.fourcc, plane.modifier),
+            region,
+            &mut out[..needed],
+        );
         let _ = self.egl.destroy_image(self.display, image);
-        self.release();
+        if result.is_err() {
+            self.validated_format = None;
+            self.release();
+        }
         result
     }
 
     fn read_image(
         &mut self,
         image: &egl::Image,
-        width: u32,
-        height: u32,
+        format_key: (u32, u64),
+        region: ReadRegion,
         out: &mut [u8],
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ReadbackPixelFormat> {
         let gl = self.gl.as_ref().expect("GL loaded with the context");
         unsafe {
             let texture = match self.texture {
@@ -466,16 +588,37 @@ impl GpuImporter {
                 Some(texture),
                 0,
             );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                bail!("the imported DMA-BUF is not readable (framebuffer status {status:#x})");
+            if self.validated_format != Some(format_key) {
+                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    bail!("the imported DMA-BUF is not readable (framebuffer status {status:#x})");
+                }
+                self.validated_format = Some(format_key);
             }
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            if self.supports_bgra_read {
+                gl.read_pixels(
+                    region.x as i32,
+                    region.y as i32,
+                    region.width as i32,
+                    region.height as i32,
+                    GL_BGRA_EXT,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(out)),
+                );
+                let error = gl.get_error();
+                if error == glow::NO_ERROR {
+                    return Ok(ReadbackPixelFormat::Bgra);
+                }
+                if error != glow::INVALID_OPERATION {
+                    bail!("reading the imported DMA-BUF failed (GL error {error:#x})");
+                }
+                self.supports_bgra_read = false;
+            }
             gl.read_pixels(
-                0,
-                0,
-                width as i32,
-                height as i32,
+                region.x as i32,
+                region.y as i32,
+                region.width as i32,
+                region.height as i32,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
                 glow::PixelPackData::Slice(Some(out)),
@@ -485,7 +628,7 @@ impl GpuImporter {
                 bail!("reading the imported DMA-BUF failed (GL error {error:#x})");
             }
         }
-        Ok(())
+        Ok(ReadbackPixelFormat::Rgba)
     }
 }
 
@@ -600,5 +743,323 @@ mod tests {
         let same = [Some("nvidia"), Some("nvidia"), Some("nvidia")];
         assert_eq!(import_order(&same, Some("nvidia-drm"), 2), vec![2, 0, 1]);
         assert!(import_order(&[], None, 0).is_empty());
+    }
+
+    fn upload_test_texture(
+        gpu: &mut GpuImporter,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> glow::Texture {
+        gpu.make_current().expect("make EGL current");
+        let gl = gpu.gl.as_ref().expect("GL loaded");
+        unsafe {
+            let texture = gl.create_texture().expect("create texture");
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(rgba)),
+            );
+            let framebuffer = match gpu.framebuffer {
+                Some(fb) => fb,
+                None => {
+                    let fb = gl.create_framebuffer().expect("create framebuffer");
+                    gpu.framebuffer = Some(fb);
+                    fb
+                }
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            assert_eq!(
+                gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                glow::FRAMEBUFFER_COMPLETE
+            );
+            texture
+        }
+    }
+
+    #[test]
+    fn bgra_and_cropped_readback_match_full_rgba_readback() {
+        let Ok(mut importer) = DmaBufImporter::new() else {
+            eprintln!("no EGL DMA-BUF GPU available, skipping GPU test");
+            return;
+        };
+        let (width, height) = (320u32, 180u32);
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let i = (y * width as usize + x) * 4;
+                rgba[i] = ((x * 7 + y * 3) & 0xff) as u8;
+                rgba[i + 1] = ((x * 11 + y * 5) & 0xff) as u8;
+                rgba[i + 2] = ((x * 13 + y * 17) & 0xff) as u8;
+                rgba[i + 3] = 255;
+            }
+        }
+
+        let gpu = &mut importer.gpus[importer.last];
+        let tex = upload_test_texture(gpu, width, height, &rgba);
+        let (cx, cy, cw, ch) = (37u32, 29u32, 128u32, 72u32);
+
+        let mut full_rgba = vec![0u8; rgba.len()];
+        let mut cropped_bgra = vec![0u8; cw as usize * ch as usize * 4];
+        let supports_bgra = gpu.supports_bgra_read;
+        unsafe {
+            let gl = gpu.gl.as_ref().unwrap();
+            gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut full_rgba)),
+            );
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+            if supports_bgra {
+                gl.read_pixels(
+                    cx as i32,
+                    cy as i32,
+                    cw as i32,
+                    ch as i32,
+                    GL_BGRA_EXT,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut cropped_bgra)),
+                );
+                assert_eq!(gl.get_error(), glow::NO_ERROR);
+            }
+            gl.delete_texture(tex);
+        }
+
+        assert_eq!(full_rgba, rgba);
+        if supports_bgra {
+            for y in 0..ch as usize {
+                for x in 0..cw as usize {
+                    let src = ((cy as usize + y) * width as usize + (cx as usize + x)) * 4;
+                    let dst = (y * cw as usize + x) * 4;
+                    assert_eq!(
+                        cropped_bgra[dst],
+                        full_rgba[src + 2],
+                        "B mismatch at {x},{y}"
+                    );
+                    assert_eq!(
+                        cropped_bgra[dst + 1],
+                        full_rgba[src + 1],
+                        "G mismatch at {x},{y}"
+                    );
+                    assert_eq!(
+                        cropped_bgra[dst + 2],
+                        full_rgba[src],
+                        "R mismatch at {x},{y}"
+                    );
+                }
+            }
+        }
+
+        importer.release_current();
+        let handle = std::thread::spawn(move || {
+            let gpu = &mut importer.gpus[importer.last];
+            gpu.make_current().expect("rebind on worker thread");
+            gpu.make_current().expect("persistent context no-op");
+            importer.release_current();
+        });
+        handle.join().expect("worker thread joined");
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_dmabuf_readback_pipeline() {
+        use super::super::linux::prepare_pipewire_frame;
+        use cap_media_info::VideoInfo;
+        use std::time::Instant;
+
+        let mut importer = DmaBufImporter::new().expect("EGL GPU");
+        let supports_bgra = importer.gpus[importer.last].supports_bgra_read;
+        println!(
+            "EGL GPU driver={:?} node={:?} supports_bgra_read={supports_bgra}",
+            importer.gpus[importer.last].driver, importer.gpus[importer.last].node
+        );
+        assert!(supports_bgra, "expected GL_EXT_read_format_bgra on GPU");
+
+        let cases = [
+            (
+                "4K native (3840x2160 -> 3840x2160)",
+                3840u32,
+                2160u32,
+                0u32,
+                0u32,
+                3840u32,
+                2160u32,
+                3840u32,
+                2160u32,
+            ),
+            (
+                "4K -> 1080p (3840x2160 -> 1920x1080)",
+                3840,
+                2160,
+                0,
+                0,
+                3840,
+                2160,
+                1920,
+                1080,
+            ),
+            (
+                "1440p -> 1080p (2560x1440 -> 1920x1080)",
+                2560,
+                1440,
+                0,
+                0,
+                2560,
+                1440,
+                1920,
+                1080,
+            ),
+            (
+                "4K crop 720p (3840x2160 crop 1280x720)",
+                3840,
+                2160,
+                640,
+                360,
+                1280,
+                720,
+                1280,
+                720,
+            ),
+        ];
+
+        for (label, sw, sh, cx, cy, cw, ch, ow, oh) in cases {
+            let rgba = vec![128u8; sw as usize * sh as usize * 4];
+            let gpu = &mut importer.gpus[importer.last];
+            let tex = upload_test_texture(gpu, sw, sh, &rgba);
+            gpu.release();
+
+            let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, ow, oh, 60);
+            let mut before_scaler = None;
+            let mut after_scaler = None;
+            let mut scratch = vec![0u8; sw as usize * sh as usize * 4];
+            let iters = 60usize;
+
+            let mut run_before = |gpu: &mut GpuImporter| {
+                gpu.make_current().unwrap();
+                unsafe {
+                    let gl = gpu.gl.as_ref().unwrap();
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, gpu.framebuffer);
+                    let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                    assert_eq!(status, glow::FRAMEBUFFER_COMPLETE);
+                    gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                    gl.read_pixels(
+                        0,
+                        0,
+                        sw as i32,
+                        sh as i32,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut scratch)),
+                    );
+                    assert_eq!(gl.get_error(), glow::NO_ERROR);
+                }
+                gpu.release();
+
+                let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, cw, ch);
+                let target_stride = frame.stride(0);
+                let row_bytes = cw as usize * 4;
+                for y in 0..ch as usize {
+                    let source = ((cy as usize + y) * sw as usize + cx as usize) * 4;
+                    frame.data_mut(0)[y * target_stride..y * target_stride + row_bytes]
+                        .copy_from_slice(&scratch[source..source + row_bytes]);
+                }
+                std::hint::black_box(
+                    prepare_pipewire_frame(frame, &mut before_scaler, output).unwrap(),
+                );
+            };
+
+            let mut run_after = |gpu: &mut GpuImporter| {
+                gpu.make_current().unwrap();
+                let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, cw, ch);
+                let row_bytes = cw as usize * 4;
+                let packed_bytes = ch as usize * row_bytes;
+                assert_eq!(frame.stride(0), row_bytes);
+                unsafe {
+                    let gl = gpu.gl.as_ref().unwrap();
+                    gl.read_pixels(
+                        cx as i32,
+                        cy as i32,
+                        cw as i32,
+                        ch as i32,
+                        GL_BGRA_EXT,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut frame.data_mut(0)[..packed_bytes])),
+                    );
+                    assert_eq!(gl.get_error(), glow::NO_ERROR);
+                }
+                std::hint::black_box(
+                    prepare_pipewire_frame(frame, &mut after_scaler, output).unwrap(),
+                );
+            };
+
+            let gpu = &mut importer.gpus[importer.last];
+            for _ in 0..5 {
+                run_before(gpu);
+                run_after(gpu);
+            }
+            gpu.release();
+
+            let mut before_ms = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t = Instant::now();
+                run_before(gpu);
+                before_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            gpu.release();
+
+            let mut after_ms = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t = Instant::now();
+                run_after(gpu);
+                after_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+
+            before_ms.sort_by(f64::total_cmp);
+            after_ms.sort_by(f64::total_cmp);
+            let b_med = before_ms[iters / 2];
+            let b_p95 = before_ms[(iters * 95) / 100];
+            let a_med = after_ms[iters / 2];
+            let a_p95 = after_ms[(iters * 95) / 100];
+            println!(
+                "{label}: before p50={b_med:.2}ms p95={b_p95:.2}ms | after p50={a_med:.2}ms p95={a_p95:.2}ms | speedup={:.2}x (p95 {:.2}x)",
+                b_med / a_med,
+                b_p95 / a_p95
+            );
+
+            gpu.make_current().unwrap();
+            unsafe {
+                gpu.gl.as_ref().unwrap().delete_texture(tex);
+            }
+            gpu.release();
+        }
     }
 }

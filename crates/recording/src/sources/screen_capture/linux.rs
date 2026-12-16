@@ -1451,6 +1451,9 @@ fn capture_pipewire_node(
         })
         .process(|stream, state| {
             if state.stop_requested.load(Ordering::Relaxed) {
+                if let Some(importer) = state.importer.as_mut() {
+                    importer.release_current();
+                }
                 return;
             }
 
@@ -2183,7 +2186,7 @@ fn fit_pipewire_frame(
     Ok(placed)
 }
 
-fn prepare_pipewire_frame(
+pub(super) fn prepare_pipewire_frame(
     frame: ffmpeg::frame::Video,
     scaler: &mut Option<FrameScaler>,
     output: VideoInfo,
@@ -2379,7 +2382,8 @@ fn frame_from_pipewire_data(
     Ok(Some(frame))
 }
 
-/// A frame with a GPU-tiled modifier, read back through EGL as RGBA.
+/// A frame with a GPU-tiled modifier, read back through EGL directly into
+/// the cropped target frame (as BGRZ when `GL_EXT_read_format_bgra` is supported).
 fn imported_pipewire_frame(
     data: &spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
@@ -2407,29 +2411,54 @@ fn imported_pipewire_frame(
     }
     let stride = u32::try_from(data.chunk().stride())
         .map_err(|_| anyhow!("PipeWire screen capture frame used a negative stride"))?;
-    scratch.resize(width * height * 4, 0);
-    importer.read_rgba(
-        data.fd(),
-        fourcc,
-        format.modifier(),
-        size.width,
-        size.height,
-        data.chunk().offset(),
-        stride,
-        scratch,
-    )?;
     let (crop_x, crop_y, crop_width, crop_height) = pipewire_crop(width, height, crop_bounds)?;
+    let plane = linux_dmabuf_import::DmaBufPlane {
+        fd: data.fd(),
+        fourcc,
+        modifier: format.modifier(),
+        width: size.width,
+        height: size.height,
+        offset: data.chunk().offset(),
+        stride,
+    };
+    let region = linux_dmabuf_import::ReadRegion {
+        x: crop_x as u32,
+        y: crop_y as u32,
+        width: crop_width as u32,
+        height: crop_height as u32,
+    };
+    let row_bytes = crop_width * 4;
+    let packed_bytes = crop_height * row_bytes;
+    let preferred = importer.preferred_format();
     let mut frame = ffmpeg::frame::Video::new(
-        ffmpeg::format::Pixel::RGBA,
+        preferred.ffmpeg_pixel(),
         crop_width as u32,
         crop_height as u32,
     );
     let target_stride = frame.stride(0);
-    let row_bytes = crop_width * 4;
-    for y in 0..crop_height {
-        let source = ((crop_y + y) * width + crop_x) * 4;
-        frame.data_mut(0)[y * target_stride..y * target_stride + row_bytes]
-            .copy_from_slice(&scratch[source..source + row_bytes]);
+    let actual = if target_stride == row_bytes {
+        importer.read_region(plane, region, &mut frame.data_mut(0)[..packed_bytes])?
+    } else {
+        scratch.resize(packed_bytes, 0);
+        let actual = importer.read_region(plane, region, scratch)?;
+        for y in 0..crop_height {
+            let source = y * row_bytes;
+            frame.data_mut(0)[y * target_stride..y * target_stride + row_bytes]
+                .copy_from_slice(&scratch[source..source + row_bytes]);
+        }
+        actual
+    };
+    if actual != preferred {
+        let mut retagged =
+            ffmpeg::frame::Video::new(actual.ffmpeg_pixel(), crop_width as u32, crop_height as u32);
+        let dst_stride = retagged.stride(0);
+        for y in 0..crop_height {
+            let src = y * target_stride;
+            let dst = y * dst_stride;
+            retagged.data_mut(0)[dst..dst + row_bytes]
+                .copy_from_slice(&frame.data(0)[src..src + row_bytes]);
+        }
+        frame = retagged;
     }
     Ok(Some(frame))
 }

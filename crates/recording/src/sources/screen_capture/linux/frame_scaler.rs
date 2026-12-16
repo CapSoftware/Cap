@@ -7,7 +7,7 @@ use ffmpeg::frame::Video;
 // encode. This scaler never calls the encoder BT.709 kernel. Exact 2× is a
 // 2×2 average and exact 4:3 (2560×1440 → 1920×1080) is an area box. Every
 // other ratio, and any format conversion, stays on swscale bilinear.
-pub(super) struct FrameScaler {
+pub(in crate::sources::screen_capture) struct FrameScaler {
     source_format: Pixel,
     source_width: u32,
     source_height: u32,
