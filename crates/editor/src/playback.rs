@@ -12,7 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc as std_mpsc,
     },
@@ -301,6 +301,10 @@ impl<K: PartialEq, T> BackgroundRebuild<K, T> {
             wanted: None,
             in_flight: None,
         }
+    }
+
+    fn is_pending(&self) -> bool {
+        self.wanted.is_some() || self.in_flight.is_some()
     }
 
     /// Asks for `key`, replacing any key still waiting for its turn.
@@ -832,8 +836,15 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption), true)
-            .await
+        self.start_inner(
+            fps,
+            resolution_base,
+            None,
+            Some(adoption),
+            true,
+            Weak::new(),
+        )
+        .await
     }
 
     pub async fn start_with_diagnostics(
@@ -842,7 +853,7 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None, true)
+        self.start_inner(fps, resolution_base, resource, None, true, Weak::new())
             .await
     }
 
@@ -853,6 +864,7 @@ impl Playback {
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
         audio_enabled: bool,
+        editor: Weak<crate::EditorInstance>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1480,6 +1492,15 @@ impl Playback {
             // Once playback runs, a cursor change is rebuilt off this thread
             // and swapped in when it is ready, so frames keep coming.
             let mut cursor_rebuild = BackgroundRebuild::new();
+            let mut music_rebuild = BackgroundRebuild::new();
+            let mut music_revision = 0u64;
+            let refresh_music = audio_enabled && editor.strong_count() > 0;
+            if refresh_music
+                && crate::music_track_ranges(&sounds_project)
+                    != crate::music_track_ranges(&cached_project)
+            {
+                music_rebuild.request(music_revision);
+            }
             let cursor_timeline_sources = || -> CursorTimelineSources {
                 self.segment_medias
                     .iter()
@@ -1820,9 +1841,30 @@ impl Playback {
                     continue;
                 }
 
+                if let Some(music) = music_rebuild.poll(|_, done| {
+                    if let Some(editor) = editor.upgrade() {
+                        let project = Arc::clone(&cached_project);
+                        runtime.spawn(async move {
+                            let tracks = editor.load_music_tracks_for((*project).clone()).await;
+                            let _ = done.send(tracks);
+                        });
+                    }
+                }) && !music_rebuild.is_pending()
+                {
+                    self.music = music;
+                    built_audio.sounds_stale = true;
+                }
+
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
                     let audio_changed = built_audio.changed_by(&next_project);
+                    if refresh_music
+                        && crate::music_track_ranges(&cached_project)
+                            != crate::music_track_ranges(&next_project)
+                    {
+                        music_revision += 1;
+                        music_rebuild.request(music_revision);
+                    }
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
@@ -1833,7 +1875,11 @@ impl Playback {
                     );
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if audio_enabled && adopted.is_none() && audio_changed {
+                    if audio_enabled
+                        && adopted.is_none()
+                        && audio_changed
+                        && !music_rebuild.is_pending()
+                    {
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {
@@ -2671,12 +2717,14 @@ mod tests {
         // built next. The one in between never is.
         builds.borrow()[0].send("one").unwrap();
         assert_eq!(rebuild.poll(start), Some("one"));
+        assert!(rebuild.is_pending());
         assert_eq!(*started.borrow(), [1, 3]);
         // Asking again for the value being built queues nothing.
         rebuild.request(4);
         rebuild.request(3);
         builds.borrow()[1].send("three").unwrap();
         assert_eq!(rebuild.poll(start), Some("three"));
+        assert!(!rebuild.is_pending());
         assert_eq!(rebuild.poll(start), None);
 
         // A build that died is forgotten, and the next request starts.

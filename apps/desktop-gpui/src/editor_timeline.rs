@@ -896,6 +896,48 @@ pub enum WaveformTrack {
     Imported,
 }
 
+pub fn imported_waveform_project(
+    project: &ProjectConfiguration,
+) -> std::borrow::Cow<'_, ProjectConfiguration> {
+    let mut preview = std::borrow::Cow::Borrowed(project);
+    let Some(timeline) = &project.timeline else {
+        return preview;
+    };
+    if timeline
+        .audio_segments
+        .iter()
+        .all(|segment| segment.enabled)
+    {
+        return preview;
+    }
+    let audible = cap_editor::music_track_ranges(project);
+    let rate = f64::from(cap_audio::AudioData::SAMPLE_RATE);
+    for (index, segment) in timeline.audio_segments.iter().enumerate() {
+        if segment.enabled || gain_to_scale(segment.volume_db.into()) <= 0. {
+            continue;
+        }
+        let Some(windows) = audible.get(segment.path.as_str()) else {
+            continue;
+        };
+        let (Some(&(first, _)), Some(&(_, last))) = (windows.first(), windows.last()) else {
+            continue;
+        };
+        let trim = segment.trim_start.max(0.);
+        let start = trim.max(first as f64 / rate);
+        let end = (trim + segment.end - segment.start).min(last as f64 / rate);
+        if end > start
+            && let Some(timeline) = &mut preview.to_mut().timeline
+        {
+            let clip = &mut timeline.audio_segments[index];
+            clip.enabled = true;
+            clip.trim_start = start;
+            clip.start = 0.;
+            clip.end = end - start;
+        }
+    }
+    preview
+}
+
 /// An imported audio file's 10 Hz peak table, built from the samples playback
 /// already decoded. `peaks[0]` starts at source frame `source_start`, and the
 /// table is good for the 48 kHz frame range `source_start..source_end`, the
@@ -914,6 +956,18 @@ impl ImportedWaveform {
             source_start: audio.source_start_sample(),
             source_end: audio.covered_source_end_sample(),
         }
+    }
+
+    fn at_trim(windows: &[Self], trim_start: f64, duration: f64) -> Option<&Self> {
+        let frame =
+            (trim_start.max(0.) * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize;
+        let index = windows.partition_point(|window| window.source_end <= frame);
+        let end = frame.saturating_add(
+            (duration * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize,
+        );
+        windows
+            .get(index)
+            .filter(|window| window.source_start < end)
     }
 
     pub fn covers(&self, (start, end): (usize, usize)) -> bool {
@@ -1488,7 +1542,7 @@ pub struct TimelineModel {
     pub mic_waveforms: Vec<Arc<Vec<f32>>>,
     pub system_waveforms: Vec<Arc<Vec<f32>>>,
     /// Imported audio peak tables, keyed by the segment's config `path`.
-    pub imported_waveforms: Arc<HashMap<String, ImportedWaveform>>,
+    pub imported_waveforms: Arc<HashMap<String, Vec<ImportedWaveform>>>,
     pub waveform_paths: Arc<WaveformPaths>,
     /// The span a live ghost trim is removing, in output time. Drawn as a gap
     /// with a red duration badge, the way Blip's ghost resize marks the cut.
@@ -4013,6 +4067,9 @@ fn render_imported_waveform(
     let Some(waveform) = model
         .imported_waveforms
         .get(path.as_ref())
+        .and_then(|windows| {
+            ImportedWaveform::at_trim(windows, trim_start, segment.end - segment.start)
+        })
         .filter(|waveform| scale > 0. && !waveform.peaks.is_empty())
     else {
         return div().into_any_element();
@@ -6642,6 +6699,56 @@ mod tests {
         let trimmed = waveform.source_origin(5.);
         assert!(waveform_amplitude(&waveform.peaks, Some(trimmed + 0.5)) > 0.8);
         assert_eq!(waveform_amplitude(&waveform.peaks, Some(trimmed + 1.5)), 0.);
+    }
+
+    #[test]
+    fn disabled_waveform_in_a_gap_does_not_change_playback_ranges() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [], "zoomSegments": [],
+                "audioSegments": [
+                    {"path":"music", "start":0, "end":1},
+                    {"path":"music", "start":1, "end":2, "trimStart":5, "enabled":false},
+                    {"path":"music", "start":2, "end":3, "trimStart":10},
+                    {"path":"other", "start":3, "end":4, "enabled":false}
+                ]
+            }
+        }))
+        .unwrap();
+        let preview = imported_waveform_project(&project);
+        let ranges = cap_editor::music_track_ranges(&preview);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges["music"].len(), 3);
+        assert_eq!(cap_editor::music_track_ranges(&project)["music"].len(), 2);
+    }
+
+    #[test]
+    fn disjoint_waveforms_select_the_trimmed_window_and_skip_gaps() {
+        let windows = [0, 5].map(|second| ImportedWaveform {
+            peaks: Arc::new(vec![-3.; 10]),
+            source_start: second * AUDIO_SAMPLE_RATE,
+            source_end: (second + 1) * AUDIO_SAMPLE_RATE,
+        });
+        assert!(ImportedWaveform::at_trim(&windows, 1., 0.5).is_none());
+        assert!(ImportedWaveform::at_trim(&windows, 4.5, 0.5).is_none());
+        assert_eq!(
+            ImportedWaveform::at_trim(&windows, 4.5, 1.)
+                .unwrap()
+                .source_origin(4.5),
+            -0.5
+        );
+        assert_eq!(
+            ImportedWaveform::at_trim(&windows, 5., 0.5)
+                .unwrap()
+                .source_origin(5.),
+            0.
+        );
+        assert_eq!(
+            ImportedWaveform::at_trim(&windows, 5.25, 0.5)
+                .unwrap()
+                .source_origin(5.25),
+            0.25
+        );
     }
 
     #[test]

@@ -151,11 +151,9 @@ impl AudioData {
                     else {
                         return Self::decode(path, range, false);
                     };
-                    let position = ((timestamp.saturating_sub(stream_start_time)) as f64
-                        * stream_time_base
-                        * AudioData::SAMPLE_RATE as f64)
-                        .round()
-                        .max(0.0) as usize;
+                    let elapsed = timestamp.saturating_sub(stream_start_time).max(0) as f64
+                        * stream_time_base;
+                    let position = align_resampler_after_seek(&mut resampler, elapsed)?;
                     if position > source_start_sample {
                         return Self::decode(path, range, false);
                     }
@@ -438,6 +436,31 @@ impl ResamplerOutput {
             .map(|bytes| unsafe { cast_bytes_to_f32_slice(bytes) })
             .ok_or_else(|| "Resampled frame data shorter than expected".to_string())
     }
+}
+
+fn align_resampler_after_seek(
+    resampler: &mut resampling::Context,
+    elapsed: f64,
+) -> Result<usize, String> {
+    let rate = resampler.input().rate;
+    let input_frame = (elapsed * f64::from(rate)).round() as usize;
+    if rate == AudioData::SAMPLE_RATE {
+        return Ok(input_frame);
+    }
+
+    // Seeking resets swresample's fractional phase. Start at the preceding
+    // common sample boundary, padding only the part discarded by preroll.
+    let ratio = ffmpeg::Rational(rate as i32, AudioData::SAMPLE_RATE as i32).reduce();
+    let period = ratio.numerator() as usize;
+    let padding = input_frame % period;
+    if padding != 0 {
+        let result =
+            unsafe { ffmpeg::ffi::swr_inject_silence(resampler.as_mut_ptr(), padding as i32) };
+        if result < 0 {
+            return Err(format!("Align Resampler / {}", ffmpeg::Error::from(result)));
+        }
+    }
+    Ok((input_frame / period).saturating_mul(ratio.denominator() as usize))
 }
 
 fn run_resampler(
@@ -1003,6 +1026,24 @@ mod tests {
         assert!(range.covers_source_range(start, end));
         assert!(!range.covers_source_range(start.saturating_sub(1), end));
         assert!(!range.covers_source_range(start, end.saturating_add(1)));
+    }
+
+    #[test]
+    fn fractional_resampling_after_seek_matches_continuous_decode() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fractional.wav");
+        write_pcm_wav(&path, 44_100, 44_100 * 6, &[0]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for (index, sample) in bytes[44..].chunks_exact_mut(2).enumerate() {
+            sample.copy_from_slice(&(index as i16).wrapping_mul(137).to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let full = AudioData::from_file(&path).unwrap();
+        let start = 4 * AudioData::SAMPLE_RATE as usize + 137;
+        let end = start + 48_000;
+        let range = AudioData::from_file_range(&path, start, end).unwrap();
+        assert_eq!(range.samples(), &full.samples()[start..end]);
     }
 
     #[test]
