@@ -483,8 +483,8 @@ fn bubble_preview_dims(
     (smallest..=4)
         .rev()
         .find(|divisor| {
-            width % divisor == 0
-                && height % divisor == 0
+            width.is_multiple_of(*divisor)
+                && height.is_multiple_of(*divisor)
                 && width / divisor >= target.0
                 && height / divisor >= target.1
         })
@@ -1735,12 +1735,14 @@ pub(crate) fn camera_preview_image(
     {
         frame
     } else {
-        let filter =
-            if width < source_width && source_width % width == 0 && source_height % height == 0 {
-                ffmpeg::software::scaling::Flags::AREA
-            } else {
-                ffmpeg::software::scaling::Flags::BILINEAR
-            };
+        let filter = if width < source_width
+            && source_width.is_multiple_of(width)
+            && source_height.is_multiple_of(height)
+        {
+            ffmpeg::software::scaling::Flags::AREA
+        } else {
+            ffmpeg::software::scaling::Flags::BILINEAR
+        };
         let definition = scaler.as_ref().map(|context| context.input());
         let output = scaler.as_ref().map(|context| context.output());
         if definition.is_none_or(|input| {
