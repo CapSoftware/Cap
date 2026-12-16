@@ -115,7 +115,7 @@ describe("over stdio", () => {
 		expect(tools).toHaveLength(15);
 		expect(client.getServerVersion()).toMatchObject({
 			name: "cap-infra",
-			version: "0.2.0",
+			version: "0.3.0",
 		});
 	});
 

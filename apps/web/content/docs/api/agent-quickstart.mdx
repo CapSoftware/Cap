@@ -1,0 +1,125 @@
+---
+title: "Agent Quickstart"
+summary: "From a secret key to a playing video in one command, then into an app, for people and coding agents"
+tags: "API, Agents, Quickstart, MCP"
+---
+
+This page gets a video playing on Cap Infra in one command, then shows the three ways to keep going: a starter app, the MCP server and the REST API. A coding agent can follow it from top to bottom with no one watching once a secret key is in place.
+
+## 1. Get a secret key
+
+Every call needs an app's secret key, which starts with `csk_`. A person creates it once:
+
+1. Open [cap.so/dashboard/infra](/dashboard/infra) and create an app: a test key to try it free, a live key for production.
+2. Put the secret key in the project's environment file as `CAP_SECRET_KEY`, and check that the file is ignored by git.
+
+An agent that can run the `cap` CLI signed in with the full profile can create the app itself with `cap developers create "My app" --yes`, which prints the keys once. Write the secret key straight into the environment file.
+
+The secret key stays on servers and in environment files. Never paste it into a chat, print it, or put it in browser code.
+
+## 2. Play a video in one command
+
+```bash
+set -a; source .env; set +a
+npx -y @cap.so/infra-mcp quickstart --json
+```
+
+The first line exports the variables in `.env` to the shell without printing them. Use the name of the file the key is in, or skip that line when `CAP_SECRET_KEY` is already exported.
+
+It needs Node 20 or newer. It reads `CAP_SECRET_KEY` from the environment, uploads a short sample clip, waits until the video is ready and prints one JSON object on stdout:
+
+```json
+{
+  "videoId": "abc123def456",
+  "status": "ready",
+  "name": "Cap Infra quickstart",
+  "shareUrl": "https://cap.so/dev/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G",
+  "embedUrl": "https://cap.so/dev/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/embed",
+  "hlsUrl": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/master.m3u8",
+  "mp4Url": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/video.mp4",
+  "posterUrl": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/poster.jpg",
+  "width": 1200,
+  "height": 630,
+  "embedHtml": "<iframe src=\"https://cap.so/dev/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/embed\" ...></iframe>",
+  "readySeconds": 6.5,
+  "deleteCommand": "curl -X DELETE https://cap.so/api/developer/v1/videos/abc123def456 -H \"Authorization: Bearer $CAP_SECRET_KEY\"",
+  "next": { "docs": "...", "template": "...", "mcp": "npx -y @cap.so/infra-mcp" }
+}
+```
+
+- `shareUrl` is a page that plays the video. Open it, or hand it to the person.
+- `embedHtml` is an iframe that plays it on any page.
+- `readySeconds` is the time from starting the command to a ready video. A short clip is usually ready in under 10 seconds.
+- On failure the object has an `error` with `code`, `message` and `hint`, plus `videoId` when a video was created and `addCreditAt` when the app needs credit. The exit code is not `0`. With `--json` every failure, including a missing key, comes back this way, and the command never asks for input.
+
+Use your own video by passing a file or a public https link to a video file:
+
+```bash
+npx -y @cap.so/infra-mcp quickstart ./demo.mp4 --json
+npx -y @cap.so/infra-mcp quickstart https://example.com/demo.mp4 --name "Demo" --json
+```
+
+Without `--json` it prints the same links for a person to read, and asks for the key when `CAP_SECRET_KEY` is not set.
+
+## 3. Build it into an app
+
+Start from the Next.js starter. It uploads from the browser, shows progress while the video processes, plays it in the Cap player with captions, and handles the `video.ready` webhook:
+
+```bash
+npx create-next-app@latest my-video-app --example https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs
+cd my-video-app
+cp .env.example .env.local
+npm run dev
+```
+
+Put the secret key in `.env.local` as `CAP_SECRET_KEY` before `npm run dev`. The [starter's README](https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs) explains each file and has a Deploy with Vercel button.
+
+For another framework or language, [Get Started](/docs/api/get-started) has the same flow with Node, Python and plain browser code, and [openapi.json](/openapi.json) has every path and field.
+
+## 4. Give the agent tools
+
+The MCP server lets an agent upload, wait for, transcribe, list and delete videos with tools instead of code.
+
+Local, over stdio. It uploads a file from disk in one call:
+
+```bash
+claude mcp add cap-infra --env CAP_SECRET_KEY="$CAP_SECRET_KEY" -- npx -y @cap.so/infra-mcp
+```
+
+Hosted, over Streamable HTTP, with nothing to install:
+
+```bash
+claude mcp add --transport http cap-infra https://cap.so/api/developer/mcp --header "Authorization: Bearer $CAP_SECRET_KEY"
+```
+
+Cursor, in `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "cap-infra": {
+      "command": "npx",
+      "args": ["-y", "@cap.so/infra-mcp"],
+      "env": { "CAP_SECRET_KEY": "${env:CAP_SECRET_KEY}" }
+    }
+  }
+}
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.cap-infra]
+url = "https://cap.so/api/developer/mcp"
+bearer_token_env_var = "CAP_SECRET_KEY"
+```
+
+The tools and their behaviour are in [Use with agents (MCP)](/docs/api/get-started#10-use-with-agents-mcp) and the [package README](https://www.npmjs.com/package/@cap.so/infra-mcp).
+
+## 5. Clean up
+
+Run the `deleteCommand` from the result, or call [Delete Video](/docs/api/rest-api#delete-video), to remove a test video and stop its storage charge.
+
+## What it costs
+
+Uploading and encoding are free. Stored video, delivered minutes and transcripts are paid from the app's credit. [Billing](/docs/api/billing) has the prices, and a `402` from any call means the app needs credit, which only a signed-in person can add in the console.

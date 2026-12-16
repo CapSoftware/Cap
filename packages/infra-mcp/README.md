@@ -4,6 +4,27 @@ An MCP server for [Cap Infra](https://cap.so/docs/api/rest-api), the video and s
 
 It runs over stdio, needs Node 20 or newer and one environment variable, and talks only to the documented REST API. It does not need Cap Desktop or a Cap login.
 
+## Quickstart
+
+Upload a video and get a player link back in one command:
+
+```bash
+npx -y @cap.so/infra-mcp quickstart
+```
+
+It asks for your secret key, or reads it from `CAP_SECRET_KEY`. Get one in the [console](https://cap.so/dashboard/infra): a test key to try it free, a live key for production. With no arguments it uploads a short sample clip. Pass a file or an https link to a video file to use your own:
+
+```bash
+CAP_SECRET_KEY=csk_... npx -y @cap.so/infra-mcp quickstart ./demo.mp4
+CAP_SECRET_KEY=csk_... npx -y @cap.so/infra-mcp quickstart https://example.com/demo.mp4 --json
+```
+
+It waits until the video is ready, then prints the share link, an iframe embed snippet, the HLS, MP4 and poster links, and a command that deletes the video. `--json` prints one JSON object on stdout and nothing else, for scripts and agents. `--name` names the video.
+
+To build it into an app, start from the [Next.js starter](https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs).
+
+## The MCP server
+
 Cap Infra also has a [hosted MCP server](https://cap.so/docs/api/get-started#10-use-with-agents-mcp) that needs no install. Use this one when the agent should upload a file from your disk in one call.
 
 ## Install
@@ -12,7 +33,7 @@ Cap Infra also has a [hosted MCP server](https://cap.so/docs/api/get-started#10-
 npx -y @cap.so/infra-mcp
 ```
 
-The package is one self-contained file with no dependencies.
+The server is one self-contained file with no dependencies. The package also carries the quickstart's sample clip.
 
 ## Configure
 
