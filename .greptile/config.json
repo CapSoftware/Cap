@@ -24,7 +24,6 @@
 				"apps/chrome-extension/src/welcome/styles.css",
 				"apps/desktop-gpui/README.md",
 				"apps/desktop-gpui/locales/*.toml",
-				"apps/desktop-gpui/meeting-platform/src/resample.rs",
 				"apps/desktop-gpui/src/doodle.rs",
 				"apps/desktop-gpui/src/editor_color.rs",
 				"apps/desktop-gpui/src/editor_crop.rs",
@@ -65,10 +64,7 @@
 				"apps/web/components/paper-state/*.module.css",
 				"apps/web/components/ui/*.tsx",
 				"apps/web/content/blog/*.mdx",
-				"apps/web/content/changelog/*/*.mdx",
 				"apps/web/content/guides/*.mdx",
-				"crates/project/src/animated_gradient.rs",
-				"crates/project/src/audio_visuals.rs",
 				"crates/project/src/auto_zoom.rs",
 				"crates/project/src/caption_timing.rs",
 				"crates/project/src/caption_timing/*_tests.rs",
@@ -82,7 +78,6 @@
 				"crates/project/src/input_sounds.rs",
 				"crates/project/src/input_sounds/tests.rs",
 				"crates/project/src/keyboard/*_tests.rs",
-				"crates/project/src/shapes.rs",
 				"docs/recording-reliability.md",
 				"packages/ui/src/components/*.tsx",
 				"packages/ui/src/components/icons/*.tsx",
@@ -116,7 +111,12 @@
 				"apps/web/content/changelog/*/*password*",
 				"apps/web/content/changelog/*/*private-*",
 				"apps/web/content/changelog/*/*permission*",
-				"apps/web/content/changelog/*/*billing*"
+				"apps/web/content/changelog/*/*billing*",
+				"crates/project/src/animated_gradient.rs",
+				"crates/project/src/audio_visuals.rs",
+				"crates/project/src/shapes.rs",
+				"apps/web/content/changelog/**",
+				"apps/desktop-gpui/meeting-platform/**"
 			]
 		}
 	}
