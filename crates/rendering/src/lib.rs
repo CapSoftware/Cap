@@ -102,7 +102,8 @@ pub use managed_segment::{
     ManagedSegmentVideoError, ManagedSegmentVideoExit, ManagedSegmentVideoInput,
     ManagedVideoTrackInput,
 };
-use overlay_layers::{OverlayLayers, OverlayPlan};
+use overlay_layers::OverlayLayers;
+pub use overlay_layers::OverlayPlan;
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
 pub use screen_enhance::{RenderQuality, ScreenEnhanceFrame};
@@ -10176,12 +10177,16 @@ impl RendererLayers {
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         adapter: &wgpu::AdapterInfo,
+        overlay_plan: OverlayPlan,
     ) -> Self {
         Self::new_with_overlay_layers(
             device,
             queue,
             prefer_cpu_conversion,
-            LayerPlan::ALL,
+            LayerPlan {
+                overlays: overlay_plan,
+                ..LayerPlan::ALL
+            },
             if prefer_cpu_conversion && composite_frame::software_gl_preview(adapter) {
                 CompositePipelines::SoftwareGlPreview
             } else {
@@ -12186,11 +12191,13 @@ mod project_uniforms_tests {
         let adapter = constants._adapter.get_info();
         let mut editor_renderer = FrameRenderer::new(&constants);
         let mut main_renderer = FrameRenderer::new(&constants);
+        let mut project = ProjectConfiguration::default();
         let mut editor_layers = RendererLayers::new_for_editor(
             &constants.device,
             &constants.queue,
             constants.is_software_adapter,
             &adapter,
+            OverlayPlan::for_editor(&project),
         );
         let mut main_layers = RendererLayers::new_with_options(
             &constants.device,
@@ -12259,7 +12266,6 @@ mod project_uniforms_tests {
                 false,
             ),
         ];
-        let mut project = ProjectConfiguration::default();
         for (step, resolution_base, frame_number, change, zoomed) in steps {
             change(&mut project);
             let mut timeline: cap_project::TimelineConfiguration =

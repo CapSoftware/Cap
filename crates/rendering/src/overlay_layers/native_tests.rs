@@ -217,6 +217,46 @@ fn with_overlay(kind: &str, path: &str) -> ProjectConfiguration {
 }
 
 #[tokio::test]
+async fn deferred_editor_layers_draw_overlays_added_after_opening() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 16, 32, 255]))
+        .save(directory.path().join("overlay.png"))
+        .unwrap();
+    let editor_layers = |project: &ProjectConfiguration| {
+        RendererLayers::new_for_editor(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+            &constants._adapter.get_info(),
+            crate::OverlayPlan::for_editor(project),
+        )
+    };
+    let mut deferred = editor_layers(&project());
+    let mut eager = editor_layers(&with_overlay("text", ""));
+    assert!(deferred.overlays.is_none() && eager.overlays.is_some());
+    let plain = pixels(&render(&constants, &project(), &mut deferred, 30).await.0);
+    assert!(plain == pixels(&render(&constants, &project(), &mut eager, 30).await.0));
+    assert!(deferred.overlays.is_none());
+    for kind in ["image", "text", "captions", "keyboard"] {
+        let project = with_overlay(kind, "overlay.png");
+        deferred.reset_frame_state();
+        eager.reset_frame_state();
+        let expected = pixels(&render(&constants, &project, &mut eager, 30).await.0);
+        assert!(expected != plain, "{kind} drew nothing");
+        assert!(
+            pixels(&render(&constants, &project, &mut deferred, 30).await.0) == expected,
+            "{kind} drew differently after a deferred open"
+        );
+        assert_eq!(
+            deferred.caption_frame_box(),
+            eager.caption_frame_box(),
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn empty_export_layers_recover_masks_cursor_and_overlays_when_reused() {
     use cap_project::{CursorMoveEvent, CursorType};
     let directory = tempfile::tempdir().unwrap();
