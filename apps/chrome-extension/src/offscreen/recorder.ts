@@ -1864,11 +1864,15 @@ const handleRequest = async (
 	if (message.type === "toggle-microphone-mute") {
 		const recording = activeRecording;
 		if (recording && recording.microphoneTracks.length > 0) {
+			const currentlyMuted =
+				(status.phase === "recording" || status.phase === "paused") &&
+				status.microphone === "muted";
+			const muted = message.muted ?? !currentlyMuted;
 			for (const track of recording.microphoneTracks) {
-				track.enabled = !message.muted;
+				track.enabled = !muted;
 			}
 			if (status.phase === "recording" || status.phase === "paused") {
-				status = { ...status, microphone: message.muted ? "muted" : "live" };
+				status = { ...status, microphone: muted ? "muted" : "live" };
 			}
 		}
 		return { ok: true, status };

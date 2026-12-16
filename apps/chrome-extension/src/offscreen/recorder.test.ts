@@ -408,6 +408,18 @@ describe("recording microphone mute", () => {
 			);
 			expect(mic.enabled).toBe(true);
 			expect(system.enabled).toBe(true);
+
+			const toggledMuted = await send({ type: "toggle-microphone-mute" });
+			expect(recordingMicrophone(toggledMuted)).toBe(
+				microphone ? "muted" : undefined,
+			);
+			expect(mic.enabled).toBe(!microphone);
+
+			const toggledLive = await send({ type: "toggle-microphone-mute" });
+			expect(recordingMicrophone(toggledLive)).toBe(
+				microphone ? "live" : undefined,
+			);
+			expect(mic.enabled).toBe(true);
 		},
 	);
 });
