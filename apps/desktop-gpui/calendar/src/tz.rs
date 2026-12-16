@@ -107,58 +107,94 @@ pub fn resolve_tzid(raw: &str) -> Option<Zone> {
     None
 }
 
+fn eq_utc_alias(name: &str) -> bool {
+    matches!(name.len(), 1 | 3 | 7 | 21 | 26)
+        && (name.eq_ignore_ascii_case("UTC")
+            || name.eq_ignore_ascii_case("Z")
+            || name.eq_ignore_ascii_case("GMT")
+            || name.eq_ignore_ascii_case("ETC/UTC")
+            || name.eq_ignore_ascii_case("ETC/GMT")
+            || name.eq_ignore_ascii_case("UCT")
+            || name.eq_ignore_ascii_case("ZULU")
+            || name.eq_ignore_ascii_case("COORDINATED UNIVERSAL TIME")
+            || name.eq_ignore_ascii_case("TZONE://MICROSOFT/UTC"))
+}
+
+fn with_ascii_lower<T>(s: &str, f: impl FnOnce(&str) -> T) -> T {
+    if s.is_ascii() && s.len() <= 96 {
+        let mut buf = [0u8; 96];
+        for (dst, &src) in buf.iter_mut().zip(s.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let lowered = std::str::from_utf8(&buf[..s.len()]).unwrap_or("");
+        f(lowered)
+    } else {
+        let lowered = s.to_ascii_lowercase();
+        f(&lowered)
+    }
+}
+
 fn resolve_plain(name: &str) -> Option<Zone> {
-    let upper = name.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "UTC" | "Z" | "GMT" | "ETC/UTC" | "ETC/GMT" | "UCT" | "ZULU" | "COORDINATED UNIVERSAL TIME"
-    ) || upper == "TZONE://MICROSOFT/UTC"
-    {
+    if eq_utc_alias(name) {
         return Some(Zone::Utc);
     }
     if let Ok(tz) = name.parse::<Tz>() {
         return Some(Zone::Named(tz));
     }
-    let lower = name.trim().to_ascii_lowercase();
+    let trimmed = name.trim();
     let index = lowercase_index();
-    if let Some(found) = index.windows.get(&lower) {
-        return found.map(Zone::Named);
-    }
-    if let Some(tz) = index.iana.get(&lower) {
-        return Some(Zone::Named(*tz));
+    let found = with_ascii_lower(trimmed, |lower| {
+        if let Some(found) = index.windows.get(lower) {
+            return Some(found.map(Zone::Named));
+        }
+        if let Some(tz) = index.iana.get(lower) {
+            return Some(Some(Zone::Named(*tz)));
+        }
+        None
+    });
+    if let Some(zone) = found {
+        return zone;
     }
     parse_utc_offset_label(name).map(Zone::Fixed)
 }
 
 struct LowercaseIndex {
     windows: HashMap<String, Option<Tz>>,
+    windows_iana: HashMap<String, &'static str>,
     iana: HashMap<String, Tz>,
 }
 
 fn lowercase_index() -> &'static LowercaseIndex {
     static INDEX: OnceLock<LowercaseIndex> = OnceLock::new();
     INDEX.get_or_init(|| {
-        let mut windows = HashMap::new();
-        for (name, iana) in WINDOWS_ZONES {
+        let mut windows = HashMap::with_capacity(WINDOWS_ZONES.len());
+        let mut windows_iana = HashMap::with_capacity(WINDOWS_ZONES.len());
+        for &(name, iana) in WINDOWS_ZONES {
+            let lower = name.to_ascii_lowercase();
             windows
-                .entry(name.to_ascii_lowercase())
+                .entry(lower.clone())
                 .or_insert_with(|| iana.parse::<Tz>().ok());
+            windows_iana.entry(lower).or_insert(iana);
         }
-        let mut iana = HashMap::new();
+        let mut iana = HashMap::with_capacity(chrono_tz::TZ_VARIANTS.len());
         for tz in chrono_tz::TZ_VARIANTS {
             iana.entry(tz.name().to_ascii_lowercase()).or_insert(tz);
         }
-        LowercaseIndex { windows, iana }
+        LowercaseIndex {
+            windows,
+            windows_iana,
+            iana,
+        }
     })
 }
 
 pub fn parse_utc_offset_label(label: &str) -> Option<FixedOffset> {
     let trimmed = label.trim().trim_start_matches('(');
-    let upper = trimmed.to_ascii_uppercase();
-    let rest = upper
-        .strip_prefix("UTC")
-        .or_else(|| upper.strip_prefix("GMT"))?;
-    let rest = rest.split(')').next().unwrap_or("").trim();
+    let prefix = trimmed.get(..3)?;
+    if !(prefix.eq_ignore_ascii_case("UTC") || prefix.eq_ignore_ascii_case("GMT")) {
+        return None;
+    }
+    let rest = trimmed[3..].split(')').next().unwrap_or("").trim();
     if rest.is_empty() {
         return FixedOffset::east_opt(0);
     }
@@ -167,22 +203,32 @@ pub fn parse_utc_offset_label(label: &str) -> Option<FixedOffset> {
 
 pub fn parse_offset(value: &str) -> Option<FixedOffset> {
     let value = value.trim();
-    let (sign, digits) = match value.as_bytes().first()? {
-        b'+' => (1, &value[1..]),
-        b'-' => (-1, &value[1..]),
+    let (sign, rest) = match value.as_bytes().first()? {
+        b'+' => (1, &value.as_bytes()[1..]),
+        b'-' => (-1, &value.as_bytes()[1..]),
         _ => return None,
     };
-    let digits: String = digits.chars().filter(|c| *c != ':').collect();
-    if !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    let mut digits = [0u8; 6];
+    let mut len = 0usize;
+    for &b in rest {
+        if b == b':' {
+            continue;
+        }
+        if !b.is_ascii_digit() || len >= 6 {
+            return None;
+        }
+        digits[len] = b - b'0';
+        len += 1;
     }
-    let (h, m, s) = match digits.len() {
-        1 | 2 => (digits.parse::<i32>().ok()?, 0, 0),
-        4 => (digits[..2].parse().ok()?, digits[2..].parse().ok()?, 0),
+    let pair = |a: u8, b: u8| i32::from(a) * 10 + i32::from(b);
+    let (h, m, s) = match len {
+        1 => (i32::from(digits[0]), 0, 0),
+        2 => (pair(digits[0], digits[1]), 0, 0),
+        4 => (pair(digits[0], digits[1]), pair(digits[2], digits[3]), 0),
         6 => (
-            digits[..2].parse().ok()?,
-            digits[2..4].parse().ok()?,
-            digits[4..].parse().ok()?,
+            pair(digits[0], digits[1]),
+            pair(digits[2], digits[3]),
+            pair(digits[4], digits[5]),
         ),
         _ => return None,
     };
@@ -194,18 +240,34 @@ pub fn parse_offset(value: &str) -> Option<FixedOffset> {
 
 pub fn windows_to_iana(name: &str) -> Option<&'static str> {
     let wanted = name.trim();
-    WINDOWS_ZONES
-        .iter()
-        .find(|(windows, _)| windows.eq_ignore_ascii_case(wanted))
-        .map(|(_, iana)| *iana)
+    let index = lowercase_index();
+    with_ascii_lower(wanted, |lower| index.windows_iana.get(lower).copied())
+}
+
+pub(crate) fn preferred_zones_slice() -> &'static [Tz] {
+    static ZONES: OnceLock<Vec<Tz>> = OnceLock::new();
+    ZONES.get_or_init(|| {
+        let mut out = Vec::with_capacity(chrono_tz::TZ_VARIANTS.len());
+        let mut seen = std::collections::HashSet::with_capacity(chrono_tz::TZ_VARIANTS.len());
+        for &(_, iana) in WINDOWS_ZONES {
+            if let Ok(tz) = iana.parse::<Tz>()
+                && !tz.name().starts_with("Etc/")
+                && seen.insert(tz)
+            {
+                out.push(tz);
+            }
+        }
+        for &tz in &chrono_tz::TZ_VARIANTS {
+            if seen.insert(tz) {
+                out.push(tz);
+            }
+        }
+        out
+    })
 }
 
 pub fn preferred_zones() -> impl Iterator<Item = Tz> {
-    WINDOWS_ZONES
-        .iter()
-        .filter_map(|(_, iana)| iana.parse::<Tz>().ok())
-        .filter(|tz| !tz.name().starts_with("Etc/"))
-        .chain(chrono_tz::TZ_VARIANTS.iter().copied())
+    preferred_zones_slice().iter().copied()
 }
 
 pub const WINDOWS_ZONES: &[(&str, &str)] = &[

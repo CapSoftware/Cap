@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
+use crate::link::Provider;
 use crate::model::{CalendarEvent, SourceKind};
 use crate::text::normalize_title;
 
@@ -77,28 +78,46 @@ fn fill_missing(keep: &mut CalendarEvent, other: CalendarEvent) {
     }
 }
 
-fn dedup_keys(e: &CalendarEvent) -> Vec<String> {
+#[derive(Hash, PartialEq, Eq)]
+enum DedupKey {
+    Meeting {
+        provider: Provider,
+        id: String,
+        start: i64,
+    },
+    Title {
+        title: String,
+        start: i64,
+        all_day: bool,
+    },
+}
+
+fn push_dedup_keys(e: &CalendarEvent, out: &mut Vec<DedupKey>) {
+    out.clear();
     let start = e.start.timestamp();
-    let mut keys = Vec::with_capacity(2);
     if let Some(link) = &e.link
         && let Some(id) = &link.meeting_id
     {
-        keys.push(format!(
-            "m|{}|{}|{start}",
-            link.provider.slug(),
-            id.to_ascii_lowercase()
-        ));
+        out.push(DedupKey::Meeting {
+            provider: link.provider,
+            id: id.to_ascii_lowercase(),
+            start,
+        });
     }
     let title = normalize_title(&e.title);
     if !title.is_empty() {
-        keys.push(format!("t|{title}|{start}|{}", e.all_day));
+        out.push(DedupKey::Title {
+            title,
+            start,
+            all_day: e.all_day,
+        });
     }
-    keys
 }
 
 pub fn dedupe(events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
     let mut unique: Vec<CalendarEvent> = Vec::with_capacity(events.len());
-    let mut ids: HashMap<(SourceKind, String, String), usize> = HashMap::new();
+    let mut ids: HashMap<(SourceKind, String, String), usize> =
+        HashMap::with_capacity(events.len());
     for event in events {
         let id_key = (event.source, event.calendar_id.clone(), event.id.clone());
         match ids.get(&id_key) {
@@ -109,23 +128,53 @@ pub fn dedupe(events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
             }
         }
     }
-    let mut parent: Vec<usize> = (0..unique.len()).collect();
-    let mut owner: HashMap<String, usize> = HashMap::new();
+    let n = unique.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut owner: HashMap<DedupKey, usize> = HashMap::with_capacity(n * 2);
+    let mut keys = Vec::with_capacity(2);
+    let mut had_union = false;
     for (i, event) in unique.iter().enumerate() {
-        for key in dedup_keys(event) {
+        push_dedup_keys(event, &mut keys);
+        for key in keys.drain(..) {
             match owner.get(&key) {
-                Some(&j) => union(&mut parent, i, j),
+                Some(&j) => {
+                    if union(&mut parent, i, j) {
+                        had_union = true;
+                    }
+                }
                 None => {
                     owner.insert(key, i);
                 }
             }
         }
     }
-    let mut groups: HashMap<usize, Vec<CalendarEvent>> = HashMap::new();
-    for (i, event) in unique.into_iter().enumerate() {
-        groups.entry(root(&mut parent, i)).or_default().push(event);
+    if !had_union {
+        unique.sort_by(compare_events);
+        return unique;
     }
-    let mut out: Vec<CalendarEvent> = groups.into_values().filter_map(merge_group).collect();
+    let mut counts = vec![0usize; n];
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        counts[r] += 1;
+    }
+    let mut out: Vec<CalendarEvent> = Vec::with_capacity(n);
+    let mut multi: HashMap<usize, Vec<CalendarEvent>> = HashMap::new();
+    for (i, event) in unique.into_iter().enumerate() {
+        let r = root(&mut parent, i);
+        if counts[r] == 1 {
+            out.push(event);
+        } else {
+            multi
+                .entry(r)
+                .or_insert_with(|| Vec::with_capacity(counts[r]))
+                .push(event);
+        }
+    }
+    for group in multi.into_values() {
+        if let Some(merged) = merge_group(group) {
+            out.push(merged);
+        }
+    }
     out.sort_by(compare_events);
     out
 }
@@ -138,10 +187,13 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
+fn union(parent: &mut [usize], a: usize, b: usize) -> bool {
     let (a, b) = (root(parent, a), root(parent, b));
     if a != b {
         parent[a.max(b)] = a.min(b);
+        true
+    } else {
+        false
     }
 }
 
@@ -199,9 +251,22 @@ fn fire_time(e: &CalendarEvent, lead: Duration) -> DateTime<Utc> {
     e.start.checked_sub_signed(lead).unwrap_or(e.start)
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Agenda {
     events: Vec<CalendarEvent>,
+    timed_indices: Vec<usize>,
+    timed_starts: Vec<DateTime<Utc>>,
+    timed_ends: Vec<DateTime<Utc>>,
+    timed_prefix_max_end: Vec<DateTime<Utc>>,
+    all_day_indices: Vec<usize>,
+    all_day_starts: Vec<NaiveDate>,
+    all_day_prefix_max_end: Vec<NaiveDate>,
+}
+
+impl PartialEq for Agenda {
+    fn eq(&self, other: &Self) -> bool {
+        self.events == other.events
+    }
 }
 
 impl Agenda {
@@ -214,45 +279,99 @@ impl Agenda {
             .into_iter()
             .filter(|e| !filter.hidden_calendar_ids.contains(&e.calendar_id))
             .collect();
-        let events = dedupe(shown)
+        let events: Vec<CalendarEvent> = dedupe(shown)
             .into_iter()
             .filter(|e| filter.allows(e))
             .collect();
-        Self { events }
+        let mut timed_indices = Vec::with_capacity(events.len());
+        let mut timed_starts = Vec::with_capacity(events.len());
+        let mut timed_ends = Vec::with_capacity(events.len());
+        let mut timed_prefix_max_end: Vec<DateTime<Utc>> = Vec::with_capacity(events.len());
+        let mut all_day_indices = Vec::new();
+        let mut all_day_starts = Vec::new();
+        let mut all_day_prefix_max_end: Vec<NaiveDate> = Vec::new();
+        for (idx, event) in events.iter().enumerate() {
+            if event.all_day {
+                let first = event.start.date_naive();
+                let last = event.end.date_naive().max(first);
+                let max_end = all_day_prefix_max_end
+                    .last()
+                    .copied()
+                    .map_or(last, |prev| prev.max(last));
+                all_day_indices.push(idx);
+                all_day_starts.push(first);
+                all_day_prefix_max_end.push(max_end);
+            } else {
+                let end = effective_end(event);
+                let max_end = timed_prefix_max_end
+                    .last()
+                    .copied()
+                    .map_or(end, |prev| prev.max(end));
+                timed_indices.push(idx);
+                timed_starts.push(event.start);
+                timed_ends.push(end);
+                timed_prefix_max_end.push(max_end);
+            }
+        }
+        Self {
+            events,
+            timed_indices,
+            timed_starts,
+            timed_ends,
+            timed_prefix_max_end,
+            all_day_indices,
+            all_day_starts,
+            all_day_prefix_max_end,
+        }
     }
 
     pub fn events(&self) -> &[CalendarEvent] {
         &self.events
     }
 
-    fn timed(&self) -> impl Iterator<Item = &CalendarEvent> {
-        self.events.iter().filter(|e| !e.all_day)
-    }
-
     pub fn current(&self, now: DateTime<Utc>) -> Vec<&CalendarEvent> {
-        let mut out: Vec<&CalendarEvent> = self
-            .timed()
-            .filter(|e| e.start <= now && now < effective_end(e))
-            .collect();
-        out.sort_by(|a, b| {
-            b.start
-                .cmp(&a.start)
-                .then_with(|| preference(b).cmp(&preference(a)))
-        });
+        let hi = self.timed_starts.partition_point(|&start| start <= now);
+        let lo = self.timed_prefix_max_end[..hi].partition_point(|&max_end| max_end <= now);
+        let mut out = Vec::with_capacity(hi - lo);
+        for (&idx, &end) in self.timed_indices[lo..hi]
+            .iter()
+            .zip(&self.timed_ends[lo..hi])
+        {
+            if now < end {
+                out.push(&self.events[idx]);
+            }
+        }
+        if out.len() > 1 {
+            out.sort_by(|a, b| {
+                b.start
+                    .cmp(&a.start)
+                    .then_with(|| preference(b).cmp(&preference(a)))
+            });
+        }
         out
     }
 
     pub fn next(&self, now: DateTime<Utc>) -> Option<&CalendarEvent> {
-        self.timed().find(|e| e.start > now)
+        let pos = self.timed_starts.partition_point(|&start| start <= now);
+        self.timed_indices.get(pos).map(|&idx| &self.events[idx])
     }
 
     pub fn upcoming(&self, now: DateTime<Utc>, horizon: Duration) -> Vec<&CalendarEvent> {
         let until = now
             .checked_add_signed(horizon)
             .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        self.timed()
-            .filter(|e| effective_end(e) > now && e.start < until)
-            .collect()
+        let hi = self.timed_starts.partition_point(|&start| start < until);
+        let lo = self.timed_prefix_max_end[..hi].partition_point(|&max_end| max_end <= now);
+        let mut out = Vec::with_capacity(hi - lo);
+        for (&idx, &end) in self.timed_indices[lo..hi]
+            .iter()
+            .zip(&self.timed_ends[lo..hi])
+        {
+            if end > now {
+                out.push(&self.events[idx]);
+            }
+        }
+        out
     }
 
     pub fn for_day(&self, date: NaiveDate, tz: Tz) -> Vec<&CalendarEvent> {
@@ -260,18 +379,40 @@ impl Agenda {
         let day_end = date
             .succ_opt()
             .map_or(DateTime::<Utc>::MAX_UTC, |d| local_midnight(d, tz));
-        self.events
-            .iter()
-            .filter(|e| {
-                if e.all_day {
-                    let first = e.start.date_naive();
-                    let last = e.end.date_naive();
-                    first <= date && (date < last || (first == last && first == date))
-                } else {
-                    e.start < day_end && effective_end(e) > day_start
+        let t_hi = self.timed_starts.partition_point(|&start| start < day_end);
+        let t_lo =
+            self.timed_prefix_max_end[..t_hi].partition_point(|&max_end| max_end <= day_start);
+        let a_hi = self.all_day_starts.partition_point(|&first| first <= date);
+        let a_lo = self.all_day_prefix_max_end[..a_hi].partition_point(|&max_end| max_end < date);
+        let timed_slice = &self.timed_indices[t_lo..t_hi];
+        let timed_ends = &self.timed_ends[t_lo..t_hi];
+        let all_day_slice = &self.all_day_indices[a_lo..a_hi];
+        let mut out = Vec::with_capacity(timed_slice.len() + all_day_slice.len());
+        let mut ti = 0;
+        let mut ai = 0;
+        while ti < timed_slice.len() || ai < all_day_slice.len() {
+            let take_timed = match (timed_slice.get(ti), all_day_slice.get(ai)) {
+                (Some(&t_idx), Some(&a_idx)) => t_idx < a_idx,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_timed {
+                if timed_ends[ti] > day_start {
+                    out.push(&self.events[timed_slice[ti]]);
                 }
-            })
-            .collect()
+                ti += 1;
+            } else {
+                let event = &self.events[all_day_slice[ai]];
+                ai += 1;
+                let first = event.start.date_naive();
+                let last = event.end.date_naive();
+                if first <= date && (date < last || (first == last && first == date)) {
+                    out.push(event);
+                }
+            }
+        }
+        out
     }
 }
 

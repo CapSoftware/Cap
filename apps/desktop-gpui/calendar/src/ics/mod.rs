@@ -255,21 +255,44 @@ pub fn parse_calendar(text: &str, opts: &ParseOptions) -> ParsedCalendar {
 
 pub fn parse_calendar_bytes(bytes: &[u8], opts: &ParseOptions) -> ParsedCalendar {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let mut joined = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let fold = match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
-            (b'\r', Some(b'\n'), Some(b' ' | b'\t')) => 3,
-            (b'\n', Some(b' ' | b'\t'), _) => 2,
-            _ => 0,
-        };
-        if fold > 0 {
-            i += fold;
-            continue;
+    let mut first_fold: Option<(usize, usize)> = None;
+    let mut scan = 0;
+    while let Some(rel) = bytes[scan..].iter().position(|&b| b == b'\n') {
+        let nl = scan + rel;
+        if matches!(bytes.get(nl + 1), Some(b' ' | b'\t')) {
+            let start = if nl > 0 && bytes[nl - 1] == b'\r' {
+                nl - 1
+            } else {
+                nl
+            };
+            first_fold = Some((start, nl + 2));
+            break;
         }
-        joined.push(bytes[i]);
-        i += 1;
+        scan = nl + 1;
     }
+    let Some((fold_start, fold_end)) = first_fold else {
+        return parse_calendar(&String::from_utf8_lossy(bytes), opts);
+    };
+    let mut joined = Vec::with_capacity(bytes.len());
+    joined.extend_from_slice(&bytes[..fold_start]);
+    let mut copy_from = fold_end;
+    let mut pos = fold_end;
+    while let Some(rel) = bytes[pos..].iter().position(|&b| b == b'\n') {
+        let nl = pos + rel;
+        if matches!(bytes.get(nl + 1), Some(b' ' | b'\t')) {
+            let cut = if nl > copy_from && bytes[nl - 1] == b'\r' {
+                nl - 1
+            } else {
+                nl
+            };
+            joined.extend_from_slice(&bytes[copy_from..cut]);
+            copy_from = nl + 2;
+            pos = copy_from;
+        } else {
+            pos = nl + 1;
+        }
+    }
+    joined.extend_from_slice(&bytes[copy_from..]);
     parse_calendar(&String::from_utf8_lossy(&joined), opts)
 }
 
@@ -355,18 +378,21 @@ fn parse_person(prop: &Property) -> RawPerson {
     let value = prop.value.trim();
     let email = prop
         .param("EMAIL")
-        .map(str::to_string)
         .or_else(|| {
-            let lower = value.to_ascii_lowercase();
-            lower
-                .starts_with("mailto:")
-                .then(|| value["mailto:".len()..].to_string())
-                .or_else(|| {
-                    (value.contains('@') && !value.contains(':')).then(|| value.to_string())
-                })
+            if value
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"))
+            {
+                Some(&value[7..])
+            } else if value.contains('@') && !value.contains(':') {
+                Some(value)
+            } else {
+                None
+            }
         })
-        .map(|e| e.trim().to_string())
-        .filter(|e| e.contains('@'));
+        .map(str::trim)
+        .filter(|e| e.contains('@'))
+        .map(str::to_string);
     RawPerson {
         name: non_empty(prop.param("CN")),
         email,
@@ -494,13 +520,9 @@ fn parse_event(
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| synthetic_uid(&title, start_utc));
 
-    let status = match comp
-        .prop("STATUS")
-        .map(|p| p.value.trim().to_ascii_uppercase())
-        .as_deref()
-    {
-        Some("CANCELLED") => EventStatus::Cancelled,
-        Some("TENTATIVE") => EventStatus::Tentative,
+    let status = match comp.prop("STATUS").map(|p| p.value.trim()) {
+        Some(s) if s.eq_ignore_ascii_case("CANCELLED") => EventStatus::Cancelled,
+        Some(s) if s.eq_ignore_ascii_case("TENTATIVE") => EventStatus::Tentative,
         _ => EventStatus::Confirmed,
     };
     let free = comp

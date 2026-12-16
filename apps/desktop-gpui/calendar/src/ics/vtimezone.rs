@@ -1,10 +1,13 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 
 use super::budget::Budget;
 use super::lexer::Component;
-use super::rule::build_rule;
+use super::rule::{Recurrence, build_rule};
 use super::time::{IcsTime, parse_property};
-use crate::tz::{Zone, parse_offset, preferred_zones, resolve_tzid};
+use crate::tz::{Zone, parse_offset, preferred_zones_slice, resolve_tzid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneResolution {
@@ -68,39 +71,129 @@ struct Transition {
 }
 
 const ZONE_MATCH_COST: u64 = 5_000;
+const INDEX_BASE_YEAR: i32 = 2025;
 
-fn transitions_in(obs: &Observance, year: i32, budget: &mut Budget) -> Vec<Transition> {
-    let mut walls: Vec<NaiveDateTime> = Vec::new();
+struct ZoneIndex {
+    by_jan_jul: HashMap<(i32, i32), Vec<(usize, chrono_tz::Tz)>>,
+}
+
+fn zone_index() -> &'static ZoneIndex {
+    static INDEX: OnceLock<ZoneIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let jan = NaiveDate::from_ymd_opt(INDEX_BASE_YEAR, 1, 15)
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .map(|dt| dt.and_utc())
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let jul = NaiveDate::from_ymd_opt(INDEX_BASE_YEAR, 7, 15)
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .map(|dt| dt.and_utc())
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let mut by_jan_jul: HashMap<(i32, i32), Vec<(usize, chrono_tz::Tz)>> = HashMap::new();
+        for (priority, &tz) in preferred_zones_slice().iter().enumerate() {
+            let zone = Zone::Named(tz);
+            let key = (zone.offset_seconds_at(jan), zone.offset_seconds_at(jul));
+            by_jan_jul.entry(key).or_default().push((priority, tz));
+        }
+        ZoneIndex { by_jan_jul }
+    })
+}
+
+fn transitions_for_years(
+    obs: &Observance,
+    years: [i32; 2],
+    budget: &mut Budget,
+    out: &mut Vec<Transition>,
+) {
+    let from_zone = Zone::Fixed(obs.from);
+    let from_secs = obs.from.local_minus_utc();
+    let to_secs = obs.to.local_minus_utc();
     if let Some(rule) = &obs.rule {
-        let year_start = NaiveDate::from_ymd_opt(year, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0));
-        if let (Ok(rule), Some(year_start)) = (
-            build_rule(rule, obs.start, Zone::Fixed(obs.from)),
-            year_start,
-        ) {
-            walls.extend(
-                rule.walls(obs.start, year_start, budget)
-                    .take_while(|w| w.year() <= year)
-                    .filter(|w| w.year() == year)
-                    .take(64),
-            );
+        let Ok(parsed): Result<Recurrence, _> = build_rule(rule, obs.start, from_zone) else {
+            return;
+        };
+        for year in years {
+            let Some(year_start) =
+                NaiveDate::from_ymd_opt(year, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0))
+            else {
+                continue;
+            };
+            for wall in parsed
+                .walls(obs.start, year_start, budget)
+                .take_while(|w| w.year() <= year)
+                .filter(|w| w.year() == year)
+                .take(64)
+            {
+                out.push(Transition {
+                    at: from_zone.to_utc(wall),
+                    from: from_secs,
+                    to: to_secs,
+                });
+            }
         }
     } else {
-        walls.extend(
-            obs.rdates
+        for year in years {
+            for &wall in obs
+                .rdates
                 .iter()
                 .chain(std::iter::once(&obs.start))
                 .filter(|w| w.year() == year)
-                .copied(),
-        );
+            {
+                out.push(Transition {
+                    at: from_zone.to_utc(wall),
+                    from: from_secs,
+                    to: to_secs,
+                });
+            }
+        }
     }
-    walls
-        .into_iter()
-        .map(|wall| Transition {
-            at: Zone::Fixed(obs.from).to_utc(wall),
-            from: obs.from.local_minus_utc(),
-            to: obs.to.local_minus_utc(),
-        })
-        .collect()
+}
+
+fn find_matching_zone(
+    base_year: i32,
+    std_secs: i32,
+    dst_offset: Option<i32>,
+    has_transitions: bool,
+    matches: impl Fn(Zone) -> bool,
+) -> Option<chrono_tz::Tz> {
+    if base_year != INDEX_BASE_YEAR {
+        return preferred_zones_slice()
+            .iter()
+            .copied()
+            .find(|tz| matches(Zone::Named(*tz)));
+    }
+    let index = zone_index();
+    let keys: [(i32, i32); 4] = match (has_transitions, dst_offset) {
+        (true, Some(dst)) if dst != std_secs => [
+            (std_secs, dst),
+            (dst, std_secs),
+            (std_secs, std_secs),
+            (dst, dst),
+        ],
+        _ => {
+            return index
+                .by_jan_jul
+                .get(&(std_secs, std_secs))?
+                .iter()
+                .find(|&&(_, tz)| matches(Zone::Named(tz)))
+                .map(|&(_, tz)| tz);
+        }
+    };
+    let mut best: Option<(usize, chrono_tz::Tz)> = None;
+    for key in keys {
+        let Some(bucket) = index.by_jan_jul.get(&key) else {
+            continue;
+        };
+        for &(priority, tz) in bucket {
+            if best.is_some_and(|(best_prio, _)| priority >= best_prio) {
+                break;
+            }
+            if matches(Zone::Named(tz)) {
+                best = Some((priority, tz));
+                break;
+            }
+        }
+    }
+    best.map(|(_, tz)| tz)
 }
 
 fn latest(obs: &[Observance], daylight: bool) -> Option<&Observance> {
@@ -132,20 +225,25 @@ pub(crate) fn resolve_vtimezone(
         .max(2025);
     let years = [base_year, base_year + 1];
     let mut transitions = Vec::new();
-    for year in years {
-        transitions.extend(transitions_in(standard, year, budget));
-        if let Some(d) = daylight {
-            transitions.extend(transitions_in(d, year, budget));
-        }
+    transitions_for_years(standard, years, budget, &mut transitions);
+    if let Some(d) = daylight {
+        transitions_for_years(d, years, budget, &mut transitions);
     }
     transitions.retain(|t| t.from != t.to);
     let dst_offset = daylight.map(|d| d.to.local_minus_utc());
-    let samples: Vec<DateTime<Utc>> = years
-        .iter()
-        .flat_map(|y| [1, 4, 7, 10].map(|m| (*y, m)))
-        .filter_map(|(y, m)| NaiveDate::from_ymd_opt(y, m, 15)?.and_hms_opt(12, 0, 0))
-        .map(|n| n.and_utc())
-        .collect();
+    let mut samples = [DateTime::<Utc>::UNIX_EPOCH; 8];
+    let mut sample_len = 0usize;
+    for y in years {
+        for m in [1, 4, 7, 10] {
+            if let Some(dt) =
+                NaiveDate::from_ymd_opt(y, m, 15).and_then(|d| d.and_hms_opt(12, 0, 0))
+            {
+                samples[sample_len] = dt.and_utc();
+                sample_len += 1;
+            }
+        }
+    }
+    let samples = &samples[..sample_len];
     let std_secs = std_offset.local_minus_utc();
     let matches = |zone: Zone| {
         let ok_transitions = transitions.iter().all(|t| {
@@ -164,7 +262,13 @@ pub(crate) fn resolve_vtimezone(
     };
     if budget.can_afford(ZONE_MATCH_COST) {
         budget.charge(ZONE_MATCH_COST);
-        if let Some(tz) = preferred_zones().find(|tz| matches(Zone::Named(*tz))) {
+        if let Some(tz) = find_matching_zone(
+            base_year,
+            std_secs,
+            dst_offset,
+            !transitions.is_empty(),
+            matches,
+        ) {
             return Some((tzid, Zone::Named(tz), ZoneResolution::MatchedRules));
         }
     }
@@ -237,5 +341,39 @@ mod tests {
         );
         assert_eq!(how, ZoneResolution::MatchedRules);
         assert_eq!(zone, Zone::Named(Tz::Asia__Kolkata));
+    }
+
+    #[test]
+    fn indexed_zone_lookup_matches_linear_scan_priority() {
+        let samples: Vec<DateTime<Utc>> = [2025, 2026]
+            .iter()
+            .flat_map(|y| [1, 4, 7, 10].map(|m| (*y, m)))
+            .filter_map(|(y, m)| NaiveDate::from_ymd_opt(y, m, 15)?.and_hms_opt(12, 0, 0))
+            .map(|n| n.and_utc())
+            .collect();
+        for (std_secs, dst_secs, has_trans) in [
+            (-5 * 3600, Some(-4 * 3600), true),
+            (0, Some(3600), true),
+            (10 * 3600, Some(11 * 3600), true),
+            (5 * 3600 + 1800, None, false),
+            (3 * 3600 + 17 * 60, None, false),
+        ] {
+            let pred = |zone: Zone| {
+                samples.iter().all(|s| {
+                    let off = zone.offset_seconds_at(*s);
+                    if !has_trans {
+                        off == std_secs
+                    } else {
+                        off == std_secs || Some(off) == dst_secs
+                    }
+                })
+            };
+            let linear = preferred_zones_slice()
+                .iter()
+                .copied()
+                .find(|tz| pred(Zone::Named(*tz)));
+            let indexed = find_matching_zone(INDEX_BASE_YEAR, std_secs, dst_secs, has_trans, pred);
+            assert_eq!(indexed, linear);
+        }
     }
 }

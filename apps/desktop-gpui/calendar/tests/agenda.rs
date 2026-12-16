@@ -242,6 +242,121 @@ fn current_next_upcoming_and_days() {
 }
 
 #[test]
+fn indexed_agenda_queries_match_linear_scan_with_long_and_all_day_events() {
+    let mut events = Vec::new();
+    let base = utc("2026-03-01T00:00:00Z");
+    events.push(CalendarEvent {
+        id: "multi-day-timed".to_string(),
+        calendar_id: "cal".to_string(),
+        source: SourceKind::Google,
+        title: "Conference".to_string(),
+        start: utc("2026-03-02T08:00:00Z"),
+        end: utc("2026-03-15T18:00:00Z"),
+        ..CalendarEvent::default()
+    });
+    events.push(CalendarEvent {
+        id: "multi-day-allday".to_string(),
+        calendar_id: "cal".to_string(),
+        source: SourceKind::Google,
+        title: "Vacation".to_string(),
+        start: utc("2026-03-05T00:00:00Z"),
+        end: utc("2026-03-12T00:00:00Z"),
+        all_day: true,
+        ..CalendarEvent::default()
+    });
+    events.push(CalendarEvent {
+        id: "zero-allday".to_string(),
+        calendar_id: "cal".to_string(),
+        source: SourceKind::Google,
+        title: "Single Day".to_string(),
+        start: utc("2026-03-08T00:00:00Z"),
+        end: utc("2026-03-08T00:00:00Z"),
+        all_day: true,
+        ..CalendarEvent::default()
+    });
+    for i in 0..400 {
+        let start = base + Duration::minutes(i * 60);
+        let len = if i % 17 == 0 { 0 } else { 30 + (i % 4) * 30 };
+        events.push(CalendarEvent {
+            id: format!("ev-{i}"),
+            calendar_id: "cal".to_string(),
+            source: SourceKind::Google,
+            title: format!("Event {i}"),
+            start,
+            end: start + Duration::minutes(len),
+            all_day: i % 37 == 0,
+            ..CalendarEvent::default()
+        });
+    }
+    let filter = Filter {
+        hide_all_day: false,
+        ..Filter::default()
+    };
+    let agenda = Agenda::new(events, &filter);
+    let all = agenda.events();
+    let eff_end = |e: &CalendarEvent| {
+        if e.end > e.start {
+            e.end
+        } else {
+            e.start + Duration::minutes(1)
+        }
+    };
+    for hour in (0..400).step_by(7) {
+        let now = base + Duration::hours(hour) + Duration::minutes(15);
+        let expected_next = all.iter().find(|e| !e.all_day && e.start > now);
+        assert_eq!(
+            agenda.next(now).map(|e| &e.id),
+            expected_next.map(|e| &e.id)
+        );
+
+        let mut expected_cur: Vec<&CalendarEvent> = all
+            .iter()
+            .filter(|e| !e.all_day && e.start <= now && now < eff_end(e))
+            .collect();
+        expected_cur.sort_by(|a, b| {
+            b.start.cmp(&a.start).then_with(|| {
+                (b.link.is_some(), b.other_participants())
+                    .cmp(&(a.link.is_some(), a.other_participants()))
+            })
+        });
+        assert_eq!(ids(&agenda.current(now)), ids(&expected_cur));
+
+        let until = now + Duration::hours(12);
+        let expected_up: Vec<&CalendarEvent> = all
+            .iter()
+            .filter(|e| !e.all_day && eff_end(e) > now && e.start < until)
+            .collect();
+        assert_eq!(
+            ids(&agenda.upcoming(now, Duration::hours(12))),
+            ids(&expected_up)
+        );
+    }
+    for tz in [Tz::UTC, Tz::America__New_York, Tz::Asia__Tokyo] {
+        for day_num in 1..=18 {
+            let date = NaiveDate::from_ymd_opt(2026, 3, day_num).unwrap();
+            let got = agenda.for_day(date, tz);
+            assert!(
+                got.windows(2).all(|w| {
+                    let i0 = all.iter().position(|e| e.id == w[0].id).unwrap();
+                    let i1 = all.iter().position(|e| e.id == w[1].id).unwrap();
+                    i0 < i1
+                }),
+                "order mismatch on {date} in {tz}"
+            );
+            if (5..12).contains(&day_num) {
+                assert!(got.iter().any(|e| e.id == "multi-day-allday"));
+            }
+            if day_num == 8 {
+                assert!(got.iter().any(|e| e.id == "zero-allday"));
+            }
+            if (3..=14).contains(&day_num) {
+                assert!(got.iter().any(|e| e.id == "multi-day-timed"));
+            }
+        }
+    }
+}
+
+#[test]
 fn reminder_timing_boundaries() {
     let meeting = ev("m", "Meeting", "2026-03-10T10:00:00Z", 30);
     let events = vec![meeting.clone()];

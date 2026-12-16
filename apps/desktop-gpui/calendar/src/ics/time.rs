@@ -14,15 +14,31 @@ const MIN_YEAR: i32 = 1000;
 const MAX_YEAR: i32 = 3000;
 
 pub(crate) fn parse_date(value: &str) -> Option<NaiveDate> {
-    let digits: String = value.chars().filter(|c| *c != '-').collect();
-    if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let mut digits = [0u8; 8];
+    let mut len = 0usize;
+    for &b in value.as_bytes() {
+        if b == b'-' {
+            continue;
+        }
+        if !b.is_ascii_digit() || len >= 8 {
+            return None;
+        }
+        digits[len] = b - b'0';
+        len += 1;
+    }
+    if len != 8 {
         return None;
     }
-    let year: i32 = digits[..4].parse().ok()?;
+    let year = i32::from(digits[0]) * 1000
+        + i32::from(digits[1]) * 100
+        + i32::from(digits[2]) * 10
+        + i32::from(digits[3]);
     if !(MIN_YEAR..=MAX_YEAR).contains(&year) {
         return None;
     }
-    NaiveDate::from_ymd_opt(year, digits[4..6].parse().ok()?, digits[6..8].parse().ok()?)
+    let month = u32::from(digits[4]) * 10 + u32::from(digits[5]);
+    let day = u32::from(digits[6]) * 10 + u32::from(digits[7]);
+    NaiveDate::from_ymd_opt(year, month, day)
 }
 
 pub(crate) fn parse_date_time(value: &str) -> Option<(NaiveDateTime, bool)> {
@@ -33,21 +49,28 @@ pub(crate) fn parse_date_time(value: &str) -> Option<(NaiveDateTime, bool)> {
     };
     let (date_part, time_part) = body.split_once(['T', 't'])?;
     let date = parse_date(date_part)?;
-    let time_digits: String = time_part.chars().filter(|c| *c != ':').collect();
-    let time_digits = time_digits.split('.').next().unwrap_or("");
-    if !time_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    let mut digits = [0u8; 6];
+    let mut len = 0usize;
+    for &b in time_part.as_bytes() {
+        if b == b'.' {
+            break;
+        }
+        if b == b':' {
+            continue;
+        }
+        if !b.is_ascii_digit() || len >= 6 {
+            return None;
+        }
+        digits[len] = b - b'0';
+        len += 1;
     }
-    let (h, m, s) = match time_digits.len() {
-        4 => (
-            time_digits[..2].parse().ok()?,
-            time_digits[2..].parse().ok()?,
-            0,
-        ),
+    let pair = |a: u8, b: u8| u32::from(a) * 10 + u32::from(b);
+    let (h, m, s) = match len {
+        4 => (pair(digits[0], digits[1]), pair(digits[2], digits[3]), 0),
         6 => (
-            time_digits[..2].parse().ok()?,
-            time_digits[2..4].parse().ok()?,
-            time_digits[4..].parse::<u32>().ok()?.min(59),
+            pair(digits[0], digits[1]),
+            pair(digits[2], digits[3]),
+            pair(digits[4], digits[5]).min(59),
         ),
         _ => return None,
     };
@@ -116,22 +139,25 @@ pub(crate) fn parse_duration_parts(value: &str) -> Option<(i64, i64)> {
     let rest = rest.strip_prefix(['P', 'p'])?;
     let mut days: i64 = 0;
     let mut seconds: i64 = 0;
-    let mut number = String::new();
+    let mut number: Option<i64> = None;
     let mut in_time = false;
     let mut any = false;
-    for c in rest.chars() {
-        match c.to_ascii_uppercase() {
-            d if d.is_ascii_digit() => number.push(d),
-            'T' => in_time = true,
+    for b in rest.bytes() {
+        if b.is_ascii_digit() {
+            let acc = number.unwrap_or(0);
+            number = Some(acc.checked_mul(10)?.checked_add(i64::from(b - b'0'))?);
+            continue;
+        }
+        match b.to_ascii_uppercase() {
+            b'T' => in_time = true,
             unit => {
-                let n: i64 = number.parse().ok()?;
-                number.clear();
+                let n = number.take()?;
                 match (unit, in_time) {
-                    ('W', false) => days = days.checked_add(n.checked_mul(7)?)?,
-                    ('D', false) => days = days.checked_add(n)?,
-                    ('H', true) => seconds = seconds.checked_add(n.checked_mul(3_600)?)?,
-                    ('M', true) => seconds = seconds.checked_add(n.checked_mul(60)?)?,
-                    ('S', true) => seconds = seconds.checked_add(n)?,
+                    (b'W', false) => days = days.checked_add(n.checked_mul(7)?)?,
+                    (b'D', false) => days = days.checked_add(n)?,
+                    (b'H', true) => seconds = seconds.checked_add(n.checked_mul(3_600)?)?,
+                    (b'M', true) => seconds = seconds.checked_add(n.checked_mul(60)?)?,
+                    (b'S', true) => seconds = seconds.checked_add(n)?,
                     _ => return None,
                 }
                 any = true;
@@ -139,7 +165,7 @@ pub(crate) fn parse_duration_parts(value: &str) -> Option<(i64, i64)> {
         }
     }
     let total = days.checked_mul(86_400)?.checked_add(seconds)?;
-    if !any || !number.is_empty() || total > 366 * 86_400 * 10 {
+    if !any || number.is_some() || total > 366 * 86_400 * 10 {
         return None;
     }
     Some(if negative {

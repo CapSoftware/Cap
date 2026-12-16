@@ -51,47 +51,78 @@ fn decode_entity(name: &str) -> Option<char> {
     })
 }
 
+fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_closing_tag(haystack: &[u8], from: usize, tag: &[u8]) -> Option<usize> {
+    let mut i = from;
+    while let Some(rel) = haystack[i..].iter().position(|&b| b == b'<') {
+        let pos = i + rel;
+        if haystack.get(pos + 1) == Some(&b'/')
+            && starts_with_ignore_ascii_case(&haystack[pos + 2..], tag)
+        {
+            return Some(pos + 2 + tag.len());
+        }
+        i = pos + 1;
+    }
+    None
+}
+
 pub(crate) fn html_to_text(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() / 2);
     let mut i = 0;
     let bytes = html.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            let skip_block = ["style", "script", "head"].into_iter().find(|tag| {
-                lower[i + 1..].starts_with(tag)
-                    && lower[i + 1 + tag.len()..]
+            let after_lt = &bytes[i + 1..];
+            let skip_block = [
+                b"style".as_slice(),
+                b"script".as_slice(),
+                b"head".as_slice(),
+            ]
+            .into_iter()
+            .find(|tag| {
+                starts_with_ignore_ascii_case(after_lt, tag)
+                    && html[i + 1 + tag.len()..]
                         .chars()
                         .next()
                         .is_some_and(|c| c == '>' || c.is_whitespace())
             });
             if let Some(tag) = skip_block {
-                let close = format!("</{tag}");
-                i = match lower[i..].find(&close) {
-                    Some(pos) => i + pos + close.len(),
+                i = match find_closing_tag(bytes, i + 1 + tag.len(), tag) {
+                    Some(pos) => pos,
                     None => bytes.len(),
                 };
-                if let Some(gt) = lower[i..].find('>') {
+                if let Some(gt) = bytes[i..].iter().position(|&b| b == b'>') {
                     i += gt + 1;
                 }
                 continue;
             }
-            let end = lower[i..].find('>').map_or(bytes.len(), |p| i + p + 1);
-            let tag = &lower[i..end];
-            if tag.starts_with("<br")
-                || tag.starts_with("<p")
-                || tag.starts_with("</p")
-                || tag.starts_with("<div")
-                || tag.starts_with("</div")
-                || tag.starts_with("<li")
-                || tag.starts_with("<tr")
+            let end = bytes[i..]
+                .iter()
+                .position(|&b| b == b'>')
+                .map_or(bytes.len(), |p| i + p + 1);
+            let tag = &bytes[i..end];
+            if starts_with_ignore_ascii_case(tag, b"<br")
+                || starts_with_ignore_ascii_case(tag, b"<p")
+                || starts_with_ignore_ascii_case(tag, b"</p")
+                || starts_with_ignore_ascii_case(tag, b"<div")
+                || starts_with_ignore_ascii_case(tag, b"</div")
+                || starts_with_ignore_ascii_case(tag, b"<li")
+                || starts_with_ignore_ascii_case(tag, b"<tr")
             {
                 out.push('\n');
             }
             i = end;
             continue;
         }
-        let next = lower[i..].find('<').map_or(bytes.len(), |p| i + p);
+        let next = bytes[i..]
+            .iter()
+            .position(|&b| b == b'<')
+            .map_or(bytes.len(), |p| i + p);
         out.push_str(&html[i..next]);
         i = next;
     }
@@ -110,12 +141,23 @@ pub(crate) fn html_to_text(html: &str) -> String {
 }
 
 pub(crate) fn looks_like_html(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "<html", "<body", "<div", "<p>", "<p ", "<br", "<a ", "<span", "<table",
-    ]
-    .iter()
-    .any(|t| lower.contains(t))
+    const TAGS: [&[u8]; 9] = [
+        b"<html", b"<body", b"<div", b"<p>", b"<p ", b"<br", b"<a ", b"<span", b"<table",
+    ];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') {
+        let pos = i + rel;
+        let rest = &bytes[pos..];
+        if TAGS
+            .iter()
+            .any(|tag| starts_with_ignore_ascii_case(rest, tag))
+        {
+            return true;
+        }
+        i = pos + 1;
+    }
+    false
 }
 
 pub(crate) fn normalize_title(title: &str) -> String {
