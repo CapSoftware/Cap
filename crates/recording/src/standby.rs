@@ -16,12 +16,19 @@ use std::{
 /// Frames a standby keeps while it waits. Enough to cover `STALL_AFTER` of
 /// typical screen changes, so a frozen active helper loses nothing.
 pub const RING_DEPTH: usize = 6;
-/// The active helper counts as frozen once the standby holds a frame this
-/// much newer than anything the active sent. Both helpers watch the same
-/// target, so a still screen (no frames from either) never trips it.
-pub const STALL_AFTER: Duration = Duration::from_millis(150);
-/// How often a helper reports in when it has nothing else to send.
-pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
+/// The active helper looks frozen once the standby holds a frame this much
+/// newer than anything the active sent. It has to stay well under what
+/// `RING_DEPTH` frames span at 60 fps (100 ms), or the frames between the
+/// freeze and the switch are already gone from the standby's ring.
+pub const STALL_AFTER: Duration = Duration::from_millis(50);
+/// How often a helper reports in when it has nothing else to send. Sent from
+/// the thread that handles capture, so a stuck capture loop also goes quiet.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(20);
+/// The active also has to be this quiet before it counts as frozen. On an
+/// idle screen a compositor can hand a frame to one stream and not the
+/// other, and a standby report can land before the active's frame, so being
+/// behind alone is not enough: a live helper keeps reporting in.
+pub const SILENT_AFTER: Duration = Duration::from_millis(60);
 /// A helper silent for this long is treated as frozen and killed.
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Replacements allowed inside `RESPAWN_WINDOW` before failover gives up.
@@ -172,6 +179,16 @@ pub fn active_stalled(active_last_ns: Option<u64>, standby_latest_ns: Option<u64
     }
 }
 
+/// Whether to switch away from the active helper: it is behind the standby
+/// by more than `STALL_AFTER` and has said nothing for `SILENT_AFTER`.
+pub fn active_frozen(
+    active_last_ns: Option<u64>,
+    standby_latest_ns: Option<u64>,
+    active_silent_for: Duration,
+) -> bool {
+    active_silent_for >= SILENT_AFTER && active_stalled(active_last_ns, standby_latest_ns)
+}
+
 /// Notices a helper that stopped talking without exiting.
 #[derive(Debug, Clone, Copy)]
 pub struct Watchdog {
@@ -187,8 +204,12 @@ impl Watchdog {
         self.last_seen = now;
     }
 
+    pub fn silent_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_seen)
+    }
+
     pub fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last_seen) >= HEARTBEAT_TIMEOUT
+        self.silent_for(now) >= HEARTBEAT_TIMEOUT
     }
 }
 
@@ -327,11 +348,29 @@ mod tests {
     }
 
     #[test]
+    fn frozen_needs_both_a_lead_and_silence() {
+        let step = STALL_AFTER.as_nanos() as u64;
+        let behind = (Some(step), Some(2 * step + 1));
+        assert!(active_frozen(behind.0, behind.1, SILENT_AFTER));
+        assert!(!active_frozen(behind.0, behind.1, SILENT_AFTER - Duration::from_millis(1)));
+        assert!(!active_frozen(Some(step), Some(2 * step), Duration::from_secs(10)));
+        assert!(!active_frozen(None, Some(10 * step), Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn silence_window_spans_several_heartbeats_and_fits_the_ring() {
+        assert!(SILENT_AFTER >= HEARTBEAT_INTERVAL * 3);
+        let ring_span = Duration::from_nanos(1_000_000_000 / 60) * RING_DEPTH as u32;
+        assert!(STALL_AFTER.max(SILENT_AFTER) + HEARTBEAT_INTERVAL < ring_span);
+    }
+
+    #[test]
     fn watchdog_expires_after_silence() {
         let start = Instant::now();
         let mut dog = Watchdog::new(start);
         assert!(!dog.expired(start + HEARTBEAT_TIMEOUT - Duration::from_millis(1)));
         assert!(dog.expired(start + HEARTBEAT_TIMEOUT));
+        assert_eq!(dog.silent_for(start + SILENT_AFTER), SILENT_AFTER);
         dog.seen(start + HEARTBEAT_TIMEOUT);
         assert!(!dog.expired(start + HEARTBEAT_TIMEOUT));
     }
