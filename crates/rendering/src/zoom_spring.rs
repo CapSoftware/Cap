@@ -1437,6 +1437,66 @@ struct RecordingClipSelection {
     prefer_outgoing: bool,
 }
 
+pub(super) struct ExportZoomTimelines<'a> {
+    project: &'a ProjectConfiguration,
+    duration: f64,
+    screen_size: XY<u32>,
+    shared: bool,
+    clips: Vec<[Option<Box<ZoomTransformTimeline>>; 2]>,
+}
+
+impl<'a> ExportZoomTimelines<'a> {
+    pub(super) fn new(
+        project: &'a ProjectConfiguration,
+        duration: f64,
+        screen_size: XY<u32>,
+        clip_count: usize,
+    ) -> Self {
+        // Even manual zooms can depend on the clip's pointer: paced handovers
+        // wait for it to leave the previous framing.
+        let shared = project.timeline.as_ref().is_none_or(|timeline| {
+            timeline
+                .zoom_segments
+                .iter()
+                .all(|zoom| matches!(zoom.mode, ZoomMode::Manual { .. }) && !requests_pacing(zoom))
+        });
+        let mut clips = Vec::new();
+        clips.resize_with(if shared { 1 } else { clip_count }, || [None, None]);
+        Self {
+            project,
+            duration,
+            screen_size,
+            shared,
+            clips,
+        }
+    }
+
+    pub(super) fn for_clip(
+        &mut self,
+        clip: usize,
+        outgoing: bool,
+        cursor: &CursorEvents,
+        camera_size: Option<XY<u32>>,
+    ) -> &mut ZoomTransformTimeline {
+        let slot = if self.shared {
+            &mut self.clips[0][0]
+        } else {
+            &mut self.clips[clip][usize::from(outgoing)]
+        };
+        slot.get_or_insert_with(|| {
+            Box::new(ZoomTransformTimeline::from_project_for_recording_clip(
+                self.project,
+                cursor,
+                self.duration,
+                self.screen_size,
+                camera_size,
+                Some(clip as u32),
+                outgoing,
+            ))
+        })
+    }
+}
+
 impl ZoomTransformTimeline {
     pub fn new(
         zoom_segments: &[ZoomSegment],
@@ -1788,9 +1848,9 @@ impl ZoomTransformTimeline {
     // FrameWindows only advances, even for sparse exports. Keep the two
     // history reads (rounded differently) and their interpolation partners.
     // Spring state still advances through every step of a skipped interval.
-    pub(crate) fn prepare_export_frame(&mut self, frame: u32, fps: u32) {
+    pub(super) fn prepare_export_frame(&mut self, frame: u32, fps: u32) -> &Self {
         if self.state.is_none() {
-            return;
+            return self;
         }
         let fps = fps.max(1);
         let frame_time = (f64::from(frame) / f64::from(fps)) as f32;
@@ -1804,6 +1864,7 @@ impl ZoomTransformTimeline {
         self.samples.drain(..discard);
         self.first_sample += discard;
         self.extend_samples((frame as f32 + 1.0) / fps as f32, keep_from);
+        self
     }
 
     fn extend_samples(&mut self, timeline_secs: f32, keep_from: usize) {
@@ -2902,7 +2963,9 @@ mod tests {
 
     fn export_sample(zoom: &ZoomTransformTimeline, frame: u32, fps: u32) -> [u64; 17] {
         let now = (f64::from(frame) / f64::from(fps)) as f32;
-        let (prev, motion_prev) = crate::zoom_history_times(frame, fps, now);
+        let prev = frame.saturating_sub(1) as f32 / fps as f32;
+        let delta = frame.min(crate::DISPLAY_MOTION_SAMPLE_FRAMES) as f32 / fps as f32;
+        let motion_prev = (now - delta).max(0.0);
         let mut bits = [0; 17];
         for (out, time) in bits.chunks_exact_mut(5).zip([now, prev, motion_prev]) {
             let value = zoom.sample(time);
@@ -2966,6 +3029,64 @@ mod tests {
     }
 
     #[test]
+    fn fresh_export_chunks_preserve_spring_momentum_and_clip_selection() {
+        let mut project = project_for_zoom_reuse();
+        project.screen_movement_spring.damping = 0.0;
+        project.screen_movement_spring.start_zooms_early = true;
+        let mut paced = manual_segment(9.8, 15.0, 3.0, 0.2, 0.8);
+        paced.in_speed = 0.5;
+        let first = manual_segment(0.5, 9.7, 2.0, 0.7, 0.3);
+        let cursor = benchmark_cursor(21.0);
+        let empty = CursorEvents::default();
+        for (zooms, shared) in [
+            (vec![first.clone()], true),
+            (vec![first, paced], false),
+            (vec![auto_segment(0.5, 18.0, 2.0)], false),
+        ] {
+            let timeline = project.timeline.as_mut().unwrap();
+            timeline.zoom_segments = zooms;
+            let duration = timeline.duration();
+            let sources = [
+                (0, false, &cursor, CAMERA_FRAME),
+                (1, false, &empty, None),
+                (0, true, &cursor, CAMERA_FRAME),
+            ];
+            let references = sources.map(|(clip, outgoing, events, camera)| {
+                let mut reference = ZoomTransformTimeline::from_project_for_recording_clip(
+                    &project,
+                    events,
+                    duration,
+                    CAMERA_SCREEN,
+                    camera,
+                    Some(clip),
+                    outgoing,
+                );
+                reference.precompute();
+                reference
+            });
+            for start in [32, 235, 599, 631, 1061] {
+                let mut cache = ExportZoomTimelines::new(&project, duration, CAMERA_SCREEN, 60);
+                for frame in start..start + 30 {
+                    for ((clip, outgoing, events, camera), reference) in
+                        sources.iter().copied().zip(&references)
+                    {
+                        let current = cache
+                            .for_clip(clip as usize, outgoing, events, camera)
+                            .prepare_export_frame(frame, 60);
+                        assert_eq!(
+                            export_sample(current, frame, 60),
+                            export_sample(reference, frame, 60),
+                            "frame {frame}, clip {clip}, outgoing {outgoing}"
+                        );
+                    }
+                }
+                let initialized = cache.clips.iter().flatten().flatten().count();
+                assert_eq!(initialized, if shared { 1 } else { 3 });
+            }
+        }
+    }
+
+    #[test]
     fn first_export_frame_near_the_end_never_allocates_the_skipped_prefix() {
         let mut zoom = timeline_for(
             &[manual_segment(3597.0, 3600.0, 2.0, 0.3, 0.7)],
@@ -2983,105 +3104,120 @@ mod tests {
         use cap_project::TimelineFrameMapping;
         use std::{hint::black_box, time::Instant};
 
-        let mut project = benchmark_project(3600.0, 120);
-        let timeline = project.timeline.as_mut().unwrap();
-        timeline.segments = (0..60)
-            .map(|recording_clip| TimelineSegment {
-                recording_clip,
-                end: 60.0,
-                timescale: 1.0,
-                ..Default::default()
-            })
-            .collect();
-        timeline.transitions.push(ClipTransition {
-            segment_index: 59,
-            kind: ClipTransitionType::CrossFade,
-            duration: 0.25,
-        });
-        let duration = timeline.duration();
         let fps = 30;
-        let frames: Vec<_> = (0..(duration * f64::from(fps)).ceil() as u32)
-            .map(|frame| {
-                let time = f64::from(frame) / f64::from(fps);
-                match timeline.get_frame_mapping(time).unwrap() {
-                    TimelineFrameMapping::Single { source, .. } => (source, None),
-                    TimelineFrameMapping::Transition {
-                        incoming, outgoing, ..
-                    } => (incoming, Some(outgoing)),
-                    _ => unreachable!(),
-                }
-            })
-            .map(|(i, o)| {
-                (
-                    i.segment.recording_clip as usize,
-                    o.map(|s| s.segment.recording_clip as usize),
-                )
-            })
-            .collect();
-        let cursor = benchmark_cursor(60.0);
-        let run = |bounded: bool| {
-            let start = Instant::now();
-            let mut incoming: Vec<_> = (0..60)
-                .map(|clip| {
-                    ZoomTransformTimeline::from_project_for_clip(
-                        &project,
-                        &cursor,
-                        duration,
-                        CAMERA_SCREEN,
-                        None,
-                        clip,
-                    )
-                })
-                .collect();
-            let mut outgoing: Vec<_> = (0..60)
-                .map(|clip| {
-                    ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        &project,
-                        &cursor,
-                        duration,
-                        CAMERA_SCREEN,
-                        None,
-                        clip,
-                    )
-                })
-                .collect();
-            let mut hash = 0u64;
-            for (frame, &(i, o)) in frames.iter().enumerate() {
-                let frame = frame as u32;
-                let next = (frame as f32 + 1.0) / fps as f32;
-                if !bounded {
-                    outgoing[i].ensure_precomputed_until(next);
-                }
-                for zoom in std::iter::once(&mut incoming[i]).chain(o.map(|n| &mut outgoing[n])) {
-                    if bounded {
-                        zoom.prepare_export_frame(frame, fps);
-                    } else {
-                        zoom.ensure_precomputed_until(next);
-                    }
-                    for word in export_sample(black_box(zoom), frame, fps) {
-                        hash = hash.rotate_left(7) ^ word;
-                    }
+        for (clips, manual) in [(1, false), (60, false), (60, true)] {
+            let mut project = benchmark_project(3600.0, 120);
+            let timeline = project.timeline.as_mut().unwrap();
+            let clip_seconds = 3600.0 / clips as f64;
+            if clips > 1 {
+                timeline.segments = (0..clips as u32)
+                    .map(|recording_clip| TimelineSegment {
+                        recording_clip,
+                        end: clip_seconds,
+                        timescale: 1.0,
+                        ..Default::default()
+                    })
+                    .collect();
+                timeline.transitions.push(ClipTransition {
+                    segment_index: clips as u32 - 1,
+                    kind: ClipTransitionType::CrossFade,
+                    duration: 0.25,
+                });
+            }
+            if manual {
+                for zoom in &mut timeline.zoom_segments {
+                    zoom.mode = ZoomMode::Manual { x: 0.25, y: 0.75 };
                 }
             }
-            let elapsed = start.elapsed();
-            let samples: usize = incoming
-                .iter()
-                .chain(&outgoing)
-                .map(|z| z.samples.len())
-                .sum();
-            let capacity: usize = incoming
-                .iter()
-                .chain(&outgoing)
-                .map(|z| z.samples.capacity())
-                .sum();
-            let bytes = capacity * size_of::<TimelineSample>();
-            println!(
-                "bounded={bounded} frames={} samples={samples} capacity_bytes={bytes} elapsed={elapsed:?} hash={hash:016x}",
-                frames.len()
-            );
-            hash
-        };
-        assert_eq!(run(false), run(true));
+            let duration = timeline.duration();
+            let frames: Vec<_> = (0..(duration * f64::from(fps)).ceil() as u32)
+                .map(|frame| {
+                    let time = f64::from(frame) / f64::from(fps);
+                    match timeline.get_frame_mapping(time).unwrap() {
+                        TimelineFrameMapping::Single { source, .. } => {
+                            (source.segment.recording_clip as usize, None)
+                        }
+                        TimelineFrameMapping::Transition {
+                            incoming, outgoing, ..
+                        } => (
+                            incoming.segment.recording_clip as usize,
+                            Some(outgoing.segment.recording_clip as usize),
+                        ),
+                        _ => unreachable!(),
+                    }
+                })
+                .collect();
+            assert_eq!(frames.iter().any(|(_, out)| out.is_some()), clips > 1);
+            let cursor = benchmark_cursor(clip_seconds);
+            let run = |bounded: bool| {
+                let start = Instant::now();
+                let mut cache = ExportZoomTimelines::new(&project, duration, CAMERA_SCREEN, clips);
+                let mut eager = [Vec::new(), Vec::new()];
+                if !bounded {
+                    for (side, timelines) in eager.iter_mut().enumerate() {
+                        if side == 0 || clips > 1 {
+                            timelines.extend((0..clips).map(|clip| {
+                                ZoomTransformTimeline::from_project_for_recording_clip(
+                                    &project,
+                                    &cursor,
+                                    duration,
+                                    CAMERA_SCREEN,
+                                    None,
+                                    Some(clip as u32),
+                                    side == 1,
+                                )
+                            }));
+                        }
+                    }
+                }
+                let mut hash = 0u64;
+                for (frame, &(incoming, outgoing)) in frames.iter().enumerate() {
+                    let frame = frame as u32;
+                    let next = (frame as f32 + 1.0) / fps as f32;
+                    if let Some(zoom) = eager[1].get_mut(incoming) {
+                        zoom.ensure_precomputed_until(next);
+                    }
+                    for (clip, side) in
+                        std::iter::once((incoming, false)).chain(outgoing.map(|i| (i, true)))
+                    {
+                        let zoom = if bounded {
+                            cache
+                                .for_clip(clip, side, &cursor, None)
+                                .prepare_export_frame(frame, fps)
+                        } else {
+                            let zoom = &mut eager[usize::from(side)][clip];
+                            zoom.ensure_precomputed_until(next);
+                            &*zoom
+                        };
+                        for word in export_sample(black_box(zoom), frame, fps) {
+                            hash = hash.rotate_left(7) ^ word;
+                        }
+                    }
+                }
+                let elapsed = start.elapsed();
+                let timelines = eager
+                    .iter()
+                    .flatten()
+                    .chain(cache.clips.iter().flatten().filter_map(Option::as_deref));
+                let capacity: usize = timelines.clone().map(|z| z.samples.capacity()).sum();
+                let bytes = capacity * size_of::<TimelineSample>();
+                println!(
+                    "clips={clips} manual={manual} bounded={bounded} frames={} timelines={} capacity_bytes={bytes} elapsed={elapsed:?} hash={hash:016x}",
+                    frames.len(),
+                    timelines.count()
+                );
+                hash
+            };
+            match std::env::var("CAP_ZOOM_BENCH").as_deref() {
+                Ok("before") => {
+                    run(false);
+                }
+                Ok("after") => {
+                    run(true);
+                }
+                _ => assert_eq!(run(false), run(true)),
+            }
+        }
     }
 
     #[test]
