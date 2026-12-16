@@ -628,6 +628,262 @@ mod tests {
             let webex = icon_path(&dirs, &["webex"], "Webex", 64).unwrap();
             assert!(webex.ends_with("pixmaps/webex.png"), "{webex:?}");
         }
+
+        #[test]
+        #[ignore]
+        fn bench_desktop_icon_lookup() {
+            use std::{hint::black_box, path::PathBuf, time::Instant};
+
+            fn parse_entry(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+                let mut name = None;
+                let mut icon = None;
+                let mut exec = None;
+                let mut in_main = false;
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.starts_with('[') {
+                        in_main = line == "[Desktop Entry]";
+                        continue;
+                    }
+                    if !in_main {
+                        continue;
+                    }
+                    let Some((key, value)) = line.split_once('=') else {
+                        continue;
+                    };
+                    let value = value.trim();
+                    match key.trim() {
+                        "Name" if name.is_none() => name = Some(value.to_string()),
+                        "Icon" if !value.is_empty() => icon = Some(value.to_string()),
+                        "Exec" => {
+                            exec = value
+                                .split_whitespace()
+                                .find(|w| !w.contains('='))
+                                .map(|w| w.trim_matches('"'))
+                                .and_then(|w| w.rsplit('/').next())
+                                .map(str::to_string);
+                        }
+                        _ => {}
+                    }
+                }
+                (name, icon, exec)
+            }
+
+            fn baseline_desktop_icon(dirs: &Dirs, names: &[&str], display: &str) -> Option<String> {
+                let mut by_name = None;
+                for root in &dirs.data {
+                    let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
+                        continue;
+                    };
+                    let mut entries: Vec<PathBuf> = entries
+                        .filter_map(Result::ok)
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+                        .collect();
+                    entries.sort();
+                    for path in entries {
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        let Ok(text) = std::fs::read_to_string(&path) else {
+                            continue;
+                        };
+                        let (entry_name, entry_icon, entry_exec) = parse_entry(&text);
+                        let Some(icon) = entry_icon else {
+                            continue;
+                        };
+                        let matches_id = names.iter().any(|n| {
+                            stem.eq_ignore_ascii_case(n)
+                                || entry_exec
+                                    .as_deref()
+                                    .is_some_and(|exec| exec.eq_ignore_ascii_case(n))
+                        });
+                        if matches_id {
+                            return Some(icon);
+                        }
+                        if by_name.is_none()
+                            && entry_name
+                                .as_deref()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(display))
+                        {
+                            by_name = Some(icon);
+                        }
+                    }
+                }
+                by_name
+            }
+
+            fn median(samples: &mut [u128]) -> f64 {
+                samples.sort_unstable();
+                samples[samples.len() / 2] as f64 / 1_000_000.0
+            }
+
+            let tmp = tempfile::tempdir().unwrap();
+            let roots: Vec<PathBuf> = (0..4)
+                .map(|i| tmp.path().join(format!("root_{i}")))
+                .collect();
+            for (r_idx, root) in roots.iter().enumerate() {
+                let count = if r_idx == 3 { 240 } else { 20 };
+                for i in 0..count {
+                    write(
+                        &root.join(format!("applications/org.example.App{r_idx}_{i:03}.desktop")),
+                        format!(
+                            "[Desktop Entry]\nType=Application\nName=Example App {r_idx} {i}\nExec=/usr/bin/example-app-{r_idx}-{i} %U\nIcon=example-app-{r_idx}-{i}\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+            }
+            for (stem, exec, name, icon) in [
+                (
+                    "Zoom",
+                    "/opt/zoom/ZoomLauncher %U",
+                    "Zoom Workplace",
+                    "Zoom",
+                ),
+                ("com.slack.Slack", "/usr/bin/slack %U", "Slack", "slack"),
+                ("discord", "/usr/bin/Discord", "Discord", "discord"),
+                (
+                    "google-chrome",
+                    "/usr/bin/google-chrome-stable %U",
+                    "Google Chrome",
+                    "google-chrome",
+                ),
+                ("firefox", "/usr/bin/firefox %u", "Firefox", "firefox"),
+            ] {
+                write(
+                    &roots[3].join(format!("applications/{stem}.desktop")),
+                    format!("[Desktop Entry]\nName={name}\nExec={exec}\nIcon={icon}\n").as_bytes(),
+                );
+                write(&roots[3].join(format!("pixmaps/{icon}.png")), b"png");
+            }
+
+            let queries: &[(&[&str], &str)] = &[
+                (&["zoom", "zoomlauncher"], "Zoom"),
+                (&["slack", "com.slack.Slack"], "Slack"),
+                (&["discord"], "Discord"),
+                (&["google-chrome", "google-chrome-stable"], "Google Chrome"),
+                (&["firefox"], "Firefox"),
+                (&["teams", "teams-for-linux"], "Microsoft Teams"),
+                (&["webex"], "Webex"),
+                (&["whatsapp", "whatsapp-for-linux"], "WhatsApp"),
+                (&["skype", "skypeforlinux"], "Skype"),
+                (&["telegram-desktop", "org.telegram.desktop"], "Telegram"),
+                (&["signal-desktop", "org.signal.Signal"], "Signal"),
+                (&["element-desktop"], "Element"),
+                (&["brave-browser"], "Brave"),
+                (&["vivaldi-stable"], "Vivaldi"),
+                (&["opera"], "Opera"),
+                (&["microsoft-edge"], "Microsoft Edge"),
+                (&["arc"], "Arc"),
+                (&["facetime"], "FaceTime"),
+                (&["around"], "Around"),
+                (&["gather"], "Gather"),
+            ];
+
+            let dirs = Dirs {
+                data: roots.clone(),
+            };
+            for &(names, display) in queries {
+                let expected = baseline_desktop_icon(&dirs, names, display)
+                    .map(|icon| roots[3].join(format!("pixmaps/{icon}.png")));
+                let actual = icon_path(&dirs, names, display, 64);
+                assert_eq!(expected, actual, "mismatch for {display}");
+            }
+
+            let warmups = 3usize;
+            let measured = 21usize;
+            let mut cold_before = Vec::with_capacity(measured);
+            let mut cold_after = Vec::with_capacity(measured);
+            for sample in 0..(warmups + measured) {
+                let mut cold_data = vec![tmp.path().join(format!("cold_{sample}"))];
+                cold_data.extend(roots.iter().cloned());
+                let cold_dirs = Dirs { data: cold_data };
+
+                let run_before = || {
+                    let start = Instant::now();
+                    for &(names, display) in queries {
+                        black_box(baseline_desktop_icon(
+                            black_box(&cold_dirs),
+                            black_box(names),
+                            black_box(display),
+                        ));
+                    }
+                    start.elapsed().as_nanos()
+                };
+                let run_after = || {
+                    let start = Instant::now();
+                    for &(names, display) in queries {
+                        black_box(icon_path(
+                            black_box(&cold_dirs),
+                            black_box(names),
+                            black_box(display),
+                            64,
+                        ));
+                    }
+                    start.elapsed().as_nanos()
+                };
+                let (old, new) = if sample % 2 == 0 {
+                    let old = run_before();
+                    (old, run_after())
+                } else {
+                    let new = run_after();
+                    (run_before(), new)
+                };
+                if sample >= warmups {
+                    cold_before.push(old);
+                    cold_after.push(new);
+                }
+            }
+
+            let mut warm_before = Vec::with_capacity(measured);
+            let mut warm_after = Vec::with_capacity(measured);
+            for sample in 0..(warmups + measured) {
+                let run_before = || {
+                    let start = Instant::now();
+                    for &(names, display) in queries {
+                        black_box(baseline_desktop_icon(
+                            black_box(&dirs),
+                            black_box(names),
+                            black_box(display),
+                        ));
+                    }
+                    start.elapsed().as_nanos()
+                };
+                let run_after = || {
+                    let start = Instant::now();
+                    for &(names, display) in queries {
+                        black_box(icon_path(
+                            black_box(&dirs),
+                            black_box(names),
+                            black_box(display),
+                            64,
+                        ));
+                    }
+                    start.elapsed().as_nanos()
+                };
+                let (old, new) = if sample % 2 == 0 {
+                    let old = run_before();
+                    (old, run_after())
+                } else {
+                    let new = run_after();
+                    (run_before(), new)
+                };
+                if sample >= warmups {
+                    warm_before.push(old);
+                    warm_after.push(new);
+                }
+            }
+
+            let cb = median(&mut cold_before);
+            let ca = median(&mut cold_after);
+            let wb = median(&mut warm_before);
+            let wa = median(&mut warm_after);
+            println!("workload,median_before_ms,median_after_ms,speedup");
+            println!("fixture-300-cold-startup,{cb:.3},{ca:.3},{:.1}x", cb / ca);
+            println!("fixture-300-warm-cache,{wb:.3},{wa:.3},{:.1}x", wb / wa);
+        }
     }
 
     /// Real installed apps on this Mac: every app the meeting detector knows
