@@ -1056,7 +1056,7 @@ impl AVAssetReaderDecoder {
                     .fold(0usize, usize::saturating_add);
             }
 
-            last_active_frame = Some(requested_frame);
+            let previous_active_frame = last_active_frame.replace(requested_frame);
 
             let frame_limit =
                 request_direction.frame_cache_limit(sequential_access.load(Ordering::Relaxed));
@@ -1146,7 +1146,7 @@ impl AVAssetReaderDecoder {
                                     ),
                                     frame_limit,
                                     requested_frame,
-                                    last_active_frame,
+                                    previous_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
                                             || pinned_frames.contains(&frame)
@@ -1197,7 +1197,7 @@ impl AVAssetReaderDecoder {
                             cache_frame.clone(),
                             frame_limit,
                             requested_frame,
-                            last_active_frame,
+                            previous_active_frame,
                             |frame| Some(frame) == vended_before || pinned_frames.contains(&frame),
                         );
 
@@ -1562,21 +1562,23 @@ fn insert_cached_frame(
     while !cache.is_empty()
         && frame_cache_needs_eviction(cache.len(), *cache_bytes, frame_bytes, frame_limit)
     {
-        if let Some(last_active) = last_active_frame {
-            let from_oldest = if requested_frame > last_active {
-                true
-            } else if requested_frame < last_active {
-                false
-            } else {
-                number > *cache.keys().next_back().unwrap()
-            };
-            let victim = cache_eviction_victim(cache, from_oldest, &is_pinned);
-            if let Some(removed) = victim.and_then(|frame| cache.remove(&frame)) {
-                *cache_bytes = cache_bytes.saturating_sub(removed.byte_len());
-            }
+        let from_oldest = match last_active_frame {
+            Some(last_active) if requested_frame != last_active => requested_frame > last_active,
+            _ => number >= requested_frame,
+        };
+        let victim = if from_oldest {
+            cache_eviction_victim(cache, true, &is_pinned)
         } else {
-            cache.clear();
-            *cache_bytes = 0;
+            cache
+                .range(requested_frame.saturating_add(1)..)
+                .rev()
+                .chain(cache.iter())
+                .map(|(&frame, _)| frame)
+                .find(|&frame| !is_pinned(frame))
+                .or_else(|| cache_eviction_victim(cache, false, &is_pinned))
+        };
+        if let Some(removed) = victim.and_then(|frame| cache.remove(&frame)) {
+            *cache_bytes = cache_bytes.saturating_sub(removed.byte_len());
         }
     }
     *cache_bytes = cache_bytes.saturating_add(frame_bytes);
