@@ -4677,7 +4677,7 @@ async fn create_segment_pipeline(
         let pipeline = if segment_fragmented {
             let output_path = dir.join("audio-input.m4a");
             OutputPipeline::builder(output_path)
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
@@ -4692,7 +4692,7 @@ async fn create_segment_pipeline(
                 .await
         } else {
             OutputPipeline::builder(dir.join("audio-input.ogg"))
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(mic_feed)
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<OggMuxer>(OggMuxerConfig {
