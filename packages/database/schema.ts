@@ -121,6 +121,11 @@ export const users = mysqlTable(
 				trackedEvents?: {
 					user_signed_up?: boolean;
 				};
+				adClick?: {
+					type: "gclid" | "gbraid" | "wbraid";
+					id: string;
+					at: number;
+				};
 				dashboard?: {
 					pageSize?: number;
 				};
