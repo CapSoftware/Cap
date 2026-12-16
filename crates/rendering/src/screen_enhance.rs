@@ -881,12 +881,12 @@ impl ScreenEnhancer {
             let texels_per_pixel_y = (upscale_uniforms.crop_max[1] - upscale_uniforms.crop_min[1])
                 / upscale_uniforms.target_size[1];
             let uses_bilinear = network && texels_per_pixel_x.min(texels_per_pixel_y) >= 1.0;
-            if uses_bilinear {
-                self.upscale_h_target = None;
-            } else if matches!(
-                self.pipelines.upscale_lanczos,
-                LanczosPipelines::Separable(_)
-            ) {
+            if !uses_bilinear
+                && matches!(
+                    self.pipelines.upscale_lanczos,
+                    LanczosPipelines::Separable(_)
+                )
+            {
                 let (row_start, row_count) =
                     lanczos_row_span(&upscale_uniforms, size[1], input_height);
                 upscale_uniforms.lanczos_rows = [row_start as f32, row_count as f32, 0.0, 0.0];
@@ -977,10 +977,6 @@ impl ScreenEnhancer {
                     );
                 }
             }
-        } else {
-            self.upscale_h_target = None;
-            self.upscale_target = None;
-            self.sharpen_target = None;
         }
 
         self.debanded || self.upscale_region.is_some()
@@ -1263,7 +1259,7 @@ mod tests {
             &src_pixels,
         );
         let src_view = src_tex.create_view(&Default::default());
-        let separable = ScreenEnhancer::new(&device, true);
+        let mut separable = ScreenEnhancer::new(&device, true);
         let fallback = ScreenEnhancer::new(&device, false);
         let LanczosPipelines::Separable(sep) = &separable.pipelines.upscale_lanczos else {
             panic!("expected separable lanczos pipeline");
@@ -1399,5 +1395,43 @@ mod tests {
                 "separable vs 2D fallback differed by {max_diff} levels (mirror_x={mirror_x})"
             );
         }
+
+        let zoomed = CompositeVideoFrameUniforms {
+            frame_size: [src_w as f32, src_h as f32],
+            output_size: [144.0, 96.0],
+            target_bounds: [0.0, 0.0, 144.0, 96.0],
+            target_size: [144.0, 96.0],
+            crop_bounds: [0.0, 0.0, src_w as f32, src_h as f32],
+            ..Default::default()
+        };
+        let input = EnhanceInput {
+            view: &src_view,
+            size: [src_w, src_h],
+            frame_id: 1,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(separable.encode(
+            &device,
+            &mut encoder,
+            input,
+            &zoomed,
+            &ScreenEnhanceFrame::resolve(0.5, 0.0, 1.0, 3.0),
+        ));
+        assert!(separable.upscale_target.is_some() && separable.upscale_h_target.is_some());
+        let unzoomed_input = EnhanceInput {
+            view: &src_view,
+            size: [src_w, src_h],
+            frame_id: 2,
+        };
+        separable.encode(
+            &device,
+            &mut encoder,
+            unzoomed_input,
+            &zoomed,
+            &ScreenEnhanceFrame::resolve(0.5, 0.0, 1.0, 1.0),
+        );
+        assert!(separable.views().upscaled.is_none());
+        assert!(separable.upscale_target.is_some() && separable.upscale_h_target.is_some());
+        queue.submit(Some(encoder.finish()));
     }
 }
