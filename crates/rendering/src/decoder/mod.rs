@@ -847,6 +847,8 @@ pub enum VideoDecoderMessage {
 pub struct FrameRequest {
     pub max_fallback_distance: u32,
     pub exact: Option<ExactFrame>,
+    /// Read ahead of the frame on screen, so it does not move the playhead.
+    pub lookahead: bool,
 }
 
 impl FrameRequest {
@@ -854,6 +856,7 @@ impl FrameRequest {
         Self {
             max_fallback_distance,
             exact: None,
+            lookahead: false,
         }
     }
 }
@@ -1115,6 +1118,9 @@ enum FrameDeadline {
     Initial,
     /// Offline export: a missed deadline keeps waiting for the same reply.
     Wait,
+    /// A read ahead of the frame on screen: the next grid index or an editor
+    /// prefetch. Like `Drop`, but it does not move the playhead.
+    Lookahead,
     Clip {
         end: f64,
     },
@@ -1233,6 +1239,18 @@ impl AsyncVideoDecoderHandle {
             self.normal_timeout_ms(),
             self.max_fallback_distance,
             FrameDeadline::Drop,
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub async fn get_frame_lookahead(&self, time: f32) -> Option<DecodedFrame> {
+        self.get_frame_with_timeout(
+            time,
+            self.normal_timeout_ms(),
+            self.max_fallback_distance,
+            FrameDeadline::Lookahead,
         )
         .await
         .ok()
@@ -1412,13 +1430,23 @@ impl AsyncVideoDecoderHandle {
                 return Ok(None);
             };
             return Ok(decoder
-                .request_frame(time, timeout_ms, max_fallback_distance, FrameDeadline::Drop)
+                .request_frame(
+                    time,
+                    timeout_ms,
+                    max_fallback_distance,
+                    FrameDeadline::Lookahead,
+                )
                 .await
                 .ok()
                 .flatten());
         }
         Ok(self
-            .request_frame(time, timeout_ms, max_fallback_distance, FrameDeadline::Drop)
+            .request_frame(
+                time,
+                timeout_ms,
+                max_fallback_distance,
+                FrameDeadline::Lookahead,
+            )
             .await
             .ok()
             .flatten())
@@ -1453,7 +1481,8 @@ impl AsyncVideoDecoderHandle {
                     return Ok(Some(frame));
                 }
                 Ok(FrameReply::TimedOut)
-                    if deadline == FrameDeadline::Drop && !fallback.primary_stalled(sent_at) =>
+                    if matches!(deadline, FrameDeadline::Drop | FrameDeadline::Lookahead)
+                        && !fallback.primary_stalled(sent_at) =>
                 {
                     return Ok(None);
                 }
@@ -1537,6 +1566,7 @@ impl AsyncVideoDecoderHandle {
                 FrameRequest {
                     max_fallback_distance,
                     exact: exact.clone(),
+                    lookahead: deadline == FrameDeadline::Lookahead,
                 },
                 tx,
             ))
