@@ -238,21 +238,23 @@ pub(crate) fn sweep_runs(spans: &[Span], bounds: Range<usize>) -> Vec<Run> {
         }];
     }
 
-    // Event tags: 0 = end, 1 = start, 2 = cut-only (preserves cut points for
-    // unnormalized empty/inverted spans).
+    const EVENT_END: u8 = 0;
+    const EVENT_START: u8 = 1;
+    const EVENT_CUT: u8 = 2;
+
     let mut events: Vec<(usize, u8, usize)> = Vec::with_capacity(spans.len() * 2);
     for (idx, span) in spans.iter().enumerate() {
         let start = span.range.start.clamp(bounds.start, bounds.end);
         let end = span.range.end.clamp(bounds.start, bounds.end);
         if start < end {
-            events.push((start, 1, idx));
-            events.push((end, 0, idx));
+            events.push((start, EVENT_START, idx));
+            events.push((end, EVENT_END, idx));
         } else {
             if start > bounds.start && start < bounds.end {
-                events.push((start, 2, idx));
+                events.push((start, EVENT_CUT, idx));
             }
             if end != start && end > bounds.start && end < bounds.end {
-                events.push((end, 2, idx));
+                events.push((end, EVENT_CUT, idx));
             }
         }
     }
@@ -277,7 +279,7 @@ pub(crate) fn sweep_runs(spans: &[Span], bounds: Range<usize>) -> Vec<Run> {
             let (_, tag, idx) = events[cursor];
             let mark = &spans[idx].mark;
             match tag {
-                0 => {
+                EVENT_END => {
                     if let Ok(p) = active.binary_search_by(|(m, _)| (*m).cmp(mark)) {
                         if active[p].1 > 1 {
                             active[p].1 -= 1;
@@ -286,7 +288,7 @@ pub(crate) fn sweep_runs(spans: &[Span], bounds: Range<usize>) -> Vec<Run> {
                         }
                     }
                 }
-                1 => match active.binary_search_by(|(m, _)| (*m).cmp(mark)) {
+                EVENT_START => match active.binary_search_by(|(m, _)| (*m).cmp(mark)) {
                     Ok(p) => active[p].1 += 1,
                     Err(p) => active.insert(p, (mark, 1)),
                 },
@@ -473,7 +475,6 @@ mod sweep_tests {
     }
 
     #[test]
-    #[allow(clippy::reversed_empty_ranges)]
     fn sweep_line_runs_matches_naive_on_edge_and_random_cases() {
         let marks = [
             Mark::Bold,
@@ -500,7 +501,7 @@ mod sweep_tests {
                 mark: Mark::Bold,
             },
             Span {
-                range: 8..3,
+                range: Range { start: 8, end: 3 },
                 mark: Mark::Italic,
             },
             Span {
