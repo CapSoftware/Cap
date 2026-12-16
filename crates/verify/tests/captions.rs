@@ -244,7 +244,7 @@ fn model_migrate(
             Some(CaptionSegment {
                 id: c.id.clone(),
                 start: to_source(c.start, false)? as f32,
-                end: to_source(c.end, true)? as f32,
+                end: to_source(c.end, c.start != c.end)? as f32,
                 text: c.text.clone(),
                 words: c
                     .words
@@ -253,7 +253,7 @@ fn model_migrate(
                         Some(CaptionWord {
                             text: w.text.clone(),
                             start: to_source(w.start, false)? as f32,
-                            end: to_source(w.end, true)? as f32,
+                            end: to_source(w.end, w.start != w.end)? as f32,
                         })
                     })
                     .collect(),
@@ -861,6 +861,12 @@ fn legacy_migration_caption_at_a_reordered_cut() {
         }],
         false,
     );
+    let captions = &mut config.captions.as_mut().expect("captions").segments;
+    let mut empty = captions[0].clone();
+    empty.id = "empty-at-cut".into();
+    empty.start = empty.end;
+    empty.words[0].start = empty.words[0].end;
+    captions.push(empty);
     let expected = model_migrate(
         &config.captions.as_ref().expect("captions").segments,
         &config,
@@ -875,7 +881,14 @@ fn legacy_migration_caption_at_a_reordered_cut() {
             "the caption ending at the cut disappeared or moved",
         );
     }
-    if expected.len() != 1 || expected[0].start != 9.0 || expected[0].end != 10.0 {
+    if expected.len() != 2
+        || expected[0].start != 0.0
+        || expected[0].end != 0.0
+        || expected[0].words[0].start != 0.0
+        || expected[0].words[0].end != 0.0
+        || expected[1].start != 9.0
+        || expected[1].end != 10.0
+    {
         case.problem(
             "caption-migration",
             "the reference model mapped the cut into the next clip",
