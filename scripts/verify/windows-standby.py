@@ -18,7 +18,7 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def fixture():
+def fixture(period):
     import tkinter as tk
     from ctypes import wintypes
 
@@ -39,7 +39,7 @@ def fixture():
         root.update()
         if not number:
             print(user.GetAncestor(wintypes.HWND(root.winfo_id()), 2), flush=True)
-        time.sleep(0.08)
+        time.sleep(period)
 
 
 def read_counter(raw, width, height, channels):
@@ -113,9 +113,27 @@ def validate(movie, width, height, expected, stamps):
 
 def run(binary, mode):
     import psutil
+    from windows_writer import cycles
 
-    depth = {"ordinary": 0, "cold": 0, "warm1": 1, "warm2": 2}[mode]
-    schedule = [] if mode == "ordinary" else [1.091, 1.223, 1.337, 1.048, 1.162, 1.279]
+    depth = {
+        "ordinary": 0,
+        "cold": 0,
+        "warm1": 1,
+        "warm2": 2,
+        "lean": 2,
+        "fastOrdinary": 0,
+        "fastCold": 0,
+        "fastLean": 2,
+    }[mode]
+    capture = (
+        binary.with_name("windows-source.exe")
+        if mode in ("lean", "fastOrdinary", "fastCold", "fastLean")
+        else binary
+    )
+    period = 0.048 if mode.startswith("fast") else 0.08
+    schedule = (
+        [] if mode in ("ordinary", "fastOrdinary") else [1.091, 1.223, 1.337, 1.048, 1.162, 1.279]
+    )
     owned = []
     timers = []
 
@@ -126,7 +144,7 @@ def run(binary, mode):
 
     def source():
         process = launch(
-            [binary, "capture", handle, str(max(depth, 1))],
+            [capture, "capture", handle, str(max(depth, 1))],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -139,7 +157,9 @@ def run(binary, mode):
 
     with tempfile.TemporaryDirectory(prefix="cap-wgc-") as directory:
         try:
-            fixture_process = launch([sys.executable, __file__, "fixture"], stdout=subprocess.PIPE)
+            fixture_process = launch(
+                [sys.executable, __file__, "fixture", str(period)], stdout=subprocess.PIPE
+            )
             handle = fixture_process.stdout.readline().decode().strip()
             require(handle.isdigit(), "No fixture")
             standby = source() if depth else None
@@ -150,6 +170,8 @@ def run(binary, mode):
             timer = None
             sampled = []
             worker = None
+            start_cycles = 0
+            start_sample = 0
             started = time.monotonic()
             end = time.monotonic() + (1.5 if schedule else 6)
             while len(switches) < len(schedule) or time.monotonic() < end:
@@ -164,8 +186,7 @@ def run(binary, mode):
                     timer = None
                     require(len(switches) < len(schedule), "Unexpected extra exit")
                     if standby:
-                        require(worker is not None, "Missing standby sample")
-                        sampled.append((worker.cpu_percent(), worker.memory_info().private / 1e6))
+                        require(len(sampled) == len(switches) + 1, "Missing standby sample")
                     worker = None
                     switches.append(len(stamps))
                     primary = standby or source()
@@ -194,6 +215,20 @@ def run(binary, mode):
                 if standby and timer and worker is None and time.monotonic() - started > 0.3:
                     worker = psutil.Process(standby.pid)
                     worker.cpu_percent()
+                    start_sample = time.monotonic()
+                    start_cycles = cycles(standby.pid)
+                if worker and len(sampled) == len(switches) and time.monotonic() - started > 0.9:
+                    cycle_count = cycles(worker.pid) - start_cycles
+                    interval = time.monotonic() - start_sample
+                    memory = worker.memory_full_info()
+                    sampled.append(
+                        (
+                            worker.cpu_percent(),
+                            memory.private / 1e6,
+                            memory.uss / 1e6,
+                            cycle_count / interval / 1e6,
+                        )
+                    )
             require(
                 fixture_process.poll() is None and primary.poll() is None, "Source stopped early"
             )
@@ -214,7 +249,7 @@ def run(binary, mode):
                 )
             if sampled:
                 print(
-                    f"STANDBY {mode} CPU={statistics.median(m[0] for m in sampled):.2f}% private={statistics.median(m[1] for m in sampled):.2f}MB"
+                    f"STANDBY {mode} CPU={statistics.median(m[0] for m in sampled):.2f}% private={statistics.median(m[1] for m in sampled):.2f}MB unique={statistics.median(m[2] for m in sampled):.2f}MB McyclesPerSec={statistics.median(m[3] for m in sampled):.2f}"
                 )
             validate(Path(directory) / "result.mp4", width, height, markers, stamps)
             require(backwards == 0, "Counter reversed")
@@ -231,6 +266,6 @@ def run(binary, mode):
 
 if __name__ == "__main__":
     if sys.argv[1] == "fixture":
-        fixture()
+        fixture(float(sys.argv[2]))
     else:
         run(Path(sys.argv[1]).resolve(strict=True), sys.argv[2])
