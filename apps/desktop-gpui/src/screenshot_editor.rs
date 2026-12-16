@@ -350,11 +350,7 @@ pub async fn run_still_renderer(
     let create_renderer = || {
         (
             FrameRenderer::new(&constants),
-            RendererLayers::new_with_options(
-                &constants.device,
-                &constants.queue,
-                constants.is_software_adapter,
-            ),
+            RendererLayers::new_for_screenshot(&constants),
         )
     };
 
@@ -390,6 +386,7 @@ pub async fn run_still_renderer(
                     if frame_tx.send_async((frame, update.revision)).await.is_err() {
                         break;
                     }
+                    renderer.get_or_insert_with(&create_renderer);
                 }
                 Err(error) => tracing::error!("screenshot render failed: {error}"),
             }
