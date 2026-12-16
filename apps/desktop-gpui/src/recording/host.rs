@@ -8,27 +8,24 @@ use std::{
 const HOST: &str = "--studio-capture-host";
 pub(crate) const REATTACH: &str = "--restore-studio-controls";
 
-fn enabled() -> bool {
-    std::env::var("CAP_STUDIO_CAPTURE_HOST").as_deref() == Ok("1")
+/// Protected recording runs a Studio take with no camera or microphone in
+/// the recording host. With either, the take stays in the app.
+pub(super) fn eligible(config: &StartConfig) -> bool {
+    hostable(config)
+        && super::capture_helper_macos::protected(config, &crate::store::GeneralSettings::load())
 }
 
-pub(super) fn eligible(config: &StartConfig) -> bool {
-    if !enabled()
-        || config.mode != RecordingMode::Studio
-        || !matches!(
+fn hostable(config: &StartConfig) -> bool {
+    config.mode == RecordingMode::Studio
+        && matches!(
             config.target,
             ScreenCaptureTarget::Display { .. }
                 | ScreenCaptureTarget::Area { .. }
                 | ScreenCaptureTarget::Window { .. }
         )
-        || config.camera.is_some()
-        || config.camera_picture.is_some()
-        || config.microphone.is_some()
-    {
-        return false;
-    }
-    let settings = crate::store::GeneralSettings::load();
-    settings.crash_recovery_recording && settings.out_of_process_muxer
+        && config.camera.is_none()
+        && config.camera_picture.is_none()
+        && config.microphone.is_none()
 }
 
 fn command(role: &str) -> anyhow::Result<Command> {
@@ -126,7 +123,7 @@ pub(crate) struct Reconnected {
 }
 
 pub(crate) fn reconnect() -> anyhow::Result<Option<Reconnected>> {
-    if !enabled() || std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(REATTACH)) {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(REATTACH)) {
         return Ok(None);
     }
     let (controller, take, position) = Controller::reattach(host_command)?;
@@ -141,14 +138,34 @@ pub(crate) fn reconnect() -> anyhow::Result<Option<Reconnected>> {
 }
 
 pub(crate) fn run_if_requested() {
-    if !enabled() || std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HOST)) {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HOST)) {
         return;
+    }
+    // The host runs before the app's logging; its recording logs go to
+    // stderr, which the app keeps with its own logs.
+    {
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        let _ = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| {
+                        format!(
+                            "{},cap_recording::standby_macos=info,cap_recording::sources::screen_capture=info",
+                            crate::DEFAULT_LOG_FILTER
+                        )
+                        .into()
+                    }),
+            )
+            .finish()
+            .try_init();
     }
     let runtime = crate::app_runtime();
     let result = studio_host::serve(
         |take, resume| {
             let mut config = config(take);
-            anyhow::ensure!(eligible(&config), "Studio host unavailable");
+            anyhow::ensure!(hostable(&config), "Studio host unavailable");
             let continuation = if let Some(position) = resume {
                 anyhow::ensure!(
                     take.display_identity.is_some()

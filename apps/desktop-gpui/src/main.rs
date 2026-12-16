@@ -483,6 +483,8 @@ fn main() {
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
     #[cfg(target_os = "macos")]
     recording::host::run_if_requested();
+    #[cfg(target_os = "macos")]
+    recording::capture_helper_macos::run_if_requested();
 
     #[cfg(target_os = "linux")]
     if let Some(status) = single_instance::stop_review::run_from_args() {

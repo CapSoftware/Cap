@@ -4575,6 +4575,17 @@ async fn create_segment_pipeline(
         )
         .await
         .context("screen capture init")?;
+        // Protected recording: capture helpers, the encoder worker and the
+        // separate writer for the screen, whatever the other settings say.
+        #[cfg(target_os = "macos")]
+        let protected = crate::standby_macos::protected();
+        #[cfg(target_os = "macos")]
+        let screen_config = screen_config.with_protected(protected);
+        #[cfg(target_os = "macos")]
+        let (screen_fragmented, screen_oop_muxer) =
+            (segment_fragmented || protected, use_oop_muxer || protected);
+        #[cfg(not(target_os = "macos"))]
+        let (screen_fragmented, screen_oop_muxer) = (segment_fragmented, use_oop_muxer);
 
         let screen_info = screen_config.info();
         let output_size = calculate_gpu_compatible_size(
@@ -4612,8 +4623,8 @@ async fn create_segment_pipeline(
             screen_output_path.clone(),
             start_time,
             start_gate.clone(),
-            segment_fragmented,
-            use_oop_muxer,
+            screen_fragmented,
+            screen_oop_muxer,
             shared_pause_state.clone(),
             output_size,
             quality,

@@ -25,6 +25,8 @@ use kameo::{Actor, actor::ActorRef};
 pub use cap_recording::feeds::camera::DeviceOrModelID;
 
 #[cfg(target_os = "macos")]
+pub(crate) mod capture_helper_macos;
+#[cfg(target_os = "macos")]
 pub(crate) mod host;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3705,14 +3707,22 @@ async fn start_attempt_with_upload(
     // the user's persisted settings, applied through the same shared
     // `RecordingDefaults` seam so both apps build recordings identically.
     let settings = crate::store::GeneralSettings::load();
+    // Protected recording turns on crash recovery and the separate writer
+    // for the take, whatever those settings say.
+    #[cfg(target_os = "macos")]
+    let protected = capture_helper_macos::protected(&config, &settings);
+    #[cfg(not(target_os = "macos"))]
+    let protected = false;
+    #[cfg(target_os = "macos")]
+    cap_recording::standby_macos::set_protected(protected);
     let defaults = cap_recording::RecordingDefaults {
         custom_cursor_capture: settings.custom_cursor_capture,
         capture_keyboard_events: settings.capture_keyboard_events,
-        crash_recovery_recording: settings.crash_recovery_recording,
+        crash_recovery_recording: settings.crash_recovery_recording || protected,
         max_fps: settings.max_fps,
         studio_recording_quality: settings.studio_recording_quality.into(),
         studio_video_bitrate: settings.studio_video_bitrate(),
-        out_of_process_muxer: settings.out_of_process_muxer,
+        out_of_process_muxer: settings.out_of_process_muxer || protected,
         instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
     };
 
