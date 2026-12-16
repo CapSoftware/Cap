@@ -1,0 +1,287 @@
+use super::*;
+use cap_recording::studio_host::{self, Capture, Controller, Position, Take};
+use std::{
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const HOST: &str = "--studio-capture-host";
+pub(crate) const REATTACH: &str = "--restore-studio-controls";
+
+fn enabled() -> bool {
+    std::env::var("CAP_STUDIO_CAPTURE_HOST").as_deref() == Ok("1")
+}
+
+pub(super) fn eligible(config: &StartConfig) -> bool {
+    if !enabled()
+        || config.mode != RecordingMode::Studio
+        || !matches!(
+            config.target,
+            ScreenCaptureTarget::Display { .. }
+                | ScreenCaptureTarget::Area { .. }
+                | ScreenCaptureTarget::Window { .. }
+        )
+        || config.camera.is_some()
+        || config.camera_picture.is_some()
+        || config.microphone.is_some()
+    {
+        return false;
+    }
+    let settings = crate::store::GeneralSettings::load();
+    settings.crash_recovery_recording && settings.out_of_process_muxer
+}
+
+fn command(role: &str) -> anyhow::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg(role);
+    Ok(command)
+}
+
+fn host_command() -> anyhow::Result<Command> {
+    command(HOST)
+}
+
+fn display_identity(target: &ScreenCaptureTarget) -> Option<[u32; 4]> {
+    let ScreenCaptureTarget::Display { .. } = target else {
+        return None;
+    };
+    let display = target.display()?.raw_handle().inner();
+    (display.is_active() && (display.is_builtin() || display.serial_number() != 0)).then(|| {
+        [
+            display.vendor_number(),
+            display.model_number(),
+            display.serial_number(),
+            display.unit_number(),
+        ]
+    })
+}
+
+fn config(take: &Take) -> StartConfig {
+    StartConfig {
+        mode: RecordingMode::Studio,
+        instant_account: None,
+        instant_resolution_choice: None,
+        target: take.target.clone(),
+        microphone: None,
+        camera: None,
+        camera_picture: None,
+        device_settings: Default::default(),
+        input_readiness: Default::default(),
+        system_audio: take.system_audio,
+        excluded_windows: take.excluded_windows.clone(),
+        camera_feed: None,
+        mic_feed: None,
+        mic_meter: None,
+        start_gate: None,
+    }
+}
+
+pub(super) async fn start(
+    config: StartConfig,
+    project: PathBuf,
+) -> anyhow::Result<ActiveRecording> {
+    let in_progress = Arc::new(crate::library::RecordingInProgress::begin(&project));
+    let take = Take {
+        project: project.clone(),
+        display_identity: display_identity(&config.target),
+        target: config.target,
+        system_audio: config.system_audio,
+        excluded_windows: config.excluded_windows,
+    };
+    let controller = tokio::task::spawn_blocking(move || Controller::start(host_command, take))
+        .await
+        .context("Studio host launch task")??;
+    Ok(remote(controller, project, in_progress))
+}
+
+fn remote(
+    controller: Controller,
+    project_dir: PathBuf,
+    in_progress: Arc<crate::library::RecordingInProgress>,
+) -> ActiveRecording {
+    ActiveRecording {
+        handle: Handle::Hosted(controller),
+        project_dir,
+        start_gate: None,
+        instant_upload: None,
+        instant_share_link: None,
+        instant_video_id: None,
+        mic_mute: None,
+        _mic_feed: None,
+        _camera_feed: None,
+        _mic_errors: None,
+        _in_progress: in_progress,
+        started_with_camera: false,
+        camera_only: false,
+        microphone_switch: None,
+        switched_microphone: Arc::default(),
+        recording_limit: None,
+    }
+}
+
+pub(crate) struct Reconnected {
+    pub(crate) config: StartConfig,
+    pub(crate) active: ActiveRecording,
+    pub(crate) position: Position,
+}
+
+pub(crate) fn reconnect() -> anyhow::Result<Option<Reconnected>> {
+    if !enabled() || std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(REATTACH)) {
+        return Ok(None);
+    }
+    let (controller, take, position) = Controller::reattach(host_command)?;
+    let mut config = config(&take);
+    config.excluded_windows.clear();
+    let in_progress = Arc::new(crate::library::RecordingInProgress::begin(&take.project));
+    Ok(Some(Reconnected {
+        active: remote(controller, take.project, in_progress),
+        config,
+        position,
+    }))
+}
+
+pub(crate) fn run_if_requested() {
+    if !enabled() || std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HOST)) {
+        return;
+    }
+    let runtime = crate::app_runtime();
+    let result = studio_host::serve(
+        |take, resume| {
+            let mut config = config(take);
+            anyhow::ensure!(eligible(&config), "Studio host unavailable");
+            let continuation = if let Some(position) = resume {
+                anyhow::ensure!(
+                    take.display_identity.is_some()
+                        && take.display_identity == display_identity(&take.target)
+                        && !take.system_audio
+                        && !position.paused
+                        && !position.continued,
+                    "Original Studio display unavailable"
+                );
+                anyhow::ensure!(
+                    cap_recording::studio_host::can_resume_display(&take.project)?,
+                    "Studio capture permission or storage unavailable"
+                );
+                Some(studio_host::Continuation::reserve(
+                    &take.project,
+                    position.markers,
+                )?)
+            } else {
+                std::fs::create_dir(&take.project)?;
+                None
+            };
+            let gate = cap_recording::RecordingStartGate::new();
+            gate.hold_failsafe();
+            config.start_gate = Some(gate.clone());
+            let active = runtime.block_on(start_attempt_with_upload(
+                config,
+                take.project.clone(),
+                None,
+                continuation,
+            ))?;
+            Ok(HostedTake {
+                runtime: &runtime,
+                active,
+                gate,
+            })
+        },
+        || command(REATTACH),
+    );
+    runtime.shutdown_timeout(Duration::from_secs(3));
+    if let Err(error) = result {
+        eprintln!("Studio host stopped: {error:#}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
+struct HostedTake<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    active: ActiveRecording,
+    gate: cap_recording::RecordingStartGate,
+}
+
+impl Capture for HostedTake<'_> {
+    fn arm(&mut self) {
+        self.gate.arm();
+    }
+
+    fn set_paused(&mut self, paused: bool) -> anyhow::Result<()> {
+        let operation = if paused {
+            self.active.pause_handle()
+        } else {
+            self.active.resume_handle()
+        };
+        self.runtime.block_on(operation)
+    }
+
+    fn is_paused(&self) -> anyhow::Result<bool> {
+        self.runtime.block_on(self.active.is_paused_handle())
+    }
+
+    fn marker(&self, at: Instant) -> anyhow::Result<usize> {
+        self.active
+            .studio_handle()
+            .context("Missing Studio marker control")?
+            .add_persisted_marker(at)
+    }
+
+    fn ended(&self) -> Option<Result<(), String>> {
+        self.active
+            .done_fut()
+            .now_or_never()
+            .map(|result| result.map_err(|error| error.to_string()))
+    }
+
+    fn finish(self, discard: bool) -> anyhow::Result<Option<Duration>> {
+        let stop = if discard {
+            self.active.discard_handle()
+        } else {
+            self.active.clean_studio_stop_handle(None, None)
+        }
+        .context("Missing Studio host stop control")?;
+        let (stopped, result) = self.runtime.block_on(stop);
+        anyhow::ensure!(
+            stopped,
+            "Studio shutdown unconfirmed. Local files preserved."
+        );
+        let project = result?;
+        Ok(take_screen_stopped_updating(&project))
+    }
+}
+
+pub(super) fn stop(
+    controller: &Controller,
+    project: &std::path::Path,
+    discard: bool,
+    progress: Option<StudioFinalizationPublisher>,
+) -> CaptureStopFuture {
+    let project = project.to_owned();
+    let stop = controller.finish(discard);
+    Box::pin(async move {
+        let (stopped, result) = stop.await;
+        let result = result.map(|at| {
+            *SCREEN_STOPPED_UPDATING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                at.map(|at| (project.clone(), at));
+            project
+        });
+        if let Some(progress) = progress {
+            if stopped {
+                progress.capture_stopped();
+            }
+            progress.complete(&result);
+        }
+        (stopped, result)
+    })
+}
+
+impl ActiveRecording {
+    pub(crate) fn controller(&self) -> Option<&Controller> {
+        match &self.handle {
+            Handle::Hosted(controller) => Some(controller),
+            _ => None,
+        }
+    }
+}

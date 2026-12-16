@@ -3,6 +3,7 @@ use std::io::{self, Read, Write};
 
 pub const MAGIC: u32 = 0x434D5850;
 pub const PROTOCOL_VERSION: u16 = 1;
+pub const OUTPUT_READY: &str = "cap-muxer:output-ready";
 
 pub const FRAME_KIND_INIT_VIDEO: u8 = 0x10;
 pub const FRAME_KIND_INIT_AUDIO: u8 = 0x11;

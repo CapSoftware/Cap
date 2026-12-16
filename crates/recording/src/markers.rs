@@ -107,6 +107,36 @@ impl RecordingMarkers {
         }))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn continue_from(project: &Path, expected: usize) -> anyhow::Result<Self> {
+        let list = match std::fs::read(project.join(RECORDING_MARKERS_FILE)) {
+            Ok(bytes) => serde_json::from_slice::<MarkerFile>(&bytes)?.markers,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        anyhow::ensure!(list.len() == expected, "Recording markers changed");
+        let markers = Self::new(Some(project));
+        markers.lock().markers = list;
+        Ok(markers)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn flush(&self) -> std::io::Result<()> {
+        if let Some(path) = &self.0.path {
+            let mut written = self
+                .0
+                .written
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.lock();
+            if *written < state.revision {
+                write_marker_file(path, &state.markers)?;
+                *written = state.revision;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn segment_started(
         &self,
         segment: u32,

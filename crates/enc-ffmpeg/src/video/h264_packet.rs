@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub mod worker;
+
 use std::time::Duration;
 
 use ffmpeg::{
@@ -236,7 +239,13 @@ impl H264PacketEncoder {
     where
         F: FnMut(EncodedPacket) -> Result<(), EncodePacketError>,
     {
-        while self.encoder.receive_packet(&mut self.packet).is_ok() {
+        loop {
+            match self.encoder.receive_packet(&mut self.packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => break,
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                Err(error) => return Err(EncodePacketError::Encode(error)),
+            }
             match (self.packet.pts(), self.packet.dts()) {
                 (Some(pts), None) => self.packet.set_dts(Some(pts)),
                 (None, Some(dts)) => self.packet.set_pts(Some(dts)),

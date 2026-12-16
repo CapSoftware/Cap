@@ -25,8 +25,12 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 tempfile = "3.20.0"
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+cidre.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 [lints]
 workspace = true

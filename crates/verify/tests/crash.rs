@@ -22,6 +22,10 @@
 
 mod common;
 
+#[cfg(target_os = "macos")]
+#[path = "crash/host.rs"]
+mod host;
+
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -397,6 +401,7 @@ impl TruthLog {
 struct Live {
     /// Called with every handed index (after it was handed).
     on_frame: Option<Box<dyn FnMut(u32) + Send>>,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Records `seconds` of marker frames into `display` and stops like the
@@ -450,6 +455,13 @@ async fn record(
             at = base + Duration::from_secs_f64(f64::from(slot) * period);
         }
         previous_slot = Some(slot);
+        if live
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        {
+            break;
+        }
         let picture = pictures.next().expect("rendered");
         let frame = source::frame(picture, at);
         tx.send_async(frame)
@@ -682,6 +694,7 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[cfg(target_os = "macos")]
 fn signal(pid: u32, sig: &str) -> anyhow::Result<()> {
     let status = Command::new("kill")
         .args([&format!("-{sig}"), &pid.to_string()])
@@ -1322,6 +1335,8 @@ enum KillPoint {
     Frame(u32),
     /// Some milliseconds after the recorder started stopping.
     Finalize(u64),
+    #[cfg(target_os = "macos")]
+    AfterRestarts,
 }
 
 fn kill_points(seed: u64) -> Vec<(String, KillPoint)> {
@@ -1364,7 +1379,7 @@ fn recorder_kill(
     fresh(&scratch)?;
     let display = scratch.join("display");
     let truth = scratch.join("truth.txt");
-    if matches!(point, KillPoint::Finalize(_)) {
+    if !matches!(point, KillPoint::Frame(_)) {
         std::fs::create_dir_all(&display)?;
         std::fs::write(display.join("hold-finalization"), b"hold")?;
     }
@@ -1374,6 +1389,20 @@ fn recorder_kill(
         KillPoint::Frame(n) => child.wait_until(timeout, |handed, _| {
             handed.last().is_some_and(|h| h.index >= n)
         })?,
+        #[cfg(target_os = "macos")]
+        KillPoint::AfterRestarts => {
+            for (index, worker) in [(45, Worker::Encoder), (95, Worker::Writer)] {
+                child.wait_until(timeout, |handed, _| {
+                    handed.last().is_some_and(|h| h.index >= index)
+                })?;
+                let pid = signal_worker(child.child.id(), worker, "KILL")
+                    .context("worker not running")?;
+                case.note(format!("killed {worker:?} {pid} after frame {index}"));
+            }
+            child.wait_until(timeout, |_, stopped| {
+                stopped && display.join("finalization-entered").exists()
+            })?;
+        }
         KillPoint::Finalize(ms) => {
             child.wait_until(timeout, |_, stopped| {
                 stopped && display.join("finalization-entered").exists()
@@ -1384,7 +1413,7 @@ fn recorder_kill(
     let orphans = child.kill()?;
     wait_for_exit(&orphans, case);
     let (handed, stopped, _) = read_truth(&truth)?;
-    if matches!(point, KillPoint::Finalize(_)) {
+    if !matches!(point, KillPoint::Frame(_)) {
         check_finalize_coverage(case, &display, &truth)?;
     }
     case.note(format!(
@@ -1421,43 +1450,117 @@ fn recorder_kill(
         IN_FLIGHT
     };
     check_recovery(case, in_flight, &recovered, &physical, &handed, &pending);
+    if arm == Arm::OutOfProcess {
+        let allowed = if stopped { 0 } else { IN_FLIGHT as usize };
+        if recovered.len() + allowed < handed.len() {
+            case.problem("loss", format!("worker handoff recovered {} of {} frames, at most {allowed} could still be on the recorder side", recovered.len(), handed.len()));
+        }
+    }
     if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&scratch);
     }
     Ok(())
 }
 
-/// Out-of-process only: kill cap-muxer mid-recording. The recording must
-/// continue in a respawned muxer, and recovery must keep every complete
-/// fragment, at its capture time (a muxer crash must not shift later video
-/// against audio).
-#[cfg(unix)]
-fn muxer_kill(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<()> {
-    let scratch = scratch_root().join("muxer-kill");
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Worker {
+    Encoder,
+    Writer,
+}
+
+#[cfg(target_os = "macos")]
+fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
+    muxer_children(owner).into_iter().find(|pid| {
+        let Ok(output) = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+        else {
+            return false;
+        };
+        let command = String::from_utf8_lossy(&output.stdout);
+        let kind = match command.split_whitespace().next_back() {
+            Some(cap_enc_ffmpeg::h264_packet::worker::ARG) => Worker::Encoder,
+            Some(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG) => Worker::Writer,
+            _ => return false,
+        };
+        output.status.success() && kind == target && signal(*pid, sig).is_ok()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn worker_failure(
+    rt: &tokio::runtime::Runtime,
+    case: &mut Case,
+    id: &str,
+    sig: &'static str,
+    step: u32,
+    faults: &'static [(u32, Worker)],
+) -> anyhow::Result<()> {
+    let scratch = scratch_root().join(id);
     fresh(&scratch)?;
     let display = scratch.join("display");
-    let kill_at = GOP + GOP / 2;
+    let truth = scratch.join("truth.txt");
     let me = std::process::id();
-    let killed = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
-    let killed_hook = killed.clone();
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed_hook = observed.clone();
     let live = Live {
+        stop: None,
         on_frame: Some(Box::new(move |index| {
-            if index == kill_at
-                && let Some(&pid) = muxer_children(me).first()
-            {
-                let _ = signal(pid, "KILL");
-                *killed_hook.lock().unwrap() = Some(pid);
+            for &(at, target) in faults {
+                if index != at {
+                    continue;
+                }
+                if let Some(pid) = signal_worker(me, target, sig) {
+                    observed_hook.lock().unwrap().push((index, target, pid));
+                }
             }
         })),
     };
-    let run = rt.block_on(record(&display, Arm::OutOfProcess, SECONDS, 1, None, live))?;
-    let Some(pid) = *killed.lock().unwrap() else {
-        bail!("no cap-muxer child to kill at frame {kill_at}");
-    };
-    case.note(format!("killed cap-muxer {pid} after frame {kill_at}"));
+    let run = rt.block_on(record(
+        &display,
+        Arm::OutOfProcess,
+        SECONDS,
+        step,
+        Some(&truth),
+        live,
+    ))?;
+    let observed = observed.lock().unwrap();
+    for &(index, kind, pid) in observed.iter() {
+        case.note(format!("{sig} {kind:?} {pid} after frame {index}"));
+        if alive(pid) {
+            case.problem("orphan", format!("worker {pid} still alive after Stop"));
+        }
+    }
+    if observed.len() != faults.len() {
+        bail!(
+            "observed {} of {} planned workers",
+            observed.len(),
+            faults.len()
+        );
+    }
+    let remaining = muxer_children(me);
+    if !remaining.is_empty() {
+        case.problem(
+            "orphan",
+            format!("surviving recording workers {remaining:?}"),
+        );
+    }
+    let (_, _, health) = read_truth(&truth)?;
+    let rebuilt = health
+        .iter()
+        .filter(|name| name.starts_with("EncoderRebuilt"))
+        .count();
+    let expected = faults
+        .iter()
+        .filter(|(_, kind)| *kind == Worker::Encoder)
+        .count();
     let respawns = writer_dirs(&display).len() - 1;
-    if respawns == 0 {
-        case.problem("respawn", "no respawned muxer after the kill");
+    if rebuilt != expected || respawns != faults.len() - expected {
+        case.problem(
+            "respawn",
+            format!("saw {rebuilt} encoder and {respawns} writer restarts for {faults:?}"),
+        );
     }
     let physical = on_disk(&display, &scratch)?;
     let recovered = finalize(&display, &scratch.join("recovered.mp4"))?;
@@ -1479,38 +1582,29 @@ fn muxer_kill(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<(
             ),
         );
     }
-    // Loss: from the last frame the dead muxer finished to the first frame
-    // the respawned one kept (the next keyframe): at most the killed
-    // fragment plus one GOP until the encoder's next keyframe.
-    let indices: Vec<u32> = recovered.iter().map(|f| f.0).collect();
-    let gap = indices
-        .windows(2)
-        .map(|w| w[1] - w[0] - 1)
-        .max()
-        .unwrap_or(0);
-    let last = run.handed.last().map(|h| h.index).unwrap_or(0);
-    let tail = last.saturating_sub(*indices.last().unwrap_or(&0));
+    let missing: Vec<_> = run
+        .handed
+        .iter()
+        .map(|frame| frame.index)
+        .filter(|index| !recovered_set.contains(index))
+        .collect();
     case.note(format!(
-        "{respawns} respawn(s); recovered {} of {} frames, largest gap {gap} frames, tail {tail}",
+        "{rebuilt} encoder and {respawns} writer restarts, recovered {} of {} frames",
         recovered.len(),
         run.handed.len()
     ));
-    if gap > 2 * GOP + IN_FLIGHT {
+    if let Some(first) = missing.first() {
         case.problem(
             "loss",
             format!(
-                "a muxer crash lost {gap} consecutive frames ({:.2}s), more than two fragments plus {IN_FLIGHT} in flight",
-                f64::from(gap) / f64::from(FPS)
+                "a recording worker crash lost {} frames, starting at frame {first}",
+                missing.len()
             ),
         );
     }
-    if tail > IN_FLIGHT {
-        case.problem(
-            "loss",
-            format!("the respawned muxer lost the last {tail} frames of a clean stop"),
-        );
+    if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
     }
-    let _ = std::fs::remove_dir_all(&scratch);
     Ok(())
 }
 
@@ -1597,19 +1691,23 @@ fn overhead(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<()>
                         if let Some((_, rss)) = process_usage(me) {
                             peak_self = peak_self.max(rss);
                         }
-                        for pid in muxer_children(me) {
-                            if let Some((cpu, rss)) = process_usage(pid) {
-                                peak_muxer = peak_muxer.max(rss);
-                                muxer_cpu = muxer_cpu.max(cpu);
-                            }
-                        }
-                    }
-                }
-                for pid in muxer_children(me) {
-                    if let Some((cpu, _)) = process_usage(pid) {
+                        let (cpu, rss) = muxer_children(me)
+                            .into_iter()
+                            .filter_map(process_usage)
+                            .fold((0.0, 0), |(time, bytes), (cpu, rss)| {
+                                (time + cpu, bytes + rss)
+                            });
+                        peak_muxer = peak_muxer.max(rss);
                         muxer_cpu = muxer_cpu.max(cpu);
                     }
                 }
+                muxer_cpu = muxer_cpu.max(
+                    muxer_children(me)
+                        .into_iter()
+                        .filter_map(process_usage)
+                        .map(|usage| usage.0)
+                        .sum(),
+                );
                 drop(tx);
                 pipeline.stop().await.map_err(|e| anyhow!("stop: {e:#}"))?;
                 let after = process_usage(me).map(|u| u.0).unwrap_or(0.0);
@@ -1695,13 +1793,120 @@ fn crash_safety() {
         settle(case);
     }
 
-    #[cfg(unix)]
-    if cfg!(target_os = "macos") && report::selected("crash/muxer-kill/oop") {
-        let mut case = Case::new("crash/muxer-kill/oop");
-        if let Err(e) = muxer_kill(&rt, &mut case) {
-            case.problem("error", format!("{e:#}"));
+    #[cfg(target_os = "macos")]
+    {
+        use Worker::{Encoder, Writer};
+        for name in [
+            "rejoin",
+            "unreaped-rejoin",
+            "paused-rejoin",
+            "silent-controller",
+            "no-ack",
+            "stop-race",
+            "retry-limit",
+            "host-kill",
+            "host-stop",
+            "host-pause",
+            "host-paused",
+            "host-clean",
+            "host-twice",
+        ] {
+            let id = format!("crash/controls/{name}");
+            if report::selected(&id) {
+                let mut case = Case::new(&id);
+                if let Err(error) = host::run(&mut case, name) {
+                    case.problem("error", format!("{error:#}"));
+                }
+                settle(case);
+            }
         }
-        settle(case);
+        for (id, sig, step, faults) in [
+            ("crash/muxer-kill/oop", "KILL", 1, &[(90, Writer)][..]),
+            (
+                "crash/encoder-kill/oop",
+                "KILL",
+                1,
+                &[(45, Encoder), (130, Encoder)],
+            ),
+            (
+                "crash/worker-stop/oop",
+                "KILL",
+                1,
+                &[(15, Encoder), (239, Encoder), (239, Writer)],
+            ),
+            (
+                "crash/worker-kill/oop",
+                "KILL",
+                1,
+                &[(35, Encoder), (90, Writer), (140, Encoder), (140, Writer)],
+            ),
+            (
+                "crash/worker-frozen-encoder/oop",
+                "STOP",
+                1,
+                &[(43, Encoder)],
+            ),
+            ("crash/worker-frozen-writer/oop", "STOP", 1, &[(44, Writer)]),
+            (
+                "crash/worker-frozen-both/oop",
+                "STOP",
+                1,
+                &[(54, Encoder), (54, Writer)],
+            ),
+            (
+                "crash/worker-frozen-at-stop/oop",
+                "STOP",
+                1,
+                &[(239, Writer), (239, Encoder)],
+            ),
+            (
+                "crash/worker-frozen-static/oop",
+                "STOP",
+                15,
+                &[(45, Encoder), (120, Writer)],
+            ),
+            (
+                "crash/worker-frozen-repeat/oop",
+                "STOP",
+                1,
+                &[(10, Encoder), (65, Encoder), (151, Encoder)],
+            ),
+            (
+                "crash/worker-keyframe/oop",
+                "KILL",
+                1,
+                &[(11, Encoder), (24, Writer), (60, Encoder)],
+            ),
+            (
+                "crash/worker-burst/oop",
+                "KILL",
+                1,
+                &[
+                    (35, Writer),
+                    (45, Writer),
+                    (55, Encoder),
+                    (65, Encoder),
+                    (75, Writer),
+                    (75, Encoder),
+                ],
+            ),
+            (
+                "crash/worker-static/oop",
+                "KILL",
+                15,
+                &[(15, Encoder), (90, Writer), (195, Encoder)],
+            ),
+            ("crash/worker-last-writer/oop", "KILL", 1, &[(239, Writer)]),
+            ("crash/worker-first-packet/oop", "KILL", 1, &[(0, Encoder)]),
+        ] {
+            if report::selected(id) {
+                let mut case = Case::new(id);
+                if let Err(e) = worker_failure(&rt, &mut case, id, sig, step, faults) {
+                    case.problem("error", format!("{e:#}"));
+                }
+                settle(case);
+            }
+        }
     }
 
     let seed: u64 = std::env::var("CAP_VERIFY_CRASH_SEED")
@@ -1709,7 +1914,12 @@ fn crash_safety() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(20261016);
     for arm in arms() {
-        for (name, point) in kill_points(seed) {
+        let points = kill_points(seed);
+        #[cfg(target_os = "macos")]
+        let points = points.into_iter().chain(
+            (arm == Arm::OutOfProcess).then(|| ("after-restarts".into(), KillPoint::AfterRestarts)),
+        );
+        for (name, point) in points {
             let id = format!("crash/recorder-kill/{}/{name}", arm.label());
             if !report::selected(&id) || (tier == Tier::Fast && name.starts_with("random1")) {
                 continue;

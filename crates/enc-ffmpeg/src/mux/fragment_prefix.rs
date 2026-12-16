@@ -64,6 +64,7 @@ struct Run {
 }
 
 struct Fragment {
+    samples: u64,
     decode_time: u64,
     duration: u64,
     runs: Vec<Run>,
@@ -71,6 +72,7 @@ struct Fragment {
 }
 
 pub struct FragmentPrefix {
+    pub samples: u64,
     pub length: u64,
     pub duration: Duration,
 }
@@ -296,6 +298,7 @@ fn read_fragment(
         return Err(invalid());
     }
     let mut fragment = Fragment {
+        samples: 0,
         decode_time: decode_time.ok_or_else(invalid)?,
         duration: 0,
         runs: Vec::new(),
@@ -309,6 +312,10 @@ fn read_fragment(
             return Err(invalid());
         }
         let count = u32_at(reader, run.end)?;
+        fragment.samples = fragment
+            .samples
+            .checked_add(u64::from(count))
+            .ok_or_else(invalid)?;
         if count == 0 {
             return Err(invalid());
         }
@@ -404,6 +411,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
     let end = reader.len()?;
     let mut pending = None;
     let mut prefix = 0;
+    let mut samples = 0u64;
     let mut first_time = None;
     let mut end_time = 0;
     let result = (|| -> io::Result<()> {
@@ -445,6 +453,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
                         .decode_time
                         .checked_add(fragment.duration)
                         .ok_or_else(invalid)?;
+                    samples = samples.checked_add(fragment.samples).ok_or_else(invalid)?;
                     prefix = item.end;
                 }
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => {
@@ -473,6 +482,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
         .ok_or_else(invalid)?;
     let timescale = u64::from(track.timescale);
     Ok(FragmentPrefix {
+        samples,
         length: prefix,
         duration: Duration::new(
             ticks / timescale,
@@ -560,6 +570,7 @@ mod tests {
             }
             let prefix = parse(&init(), &bytes).unwrap();
             assert_eq!(prefix.length, bytes.len() as u64);
+            assert_eq!(prefix.samples, 180);
             assert_eq!(prefix.duration, Duration::from_secs(6));
         }
     }
@@ -572,6 +583,7 @@ mod tests {
             let bytes = [&first[..], &second[..cut]].concat();
             let prefix = parse(&init(), &bytes).unwrap();
             assert_eq!(prefix.length, first.len() as u64, "cut {cut}");
+            assert_eq!(prefix.samples, 60);
             assert_eq!(prefix.duration, Duration::from_secs(2));
         }
         for cut in 0..first.len() {

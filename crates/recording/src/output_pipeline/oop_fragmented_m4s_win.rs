@@ -4,7 +4,7 @@ use super::core::{
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::oop_muxer::{
-    MuxerSubprocessConfig, MuxerSubprocessError, RespawningMuxerSubprocess, VideoStreamInit,
+    MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard,
     resolve_muxer_binary,
 };
 use super::win::reference_video_frame;
@@ -275,6 +275,7 @@ impl WindowsOOPFragmentedM4SMuxer {
         let segment_tx = self.segment_tx.clone();
         let health_tx = self.health_tx.clone();
         let max_respawns = self.max_respawns;
+        let stop_cut = super::core::StopCut::current();
 
         let encoder_handle = std::thread::Builder::new()
             .name("win-oop-m4s-segment-encoder".to_string())
@@ -349,11 +350,14 @@ impl WindowsOOPFragmentedM4SMuxer {
                     audio_init: None,
                 };
 
-                let mut subprocess = match RespawningMuxerSubprocess::new(
+                let mut subprocess = match RespawningMuxerSubprocess::with_guard(
                     bin_path,
                     config,
-                    health_tx.get(),
+                    None,
                     max_respawns,
+                    Some(WriterGuard {
+                        startup_timeout: Duration::from_secs(2),
+                    }),
                 ) {
                     Ok(s) => s,
                     Err(e) => {
@@ -372,7 +376,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                     return Err(err);
                 }
 
-                let mut pacer = FramePacer::new(video_config.fps());
+                let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
                 let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
                 let mut last_timestamp: Option<Duration> = None;
                 let mut first_timestamp: Option<Duration> = None;
@@ -392,76 +396,56 @@ impl WindowsOOPFragmentedM4SMuxer {
                         }
                     };
 
-                let encode_one =
-                    |encoder: &mut cap_enc_ffmpeg::h264_packet::H264PacketEncoder,
-                     subprocess: &mut RespawningMuxerSubprocess,
-                     tracker: &mut FragmentManifestTracker,
-                     ffmpeg_frame: ffmpeg::frame::Video,
-                     normalized_ts: Duration,
-                     slow_encode_count: &mut u32,
-                     total_frames: &mut u64|
-                     -> anyhow::Result<()> {
-                        let encode_start = std::time::Instant::now();
-                        let subprocess_ref = &mut *subprocess;
-                        let encode_result = encoder.encode_frame(
-                            ffmpeg_frame,
-                            normalized_ts,
-                            |pkt| dispatch_packet(subprocess_ref, pkt),
-                        );
-                        let encode_elapsed_ms = encode_start.elapsed().as_millis();
-                        if encode_elapsed_ms > SLOW_THRESHOLD_MS {
-                            *slow_encode_count += 1;
-                            if *slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
-                                debug!(
-                                    elapsed_ms = encode_elapsed_ms,
-                                    count = *slow_encode_count,
-                                    "Windows OOP encode_frame exceeded {}ms threshold",
-                                    SLOW_THRESHOLD_MS
-                                );
-                            }
+                let encode_one = |encoder: &mut cap_enc_ffmpeg::h264_packet::H264PacketEncoder,
+                                  subprocess: &mut RespawningMuxerSubprocess,
+                                  tracker: &mut FragmentManifestTracker,
+                                  ffmpeg_frame: ffmpeg::frame::Video,
+                                  normalized_ts: Duration,
+                                  slow_encode_count: &mut u32,
+                                  total_frames: &mut u64|
+                 -> anyhow::Result<()> {
+                    let encode_start = std::time::Instant::now();
+                    let subprocess_ref = &mut *subprocess;
+                    let encode_result = encoder.encode_frame(ffmpeg_frame, normalized_ts, |pkt| {
+                        subprocess_ref.dispatch_video(pkt)
+                    });
+                    let encode_elapsed_ms = encode_start.elapsed().as_millis();
+                    if encode_elapsed_ms > SLOW_THRESHOLD_MS {
+                        *slow_encode_count += 1;
+                        if *slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
+                            debug!(
+                                elapsed_ms = encode_elapsed_ms,
+                                count = *slow_encode_count,
+                                "Windows OOP encode_frame exceeded {}ms threshold",
+                                SLOW_THRESHOLD_MS
+                            );
                         }
+                    }
 
-                        match encode_result {
-                            Ok(()) => {
-                                tracker.on_frame(normalized_ts);
-                                *total_frames += 1;
-                                Ok(())
-                            }
-                            Err(EncodePacketError::Converter(e)) => {
-                                warn!("Windows OOP encoder converter failure: {e}");
-                                Ok(())
-                            }
-                            Err(EncodePacketError::Encode(e)) => {
-                                let err_str = format!("{e:?}");
-                                if err_str.contains("Crashed")
-                                    || err_str.contains("RespawnExhausted")
-                                {
-                                    error!(
-                                        reason = %err_str,
-                                        "Windows OOP subprocess crash propagated from encoder loop; aborting"
-                                    );
-                                    tracker.flush_pending_segments();
-                                    tracker.finalize(normalized_ts);
-                                    return Err(anyhow!(
-                                        "Windows OOP subprocess crashed: {err_str}"
-                                    ));
-                                }
-                                warn!("Windows OOP encoder ffmpeg error: {err_str}");
-                                Ok(())
-                            }
+                    match encode_result {
+                        Ok(()) => {
+                            tracker.on_frame(normalized_ts);
+                            *total_frames += 1;
+                            Ok(())
                         }
-                    };
+                        Err(EncodePacketError::Converter(e)) => {
+                            warn!("Windows OOP encoder converter failure: {e}");
+                            Ok(())
+                        }
+                        Err(EncodePacketError::Encode(e)) => {
+                            if subprocess.has_failed() {
+                                return Err(anyhow!("Windows OOP video writer stopped"));
+                            }
+                            warn!("Windows OOP encoder ffmpeg error: {e:?}");
+                            Ok(())
+                        }
+                    }
+                };
 
                 loop {
                     match disk_monitor.poll(&base_path, &health_tx) {
                         super::core::DiskSpacePollResult::Exhausted { .. }
                         | super::core::DiskSpacePollResult::Stopped => {
-                            tracker.flush_pending_segments();
-                            tracker.finalize(
-                                last_timestamp
-                                    .map(|t| normalize_timestamp(t, &mut first_timestamp))
-                                    .unwrap_or(Duration::ZERO),
-                            );
                             break;
                         }
                         _ => {}
@@ -471,6 +455,11 @@ impl WindowsOOPFragmentedM4SMuxer {
 
                     let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
                         Paced::Frame(frame, ts) => {
+                            if last_timestamp.is_none()
+                                && let Some(tx) = health_tx.get()
+                            {
+                                subprocess.attach_health_sender(tx);
+                            }
                             last_timestamp = Some(ts);
                             match frame.as_ffmpeg() {
                                 Ok(f) => {
@@ -480,7 +469,10 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 Err(e) => {
                                     warn!("Windows OOP failed to convert D3D11 frame: {e:?}");
                                     duplicated_frames += 1;
-                                    (last_ffmpeg_frame.as_ref().and_then(reference_video_frame), ts)
+                                    (
+                                        last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
+                                        ts,
+                                    )
                                 }
                             }
                         }
@@ -499,10 +491,8 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 match video_rx.recv_timeout(Duration::from_millis(10)) {
                                     Ok(Some((frame, ts))) => {
                                         if let Ok(f) = frame.as_ffmpeg() {
-                                            let normalized_ts = normalize_timestamp(
-                                                ts,
-                                                &mut first_timestamp,
-                                            );
+                                            let normalized_ts =
+                                                normalize_timestamp(ts, &mut first_timestamp);
                                             if let Err(e) = encode_one(
                                                 &mut encoder,
                                                 &mut subprocess,
@@ -548,7 +538,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                     };
 
                     let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
-                    encode_one(
+                    if encode_one(
                         &mut encoder,
                         &mut subprocess,
                         &mut tracker,
@@ -556,30 +546,25 @@ impl WindowsOOPFragmentedM4SMuxer {
                         normalized_ts,
                         &mut slow_encode_count,
                         &mut total_frames,
-                    )?;
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
 
                 let final_ts = last_timestamp
                     .map(|t| normalize_timestamp(t, &mut first_timestamp))
                     .unwrap_or(Duration::ZERO);
 
-                let subprocess_ref_flush = &mut subprocess;
-                if let Err(e) = encoder.flush(|pkt| dispatch_packet(subprocess_ref_flush, pkt)) {
+                if !subprocess.has_failed()
+                    && let Err(e) = encoder.flush(|pkt| subprocess.dispatch_video(pkt))
+                {
                     warn!("Windows OOP encoder flush error: {e:?}");
                 }
 
-                let subprocess_result = subprocess.finish();
-
-                tracker.flush_pending_segments();
+                let subprocess_report = subprocess.finish()?;
                 tracker.finalize(final_ts);
-
-                let subprocess_report = match subprocess_result {
-                    Ok(report) => Some(report),
-                    Err(error) => {
-                        warn!("Windows OOP subprocess finish error: {error:#}");
-                        return Err(error.into());
-                    }
-                };
 
                 if total_frames > 0 {
                     debug!(
@@ -595,10 +580,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             "{:.1}%",
                             100.0 * slow_encode_count as f64 / total_frames as f64
                         ),
-                        subprocess_packets = subprocess_report
-                            .as_ref()
-                            .map(|r| r.packets_written)
-                            .unwrap_or(0),
+                        subprocess_packets = subprocess_report.packets_written,
                         "Windows OOP M4S encoder timing summary"
                     );
                 }
@@ -629,48 +611,6 @@ fn wire_codec_for(codec: &str) -> String {
             "libx264".to_string()
         }
         other => other.to_string(),
-    }
-}
-
-fn dispatch_packet(
-    subprocess: &mut RespawningMuxerSubprocess,
-    pkt: cap_enc_ffmpeg::h264_packet::EncodedPacket,
-) -> Result<(), EncodePacketError> {
-    match subprocess.write_video_packet(
-        pkt.pts,
-        pkt.dts,
-        pkt.duration.max(0) as u64,
-        pkt.is_keyframe,
-        &pkt.data,
-    ) {
-        Ok(()) => Ok(()),
-        Err(MuxerSubprocessError::Crashed(reason)) => {
-            warn!(
-                reason,
-                "Windows OOP subprocess crash reported to encoder loop"
-            );
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(MuxerSubprocessError::RespawnExhausted { attempts }) => {
-            error!(attempts, "Windows OOP subprocess respawn budget exhausted");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(MuxerSubprocessError::DiskFull(reason)) => {
-            warn!(reason, "Windows OOP subprocess exited with disk full");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(other) => {
-            warn!(error = ?other, "Windows OOP subprocess transient error");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
     }
 }
 

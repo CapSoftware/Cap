@@ -416,8 +416,8 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
         output_path: PathBuf,
         start_time: Timestamps,
         start_gate: Option<RecordingStartGate>,
-        _fragmented: bool,
-        _use_oop_muxer: bool,
+        fragmented: bool,
+        use_oop_muxer: bool,
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
@@ -430,23 +430,37 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
             .unwrap_or_else(|| output_path.with_file_name("display"));
 
         let ultra = quality == StudioQuality::Ultra;
-        OutputPipeline::builder(fragments_dir)
+        let config = crate::ffmpeg::SegmentedVideoMuxerConfig {
+            timed_fragments: true,
+            segment_duration: std::time::Duration::from_secs(2),
+            preset: if ultra {
+                H264Preset::Medium
+            } else {
+                H264Preset::Ultrafast
+            },
+            video_bitrate,
+            output_size,
+            shared_pause_state,
+            segment_tx: None,
+        };
+        let builder = OutputPipeline::builder(fragments_dir)
             .with_video::<screen_capture::VideoSource>(screen_capture)
             .with_timestamps(start_time)
-            .with_start_gate(start_gate.clone())
-            .build::<crate::ffmpeg::SegmentedVideoMuxer>(crate::ffmpeg::SegmentedVideoMuxerConfig {
-                timed_fragments: true,
-                segment_duration: std::time::Duration::from_secs(2),
-                preset: if ultra {
-                    H264Preset::Medium
-                } else {
-                    H264Preset::Ultrafast
-                },
-                video_bitrate,
-                output_size,
-                shared_pause_state,
-                segment_tx: None,
-            })
+            .with_start_gate(start_gate);
+        if fragmented && use_oop_muxer {
+            match oop_muxer::resolve_muxer_binary() {
+                Ok(path) => {
+                    return builder
+                        .build::<crate::ffmpeg::linux_studio::StudioMuxer>((config, path))
+                        .await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Using the in-process writer because cap-muxer is unavailable")
+                }
+            }
+        }
+        builder
+            .build::<crate::ffmpeg::SegmentedVideoMuxer>(config)
             .await
     }
 

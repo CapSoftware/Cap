@@ -24,6 +24,9 @@ use kameo::{Actor, actor::ActorRef};
 
 pub use cap_recording::feeds::camera::DeviceOrModelID;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod host;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
     Studio,
@@ -208,6 +211,8 @@ enum Handle {
     // Studio's handle is `Clone`; instant's is not, so it rides in an `Arc`.
     // Both give the owned handles pause/resume need for `'static` futures.
     Studio(studio_recording::ActorHandle),
+    #[cfg(target_os = "macos")]
+    Hosted(cap_recording::studio_host::Controller),
     Instant(Arc<instant_recording::ActorHandle>),
 }
 
@@ -1267,6 +1272,8 @@ fn save_unconfirmed_upload_loss(
 impl ActiveRecording {
     pub fn done_fut(&self) -> cap_recording::DoneFut {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => controller.done_fut(),
             Handle::Studio(handle) => handle.done_fut(),
             Handle::Instant(handle) => handle.done_fut(),
         }
@@ -1308,6 +1315,8 @@ impl ActiveRecording {
 
     pub(crate) fn studio_handle(&self) -> Option<studio_recording::ActorHandle> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(_) => None,
             Handle::Studio(handle) => Some(handle.clone()),
             Handle::Instant(_) => None,
         }
@@ -1344,6 +1353,8 @@ impl ActiveRecording {
     /// they take none.
     pub fn add_marker(&self, at: std::time::Instant) -> Option<usize> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(_) => None,
             Handle::Studio(handle) => handle.add_marker(at),
             Handle::Instant(_) => None,
         }
@@ -1351,6 +1362,8 @@ impl ActiveRecording {
 
     pub fn marker_count(&self) -> usize {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => controller.marker_count(),
             Handle::Studio(handle) => handle.marker_count(),
             Handle::Instant(_) => 0,
         }
@@ -1381,6 +1394,8 @@ impl ActiveRecording {
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => Box::pin(controller.set_paused(true)),
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 Box::pin(async move { handle.pause().await })
@@ -1399,6 +1414,8 @@ impl ActiveRecording {
         #[cfg(windows)]
         let icons = self.hidden_icons.clone();
         let resume = match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => return Box::pin(controller.set_paused(false)),
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 futures_util::future::Either::Left(async move { handle.resume().await })
@@ -1421,6 +1438,11 @@ impl ActiveRecording {
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send>> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                let controller = controller.clone();
+                Box::pin(async move { Ok(controller.position().await?.paused) })
+            }
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 Box::pin(async move { handle.is_paused().await })
@@ -1473,6 +1495,10 @@ impl ActiveRecording {
         progress: Option<StudioFinalizationPublisher>,
         camera_snapshot: Option<StudioCameraSnapshot>,
     ) -> Option<CaptureStopFuture> {
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = self.controller() {
+            return Some(host::stop(controller, &self.project_dir, false, progress));
+        }
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1570,6 +1596,10 @@ impl ActiveRecording {
 
     #[cfg(any(target_os = "macos", windows))]
     fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = self.controller() {
+            return Some(host::stop(controller, &self.project_dir, true, None));
+        }
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1668,6 +1698,10 @@ impl ActiveRecording {
     pub(crate) fn failed_stop_handle(&self) -> CaptureStopFuture {
         let stop: futures_util::future::BoxFuture<'static, anyhow::Result<()>> = match &self.handle
         {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                return host::stop(controller, &self.project_dir, false, None);
+            }
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 #[cfg(windows)]
@@ -1814,6 +1848,8 @@ impl ActiveRecording {
         #[cfg(target_os = "linux")]
         let _operation = self.instant_operation.lock().await;
         let result = match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => return controller.finish(true).await.1.map(|_| ()),
             Handle::Studio(handle) => {
                 #[cfg(any(target_os = "macos", windows))]
                 {
@@ -1942,6 +1978,12 @@ impl ActiveRecording {
         };
         let mut instant_upload = upload_guard.as_deref_mut().and_then(Option::as_mut);
         match self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                host::stop(&controller, &self.project_dir, false, None)
+                    .await
+                    .1
+            }
             Handle::Studio(handle) => {
                 let capture_target = handle.capture_target.clone();
                 let completed = handle.stop().await?;
@@ -3372,6 +3414,10 @@ async fn start_with_inputs(
     }
 
     let project_dir = create_project_dir(&config.target, config.mode)?;
+    #[cfg(target_os = "macos")]
+    if host::eligible(&config) {
+        return host::start(config, project_dir).await;
+    }
     let project_name = project_dir
         .file_stem()
         .and_then(|name| name.to_str())
@@ -3415,6 +3461,8 @@ async fn start_with_inputs(
         config,
         project_dir,
         pre_created_video.clone(),
+        #[cfg(target_os = "macos")]
+        None,
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
@@ -3502,6 +3550,7 @@ async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
+    #[cfg(target_os = "macos")] continuation: Option<cap_recording::studio_host::Continuation>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
     // The selected camera stays selected for the next video recording, but an
@@ -3712,6 +3761,10 @@ async fn start_attempt_with_upload(
                 camera_lock.is_some(),
                 None,
             );
+            #[cfg(target_os = "macos")]
+            if let Some(continuation) = continuation {
+                builder = builder.with_continuation(continuation);
+            }
             if let Some(gate) = config.start_gate.clone() {
                 builder = builder.with_start_gate(gate);
             }
@@ -3845,6 +3898,8 @@ async fn start_attempt_with_upload(
     }
 
     let microphone_switch = match &handle {
+        #[cfg(target_os = "macos")]
+        Handle::Hosted(_) => None,
         Handle::Instant(handle) => handle.microphone_switch(),
         Handle::Studio(_) => None,
     };

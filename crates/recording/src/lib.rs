@@ -22,6 +22,8 @@ pub mod screenshot;
 pub mod sources;
 #[cfg(windows)]
 mod stop_progress;
+#[cfg(target_os = "macos")]
+pub mod studio_host;
 pub mod studio_recording;
 pub mod sync_calibration;
 pub mod track_heal;

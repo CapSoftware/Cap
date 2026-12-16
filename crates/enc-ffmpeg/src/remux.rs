@@ -127,27 +127,68 @@ pub fn concatenate_video_fragments_on_timeline(
 struct MediaSpan {
     start: i64,
     duration: i64,
+    last_frame: Option<i64>,
 }
 
 fn media_span(path: &Path) -> Result<Option<MediaSpan>, RemuxError> {
     let input = ffmpeg::format::input(path)?;
     let (start, duration) = (container_start_time(&input), input.duration());
-    Ok((start != ffmpeg::ffi::AV_NOPTS_VALUE && duration > 0)
-        .then_some(MediaSpan { start, duration }))
+    Ok(
+        (start != ffmpeg::ffi::AV_NOPTS_VALUE && duration > 0).then(|| MediaSpan {
+            start,
+            duration,
+            last_frame: last_video_timestamp(&input),
+        }),
+    )
 }
 
 fn container_start_time(input: &avformat::context::Input) -> i64 {
     unsafe { (*input.as_ptr()).start_time }
 }
 
-/// How far into the joined timeline the file after `index` starts, in
-/// microseconds: the gap between the two start times, but never less than the
-/// file's own duration, so overlapping files still play end to end. `None`
-/// leaves the concat demuxer to use the file's probed duration.
+fn last_video_timestamp(input: &avformat::context::Input) -> Option<i64> {
+    if input.nb_streams() != 1 {
+        return None;
+    }
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let frames = i32::try_from(stream.frames()).ok()?;
+    if frames <= 0 {
+        return None;
+    }
+    let timestamp = unsafe {
+        let ptr = stream.as_ptr().cast_mut();
+        if (*(*ptr).codecpar).video_delay != 0
+            || ffmpeg::ffi::avformat_index_get_entries_count(ptr) != frames
+        {
+            return None;
+        }
+        ffmpeg::ffi::avformat_index_get_entry(ptr, frames - 1)
+            .as_ref()?
+            .timestamp
+    };
+    (timestamp != ffmpeg::ffi::AV_NOPTS_VALUE).then(|| {
+        ffmpeg::Rescale::rescale(
+            &timestamp,
+            stream.time_base(),
+            (1, ffmpeg::ffi::AV_TIME_BASE),
+        )
+    })
+}
+
 fn timeline_duration(spans: &[Option<MediaSpan>], index: usize) -> Option<i64> {
     let current = spans.get(index).copied().flatten()?;
     let next = spans.get(index + 1).copied().flatten()?;
-    Some((next.start - current.start).max(current.duration))
+    let offset = next.start.saturating_sub(current.start);
+    // FFmpeg may estimate the last sample's duration from the nominal frame rate.
+    // A replacement's first timestamp is more precise when no samples overlap.
+    if current
+        .last_frame
+        .is_some_and(|last| last >= current.start && next.start > last)
+    {
+        Some(offset)
+    } else {
+        Some(offset.max(current.duration))
+    }
 }
 
 fn concat_fragment_entry(fragment: &Path, concat_list: &Path) -> Result<String, RemuxError> {
@@ -2121,6 +2162,25 @@ mod tests {
             packet.write_interleaved(&mut octx).unwrap();
         }
         octx.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn timeline_concat_uses_the_next_frame_time_inside_an_estimated_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let times = (0..12)
+            .map(|i| Duration::from_millis(i * 33))
+            .collect::<Vec<_>>();
+        let one = encode_test_mp4(&first, &times);
+        let two = second.join("shifted.mp4");
+        shift_test_mp4(&encode_test_mp4(&second, &times), &two, 0.390);
+        let joined = directory.path().join("timeline.mp4");
+        concatenate_video_fragments_on_timeline(&[one, two], &joined).unwrap();
+        let at = first_video_pts_after(&joined, 12);
+        assert!((at - 0.390).abs() < 0.0001, "second file starts at {at}");
     }
 
     #[test]

@@ -1461,6 +1461,7 @@ mod mac {
         previous: Vec<PreviousItem>,
         previous_generation: u64,
         recording: bool,
+        restored_controls: bool,
         paused: bool,
         /// A Notes meeting is recording: the icon shows it, as for Studio.
         notes_recording: bool,
@@ -1539,6 +1540,7 @@ mod mac {
             previous: Vec::new(),
             previous_generation: 0,
             recording: false,
+            restored_controls: false,
             paused: false,
             notes_recording: false,
         };
@@ -2251,6 +2253,18 @@ mod mac {
         item
     }
 
+    pub fn restore_recording_controls(paused: bool, cx: &mut App) -> bool {
+        if !cx.has_global::<Tray>() {
+            return false;
+        }
+        cx.global_mut::<Tray>().restored_controls = true;
+        set_visible(true, cx);
+        set_recording(true, cx);
+        set_paused(paused, cx);
+        let item = &cx.global::<Tray>().status_item;
+        item.isVisible() && MainThreadMarker::new().is_some_and(|mtm| item.button(mtm).is_some())
+    }
+
     pub fn set_recording(recording: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() {
             return;
@@ -2261,6 +2275,12 @@ mod mac {
             if !recording {
                 tray.paused = false;
             }
+        }
+        if !recording && std::mem::take(&mut cx.global_mut::<Tray>().restored_controls) {
+            set_visible(
+                !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+                cx,
+            );
         }
         clear_mode_label();
         apply_status(cx.global::<Tray>());

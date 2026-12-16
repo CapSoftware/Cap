@@ -436,6 +436,28 @@ fn capture_startup(cx: &mut gpui::App) {
     }
     // The store's global shortcuts, after the registry they dispatch into.
     hotkeys::init(cx);
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == recording::host::REATTACH)
+    {
+        let session = RecordingSession::global(cx);
+        if session.read(cx).hosted()
+            && matches!(session.read(cx).phase, session::Phase::Recording { .. })
+        {
+            if tray::restore_recording_controls(session.read(cx).is_paused(), cx) {
+                hotkeys::set_recording_scopes(
+                    hotkeys::RecordingScopes {
+                        markers: session.read(cx).markers_available(),
+                        drawing: live_draw::availability(session.read(cx), cx).is_ok(),
+                    },
+                    cx,
+                );
+            } else {
+                session.update(cx, |session, cx| session.stop(cx));
+            }
+        }
+    }
     crate::deeplink::screenshot_entries_ready();
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -459,6 +481,8 @@ fn main() {
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
+    #[cfg(target_os = "macos")]
+    recording::host::run_if_requested();
 
     #[cfg(target_os = "linux")]
     if let Some(status) = single_instance::stop_review::run_from_args() {
@@ -526,6 +550,15 @@ fn main() {
     }
 
     single_instance::acquire();
+    #[cfg(target_os = "macos")]
+    let restored_take = recording::host::reconnect().unwrap_or_else(|error| {
+        tracing::error!(%error, "Could not restore Studio controls");
+        None
+    });
+    #[cfg(target_os = "macos")]
+    let restoring = restored_take.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let restoring = false;
     #[cfg(target_os = "linux")]
     {
         app_sounds::prepare_output();
@@ -650,7 +683,7 @@ fn main() {
             .skip(1)
             .any(|arg| arg == updates::BACKGROUND_ARG);
         let start_hidden = cfg!(not(target_os = "linux"))
-            && (login_item::launched_at_login() || updated_in_background);
+            && (login_item::launched_at_login() || updated_in_background || restoring);
         let window_handle = cx
             .open_window(
                 WindowOptions {
@@ -724,6 +757,14 @@ fn main() {
         .detach();
 
         app_windows::init(window_handle, session, cx);
+        #[cfg(target_os = "macos")]
+        if let Some(restored) = restored_take {
+            app_windows::hide_main_window(cx);
+            window_handle
+                .update(cx, |view, _, _| view.suspend_device_restore())
+                .ok();
+            RecordingSession::global(cx).update(cx, |session, cx| session.reconnect(restored, cx));
+        }
         // A login launch starts in the background when a tray can show Cap's
         // icon; the tray opens the window again if none does.
         #[cfg(target_os = "linux")]
@@ -1136,7 +1177,7 @@ fn main() {
         // would yank focus from the code editor each time. The restored
         // windows come forward with `orderFrontRegardless` instead, and the
         // main window floats at panel level 100 regardless of activation.
-        if !dev_restore::enabled() && !updated_in_background {
+        if !dev_restore::enabled() && !updated_in_background && !restoring {
             cx.activate(true);
         }
     });

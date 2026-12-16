@@ -1,16 +1,24 @@
+mod replay;
+#[cfg(windows)]
+mod windows_pipe;
+
 use crate::output_pipeline::core::{HealthSender, PipelineHealthEvent, emit_health};
 use anyhow::{Context, Result, anyhow};
+use cap_enc_ffmpeg::h264_packet::EncodedPacket;
 use cap_muxer_protocol::{
     Frame, InitAudio, InitVideo, PACKET_FLAG_KEYFRAME, Packet, STREAM_INDEX_AUDIO,
     STREAM_INDEX_VIDEO, StartParams, write_frame, write_packet as write_packet_frame,
 };
+use replay::VideoReplay;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::{
     collections::VecDeque,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio},
+    process::{Child, ChildStderr, Command, ExitStatus, Stdio},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -137,9 +145,16 @@ impl MuxerSubprocessConfig {
     }
 }
 
+pub(super) struct WriterGuard {
+    #[cfg(target_os = "macos")]
+    pub socket: UnixStream,
+    pub startup_timeout: Duration,
+}
+
 pub struct MuxerSubprocess {
     child: Option<Child>,
-    stdin: Option<BufWriter<ChildStdin>>,
+    stdin: Option<BufWriter<Box<dyn Write + Send>>>,
+    guarded: bool,
     stderr_thread: Option<JoinHandle<Vec<String>>>,
     stderr_lines: Arc<parking_lot::Mutex<VecDeque<String>>>,
     bin_path: PathBuf,
@@ -162,6 +177,10 @@ pub enum MuxerSubprocessError {
     Crashed(String),
     #[error("respawn exhausted after {attempts} attempts")]
     RespawnExhausted { attempts: u32 },
+    #[error("recording encoder: {0:#}")]
+    Encoder(anyhow::Error),
+    #[error("video replay: {0:#}")]
+    Replay(anyhow::Error),
     #[error("disk full: {0}")]
     DiskFull(String),
 }
@@ -186,6 +205,15 @@ impl MuxerSubprocess {
         config: MuxerSubprocessConfig,
         health_tx: Option<HealthSender>,
     ) -> Result<Self, MuxerSubprocessError> {
+        Self::spawn_with_guard(bin_path, config, health_tx, None)
+    }
+
+    fn spawn_with_guard(
+        bin_path: PathBuf,
+        config: MuxerSubprocessConfig,
+        health_tx: Option<HealthSender>,
+        guard: Option<&WriterGuard>,
+    ) -> Result<Self, MuxerSubprocessError> {
         let mut command = Command::new(&bin_path);
         command
             .stdin(Stdio::piped())
@@ -195,23 +223,79 @@ impl MuxerSubprocess {
                 "CAP_MUXER_LOG",
                 std::env::var("CAP_MUXER_LOG").unwrap_or_else(|_| "info".to_string()),
             );
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let input: Option<Box<dyn Write + Send>> = None;
+        #[cfg(target_os = "macos")]
+        let input: Option<Box<dyn Write + Send>> = if let Some(receiver) = guard {
+            let (local, remote) = cap_enc_ffmpeg::h264_packet::worker::packet_channel()
+                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+            local
+                .set_write_timeout(Some(Duration::from_millis(120)))
+                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+            command.stdin(Stdio::from(OwnedFd::from(remote)));
+            let socket = receiver
+                .socket
+                .try_clone()
+                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+            command
+                .env("MallocSpaceEfficient", "1")
+                .arg(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG)
+                .stdout(Stdio::from(OwnedFd::from(socket)));
+            Some(Box::new(local))
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        let input: Option<Box<dyn Write + Send>> = if guard.is_some() {
+            let (local, remote) =
+                UnixStream::pair().map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+            local
+                .set_write_timeout(Some(Duration::from_millis(500)))
+                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+            command.stdin(Stdio::from(OwnedFd::from(remote)));
+            Some(Box::new(local))
+        } else {
+            None
+        };
         configure_muxer_command(&mut command);
 
         let mut child = command.spawn().map_err(|e| {
             MuxerSubprocessError::Spawn(anyhow!("failed to spawn {}: {e}", bin_path.display()))
         })?;
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| MuxerSubprocessError::Spawn(anyhow!("subprocess stdin missing")))?;
+        drop(command);
+        let guarded = guard.is_some();
+        let stdin = match input {
+            Some(input) => input,
+            None => {
+                let stdin = child.stdin.take().ok_or_else(|| {
+                    MuxerSubprocessError::Spawn(anyhow!("subprocess stdin missing"))
+                })?;
+                #[cfg(windows)]
+                if guarded {
+                    match windows_pipe::WindowsPipe::new(&child, stdin) {
+                        Ok(pipe) => Box::new(pipe) as Box<dyn Write + Send>,
+                        Err(error) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(MuxerSubprocessError::Spawn(error.into()));
+                        }
+                    }
+                } else {
+                    Box::new(stdin)
+                }
+                #[cfg(not(windows))]
+                Box::new(stdin)
+            }
+        };
         let stderr = child
             .stderr
             .take()
             .ok_or_else(|| MuxerSubprocessError::Spawn(anyhow!("subprocess stderr missing")))?;
 
         let stderr_lines = Arc::new(parking_lot::Mutex::new(VecDeque::<String>::new()));
-        let stderr_thread = match spawn_stderr_reader(stderr, stderr_lines.clone()) {
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let stderr_thread = match spawn_stderr_reader(stderr, stderr_lines.clone(), ready_tx) {
             Ok(handle) => Some(handle),
             Err(e) => {
                 let _ = child.kill();
@@ -222,7 +306,8 @@ impl MuxerSubprocess {
 
         let mut subprocess = Self {
             child: Some(child),
-            stdin: Some(BufWriter::with_capacity(1024 * 1024, stdin)),
+            stdin: Some(BufWriter::with_capacity(32 * 1024, stdin)),
+            guarded,
             stderr_thread,
             stderr_lines,
             bin_path,
@@ -233,7 +318,15 @@ impl MuxerSubprocess {
             crash_reported: Arc::new(AtomicBool::new(false)),
         };
 
-        subprocess.send_init_frames()?;
+        let startup_timeout = Duration::from_millis(100);
+
+        let startup_timeout = guard.map_or(startup_timeout, |channel| channel.startup_timeout);
+        if let Err(error) = subprocess.send_init_frames(ready_rx, startup_timeout) {
+            if !guarded || !matches!(error, MuxerSubprocessError::Write(_)) {
+                return Err(error);
+            }
+            return Err(subprocess.failed_start());
+        }
 
         info!(
             bin_path = %subprocess.bin_path.display(),
@@ -244,7 +337,11 @@ impl MuxerSubprocess {
         Ok(subprocess)
     }
 
-    fn send_init_frames(&mut self) -> Result<(), MuxerSubprocessError> {
+    fn send_init_frames(
+        &mut self,
+        ready: std::sync::mpsc::Receiver<()>,
+        startup_timeout: Duration,
+    ) -> Result<(), MuxerSubprocessError> {
         let stdin = self
             .stdin
             .as_mut()
@@ -292,15 +389,47 @@ impl MuxerSubprocess {
             .flush()
             .map_err(|e| MuxerSubprocessError::Write(anyhow!("flush after start: {e}")))?;
 
-        std::thread::sleep(Duration::from_millis(100));
-        if let Some(child) = self.child.as_mut()
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            let reason = self.drain_stderr_reason(status);
-            return Err(MuxerSubprocessError::ExitDuringInit(reason));
+        if ready.recv_timeout(startup_timeout).is_ok() {
+            return Ok(());
         }
-
+        if self.guarded
+            || self
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+        {
+            return Err(self.failed_start());
+        }
         Ok(())
+    }
+
+    fn failed_start(&mut self) -> MuxerSubprocessError {
+        let Some(child) = self.child.as_mut() else {
+            return MuxerSubprocessError::Spawn(anyhow!("missing writer during startup"));
+        };
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.kill();
+        }
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => return MuxerSubprocessError::Spawn(error.into()),
+        };
+        let reason = self.drain_stderr_reason(status);
+        if status.code() == Some(i32::from(EXIT_DISK_FULL)) {
+            self.report_disk_full(&reason);
+            return MuxerSubprocessError::DiskFull(reason);
+        }
+        MuxerSubprocessError::ExitDuringInit(reason)
+    }
+
+    fn write_encoded_video(&mut self, packet: &EncodedPacket) -> Result<(), MuxerSubprocessError> {
+        self.write_video_packet(
+            packet.pts,
+            packet.dts,
+            packet.duration.max(0) as u64,
+            packet.is_keyframe,
+            &packet.data,
+        )
     }
 
     pub fn write_video_packet(
@@ -372,7 +501,17 @@ impl MuxerSubprocess {
                 self.packets_written.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
+            Err(e @ cap_muxer_protocol::ProtocolError::PayloadTooLarge(..)) => {
+                Err(MuxerSubprocessError::Write(e.into()))
+            }
             Err(e) => {
+                if self.guarded
+                    && matches!(&e, cap_muxer_protocol::ProtocolError::Io(error)
+                        if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+                    && let Some(child) = self.child.as_mut()
+                {
+                    let _ = child.kill();
+                }
                 let reason = self.on_write_failure(&format!("packet write: {e}"));
                 if self.exit_code_if_exited() == Some(EXIT_DISK_FULL as i32) {
                     Err(MuxerSubprocessError::DiskFull(reason))
@@ -494,16 +633,43 @@ impl MuxerSubprocess {
         Ok(())
     }
 
+    fn reap_after_write_error(mut self, error: MuxerSubprocessError) -> MuxerSubprocessFinishError {
+        if let Some(stdin) = self.stdin.take() {
+            drop(stdin.into_parts());
+        }
+        self.finish()
+            .err()
+            .unwrap_or(MuxerSubprocessFinishError::Reaped(error))
+    }
+
+    fn wait_for_exit(child: &mut Child, guarded: bool) -> std::io::Result<ExitStatus> {
+        if guarded {
+            let started = Instant::now();
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status);
+                }
+                if started.elapsed() >= Duration::from_millis(1500) {
+                    warn!("cap-muxer did not finish, recovering the uncommitted packets");
+                    child.kill()?;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        child.wait()
+    }
+
     pub fn finish(mut self) -> Result<MuxerSubprocessReport, MuxerSubprocessFinishError> {
         if let Some(mut stdin) = self.stdin.take() {
             let _ = write_frame(&mut stdin, &Frame::Finish);
             let _ = stdin.flush();
-            drop(stdin);
+            drop(stdin.into_parts());
         }
 
         let packets = self.packets_written.load(Ordering::Acquire);
         let status = match self.child.as_mut() {
-            Some(child) => match child.wait() {
+            Some(child) => match Self::wait_for_exit(child, self.guarded) {
                 Ok(status) => {
                     drop(self.child.take());
                     status
@@ -605,6 +771,7 @@ pub struct MuxerSubprocessReport {
 fn spawn_stderr_reader(
     stderr: ChildStderr,
     lines: Arc<parking_lot::Mutex<VecDeque<String>>>,
+    ready: std::sync::mpsc::SyncSender<()>,
 ) -> Result<JoinHandle<Vec<String>>, MuxerSubprocessError> {
     std::thread::Builder::new()
         .name("cap-muxer-stderr".into())
@@ -614,6 +781,9 @@ fn spawn_stderr_reader(
             let mut final_lines = Vec::new();
             for line_res in reader.lines() {
                 match line_res {
+                    Ok(line) if line == cap_muxer_protocol::OUTPUT_READY => {
+                        let _ = ready.try_send(());
+                    }
                     Ok(line) => {
                         debug!(target: "cap_muxer_stderr", "{line}");
                         let mut guard = lines.lock();
@@ -642,7 +812,11 @@ fn spawn_stderr_reader(
 
 pub struct RespawningMuxerSubprocess {
     current: Option<MuxerSubprocess>,
-    disk_full_reason: Option<String>,
+    failed: Option<MuxerSubprocessFinishError>,
+    replay: Option<VideoReplay>,
+
+    guard: Option<WriterGuard>,
+    packets_written: u64,
     bin_path: PathBuf,
     config: MuxerSubprocessConfig,
     health_tx: Option<HealthSender>,
@@ -660,14 +834,42 @@ impl RespawningMuxerSubprocess {
         health_tx: Option<HealthSender>,
         max_consecutive_fast_failures: u32,
     ) -> Result<Self, MuxerSubprocessError> {
-        let current = Some(MuxerSubprocess::spawn(
+        Self::with_guard(
+            bin_path,
+            config,
+            health_tx,
+            max_consecutive_fast_failures,
+            None,
+        )
+    }
+
+    pub(super) fn with_guard(
+        bin_path: PathBuf,
+        config: MuxerSubprocessConfig,
+        health_tx: Option<HealthSender>,
+        max_consecutive_fast_failures: u32,
+        guard: Option<WriterGuard>,
+    ) -> Result<Self, MuxerSubprocessError> {
+        let replay = VideoReplay::for_config(&config).map_err(MuxerSubprocessError::Replay)?;
+        if replay.is_some() {
+            // A killed first writer may never create the parent for its replacement.
+            std::fs::create_dir_all(&config.output_directory)
+                .context("creating the video replay directory")
+                .map_err(MuxerSubprocessError::Spawn)?;
+        }
+        let first = MuxerSubprocess::spawn_with_guard(
             bin_path.clone(),
             config.clone(),
             health_tx.clone(),
-        )?);
-        Ok(Self {
-            current,
-            disk_full_reason: None,
+            guard.as_ref(),
+        );
+        let mut writer = Self {
+            current: None,
+            failed: None,
+            replay,
+
+            guard,
+            packets_written: 0,
             bin_path,
             config,
             health_tx,
@@ -676,7 +878,32 @@ impl RespawningMuxerSubprocess {
             max_consecutive_fast_failures,
             last_crash_at: None,
             current_spawned_at: Instant::now(),
-        })
+        };
+        match first {
+            Ok(child) => writer.current = Some(child),
+
+            Err(MuxerSubprocessError::ExitDuringInit(reason))
+                if writer.guard.is_some() && writer.replay.is_some() =>
+            {
+                let failure =
+                    MuxerSubprocessFinishError::Reaped(MuxerSubprocessError::Crashed(reason));
+                if let Err(error) = writer.restart(writer.config.output_directory.clone(), failure)
+                {
+                    writer.failed = Some(error);
+                    return Err(writer.write_failure());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(writer)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn attach_health_sender(&mut self, tx: HealthSender) {
+        if let Some(child) = &mut self.current {
+            child.health_tx = Some(tx.clone());
+        }
+        self.health_tx = Some(tx);
     }
 
     pub fn write_video_packet(
@@ -687,9 +914,42 @@ impl RespawningMuxerSubprocess {
         is_keyframe: bool,
         data: &[u8],
     ) -> Result<(), MuxerSubprocessError> {
-        self.run_with_respawn(|child| {
-            child.write_video_packet(pts, dts, duration, is_keyframe, data)
+        if self.replay.is_none() {
+            return self.run_with_respawn(|child| {
+                child.write_video_packet(pts, dts, duration, is_keyframe, data)
+            });
+        }
+        self.write_encoded_video(EncodedPacket {
+            pts,
+            dts,
+            duration: i64::try_from(duration).unwrap_or(i64::MAX),
+            is_keyframe,
+            data: data.to_vec(),
         })
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn dispatch_video(
+        &mut self,
+        packet: EncodedPacket,
+    ) -> Result<(), cap_enc_ffmpeg::h264_packet::EncodePacketError> {
+        self.write_encoded_video(packet).map_err(|error| {
+            error!(%error, "Unable to deliver encoded video to cap-muxer");
+            cap_enc_ffmpeg::h264_packet::EncodePacketError::Encode(ffmpeg::Error::Other {
+                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
+            })
+        })
+    }
+
+    pub(super) fn write_encoded_video(
+        &mut self,
+        packet: EncodedPacket,
+    ) -> Result<(), MuxerSubprocessError> {
+        self.run_with_respawn(|child| child.write_encoded_video(&packet))?;
+        if let (Some(replay), Some(child)) = (&mut self.replay, &self.current) {
+            replay.remember(packet, &child.config.output_directory);
+        }
+        Ok(())
     }
 
     pub fn write_audio_packet(
@@ -706,96 +966,155 @@ impl RespawningMuxerSubprocess {
     where
         F: FnMut(&mut MuxerSubprocess) -> Result<(), MuxerSubprocessError>,
     {
-        if let Some(reason) = &self.disk_full_reason {
-            return Err(MuxerSubprocessError::DiskFull(reason.clone()));
-        }
-
         loop {
             let Some(current) = self.current.as_mut() else {
-                if self.consecutive_fast_failures > self.max_consecutive_fast_failures {
-                    return Err(MuxerSubprocessError::RespawnExhausted {
-                        attempts: self.respawn_attempts,
-                    });
-                }
-                self.spawn_new()?;
-                continue;
+                return Err(self.write_failure());
             };
-
             match op(current) {
-                Ok(()) => return Ok(()),
-                Err(MuxerSubprocessError::DiskFull(reason)) => {
-                    self.disk_full_reason = Some(reason.clone());
-                    return Err(MuxerSubprocessError::DiskFull(reason));
+                Ok(()) => {
+                    self.packets_written += 1;
+                    return Ok(());
                 }
-                Err(MuxerSubprocessError::Crashed(reason)) => {
-                    let uptime = self.current_spawned_at.elapsed();
-                    if uptime > RESPAWN_STABILITY_WINDOW {
-                        if self.consecutive_fast_failures > 0 {
-                            info!(
-                                stable_uptime_secs = uptime.as_secs_f64(),
-                                previous_fast_failures = self.consecutive_fast_failures,
-                                "subprocess proved stable; resetting fast-failure counter"
-                            );
-                        }
-                        self.consecutive_fast_failures = 0;
-                    } else {
-                        self.consecutive_fast_failures += 1;
+                Err(error) => {
+                    let Some(child) = self.current.take() else {
+                        return Err(self.write_failure());
+                    };
+                    let directory = child.config.output_directory.clone();
+                    let failure = child.reap_after_write_error(error);
+                    if let Err(terminal) = self.restart(directory, failure) {
+                        self.failed = Some(terminal);
+                        return Err(self.write_failure());
                     }
-                    warn!(
-                        reason,
-                        uptime_secs = uptime.as_secs_f64(),
-                        consecutive_fast_failures = self.consecutive_fast_failures,
-                        max_consecutive_fast_failures = self.max_consecutive_fast_failures,
-                        "subprocess write failed; evaluating respawn"
-                    );
-                    self.current = None;
-                    if self.consecutive_fast_failures > self.max_consecutive_fast_failures {
-                        return Err(MuxerSubprocessError::RespawnExhausted {
-                            attempts: self.respawn_attempts,
-                        });
-                    }
-                    if let Some(last) = self.last_crash_at {
-                        let since = last.elapsed();
-                        if since < RESPAWN_COOLDOWN {
-                            std::thread::sleep(RESPAWN_COOLDOWN.saturating_sub(since));
-                        }
-                    }
-                    self.last_crash_at = Some(Instant::now());
                 }
-                Err(other) => return Err(other),
             }
         }
     }
 
-    fn spawn_new(&mut self) -> Result<(), MuxerSubprocessError> {
-        self.respawn_attempts += 1;
-        let mut respawned_config = self.config.clone();
-        let respawn_dir_name = format!("respawn-{}", self.respawn_attempts);
-        respawned_config.output_directory = self.config.output_directory.join(respawn_dir_name);
+    fn write_failure(&self) -> MuxerSubprocessError {
+        use MuxerSubprocessError as Error;
+        use MuxerSubprocessFinishError::Reaped;
+        match &self.failed {
+            Some(Reaped(Error::DiskFull(reason))) => Error::DiskFull(reason.clone()),
+            Some(Reaped(Error::RespawnExhausted { attempts })) => Error::RespawnExhausted {
+                attempts: *attempts,
+            },
+            Some(error) => Error::Write(anyhow!("{error:#}")),
+            None => Error::Write(anyhow!("no active muxer")),
+        }
+    }
 
-        info!(
-            attempt = self.respawn_attempts,
-            output_dir = %respawned_config.output_directory.display(),
-            "respawning cap-muxer subprocess into isolated directory"
-        );
+    fn restart(
+        &mut self,
+        mut directory: PathBuf,
+        mut failure: MuxerSubprocessFinishError,
+    ) -> Result<(), MuxerSubprocessFinishError> {
+        use MuxerSubprocessFinishError::Reaped;
+        let mut replay_failed = false;
+        loop {
+            let Reaped(MuxerSubprocessError::Crashed(reason)) = &failure else {
+                return Err(failure);
+            };
+            let uptime = self.current_spawned_at.elapsed();
+            if !replay_failed && uptime > RESPAWN_STABILITY_WINDOW {
+                self.consecutive_fast_failures = 0;
+            } else {
+                self.consecutive_fast_failures += 1;
+            }
+            if self.consecutive_fast_failures > self.max_consecutive_fast_failures {
+                return Err(Reaped(MuxerSubprocessError::RespawnExhausted {
+                    attempts: self.respawn_attempts,
+                }));
+            }
+            if let Some(last) = self.last_crash_at {
+                let cooldown = if self.replay.is_some() {
+                    Duration::from_millis(40)
+                } else {
+                    RESPAWN_COOLDOWN
+                };
+                std::thread::sleep(cooldown.saturating_sub(last.elapsed()));
+            }
+            self.last_crash_at = Some(Instant::now());
+            self.respawn_attempts += 1;
+            let mut config = self.config.clone();
+            config.output_directory = config
+                .output_directory
+                .join(format!("respawn-{}", self.respawn_attempts));
+            std::fs::create_dir(&config.output_directory)
+                .context("reserving a fresh muxer directory")
+                .map_err(|e| Reaped(MuxerSubprocessError::Spawn(e)))?;
+            warn!(
+                reason,
+                attempt = self.respawn_attempts,
+                output_dir = %config.output_directory.display(),
+                "Restarting cap-muxer after confirmed exit"
+            );
+            let mut child = match MuxerSubprocess::spawn_with_guard(
+                self.bin_path.clone(),
+                config,
+                self.health_tx.clone(),
+                self.guard.as_ref(),
+            ) {
+                Ok(child) => child,
+                Err(MuxerSubprocessError::ExitDuringInit(reason)) if self.replay.is_some() => {
+                    failure = Reaped(MuxerSubprocessError::Crashed(reason));
+                    replay_failed = true;
+                    continue;
+                }
+                Err(error) => return Err(Reaped(error)),
+            };
+            if let Some(replay) = &mut self.replay {
+                if let Err(error) =
+                    replay.prepare_restart(&directory, &child.config.output_directory)
+                {
+                    child.finish()?;
+                    return Err(Reaped(MuxerSubprocessError::Replay(error)));
+                }
+                if let Err(error) = replay.replay(&mut child) {
+                    directory = child.config.output_directory.clone();
+                    failure = child.reap_after_write_error(error);
+                    replay_failed = true;
+                    continue;
+                }
+            }
+            self.current_spawned_at = Instant::now();
+            self.current = Some(child);
+            return Ok(());
+        }
+    }
 
-        let new = MuxerSubprocess::spawn(
-            self.bin_path.clone(),
-            respawned_config,
-            self.health_tx.clone(),
-        )?;
-        self.current = Some(new);
-        self.current_spawned_at = Instant::now();
-        Ok(())
+    #[doc(hidden)]
+    pub fn kill_for_testing(&mut self) -> std::io::Result<()> {
+        self.current
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("no active muxer"))?
+            .kill_for_testing()
     }
 
     pub fn finish(mut self) -> Result<MuxerSubprocessReport, MuxerSubprocessFinishError> {
-        if let Some(current) = self.current.take() {
-            current.finish()
-        } else {
-            Err(MuxerSubprocessFinishError::Unconfirmed(anyhow!(
-                "no active subprocess at finish"
-            )))
+        use MuxerSubprocessFinishError::Reaped;
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
+        loop {
+            let Some(current) = self.current.take() else {
+                return Err(MuxerSubprocessFinishError::Unconfirmed(anyhow!(
+                    "no active subprocess at finish"
+                )));
+            };
+            let directory = current.config.output_directory.clone();
+            match current.finish() {
+                Ok(mut report) => {
+                    if let Some(replay) = &mut self.replay {
+                        replay
+                            .verify_finished(&directory)
+                            .map_err(|e| Reaped(MuxerSubprocessError::Replay(e)))?;
+                    }
+                    report.packets_written = self.packets_written;
+                    return Ok(report);
+                }
+                Err(error) if self.replay.is_some() => self.restart(directory, error)?,
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -804,8 +1123,17 @@ impl RespawningMuxerSubprocess {
     }
 
     pub fn is_exhausted(&self) -> bool {
-        self.current.is_none()
-            && self.consecutive_fast_failures > self.max_consecutive_fast_failures
+        matches!(
+            self.failed,
+            Some(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::RespawnExhausted { .. }
+            ))
+        )
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn has_failed(&self) -> bool {
+        self.failed.is_some()
     }
 
     pub fn max_consecutive_fast_failures(&self) -> u32 {
@@ -890,6 +1218,136 @@ mod tests {
         (directory, subprocess, received)
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn guarded_writer(
+        root: &Path,
+        script: &str,
+        attempts: u32,
+    ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
+        let binary = root.join("writer");
+        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output_directory = root.join("video");
+        let config = MuxerSubprocessConfig {
+            output_directory,
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+            video_init: Some(VideoStreamInit {
+                codec: "libx264".into(),
+                width: 640,
+                height: 360,
+                frame_rate: (30, 1),
+                time_base: (1, 90_000),
+                extradata: Vec::new(),
+                segment_duration_ms: 2000,
+            }),
+            audio_init: None,
+        };
+        #[cfg(target_os = "macos")]
+        let (_sender, receiver) = UnixStream::pair().unwrap();
+        RespawningMuxerSubprocess::with_guard(
+            binary,
+            config,
+            None,
+            attempts,
+            Some(WriterGuard {
+                #[cfg(target_os = "macos")]
+                socket: receiver,
+                startup_timeout: Duration::from_millis(240),
+            }),
+        )
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn frozen_start_and_dead_replacement_retry_in_fresh_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = guarded_writer(
+            root.path(),
+            &format!(
+                r#"if [ ! -f "$0.first" ]; then
+                touch "$0.first"
+                kill -STOP $$
+            elif [ ! -f "$0.second" ]; then
+                touch "$0.second"
+                exit 20
+            fi
+            echo '{}' >&2
+            exec cat >/dev/null"#,
+                cap_muxer_protocol::OUTPUT_READY,
+            ),
+            2,
+        )
+        .unwrap();
+        assert_eq!(writer.respawn_attempts(), 2);
+        assert!(root.path().join("video/respawn-2").is_dir());
+        assert_eq!(writer.finish().unwrap().packets_written, 0);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn frozen_start_cannot_loop_forever_or_claim_to_be_ready() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            guarded_writer(root.path(), "kill -STOP $$", 1),
+            Err(MuxerSubprocessError::RespawnExhausted { attempts: 1 })
+        ));
+        assert!(!root.path().join("video/respawn-2").exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn disk_full_during_start_does_not_consume_restart_attempts() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            guarded_writer(root.path(), &format!("exit {EXIT_DISK_FULL}"), 3),
+            Err(MuxerSubprocessError::DiskFull(_))
+        ));
+        assert!(!root.path().join("video/respawn-1").exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn frozen_reader_cannot_hold_a_partial_packet_or_block_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = guarded_writer(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\nkill -STOP $$",
+                cap_muxer_protocol::OUTPUT_READY
+            ),
+            1,
+        )
+        .unwrap();
+        let result = writer.write_video_packet(0, 0, 3000, true, &vec![7; 2 * 1024 * 1024]);
+        assert!(matches!(
+            result,
+            Err(MuxerSubprocessError::RespawnExhausted { attempts: 1 })
+        ));
+        assert!(writer.finish().unwrap_err().child_reaped());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn frozen_writer_with_an_empty_queue_is_reaped_at_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = guarded_writer(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\nkill -STOP $$",
+                cap_muxer_protocol::OUTPUT_READY
+            ),
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            writer.finish(),
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::RespawnExhausted { attempts: 0 }
+            ))
+        ));
+    }
+
     #[test]
     fn every_packet_reaches_the_child_before_the_next_one_is_written() {
         let (directory, mut subprocess, received) =
@@ -954,6 +1412,69 @@ mod tests {
             error,
             MuxerSubprocessFinishError::Reaped(MuxerSubprocessError::DiskFull(_))
         ));
+    }
+
+    #[test]
+    fn exhausted_restart_budget_stays_terminal_at_stop() {
+        let (_directory, mut subprocess) = exited_subprocess(3, 0);
+        for _ in 0..2 {
+            assert!(matches!(
+                subprocess.write_video_packet(0, 0, 1, true, &[7; 1000]),
+                Err(MuxerSubprocessError::RespawnExhausted { attempts: 0 })
+            ));
+            assert!(subprocess.is_exhausted());
+        }
+        assert!(matches!(
+            subprocess.finish(),
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::RespawnExhausted { attempts: 0 }
+            ))
+        ));
+    }
+
+    #[test]
+    fn failed_replacement_leaves_the_interrupted_segment_available_for_recovery() {
+        let (directory, mut subprocess) = exited_subprocess(3, 2);
+        let video = directory.path().join("video");
+        std::fs::create_dir(&video).unwrap();
+        let pending = video.join("segment_001.m4s.tmp");
+        std::fs::write(&pending, b"interrupted").unwrap();
+        subprocess.replay = Some(VideoReplay::default());
+        subprocess.bin_path = directory.path().join("unavailable");
+        assert!(matches!(
+            subprocess.finish(),
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::Spawn(_)
+            ))
+        ));
+        assert_eq!(std::fs::read(pending).unwrap(), b"interrupted");
+    }
+
+    #[test]
+    fn never_reuses_an_occupied_replacement_directory() {
+        let (directory, mut subprocess) = exited_subprocess(3, 2);
+        let occupied = directory.path().join("video/respawn-1");
+        std::fs::create_dir_all(&occupied).unwrap();
+        let original = occupied.join("init.mp4");
+        std::fs::write(&original, b"previous recording").unwrap();
+        assert!(
+            subprocess
+                .write_video_packet(0, 0, 1, true, &[7; 1000])
+                .is_err()
+        );
+        assert!(
+            subprocess
+                .write_video_packet(1, 1, 1, false, &[8; 1000])
+                .is_err()
+        );
+        assert_eq!(subprocess.respawn_attempts(), 1);
+        assert!(matches!(
+            subprocess.finish(),
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::Spawn(_)
+            ))
+        ));
+        assert_eq!(std::fs::read(original).unwrap(), b"previous recording");
     }
 
     #[test]

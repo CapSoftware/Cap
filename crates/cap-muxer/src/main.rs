@@ -22,6 +22,21 @@ pub const EXIT_DISK_FULL: u8 = 60;
 fn main() -> ExitCode {
     init_tracing();
 
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            cap_enc_ffmpeg::h264_packet::worker::ARG,
+        ))
+    {
+        return match cap_enc_ffmpeg::h264_packet::worker::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report(format_args!("cap-muxer encoder stopped: {error}"));
+                ExitCode::from(EXIT_FFMPEG_ERROR)
+            }
+        };
+    }
+
     match run() {
         Ok(()) => ExitCode::from(EXIT_OK),
         Err(MuxerError::Protocol(err)) => {
@@ -239,6 +254,9 @@ fn cancel_reader(queue: &FrameQueue, reader_handle: std::thread::JoinHandle<()>)
 }
 
 fn run() -> Result<(), MuxerError> {
+    #[cfg(target_os = "macos")]
+    ffmpeg::util::error::register_all();
+    #[cfg(not(target_os = "macos"))]
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
 
     let capacity_bytes = resolve_queue_capacity();
@@ -254,7 +272,7 @@ fn run() -> Result<(), MuxerError> {
             .name("cap-muxer-stdin-reader".to_string())
             .spawn(move || {
                 let stdin = io::stdin();
-                let mut reader = BufReader::with_capacity(1024 * 1024, stdin.lock());
+                let mut reader = BufReader::with_capacity(32 * 1024, stdin.lock());
                 loop {
                     match read_frame(&mut reader) {
                         Ok(frame) => {
@@ -295,6 +313,14 @@ fn run() -> Result<(), MuxerError> {
             },
             PopResult::Drained => {
                 tracing::warn!("cap-muxer stdin closed without Finish; attempting graceful finish");
+                #[cfg(target_os = "macos")]
+                if std::env::args_os().nth(1).as_deref()
+                    == Some(std::ffi::OsStr::new(
+                        cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG,
+                    ))
+                {
+                    result = recover_encoder_tail(&mut state);
+                }
                 break;
             }
             PopResult::Error(e) => {
@@ -311,6 +337,53 @@ fn run() -> Result<(), MuxerError> {
     finish_result?;
 
     writeln!(io::stderr(), "cap-muxer finished cleanly").ok();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn recover_encoder_tail(state: &mut State) -> Result<(), MuxerError> {
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    let Some(output) = state.output.as_ref() else {
+        return Ok(());
+    };
+    // The parent can die after forwarding only part of a batch. The encoder
+    // sends the entire last batch again, followed by its buffered frames.
+    let mut last = output
+        .pending_video_packet
+        .as_ref()
+        .map(|packet| packet.pts);
+    let mut socket = UnixStream::from(
+        io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(ProtocolError::Io)?,
+    );
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(ProtocolError::Io)?;
+    let packets = cap_enc_ffmpeg::h264_packet::worker::receive_packets(&mut socket)
+        .map_err(ProtocolError::Io)?;
+    for packet in packets {
+        if last.is_some_and(|pts| packet.pts <= pts) {
+            continue;
+        }
+        last = Some(packet.pts);
+        write_packet(
+            state,
+            Packet {
+                stream_index: STREAM_INDEX_VIDEO,
+                pts: packet.pts,
+                dts: packet.dts,
+                duration: packet.duration.max(0) as u64,
+                flags: if packet.is_keyframe {
+                    PACKET_FLAG_KEYFRAME
+                } else {
+                    0
+                },
+                data: packet.data,
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -405,6 +478,7 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
             let output = open_output(state, &params)?;
             state.output = Some(output);
             state.started = true;
+            report(format_args!("{}", cap_muxer_protocol::OUTPUT_READY));
             Ok(Control::Continue)
         }
         Frame::Packet(packet) => {

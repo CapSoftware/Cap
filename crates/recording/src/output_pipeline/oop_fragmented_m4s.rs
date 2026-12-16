@@ -1,12 +1,12 @@
+mod encoder;
+
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
     frame_timing_log_threshold_ms, resolve_oop_thread_finish, wait_for_blocking_thread_finish,
 };
-use super::macos_frame_convert::{
-    FramePool, ffmpeg_pixel_format_for_cap, fill_frame_from_sample_buf,
-};
+use super::macos_frame_convert::fill_frame_from_sample_buf;
 use super::oop_muxer::{
-    MuxerSubprocessConfig, MuxerSubprocessError, RespawningMuxerSubprocess, VideoStreamInit,
+    MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard,
     resolve_muxer_binary,
 };
 use crate::{
@@ -15,9 +15,10 @@ use crate::{
 use anyhow::{Context, anyhow};
 use cap_enc_ffmpeg::fragment_manifest::FragmentManifestTracker;
 use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
-use cap_enc_ffmpeg::h264_packet::EncodePacketError;
+use cap_enc_ffmpeg::h264_packet::worker;
 use cap_enc_ffmpeg::segmented_stream::{DiskSpaceCallback, SegmentCompletedEvent};
 use cap_media_info::{AudioInfo, VideoInfo};
+use encoder::{Encoder, Input};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -104,7 +105,75 @@ impl FrameDropTracker {
     }
 }
 
-type VideoFrameItem = Option<(cidre::arc::R<cidre::cm::SampleBuf>, Duration)>;
+struct QueuedFrame {
+    sample: cidre::arc::R<cidre::cm::SampleBuf>,
+    timestamp: Duration,
+    reusable: bool,
+    _lease: Arc<()>,
+}
+
+struct CaptureQueue {
+    originals: Arc<()>,
+    copies: Arc<()>,
+    original_limit: usize,
+    copy_limit: usize,
+}
+
+impl CaptureQueue {
+    fn new(info: VideoInfo) -> Self {
+        let fps = info.frame_rate.0 as f32 / info.frame_rate.1.max(1) as f32;
+        let depth = screen_capture::capture_queue_depth(fps) as usize;
+        let bytes = (info.width as usize)
+            .next_multiple_of(256)
+            .saturating_mul((info.height as usize).next_multiple_of(16))
+            .saturating_mul(3)
+            / 2;
+        Self {
+            originals: Arc::new(()),
+            copies: Arc::new(()),
+            original_limit: depth - 2,
+            copy_limit: (192 * 1024 * 1024) / bytes.max(1),
+        }
+    }
+
+    fn startup_budget(&self, info: VideoInfo, queue_size: usize) -> Duration {
+        // Leave half the available frames for the next launch and replay if this one stalls.
+        let frames = self.copy_limit.min(queue_size);
+        let seconds = frames as f64 * f64::from(info.frame_rate.1.max(1))
+            / f64::from(info.frame_rate.0.max(1));
+        Duration::from_secs_f64(seconds * 0.5)
+            .clamp(Duration::from_millis(160), Duration::from_millis(1500))
+    }
+
+    fn prepare(
+        &self,
+        sample: cidre::arc::R<cidre::cm::SampleBuf>,
+        timestamp: Duration,
+        info: VideoInfo,
+    ) -> anyhow::Result<Option<QueuedFrame>> {
+        // ScreenCaptureKit needs two free surfaces to keep producing frames while a worker restarts.
+        let (sample, lease) = if info.pixel_format != cap_media_info::Pixel::NV12
+            || Arc::strong_count(&self.originals) <= self.original_limit
+        {
+            (sample, self.originals.clone())
+        } else if Arc::strong_count(&self.copies) <= self.copy_limit {
+            (
+                worker::copy_sample(&sample, info.width, info.height)?,
+                self.copies.clone(),
+            )
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(QueuedFrame {
+            sample,
+            timestamp,
+            reusable: Arc::ptr_eq(&lease, &self.originals),
+            _lease: lease,
+        }))
+    }
+}
+
+type VideoFrameItem = Option<QueuedFrame>;
 
 struct EncoderState {
     video_tx: std::sync::mpsc::SyncSender<VideoFrameItem>,
@@ -149,7 +218,7 @@ pub struct OutOfProcessFragmentedM4SMuxer {
     state: Option<EncoderState>,
     pause: SharedPauseState,
     frame_drops: FrameDropTracker,
-    started: bool,
+    queue: CaptureQueue,
     disk_space_callback: Option<DiskSpaceCallback>,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     health_tx: SharedHealthSender,
@@ -180,7 +249,7 @@ impl Muxer for OutOfProcessFragmentedM4SMuxer {
             .shared_pause_state
             .unwrap_or_else(|| SharedPauseState::new(pause_flag));
 
-        Ok(Self {
+        let mut muxer = Self {
             base_path: output_path,
             video_config,
             segment_duration: config.segment_duration,
@@ -195,12 +264,14 @@ impl Muxer for OutOfProcessFragmentedM4SMuxer {
             state: None,
             pause,
             frame_drops: FrameDropTracker::new(SharedHealthSender::new(), "muxer:macos-oop"),
-            started: false,
+            queue: CaptureQueue::new(video_config),
             disk_space_callback: config.disk_space_callback,
             segment_tx: config.segment_tx,
             health_tx: SharedHealthSender::new(),
             max_respawns: config.max_respawns,
-        })
+        };
+        muxer.start_encoder().await?;
+        Ok(muxer)
     }
 
     fn stop(&mut self) {
@@ -242,9 +313,7 @@ fn finish_oop_encoder(
     mut state: EncoderState,
     _timestamp: Duration,
 ) -> anyhow::Result<anyhow::Result<()>> {
-    if let Err(error) = state.video_tx.send(None) {
-        trace!("OOP encoder channel already closed during finish: {error}");
-    }
+    drop(state.video_tx);
 
     let thread_result = state
         .encoder_handle
@@ -258,7 +327,7 @@ fn finish_oop_encoder(
 }
 
 impl OutOfProcessFragmentedM4SMuxer {
-    fn start_encoder(&mut self) -> anyhow::Result<()> {
+    async fn start_encoder(&mut self) -> anyhow::Result<()> {
         let buffer_size = get_muxer_buffer_size();
         debug!(
             buffer_size = buffer_size,
@@ -269,10 +338,10 @@ impl OutOfProcessFragmentedM4SMuxer {
             resolve_muxer_binary().with_context(|| "cap-muxer binary not found for OOP muxer")?;
 
         let (video_tx, video_rx) = std::sync::mpsc::sync_channel::<VideoFrameItem>(buffer_size);
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<anyhow::Result<()>>(1);
 
         let base_path = self.base_path.clone();
         let video_config = self.video_config;
+        let startup_budget = self.queue.startup_budget(video_config, buffer_size);
         let segment_duration = self.segment_duration;
         let preset = self.preset;
         let bpp = self.bpp;
@@ -282,57 +351,41 @@ impl OutOfProcessFragmentedM4SMuxer {
         let health_tx = self.health_tx.clone();
         let max_respawns = self.max_respawns;
 
+        let (sender, receiver) = std::os::unix::net::UnixStream::pair()?;
+        let config = worker::Config::new(video_config, preset, bpp, output_size)?;
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let encoder_handle = std::thread::Builder::new()
             .name("oop-m4s-segment-encoder".to_string())
             .spawn(move || {
                 let mut last_timestamp: Option<Duration> = None;
-                let mut builder = H264EncoderBuilder::new(video_config)
-                    .with_preset(preset)
-                    .with_bpp(bpp);
-
-                if let Some((width, height)) = output_size {
-                    match builder.with_output_size(width, height) {
-                        Ok(b) => builder = b,
-                        Err(e) => {
-                            let err = anyhow!("Invalid output size: {e:?}");
-                            let _ = ready_tx.send(Err(anyhow!("{err:#}")));
-                            return Err(err);
-                        }
-                    }
-                }
-
-                let rebuild_builder = builder.clone();
-                let encoder = match builder.build_standalone() {
-                    Ok(e) => e,
-                    Err(e) => {
-                        let err = anyhow!("Failed to open standalone H264 encoder: {e:?}");
-                        let _ = ready_tx.send(Err(anyhow!("{err:#}")));
-                        return Err(err);
+                let mut encoder = match Encoder::start(
+                    bin_path.clone(),
+                    config,
+                    health_tx.clone(),
+                    max_respawns,
+                    sender,
+                    startup_budget,
+                ) {
+                    Ok(encoder) => encoder,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                        return Ok(());
                     }
                 };
-
-                let codec_name = encoder.codec_name().to_string();
-                let extradata = encoder.extradata();
-
-                debug!(
-                    codec = %codec_name,
-                    extradata_bytes = extradata.len(),
-                    "OOP standalone H264 encoder opened"
-                );
-
+                if ready_tx.send(Ok(())).is_err() {
+                    return Ok(());
+                }
+                let Ok(Some(first)) = video_rx.recv() else {
+                    return Ok(());
+                };
+                let stream = &encoder.stream;
                 let video_init = VideoStreamInit {
-                    codec: wire_codec_for(&codec_name),
-                    width: encoder.output_width(),
-                    height: encoder.output_height(),
-                    frame_rate: (
-                        encoder.frame_rate().numerator(),
-                        encoder.frame_rate().denominator(),
-                    ),
-                    time_base: (
-                        encoder.time_base().numerator(),
-                        encoder.time_base().denominator(),
-                    ),
-                    extradata: extradata.clone(),
+                    codec: wire_codec_for(&stream.codec),
+                    width: stream.width,
+                    height: stream.height,
+                    frame_rate: stream.frame_rate,
+                    time_base: stream.time_base,
+                    extradata: stream.extradata.clone(),
                     segment_duration_ms: segment_duration.as_millis().min(u32::MAX as u128) as u32,
                 };
 
@@ -355,47 +408,39 @@ impl OutOfProcessFragmentedM4SMuxer {
                     audio_init: None,
                 };
 
-                let subprocess = match RespawningMuxerSubprocess::new(
+                let mut subprocess = RespawningMuxerSubprocess::with_guard(
                     bin_path,
                     config,
                     health_tx.get(),
                     max_respawns,
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let err = anyhow!("Failed to spawn cap-muxer subprocess: {e:#}");
-                        let _ = ready_tx.send(Err(anyhow!("{err:#}")));
-                        return Err(err);
-                    }
-                };
+                    Some(WriterGuard {
+                        socket: receiver,
+                        startup_timeout: encoder.recovery_timeout,
+                    }),
+                )
+                .context("Failed to spawn cap-muxer subprocess")?;
 
                 let mut disk_monitor = DiskSpaceMonitor::new();
                 let _ = disk_space_callback;
                 disk_monitor.poll(&base_path, &health_tx);
 
-                if ready_tx.send(Ok(())).is_err() {
-                    let err = anyhow!("OOP encoder ready signal receiver dropped");
-                    return Err(err);
-                }
-
-                let pixel_format = ffmpeg_pixel_format_for_cap(video_config.pixel_format);
-                let mut frame_pool =
-                    FramePool::new(pixel_format, video_config.width, video_config.height);
-
-                let mut encoder = encoder;
-                let mut subprocess = subprocess;
+                let deliver = |child: &mut RespawningMuxerSubprocess, packets: Vec<_>| {
+                    packets
+                        .into_iter()
+                        .try_for_each(|packet| child.write_encoded_video(packet))
+                };
 
                 let mut slow_convert_count = 0u32;
                 let mut slow_encode_count = 0u32;
                 let mut total_frames = 0u64;
-                let mut subprocess_fatal = false;
                 let mut disk_exhausted = false;
-                let mut keyframe_emitted = false;
-                let mut encoder_rebuild_attempts: u32 = 0;
-                const MAX_ENCODER_REBUILD_ATTEMPTS: u32 = 1;
+                let mut encoder_result = Ok(());
                 let slow_threshold_ms = frame_timing_log_threshold_ms(&video_config);
 
-                while let Ok(Some((sample_buf, timestamp))) = video_rx.recv() {
+                let inputs = std::iter::once(first)
+                    .chain(video_rx.into_iter().map_while(std::convert::identity));
+                for frame in inputs {
+                    let timestamp = frame.timestamp;
                     last_timestamp = Some(timestamp);
 
                     match disk_monitor.poll(&base_path, &health_tx) {
@@ -412,123 +457,47 @@ impl OutOfProcessFragmentedM4SMuxer {
                         continue;
                     }
 
-                    if subprocess_fatal || subprocess.is_exhausted() {
-                        continue;
+                    if subprocess.has_failed() {
+                        break;
                     }
 
                     let convert_start = std::time::Instant::now();
-                    let frame = frame_pool.get_frame();
-                    let fill_result = fill_frame_from_sample_buf(&sample_buf, frame);
-                    let convert_elapsed_ms = convert_start.elapsed().as_millis();
-
-                    if convert_elapsed_ms > slow_threshold_ms {
+                    let input = if encoder.uses_surfaces() {
+                        Input::Surface(frame)
+                    } else {
+                        let (index, output) = match encoder.acquire() {
+                            Ok(slot) => slot,
+                            Err(error) => {
+                                encoder_result = Err(error);
+                                break;
+                            }
+                        };
+                        if let Err(error) = fill_frame_from_sample_buf(&frame.sample, output) {
+                            encoder_result =
+                                Err(anyhow!("Unable to convert captured video frame: {error:?}"));
+                            break;
+                        }
+                        drop(frame);
+                        Input::Shared(index)
+                    };
+                    if convert_start.elapsed().as_millis() > slow_threshold_ms {
                         slow_convert_count += 1;
-                        if slow_convert_count <= 5 || slow_convert_count.is_multiple_of(100) {
-                            debug!(
-                                elapsed_ms = convert_elapsed_ms,
-                                count = slow_convert_count,
-                                "OOP fill_frame_from_sample_buf exceeded {}ms threshold",
-                                slow_threshold_ms
-                            );
-                        }
                     }
-
-                    match fill_result {
-                        Ok(()) => {
-                            let owned_frame = frame_pool.take_frame();
-                            let encode_start = std::time::Instant::now();
-                            let subprocess_ref = &mut subprocess;
-                            let keyframe_emitted_ref = &mut keyframe_emitted;
-                            let encode_result = encoder.encode_frame(
-                                owned_frame,
-                                timestamp,
-                                |pkt| {
-                                    if pkt.is_keyframe {
-                                        *keyframe_emitted_ref = true;
-                                    }
-                                    dispatch_packet(subprocess_ref, pkt)
-                                },
-                            );
-                            let encode_elapsed_ms = encode_start.elapsed().as_millis();
-                            if encode_elapsed_ms > slow_threshold_ms {
-                                slow_encode_count += 1;
-                                if slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
-                                    debug!(
-                                        elapsed_ms = encode_elapsed_ms,
-                                        count = slow_encode_count,
-                                        "OOP encode_frame exceeded {}ms threshold",
-                                        slow_threshold_ms
-                                    );
-                                }
+                    let encode_start = std::time::Instant::now();
+                    let result = encoder.encode(input, timestamp);
+                    if encode_start.elapsed().as_millis() > slow_threshold_ms {
+                        slow_encode_count += 1;
+                    }
+                    match result {
+                        Ok(packets) => {
+                            if deliver(&mut subprocess, packets).is_err() {
+                                break;
                             }
-
-                            match encode_result {
-                                Ok(()) => {
-                                    tracker.on_frame(timestamp);
-                                }
-                                Err(EncodePacketError::Converter(e)) => {
-                                    warn!("OOP encoder converter failure: {e}");
-                                }
-                                Err(EncodePacketError::Encode(e)) => {
-                                    if subprocess.is_exhausted() {
-                                        error!(
-                                            respawn_attempts = subprocess.respawn_attempts(),
-                                            max_consecutive_fast_failures =
-                                                subprocess.max_consecutive_fast_failures(),
-                                            "OOP subprocess respawn budget exhausted; draining further frames to disk-only fragments"
-                                        );
-                                        subprocess_fatal = true;
-                                    } else if keyframe_emitted
-                                        && encoder_rebuild_attempts
-                                            < MAX_ENCODER_REBUILD_ATTEMPTS
-                                    {
-                                        encoder_rebuild_attempts += 1;
-                                        warn!(
-                                            attempt = encoder_rebuild_attempts,
-                                            error = ?e,
-                                            "OOP encoder mid-stream error; attempting same-codec rebuild"
-                                        );
-                                        let _ = encoder.flush(|pkt| {
-                                            if pkt.is_keyframe {
-                                                keyframe_emitted = true;
-                                            }
-                                            dispatch_packet(&mut subprocess, pkt)
-                                        });
-                                        match rebuild_builder.clone().build_standalone() {
-                                            Ok(new_enc) => {
-                                                let old_name = encoder.codec_name().to_string();
-                                                let new_name = new_enc.codec_name().to_string();
-                                                info!(
-                                                    old_codec = %old_name,
-                                                    new_codec = %new_name,
-                                                    attempt = encoder_rebuild_attempts,
-                                                    "OOP encoder rebuilt mid-stream"
-                                                );
-                                                encoder = new_enc;
-                                                health_tx.emit(
-                                                    super::core::PipelineHealthEvent::EncoderRebuilt {
-                                                        backend: new_name,
-                                                        attempt: encoder_rebuild_attempts,
-                                                    },
-                                                );
-                                            }
-                                            Err(rebuild_err) => {
-                                                error!(
-                                                    error = ?rebuild_err,
-                                                    "OOP encoder rebuild failed"
-                                                );
-                                            }
-                                        }
-                                    } else {
-                                        warn!(
-                                            "OOP encoder transient ffmpeg error (subprocess still active)"
-                                        );
-                                    }
-                                }
-                            }
+                            tracker.on_frame(timestamp);
                         }
-                        Err(e) => {
-                            warn!("OOP failed to convert frame: {e:?}");
+                        Err(error) => {
+                            encoder_result = Err(error);
+                            break;
                         }
                     }
 
@@ -537,27 +506,22 @@ impl OutOfProcessFragmentedM4SMuxer {
 
                 let final_ts = last_timestamp.unwrap_or(Duration::ZERO);
 
-                if !subprocess_fatal && !subprocess.is_exhausted() {
-                    let subprocess_ref_flush = &mut subprocess;
-                    let flush_result =
-                        encoder.flush(|pkt| dispatch_packet(subprocess_ref_flush, pkt));
-                    if let Err(e) = flush_result {
-                        warn!("OOP encoder flush error: {e:?}");
-                    }
+                if !subprocess.has_failed() && encoder_result.is_ok() {
+                    encoder_result = encoder.finish().and_then(|packets| {
+                        deliver(&mut subprocess, packets).map_err(anyhow::Error::from)
+                    });
                 }
-
-                let subprocess_result = subprocess.finish();
-
-                tracker.flush_pending_segments();
+                if encoder_result.is_ok() && !subprocess.has_failed() {
+                    encoder.acknowledge_finish();
+                }
+                drop(encoder);
+                let subprocess_report = subprocess.finish()?;
+                encoder_result.map_err(|error| {
+                    super::oop_muxer::MuxerSubprocessFinishError::Reaped(
+                        super::oop_muxer::MuxerSubprocessError::Encoder(error),
+                    )
+                })?;
                 tracker.finalize(final_ts);
-
-                let subprocess_report = match subprocess_result {
-                    Ok(report) => Some(report),
-                    Err(error) => {
-                        warn!("OOP subprocess finish error: {error:#}");
-                        return Err(error.into());
-                    }
-                };
 
                 if total_frames > 0 {
                     debug!(
@@ -572,10 +536,7 @@ impl OutOfProcessFragmentedM4SMuxer {
                             "{:.1}%",
                             100.0 * slow_encode_count as f64 / total_frames as f64
                         ),
-                        subprocess_packets = subprocess_report
-                            .as_ref()
-                            .map(|r| r.packets_written)
-                            .unwrap_or(0),
+                        subprocess_packets = subprocess_report.packets_written,
                         "OOP M4S encoder timing summary"
                     );
                 }
@@ -584,14 +545,13 @@ impl OutOfProcessFragmentedM4SMuxer {
             })?;
 
         ready_rx
-            .recv()
-            .map_err(|_| anyhow!("OOP M4S encoder thread ended unexpectedly"))??;
-
+            .await
+            .context("Encoder exited during startup")?
+            .context("Unable to start recording encoder")?;
         self.state = Some(EncoderState {
             video_tx,
             encoder_handle: Some(encoder_handle),
         });
-        self.started = true;
 
         info!(
             path = %self.base_path.display(),
@@ -611,44 +571,6 @@ fn wire_codec_for(codec: &str) -> String {
     }
 }
 
-fn dispatch_packet(
-    subprocess: &mut RespawningMuxerSubprocess,
-    pkt: cap_enc_ffmpeg::h264_packet::EncodedPacket,
-) -> Result<(), EncodePacketError> {
-    match subprocess.write_video_packet(
-        pkt.pts,
-        pkt.dts,
-        pkt.duration.max(0) as u64,
-        pkt.is_keyframe,
-        &pkt.data,
-    ) {
-        Ok(()) => Ok(()),
-        Err(MuxerSubprocessError::Crashed(reason)) => {
-            warn!(reason, "OOP subprocess crash reported to encoder loop");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(MuxerSubprocessError::RespawnExhausted { .. }) => {
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(MuxerSubprocessError::DiskFull(reason)) => {
-            warn!(reason, "OOP subprocess exited with disk full");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-        Err(other) => {
-            warn!(error = ?other, "OOP subprocess transient error");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
-        }
-    }
-}
-
 impl VideoMuxer for OutOfProcessFragmentedM4SMuxer {
     type VideoFrame = screen_capture::VideoFrame;
 
@@ -661,15 +583,15 @@ impl VideoMuxer for OutOfProcessFragmentedM4SMuxer {
             return Ok(());
         };
 
-        if !self.started {
-            self.start_encoder()?;
-        }
-
         if let Some(state) = &self.state {
-            match state
-                .video_tx
-                .try_send(Some((frame.sample_buf, adjusted_timestamp)))
-            {
+            let Some(queued) =
+                self.queue
+                    .prepare(frame.sample_buf, adjusted_timestamp, self.video_config)?
+            else {
+                self.frame_drops.record_drop();
+                return Ok(());
+            };
+            match state.video_tx.try_send(Some(queued)) {
                 Ok(()) => {
                     self.frame_drops.record_frame();
                 }
@@ -691,5 +613,25 @@ impl VideoMuxer for OutOfProcessFragmentedM4SMuxer {
 impl AudioMuxer for OutOfProcessFragmentedM4SMuxer {
     fn send_audio_frame(&mut self, _frame: AudioFrame, _timestamp: Duration) -> anyhow::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cap_media_info::RawVideoFormat;
+
+    #[test]
+    fn worker_startup_budget_leaves_space_to_retry_without_growing_the_queue() {
+        let budget = |width, fps, queue| {
+            let info = VideoInfo::from_raw(RawVideoFormat::Nv12, width, width * 9 / 16, fps);
+            CaptureQueue::new(info).startup_budget(info, queue)
+        };
+        assert_eq!(budget(640, 30, 60), Duration::from_secs(1));
+        assert_eq!(budget(1920, 60, 60), Duration::from_millis(500));
+        assert_eq!(budget(3840, 30, 60), Duration::from_secs_f64(8.0 / 30.0));
+        assert_eq!(budget(1920, 60, 24), Duration::from_millis(200));
+        assert_eq!(budget(3840, 60, 60), Duration::from_millis(160));
+        assert_eq!(budget(640, 1, 60), Duration::from_millis(1500));
     }
 }

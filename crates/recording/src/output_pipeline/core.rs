@@ -5947,7 +5947,6 @@ impl std::error::Error for PipelineDoneError {
 }
 
 impl PipelineDoneError {
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn from_message(message: String) -> Self {
         Self(Arc::new(anyhow!(message)))
     }
