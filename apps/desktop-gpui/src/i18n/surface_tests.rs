@@ -33,6 +33,7 @@ const FORMATTED: &[&str] = &[
     "main.link_start.instant",
     "main.link_start.microphone",
     "main.link_start.studio",
+    "main.recording.saving",
     "main.recording.starts_in",
     "main.recovery.duration_minutes",
     "main.recovery.duration_minutes_seconds",
@@ -972,6 +973,7 @@ fn recovery_errors_name_the_folder_and_say_nothing_was_deleted() {
 
 #[test]
 fn main_surface_messages_format_like_the_code_they_replaced() {
+    assert_eq!(tr::main::recording::saving(42), "Saving... 42%");
     assert_eq!(tr::main::slow_upload::use_resolution("480p"), "Use 480p");
     assert_eq!(tr::main::slow_upload::keep_resolution("4K"), "Keep 4K");
     for count in [0, 3, 4, 8] {

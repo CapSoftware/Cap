@@ -6447,6 +6447,9 @@ impl MainWindow {
         let theme = self.theme;
         let phase = self.session.read(cx).phase;
         let stopping = phase == Phase::Stopping;
+        let finalization_progress = stopping
+            .then(|| self.session.read(cx).finalization_progress)
+            .flatten();
         let starting = phase == Phase::Starting;
         let countdown = self.session.read(cx).countdown_remaining();
         #[cfg(target_os = "linux")]
@@ -6546,6 +6549,8 @@ impl MainWindow {
             .child(
                 div()
                     .id("stop-recording")
+                    .relative()
+                    .overflow_hidden()
                     .h(px(44.))
                     .w_full()
                     .flex()
@@ -6566,6 +6571,17 @@ impl MainWindow {
                                 this.session.update(cx, |session, cx| session.stop(cx));
                             }))
                     })
+                    .when_some(finalization_progress, |this, progress| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(gpui::relative(progress.fraction()))
+                                .bg(gpui::white().opacity(0.18)),
+                        )
+                    })
                     .child(
                         svg()
                             .path("icons/stop-circle.svg")
@@ -6573,10 +6589,15 @@ impl MainWindow {
                             .text_color(gpui::white()),
                     )
                     .child(match phase {
-                        Phase::Starting if countdown.is_some() => tr::main::recording::cancel(),
-                        Phase::Starting => tr::main::recording::starting(),
-                        Phase::Stopping => tr::main::recording::stopping(),
-                        _ => tr::main::recording::stop(),
+                        Phase::Starting if countdown.is_some() => {
+                            tr::main::recording::cancel().to_string()
+                        }
+                        Phase::Starting => tr::main::recording::starting().to_string(),
+                        Phase::Stopping => match finalization_progress {
+                            Some(progress) => tr::main::recording::saving(progress.percent()),
+                            None => tr::main::recording::stopping().to_string(),
+                        },
+                        _ => tr::main::recording::stop().to_string(),
                     }),
             )
     }

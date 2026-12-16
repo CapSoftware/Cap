@@ -2060,6 +2060,7 @@ pub struct EditorWindow {
     preparing_retry_pending: bool,
     preparing_sequence: u64,
     preparing_presentation: Option<crate::editor_preparing::presentation::PreparingPresentation>,
+    preparing_finalization_progress: Option<cap_recording::recovery::FinalizationProgress>,
     ordinary_handoff_frame: Option<u32>,
     #[cfg(debug_assertions)]
     preparing_auto_played: bool,
@@ -2963,6 +2964,7 @@ impl EditorWindow {
             preparing_retry_pending: false,
             preparing_sequence: 0,
             preparing_presentation: None,
+            preparing_finalization_progress: None,
             ordinary_handoff_frame: None,
             #[cfg(debug_assertions)]
             preparing_auto_played: false,
@@ -4065,11 +4067,24 @@ impl EditorWindow {
             self.preparing_frame_presented = false;
         }
         self.preparing_presentation = Some(Default::default());
+        self.preparing_finalization_progress = None;
         self.preparing_consumer = Some(consumer);
+    }
+
+    pub(crate) fn set_finalization_progress(
+        &mut self,
+        progress: Option<cap_recording::recovery::FinalizationProgress>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preparing_finalization_progress != progress {
+            self.preparing_finalization_progress = progress;
+            cx.notify();
+        }
     }
 
     pub(crate) fn cancel_preparing(&mut self) {
         drop(self.preparing_consumer.take());
+        self.preparing_finalization_progress = None;
         if self.preparing_presentation.take().is_some() {
             self.playing = false;
             self.view.playing = false;
@@ -4106,6 +4121,7 @@ impl EditorWindow {
             self.view.playing = false;
         }
         drop(self.preparing_consumer.take());
+        self.preparing_finalization_progress = None;
         true
     }
 
@@ -14306,7 +14322,47 @@ impl EditorWindow {
                 .and_then(|presentation| presentation.progress.total_duration)
                 .is_none()
             {
-                return loading::timeline(&theme, !matches!(self.state, LoadState::Failed(_)));
+                let skeleton =
+                    loading::timeline(&theme, !matches!(self.state, LoadState::Failed(_)));
+                return match self.preparing_finalization_progress {
+                    Some(progress) => div()
+                        .size_full()
+                        .relative()
+                        .child(skeleton)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(10.))
+                                .right(px(16.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .w(px(56.))
+                                        .h(px(4.))
+                                        .rounded(px(2.))
+                                        .overflow_hidden()
+                                        .bg(Hsla::from(theme.editor.ctl))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(progress.fraction()))
+                                                .rounded(px(2.))
+                                                .bg(Hsla::from(theme.editor.accent)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(Hsla::from(theme.editor.text_2))
+                                        .child(tr::main::recording::saving(progress.percent())),
+                                ),
+                        )
+                        .into_any_element(),
+                    None => skeleton,
+                };
             }
             return div()
                 .size_full()
@@ -14318,6 +14374,7 @@ impl EditorWindow {
                     self.preparing_presentation
                         .as_ref()
                         .map(|presentation| &presentation.progress),
+                    self.preparing_finalization_progress,
                 ))
                 .when(self.preparing_controls_ready(), |timeline| {
                     timeline.on_mouse_down(

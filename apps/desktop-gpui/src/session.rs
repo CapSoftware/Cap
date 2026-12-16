@@ -506,6 +506,7 @@ pub struct RecordingSession {
     /// window" (`postDeletionBehaviour`).
     pub deleted_recording: bool,
     preparing_studio_editor: Option<PreparingStudioEditor>,
+    pub(crate) finalization_progress: Option<cap_recording::recovery::FinalizationProgress>,
     /// `EditorRecordingTarget` (`src-tauri/src/windows.rs:3679-3697`): the
     /// open editor project a "Record a new clip" capture must land back in.
     /// Set by the editor's record modal (`setEditorRecordingTarget`,
@@ -591,6 +592,7 @@ impl RecordingSession {
             finished_instant: false,
             deleted_recording: false,
             preparing_studio_editor: None,
+            finalization_progress: None,
             editor_recording_target: None,
             started_at: None,
             paused_accum: Duration::ZERO,
@@ -1917,18 +1919,25 @@ impl RecordingSession {
             .then(|| crate::app_windows::studio_camera_snapshot(&config.target, cx))
             .flatten()
         });
-        let (studio_progress, studio_finalization) = if prepares_studio_editor(
+        let opens_preparing_editor = prepares_studio_editor(
             self.mode(),
             low_storage,
             recording_failed,
             self.editor_recording_target.is_some(),
             self.studio_behaviour == Some(crate::store::PostStudioBehaviour::OpenEditor),
-        ) {
+        );
+        let (studio_progress, studio_finalization) = if opens_preparing_editor {
             let (publisher, finalization) = recording::StudioFinalization::channel(
                 studio_project_path.clone(),
                 self.recording_generation,
             );
             publisher.set_camera_snapshot(camera_snapshot);
+            (Some(publisher), Some(finalization))
+        } else if self.mode() == Some(recording::RecordingMode::Studio) && !recording_failed {
+            let (publisher, finalization) = recording::StudioFinalization::progress_only(
+                studio_project_path.clone(),
+                self.recording_generation,
+            );
             (Some(publisher), Some(finalization))
         } else {
             (None, None)
@@ -1968,13 +1977,19 @@ impl RecordingSession {
         {
             self.clean_control.invalidate();
             self.stop_requested = false;
+            self.finalization_progress = None;
         }
         self.stopped_elapsed = Some(self.elapsed());
         self.paused_for_sleep = false;
         self.pause_control.cancel_for_stop();
         self.phase = Phase::Stopping;
-        self.preparing_studio_editor =
-            studio_finalization.map(|finalization| PreparingStudioEditor {
+        self.finalization_progress = None;
+        let progress_watch = studio_finalization.clone();
+        let progress_generation = self.recording_generation;
+        self.preparing_studio_editor = opens_preparing_editor
+            .then_some(studio_finalization)
+            .flatten()
+            .map(|finalization| PreparingStudioEditor {
                 generation: self.recording_generation,
                 project_path: studio_project_path,
                 finalization,
@@ -1985,6 +2000,41 @@ impl RecordingSession {
 
         let stop_sound = Arc::new(Once::new());
         let task = gpui_tokio::Tokio::spawn(cx, stop_future);
+        if let Some(finalization) = progress_watch {
+            cx.spawn(async move |this, cx| {
+                let mut previous = None;
+                loop {
+                    let watcher = finalization.clone();
+                    let next = cx
+                        .update(|cx| {
+                            gpui_tokio::Tokio::spawn(cx, async move {
+                                watcher.wait_for_progress_change(previous).await
+                            })
+                        })
+                        .await;
+                    let Ok(Some(progress)) = next else {
+                        return;
+                    };
+                    previous = Some(progress);
+                    let keep_watching = this
+                        .update(cx, |this, cx| {
+                            if this.recording_generation != progress_generation
+                                || this.phase != Phase::Stopping
+                            {
+                                return false;
+                            }
+                            this.finalization_progress = Some(progress);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_watching {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(pending) = self.preparing_studio_editor.clone() {
             let stop_sound = stop_sound.clone();
             let finalization = pending.finalization.clone();
@@ -2035,6 +2085,7 @@ impl RecordingSession {
                 };
                 if !capture_stopped {
                     this.preparing_studio_editor = None;
+                    this.finalization_progress = None;
                     let error = match result {
                         Ok((_, Err(error))) => format!("{error:#}"),
                         Err(error) => format!("Stop task failed: {error}"),
@@ -2707,6 +2758,7 @@ impl RecordingSession {
         };
         let instant = self.mode() == Some(recording::RecordingMode::Instant);
         self.stop_requested = false;
+        self.finalization_progress = None;
         self.terminal_operation = self.terminal_operation.wrapping_add(1);
         let directory = active.project_dir.clone();
         let generation = self.recording_generation;
@@ -2797,6 +2849,7 @@ impl RecordingSession {
         self.clean_control.invalidate();
         self.phase = Phase::Stopping;
         self.stop_requested = false;
+        self.finalization_progress = None;
         let settle = restart.is_some() && crate::app_windows::clean_capture_active(cx);
         cx.notify();
         let task = gpui_tokio::Tokio::spawn(cx, future);
@@ -2876,6 +2929,7 @@ impl RecordingSession {
             return;
         }
         self.stop_requested = false;
+        self.finalization_progress = None;
         #[cfg(target_os = "linux")]
         {
             self.clean_control.invalidate();

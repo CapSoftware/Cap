@@ -7,17 +7,31 @@ use std::{
 };
 
 pub fn tail_is_complete(path: &Path) -> std::io::Result<bool> {
+    const PREFIX_BUFFER_BYTES: usize = 8192;
+
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
+    let mut prefix = [0u8; PREFIX_BUFFER_BYTES];
+    let mut prefix_len = 0usize;
+    let target = (file_size as usize).min(PREFIX_BUFFER_BYTES);
+    while prefix_len < target {
+        let count = file.read(&mut prefix[prefix_len..target])?;
+        if count == 0 {
+            break;
+        }
+        prefix_len += count;
+    }
+
     let mut offset = 0u64;
     let mut previous_box = None;
     let mut last_box = None;
 
     while offset < file_size {
-        let (box_type, box_size) = match read_box_header(&mut file, offset, file_size)? {
-            Some(header) => header,
-            None => return Ok(false),
-        };
+        let (box_type, box_size) =
+            match read_box_header(&mut file, &prefix[..prefix_len], offset, file_size)? {
+                Some(header) => header,
+                None => return Ok(false),
+            };
         if box_size == 0 {
             return Ok(false);
         }
@@ -31,6 +45,7 @@ pub fn tail_is_complete(path: &Path) -> std::io::Result<bool> {
 
 fn read_box_header(
     file: &mut File,
+    prefix: &[u8],
     offset: u64,
     file_size: u64,
 ) -> std::io::Result<Option<([u8; 4], u64)>> {
@@ -38,9 +53,16 @@ fn read_box_header(
         return Ok(None);
     }
 
-    file.seek(SeekFrom::Start(offset))?;
     let mut header = [0u8; 8];
-    file.read_exact(&mut header)?;
+    let in_prefix = usize::try_from(offset)
+        .ok()
+        .filter(|&start| start.saturating_add(8) <= prefix.len());
+    if let Some(start) = in_prefix {
+        header.copy_from_slice(&prefix[start..start + 8]);
+    } else {
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut header)?;
+    }
 
     let size32 = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
     let box_type = header[4..8].try_into().unwrap();
@@ -52,7 +74,15 @@ fn read_box_header(
                 return Ok(None);
             }
             let mut large_size = [0u8; 8];
-            file.read_exact(&mut large_size)?;
+            if let Some(start) = usize::try_from(offset)
+                .ok()
+                .filter(|&start| start.saturating_add(16) <= prefix.len())
+            {
+                large_size.copy_from_slice(&prefix[start + 8..start + 16]);
+            } else {
+                file.seek(SeekFrom::Start(offset + 8))?;
+                file.read_exact(&mut large_size)?;
+            }
             u64::from_be_bytes(large_size)
         }
         size => size,

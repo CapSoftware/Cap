@@ -7231,6 +7231,7 @@ pub(crate) fn render_preparing_timeline(
     view: TimelineView,
     viewport_width: f32,
     progress: Option<&cap_editor::PreparingEditorProgress>,
+    finalization_progress: Option<cap_recording::recovery::FinalizationProgress>,
 ) -> AnyElement {
     let known_duration = progress.and_then(|progress| progress.total_duration);
     let playable_until = progress.map_or(0.0, |progress| progress.playable_until);
@@ -7311,7 +7312,40 @@ pub(crate) fn render_preparing_timeline(
                         .text_size(px(12.))
                         .text_color(Hsla::from(theme.editor.text_3))
                         .child(tr::editor::timeline::title()),
-                ),
+                )
+                .when_some(finalization_progress, |header, progress| {
+                    header.child(
+                        div()
+                            .absolute()
+                            .right(px(8.))
+                            .bottom_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .h(px(4.))
+                                    .rounded(px(2.))
+                                    .overflow_hidden()
+                                    .bg(Hsla::from(theme.editor.ctl))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(progress.fraction()))
+                                            .rounded(px(2.))
+                                            .bg(Hsla::from(theme.editor.accent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Hsla::from(theme.editor.text_2))
+                                    .child(tr::main::recording::saving(progress.percent())),
+                            ),
+                    )
+                }),
         )
         .child(
             div()

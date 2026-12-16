@@ -47,40 +47,14 @@ impl RecordingStorage {
     }
 }
 
-// Saving can write up to three recording-sized files beside the recording: a
-// staged copy, the joined output and, after a failed seek check, a repaired
-// output. A Studio save on APFS clones the staged copy for free.
-fn finalization_copies(kind: FinalizationKind, clones_files: bool) -> u64 {
-    if kind == FinalizationKind::Studio && clones_files {
-        2
-    } else {
-        3
+// Clean Studio finalization reads source fragments directly without a staging
+// copy, so it writes at most two recording-sized outputs (the joined file and,
+// if a seek check fails, a repaired replacement).
+fn finalization_copies(kind: FinalizationKind) -> u64 {
+    match kind {
+        FinalizationKind::Studio => 2,
+        FinalizationKind::Instant => 3,
     }
-}
-
-fn volume_clones_files(path: &Path, kind: FinalizationKind) -> bool {
-    kind == FinalizationKind::Studio && volume_is_apfs(path)
-}
-
-#[cfg(target_os = "macos")]
-fn volume_is_apfs(path: &Path) -> bool {
-    use std::ffi::{CStr, CString};
-    use std::os::unix::ffi::OsStrExt;
-
-    let probe_path = resolve_existing_ancestor(path);
-    let Ok(c_path) = CString::new(probe_path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
-        return false;
-    }
-    unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }.to_bytes() == b"apfs"
-}
-
-#[cfg(not(target_os = "macos"))]
-fn volume_is_apfs(_path: &Path) -> bool {
-    false
 }
 
 pub fn recording_storage(path: &Path, kind: FinalizationKind) -> io::Result<RecordingStorage> {
@@ -100,14 +74,13 @@ pub fn recording_storage(path: &Path, kind: FinalizationKind) -> io::Result<Reco
     Ok(RecordingStorage {
         available_bytes: free_bytes_for_path(path)?,
         recording_bytes,
-        finalization_copies: finalization_copies(kind, volume_clones_files(path, kind)),
+        finalization_copies: finalization_copies(kind),
     })
 }
 
 pub struct RecordingStorageMonitor {
     fragments: HashMap<PathBuf, FinalizedFragments>,
     kind: FinalizationKind,
-    clones_files: Option<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -121,7 +94,6 @@ impl RecordingStorageMonitor {
         Self {
             fragments: HashMap::new(),
             kind,
-            clones_files: None,
         }
     }
 
@@ -196,14 +168,10 @@ impl RecordingStorageMonitor {
                 );
             }
         }
-        let kind = self.kind;
-        let clones_files = *self
-            .clones_files
-            .get_or_insert_with(|| volume_clones_files(path, kind));
         Ok(RecordingStorage {
             available_bytes: free_bytes_for_path(path)?,
             recording_bytes,
-            finalization_copies: finalization_copies(self.kind, clones_files),
+            finalization_copies: finalization_copies(self.kind),
         })
     }
 }
@@ -412,47 +380,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_studio_save_on_a_cloning_volume_reserves_two_copies() {
-        for (kind, clones_files, copies) in [
-            (FinalizationKind::Studio, true, 2),
-            (FinalizationKind::Studio, false, 3),
-            (FinalizationKind::Instant, true, 3),
-            (FinalizationKind::Instant, false, 3),
+    fn studio_saves_reserve_two_copies_and_instant_reserves_three() {
+        for (kind, copies) in [
+            (FinalizationKind::Studio, 2),
+            (FinalizationKind::Instant, 3),
         ] {
-            assert_eq!(finalization_copies(kind, clones_files), copies);
+            assert_eq!(finalization_copies(kind), copies);
         }
         let directory = tempfile::tempdir().unwrap();
-        assert!(!volume_clones_files(
-            directory.path(),
-            FinalizationKind::Instant
-        ));
-        if cfg!(not(target_os = "macos")) {
-            assert!(!volume_clones_files(
-                directory.path(),
-                FinalizationKind::Studio
-            ));
-        }
         for kind in [FinalizationKind::Studio, FinalizationKind::Instant] {
             assert_eq!(
                 recording_storage(directory.path(), kind)
                     .unwrap()
                     .finalization_copies,
-                finalization_copies(kind, volume_clones_files(directory.path(), kind))
+                finalization_copies(kind)
             );
             assert_eq!(
                 RecordingStorageMonitor::new(kind)
                     .sample(directory.path())
                     .unwrap()
                     .finalization_copies,
-                finalization_copies(kind, volume_clones_files(directory.path(), kind))
+                finalization_copies(kind)
             );
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_system_volume_clones_files() {
-        assert!(volume_is_apfs(Path::new("/")));
     }
 
     #[test]

@@ -548,6 +548,7 @@ fn video(
     inventory.file(&expected_init)?;
     validate_init(&read_bounded(root, &expected_init, MAX_INIT_BYTES)?)?;
     let mut paths = Vec::with_capacity(fragments.len() + 1);
+    let mut fragment_sizes = Vec::with_capacity(fragments.len());
     paths.push(expected_init);
     let mut previous: Option<u64> = None;
     for fragment in fragments {
@@ -566,11 +567,12 @@ fn video(
                 "Video fragments are not complete and contiguous in discovered order".into(),
             );
         }
-        inventory.file(relative)?;
+        let size = inventory.file(relative)?;
         previous = Some(index);
         paths.push(relative.to_path_buf());
+        fragment_sizes.push(size);
     }
-    validate_manifest(root, inventory, directory, &paths)?;
+    validate_manifest(root, inventory, directory, &paths, &fragment_sizes)?;
     for name in ["dash_manifest.mpd", "master.m3u8", "media_0.m3u8"] {
         let path = directory.join(name);
         if inventory.files.contains_key(&path) {
@@ -610,6 +612,7 @@ fn validate_manifest(
     inventory: &mut Inventory,
     directory: &Path,
     paths: &[PathBuf],
+    fragment_sizes: &[u64],
 ) -> Result<(), String> {
     let path = directory.join("manifest.json");
     if !inventory.files.contains_key(&path) {
@@ -638,7 +641,7 @@ fn validate_manifest(
     if entries.len() + 1 != paths.len() {
         return Err("Manifest does not describe every discovered video fragment".into());
     }
-    for (entry, path) in entries.iter().zip(&paths[1..]) {
+    for ((entry, path), size) in entries.iter().zip(&paths[1..]).zip(fragment_sizes) {
         let name = entry
             .get("path")
             .and_then(serde_json::Value::as_str)
@@ -651,8 +654,7 @@ fn validate_manifest(
                 != Some(true)
             || entry.get("index").and_then(serde_json::Value::as_u64)
                 != RecoveryManager::m4s_fragment_index(path)
-            || entry.get("file_size").and_then(serde_json::Value::as_u64)
-                != Some(checked_metadata(root, path, false)?.len())
+            || entry.get("file_size").and_then(serde_json::Value::as_u64) != Some(*size)
         {
             return Err("Video manifest differs from complete discovered inputs".into());
         }

@@ -45,6 +45,45 @@ struct Part {
     end: u64,
 }
 
+const INTERACTIVE_BUFFER_SIZE: usize = 64 * 1024;
+const SEQUENTIAL_BUFFER_SIZE: usize = 4 * 1024 * 1024;
+const PROGRESS_REPORT_STEP_BYTES: u64 = 4 * 1024 * 1024;
+
+pub type ProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+struct ProgressReporter {
+    callback: ProgressCallback,
+    reported: u64,
+    total: u64,
+}
+
+impl ProgressReporter {
+    fn new(callback: ProgressCallback, total: u64) -> Self {
+        Self {
+            callback,
+            reported: 0,
+            total,
+        }
+    }
+
+    fn advance(&mut self, position: u64) {
+        let current = position.min(self.total);
+        if current >= self.total
+            || current.saturating_sub(self.reported) >= PROGRESS_REPORT_STEP_BYTES
+        {
+            self.reported = current;
+            (self.callback)(current, self.total);
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.reported < self.total {
+            self.reported = self.total;
+            (self.callback)(self.total, self.total);
+        }
+    }
+}
+
 struct OpenPart {
     index: usize,
     file: File,
@@ -60,6 +99,23 @@ struct ConcatenatedFiles {
     managed: Option<Vec<RelocatableReader>>,
     managed_current: Option<usize>,
     interrupt: Option<Arc<InterruptState>>,
+    sequential: bool,
+    progress: Option<ProgressReporter>,
+}
+
+fn open_part(path: &Path, sequential: bool) -> io::Result<File> {
+    #[cfg(windows)]
+    if sequential {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+        return std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
+            .open(path);
+    }
+    #[cfg(not(windows))]
+    let _ = sequential;
+    File::open(path)
 }
 
 impl ConcatenatedFiles {
@@ -96,7 +152,13 @@ impl ConcatenatedFiles {
             managed: None,
             managed_current: None,
             interrupt: None,
+            sequential: false,
+            progress: None,
         })
+    }
+
+    fn set_progress(&mut self, callback: Option<ProgressCallback>) {
+        self.progress = callback.map(|cb| ProgressReporter::new(cb, self.length));
     }
 
     fn new_relocatable<'a>(
@@ -206,7 +268,7 @@ impl Read for ConcatenatedFiles {
         })?;
         let length = part.end - part.start;
         if self.current.as_ref().is_none_or(|open| open.index != index) {
-            let file = File::open(&part.path)?;
+            let file = open_part(&part.path, self.sequential)?;
             if file.metadata()?.len() != length {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -242,6 +304,9 @@ impl Read for ConcatenatedFiles {
                 io::ErrorKind::InvalidData,
                 "Segmented input length changed",
             ));
+        }
+        if let Some(progress) = &mut self.progress {
+            progress.advance(self.position);
         }
         Ok(count)
     }
@@ -316,15 +381,20 @@ struct IoContext {
 unsafe impl Send for IoContext {}
 
 impl IoContext {
-    fn new(reader: ConcatenatedFiles) -> Result<Self, RemuxError> {
+    fn new(
+        reader: ConcatenatedFiles,
+        buffer_size: usize,
+        seekable: bool,
+    ) -> Result<Self, RemuxError> {
         fn require_send<T: Send>() {}
         require_send::<ConcatenatedFiles>();
         let mut reader = Box::new(reader);
-        let buffer_size = 64 * 1024;
         let buffer = unsafe { ffmpeg::ffi::av_malloc(buffer_size) }.cast::<u8>();
         if buffer.is_null() {
             return Err(io::Error::from(io::ErrorKind::OutOfMemory).into());
         }
+        let seek_cb: Option<unsafe extern "C" fn(*mut c_void, i64, c_int) -> i64> =
+            seekable.then_some(seek);
         let context = unsafe {
             ffmpeg::ffi::avio_alloc_context(
                 buffer,
@@ -333,13 +403,18 @@ impl IoContext {
                 ptr::from_mut(reader.as_mut()).cast(),
                 Some(read_packet),
                 None,
-                Some(seek),
+                seek_cb,
             )
         };
         let Some(context) = NonNull::new(context) else {
             unsafe { ffmpeg::ffi::av_free(buffer.cast()) };
             return Err(io::Error::from(io::ErrorKind::OutOfMemory).into());
         };
+        if !seekable {
+            unsafe {
+                (*context.as_ptr()).seekable = 0;
+            }
+        }
         Ok(Self { context, reader })
     }
 }
@@ -364,14 +439,48 @@ pub struct SegmentedInput {
 
 impl SegmentedInput {
     pub fn open<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<Self, RemuxError> {
-        Self::open_reader(ConcatenatedFiles::new(paths)?)
+        Self::open_reader(
+            ConcatenatedFiles::new(paths)?,
+            INTERACTIVE_BUFFER_SIZE,
+            true,
+        )
+    }
+
+    pub fn open_streaming<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Self, RemuxError> {
+        let mut reader = ConcatenatedFiles::new(paths)?;
+        reader.sequential = true;
+        let buffer_size = SEQUENTIAL_BUFFER_SIZE.min(
+            usize::try_from(reader.length)
+                .unwrap_or(SEQUENTIAL_BUFFER_SIZE)
+                .max(INTERACTIVE_BUFFER_SIZE),
+        );
+        Self::open_reader(reader, buffer_size, false)
+    }
+
+    pub fn open_sequential<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Self, RemuxError> {
+        let mut reader = ConcatenatedFiles::new(paths)?;
+        reader.sequential = true;
+        let buffer_size = SEQUENTIAL_BUFFER_SIZE.min(
+            usize::try_from(reader.length)
+                .unwrap_or(SEQUENTIAL_BUFFER_SIZE)
+                .max(INTERACTIVE_BUFFER_SIZE),
+        );
+        Self::open_reader(reader, buffer_size, true)
     }
 
     pub fn open_relocatable<'a>(
         source: &RelocatableSource,
         paths: impl IntoIterator<Item = &'a Path>,
     ) -> Result<Self, RemuxError> {
-        Self::open_reader(ConcatenatedFiles::new_relocatable(source, paths, None)?)
+        Self::open_reader(
+            ConcatenatedFiles::new_relocatable(source, paths, None)?,
+            INTERACTIVE_BUFFER_SIZE,
+            true,
+        )
     }
 
     pub fn open_relocatable_interruptible<'a>(
@@ -383,15 +492,19 @@ impl SegmentedInput {
             callback: interrupt,
             cancelled: AtomicBool::new(false),
         });
-        Self::open_reader(ConcatenatedFiles::new_relocatable(
-            source,
-            paths,
-            Some(interrupt),
-        )?)
+        Self::open_reader(
+            ConcatenatedFiles::new_relocatable(source, paths, Some(interrupt))?,
+            INTERACTIVE_BUFFER_SIZE,
+            true,
+        )
     }
 
-    fn open_reader(reader: ConcatenatedFiles) -> Result<Self, RemuxError> {
-        let mut io = IoContext::new(reader)?;
+    fn open_reader(
+        reader: ConcatenatedFiles,
+        buffer_size: usize,
+        seekable: bool,
+    ) -> Result<Self, RemuxError> {
+        let mut io = IoContext::new(reader, buffer_size, seekable)?;
         if io.reader.check_interrupt() {
             return Err(io.reader.failure.take().unwrap().into());
         }
@@ -485,14 +598,34 @@ impl SegmentedInput {
         }
         result
     }
+    pub fn total_bytes(&self) -> u64 {
+        self.io.reader.length
+    }
+
+    pub fn open_streaming_or_sequential(paths: &[&Path]) -> Result<Self, RemuxError> {
+        match Self::open_streaming(paths.iter().copied()) {
+            Ok(input) => Ok(input),
+            Err(_) => Self::open_sequential(paths.iter().copied()),
+        }
+    }
 }
 
-pub(crate) fn with_input<'a, T>(
-    paths: impl IntoIterator<Item = &'a Path>,
-    operation: impl FnOnce(&mut ffmpeg::format::context::Input) -> Result<T, RemuxError>,
+pub(crate) fn with_streaming_input<T>(
+    paths: &[&Path],
+    progress: Option<ProgressCallback>,
+    operation: impl FnOnce(&mut ffmpeg::format::context::Input, u64) -> Result<T, RemuxError>,
 ) -> Result<T, RemuxError> {
-    let mut input = SegmentedInput::open(paths)?;
-    let result = operation(&mut input.input);
+    // Non-seekable fMP4 opening prevents FFmpeg's mov demuxer from scanning all
+    // moof boxes across thousands of fragments before streaming packets once.
+    let mut input = SegmentedInput::open_streaming_or_sequential(paths)?;
+    let total_bytes = input.total_bytes();
+    input.io.reader.set_progress(progress);
+    let result = operation(&mut input.input, total_bytes);
+    if result.is_ok()
+        && let Some(reporter) = &mut input.io.reader.progress
+    {
+        reporter.finish();
+    }
     match input.io.reader.failure.take() {
         Some(error) => Err(error.into()),
         None => result,

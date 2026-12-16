@@ -13,13 +13,14 @@ pub use video::*;
 mod mux;
 pub use mux::*;
 
+mod buffered_output;
 pub mod decode_limit;
 pub mod fragment_order;
 mod relocatable_source;
 pub mod remux;
 pub use relocatable_source::{RelocatableReader, RelocatableSource};
 mod segmented_input;
-pub use segmented_input::SegmentedInput;
+pub use segmented_input::{ProgressCallback, SegmentedInput};
 pub mod dash_audio {
     pub use crate::mux::dash_audio::*;
 }

@@ -17,6 +17,7 @@ static VALIDATED_AGGREGATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const SEEK_PROBE_PACKET_LIMIT: usize = 240;
 const MAX_SEEK_PROBE_WORKERS: usize = 8;
 const SEEK_PROBE_PADDING_US: i64 = 250_000;
+const LARGE_SEEK_PROBE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 fn suppress_ffmpeg_logs() {
     unsafe {
@@ -658,14 +659,20 @@ fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
 }
 
 fn probe_video_seek_points_inner(path: &Path, sample_count: usize) -> Result<(), String> {
-    let duration_us = open_input_without_rate_analysis(path)
-        .map_err(|e| format!("Failed to open file: {e}"))?
-        .duration();
+    let mut input =
+        open_input_without_rate_analysis(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let duration_us = input.duration();
     let probe_points = build_seek_probe_positions(duration_us, sample_count);
-    let workers = seek_probe_worker_count(probe_points.len());
+    let file_size = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let workers = if file_size >= LARGE_SEEK_PROBE_FILE_BYTES {
+        1
+    } else {
+        seek_probe_worker_count(probe_points.len())
+    };
     if workers <= 1 {
-        return probe_video_seek_point_batch(path, &probe_points);
+        return probe_video_seek_point_batch_with_input(&mut input, &probe_points);
     }
+    drop(input);
 
     // Each probe decodes a full-resolution keyframe on one core; independent
     // demuxer and decoder instances let them overlap without changing what is
@@ -733,7 +740,13 @@ fn seek_probe_worker_count(probes: usize) -> usize {
 fn probe_video_seek_point_batch(path: &Path, probe_points: &[i64]) -> Result<(), String> {
     let mut input =
         open_input_without_rate_analysis(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    probe_video_seek_point_batch_with_input(&mut input, probe_points)
+}
 
+fn probe_video_seek_point_batch_with_input(
+    input: &mut avformat::context::Input,
+    probe_points: &[i64],
+) -> Result<(), String> {
     let (stream_index, decoder_ctx) = {
         let input_stream = input
             .streams()
@@ -755,13 +768,7 @@ fn probe_video_seek_point_batch(path: &Path, probe_points: &[i64]) -> Result<(),
     let mut frame = ffmpeg::frame::Video::empty();
 
     for &position_us in probe_points {
-        probe_video_seek_point_with(
-            &mut input,
-            &mut decoder,
-            stream_index,
-            position_us,
-            &mut frame,
-        )?;
+        probe_video_seek_point_with(input, &mut decoder, stream_index, position_us, &mut frame)?;
     }
 
     Ok(())
@@ -1176,6 +1183,15 @@ pub fn concatenate_m4s_segments_with_init(
     segments: &[PathBuf],
     output: &Path,
 ) -> Result<(), RemuxError> {
+    concatenate_m4s_segments_with_init_and_progress(init_path, segments, output, None)
+}
+
+pub fn concatenate_m4s_segments_with_init_and_progress(
+    init_path: &Path,
+    segments: &[PathBuf],
+    output: &Path,
+    progress: Option<crate::ProgressCallback>,
+) -> Result<(), RemuxError> {
     if segments.is_empty() {
         return Err(RemuxError::NoFragments);
     }
@@ -1190,16 +1206,31 @@ pub fn concatenate_m4s_segments_with_init(
         }
     }
 
+    if !output.try_exists()? {
+        let mut paths = Vec::with_capacity(segments.len() + 1);
+        paths.push(init_path);
+        paths.extend(segments.iter().map(PathBuf::as_path));
+        return crate::segmented_input::with_streaming_input(
+            &paths,
+            progress,
+            |input, total_bytes| {
+                crate::buffered_output::BufferedMp4Output::run(output, total_bytes, |octx| {
+                    remux_streams(input, octx)
+                })
+            },
+        );
+    }
+
     let combined_path = output.with_extension("combined_fmp4.mp4");
 
     {
-        let init_data = std::fs::read(init_path)?;
         let mut combined_file = std::fs::File::create(&combined_path)?;
-        combined_file.write_all(&init_data)?;
+        let mut init_file = std::fs::File::open(init_path)?;
+        std::io::copy(&mut init_file, &mut combined_file)?;
 
         for segment in segments {
-            let segment_data = std::fs::read(segment)?;
-            combined_file.write_all(&segment_data)?;
+            let mut segment_file = std::fs::File::open(segment)?;
+            std::io::copy(&mut segment_file, &mut combined_file)?;
         }
         combined_file.sync_all()?;
     }
@@ -1225,13 +1256,13 @@ pub fn concatenate_reserved_video(
     if segments.is_empty() {
         return Err(RemuxError::NoFragments);
     }
-    crate::segmented_input::with_input(
-        std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
-        |input| {
-            let mut output = avformat::output_as(reserved, "mp4")?;
-            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
-        },
-    )
+    let mut paths = Vec::with_capacity(segments.len() + 1);
+    paths.push(init);
+    paths.extend(segments.iter().map(PathBuf::as_path));
+    crate::segmented_input::with_streaming_input(&paths, None, |input, _| {
+        let mut output = avformat::output_as(reserved, "mp4")?;
+        remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+    })
 }
 
 pub fn concatenate_m4s_segments_with_init_validated(
@@ -1239,18 +1270,48 @@ pub fn concatenate_m4s_segments_with_init_validated(
     segments: &[PathBuf],
     output: &Path,
 ) -> Result<(), RemuxError> {
-    concatenate_m4s_segments_with_init_validated_with_reader(
+    concatenate_m4s_segments_with_init_validated_with_progress(init_path, segments, output, None)
+}
+
+pub fn concatenate_m4s_segments_with_init_validated_with_progress(
+    init_path: &Path,
+    segments: &[PathBuf],
+    output: &Path,
+    progress: Option<crate::ProgressCallback>,
+) -> Result<(), RemuxError> {
+    concatenate_m4s_segments_with_init_validated_with_reader_and_progress(
         init_path,
         segments,
         output,
+        progress,
         ffmpeg::Packet::read,
     )
 }
 
+#[cfg(test)]
 fn concatenate_m4s_segments_with_init_validated_with_reader(
     init_path: &Path,
     segments: &[PathBuf],
     output: &Path,
+    read_packet: impl FnMut(
+        &mut ffmpeg::Packet,
+        &mut avformat::context::Input,
+    ) -> Result<(), ffmpeg::Error>,
+) -> Result<(), RemuxError> {
+    concatenate_m4s_segments_with_init_validated_with_reader_and_progress(
+        init_path,
+        segments,
+        output,
+        None,
+        read_packet,
+    )
+}
+
+fn concatenate_m4s_segments_with_init_validated_with_reader_and_progress(
+    init_path: &Path,
+    segments: &[PathBuf],
+    output: &Path,
+    progress: Option<crate::ProgressCallback>,
     read_packet: impl FnMut(
         &mut ffmpeg::Packet,
         &mut avformat::context::Input,
@@ -1267,11 +1328,16 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
 
     // Existing destinations can alias an input, which must be copied before opening the output.
     if !output.try_exists()? {
-        return crate::segmented_input::with_input(
-            std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
-            |input| {
-                let mut output = avformat::output(output)?;
-                remux_streams_validated_with_reader(input, &mut output, read_packet)
+        let mut paths = Vec::with_capacity(segments.len() + 1);
+        paths.push(init_path);
+        paths.extend(segments.iter().map(PathBuf::as_path));
+        return crate::segmented_input::with_streaming_input(
+            &paths,
+            progress,
+            |input, total_bytes| {
+                crate::buffered_output::BufferedMp4Output::run(output, total_bytes, |octx| {
+                    remux_streams_validated_with_reader(input, octx, read_packet)
+                })
             },
         );
     }
@@ -1433,98 +1499,104 @@ fn merge_video_audio_inner(
 ) -> Result<(), RemuxError> {
     let mut video_ctx = avformat::input(video_path)?;
     let mut audio_ctx = avformat::input(audio_path)?;
-    let mut octx = avformat::output(output_path)?;
+    let expected_bytes = video_path
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(0)
+        .saturating_add(audio_path.metadata().map(|meta| meta.len()).unwrap_or(0));
 
-    let mut video_stream_map: Vec<Option<usize>> = Vec::new();
-    let mut audio_stream_map: Vec<Option<usize>> = Vec::new();
-    let mut out_idx = 0usize;
+    crate::buffered_output::BufferedMp4Output::run(output_path, expected_bytes, |octx| {
+        let mut video_stream_map: Vec<Option<usize>> = Vec::new();
+        let mut audio_stream_map: Vec<Option<usize>> = Vec::new();
+        let mut out_idx = 0usize;
 
-    for stream in video_ctx.streams() {
-        if stream.parameters().medium() == ffmpeg::media::Type::Video {
-            video_stream_map.push(Some(out_idx));
-            out_idx += 1;
-            let mut out_stream = octx.add_stream(None)?;
-            out_stream.set_parameters(stream.parameters());
-            unsafe {
-                (*out_stream.as_mut_ptr()).time_base = (*stream.as_ptr()).time_base;
-            }
-        } else {
-            video_stream_map.push(None);
-        }
-    }
-
-    for stream in audio_ctx.streams() {
-        if stream.parameters().medium() == ffmpeg::media::Type::Audio {
-            audio_stream_map.push(Some(out_idx));
-            out_idx += 1;
-            let mut out_stream = octx.add_stream(None)?;
-            out_stream.set_parameters(stream.parameters());
-            unsafe {
-                (*out_stream.as_mut_ptr()).time_base = (*stream.as_ptr()).time_base;
-            }
-        } else {
-            audio_stream_map.push(None);
-        }
-    }
-
-    octx.write_header()?;
-
-    let mut last_dts: Vec<i64> = vec![i64::MIN; out_idx];
-
-    for (stream, packet) in video_ctx.packets() {
-        if let Some(Some(oidx)) = video_stream_map.get(stream.index()) {
-            let oidx = *oidx;
-            let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
-
-            let dts = packet.dts().unwrap_or(0);
-            if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
-                let fixed = last_dts[oidx] + 1;
+        for stream in video_ctx.streams() {
+            if stream.parameters().medium() == ffmpeg::media::Type::Video {
+                video_stream_map.push(Some(out_idx));
+                out_idx += 1;
+                let mut out_stream = octx.add_stream(None)?;
+                out_stream.set_parameters(stream.parameters());
                 unsafe {
-                    (*packet.as_mut_ptr()).dts = fixed;
-                    if let Some(pts) = packet.pts()
-                        && pts <= fixed
-                    {
-                        (*packet.as_mut_ptr()).pts = fixed;
+                    (*out_stream.as_mut_ptr()).time_base = (*stream.as_ptr()).time_base;
+                }
+            } else {
+                video_stream_map.push(None);
+            }
+        }
+
+        for stream in audio_ctx.streams() {
+            if stream.parameters().medium() == ffmpeg::media::Type::Audio {
+                audio_stream_map.push(Some(out_idx));
+                out_idx += 1;
+                let mut out_stream = octx.add_stream(None)?;
+                out_stream.set_parameters(stream.parameters());
+                unsafe {
+                    (*out_stream.as_mut_ptr()).time_base = (*stream.as_ptr()).time_base;
+                }
+            } else {
+                audio_stream_map.push(None);
+            }
+        }
+
+        octx.write_header()?;
+
+        let mut last_dts: Vec<i64> = vec![i64::MIN; out_idx];
+
+        for (stream, packet) in video_ctx.packets() {
+            if let Some(Some(oidx)) = video_stream_map.get(stream.index()) {
+                let oidx = *oidx;
+                let mut packet = packet;
+                packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+
+                let dts = packet.dts().unwrap_or(0);
+                if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
+                    let fixed = last_dts[oidx] + 1;
+                    unsafe {
+                        (*packet.as_mut_ptr()).dts = fixed;
+                        if let Some(pts) = packet.pts()
+                            && pts <= fixed
+                        {
+                            (*packet.as_mut_ptr()).pts = fixed;
+                        }
                     }
                 }
+                last_dts[oidx] = packet.dts().unwrap_or(0);
+
+                packet.set_stream(oidx);
+                packet.set_position(-1);
+                packet.write_interleaved(octx)?;
             }
-            last_dts[oidx] = packet.dts().unwrap_or(0);
-
-            packet.set_stream(oidx);
-            packet.set_position(-1);
-            packet.write_interleaved(&mut octx)?;
         }
-    }
 
-    for (stream, packet) in audio_ctx.packets() {
-        if let Some(Some(oidx)) = audio_stream_map.get(stream.index()) {
-            let oidx = *oidx;
-            let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+        for (stream, packet) in audio_ctx.packets() {
+            if let Some(Some(oidx)) = audio_stream_map.get(stream.index()) {
+                let oidx = *oidx;
+                let mut packet = packet;
+                packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
 
-            let dts = packet.dts().unwrap_or(0);
-            if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
-                let fixed = last_dts[oidx] + 1;
-                unsafe {
-                    (*packet.as_mut_ptr()).dts = fixed;
-                    if let Some(pts) = packet.pts()
-                        && pts <= fixed
-                    {
-                        (*packet.as_mut_ptr()).pts = fixed;
+                let dts = packet.dts().unwrap_or(0);
+                if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
+                    let fixed = last_dts[oidx] + 1;
+                    unsafe {
+                        (*packet.as_mut_ptr()).dts = fixed;
+                        if let Some(pts) = packet.pts()
+                            && pts <= fixed
+                        {
+                            (*packet.as_mut_ptr()).pts = fixed;
+                        }
                     }
                 }
+                last_dts[oidx] = packet.dts().unwrap_or(0);
+
+                packet.set_stream(oidx);
+                packet.set_position(-1);
+                packet.write_interleaved(octx)?;
             }
-            last_dts[oidx] = packet.dts().unwrap_or(0);
-
-            packet.set_stream(oidx);
-            packet.set_position(-1);
-            packet.write_interleaved(&mut octx)?;
         }
-    }
 
-    octx.write_trailer()?;
-    Ok(())
+        octx.write_trailer()?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
