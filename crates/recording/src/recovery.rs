@@ -1752,12 +1752,13 @@ impl RecoveryManager {
     fn estimate_m4s_manifest_duration(dir: &Path, fragments: &[PathBuf]) -> Option<Duration> {
         let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
         let manifest: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        if let Some(total) = manifest
+        if let Some(duration) = manifest
             .get("total_duration")
             .and_then(serde_json::Value::as_f64)
-            .filter(|secs| secs.is_finite() && *secs > 0.0)
+            .filter(|secs| *secs > 0.0)
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
         {
-            return Some(Duration::from_secs_f64(total));
+            return Some(duration);
         }
         let entries = manifest
             .get("segments")
@@ -1778,7 +1779,9 @@ impl RecoveryManager {
             .filter_map(|entry| entry.get("duration").and_then(serde_json::Value::as_f64))
             .filter(|secs| secs.is_finite() && *secs > 0.0)
             .sum();
-        (sum > 0.0).then(|| Duration::from_secs_f64(sum))
+        (sum > 0.0)
+            .then(|| Duration::try_from_secs_f64(sum).ok())
+            .flatten()
     }
 
     fn estimate_fragments_duration(fragments: &[PathBuf]) -> Option<Duration> {
@@ -1796,7 +1799,7 @@ impl RecoveryManager {
                 if m4s_dirs_checked.insert(dir.to_path_buf())
                     && let Some(duration) = Self::estimate_m4s_manifest_duration(dir, fragments)
                 {
-                    total += duration;
+                    total = total.saturating_add(duration);
                 }
                 continue;
             }
@@ -1810,7 +1813,7 @@ impl RecoveryManager {
                 })
                 .flatten();
             if let Some(duration) = prefix_duration.or_else(|| get_media_duration(fragment)) {
-                total += duration;
+                total = total.saturating_add(duration);
             }
         }
 
@@ -9863,6 +9866,24 @@ mod clean_studio_snapshot_tests {
         change_fragment_bytes(project);
         let after = source_state::SourceState::capture(project).unwrap();
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn estimate_m4s_manifest_duration_ignores_overflowing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let fragment = dir.path().join("segment_0000.m4s");
+        fs::write(dir.path().join("init.mp4"), b"init").unwrap();
+        fs::write(&fragment, b"seg").unwrap();
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"total_duration": 1e300, "segments": [{"path": "segment_0000.m4s", "duration": 1e300}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            RecoveryManager::estimate_m4s_manifest_duration(dir.path(), &[fragment]),
+            None
+        );
     }
 }
 
