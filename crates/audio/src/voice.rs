@@ -1,4 +1,4 @@
-use crate::{AudioSampleSource, VoiceProfile, voice_level::VoiceFilter};
+use crate::{AudioSampleSource, VoiceProfile, voice_leveler::VoiceLeveler};
 use cap_rnnoise::{DELAY_SAMPLES, DenoiseState, FRAME_SIZE};
 use std::{collections::VecDeque, ops::Range};
 
@@ -17,7 +17,7 @@ pub struct VoiceEnhancer {
     frame: Vec<f32>,
     wet: f32,
     profile: Option<VoiceProfile>,
-    leveler: Option<VoiceFilter>,
+    leveler: Option<VoiceLeveler>,
     speech_frames: usize,
 }
 
@@ -115,13 +115,9 @@ impl VoiceEnhancer {
                 self.states = (0..channels).map(|_| DenoiseState::new()).collect();
             }
             self.speech_frames = 0;
-            self.leveler = self.profile.and_then(|profile| {
-                VoiceFilter::new(channels as u16, &profile.filter(channels as u16))
-                    .map_err(|error| {
-                        tracing::warn!(%error, "Studio Sound leveling is unavailable");
-                    })
-                    .ok()
-            });
+            self.leveler = self
+                .profile
+                .map(|profile| VoiceLeveler::new(channels as u16, profile));
         }
         while count > 0 && self.pending_start + self.pending.len() / channels < start + count {
             self.process_frame(source);
@@ -179,11 +175,7 @@ impl VoiceEnhancer {
         self.speech_frames += usize::from(speech);
         if self.next_input >= self.warm_start + DELAY_SAMPLES {
             if let Some(leveler) = &mut self.leveler {
-                if let Err(error) = leveler.process(&self.frame, &mut self.pending) {
-                    tracing::warn!(%error, "Studio Sound leveling failed");
-                    self.leveler = None;
-                    self.pending.extend(&self.frame);
-                }
+                leveler.process(&self.frame, &mut self.pending);
             } else {
                 self.pending.extend(&self.frame);
             }
