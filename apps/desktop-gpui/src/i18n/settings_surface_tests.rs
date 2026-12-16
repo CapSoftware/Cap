@@ -701,6 +701,14 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::experimental::muxer_description(),
             "Run the fragmented-MP4 muxer in an isolated subprocess so muxer crashes can't take down your recording. Requires the bundled cap-muxer binary.",
         ),
+        (
+            tr::settings::experimental::protected(),
+            "Protected recording",
+        ),
+        (
+            tr::settings::experimental::protected_description(),
+            "Keeps recording if part of Cap's recorder stops. Uses a little more CPU and memory.",
+        ),
         (tr::settings::feedback::title(), "Feedback"),
         (
             tr::settings::feedback::description(),

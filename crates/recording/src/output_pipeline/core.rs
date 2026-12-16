@@ -6156,6 +6156,11 @@ impl<TVideoFrame> ChannelVideoSourceConfig<TVideoFrame> {
     pub fn new(info: VideoInfo, rx: flume::Receiver<TVideoFrame>) -> Self {
         Self { info, rx }
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn into_receiver(self) -> flume::Receiver<TVideoFrame> {
+        self.rx
+    }
 }
 
 pub struct ChannelVideoSource<TVideoFrame>(VideoInfo, PhantomData<TVideoFrame>);

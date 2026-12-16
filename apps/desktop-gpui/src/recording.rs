@@ -25,7 +25,13 @@ use kameo::{Actor, actor::ActorRef};
 pub use cap_recording::feeds::camera::DeviceOrModelID;
 
 #[cfg(target_os = "macos")]
+pub(crate) mod capture_helper_macos;
+#[cfg(target_os = "macos")]
 pub(crate) mod host;
+#[cfg(windows)]
+pub(crate) mod capture_helper_windows;
+#[cfg(target_os = "linux")]
+pub(crate) mod capture_helper_linux;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
@@ -3705,14 +3711,22 @@ async fn start_attempt_with_upload(
     // the user's persisted settings, applied through the same shared
     // `RecordingDefaults` seam so both apps build recordings identically.
     let settings = crate::store::GeneralSettings::load();
+    // Protected recording turns on crash recovery and the separate writer
+    // for the take, whatever those settings say.
+    #[cfg(target_os = "macos")]
+    let protected = capture_helper_macos::protected(&config, &settings);
+    #[cfg(not(target_os = "macos"))]
+    let protected = false;
+    #[cfg(target_os = "macos")]
+    cap_recording::standby_macos::set_protected(protected);
     let defaults = cap_recording::RecordingDefaults {
         custom_cursor_capture: settings.custom_cursor_capture,
         capture_keyboard_events: settings.capture_keyboard_events,
-        crash_recovery_recording: settings.crash_recovery_recording,
+        crash_recovery_recording: settings.crash_recovery_recording || protected,
         max_fps: settings.max_fps,
         studio_recording_quality: settings.studio_recording_quality.into(),
         studio_video_bitrate: settings.studio_video_bitrate(),
-        out_of_process_muxer: settings.out_of_process_muxer,
+        out_of_process_muxer: settings.out_of_process_muxer || protected,
         instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
     };
 
@@ -3765,6 +3779,22 @@ async fn start_attempt_with_upload(
             if let Some(continuation) = continuation {
                 builder = builder.with_continuation(continuation);
             }
+            // Protected recording: the writer out of process, fragmented
+            // files and capture helpers with a live standby.
+            #[cfg(target_os = "linux")]
+            if settings.protected_recording
+                && matches!(
+                    config.target,
+                    ScreenCaptureTarget::Display { .. }
+                        | ScreenCaptureTarget::Window { .. }
+                        | ScreenCaptureTarget::Area { .. }
+                )
+            {
+                builder = builder
+                    .with_fragmented(true)
+                    .with_out_of_process_muxer(true)
+                    .with_capture_helpers(true);
+            }
             if let Some(gate) = config.start_gate.clone() {
                 builder = builder.with_start_gate(gate);
             }
@@ -3773,6 +3803,10 @@ async fn start_attempt_with_upload(
                 builder = builder
                     .with_excluded_windows(excluded_windows.clone())
                     .with_hide_desktop_icons(settings.hide_desktop_icons);
+            }
+            #[cfg(windows)]
+            {
+                builder = capture_helper_windows::apply(builder, &settings, &config.target);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);

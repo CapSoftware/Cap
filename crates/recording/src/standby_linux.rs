@@ -1,0 +1,2213 @@
+//! Linux capture helpers for protected Studio recordings.
+//!
+//! Each helper is a copy of the app started with `--capture-helper`. It runs
+//! the same X11 or PipeWire capture the recording would run in process and
+//! hands every frame to the recording through a ring of slots in a memfd
+//! that it passes over a Unix socket (`SCM_RIGHTS`). The recording maps the
+//! ring and wraps a slot as the frame's buffer, so a frame is copied once,
+//! by the helper. On Wayland the recording keeps the one ScreenCast portal
+//! session and gives each helper its own PipeWire remote on it, so a
+//! replacement helper never shows a dialog. [`crate::standby`] owns the
+//! protocol and the failover rules.
+
+use crate::{
+    cursor::wayland::{WaylandCursorImage, WaylandCursorSample, WaylandCursorSender},
+    ffmpeg::FFmpegVideoFrame,
+    output_pipeline::{self, StallSendOutcome, send_with_stall_budget_futures},
+    sources::screen_capture::{self, CropBounds, X11InputConfig},
+    standby::{
+        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
+        Supervisor, Watchdog, active_frozen,
+    },
+};
+use anyhow::{Context as _, anyhow, bail};
+use cap_media_info::VideoInfo;
+use cap_timestamp::Timestamp;
+use futures::{StreamExt, channel::mpsc};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString},
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+/// The role argument the app hands to a capture helper.
+pub const HELPER_ARG: &str = "--capture-helper";
+const SPEC_ENV: &str = "CAP_CAPTURE_HELPER_SPEC";
+const CONTROL_FD: RawFd = 3;
+const PIPEWIRE_FD: RawFd = 4;
+const CURSOR_FD: RawFd = 5;
+
+/// Slots per ring: the standby's kept frames plus frames the recording holds.
+const SLOTS: usize = 12;
+/// Past this many held slots the recording copies a frame out and releases
+/// its slot at once, so the helper never runs out of slots.
+const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
+const _: () = assert!(
+    SLOTS > RING_DEPTH + 2,
+    "the ring needs slots beyond the standby's kept frames"
+);
+const HEADER_LEN: usize = 4096;
+const MAGIC: u32 = 0x4341_5052;
+const MAX_PLANES: usize = 4;
+const PLANE_ALIGN: usize = 64;
+/// Matches `AV_INPUT_BUFFER_PADDING_SIZE`.
+const SLOT_PADDING: usize = 64;
+
+tokio::task_local! {
+    static CAPTURE_HELPERS: bool;
+}
+
+/// Runs `future` with capture helpers on or off for the screen sources it
+/// configures.
+pub(crate) async fn scope<F: std::future::Future>(enabled: bool, future: F) -> F::Output {
+    CAPTURE_HELPERS.scope(enabled, future).await
+}
+
+/// Whether the screen source being configured should capture in helpers.
+pub(crate) fn requested() -> bool {
+    CAPTURE_HELPERS
+        .try_with(|enabled| *enabled)
+        .unwrap_or(false)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct VideoSpec {
+    pixel_format: String,
+    width: u32,
+    height: u32,
+    time_base: (i32, i32),
+    frame_rate: (i32, i32),
+}
+
+impl VideoSpec {
+    fn new(info: VideoInfo) -> anyhow::Result<Self> {
+        Ok(Self {
+            pixel_format: pixel_name(info.pixel_format)?,
+            width: info.width,
+            height: info.height,
+            time_base: (info.time_base.numerator(), info.time_base.denominator()),
+            frame_rate: (info.frame_rate.numerator(), info.frame_rate.denominator()),
+        })
+    }
+
+    fn info(&self) -> anyhow::Result<VideoInfo> {
+        Ok(VideoInfo {
+            pixel_format: pixel_from_name(&self.pixel_format)?,
+            width: self.width,
+            height: self.height,
+            time_base: ffmpeg::Rational(self.time_base.0, self.time_base.1),
+            frame_rate: ffmpeg::Rational(self.frame_rate.0, self.frame_rate.1),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum SourceSpec {
+    X11 {
+        display_name: String,
+        window_id: Option<u32>,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        fps: u32,
+        show_cursor: bool,
+    },
+    Wayland {
+        node_id: u32,
+        fps: u32,
+        crop: Option<(f64, f64, f64, f64)>,
+        window: bool,
+        memfd_only: bool,
+        cursor: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HelperSpec {
+    video: VideoSpec,
+    source: SourceSpec,
+}
+
+fn pixel_name(pixel: ffmpeg::format::Pixel) -> anyhow::Result<String> {
+    let raw: ffmpeg::ffi::AVPixelFormat = pixel.into();
+    // SAFETY: av_get_pix_fmt_name returns a static string or null.
+    let name = unsafe { ffmpeg::ffi::av_get_pix_fmt_name(raw) };
+    anyhow::ensure!(!name.is_null(), "pixel format has no name");
+    // SAFETY: checked non-null above; FFmpeg's names are NUL-terminated.
+    Ok(unsafe { CStr::from_ptr(name) }.to_str()?.to_string())
+}
+
+fn pixel_from_name(name: &str) -> anyhow::Result<ffmpeg::format::Pixel> {
+    let name = CString::new(name)?;
+    // SAFETY: `name` is a valid NUL-terminated string.
+    let raw = unsafe { ffmpeg::ffi::av_get_pix_fmt(name.as_ptr()) };
+    let pixel = ffmpeg::format::Pixel::from(raw);
+    anyhow::ensure!(
+        pixel != ffmpeg::format::Pixel::None,
+        "unknown pixel format {name:?}"
+    );
+    Ok(pixel)
+}
+
+pub(crate) fn mono_now_ns() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// `Instant` on Linux reads CLOCK_MONOTONIC, which every process shares, so
+/// a helper's frame times mean the same thing in the recording.
+fn instant_to_ns(at: Instant) -> u64 {
+    let now = Instant::now();
+    let mono = mono_now_ns();
+    if at <= now {
+        mono.saturating_sub((now - at).as_nanos() as u64)
+    } else {
+        mono + (at - now).as_nanos() as u64
+    }
+}
+
+fn ns_to_instant(ns: u64) -> Instant {
+    let now = Instant::now();
+    let mono = mono_now_ns();
+    if ns <= mono {
+        now.checked_sub(Duration::from_nanos(mono - ns))
+            .unwrap_or(now)
+    } else {
+        now + Duration::from_nanos(ns - mono)
+    }
+}
+
+struct Mapping {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the mapping is shared memory owned by this value until drop.
+unsafe impl Send for Mapping {}
+// SAFETY: readers and the single writer coordinate through the slot protocol.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    fn new(fd: RawFd, len: usize) -> io::Result<Self> {
+        // SAFETY: mapping a file the caller owns, shared, read and write.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: ptr.cast(),
+            len,
+        })
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` came from a successful mmap.
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct RingHeader {
+    magic: u32,
+    generation: u32,
+    slots: u32,
+    planes: u32,
+    width: u32,
+    height: u32,
+    slot_size: u64,
+    linesize: [i32; MAX_PLANES],
+    offset: [u64; MAX_PLANES],
+    rows: [u32; MAX_PLANES],
+    format: [u8; 32],
+}
+
+impl RingHeader {
+    fn for_frame(frame: &ffmpeg::frame::Video, generation: u32) -> anyhow::Result<Self> {
+        let planes = frame.planes();
+        anyhow::ensure!(
+            (1..=MAX_PLANES).contains(&planes),
+            "unsupported plane count {planes}"
+        );
+        let mut header = Self {
+            magic: MAGIC,
+            generation,
+            slots: SLOTS as u32,
+            planes: planes as u32,
+            width: frame.width(),
+            height: frame.height(),
+            slot_size: 0,
+            linesize: [0; MAX_PLANES],
+            offset: [0; MAX_PLANES],
+            rows: [0; MAX_PLANES],
+            format: [0; 32],
+        };
+        let name = pixel_name(frame.format())?;
+        anyhow::ensure!(
+            name.len() < header.format.len(),
+            "pixel format name too long"
+        );
+        header.format[..name.len()].copy_from_slice(name.as_bytes());
+        let mut offset = 0usize;
+        for plane in 0..planes {
+            let row_bytes = plane_row_bytes(frame, plane);
+            let linesize = row_bytes.div_ceil(PLANE_ALIGN) * PLANE_ALIGN;
+            let rows = frame.plane_height(plane) as usize;
+            header.linesize[plane] = i32::try_from(linesize)?;
+            header.offset[plane] = offset as u64;
+            header.rows[plane] = rows as u32;
+            offset += linesize * rows;
+        }
+        header.slot_size = ((offset + SLOT_PADDING).div_ceil(4096) * 4096) as u64;
+        Ok(header)
+    }
+
+    fn fits(&self, frame: &ffmpeg::frame::Video) -> bool {
+        frame.width() == self.width
+            && frame.height() == self.height
+            && frame.planes() == self.planes as usize
+            && pixel_name(frame.format()).is_ok_and(|name| name.as_bytes() == self.name_bytes())
+    }
+
+    fn name_bytes(&self) -> &[u8] {
+        let end = self
+            .format
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.format.len());
+        &self.format[..end]
+    }
+
+    fn pixel(&self) -> anyhow::Result<ffmpeg::format::Pixel> {
+        pixel_from_name(std::str::from_utf8(self.name_bytes())?)
+    }
+
+    fn total_len(&self) -> usize {
+        HEADER_LEN + self.slots as usize * self.slot_size as usize
+    }
+
+    fn slot_start(&self, index: usize) -> usize {
+        HEADER_LEN + index * self.slot_size as usize
+    }
+}
+
+/// Bytes copied per row of `plane`: the frame's stride, padding included.
+fn plane_row_bytes(frame: &ffmpeg::frame::Video, plane: usize) -> usize {
+    frame.stride(plane)
+}
+
+fn slot_id(generation: u32, index: usize) -> u32 {
+    (generation << 8) | index as u32
+}
+
+fn split_slot(slot: u32) -> (u32, usize) {
+    (slot >> 8, (slot & 0xff) as usize)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlotState {
+    Free,
+    Sent,
+}
+
+struct RingWriter {
+    header: RingHeader,
+    map: Mapping,
+    fd: OwnedFd,
+    states: [SlotState; SLOTS],
+}
+
+impl RingWriter {
+    fn new(header: RingHeader) -> anyhow::Result<Self> {
+        let name = CString::new(format!("cap-capture-ring-{}", header.generation))?;
+        // SAFETY: creating an anonymous memory file.
+        let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error()).context("memfd_create");
+        }
+        // SAFETY: `raw` is a new descriptor we own.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let len = header.total_len();
+        // SAFETY: sizing our own memfd.
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+            return Err(io::Error::last_os_error()).context("size the capture ring");
+        }
+        let map = Mapping::new(fd.as_raw_fd(), len).context("map the capture ring")?;
+        // SAFETY: the header fits in the first page of the new mapping.
+        unsafe { std::ptr::write_unaligned(map.ptr.cast::<RingHeader>(), header) };
+        Ok(Self {
+            header,
+            map,
+            fd,
+            states: [SlotState::Free; SLOTS],
+        })
+    }
+
+    fn acquire(&self) -> Option<usize> {
+        self.states
+            .iter()
+            .position(|state| *state == SlotState::Free)
+    }
+
+    fn write(&mut self, index: usize, frame: &ffmpeg::frame::Video) {
+        let start = self.header.slot_start(index);
+        for plane in 0..self.header.planes as usize {
+            let src = frame.data(plane);
+            let src_stride = frame.stride(plane);
+            let dst_stride = self.header.linesize[plane] as usize;
+            let rows = self.header.rows[plane] as usize;
+            let row = plane_row_bytes(frame, plane).min(dst_stride);
+            let base = start + self.header.offset[plane] as usize;
+            for y in 0..rows {
+                let from = y * src_stride;
+                if from + row > src.len() {
+                    break;
+                }
+                // SAFETY: the destination row lies inside slot `index`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src[from..].as_ptr(),
+                        self.map.ptr.add(base + y * dst_stride),
+                        row,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The recording's view of one ring.
+struct RingView {
+    header: RingHeader,
+    map: Arc<Mapping>,
+    pixel: ffmpeg::format::Pixel,
+}
+
+impl RingView {
+    fn open(fd: OwnedFd) -> anyhow::Result<Self> {
+        let first = Mapping::new(fd.as_raw_fd(), HEADER_LEN).context("map the ring header")?;
+        // SAFETY: the header page is mapped and at least as large as RingHeader.
+        let header = unsafe { std::ptr::read_unaligned(first.ptr.cast::<RingHeader>()) };
+        drop(first);
+        anyhow::ensure!(header.magic == MAGIC, "capture ring has a bad header");
+        anyhow::ensure!(
+            header.slots as usize == SLOTS && header.planes as usize <= MAX_PLANES,
+            "capture ring layout is not supported"
+        );
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fstat on an fd we own.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error()).context("read the ring size");
+        }
+        anyhow::ensure!(
+            stat.st_size as usize >= header.total_len(),
+            "capture ring is smaller than its header says"
+        );
+        let map = Mapping::new(fd.as_raw_fd(), header.total_len()).context("map the ring")?;
+        let pixel = header.pixel()?;
+        Ok(Self {
+            header,
+            map: Arc::new(map),
+            pixel,
+        })
+    }
+
+    fn empty_frame(&self) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::empty();
+        frame.set_format(self.pixel);
+        frame.set_width(self.header.width);
+        frame.set_height(self.header.height);
+        frame
+    }
+
+    /// Wraps slot `index` as a frame; `lease` gives the slot back when the
+    /// last reference to the frame goes.
+    fn wrap(&self, index: usize, lease: Lease) -> anyhow::Result<ffmpeg::frame::Video> {
+        let mut frame = self.empty_frame();
+        let start = self.header.slot_start(index);
+        // SAFETY: slot `index` lies inside the mapping (checked on open).
+        let base = unsafe { self.map.ptr.add(start) };
+        let opaque = Box::into_raw(Box::new(lease)).cast::<libc::c_void>();
+        // SAFETY: the buffer covers the slot; `release_lease` frees `opaque`.
+        let buffer = unsafe {
+            ffmpeg::ffi::av_buffer_create(
+                base,
+                self.header.slot_size as usize,
+                Some(release_lease),
+                opaque,
+                0,
+            )
+        };
+        if buffer.is_null() {
+            // SAFETY: av_buffer_create failed and did not take `opaque`.
+            drop(unsafe { Box::from_raw(opaque.cast::<Lease>()) });
+            bail!("could not wrap a capture slot");
+        }
+        // SAFETY: `frame` came from av_frame_alloc; its planes point into
+        // `buffer`, which keeps the ring mapped while the frame lives.
+        unsafe {
+            let raw = frame.as_mut_ptr();
+            for plane in 0..self.header.planes as usize {
+                (*raw).data[plane] = base.add(self.header.offset[plane] as usize);
+                (*raw).linesize[plane] = self.header.linesize[plane];
+            }
+            (*raw).buf[0] = buffer;
+            (*raw).extended_data = std::ptr::addr_of_mut!((*raw).data).cast();
+        }
+        Ok(frame)
+    }
+
+    fn copy(&self, index: usize) -> ffmpeg::frame::Video {
+        let mut frame =
+            ffmpeg::frame::Video::new(self.pixel, self.header.width, self.header.height);
+        let start = self.header.slot_start(index);
+        for plane in 0..self.header.planes as usize {
+            let src_stride = self.header.linesize[plane] as usize;
+            let dst_stride = frame.stride(plane);
+            let row = src_stride.min(dst_stride);
+            let rows = self.header.rows[plane] as usize;
+            let base = start + self.header.offset[plane] as usize;
+            let dst = frame.data_mut(plane);
+            for y in 0..rows {
+                if y * dst_stride + row > dst.len() {
+                    break;
+                }
+                // SAFETY: source row inside the slot, destination row inside the frame.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.map.ptr.add(base + y * src_stride),
+                        dst[y * dst_stride..].as_mut_ptr(),
+                        row,
+                    );
+                }
+            }
+        }
+        frame
+    }
+}
+
+/// A slot the recording holds; dropping it gives the slot back.
+struct Lease {
+    _map: Arc<Mapping>,
+    link: Arc<Link>,
+    slot: u32,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.link.release(self.slot);
+    }
+}
+
+unsafe extern "C" fn release_lease(opaque: *mut libc::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        // SAFETY: `opaque` is the Box<Lease> from `RingView::wrap`, freed once.
+        drop(unsafe { Box::from_raw(opaque.cast::<Lease>()) });
+    }
+}
+
+/// Writes on a Unix socket, attaching `pending` to the next write.
+struct FdWriter<'a> {
+    socket: &'a UnixStream,
+    pending: Option<RawFd>,
+}
+
+impl Write for FdWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(fd) = self.pending.take() else {
+            return (&*self.socket).write(buf);
+        };
+        let written = send_with_fd(self.socket, buf, fd);
+        if written.is_err() {
+            self.pending = Some(fd);
+        }
+        written
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn send_with_fd(socket: &UnixStream, buf: &[u8], fd: RawFd) -> io::Result<usize> {
+    let mut iov = libc::iovec {
+        iov_base: buf.as_ptr() as *mut libc::c_void,
+        iov_len: buf.len(),
+    };
+    // SAFETY: CMSG_SPACE is a pure size computation.
+    let space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as usize;
+    let mut control = vec![0u8; space];
+    // SAFETY: zeroed msghdr is a valid empty header.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = space as _;
+    // SAFETY: the control buffer holds one cmsg carrying one fd.
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&message);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd);
+    }
+    loop {
+        // SAFETY: `message` points at live buffers for the call.
+        let sent = unsafe { libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL) };
+        if sent >= 0 {
+            return Ok(sent as usize);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Reads a Unix socket and keeps any descriptors that arrive with the bytes.
+struct FdReader {
+    socket: UnixStream,
+    fds: Vec<OwnedFd>,
+}
+
+impl Read for FdReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        // SAFETY: pure size computation.
+        let space = unsafe { libc::CMSG_SPACE((4 * std::mem::size_of::<RawFd>()) as u32) } as usize;
+        let mut control = vec![0u8; space];
+        // SAFETY: zeroed msghdr is a valid empty header.
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = space as _;
+        let read = loop {
+            // SAFETY: `message` points at live buffers for the call.
+            let read = unsafe {
+                libc::recvmsg(
+                    self.socket.as_raw_fd(),
+                    &mut message,
+                    libc::MSG_CMSG_CLOEXEC,
+                )
+            };
+            if read >= 0 {
+                break read as usize;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        };
+        // SAFETY: walking the control messages recvmsg filled in.
+        unsafe {
+            let mut cmsg = libc::CMSG_FIRSTHDR(&message);
+            while !cmsg.is_null() {
+                if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                    let data = libc::CMSG_DATA(cmsg).cast::<RawFd>();
+                    let header = libc::CMSG_LEN(0) as usize;
+                    let count = ((*cmsg).cmsg_len as usize - header) / std::mem::size_of::<RawFd>();
+                    for index in 0..count {
+                        let fd = std::ptr::read_unaligned(data.add(index));
+                        self.fds.push(OwnedFd::from_raw_fd(fd));
+                    }
+                }
+                cmsg = libc::CMSG_NXTHDR(&message, cmsg);
+            }
+        }
+        Ok(read)
+    }
+}
+
+const CURSOR_HAS_POSITION: u8 = 1;
+const CURSOR_HAS_IMAGE: u8 = 2;
+const MAX_CURSOR_BYTES: usize = 4 * 512 * 512;
+
+fn write_cursor_sample(out: &mut impl Write, sample: &WaylandCursorSample) -> io::Result<()> {
+    let mut body = Vec::with_capacity(64);
+    body.extend_from_slice(&instant_to_ns(sample.at).to_le_bytes());
+    let mut flags = 0u8;
+    if sample.position.is_some() {
+        flags |= CURSOR_HAS_POSITION;
+    }
+    if sample.image.is_some() {
+        flags |= CURSOR_HAS_IMAGE;
+    }
+    body.push(flags);
+    let (x, y) = sample.position.unwrap_or_default();
+    body.extend_from_slice(&x.to_le_bytes());
+    body.extend_from_slice(&y.to_le_bytes());
+    if let Some(image) = &sample.image {
+        body.extend_from_slice(&image.width.to_le_bytes());
+        body.extend_from_slice(&image.height.to_le_bytes());
+        body.extend_from_slice(&image.hotspot.0.to_le_bytes());
+        body.extend_from_slice(&image.hotspot.1.to_le_bytes());
+        body.extend_from_slice(&image.rgba);
+    }
+    out.write_all(&(body.len() as u32).to_le_bytes())?;
+    out.write_all(&body)
+}
+
+fn read_cursor_sample(input: &mut impl Read) -> io::Result<Option<WaylandCursorSample>> {
+    let mut len = [0u8; 4];
+    match input.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if !(25..=MAX_CURSOR_BYTES + 64).contains(&len) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad cursor sample",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    input.read_exact(&mut body)?;
+    let u64_at = |at: usize| u64::from_le_bytes(body[at..at + 8].try_into().unwrap());
+    let f64_at = |at: usize| f64::from_le_bytes(body[at..at + 8].try_into().unwrap());
+    let u32_at = |at: usize| u32::from_le_bytes(body[at..at + 4].try_into().unwrap());
+    let flags = body[8];
+    let position = (flags & CURSOR_HAS_POSITION != 0).then(|| (f64_at(9), f64_at(17)));
+    let image = if flags & CURSOR_HAS_IMAGE != 0 {
+        if len < 49 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "short cursor image",
+            ));
+        }
+        let width = u32_at(25);
+        let height = u32_at(29);
+        let rgba = body[49..].to_vec();
+        if rgba.len() != width as usize * height as usize * 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cursor image size",
+            ));
+        }
+        Some(WaylandCursorImage {
+            width,
+            height,
+            rgba,
+            hotspot: (f64_at(33), f64_at(41)),
+        })
+    } else {
+        None
+    };
+    Ok(Some(WaylandCursorSample {
+        at: ns_to_instant(u64_at(0)),
+        position,
+        image,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// The helper process.
+
+/// Runs the capture helper and exits when the app was started as one.
+pub fn run_helper_if_requested() {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HELPER_ARG)) {
+        return;
+    }
+    let code = match helper_main() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Cap capture helper: {error:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+enum HelperEvent {
+    Frame(FFmpegVideoFrame),
+    Control(PipelineMessage),
+    ControlClosed,
+    CaptureDone(anyhow::Result<()>),
+}
+
+fn helper_main() -> anyhow::Result<()> {
+    // Capture allocates a frame-sized buffer for every frame. Keep freed
+    // buffers in the heap for reuse instead of mapping and zeroing fresh
+    // pages each time. This process only captures, so the cap is harmless.
+    // SAFETY: mallopt only changes allocator tuning.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 512 << 20);
+    }
+    let spec: HelperSpec =
+        serde_json::from_str(&std::env::var(SPEC_ENV).context("missing helper spec")?)
+            .context("read helper spec")?;
+    // SAFETY: the recording passes the control socket as fd 3.
+    let control = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
+    let video = spec.video.info()?;
+    let (events_tx, events) = std::sync::mpsc::channel::<HelperEvent>();
+    let stop = CancellationToken::new();
+    let active = Arc::new(AtomicBool::new(false));
+    // Stamped by the capture side; heartbeats stop when it goes stale, so a
+    // stuck capture loop goes quiet. Zero until capture starts.
+    let liveness = Arc::new(AtomicU64::new(0));
+
+    {
+        let mut reader = control.try_clone()?;
+        let events_tx = events_tx.clone();
+        std::thread::Builder::new()
+            .name("helper-control".into())
+            .spawn(move || {
+                loop {
+                    match standby::read_message::<_, PipelineMessage>(&mut reader) {
+                        Ok(Some(message)) => {
+                            if events_tx.send(HelperEvent::Control(message)).is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) | Err(_) => {
+                            let _ = events_tx.send(HelperEvent::ControlClosed);
+                            return;
+                        }
+                    }
+                }
+            })?;
+    }
+
+    let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
+    let (health_tx, health_rx) = tokio::sync::mpsc::channel(64);
+    std::thread::Builder::new()
+        .name("helper-health".into())
+        .spawn(move || {
+            let mut health_rx = health_rx;
+            while health_rx.blocking_recv().is_some() {}
+        })?;
+
+    let capture: Box<dyn FnOnce() -> anyhow::Result<()> + Send> = match spec.source {
+        SourceSpec::X11 {
+            display_name,
+            window_id,
+            x,
+            y,
+            width,
+            height,
+            fps,
+            show_cursor,
+        } => {
+            let input = X11InputConfig {
+                display_name,
+                window_id,
+                x,
+                y,
+                width,
+                height,
+                fps,
+                show_cursor,
+            };
+            let stop = stop.clone();
+            let liveness = liveness.clone();
+            Box::new(move || {
+                screen_capture::capture_x11_for_helper(
+                    video,
+                    input,
+                    video_tx,
+                    stop,
+                    health_tx,
+                    liveness,
+                    RING_DEPTH + 4,
+                )
+            })
+        }
+        SourceSpec::Wayland {
+            node_id,
+            fps,
+            crop,
+            window,
+            memfd_only,
+            cursor,
+        } => {
+            // SAFETY: the recording passes the PipeWire remote as fd 4.
+            let fd = unsafe { OwnedFd::from_raw_fd(PIPEWIRE_FD) };
+            let cursor = if cursor {
+                // SAFETY: the recording passes the cursor socket as fd 5.
+                let socket = unsafe { UnixStream::from_raw_fd(CURSOR_FD) };
+                Some(spawn_cursor_forwarder(socket, active.clone())?)
+            } else {
+                None
+            };
+            let crop_bounds = crop.map(|(x, y, width, height)| {
+                CropBounds::new(
+                    scap_targets::bounds::PhysicalPosition::new(x, y),
+                    scap_targets::bounds::PhysicalSize::new(width, height),
+                )
+            });
+            let stop = stop.clone();
+            let liveness = liveness.clone();
+            Box::new(move || {
+                screen_capture::capture_pipewire_for_helper(
+                    video,
+                    screen_capture::HelperPipewireInput {
+                        fd,
+                        node_id,
+                        fps,
+                        crop_bounds,
+                        window,
+                        memfd_only,
+                        cursor,
+                        liveness: Some(liveness),
+                    },
+                    video_tx,
+                    stop,
+                    health_tx,
+                )
+            })
+        }
+    };
+
+    {
+        let events_tx = events_tx.clone();
+        std::thread::Builder::new()
+            .name("helper-capture".into())
+            .spawn(move || {
+                let result = capture();
+                let _ = events_tx.send(HelperEvent::CaptureDone(result));
+            })?;
+    }
+    {
+        let events_tx = events_tx.clone();
+        std::thread::Builder::new()
+            .name("helper-frames".into())
+            .spawn(move || {
+                futures::executor::block_on(async {
+                    while let Some(frame) = video_rx.next().await {
+                        if events_tx.send(HelperEvent::Frame(frame)).is_err() {
+                            return;
+                        }
+                    }
+                })
+            })?;
+    }
+    drop(events_tx);
+
+    let last_sent = Arc::new(AtomicU64::new(mono_now_ns()));
+    let write_lock = Arc::new(Mutex::new(()));
+    spawn_heartbeats(
+        control.try_clone()?,
+        write_lock.clone(),
+        last_sent.clone(),
+        liveness,
+        stop.clone(),
+    )?;
+    let mut helper = HelperLoop {
+        socket: &control,
+        rings: HashMap::new(),
+        current: None,
+        kept: Ring::default(),
+        active: false,
+        active_flag: active,
+        seq: 0,
+        last_sent,
+        write_lock,
+        generation: 0,
+        no_slot: 0,
+        kept_frames: 0,
+    };
+    helper.send(&HelperMessage::Heartbeat)?;
+    let result = helper.run(&events, &stop);
+    stop.cancel();
+    result
+}
+
+struct HelperLoop<'a> {
+    socket: &'a UnixStream,
+    rings: HashMap<u32, RingWriter>,
+    current: Option<u32>,
+    kept: Ring<ffmpeg::frame::Video>,
+    active: bool,
+    active_flag: Arc<AtomicBool>,
+    seq: u64,
+    /// When anything last went to the recording (monotonic ns), shared with
+    /// the heartbeat thread.
+    last_sent: Arc<AtomicU64>,
+    /// One message at a time on the socket.
+    write_lock: Arc<Mutex<()>>,
+    generation: u32,
+    no_slot: u64,
+    kept_frames: u64,
+}
+
+impl HelperLoop<'_> {
+    fn send(&mut self, message: &HelperMessage) -> anyhow::Result<()> {
+        self.send_with_fd(message, None)
+    }
+
+    fn send_with_fd(&mut self, message: &HelperMessage, fd: Option<RawFd>) -> anyhow::Result<()> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut writer = FdWriter {
+            socket: self.socket,
+            pending: fd,
+        };
+        standby::write_message(&mut writer, message).context("write to the recording")?;
+        self.last_sent.store(mono_now_ns(), Ordering::Release);
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        events: &std::sync::mpsc::Receiver<HelperEvent>,
+        stop: &CancellationToken,
+    ) -> anyhow::Result<()> {
+        loop {
+            match events.recv_timeout(Duration::from_millis(10)) {
+                Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
+                Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
+                    self.activate(after_ns)?
+                }
+                Ok(HelperEvent::Control(PipelineMessage::Release { slot })) => self.free(slot),
+                Ok(HelperEvent::Control(PipelineMessage::Stop))
+                | Ok(HelperEvent::ControlClosed) => {
+                    stop.cancel();
+                    let _ = self.send(&HelperMessage::Ended);
+                    return Ok(());
+                }
+                Ok(HelperEvent::CaptureDone(Ok(()))) => {
+                    let _ = self.send(&HelperMessage::Ended);
+                    return Ok(());
+                }
+                Ok(HelperEvent::CaptureDone(Err(error))) => {
+                    let _ = self.send(&HelperMessage::Failed(format!("{error:#}")));
+                    return Err(error);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+    }
+
+    fn ring_for(&mut self, frame: &ffmpeg::frame::Video) -> anyhow::Result<u32> {
+        if let Some(generation) = self.current
+            && self.rings[&generation].header.fits(frame)
+        {
+            return Ok(generation);
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let ring = RingWriter::new(RingHeader::for_frame(frame, generation)?)?;
+        let fd = ring.fd.as_raw_fd();
+        self.rings.insert(generation, ring);
+        let first = self.current.is_none();
+        self.current = Some(generation);
+        // Frames kept from an older layout stay valid in their own ring.
+        self.send_with_fd(
+            &HelperMessage::Hello {
+                pid: std::process::id(),
+                width: frame.width(),
+                height: frame.height(),
+            },
+            Some(fd),
+        )
+        .context("send the capture ring")?;
+        if first {
+            self.send(&HelperMessage::Ready)?;
+        }
+        Ok(generation)
+    }
+
+    fn frame(&mut self, frame: FFmpegVideoFrame) -> anyhow::Result<()> {
+        let at = match frame.timestamp {
+            Timestamp::Instant(at) => at,
+            _ => Instant::now(),
+        };
+        let timestamp_ns = instant_to_ns(at);
+        // The first frame sets up the ring and says Ready.
+        self.ring_for(&frame.inner)?;
+        if self.active {
+            return self.send_frame(timestamp_ns, &frame.inner);
+        }
+        // The standby keeps its newest frames as captured and copies them
+        // into shared memory only if it is promoted.
+        drop(self.kept.push(timestamp_ns, frame.inner));
+        // Lets the recording see a frozen active helper. A new stream's first
+        // frame is the picture the compositor sends on connect, not a screen
+        // change, so on a still screen it would look like the active froze:
+        // it is not reported.
+        self.kept_frames += 1;
+        if self.kept_frames > 1 {
+            self.send(&HelperMessage::Latest { timestamp_ns })?;
+        }
+        Ok(())
+    }
+
+    fn send_frame(
+        &mut self,
+        timestamp_ns: u64,
+        frame: &ffmpeg::frame::Video,
+    ) -> anyhow::Result<()> {
+        let generation = self.ring_for(frame)?;
+        let ring = self.rings.get_mut(&generation).expect("current ring");
+        let Some(index) = ring.acquire() else {
+            self.no_slot += 1;
+            return Ok(());
+        };
+        ring.write(index, frame);
+        ring.states[index] = SlotState::Sent;
+        let seq = self.seq;
+        self.seq += 1;
+        self.send(&HelperMessage::Frame {
+            seq,
+            timestamp_ns,
+            slot: slot_id(generation, index),
+        })
+    }
+
+    fn activate(&mut self, after_ns: Option<u64>) -> anyhow::Result<()> {
+        self.active = true;
+        self.active_flag.store(true, Ordering::Release);
+        let (send, _older) = self.kept.drain_after(after_ns);
+        for (timestamp_ns, frame) in send {
+            self.send_frame(timestamp_ns, &frame)?;
+        }
+        Ok(())
+    }
+
+    fn free(&mut self, slot: u32) {
+        let (generation, index) = split_slot(slot);
+        if let Some(ring) = self.rings.get_mut(&generation)
+            && index < SLOTS
+        {
+            ring.states[index] = SlotState::Free;
+            if Some(generation) != self.current
+                && ring.states.iter().all(|state| *state == SlotState::Free)
+            {
+                self.rings.remove(&generation);
+            }
+        }
+    }
+}
+
+/// Capture counts as stuck once it has not ticked for this long. A busy
+/// machine can hold a working capture thread back well past `SILENT_AFTER`,
+/// so heartbeats only stop for a capture that is clearly not running; a
+/// frozen helper process goes silent at once either way.
+const CAPTURE_STUCK_AFTER: Duration = Duration::from_millis(250);
+
+/// Reports in every `HEARTBEAT_INTERVAL` when nothing else went out, from
+/// its own thread so copying a frame never delays it, and only while the
+/// capture side stamps `liveness`: a stuck capture goes quiet.
+fn spawn_heartbeats(
+    socket: UnixStream,
+    write_lock: Arc<Mutex<()>>,
+    last_sent: Arc<AtomicU64>,
+    liveness: Arc<AtomicU64>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    let interval = HEARTBEAT_INTERVAL.as_nanos() as u64;
+    std::thread::Builder::new()
+        .name("helper-heartbeat".into())
+        .spawn(move || {
+            let mut socket = socket;
+            while !stop.is_cancelled() {
+                std::thread::sleep(HEARTBEAT_INTERVAL / 4);
+                let now = mono_now_ns();
+                let tick = liveness.load(Ordering::Acquire);
+                let capture_alive =
+                    tick == 0 || now.saturating_sub(tick) < CAPTURE_STUCK_AFTER.as_nanos() as u64;
+                if !capture_alive
+                    || now.saturating_sub(last_sent.load(Ordering::Acquire)) < interval
+                {
+                    continue;
+                }
+                let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if standby::write_message(&mut socket, &HelperMessage::Heartbeat).is_err() {
+                    return;
+                }
+                last_sent.store(mono_now_ns(), Ordering::Release);
+            }
+        })?;
+    Ok(())
+}
+
+fn spawn_cursor_forwarder(
+    socket: UnixStream,
+    active: Arc<AtomicBool>,
+) -> anyhow::Result<WaylandCursorSender> {
+    let (tx, rx) = crate::cursor::wayland::channel();
+    std::thread::Builder::new()
+        .name("helper-cursor".into())
+        .spawn(move || {
+            let mut socket = io::BufWriter::new(socket);
+            let mut held_image: Option<WaylandCursorImage> = None;
+            while let Ok(mut sample) = rx.recv() {
+                if !active.load(Ordering::Acquire) {
+                    if let Some(image) = sample.image.take() {
+                        held_image = Some(image);
+                    }
+                    continue;
+                }
+                if sample.image.is_none() {
+                    sample.image = held_image.take();
+                } else {
+                    held_image = None;
+                }
+                if write_cursor_sample(&mut socket, &sample)
+                    .and_then(|()| socket.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })?;
+    Ok(tx)
+}
+
+// ---------------------------------------------------------------------------
+// The recording side.
+
+/// What the recording knows about one helper process.
+struct Link {
+    id: u64,
+    writer: Mutex<Option<UnixStream>>,
+    held: AtomicUsize,
+    /// Stamped by the reader thread as messages arrive, so a recording that
+    /// is busy encoding never mistakes its own backlog for a silent helper.
+    arrived_ns: AtomicU64,
+    /// The newest frame (active) or kept frame (standby) that arrived.
+    newest_ns: AtomicU64,
+}
+
+impl Link {
+    fn arrived(&self, message: &HelperMessage) {
+        self.arrived_ns.store(mono_now_ns(), Ordering::Release);
+        match message {
+            HelperMessage::Frame { timestamp_ns, .. } | HelperMessage::Latest { timestamp_ns } => {
+                self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
+            }
+            _ => {}
+        }
+    }
+
+    fn newest(&self) -> Option<u64> {
+        Some(self.newest_ns.load(Ordering::Acquire)).filter(|ns| *ns > 0)
+    }
+}
+
+impl Link {
+    fn send(&self, message: &PipelineMessage) -> bool {
+        let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(socket) = writer.as_mut() else {
+            return false;
+        };
+        if standby::write_message(socket, message).is_err() {
+            *writer = None;
+            return false;
+        }
+        true
+    }
+
+    fn release(&self, slot: u32) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+        self.send(&PipelineMessage::Release { slot });
+    }
+
+    fn close(&self) {
+        let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(socket) = writer.take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+struct Helper {
+    link: Arc<Link>,
+    child: Child,
+    rings: HashMap<u32, RingView>,
+    dog: Watchdog,
+    /// Any message arrived; the watchdog counts only from then, so a slow
+    /// process start is not taken for a freeze.
+    spoke: bool,
+    /// The newest frame a standby holds.
+    ready: bool,
+    spawned: Instant,
+    exited_at: Option<Instant>,
+}
+
+impl Helper {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        self.link.close();
+    }
+}
+
+enum Event {
+    Message(u64, HelperMessage),
+    Ring(u64, OwnedFd),
+    Closed(u64),
+}
+
+/// How a helper captures, kept by the recording to start replacements.
+pub(crate) enum HelperSource {
+    X11(X11InputConfig),
+    Wayland {
+        input: screen_capture::WaylandInputConfig,
+        runtime: tokio::runtime::Handle,
+    },
+}
+
+impl HelperSource {
+    fn spec(&self, video: &VideoSpec) -> HelperSpec {
+        let source = match self {
+            Self::X11(input) => SourceSpec::X11 {
+                display_name: input.display_name.clone(),
+                window_id: input.window_id,
+                x: input.x,
+                y: input.y,
+                width: input.width,
+                height: input.height,
+                fps: input.fps,
+                show_cursor: input.show_cursor,
+            },
+            Self::Wayland { input, .. } => SourceSpec::Wayland {
+                node_id: input.node_id,
+                fps: input.fps,
+                crop: input.crop_bounds.map(|crop| {
+                    (
+                        crop.position().x(),
+                        crop.position().y(),
+                        crop.size().width(),
+                        crop.size().height(),
+                    )
+                }),
+                window: input.window,
+                memfd_only: input.memfd_only(),
+                cursor: input.cursor.is_some(),
+            },
+        };
+        HelperSpec {
+            video: video.clone(),
+            source,
+        }
+    }
+
+    fn cursor(&self) -> Option<WaylandCursorSender> {
+        match self {
+            Self::X11(_) => None,
+            Self::Wayland { input, .. } => input.cursor.clone(),
+        }
+    }
+}
+
+/// Counts the recording reports at the end.
+#[derive(Default)]
+struct Stats {
+    started: usize,
+    standby_replaced: usize,
+    gaps_ms: Vec<f64>,
+    forwarded: u64,
+    copied: u64,
+    late: u64,
+    stall_switches: usize,
+}
+
+struct PendingSwitch {
+    kind: &'static str,
+    lost_at: Instant,
+    last_ns: Option<u64>,
+}
+
+pub(crate) struct Protected {
+    source: HelperSource,
+    video: VideoSpec,
+    events_tx: std::sync::mpsc::Sender<Event>,
+    events: std::sync::mpsc::Receiver<Event>,
+    active_id: Arc<AtomicU64>,
+    next_id: u64,
+    supervisor: Supervisor,
+    gate: Gate,
+    stats: Stats,
+    dead: Vec<Child>,
+    /// A PipeWire remote opened ahead of need, so starting a standby never
+    /// waits on the portal.
+    spare: Arc<Mutex<Vec<OwnedFd>>>,
+    refilling: Arc<AtomicBool>,
+}
+
+/// How long starting a helper may wait on the portal for a PipeWire remote.
+const REMOTE_WAIT: Duration = Duration::from_secs(2);
+/// How long opening a spare remote in the background may take.
+const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// How long after a helper process exits its closed socket may still be on
+/// the way.
+const EXIT_GRACE: Duration = Duration::from_millis(200);
+/// At most one stall switch per this long.
+const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
+/// How long a recording may go without any capture helper before it fails.
+const COLD_GIVE_UP: Duration = Duration::from_secs(10);
+/// Spare remotes kept open, and the count below which more are opened.
+const SPARE_POOL: usize = 3;
+const SPARE_LOW: usize = 2;
+
+/// A helper that never says anything for this long did not start.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl Protected {
+    /// Opens a spare remote in the background when there is none.
+    fn refill(&self) {
+        let HelperSource::Wayland { input, runtime } = &self.source else {
+            return;
+        };
+        let have = self.spare.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if have >= SPARE_LOW || self.refilling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Opened together, so a recording with a switch or two asks the
+        // portal nothing after it starts.
+        let opens = (have..SPARE_POOL)
+            .map(|_| input.remote_opener())
+            .collect::<Vec<_>>();
+        let spare = self.spare.clone();
+        let refilling = self.refilling.clone();
+        runtime.spawn(async move {
+            for open in opens {
+                match tokio::time::timeout(SPARE_WAIT, open).await {
+                    Ok(Ok(fd)) => spare.lock().unwrap_or_else(|e| e.into_inner()).push(fd),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "Could not open a spare PipeWire remote");
+                        break;
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "The screen-cast portal did not open a spare PipeWire remote in time"
+                        );
+                        break;
+                    }
+                }
+            }
+            refilling.store(false, Ordering::Release);
+        });
+    }
+
+    /// A PipeWire remote for a new helper: a spare, or with `wait`, a new
+    /// one the portal must give within `REMOTE_WAIT`.
+    fn remote(&self, wait: bool) -> anyhow::Result<OwnedFd> {
+        let HelperSource::Wayland { input, runtime } = &self.source else {
+            bail!("not a Wayland capture");
+        };
+        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        if let Some(fd) = spare {
+            self.refill();
+            return Ok(fd);
+        }
+        if !wait {
+            self.refill();
+            bail!("no PipeWire remote ready yet");
+        }
+        // The timer must be made inside the runtime.
+        let open = input.remote_opener();
+        let fd = runtime
+            .block_on(async move { tokio::time::timeout(REMOTE_WAIT, open).await })
+            .map_err(|_| anyhow!("the screen-cast portal did not answer in time"))??;
+        self.refill();
+        Ok(fd)
+    }
+
+    /// Starts a helper. Without `wait` it never blocks on the portal.
+    fn spawn(&mut self, wait: bool) -> anyhow::Result<Helper> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let (ours, theirs) = UnixStream::pair().context("create helper socket")?;
+        let wayland_fd = match &self.source {
+            HelperSource::X11(_) => None,
+            HelperSource::Wayland { .. } => Some(
+                self.remote(wait)
+                    .context("open a PipeWire remote for the capture helper")?,
+            ),
+        };
+        let cursor = self.source.cursor();
+        let cursor_pair = if cursor.is_some() {
+            Some(UnixStream::pair().context("create helper cursor socket")?)
+        } else {
+            None
+        };
+        let spec = serde_json::to_string(&self.source.spec(&self.video))?;
+        let exe = std::env::current_exe().context("find the app binary")?;
+        let mut command = Command::new(exe);
+        command
+            .arg(HELPER_ARG)
+            .env(SPEC_ENV, spec)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        let inherit = [
+            Some(theirs.as_raw_fd()),
+            wayland_fd.as_ref().map(AsRawFd::as_raw_fd),
+            cursor_pair.as_ref().map(|(_, theirs)| theirs.as_raw_fd()),
+        ];
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                let mut high = [-1; 3];
+                for (index, fd) in inherit.iter().enumerate() {
+                    if let Some(fd) = fd {
+                        let copy = libc::fcntl(*fd, libc::F_DUPFD_CLOEXEC, 100);
+                        if copy < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        high[index] = copy;
+                    }
+                }
+                for (index, fd) in high.iter().enumerate() {
+                    if *fd >= 0 && libc::dup2(*fd, CONTROL_FD + index as RawFd) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().context("start the capture helper")?;
+        drop(theirs);
+        drop(wayland_fd);
+        let link = Arc::new(Link {
+            id,
+            writer: Mutex::new(Some(ours.try_clone()?)),
+            held: AtomicUsize::new(0),
+            arrived_ns: AtomicU64::new(0),
+            newest_ns: AtomicU64::new(0),
+        });
+        {
+            let events_tx = self.events_tx.clone();
+            let arrivals = link.clone();
+            let mut reader = FdReader {
+                socket: ours,
+                fds: Vec::new(),
+            };
+            std::thread::Builder::new()
+                .name("capture-helper-reader".into())
+                .spawn(move || {
+                    loop {
+                        match standby::read_message::<_, HelperMessage>(&mut reader) {
+                            Ok(Some(message)) => {
+                                arrivals.arrived(&message);
+                                if matches!(message, HelperMessage::Hello { .. })
+                                    && let Some(fd) = reader.fds.pop()
+                                    && events_tx.send(Event::Ring(id, fd)).is_err()
+                                {
+                                    return;
+                                }
+                                reader.fds.clear();
+                                if events_tx.send(Event::Message(id, message)).is_err() {
+                                    return;
+                                }
+                            }
+                            Ok(None) | Err(_) => {
+                                let _ = events_tx.send(Event::Closed(id));
+                                return;
+                            }
+                        }
+                    }
+                })?;
+        }
+        if let (Some((ours, theirs)), Some(cursor)) = (cursor_pair, cursor) {
+            drop(theirs);
+            let active_id = self.active_id.clone();
+            std::thread::Builder::new()
+                .name("capture-helper-cursor".into())
+                .spawn(move || {
+                    let mut reader = io::BufReader::new(ours);
+                    while let Ok(Some(sample)) = read_cursor_sample(&mut reader) {
+                        if active_id.load(Ordering::Acquire) == id && cursor.send(sample).is_err() {
+                            return;
+                        }
+                    }
+                })?;
+        }
+        self.stats.started += 1;
+        let now = Instant::now();
+        let helper = Helper {
+            link,
+            child,
+            rings: HashMap::new(),
+            dog: Watchdog::new(now),
+            spoke: false,
+            ready: false,
+            spawned: now,
+            exited_at: None,
+        };
+        tracing::info!("Capture helper {} started, pid {}", id, helper.pid());
+        Ok(helper)
+    }
+
+    fn activate(&self, helper: &Helper, after_ns: Option<u64>) {
+        self.active_id.store(helper.link.id, Ordering::Release);
+        helper.link.send(&PipelineMessage::Activate { after_ns });
+        tracing::info!(
+            "Capture helper {} active, pid {}",
+            helper.link.id,
+            helper.pid()
+        );
+    }
+
+    fn retire(&mut self, mut helper: Helper) {
+        helper.kill();
+        self.dead.push(helper.child);
+    }
+
+    fn reap(&mut self) {
+        self.dead
+            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+    }
+}
+
+/// Captures through two helpers until `stop_token` fires. When the first
+/// helper cannot start, hands the source to `fallback`, which captures in
+/// the app as before.
+pub(crate) fn run(
+    source: HelperSource,
+    info: VideoInfo,
+    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+    fallback: impl FnOnce(HelperSource, mpsc::Sender<FFmpegVideoFrame>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let video = match VideoSpec::new(info) {
+        Ok(video) => video,
+        Err(error) => {
+            tracing::warn!(%error, "Capture helpers cannot take this format; capturing in the app");
+            return fallback(source, video_tx);
+        }
+    };
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let mut protected = Protected {
+        source,
+        video,
+        events_tx,
+        events,
+        active_id: Arc::new(AtomicU64::new(0)),
+        next_id: 1,
+        supervisor: Supervisor::default(),
+        gate: Gate::default(),
+        stats: Stats::default(),
+        dead: Vec::new(),
+        spare: Arc::new(Mutex::new(Vec::new())),
+        refilling: Arc::new(AtomicBool::new(false)),
+    };
+    if let HelperSource::Wayland { input, .. } = &protected.source {
+        input.finish_close_on_timeout();
+    }
+    let first = match protected.spawn(true) {
+        Ok(helper) => helper,
+        Err(error) => {
+            tracing::warn!(%error, "Capture helper could not start; capturing in the app");
+            return fallback(protected.source, video_tx);
+        }
+    };
+    protected.activate(&first, None);
+    let mut active = Some(first);
+    let mut standby_retry: Option<Instant> = None;
+    let mut standby = match protected.spawn(false) {
+        Ok(helper) => {
+            tracing::info!(
+                "Capture helper {} standby, pid {}",
+                helper.link.id,
+                helper.pid()
+            );
+            Some(helper)
+        }
+        Err(error) => {
+            tracing::info!(%error, "Standby capture helper not started yet");
+            standby_retry = Some(Instant::now() + Duration::from_millis(100));
+            None
+        }
+    };
+    let mut pending: Option<PendingSwitch> = None;
+    // Stall switches happen while the old active still runs (a busy machine
+    // can delay a live helper past the rule): they are rate-limited instead
+    // of spending the replacement budget.
+    let mut last_stall_switch: Option<Instant> = None;
+    // No active helper since: a cold restart is waiting for the portal.
+    let mut cold_since: Option<Instant> = None;
+    let mut cold_retry: Option<Instant> = None;
+    let mut first_spoke = false;
+    let result = loop {
+        if stop_token.is_cancelled() {
+            break Ok(());
+        }
+        let event = protected.events.recv_timeout(Duration::from_millis(10));
+        let now = Instant::now();
+        let mut lost_active: Option<&'static str> = None;
+        let mut lost_standby = false;
+        match event {
+            Ok(Event::Ring(id, fd)) => {
+                let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
+                let helper = [active.as_mut(), standby.as_mut()]
+                    .into_iter()
+                    .flatten()
+                    .find(|helper| helper.link.id == id);
+                if let Some(helper) = helper {
+                    match RingView::open(fd) {
+                        Ok(view) => {
+                            helper.rings.insert(view.header.generation, view);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Capture helper ring is unusable");
+                            if is_active {
+                                lost_active = Some("bad ring");
+                            } else {
+                                lost_standby = true;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::Message(id, message)) => {
+                let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
+                let helper = [active.as_mut(), standby.as_mut()]
+                    .into_iter()
+                    .flatten()
+                    .find(|helper| helper.link.id == id);
+                let Some(helper) = helper else {
+                    if let HelperMessage::Frame { .. } = message {
+                        protected.stats.late += 1;
+                    }
+                    continue;
+                };
+                helper.dog.seen(now);
+                helper.spoke = true;
+                if is_active {
+                    first_spoke = true;
+                }
+                match message {
+                    HelperMessage::Hello { .. } | HelperMessage::Heartbeat => {}
+                    HelperMessage::Ready => helper.ready = true,
+                    HelperMessage::Latest { .. } => {}
+                    HelperMessage::Frame {
+                        timestamp_ns, slot, ..
+                    } => {
+                        helper.link.held.fetch_add(1, Ordering::AcqRel);
+                        let link = helper.link.clone();
+                        if !is_active || !protected.gate.accept(timestamp_ns) {
+                            link.release(slot);
+                            continue;
+                        }
+                        let (generation, index) = split_slot(slot);
+                        let Some(view) = helper.rings.get(&generation) else {
+                            link.release(slot);
+                            continue;
+                        };
+                        let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
+                            protected.stats.copied += 1;
+                            let frame = view.copy(index);
+                            link.release(slot);
+                            frame
+                        } else {
+                            let lease = Lease {
+                                _map: view.map.clone(),
+                                link,
+                                slot,
+                            };
+                            match view.wrap(index, lease) {
+                                Ok(frame) => frame,
+                                Err(error) => {
+                                    tracing::warn!(%error, "Could not wrap a capture slot");
+                                    continue;
+                                }
+                            }
+                        };
+                        if let Some(switch) = pending.take() {
+                            let gap_ms = switch
+                                .last_ns
+                                .map(|last| timestamp_ns.saturating_sub(last) as f64 / 1e6);
+                            if let Some(gap_ms) = gap_ms {
+                                protected.stats.gaps_ms.push(gap_ms);
+                            }
+                            tracing::info!(
+                                "Capture helper switch ({}): frame gap {} ms, first frame {:.1} ms after the loss",
+                                switch.kind,
+                                gap_ms.map_or("unknown".to_string(), |gap| format!("{gap:.1}")),
+                                switch.lost_at.elapsed().as_secs_f64() * 1e3
+                            );
+                        }
+                        protected.stats.forwarded += 1;
+                        match send_with_stall_budget_futures(
+                            &mut video_tx,
+                            FFmpegVideoFrame {
+                                inner: frame,
+                                timestamp: Timestamp::Instant(ns_to_instant(timestamp_ns)),
+                            },
+                            "linux-screen-video",
+                            &health_tx,
+                        ) {
+                            StallSendOutcome::Sent | StallSendOutcome::StalledAndDropped { .. } => {
+                            }
+                            StallSendOutcome::Disconnected => break Ok(()),
+                        }
+                    }
+                    HelperMessage::Failed(error) => {
+                        if is_active {
+                            // The source failed (window closed, sharing ended,
+                            // permission gone): end the capture as in process.
+                            tracing::warn!(%error, "Capture helper reported a capture failure");
+                            break Err(anyhow!(error));
+                        }
+                        tracing::warn!(%error, "Standby capture helper failed");
+                        lost_standby = true;
+                    }
+                    HelperMessage::Ended => {
+                        if is_active {
+                            lost_active = Some("ended");
+                        } else {
+                            lost_standby = true;
+                        }
+                    }
+                }
+            }
+            Ok(Event::Closed(id)) => {
+                if active.as_ref().is_some_and(|helper| helper.link.id == id) {
+                    lost_active = Some("exited");
+                } else if standby.as_ref().is_some_and(|helper| helper.link.id == id) {
+                    lost_standby = true;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
+        }
+
+        // Silence counts from when messages arrived, not from when this
+        // loop got to them.
+        for helper in [active.as_mut(), standby.as_mut()].into_iter().flatten() {
+            let arrived = helper.link.arrived_ns.load(Ordering::Acquire);
+            if arrived > 0 {
+                helper.dog.seen(ns_to_instant(arrived));
+                helper.spoke = true;
+            }
+        }
+        let unhealthy = |helper: &mut Helper| -> Option<&'static str> {
+            // A helper that exits says why first; its socket closing (Closed)
+            // comes after that message. The process exit alone counts only
+            // once its last messages had time to arrive.
+            if matches!(helper.child.try_wait(), Ok(Some(_))) {
+                helper.exited_at.get_or_insert(now);
+            }
+            if helper
+                .exited_at
+                .is_some_and(|at| now.duration_since(at) >= EXIT_GRACE)
+            {
+                Some("exited")
+            } else if helper.spoke && helper.dog.expired(now) {
+                Some("frozen")
+            } else if !helper.spoke && now.duration_since(helper.spawned) > SPAWN_TIMEOUT {
+                Some("silent")
+            } else {
+                None
+            }
+        };
+        if lost_active.is_none()
+            && let Some(helper) = active.as_mut()
+        {
+            lost_active = unhealthy(helper);
+        }
+        if !lost_standby && let Some(helper) = standby.as_mut() {
+            lost_standby = unhealthy(helper).is_some();
+        }
+        // The standby sees screen changes the active has not delivered: the
+        // active is frozen, so promote now instead of waiting for the watchdog.
+        if lost_active.is_none()
+            && active.is_some()
+            && let Some(helper) = standby.as_ref()
+            && !lost_standby
+            && helper.ready
+            && last_stall_switch.is_none_or(|at| now.duration_since(at) >= STALL_SWITCH_GAP)
+            && active.as_ref().is_some_and(|active| {
+                active_frozen(
+                    protected.gate.last().max(active.link.newest()),
+                    helper.link.newest(),
+                    active.dog.silent_for(now),
+                )
+            })
+        {
+            let mono = mono_now_ns();
+            let age = |ns: Option<u64>| ns.map(|ns| mono.saturating_sub(ns) as f64 / 1e6);
+            tracing::warn!(
+                "Capture helper stall: active newest frame {:?} ms old, standby newest {:?} ms old, active silent {:?} ms, active held {}",
+                age(protected
+                    .gate
+                    .last()
+                    .max(active.as_ref().and_then(|a| a.link.newest()))),
+                age(helper.link.newest()),
+                active
+                    .as_ref()
+                    .map(|a| a.dog.silent_for(now).as_secs_f64() * 1e3),
+                active
+                    .as_ref()
+                    .map_or(0, |a| a.link.held.load(Ordering::Acquire)),
+            );
+            lost_active = Some("stalled");
+        }
+
+        if let Some(kind) = lost_active {
+            let lost = active.take().expect("active helper");
+            if !first_spoke && protected.stats.started <= 2 {
+                // The first helper never said anything: helpers cannot run
+                // here, so capture in the app as before.
+                tracing::warn!("Capture helper did not start ({kind}); capturing in the app");
+                protected.retire(lost);
+                if let Some(helper) = standby.take() {
+                    protected.retire(helper);
+                }
+                for mut child in protected.dead.drain(..) {
+                    let _ = child.wait();
+                }
+                return fallback(protected.source, video_tx);
+            }
+            tracing::warn!(
+                "Capture helper {} lost ({kind}), pid {}",
+                lost.link.id,
+                lost.pid()
+            );
+            protected.retire(lost);
+            let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            let decision = if kind == "stalled" && standby_ready {
+                last_stall_switch = Some(now);
+                protected.stats.stall_switches += 1;
+                Decision::Promote
+            } else {
+                protected.supervisor.active_lost(standby_ready, now)
+            };
+            match decision {
+                Decision::Promote => {
+                    let helper = standby.take().expect("ready standby");
+                    protected.activate(&helper, protected.gate.last());
+                    active = Some(helper);
+                    pending = Some(PendingSwitch {
+                        kind: "promote",
+                        lost_at: now,
+                        last_ns: protected.gate.last(),
+                    });
+                    standby_retry = Some(now);
+                }
+                Decision::ColdRestart => {
+                    match protected.spawn(true) {
+                        Ok(helper) => {
+                            protected.activate(&helper, protected.gate.last());
+                            active = Some(helper);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Capture helper restart waits");
+                            cold_since = Some(now);
+                            cold_retry = Some(now + Duration::from_millis(250));
+                        }
+                    }
+                    pending = Some(PendingSwitch {
+                        kind: "cold restart",
+                        lost_at: now,
+                        last_ns: protected.gate.last(),
+                    });
+                    if standby.is_none() {
+                        standby_retry = Some(now);
+                    }
+                }
+                Decision::GiveUp => {
+                    break Err(anyhow!(
+                        "Screen capture stopped: its helper processes kept failing"
+                    ));
+                }
+            }
+        }
+        if lost_standby && let Some(helper) = standby.take() {
+            tracing::warn!(
+                "Standby capture helper {} lost, pid {}",
+                helper.link.id,
+                helper.pid()
+            );
+            protected.retire(helper);
+            if protected.supervisor.standby_lost(now) {
+                standby_retry = Some(now);
+                protected.stats.standby_replaced += 1;
+            } else {
+                tracing::warn!("Standby capture helper not replaced: too many replacements");
+            }
+        }
+        if active.is_none()
+            && let Some(at) = cold_retry
+            && now >= at
+        {
+            cold_retry = None;
+            let ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            let restarted = if ready {
+                Ok(standby.take().expect("ready standby"))
+            } else {
+                protected.spawn(false).or_else(|_| protected.spawn(true))
+            };
+            match restarted {
+                Ok(helper) => {
+                    protected.activate(&helper, protected.gate.last());
+                    active = Some(helper);
+                    cold_since = None;
+                    standby_retry.get_or_insert(now);
+                }
+                Err(error) => {
+                    if cold_since.is_some_and(|since| now.duration_since(since) > COLD_GIVE_UP) {
+                        break Err(error.context("restart screen capture"));
+                    }
+                    cold_retry = Some(now + Duration::from_millis(250));
+                }
+            }
+        }
+        if standby.is_none()
+            && let Some(at) = standby_retry
+            && now >= at
+        {
+            standby_retry = None;
+            match protected.spawn(false) {
+                Ok(helper) => {
+                    tracing::info!(
+                        "Capture helper {} standby, pid {}",
+                        helper.link.id,
+                        helper.pid()
+                    );
+                    standby = Some(helper);
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "Standby capture helper not started yet");
+                    standby_retry = Some(now + Duration::from_millis(250));
+                }
+            }
+        }
+        protected.reap();
+    };
+
+    // Nothing after the stop point: the frame sender goes first.
+    drop(video_tx);
+    for helper in [active.as_ref(), standby.as_ref()].into_iter().flatten() {
+        helper.link.send(&PipelineMessage::Stop);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for helper in [active.as_mut(), standby.as_mut()].into_iter().flatten() {
+        while Instant::now() < deadline {
+            if matches!(helper.child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for helper in [active.take(), standby.take()].into_iter().flatten() {
+        protected.retire(helper);
+    }
+    for mut child in protected.dead.drain(..) {
+        let _ = child.wait();
+    }
+    let stats = &protected.stats;
+    let gaps = stats
+        .gaps_ms
+        .iter()
+        .map(|gap| format!("{gap:.1}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    tracing::info!(
+        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, late {}, switch gaps ms [{}], stall switches {}",
+        stats.started,
+        protected.supervisor.promotions(),
+        protected.supervisor.cold_restarts(),
+        stats.standby_replaced,
+        stats.forwarded,
+        stats.copied,
+        stats.late,
+        gaps,
+        stats.stall_switches
+    );
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_frame(format: ffmpeg::format::Pixel, width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(format, width, height);
+        for plane in 0..frame.planes() {
+            let stride = frame.stride(plane);
+            let data = frame.data_mut(plane);
+            for (index, byte) in data.iter_mut().enumerate() {
+                *byte = ((index / stride) * 7 + (index % stride) + plane) as u8;
+            }
+        }
+        frame
+    }
+
+    fn rows_match(a: &ffmpeg::frame::Video, b: &ffmpeg::frame::Video) {
+        for plane in 0..a.planes() {
+            let row = match a.format() {
+                ffmpeg::format::Pixel::NV12 => a.width() as usize,
+                _ => a.width() as usize * 4,
+            };
+            for y in 0..a.plane_height(plane) as usize {
+                assert_eq!(
+                    &a.data(plane)[y * a.stride(plane)..][..row],
+                    &b.data(plane)[y * b.stride(plane)..][..row],
+                    "plane {plane} row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_round_trips_packed_and_planar_frames() {
+        ffmpeg::init().ok();
+        for format in [ffmpeg::format::Pixel::BGRZ, ffmpeg::format::Pixel::NV12] {
+            let frame = test_frame(format, 98, 54);
+            let header = RingHeader::for_frame(&frame, 1).unwrap();
+            let mut writer = RingWriter::new(header).unwrap();
+            writer.write(2, &frame);
+            let fd = writer.fd.try_clone().unwrap();
+            let view = RingView::open(fd).unwrap();
+            assert_eq!(view.pixel, format);
+            rows_match(&frame, &view.copy(2));
+            let link = Arc::new(Link {
+                id: 1,
+                writer: Mutex::new(None),
+                held: AtomicUsize::new(1),
+                arrived_ns: AtomicU64::new(0),
+                newest_ns: AtomicU64::new(0),
+            });
+            let wrapped = view
+                .wrap(
+                    2,
+                    Lease {
+                        _map: view.map.clone(),
+                        link: link.clone(),
+                        slot: slot_id(1, 2),
+                    },
+                )
+                .unwrap();
+            rows_match(&frame, &wrapped);
+            drop(wrapped);
+            assert_eq!(link.held.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn a_ring_fd_crosses_the_socket_with_its_message() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let frame = test_frame(ffmpeg::format::Pixel::BGRZ, 32, 16);
+        let writer = RingWriter::new(RingHeader::for_frame(&frame, 3).unwrap()).unwrap();
+        let mut out = FdWriter {
+            socket: &a,
+            pending: Some(writer.fd.as_raw_fd()),
+        };
+        standby::write_message(
+            &mut out,
+            &HelperMessage::Hello {
+                pid: 1,
+                width: 32,
+                height: 16,
+            },
+        )
+        .unwrap();
+        standby::write_message(&mut out, &HelperMessage::Ready).unwrap();
+        let mut reader = FdReader {
+            socket: b,
+            fds: Vec::new(),
+        };
+        let hello = standby::read_message::<_, HelperMessage>(&mut reader).unwrap();
+        assert!(matches!(
+            hello,
+            Some(HelperMessage::Hello { width: 32, .. })
+        ));
+        let fd = reader.fds.pop().expect("ring fd");
+        assert_eq!(RingView::open(fd).unwrap().header.generation, 3);
+        assert_eq!(
+            standby::read_message::<_, HelperMessage>(&mut reader).unwrap(),
+            Some(HelperMessage::Ready)
+        );
+    }
+
+    #[test]
+    fn cursor_samples_round_trip() {
+        let at = Instant::now();
+        let sample = WaylandCursorSample {
+            at,
+            position: Some((0.25, 0.75)),
+            image: Some(WaylandCursorImage {
+                width: 2,
+                height: 1,
+                rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                hotspot: (1.0, 0.5),
+            }),
+        };
+        let mut bytes = Vec::new();
+        write_cursor_sample(&mut bytes, &sample).unwrap();
+        write_cursor_sample(
+            &mut bytes,
+            &WaylandCursorSample {
+                at,
+                position: None,
+                image: None,
+            },
+        )
+        .unwrap();
+        let mut input = bytes.as_slice();
+        let first = read_cursor_sample(&mut input).unwrap().unwrap();
+        assert_eq!(first.position, sample.position);
+        assert_eq!(first.image, sample.image);
+        assert!(first.at.max(at) - first.at.min(at) < Duration::from_millis(1));
+        let second = read_cursor_sample(&mut input).unwrap().unwrap();
+        assert_eq!(second.position, None);
+        assert_eq!(second.image, None);
+        assert!(read_cursor_sample(&mut input).unwrap().is_none());
+    }
+
+    #[test]
+    fn instants_survive_the_monotonic_round_trip() {
+        let at = Instant::now()
+            .checked_sub(Duration::from_millis(40))
+            .unwrap_or_else(Instant::now);
+        let back = ns_to_instant(instant_to_ns(at));
+        assert!(back.max(at).duration_since(back.min(at)) < Duration::from_micros(200));
+    }
+
+    #[test]
+    fn pixel_names_round_trip() {
+        for pixel in [
+            ffmpeg::format::Pixel::BGRZ,
+            ffmpeg::format::Pixel::RGBZ,
+            ffmpeg::format::Pixel::NV12,
+            ffmpeg::format::Pixel::YUV420P,
+        ] {
+            assert_eq!(pixel_from_name(&pixel_name(pixel).unwrap()).unwrap(), pixel);
+        }
+    }
+}

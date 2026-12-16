@@ -253,6 +253,7 @@ struct StudioLifecycleInner {
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
     recording_lock: crate::recovery::RecordingLockHolder,
+    capture_helpers: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(target_os = "linux")]
@@ -267,6 +268,7 @@ impl StudioLifecycle {
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
             recording_lock: Default::default(),
+            capture_helpers: Default::default(),
         }))
     }
 
@@ -2933,6 +2935,8 @@ pub struct ActorBuilder {
     hide_desktop_icons: bool,
     start_gate: Option<RecordingStartGate>,
     pretty_name: Option<String>,
+    #[cfg(windows)]
+    capture_helpers: bool,
 }
 
 impl ActorBuilder {
@@ -2966,7 +2970,16 @@ impl ActorBuilder {
             hide_desktop_icons: false,
             start_gate: None,
             pretty_name: None,
+            #[cfg(windows)]
+            capture_helpers: false,
         }
+    }
+
+    /// Capture the screen in two helper processes with failover.
+    #[cfg(windows)]
+    pub fn with_capture_helpers(mut self, capture_helpers: bool) -> Self {
+        self.capture_helpers = capture_helpers;
+        self
     }
 
     #[cfg(target_os = "macos")]
@@ -3073,6 +3086,17 @@ impl ActorBuilder {
         self
     }
 
+    /// Capture the screen in helper processes with a live standby.
+    #[cfg(target_os = "linux")]
+    pub fn with_capture_helpers(self, enabled: bool) -> Self {
+        self.lifetime
+            .lifecycle
+            .0
+            .capture_helpers
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
     #[cfg(target_os = "linux")]
     pub fn lifecycle(&self) -> StudioLifecycle {
         self.lifetime.lifecycle.clone()
@@ -3087,6 +3111,8 @@ impl ActorBuilder {
             bail!("{AUDIO_ONLY_NEEDS_A_SOURCE}");
         }
         let recording_dir = self.output_path.clone();
+        #[cfg(windows)]
+        crate::standby_windows::set_requested(self.capture_helpers && !audio_only);
         #[cfg(target_os = "linux")]
         let lifecycle = self.lifetime.lifecycle.clone();
         #[cfg(target_os = "linux")]
@@ -3304,6 +3330,13 @@ async fn spawn_studio_recording_actor(
         completion_tx.clone(),
     );
     segment_pipeline_factory.video_encoder = video_encoder;
+    #[cfg(target_os = "linux")]
+    {
+        segment_pipeline_factory.capture_helpers = lifecycle
+            .0
+            .capture_helpers
+            .load(std::sync::atomic::Ordering::Relaxed);
+    }
 
     #[cfg(target_os = "macos")]
     let (index, cursor, markers) = match continuation {
@@ -4067,6 +4100,8 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+    #[cfg(target_os = "linux")]
+    capture_helpers: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -4111,6 +4146,8 @@ impl SegmentPipelineFactory {
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
+            #[cfg(target_os = "linux")]
+            capture_helpers: false,
         }
     }
 
@@ -4141,7 +4178,7 @@ impl SegmentPipelineFactory {
             return prepare(cursors, next_cursors_id).await;
         }
         let segment_start_time = Timestamps::now();
-        create_segment_pipeline(
+        let pipeline = create_segment_pipeline(
             &self.segments_dir,
             &self.cursors_dir,
             self.index,
@@ -4163,8 +4200,8 @@ impl SegmentPipelineFactory {
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
             &self.screen_frames,
-        )
-        .await
+        );
+        crate::standby_linux::scope(self.capture_helpers, pipeline).await
     }
 
     #[cfg(target_os = "linux")]
@@ -4575,6 +4612,17 @@ async fn create_segment_pipeline(
         )
         .await
         .context("screen capture init")?;
+        // Protected recording: capture helpers, the encoder worker and the
+        // separate writer for the screen, whatever the other settings say.
+        #[cfg(target_os = "macos")]
+        let protected = crate::standby_macos::protected();
+        #[cfg(target_os = "macos")]
+        let screen_config = screen_config.with_protected(protected);
+        #[cfg(target_os = "macos")]
+        let (screen_fragmented, screen_oop_muxer) =
+            (segment_fragmented || protected, use_oop_muxer || protected);
+        #[cfg(not(target_os = "macos"))]
+        let (screen_fragmented, screen_oop_muxer) = (segment_fragmented, use_oop_muxer);
 
         let screen_info = screen_config.info();
         let output_size = calculate_gpu_compatible_size(
@@ -4594,6 +4642,9 @@ async fn create_segment_pipeline(
         };
         #[cfg(not(target_os = "linux"))]
         let (capture_source, system_audio) = screen_config.to_sources().await?;
+        #[cfg(windows)]
+        let capture_source =
+            capture_source.with_capture_helpers(crate::standby_windows::requested());
         #[cfg(target_os = "linux")]
         {
             start_time = Timestamps::now();
@@ -4612,8 +4663,8 @@ async fn create_segment_pipeline(
             screen_output_path.clone(),
             start_time,
             start_gate.clone(),
-            segment_fragmented,
-            use_oop_muxer,
+            screen_fragmented,
+            screen_oop_muxer,
             shared_pause_state.clone(),
             output_size,
             quality,

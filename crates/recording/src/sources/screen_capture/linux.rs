@@ -84,6 +84,8 @@ impl ScreenCaptureFormat for X11Capture {
 pub struct VideoSourceConfig {
     video_info: VideoInfo,
     input: LinuxInputConfig,
+    /// Capture in helper processes with a live standby (protected recording).
+    protected: bool,
 }
 
 impl VideoSourceConfig {
@@ -109,20 +111,24 @@ pub struct X11InputConfig {
     pub show_cursor: bool,
 }
 
-struct WaylandInputConfig {
+pub(crate) struct WaylandInputConfig {
     fd: OwnedFd,
-    node_id: u32,
-    fps: u32,
-    crop_bounds: Option<CropBounds>,
-    window: bool,
+    pub(crate) node_id: u32,
+    pub(crate) fps: u32,
+    pub(crate) crop_bounds: Option<CropBounds>,
+    pub(crate) window: bool,
     portal_session: WaylandPortalSession,
     /// Where the portal's cursor metadata goes; `Some` only when the portal
     /// sends the cursor as metadata, so the video has none drawn in.
-    cursor: Option<WaylandCursorSender>,
+    pub(crate) cursor: Option<WaylandCursorSender>,
 }
 
 struct WaylandPortalSession {
     session: Arc<Session<'static, Screencast<'static>>>,
+    /// Set for a protected recording: a portal that never confirms the close
+    /// must not keep the recording open, so after the bounded wait the close
+    /// counts as done.
+    finish_on_timeout: Arc<AtomicBool>,
     pending_start: Option<ashpd::zbus::Proxy<'static>>,
     close_on_drop: Option<tokio::sync::oneshot::Sender<Option<ashpd::zbus::Proxy<'static>>>>,
 }
@@ -138,10 +144,12 @@ impl Drop for WaylandPortalSession {
 impl WaylandPortalSession {
     fn new(session: Session<'static, Screencast<'static>>) -> Self {
         let session = Arc::new(session);
+        let finish_on_timeout = Arc::new(AtomicBool::new(false));
         let (close_on_drop, dropped) =
             tokio::sync::oneshot::channel::<Option<ashpd::zbus::Proxy<'static>>>();
         let close = {
             let session = session.clone();
+            let finish_on_timeout = finish_on_timeout.clone();
             async move {
                 // GNOME can leave the chooser alive and crash on the next Start
                 // if its session disappears before the outstanding request.
@@ -154,28 +162,35 @@ impl WaylandPortalSession {
                         tracing::warn!("Screen share request closure was not acknowledged");
                     }
                 }
-                let failure =
-                    match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
-                        Ok(Ok(())) => return Ok(()),
-                        Ok(Err(error)) => error,
-                        Err(_) => {
-                            return match portal_close_confirmed(
-                                PortalCloseFailure::TimedOut,
-                                wayland_compositor_alive(),
-                            ) {
-                                Some(reason) => {
-                                    tracing::info!(
-                                        reason,
-                                        "Wayland screen capture portal session counted as closed"
-                                    );
-                                    Ok(())
-                                }
-                                None => Err(anyhow!(
-                                    "Wayland screen capture portal session close timed out"
-                                )),
-                            };
-                        }
-                    };
+                let failure = match tokio::time::timeout(Duration::from_secs(3), session.close())
+                    .await
+                {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(error)) => error,
+                    Err(_) => {
+                        return match portal_close_confirmed(
+                            PortalCloseFailure::TimedOut,
+                            wayland_compositor_alive(),
+                        ) {
+                            Some(reason) => {
+                                tracing::info!(
+                                    reason,
+                                    "Wayland screen capture portal session counted as closed"
+                                );
+                                Ok(())
+                            }
+                            None if finish_on_timeout.load(Ordering::Acquire) => {
+                                tracing::warn!(
+                                    "Wayland screen capture portal did not confirm the close; finishing the recording"
+                                );
+                                Ok(())
+                            }
+                            None => Err(anyhow!(
+                                "Wayland screen capture portal session close timed out"
+                            )),
+                        };
+                    }
+                };
                 let kind = portal_method_error(&failure)
                     .map_or(PortalCloseFailure::Other, PortalCloseFailure::Method);
                 if let Some(reason) = portal_close_confirmed(kind, wayland_compositor_alive()) {
@@ -183,6 +198,10 @@ impl WaylandPortalSession {
                         reason,
                         "Wayland screen capture portal session counted as closed"
                     );
+                    return Ok(());
+                }
+                if finish_on_timeout.load(Ordering::Acquire) {
+                    tracing::warn!(error = %failure, "Wayland screen capture portal did not close the session; finishing the recording");
                     return Ok(());
                 }
                 Err(failure).context("close Wayland screen capture portal session")
@@ -199,6 +218,7 @@ impl WaylandPortalSession {
         }
         Self {
             session,
+            finish_on_timeout,
             pending_start: None,
             close_on_drop: Some(close_on_drop),
         }
@@ -456,6 +476,7 @@ impl ScreenCaptureConfig<X11Capture> {
             VideoSourceConfig {
                 video_info,
                 input: LinuxInputConfig::Wayland(input),
+                protected: crate::standby_linux::requested(),
             }
         } else {
             let display = Display::from_id(&self.config.display)
@@ -500,6 +521,7 @@ impl ScreenCaptureConfig<X11Capture> {
 
             VideoSourceConfig {
                 video_info,
+                protected: crate::standby_linux::requested(),
                 input: LinuxInputConfig::X11(X11InputConfig {
                     display_name: std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string()),
                     window_id: match &self.config.linux_source {
@@ -631,6 +653,51 @@ impl OutputVideoSource for VideoSource {
         let health_tx = ctx.health_tx().clone();
         let info = config.video_info;
         match config.input {
+            LinuxInputConfig::X11(input) if config.protected => {
+                ctx.tasks().spawn_thread("x11-capture-helpers", {
+                    let stop_token = stop_token.clone();
+                    move || {
+                        crate::standby_linux::run(
+                            crate::standby_linux::HelperSource::X11(input),
+                            info,
+                            video_tx,
+                            stop_token.clone(),
+                            health_tx.clone(),
+                            move |source, video_tx| match source {
+                                crate::standby_linux::HelperSource::X11(input) => {
+                                    capture_x11(info, input, video_tx, stop_token, health_tx)
+                                }
+                                crate::standby_linux::HelperSource::Wayland { .. } => {
+                                    unreachable!("X11 capture source")
+                                }
+                            },
+                        )
+                    }
+                });
+            }
+            LinuxInputConfig::Wayland(input) if config.protected => {
+                let runtime = tokio::runtime::Handle::current();
+                ctx.tasks().spawn_thread("wayland-capture-helpers", {
+                    let stop_token = stop_token.clone();
+                    move || {
+                        crate::standby_linux::run(
+                            crate::standby_linux::HelperSource::Wayland { input, runtime },
+                            info,
+                            video_tx,
+                            stop_token.clone(),
+                            health_tx.clone(),
+                            move |source, video_tx| match source {
+                                crate::standby_linux::HelperSource::Wayland { input, .. } => {
+                                    capture_wayland(info, input, video_tx, stop_token, health_tx)
+                                }
+                                crate::standby_linux::HelperSource::X11(_) => {
+                                    unreachable!("Wayland capture source")
+                                }
+                            },
+                        )
+                    }
+                });
+            }
             LinuxInputConfig::X11(input) => {
                 ctx.tasks().spawn_thread("x11-capture-thread", {
                     let stop_token = stop_token.clone();
@@ -1145,6 +1212,100 @@ fn capture_wayland(
             video_crop_meta: window,
             keep_shape: window,
             cursor,
+            liveness: None,
+        },
+        video_tx,
+        stop_token,
+        health_tx,
+    )
+}
+
+impl WaylandInputConfig {
+    /// Whether frames must arrive as shared memory, as [`capture_wayland`]
+    /// decides it.
+    pub(crate) fn memfd_only(&self) -> bool {
+        !self.window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire)
+    }
+
+    /// A protected recording finishes even if the portal never confirms
+    /// that the share closed.
+    pub(crate) fn finish_close_on_timeout(&self) {
+        self.portal_session
+            .finish_on_timeout
+            .store(true, Ordering::Release);
+    }
+
+    /// Opens another PipeWire remote on this share's portal session, for a
+    /// capture helper. It asks the portal nothing the user sees.
+    pub(crate) fn remote_opener(
+        &self,
+    ) -> impl std::future::Future<Output = anyhow::Result<OwnedFd>> + Send + 'static {
+        let session = self.portal_session.session.clone();
+        async move {
+            let proxy: Screencast<'static> = Screencast::new()
+                .await
+                .context("connect to XDG Desktop Portal ScreenCast")?;
+            proxy
+                .open_pipe_wire_remote(&session)
+                .await
+                .context("open PipeWire remote for a capture helper")
+        }
+    }
+}
+
+/// A capture helper's X11 capture: the same loop the app runs in process.
+pub(crate) fn capture_x11_for_helper(
+    video_info: VideoInfo,
+    input: X11InputConfig,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+    liveness: Arc<AtomicU64>,
+    publish_slots: usize,
+) -> anyhow::Result<()> {
+    capture_x11_ticking(
+        video_info,
+        input,
+        video_tx,
+        stop_token,
+        health_tx,
+        Some((liveness, publish_slots)),
+    )
+}
+
+/// What a capture helper needs to read a portal stream.
+pub(crate) struct HelperPipewireInput {
+    pub(crate) fd: OwnedFd,
+    pub(crate) node_id: u32,
+    pub(crate) fps: u32,
+    pub(crate) crop_bounds: Option<CropBounds>,
+    pub(crate) window: bool,
+    pub(crate) memfd_only: bool,
+    pub(crate) cursor: Option<WaylandCursorSender>,
+    pub(crate) liveness: Option<Arc<AtomicU64>>,
+}
+
+/// A capture helper's PipeWire capture: the same stream the app reads in
+/// process, set up the way [`capture_wayland`] sets it up.
+pub(crate) fn capture_pipewire_for_helper(
+    video_info: VideoInfo,
+    input: HelperPipewireInput,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+) -> anyhow::Result<()> {
+    capture_pipewire_node(
+        video_info,
+        PipewireNodeInput {
+            memfd_only: input.memfd_only,
+            fd: input.fd,
+            node_id: input.node_id,
+            fps: input.fps,
+            crop_bounds: input.crop_bounds,
+            video_crop_meta: input.window,
+            keep_shape: input.window,
+            cursor: input.cursor,
+            liveness: input.liveness,
         },
         video_tx,
         stop_token,
@@ -1259,6 +1420,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     video_crop_meta: true,
                     keep_shape: false,
                     cursor: None,
+                    liveness: None,
                 },
                 video_tx,
                 stop,
@@ -1338,6 +1500,9 @@ struct PipewireNodeInput {
     keep_shape: bool,
     /// Read each buffer's cursor metadata (`SPA_META_Cursor`) into this.
     cursor: Option<WaylandCursorSender>,
+    /// Stamped every 10 ms by the PipeWire loop, so a capture helper can
+    /// show its capture is still running.
+    liveness: Option<Arc<AtomicU64>>,
 }
 
 fn capture_pipewire_node(
@@ -1498,6 +1663,17 @@ fn capture_pipewire_node(
         )
         .context("connect PipeWire stream to portal node")?;
 
+    let liveness_timer = input.liveness.clone().map(|liveness| {
+        let timer = thread_loop.loop_().add_timer(move |_| {
+            liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
+        });
+        let _ = timer.update_timer(
+            Some(Duration::from_millis(10)),
+            Some(Duration::from_millis(10)),
+        );
+        timer
+    });
+
     thread_loop.start();
 
     while !stop_token.is_cancelled() && !stop_requested.load(Ordering::Relaxed) {
@@ -1509,6 +1685,7 @@ fn capture_pipewire_node(
 
     stop_requested.store(true, Ordering::Relaxed);
     thread_loop.stop();
+    drop(liveness_timer);
 
     let error = fatal_error.lock().take();
     tracing::info!(
@@ -4643,11 +4820,42 @@ fn pactl_default_device(command: &str) -> Option<String> {
 fn capture_x11(
     video_info: VideoInfo,
     input_config: X11InputConfig,
-    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
 ) -> anyhow::Result<()> {
+    capture_x11_ticking(
+        video_info,
+        input_config,
+        video_tx,
+        stop_token,
+        health_tx,
+        None,
+    )
+}
+
+/// [`capture_x11`]; for a capture helper, the loop stamps the liveness at
+/// least every 10 ms so the helper can show its capture is still running, and
+/// keeps up to the given number of shared-memory frames out without copying.
+fn capture_x11_ticking(
+    video_info: VideoInfo,
+    input_config: X11InputConfig,
+    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    stop_token: CancellationToken,
+    health_tx: output_pipeline::HealthSender,
+    helper: Option<(Arc<AtomicU64>, usize)>,
+) -> anyhow::Result<()> {
+    let (liveness, publish_slots) = helper.unzip();
+    let tick = || {
+        if let Some(liveness) = &liveness {
+            liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
+        }
+    };
+    tick();
     let mut grabber = X11Grabber::new(&input_config)?;
+    if let Some(slots) = publish_slots {
+        grabber.set_publish_slots(slots);
+    }
     grabber.output = video_info;
     let output = if input_config.window_id.is_none() {
         xfwm::Output::recording(
@@ -4713,10 +4921,24 @@ fn capture_x11(
         next_capture += frame_interval;
         let now = Instant::now();
         if next_capture > now {
-            std::thread::sleep((next_capture - now).min(frame_interval));
+            let wait = (next_capture - now).min(frame_interval);
+            if liveness.is_some() {
+                let until = now + wait;
+                loop {
+                    tick();
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                }
+            } else {
+                std::thread::sleep(wait);
+            }
         } else {
             next_capture = now;
         }
+        tick();
     }
 
     tracing::info!(
@@ -4774,6 +4996,7 @@ const SHM_PLANE_PADDING: usize = 64;
 struct ShmPool {
     conn: Arc<RustConnection>,
     slots: Vec<ShmSegment>,
+    publish_slots: usize,
     scratch: Option<ShmSegment>,
     logged_copy_fallback: bool,
 }
@@ -4783,6 +5006,7 @@ impl ShmPool {
         Self {
             conn,
             slots: vec![segment],
+            publish_slots: X11_SHM_PUBLISH_SLOTS,
             scratch: None,
             logged_copy_fallback: false,
         }
@@ -4809,7 +5033,7 @@ impl ShmPool {
             return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
         }
 
-        if !force_copy && self.slots.len() < X11_SHM_PUBLISH_SLOTS {
+        if !force_copy && self.slots.len() < self.publish_slots {
             self.slots.push(
                 ShmSegment::new(&self.conn, required)
                     .context("allocate X11 shared-memory frame")?,
@@ -5144,6 +5368,14 @@ impl X11Grabber {
                 self.scanline_pad
             )
         })
+    }
+
+    /// How many shared-memory frames may be out at once before frames are
+    /// copied instead.
+    pub fn set_publish_slots(&mut self, slots: usize) {
+        if let GrabBackend::Shm(pool) = &mut self.backend {
+            pool.publish_slots = slots.max(X11_SHM_PUBLISH_SLOTS);
+        }
     }
 
     pub fn uses_shm(&self) -> bool {
@@ -6482,6 +6714,7 @@ mod pipewire_frame_tests {
                         video_crop_meta: false,
                         keep_shape: false,
                         cursor: None,
+                        liveness: None,
                     },
                     video_tx,
                     stop,

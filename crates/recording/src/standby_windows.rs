@@ -1,0 +1,1349 @@
+//! Windows capture helpers for protected Studio recordings.
+//!
+//! Two copies of the app run as capture helpers (`--capture-helper`). Each
+//! one captures the target with Windows Graphics Capture on the pipeline's
+//! adapter and copies every frame into a fixed pool of shared D3D11 textures
+//! (NT handles, keyed mutex). The pipeline opens the pool on its own device
+//! and reads frames from it exactly as it reads a captured frame; only small
+//! control messages travel over the helper's stdin and stdout, which are
+//! anonymous pipes the helper inherits. `crate::standby` owns the protocol
+//! and the failover rules.
+
+use crate::{
+    output_pipeline::{self, PipelineHealthEvent},
+    screen_capture::{
+        Direct3DCapture, ScreenFrame, VideoFrame, VideoSource, cadence::FrameCadenceGate,
+    },
+    sources::screen_capture::{
+        FirstScreenFrame, VideoControl, WindowsFrameScaler, ask_device_state_at_stop,
+    },
+    standby::{self, Decision, Gate, HelperMessage, PipelineMessage, Ring, Supervisor, Watchdog},
+};
+use anyhow::{Context, anyhow, bail};
+use cap_media_info::VideoInfo;
+use cap_timestamp::{PerformanceCounterTimestamp, Timestamp};
+use futures::channel::{mpsc, oneshot};
+use scap_targets::{Display, DisplayId, Window, WindowId};
+use serde::{Deserialize, Serialize};
+use std::{
+    io,
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc as std_mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tracing::*;
+use windows::{
+    Win32::{
+        Foundation::HANDLE,
+        Graphics::{
+            Direct3D11::{
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
+                D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Device,
+                ID3D11Device1, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+            },
+            Dxgi::{
+                Common::DXGI_SAMPLE_DESC, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
+                IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1,
+            },
+        },
+    },
+    core::{HSTRING, Interface, PCWSTR},
+};
+
+/// The role argument that starts a capture helper.
+pub const HELPER_ARG: &str = "--capture-helper";
+/// Shared textures per helper: the standby ring, which reaches the encoder
+/// in one burst at a promotion, plus room for the next frame while the
+/// encoder reads that burst. Measured: never more than the ring in flight.
+const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
+const KEY: u64 = 0;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
+const STOP_GRACE: Duration = Duration::from_millis(800);
+const TARGET_LOST: &str = "target-lost: ";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Set by each Studio recording as it is built: whether its screen capture
+/// runs in capture helpers. Instant recordings never read it.
+pub fn set_requested(requested: bool) {
+    REQUESTED.store(requested, Ordering::Relaxed);
+}
+
+pub fn requested() -> bool {
+    REQUESTED.load(Ordering::Relaxed)
+}
+
+/// What a helper needs to capture exactly what the in-app source would.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HelperConfig {
+    pub name_prefix: String,
+    pub slots: u32,
+    pub adapter_luid: (u32, i32),
+    pub display_id: DisplayId,
+    pub window_id: Option<WindowId>,
+    pub width: u32,
+    pub height: u32,
+    pub crop: Option<[u32; 4]>,
+    pub cursor: Option<bool>,
+    pub border_required: Option<bool>,
+    pub min_update_interval_ns: Option<u64>,
+    pub even_dimensions: bool,
+    pub follow_item_size: bool,
+    pub cadence_interval_hns: Option<i64>,
+    pub refresh_pacing: bool,
+}
+
+fn slot_name(prefix: &str, slot: u32) -> HSTRING {
+    HSTRING::from(format!("{prefix}-{slot}"))
+}
+
+fn adapter_luid(device: &ID3D11Device) -> windows::core::Result<(u32, i32)> {
+    let dxgi: IDXGIDevice = device.cast()?;
+    let desc = unsafe { dxgi.GetAdapter()?.GetDesc()? };
+    Ok((desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart))
+}
+
+fn protect(device: &ID3D11Device) {
+    if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
+        unsafe {
+            let _ = multithread.SetMultithreadProtected(true);
+        }
+    }
+}
+
+/// `AcquireSync` reports a timeout as a success code, which the bindings turn
+/// into `Ok`, so read the raw result.
+fn acquire(mutex: &IDXGIKeyedMutex, timeout_ms: u32) -> bool {
+    let hr = unsafe {
+        (Interface::vtable(mutex).AcquireSync)(Interface::as_raw(mutex), KEY, timeout_ms)
+    };
+    // S_OK, or WAIT_ABANDONED when the other side died holding it.
+    hr.0 == 0 || hr.0 == 0x80
+}
+
+fn release(mutex: &IDXGIKeyedMutex) {
+    unsafe {
+        let _ = mutex.ReleaseSync(KEY);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helper process
+// ---------------------------------------------------------------------------
+
+/// Runs a capture helper when the process was started with
+/// [`HELPER_ARG`]; returns its exit code. `None` means this is not a helper.
+pub fn run_if_requested() -> Option<i32> {
+    if !std::env::args().skip(1).any(|arg| arg == HELPER_ARG) {
+        return None;
+    }
+    let writer = Arc::new(HelperWriter::new());
+    let code = match helper_main(writer.clone()) {
+        Ok(()) => 0,
+        Err(error) => {
+            writer.send(&HelperMessage::Failed(format!("{error:#}")));
+            1
+        }
+    };
+    Some(code)
+}
+
+struct HelperWriter {
+    out: Mutex<io::Stdout>,
+    last: Mutex<Instant>,
+}
+
+impl HelperWriter {
+    fn new() -> Self {
+        Self {
+            out: Mutex::new(io::stdout()),
+            last: Mutex::new(Instant::now()),
+        }
+    }
+
+    fn send(&self, message: &HelperMessage) -> bool {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = standby::write_message(&mut *out, message).is_ok();
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        ok
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+    }
+}
+
+struct PoolSlot {
+    texture: ID3D11Texture2D,
+    mutex: IDXGIKeyedMutex,
+    _handle: OwnedHandle,
+    busy: bool,
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+struct HelperState {
+    slots: Vec<PoolSlot>,
+    ring: Ring<u32>,
+    active: bool,
+    ready: bool,
+    stopping: bool,
+    seq: u64,
+    dropped: u64,
+    context: ID3D11DeviceContext,
+    scaler: WindowsFrameScaler,
+    width: u32,
+    height: u32,
+}
+
+unsafe impl Send for HelperState {}
+
+impl HelperState {
+    fn free(&mut self, slot: u32) {
+        if let Some(entry) = self.slots.get_mut(slot as usize) {
+            entry.busy = false;
+        }
+    }
+
+    fn on_frame(&mut self, frame: scap_direct3d::Frame, ticks: i64, writer: &HelperWriter) {
+        if self.stopping || frame.width() == 0 || frame.height() == 0 {
+            return;
+        }
+        let Some(slot) = self.slots.iter().position(|slot| !slot.busy) else {
+            self.dropped += 1;
+            return;
+        };
+        let scaled;
+        let source = if frame.width() == self.width && frame.height() == self.height {
+            frame.texture()
+        } else {
+            match self.scaler.scale_frame(&frame) {
+                Some(frame) => {
+                    scaled = frame;
+                    scaled.texture()
+                }
+                None => {
+                    self.dropped += 1;
+                    return;
+                }
+            }
+        };
+        let entry = &mut self.slots[slot];
+        if !acquire(&entry.mutex, 100) {
+            self.dropped += 1;
+            return;
+        }
+        unsafe { self.context.CopyResource(&entry.texture, source) };
+        release(&entry.mutex);
+        entry.busy = true;
+        let slot = slot as u32;
+        let timestamp_ns = (ticks.max(0) as u64).saturating_mul(100);
+        if self.active {
+            self.seq += 1;
+            writer.send(&HelperMessage::Frame {
+                seq: self.seq,
+                timestamp_ns,
+                slot,
+            });
+        } else {
+            if let Some(old) = self.ring.push(timestamp_ns, slot) {
+                self.free(old);
+            }
+            writer.send(&HelperMessage::Latest { timestamp_ns });
+            if !self.ready {
+                self.ready = true;
+                writer.send(&HelperMessage::Ready);
+            }
+        }
+    }
+
+    fn activate(&mut self, after_ns: Option<u64>, writer: &HelperWriter) {
+        self.active = true;
+        let (send, drop) = self.ring.drain_after(after_ns);
+        for slot in drop {
+            self.free(slot);
+        }
+        for (timestamp_ns, slot) in send {
+            self.seq += 1;
+            writer.send(&HelperMessage::Frame {
+                seq: self.seq,
+                timestamp_ns,
+                slot,
+            });
+        }
+    }
+}
+
+enum HelperEvent {
+    Done,
+    Closed(String),
+}
+
+fn create_slot(
+    device: &ID3D11Device,
+    name: &HSTRING,
+    width: u32,
+    height: u32,
+) -> anyhow::Result<PoolSlot> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: Direct3DCapture::PIXEL_FORMAT.as_dxgi(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0)
+            as u32,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .context("create shared texture")?;
+    let texture = texture.ok_or_else(|| anyhow!("no shared texture"))?;
+    let resource: IDXGIResource1 = texture.cast()?;
+    let handle = unsafe {
+        resource.CreateSharedHandle(
+            None,
+            DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
+            PCWSTR(name.as_ptr()),
+        )
+    }
+    .context("name shared texture")?;
+    let mutex: IDXGIKeyedMutex = texture.cast()?;
+    Ok(PoolSlot {
+        texture,
+        mutex,
+        _handle: OwnedHandle(handle),
+        busy: false,
+    })
+}
+
+fn capture_item(
+    config: &HelperConfig,
+) -> anyhow::Result<windows::Graphics::Capture::GraphicsCaptureItem> {
+    Ok(match &config.window_id {
+        Some(id) => Window::from_id_direct(id)
+            .ok_or_else(|| anyhow!("{TARGET_LOST}window not found"))?
+            .raw_handle()
+            .try_as_capture_item()?,
+        None => Display::from_id(&config.display_id)
+            .ok_or_else(|| anyhow!("{TARGET_LOST}display not found"))?
+            .raw_handle()
+            .try_as_capture_item()?,
+    })
+}
+
+fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
+    let mut input = io::BufReader::new(io::stdin());
+    let config: HelperConfig = standby::read_message(&mut input)?
+        .ok_or_else(|| anyhow!("pipeline closed before configuring the helper"))?;
+    // Windows Graphics Capture needs WinRT on this thread; the helper never
+    // touches Media Foundation, so it skips `thread_init`'s MFStartup.
+    let _ = unsafe {
+        windows::Win32::System::WinRT::RoInitialize(
+            windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+        )
+    };
+
+    let device = crate::capture_pipeline::create_d3d_device().context("create D3D11 device")?;
+    let luid = adapter_luid(&device)?;
+    if luid != config.adapter_luid {
+        bail!(
+            "helper adapter {luid:?} differs from the pipeline's {:?}",
+            config.adapter_luid
+        );
+    }
+    protect(&device);
+    let context = unsafe { device.GetImmediateContext()? };
+    let slots = (0..config.slots)
+        .map(|slot| {
+            create_slot(
+                &device,
+                &slot_name(&config.name_prefix, slot),
+                config.width,
+                config.height,
+            )
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    let state = Arc::new(Mutex::new(HelperState {
+        slots,
+        ring: Ring::default(),
+        active: false,
+        ready: false,
+        stopping: false,
+        seq: 0,
+        dropped: 0,
+        context,
+        scaler: WindowsFrameScaler::new(
+            config.width,
+            config.height,
+            Direct3DCapture::PIXEL_FORMAT,
+            device.clone(),
+        ),
+        width: config.width,
+        height: config.height,
+    }));
+
+    let settings = scap_direct3d::Settings {
+        is_border_required: config.border_required,
+        is_cursor_capture_enabled: config.cursor,
+        min_update_interval: config.min_update_interval_ns.map(Duration::from_nanos),
+        pixel_format: Direct3DCapture::PIXEL_FORMAT,
+        crop: config.crop.map(|[left, top, right, bottom]| D3D11_BOX {
+            left,
+            top,
+            right,
+            bottom,
+            front: 0,
+            back: 1,
+        }),
+        // Only sizes WGC's own frame pool. Every frame is copied out inside the
+        // callback, so the smallest pool is enough.
+        fps: None,
+        even_dimensions: config.even_dimensions,
+        follow_item_size: config.follow_item_size,
+    };
+
+    let (events_tx, events_rx) = std_mpsc::channel::<HelperEvent>();
+    let admission = config
+        .cadence_interval_hns
+        .filter(|_| config.refresh_pacing)
+        .map(|interval| {
+            let mut gate = FrameCadenceGate::nearest_deadline(interval);
+            move |time: windows::Foundation::TimeSpan| gate.admit(time.Duration)
+        });
+    let mut capturer = scap_direct3d::Capturer::new_with_optional_admission(
+        capture_item(&config)?,
+        settings,
+        admission,
+        {
+            let state = state.clone();
+            let writer = writer.clone();
+            let mut gate = config
+                .cadence_interval_hns
+                .filter(|_| !config.refresh_pacing)
+                .map(FrameCadenceGate::new);
+            move |frame| {
+                let ticks = frame.inner().SystemRelativeTime()?.Duration;
+                if let Some(gate) = gate.as_mut()
+                    && !gate.admit(ticks)
+                {
+                    return Ok(());
+                }
+                state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .on_frame(frame, ticks, &writer);
+                Ok(())
+            }
+        },
+        {
+            let events_tx = events_tx.clone();
+            let device = device.clone();
+            move || {
+                let reason = match unsafe { device.GetDeviceRemovedReason() } {
+                    Err(error) => format!("device removed (0x{:08x})", error.code().0),
+                    Ok(()) => format!("{TARGET_LOST}capture target lost"),
+                };
+                let _ = events_tx.send(HelperEvent::Closed(reason));
+                Ok(())
+            }
+        },
+        Some(device.clone()),
+    )
+    .map_err(|error| anyhow!("{error}"))?;
+
+    writer.send(&HelperMessage::Hello {
+        pid: std::process::id(),
+        width: config.width,
+        height: config.height,
+    });
+    capturer.start()?;
+
+    std::thread::spawn({
+        let state = state.clone();
+        let writer = writer.clone();
+        let events_tx = events_tx.clone();
+        move || {
+            loop {
+                match standby::read_message::<_, PipelineMessage>(&mut input) {
+                    Ok(Some(PipelineMessage::Activate { after_ns })) => state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .activate(after_ns, &writer),
+                    Ok(Some(PipelineMessage::Release { slot })) => {
+                        state.lock().unwrap_or_else(|e| e.into_inner()).free(slot)
+                    }
+                    Ok(Some(PipelineMessage::Stop)) | Ok(None) | Err(_) => break,
+                }
+            }
+            let _ = events_tx.send(HelperEvent::Done);
+        }
+    });
+    // WGC calls the capture callback only when a frame arrives, so the
+    // heartbeat runs on its own thread but goes out under the capture state
+    // lock: a callback stuck inside it silences the helper.
+    std::thread::spawn({
+        let writer = writer.clone();
+        let state = state.clone();
+        move || {
+            loop {
+                std::thread::sleep(standby::HEARTBEAT_INTERVAL / 2);
+                let _capture = state.lock().unwrap_or_else(|e| e.into_inner());
+                if writer.idle_for() >= standby::HEARTBEAT_INTERVAL
+                    && !writer.send(&HelperMessage::Heartbeat)
+                {
+                    break;
+                }
+            }
+        }
+    });
+
+    let event = events_rx.recv().unwrap_or(HelperEvent::Done);
+    state.lock().unwrap_or_else(|e| e.into_inner()).stopping = true;
+    let _ = capturer.stop();
+    match event {
+        HelperEvent::Done => {
+            writer.send(&HelperMessage::Ended);
+            Ok(())
+        }
+        HelperEvent::Closed(reason) => Err(anyhow!(reason)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline side
+// ---------------------------------------------------------------------------
+
+struct OpenedSlot {
+    texture: ID3D11Texture2D,
+    mutex: IDXGIKeyedMutex,
+}
+
+unsafe impl Send for OpenedSlot {}
+unsafe impl Sync for OpenedSlot {}
+
+struct FrameReader {
+    device: ID3D11Device,
+    context: Mutex<(ID3D11DeviceContext, Option<ID3D11Texture2D>)>,
+}
+
+unsafe impl Send for FrameReader {}
+unsafe impl Sync for FrameReader {}
+
+/// A frame a capture helper wrote into one of its shared textures, opened on
+/// the pipeline's device. Dropping it hands the texture back to the helper.
+pub struct SharedFrame {
+    slot: Arc<OpenedSlot>,
+    reader: Arc<FrameReader>,
+    _release: SlotRelease,
+    width: u32,
+    height: u32,
+}
+
+unsafe impl Send for SharedFrame {}
+
+struct SlotRelease {
+    to_helper: std_mpsc::Sender<PipelineMessage>,
+    slot: u32,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for SlotRelease {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        let _ = self
+            .to_helper
+            .send(PipelineMessage::Release { slot: self.slot });
+    }
+}
+
+impl SharedFrame {
+    pub fn texture(&self) -> &ID3D11Texture2D {
+        &self.slot.texture
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn as_ffmpeg(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
+        let timeout = || windows::core::Error::from(windows::core::HRESULT(0x8000_000Au32 as i32));
+        let mut guard = self
+            .reader
+            .context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (context, staging) = &mut *guard;
+        if staging.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: self.width,
+                Height: self.height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: Direct3DCapture::PIXEL_FORMAT.as_dxgi(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut texture = None;
+            unsafe {
+                self.reader
+                    .device
+                    .CreateTexture2D(&desc, None, Some(&mut texture))?
+            };
+            *staging = texture;
+        }
+        let staging = staging.as_ref().ok_or_else(timeout)?;
+        if !acquire(&self.slot.mutex, 200) {
+            return Err(timeout());
+        }
+        unsafe { context.CopyResource(staging, &self.slot.texture) };
+        release(&self.slot.mutex);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        let result: Result<ffmpeg::frame::Video, windows::core::Error> = (|| {
+            let mut frame =
+                scap_ffmpeg::pooled_frame(ffmpeg::format::Pixel::RGBA, self.width, self.height)?;
+            let row = self.width as usize * 4;
+            let src_stride = mapped.RowPitch as usize;
+            let dest_stride = frame.stride(0);
+            let src = unsafe {
+                std::slice::from_raw_parts(
+                    mapped.pData.cast::<u8>(),
+                    src_stride * self.height as usize,
+                )
+            };
+            let dest = frame.data_mut(0);
+            for y in 0..self.height as usize {
+                dest[y * dest_stride..y * dest_stride + row]
+                    .copy_from_slice(&src[y * src_stride..y * src_stride + row]);
+            }
+            Ok(frame)
+        })();
+        unsafe { context.Unmap(staging, 0) };
+        result
+    }
+}
+
+enum Event {
+    Message(usize, HelperMessage),
+    Gone(usize, String),
+    Control(VideoControl),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    Active,
+    Standby,
+}
+
+struct HelperProcess {
+    id: usize,
+    pid: u32,
+    role: Role,
+    child: Child,
+    to_helper: std_mpsc::Sender<PipelineMessage>,
+    slots: Vec<Arc<OpenedSlot>>,
+    hello: bool,
+    ready: bool,
+    latest_ns: Option<u64>,
+    watchdog: Watchdog,
+    spawned: Instant,
+}
+
+struct PendingSwitch {
+    lost_at: Instant,
+    last_ns: Option<u64>,
+    cause: &'static str,
+}
+
+struct Helpers {
+    template: HelperConfig,
+    token: String,
+    device: ID3D11Device1,
+    reader: Arc<FrameReader>,
+    events_tx: std_mpsc::Sender<Event>,
+    events_rx: std_mpsc::Receiver<Event>,
+    helpers: Vec<HelperProcess>,
+    next_id: usize,
+    rules: Supervisor,
+    gate: Gate,
+    started: bool,
+    stopping: bool,
+    fatal: Option<oneshot::Sender<anyhow::Error>>,
+    switch: Option<PendingSwitch>,
+    video_tx: mpsc::Sender<VideoFrame>,
+    health_tx: output_pipeline::HealthSender,
+    first_frame: FirstScreenFrame,
+    spawned: usize,
+    forwarded: u64,
+    dropped: u64,
+    gaps_ms: Vec<f64>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: usize,
+    stalls: usize,
+}
+
+unsafe impl Send for Helpers {}
+
+impl Helpers {
+    fn spawn(&mut self, role: Role) -> anyhow::Result<usize> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut config = self.template.clone();
+        config.name_prefix = format!("CapCapture-{}-{id}", self.token);
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg(HELPER_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("start capture helper")?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("no helper stdin"))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("no helper stdout"))?;
+        let (to_helper, from_pipeline) = std_mpsc::channel::<PipelineMessage>();
+        std::thread::Builder::new()
+            .name(format!("capture-helper-{id}-in"))
+            .spawn(move || {
+                if standby::write_message(&mut stdin, &config).is_err() {
+                    return;
+                }
+                while let Ok(message) = from_pipeline.recv() {
+                    if standby::write_message(&mut stdin, &message).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        let events = self.events_tx.clone();
+        std::thread::Builder::new()
+            .name(format!("capture-helper-{id}-out"))
+            .spawn(move || {
+                let mut reader = io::BufReader::new(&mut stdout);
+                let reason = loop {
+                    match standby::read_message::<_, HelperMessage>(&mut reader) {
+                        Ok(Some(message)) => {
+                            if events.send(Event::Message(id, message)).is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) => break "control channel closed".to_string(),
+                        Err(error) => break format!("control channel error: {error}"),
+                    }
+                };
+                let _ = events.send(Event::Gone(id, reason));
+            })?;
+        let now = Instant::now();
+        self.helpers.push(HelperProcess {
+            id,
+            role,
+            pid: child.id(),
+            child,
+            to_helper,
+            slots: Vec::new(),
+            hello: false,
+            ready: false,
+            latest_ns: None,
+            watchdog: Watchdog::new(now),
+            spawned: now,
+        });
+        self.spawned += 1;
+        info!(helper = id, ?role, pid = ?self.helpers.last().map(|h| h.pid), "Capture helper started");
+        self.log_roles();
+        Ok(id)
+    }
+
+    fn log_roles(&self) {
+        let pid = |role| {
+            self.role(role)
+                .map(|index| self.helpers[index].pid)
+                .unwrap_or(0)
+        };
+        info!(
+            active_pid = pid(Role::Active),
+            standby_pid = pid(Role::Standby),
+            "Capture helper roles"
+        );
+    }
+
+    fn index(&self, id: usize) -> Option<usize> {
+        self.helpers.iter().position(|helper| helper.id == id)
+    }
+
+    fn role(&self, role: Role) -> Option<usize> {
+        self.helpers.iter().position(|helper| helper.role == role)
+    }
+
+    fn open_slots(&self, id: usize) -> anyhow::Result<Vec<Arc<OpenedSlot>>> {
+        let prefix = format!("CapCapture-{}-{id}", self.token);
+        (0..self.template.slots)
+            .map(|slot| {
+                let texture: ID3D11Texture2D = unsafe {
+                    self.device.OpenSharedResourceByName(
+                        PCWSTR(slot_name(&prefix, slot).as_ptr()),
+                        DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
+                    )
+                }
+                .with_context(|| format!("open shared texture {slot}"))?;
+                let mutex: IDXGIKeyedMutex = texture.cast()?;
+                Ok(Arc::new(OpenedSlot { texture, mutex }))
+            })
+            .collect()
+    }
+
+    fn fail(&mut self, error: anyhow::Error) {
+        if let Some(fatal) = self.fatal.take() {
+            error!(error = %format!("{error:#}"), "Capture helpers failed");
+            let _ = fatal.send(error);
+        }
+        self.stopping = true;
+        for helper in &self.helpers {
+            let _ = helper.to_helper.send(PipelineMessage::Stop);
+        }
+    }
+
+    fn activate(&self, index: usize, after_ns: Option<u64>) {
+        let _ = self.helpers[index]
+            .to_helper
+            .send(PipelineMessage::Activate { after_ns });
+    }
+
+    /// Takes a helper out of service and applies the failover rules.
+    fn lost(&mut self, id: usize, why: &str) {
+        let Some(index) = self.index(id) else {
+            return;
+        };
+        let mut helper = self.helpers.remove(index);
+        let role = helper.role;
+        let _ = helper.child.kill();
+        std::thread::spawn(move || {
+            let _ = helper.child.wait();
+        });
+        if self.stopping {
+            return;
+        }
+        let now = Instant::now();
+        warn!(helper = id, ?role, why, "Capture helper lost");
+        self.lost_role(id, role, why, now);
+        self.log_roles();
+    }
+
+    fn lost_role(&mut self, id: usize, role: Role, why: &str, now: Instant) {
+        match role {
+            Role::Standby => {
+                if self.rules.standby_lost(now) {
+                    if let Err(error) = self.spawn(Role::Standby) {
+                        warn!(%error, "Could not replace the standby capture helper");
+                    }
+                } else {
+                    warn!("Standby capture helper not replaced: too many replacements");
+                }
+            }
+            Role::Active => {
+                let standby = self.role(Role::Standby);
+                let ready = standby.is_some_and(|index| self.helpers[index].ready);
+                match self.rules.active_lost(ready, now) {
+                    Decision::Promote => {
+                        let index = standby.expect("ready standby");
+                        self.helpers[index].role = Role::Active;
+                        if self.started {
+                            self.activate(index, self.gate.last());
+                        }
+                        self.switch = Some(PendingSwitch {
+                            lost_at: now,
+                            last_ns: self.gate.last(),
+                            cause: "promote",
+                        });
+                        info!(
+                            lost = id,
+                            promoted = self.helpers[index].id,
+                            promotions = self.rules.promotions(),
+                            "Capture helper standby promoted"
+                        );
+                        if let Err(error) = self.spawn(Role::Standby) {
+                            warn!(%error, "Could not start a new standby capture helper");
+                        }
+                    }
+                    Decision::ColdRestart => {
+                        if let Some(index) = standby {
+                            self.helpers[index].role = Role::Active;
+                            if self.started {
+                                self.activate(index, self.gate.last());
+                            }
+                        } else {
+                            match self.spawn(Role::Active) {
+                                Ok(new) => {
+                                    if self.started {
+                                        let index = self.index(new).expect("spawned helper");
+                                        self.activate(index, self.gate.last());
+                                    }
+                                }
+                                Err(error) => {
+                                    self.fail(error.context("restart capture helper"));
+                                    return;
+                                }
+                            }
+                        }
+                        self.switch = Some(PendingSwitch {
+                            lost_at: now,
+                            last_ns: self.gate.last(),
+                            cause: "cold restart",
+                        });
+                        info!(
+                            lost = id,
+                            cold_restarts = self.rules.cold_restarts(),
+                            "Capture helper cold restart"
+                        );
+                        if self.role(Role::Standby).is_none()
+                            && let Err(error) = self.spawn(Role::Standby)
+                        {
+                            warn!(%error, "Could not start a new standby capture helper");
+                        }
+                    }
+                    Decision::GiveUp => {
+                        self.fail(anyhow!(
+                            "Windows screen capture helpers stopped too often: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn release(&self, index: usize, slot: u32) {
+        let _ = self.helpers[index]
+            .to_helper
+            .send(PipelineMessage::Release { slot });
+    }
+
+    fn handle(&mut self, id: usize, message: HelperMessage) {
+        let Some(index) = self.index(id) else {
+            return;
+        };
+        self.helpers[index].watchdog.seen(Instant::now());
+        match message {
+            HelperMessage::Hello { width, height, .. } => {
+                if (width, height) != (self.template.width, self.template.height) {
+                    self.lost(id, "helper frame size differs");
+                    return;
+                }
+                match self.open_slots(id) {
+                    Ok(slots) => {
+                        let helper = &mut self.helpers[index];
+                        helper.slots = slots;
+                        helper.hello = true;
+                        debug!(
+                            helper = id,
+                            start_ms = helper.spawned.elapsed().as_millis() as u64,
+                            "Capture helper ready to share frames"
+                        );
+                    }
+                    Err(error) => self.lost(id, &format!("{error:#}")),
+                }
+            }
+            HelperMessage::Ready => self.helpers[index].ready = true,
+            HelperMessage::Heartbeat => {}
+            HelperMessage::Latest { timestamp_ns } => {
+                self.helpers[index].latest_ns = Some(timestamp_ns);
+                self.check_stall(index);
+            }
+            HelperMessage::Frame {
+                timestamp_ns, slot, ..
+            } => self.frame(index, timestamp_ns, slot),
+            HelperMessage::Failed(reason) => {
+                if let Some(target) = reason.strip_prefix(TARGET_LOST) {
+                    warn!(message = target, "Windows capture target lost");
+                    output_pipeline::emit_health(
+                        &self.health_tx,
+                        PipelineHealthEvent::CaptureTargetLost {
+                            target: "display".to_string(),
+                        },
+                    );
+                    self.first_frame.complete(Err(target.to_string()));
+                    self.fail(anyhow!("Windows capture target lost: {target}"));
+                } else {
+                    self.lost(id, &reason);
+                }
+            }
+            HelperMessage::Ended => self.lost(id, "helper ended"),
+        }
+    }
+
+    /// The standby holds a frame well past the last one the active delivered
+    /// and the active has gone quiet: end it now instead of waiting for the
+    /// watchdog. Checked on every standby report and on the timer tick.
+    fn check_stall(&mut self, standby: usize) {
+        let helper = &self.helpers[standby];
+        if !self.started || self.stopping || helper.role != Role::Standby || !helper.ready {
+            return;
+        }
+        let Some(active) = self.role(Role::Active) else {
+            return;
+        };
+        let silent_for = self.helpers[active].watchdog.silent_for(Instant::now());
+        // With every shared texture of the active still held by the encoder
+        // the active has nowhere to put a frame: that is backpressure, not a
+        // frozen helper.
+        if self.in_flight.load(Ordering::Relaxed) + 1 >= SLOTS as usize {
+            return;
+        }
+        if standby::active_frozen(self.gate.last(), helper.latest_ns, silent_for) {
+            let id = self.helpers[active].id;
+            warn!(
+                helper = id,
+                silent_ms = silent_for.as_secs_f64() * 1000.0,
+                behind_ms = helper
+                    .latest_ns
+                    .unwrap_or(0)
+                    .saturating_sub(self.gate.last().unwrap_or(0))
+                    as f64
+                    / 1e6,
+                "Active capture helper stalled"
+            );
+            self.stalls += 1;
+            self.lost(id, "active helper stalled");
+        }
+    }
+
+    fn frame(&mut self, index: usize, timestamp_ns: u64, slot: u32) {
+        let helper = &self.helpers[index];
+        let usable = self.started
+            && !self.stopping
+            && helper.role == Role::Active
+            && (slot as usize) < helper.slots.len();
+        if !usable || !self.gate.accept(timestamp_ns) {
+            self.release(index, slot);
+            return;
+        }
+        let frame = SharedFrame {
+            slot: helper.slots[slot as usize].clone(),
+            reader: self.reader.clone(),
+            _release: SlotRelease {
+                to_helper: helper.to_helper.clone(),
+                slot,
+                in_flight: self.in_flight.clone(),
+            },
+            width: self.template.width,
+            height: self.template.height,
+        };
+        let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        self.max_in_flight = self.max_in_flight.max(in_flight);
+        let timestamp = Timestamp::PerformanceCounter(PerformanceCounterTimestamp::from_100ns(
+            (timestamp_ns / 100) as i64,
+        ));
+        match output_pipeline::send_with_stall_budget_futures(
+            &mut self.video_tx,
+            VideoFrame {
+                frame: ScreenFrame::Shared(frame),
+                timestamp,
+            },
+            "screen-video",
+            &self.health_tx,
+        ) {
+            output_pipeline::StallSendOutcome::Sent => {
+                self.forwarded += 1;
+                self.first_frame.complete(Ok(()));
+            }
+            _ => self.dropped += 1,
+        }
+        if let Some(switch) = self.switch.take() {
+            let gap_ms = switch
+                .last_ns
+                .map(|last| timestamp_ns.saturating_sub(last) as f64 / 1e6)
+                .unwrap_or(0.0);
+            self.gaps_ms.push(gap_ms);
+            info!(
+                cause = switch.cause,
+                gap_ms,
+                recovered_after_ms = switch.lost_at.elapsed().as_secs_f64() * 1000.0,
+                promotions = self.rules.promotions(),
+                cold_restarts = self.rules.cold_restarts(),
+                "Capture helper switch"
+            );
+            output_pipeline::emit_health(&self.health_tx, PipelineHealthEvent::SourceRestarted);
+        }
+    }
+
+    fn check(&mut self) {
+        if let Some(standby) = self.role(Role::Standby) {
+            self.check_stall(standby);
+        }
+        let now = Instant::now();
+        let mut lost = Vec::new();
+        for helper in &mut self.helpers {
+            if let Ok(Some(status)) = helper.child.try_wait() {
+                lost.push((helper.id, format!("helper exited ({status})")));
+            } else if helper.watchdog.expired(now) {
+                lost.push((helper.id, "helper stopped responding".to_string()));
+            }
+        }
+        for (id, why) in lost {
+            self.lost(id, &why);
+        }
+    }
+
+    fn wait_for_hello(&mut self, id: usize) -> anyhow::Result<()> {
+        let deadline = Instant::now() + HELLO_TIMEOUT;
+        loop {
+            let Some(index) = self.index(id) else {
+                bail!("capture helper stopped before it was ready");
+            };
+            if self.helpers[index].hello {
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                bail!("capture helper did not start within {HELLO_TIMEOUT:?}");
+            }
+            match self.events_rx.recv_timeout(left) {
+                Ok(Event::Message(from, HelperMessage::Failed(reason))) if from == id => {
+                    bail!("capture helper failed: {reason}");
+                }
+                Ok(Event::Message(from, message)) => self.handle(from, message),
+                Ok(Event::Gone(from, why)) if from == id => bail!("capture helper {why}"),
+                Ok(Event::Gone(from, why)) => self.lost(from, &why),
+                Ok(Event::Control(_)) => {}
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stopping = true;
+        for helper in &self.helpers {
+            let _ = helper.to_helper.send(PipelineMessage::Stop);
+        }
+        let deadline = Instant::now() + STOP_GRACE;
+        for helper in &mut self.helpers {
+            while Instant::now() < deadline {
+                if matches!(helper.child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = helper.child.kill();
+            let _ = helper.child.wait();
+        }
+        info!(
+            helpers_started = self.spawned,
+            promotions = self.rules.promotions(),
+            cold_restarts = self.rules.cold_restarts(),
+            frames = self.forwarded,
+            dropped = self.dropped,
+            gaps_ms = ?self.gaps_ms,
+            stalls = self.stalls,
+            max_in_flight = self.max_in_flight,
+            "Capture helper summary"
+        );
+    }
+
+    fn run(mut self, device: ID3D11Device, capture_at_stop: output_pipeline::ScreenCaptureAtStop) {
+        let mut checked = Instant::now();
+        loop {
+            match self.events_rx.recv_timeout(standby::HEARTBEAT_INTERVAL / 2) {
+                Ok(Event::Message(id, message)) => self.handle(id, message),
+                Ok(Event::Gone(id, why)) => self.lost(id, &why),
+                Ok(Event::Control(VideoControl::Start(reply))) => {
+                    self.started = true;
+                    match self.role(Role::Active) {
+                        Some(index) => {
+                            self.activate(index, None);
+                            let _ = reply.send(Ok(()));
+                        }
+                        None => {
+                            let _ = reply.send(Err(anyhow!("no capture helper is running")));
+                        }
+                    }
+                }
+                Ok(Event::Control(VideoControl::Stop(reply))) => {
+                    let at_stop = capture_at_stop.clone();
+                    ask_device_state_at_stop(&device, move |delivering| at_stop.report(delivering));
+                    self.stop();
+                    let _ = reply.send(Ok(()));
+                    return;
+                }
+                Ok(Event::Control(_)) => {}
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                    self.stop();
+                    return;
+                }
+            }
+            if checked.elapsed() >= standby::HEARTBEAT_INTERVAL / 4 {
+                checked = Instant::now();
+                self.check();
+            }
+        }
+    }
+}
+
+pub(crate) struct SourceParts {
+    pub video_info: VideoInfo,
+    pub display_id: DisplayId,
+    pub window_id: Option<WindowId>,
+    pub settings: scap_direct3d::Settings,
+    pub d3d_device: ID3D11Device,
+    pub refresh_pacing: bool,
+}
+
+/// Starts two capture helpers for a Studio segment and returns a source that
+/// reads from them. An error means the caller captures in the app instead.
+pub(crate) async fn setup_source(
+    parts: SourceParts,
+    video_tx: mpsc::Sender<VideoFrame>,
+    ctx: &mut output_pipeline::SetupCtx,
+) -> anyhow::Result<VideoSource> {
+    let SourceParts {
+        video_info,
+        display_id,
+        window_id,
+        settings,
+        d3d_device,
+        refresh_pacing,
+    } = parts;
+    let cadence_interval_hns = if std::env::var("CAP_DISABLE_CAPTURE_CADENCE").is_ok() {
+        None
+    } else {
+        let fps = video_info.fps();
+        (fps > 0).then(|| 10_000_000i64 / fps as i64)
+    };
+    let template = HelperConfig {
+        name_prefix: String::new(),
+        slots: SLOTS,
+        adapter_luid: adapter_luid(&d3d_device)?,
+        display_id,
+        window_id,
+        width: video_info.width,
+        height: video_info.height,
+        crop: settings.crop.map(|b| [b.left, b.top, b.right, b.bottom]),
+        cursor: settings.is_cursor_capture_enabled,
+        border_required: settings.is_border_required,
+        min_update_interval_ns: settings.min_update_interval.map(|d| d.as_nanos() as u64),
+        even_dimensions: settings.even_dimensions,
+        follow_item_size: settings.follow_item_size,
+        cadence_interval_hns,
+        refresh_pacing,
+    };
+    protect(&d3d_device);
+    let device: ID3D11Device1 = d3d_device.cast()?;
+    let context = unsafe { d3d_device.GetImmediateContext()? };
+    let (events_tx, events_rx) = std_mpsc::channel();
+    let (first_tx, first_rx) = oneshot::channel();
+    let first_frame = FirstScreenFrame(Arc::new(Mutex::new(Some(first_tx))));
+    let (fatal_tx, fatal_rx) = oneshot::channel::<anyhow::Error>();
+    let mut helpers = Helpers {
+        template,
+        token: uuid::Uuid::new_v4().simple().to_string(),
+        device,
+        reader: Arc::new(FrameReader {
+            device: d3d_device.clone(),
+            context: Mutex::new((context, None)),
+        }),
+        events_tx: events_tx.clone(),
+        events_rx,
+        helpers: Vec::new(),
+        next_id: 0,
+        rules: Supervisor::default(),
+        gate: Gate::default(),
+        started: false,
+        stopping: false,
+        fatal: Some(fatal_tx),
+        switch: None,
+        video_tx,
+        health_tx: ctx.health_tx().clone(),
+        first_frame,
+        spawned: 0,
+        forwarded: 0,
+        dropped: 0,
+        gaps_ms: Vec::new(),
+        in_flight: Default::default(),
+        max_in_flight: 0,
+        stalls: 0,
+    };
+
+    let helpers = tokio::task::spawn_blocking(move || -> anyhow::Result<Helpers> {
+        let started = Instant::now();
+        let active = helpers.spawn(Role::Active)?;
+        let standby = helpers.spawn(Role::Standby);
+        if let Err(error) = helpers.wait_for_hello(active) {
+            helpers.stop();
+            return Err(error);
+        }
+        if let Ok(standby) = standby
+            && let Err(error) = helpers.wait_for_hello(standby)
+        {
+            warn!(%error, "Standby capture helper did not start; continuing with one");
+        }
+        info!(
+            ms = started.elapsed().as_millis() as u64,
+            "Capture helpers running"
+        );
+        Ok(helpers)
+    })
+    .await??;
+
+    let (ctrl_tx, ctrl_rx) = std_mpsc::sync_channel::<VideoControl>(4);
+    std::thread::Builder::new()
+        .name("capture-helper-control".into())
+        .spawn(move || {
+            while let Ok(control) = ctrl_rx.recv() {
+                if events_tx.send(Event::Control(control)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let capture_at_stop = ctx.screen_capture_at_stop();
+    ctx.tasks().spawn_thread("capture-helpers", move || {
+        cap_mediafoundation_utils::thread_init();
+        helpers.run(d3d_device, capture_at_stop);
+        Ok(())
+    });
+    ctx.tasks().spawn("d3d-capture", async move {
+        match fatal_rx.await {
+            Ok(error) => Err(error),
+            Err(_) => Ok(()),
+        }
+    });
+    Ok(VideoSource::from_parts(video_info, ctrl_tx, first_rx))
+}

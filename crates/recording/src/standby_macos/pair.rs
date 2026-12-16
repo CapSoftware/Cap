@@ -1,0 +1,727 @@
+//! The pipeline's side: two capture helpers, one active and one standby,
+//! with failover decided by `standby::Supervisor`.
+
+use super::{
+    frame::{FormatCache, ReleaseToken},
+    process::{self, Process},
+    transport::Listener,
+};
+use crate::standby::{
+    Decision, Gate, HelperMessage, PipelineMessage, Supervisor, Watchdog, active_frozen,
+    read_message, write_message,
+};
+use cidre::{arc, cm};
+use std::{
+    collections::HashMap,
+    io::{BufReader, BufWriter},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use tracing::{debug, info, warn};
+
+pub const ROLE_ARG: &str = "--capture-helper";
+/// A helper normally has its first frame about 90 ms after launch.
+const READY_TIMEOUT: Duration = Duration::from_millis(1500);
+const LAUNCH_ATTEMPTS: usize = 4;
+const RETRY_PAUSE: Duration = Duration::from_millis(250);
+const STOP_WAIT: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(10);
+
+/// Failures a replacement helper cannot fix. The pipeline's own stream sees
+/// the same thing and ends the take the usual way.
+pub const TERMINAL: [&str; 3] = ["user-stopped", "source-gone", "permission"];
+
+pub type Deliver = Arc<dyn Fn(arc::R<cm::SampleBuf>, u64) + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub enum PairEvent {
+    /// The target went away or the user stopped sharing.
+    TargetLost(String),
+    /// Too many replacements: fail the segment like a capture failure.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SwitchRecord {
+    pub cause: String,
+    /// Gap between the last frame before the switch and the first after,
+    /// on the capture clock.
+    pub gap_ms: Option<f64>,
+    /// From noticing the loss to the first forwarded frame.
+    pub latency_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PairStats {
+    pub helpers_started: usize,
+    pub promotions: usize,
+    pub cold_restarts: usize,
+    pub standby_replacements: usize,
+    pub switches: Vec<SwitchRecord>,
+    pub frames: u64,
+}
+
+const STANDBY: u8 = 0;
+const ACTIVE: u8 = 1;
+const DEAD: u8 = 2;
+
+struct Link {
+    id: usize,
+    pid: u32,
+    role: AtomicU8,
+    ready: AtomicBool,
+    process: Process,
+    control: mpsc::Sender<PipelineMessage>,
+    listener: Arc<Listener>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Link {
+    fn send(&self, message: PipelineMessage) {
+        let _ = self.control.send(message);
+    }
+
+    fn kill(&self) {
+        self.role.store(DEAD, Ordering::SeqCst);
+        self.process.kill();
+        // Ends the stdin writer thread.
+        self.send(PipelineMessage::Stop);
+    }
+}
+
+struct PendingSwitch {
+    cause: String,
+    last_ns: Option<u64>,
+    at: Instant,
+}
+
+struct Shared {
+    launch: Launch,
+    deliver: Deliver,
+    gate: Mutex<Gate>,
+    closed: AtomicBool,
+    started: AtomicBool,
+    start_ns: AtomicU64,
+    links: Mutex<Vec<Arc<Link>>>,
+    next_id: Mutex<usize>,
+    stats: Mutex<PairStats>,
+    pending: Mutex<Option<PendingSwitch>>,
+    events: mpsc::Sender<(usize, Option<HelperMessage>)>,
+}
+
+#[derive(Clone)]
+pub struct Launch {
+    pub exe: PathBuf,
+    pub spec: String,
+}
+
+pub struct HelperPair {
+    shared: Arc<Shared>,
+    supervisor: Option<JoinHandle<()>>,
+    stop_supervisor: Arc<AtomicBool>,
+    events: Option<tokio::sync::mpsc::UnboundedReceiver<PairEvent>>,
+}
+
+impl HelperPair {
+    /// Starts the helper that becomes active at `activate`, then a standby,
+    /// one at a time, and returns once both have a frame, so a helper that
+    /// cannot capture is found before the take relies on it.
+    pub fn start(launch: Launch, deliver: Deliver) -> anyhow::Result<Self> {
+        let (events_tx, events_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            launch,
+            deliver,
+            gate: Mutex::new(Gate::default()),
+            closed: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            start_ns: AtomicU64::new(0),
+            links: Mutex::new(Vec::new()),
+            next_id: Mutex::new(0),
+            stats: Mutex::new(PairStats::default()),
+            pending: Mutex::new(None),
+            events: events_tx,
+        });
+        let active = launch_ready(&shared, &events_rx, ACTIVE)?;
+        let standby = match launch_ready(&shared, &events_rx, STANDBY) {
+            Ok(link) => link,
+            Err(error) => {
+                active.kill();
+                return Err(error);
+            }
+        };
+
+        let (pair_tx, pair_rx) = tokio::sync::mpsc::unbounded_channel();
+        let stop_supervisor = Arc::new(AtomicBool::new(false));
+        let supervisor = std::thread::Builder::new()
+            .name("capture-helper-supervisor".into())
+            .spawn({
+                let shared = shared.clone();
+                let stop = stop_supervisor.clone();
+                move || supervise(shared, events_rx, pair_tx, stop)
+            })?;
+        info!(
+            active = active.pid,
+            standby = standby.pid,
+            "Protected capture: helpers ready"
+        );
+        Ok(Self {
+            shared,
+            supervisor: Some(supervisor),
+            stop_supervisor,
+            events: Some(pair_rx),
+        })
+    }
+
+    pub fn take_events(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<PairEvent>> {
+        self.events.take()
+    }
+
+    /// Starts forwarding frames. The active helper first sends the frames
+    /// it kept, so a still screen still has its first picture; all of them
+    /// were captured after the segment started, and the start gate holds
+    /// back anything before the take is armed, as it does for any stream.
+    pub fn activate(&self, start_ns: u64) {
+        self.shared.start_ns.store(start_ns, Ordering::SeqCst);
+        self.shared.started.store(true, Ordering::SeqCst);
+        let links = self.shared.links.lock().unwrap_or_else(|e| e.into_inner());
+        for link in links.iter() {
+            if link.role.load(Ordering::SeqCst) == ACTIVE {
+                link.send(PipelineMessage::Activate { after_ns: None });
+            }
+        }
+    }
+
+    pub fn stats(&self) -> PairStats {
+        self.shared
+            .stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Closes the video input first, so nothing captured after Stop reaches
+    /// the pipeline, then stops both helpers.
+    pub fn stop(&mut self) {
+        if self.shared.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Waits for a frame being delivered; none passes the gate after this.
+        drop(self.shared.gate.lock());
+        self.stop_supervisor.store(true, Ordering::SeqCst);
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = supervisor.join();
+        }
+        let links: Vec<_> = self
+            .shared
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for link in &links {
+            link.send(PipelineMessage::Stop);
+        }
+        let deadline = Instant::now() + STOP_WAIT;
+        for link in &links {
+            loop {
+                if link.process.exited() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    warn!(pid = link.pid, "Capture helper did not stop; killing it");
+                    link.kill();
+                    break;
+                }
+                std::thread::sleep(TICK);
+            }
+            link.role.store(DEAD, Ordering::SeqCst);
+            link.process.wait();
+            for thread in link
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain(..)
+            {
+                let _ = thread.join();
+            }
+        }
+        let stats = self.stats();
+        info!(
+            helpers_started = stats.helpers_started,
+            promotions = stats.promotions,
+            cold_restarts = stats.cold_restarts,
+            standby_replacements = stats.standby_replacements,
+            frames = stats.frames,
+            switches = ?stats.switches,
+            "Protected capture: helpers stopped"
+        );
+    }
+}
+
+impl Drop for HelperPair {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts one helper and waits for its first frame, trying again when it
+/// stalls. Helpers start one at a time: ScreenCaptureKit stalls a process
+/// that starts capture within about 100 ms of another process of the app
+/// starting capture (measured 12-16 on macOS 27: the later stream never
+/// delivers a frame; started 0.3 s apart both run at 60 fps). A stalled
+/// helper is killed and replaced, which works at once.
+fn launch_ready(
+    shared: &Arc<Shared>,
+    events: &mpsc::Receiver<(usize, Option<HelperMessage>)>,
+    role: u8,
+) -> anyhow::Result<Arc<Link>> {
+    let mut last = anyhow::anyhow!("capture helper did not start");
+    for attempt in 0..LAUNCH_ATTEMPTS {
+        let link = spawn(shared, role)?;
+        match await_ready(events, &link) {
+            Ok(()) => return Ok(link),
+            Err(error) => {
+                warn!(attempt, error = %error, "Capture helper did not start; trying again");
+                link.kill();
+                last = error;
+                std::thread::sleep(RETRY_PAUSE);
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Waits for a new helper's hello and first frame.
+fn await_ready(
+    events: &mpsc::Receiver<(usize, Option<HelperMessage>)>,
+    link: &Link,
+) -> anyhow::Result<()> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let mut hello = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            anyhow::bail!("capture helper did not start in time");
+        }
+        match events.recv_timeout(left) {
+            Ok((id, _)) if id != link.id => {}
+            Ok((_, Some(HelperMessage::Hello { .. }))) => hello = true,
+            Ok((_, Some(HelperMessage::Ready))) if hello => {
+                link.ready.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+            Ok((_, Some(HelperMessage::Failed(why)))) => {
+                anyhow::bail!("capture helper failed at start: {why}")
+            }
+            Ok((_, Some(HelperMessage::Ended))) => anyhow::bail!("capture helper ended at start"),
+            Ok((_, Some(_))) => {}
+            Ok((_, None)) => anyhow::bail!("capture helper exited at start"),
+            Err(_) => anyhow::bail!("capture helper did not start in time"),
+        }
+    }
+}
+
+fn spawn(shared: &Arc<Shared>, role: u8) -> anyhow::Result<Arc<Link>> {
+    let id = {
+        let mut next = shared.next_id.lock().unwrap_or_else(|e| e.into_inner());
+        *next += 1;
+        *next
+    };
+    let listener = Arc::new(Listener::new(&std::process::id().to_string())?);
+    let (process, stdin, stdout) = process::spawn(
+        &shared.launch.exe,
+        &[ROLE_ARG, &listener.name, &shared.launch.spec],
+    )?;
+    let pid = process.pid;
+    let (control, control_rx) = mpsc::channel::<PipelineMessage>();
+    let link = Arc::new(Link {
+        id,
+        pid,
+        role: AtomicU8::new(role),
+        ready: AtomicBool::new(false),
+        process,
+        control,
+        listener,
+        threads: Mutex::new(Vec::new()),
+    });
+    let mut threads = Vec::new();
+    threads.push(
+        std::thread::Builder::new()
+            .name("capture-helper-in".into())
+            .spawn(move || {
+                let mut writer = BufWriter::new(stdin);
+                while let Ok(message) = control_rx.recv() {
+                    let stop = message == PipelineMessage::Stop;
+                    if write_message(&mut writer, &message).is_err() || stop {
+                        break;
+                    }
+                }
+            })?,
+    );
+    threads.push(
+        std::thread::Builder::new()
+            .name("capture-helper-out".into())
+            .spawn({
+                let events = shared.events.clone();
+                move || {
+                    let mut reader = BufReader::new(stdout);
+                    loop {
+                        match read_message::<_, HelperMessage>(&mut reader) {
+                            Ok(Some(message)) => {
+                                if events.send((id, Some(message))).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) | Err(_) => {
+                                let _ = events.send((id, None));
+                                break;
+                            }
+                        }
+                    }
+                }
+            })?,
+    );
+    threads.push(
+        std::thread::Builder::new()
+            .name("capture-helper-frames".into())
+            .spawn({
+                let shared = shared.clone();
+                let link = link.clone();
+                move || receive_frames(shared, link)
+            })?,
+    );
+    *link.threads.lock().unwrap_or_else(|e| e.into_inner()) = threads;
+    shared
+        .links
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(link.clone());
+    shared
+        .stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .helpers_started += 1;
+    debug!(pid, id, role, "Capture helper launched");
+    Ok(link)
+}
+
+fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
+    let mut formats = FormatCache::default();
+    let mut failures = 0u32;
+    loop {
+        if shared.closed.load(Ordering::SeqCst) || link.role.load(Ordering::SeqCst) == DEAD {
+            break;
+        }
+        let (message, surface) = match link.listener.receive(link.pid, 100) {
+            Ok(Some(frame)) => {
+                failures = 0;
+                frame
+            }
+            Ok(None) => continue,
+            Err(error) => {
+                failures += 1;
+                if failures == 1 || failures % 100 == 0 {
+                    warn!(%error, pid = link.pid, "Capture helper frame receive failed");
+                }
+                std::thread::sleep(TICK);
+                continue;
+            }
+        };
+        let HelperMessage::Frame {
+            timestamp_ns, slot, ..
+        } = message
+        else {
+            continue;
+        };
+        let token = ReleaseToken::new(link.control.clone(), slot);
+        // One frame at a time through the gate to the pipeline, so frames
+        // from two helpers around a switch can never arrive out of order,
+        // and `stop` can wait out a frame in flight.
+        let mut gate = shared.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if shared.closed.load(Ordering::SeqCst) || link.role.load(Ordering::SeqCst) != ACTIVE {
+            continue;
+        }
+        if !gate.accept(timestamp_ns) {
+            continue;
+        }
+        let Some(sample) = formats.wrap(&surface, timestamp_ns, token) else {
+            warn!("Could not wrap a capture helper frame");
+            continue;
+        };
+        if let Some(pending) = shared
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let record = SwitchRecord {
+                cause: pending.cause,
+                gap_ms: pending
+                    .last_ns
+                    .map(|last| timestamp_ns.saturating_sub(last) as f64 / 1e6),
+                latency_ms: Some(pending.at.elapsed().as_secs_f64() * 1e3),
+            };
+            info!(?record, "Protected capture: first frame after switch");
+            shared
+                .stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .switches
+                .push(record);
+        }
+        shared
+            .stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .frames += 1;
+        (shared.deliver)(sample, timestamp_ns);
+        drop(gate);
+    }
+}
+
+fn supervise(
+    shared: Arc<Shared>,
+    events: mpsc::Receiver<(usize, Option<HelperMessage>)>,
+    pair_tx: tokio::sync::mpsc::UnboundedSender<PairEvent>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut supervisor = Supervisor::default();
+    let mut dogs: HashMap<usize, Watchdog> = HashMap::new();
+    let mut terminal = false;
+    let mut gave_up = false;
+    // Launches wait their turn: one helper starts capture at a time.
+    let mut queue: std::collections::VecDeque<u8> = Default::default();
+    let mut starting: Option<usize> = None;
+    // The newest frame each standby reports holding.
+    let mut standby_latest: HashMap<usize, u64> = HashMap::new();
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let now = Instant::now();
+        let links: Vec<Arc<Link>> = shared
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for link in &links {
+            dogs.entry(link.id).or_insert_with(|| Watchdog::new(now));
+        }
+        let mut lost: Vec<(usize, String)> = Vec::new();
+        match events.recv_timeout(TICK) {
+            Ok((id, message)) => {
+                if let Some(dog) = dogs.get_mut(&id) {
+                    dog.seen(Instant::now());
+                }
+                match message {
+                    Some(HelperMessage::Ready) => {
+                        if let Some(link) = links.iter().find(|l| l.id == id) {
+                            link.ready.store(true, Ordering::SeqCst);
+                        }
+                        if starting == Some(id) {
+                            starting = None;
+                        }
+                    }
+                    Some(HelperMessage::Failed(why)) => {
+                        if TERMINAL.iter().any(|t| why.starts_with(t)) {
+                            if !terminal {
+                                terminal = true;
+                                warn!(%why, "Capture helper lost its target");
+                                let _ = pair_tx.send(PairEvent::TargetLost(why.clone()));
+                            }
+                        }
+                        lost.push((id, format!("failed: {why}")));
+                    }
+                    Some(HelperMessage::Latest { timestamp_ns }) => {
+                        standby_latest.insert(id, timestamp_ns);
+                    }
+                    Some(HelperMessage::Ended) => lost.push((id, "ended".into())),
+                    None => lost.push((id, "exited".into())),
+                    _ => {}
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        let now = Instant::now();
+        // Checked on every message and every tick, so a frozen active is
+        // switched away from as soon as its silence passes `SILENT_AFTER`.
+        if shared.started.load(Ordering::SeqCst)
+            && let Some(active) = links
+                .iter()
+                .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
+            && let Some(silent) = dogs.get(&active.id).map(|dog| dog.silent_for(now))
+        {
+            let latest = links
+                .iter()
+                .filter(|l| l.role.load(Ordering::SeqCst) == STANDBY)
+                .filter_map(|l| standby_latest.get(&l.id).copied())
+                .max();
+            let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+            if active_frozen(last, latest, silent) {
+                warn!(
+                    pid = active.pid,
+                    silent_ms = silent.as_millis() as u64,
+                    "Active capture helper stalled; switching"
+                );
+                lost.push((active.id, "stalled".into()));
+            }
+        }
+        for link in &links {
+            if link.role.load(Ordering::SeqCst) == DEAD {
+                continue;
+            }
+            if link.process.exited() {
+                lost.push((link.id, "exited".into()));
+            } else if dogs.get(&link.id).is_some_and(|dog| dog.expired(now)) {
+                warn!(
+                    pid = link.pid,
+                    "Capture helper stopped responding; killing it"
+                );
+                lost.push((link.id, "frozen".into()));
+            }
+        }
+        lost.sort();
+        lost.dedup_by_key(|(id, _)| *id);
+        let lost_ids: Vec<usize> = lost.iter().map(|(id, _)| *id).collect();
+        for (id, cause) in lost {
+            let Some(link) = links.iter().find(|l| l.id == id) else {
+                continue;
+            };
+            let role = link.role.swap(DEAD, Ordering::SeqCst);
+            standby_latest.remove(&id);
+            if role == DEAD {
+                continue;
+            }
+            link.kill();
+            dogs.remove(&id);
+            if starting == Some(id) {
+                starting = None;
+            }
+            if terminal || gave_up || shared.closed.load(Ordering::SeqCst) {
+                continue;
+            }
+            let lost_at = Instant::now();
+            let standby = links.iter().find(|l| {
+                !lost_ids.contains(&l.id)
+                    && l.role.load(Ordering::SeqCst) == STANDBY
+                    && l.ready.load(Ordering::SeqCst)
+            });
+            if role == ACTIVE {
+                let decision = supervisor.active_lost(standby.is_some(), lost_at);
+                warn!(pid = link.pid, %cause, ?decision, "Active capture helper lost");
+                match decision {
+                    Decision::Promote => {
+                        let standby = standby.expect("ready standby");
+                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(PendingSwitch {
+                                cause: format!("promote after {cause}"),
+                                last_ns: last,
+                                at: lost_at,
+                            });
+                        standby.role.store(ACTIVE, Ordering::SeqCst);
+                        if shared.started.load(Ordering::SeqCst) {
+                            let after = last.or(Some(shared.start_ns.load(Ordering::SeqCst)));
+                            standby.send(PipelineMessage::Activate { after_ns: after });
+                        }
+                        shared
+                            .stats
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .promotions += 1;
+                        queue.push_back(STANDBY);
+                    }
+                    Decision::ColdRestart => {
+                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(PendingSwitch {
+                                cause: format!("cold restart after {cause}"),
+                                last_ns: last,
+                                at: lost_at,
+                            });
+                        shared
+                            .stats
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .cold_restarts += 1;
+                        queue.push_front(ACTIVE);
+                        // A standby that was not ready yet keeps warming up.
+                    }
+                    Decision::GiveUp => {
+                        gave_up = true;
+                        let _ = pair_tx.send(PairEvent::Failed(
+                            "capture helpers kept failing".to_string(),
+                        ));
+                    }
+                }
+            } else if supervisor.standby_lost(lost_at) {
+                warn!(pid = link.pid, %cause, "Standby capture helper lost; replacing it");
+                shared
+                    .stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .standby_replacements += 1;
+                queue.push_back(STANDBY);
+            } else {
+                warn!(%cause, "Standby capture helper lost; too many replacements, continuing without one");
+            }
+        }
+        if starting.is_none()
+            && !terminal
+            && !gave_up
+            && !shared.closed.load(Ordering::SeqCst)
+            && let Some(role) = queue.pop_front()
+        {
+            match spawn(&shared, role) {
+                Ok(link) => {
+                    starting = Some(link.id);
+                    if role == ACTIVE && shared.started.load(Ordering::SeqCst) {
+                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        let after = last.or(Some(shared.start_ns.load(Ordering::SeqCst)));
+                        link.send(PipelineMessage::Activate { after_ns: after });
+                    }
+                }
+                Err(error) if role == ACTIVE => {
+                    gave_up = true;
+                    let _ = pair_tx.send(PairEvent::Failed(format!(
+                        "capture helper restart failed: {error}"
+                    )));
+                }
+                Err(error) => warn!(%error, "Could not start a new standby capture helper"),
+            }
+        }
+        shared
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|link| link.role.load(Ordering::SeqCst) != DEAD || !link_reaped(link));
+    }
+}
+
+/// Dead links stay listed until their threads finish, so `stop` can join them.
+fn link_reaped(link: &Link) -> bool {
+    let done = link
+        .threads
+        .lock()
+        .map(|threads| threads.iter().all(|t| t.is_finished()))
+        .unwrap_or(true);
+    if done {
+        link.process.wait();
+        for thread in link
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            let _ = thread.join();
+        }
+    }
+    done
+}
