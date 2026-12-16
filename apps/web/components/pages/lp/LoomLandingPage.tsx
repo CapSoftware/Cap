@@ -13,7 +13,7 @@ import {
 	LoomImportLink,
 } from "@/components/pages/seo/LoomImportLauncher";
 import { importSteps } from "@/components/pages/seo/migrate-from-loom-content";
-import { loomFaqs } from "./content";
+import { CAP_PRO, LOOM_BUSINESS, loomFaqs } from "./content";
 import {
 	FaqList,
 	FeatureGrid,
@@ -32,6 +32,9 @@ import { StartFreeLink } from "./LpActions";
 import { PriceCompare } from "./PriceCompare";
 
 const SOURCE_PAGE = "lp_loom";
+
+const money = (amount: number) =>
+	`$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
 
 const LINK =
 	"text-[#111111] underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]";
@@ -76,6 +79,13 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 					you stop. Import your Loom library, keep recordings in storage you
 					own, and pay less per seat than Loom Business.
 				</HeroLead>
+				<p className="mt-5 text-[14.5px] leading-[1.5] text-[rgba(17,17,17,0.72)] lg:hidden">
+					Cap Pro is {money(CAP_PRO.annualPerMonth)} per user a month, billed
+					yearly. Loom Business is {money(LOOM_BUSINESS.yearlyTotal / 12)}.{" "}
+					<a href="#pricing" className={LINK}>
+						Compare for your team
+					</a>
+				</p>
 				<HeroActions sourcePage={SOURCE_PAGE} />
 
 				<p className="mt-10 flex items-center gap-2 text-[15px] font-medium text-[#111111]">
@@ -131,7 +141,7 @@ const ImportSteps = () => (
 const Workflow = () => (
 	<LpSection className="pt-0 lg:pt-0">
 		<LpHeading title="Same workflow, fewer limits.">
-			Everything your team does in Loom today works the same way in Cap.
+			Record, share and get feedback the way your team already does.
 		</LpHeading>
 		<FeatureGrid items={workflow} />
 	</LpSection>
