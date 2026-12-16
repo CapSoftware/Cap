@@ -684,6 +684,8 @@ title = "コマンドライン"
 [settings.experimental]
 muxer = "別プロセスのマルチプレクサ"
 muxer_description = "フラグメント化MP4のマルチプレクサを独立したサブプロセスで実行し、マルチプレクサがクラッシュしても録画が失われないようにします。同梱のcap-muxerバイナリが必要です。"
+protected = "Protected recording"
+protected_description = "Keeps recording if part of Cap's recorder stops. Uses a little more CPU and memory."
 reliability = "信頼性"
 
 [settings.feedback]
