@@ -101,11 +101,11 @@ beforeEach(() => {
 	main = document.createElement("video");
 	mainPlaying = false;
 	Object.defineProperty(main, "paused", { get: () => !mainPlaying });
-	vi.spyOn(main, "pause").mockImplementation(() => {
+	main.pause = vi.fn(() => {
 		mainPlaying = false;
 		main.dispatchEvent(new Event("pause"));
 	});
-	vi.spyOn(main, "play").mockImplementation(async () => {
+	main.play = vi.fn(async () => {
 		mainPlaying = true;
 		main.dispatchEvent(new Event("play"));
 	});
