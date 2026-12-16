@@ -8,6 +8,7 @@ const VIDEO_PLAYLIST = /^mediaplaylist-(video(?:-[a-z0-9]+)*)\.m3u8$/;
 const SEGMENT_SECONDS = 4;
 const MAX_SEGMENTS = 1 << 16;
 const PAST_END_CHECKS = 8;
+const PROBE_TIMEOUT_MS = 30_000;
 
 export function isMissingHlsPlaylist(error: unknown): boolean {
 	return (
@@ -20,10 +21,11 @@ async function segmentExists(
 	fetchImpl: typeof fetch,
 	url: string,
 	signal: AbortSignal,
+	timeoutMs: number,
 ): Promise<boolean> {
 	const response = await fetchImpl(url, {
 		headers: { Range: "bytes=0-0" },
-		signal,
+		signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
 	});
 	await response.body?.cancel();
 	if (response.ok) return true;
@@ -40,13 +42,19 @@ async function anyExists(
 ): Promise<boolean> {
 	let next = 0;
 	let found = false;
+	let failed = false;
 	await Promise.all(
 		Array.from(
 			{ length: Math.min(PROBE_CONCURRENCY, indexes.length) },
 			async () => {
-				while (!found && next < indexes.length) {
+				while (!found && !failed && next < indexes.length) {
 					const index = indexes[next++];
-					if (index !== undefined && (await exists(index))) found = true;
+					try {
+						if (index !== undefined && (await exists(index))) found = true;
+					} catch (error) {
+						failed = true;
+						throw error;
+					}
 				}
 			},
 		),
@@ -113,9 +121,10 @@ export async function rebuildLoomHlsFromSegments(
 	dirPath: string,
 	fetchImpl: typeof fetch,
 	signal: AbortSignal,
+	timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<string | null> {
 	try {
-		return await rebuild(masterUrl, dirPath, fetchImpl, signal);
+		return await rebuild(masterUrl, dirPath, fetchImpl, signal, timeoutMs);
 	} catch (error) {
 		if (signal.aborted) throw error;
 		return null;
@@ -127,11 +136,14 @@ async function rebuild(
 	dirPath: string,
 	fetchImpl: typeof fetch,
 	signal: AbortSignal,
+	timeoutMs: number,
 ): Promise<string | null> {
 	const parsed = new URL(masterUrl);
 	const loomId = LOOM_RESOURCE_PATH.exec(parsed.pathname)?.[1];
 	if (!loomId) return null;
-	const response = await fetchImpl(masterUrl, { signal });
+	const response = await fetchImpl(masterUrl, {
+		signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+	});
 	if (!response.ok) {
 		await response.body?.cancel();
 		return null;
@@ -149,7 +161,7 @@ async function rebuild(
 	const segmentUrl = (name: string) => (index: number) =>
 		`${baseUrl}${loomId}-${name}-${index}.ts${parsed.search}`;
 	const probe = (name: string) => (index: number) =>
-		segmentExists(fetchImpl, segmentUrl(name)(index), signal);
+		segmentExists(fetchImpl, segmentUrl(name)(index), signal, timeoutMs);
 	const [videoCount, audioCount] = await Promise.all([
 		countSegments(probe(videoName)),
 		countSegments(probe("audio")),

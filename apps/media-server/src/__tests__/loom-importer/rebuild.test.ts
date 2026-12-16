@@ -73,6 +73,28 @@ describe("rebuildLoomHlsFromSegments", () => {
 		).toBeNull();
 	});
 
+	test("gives up when a Loom probe hangs", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "rebuild-test-"));
+		const hanging = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).includes("playlist.m3u8"))
+				return new Response(masterBody);
+			return new Promise<Response>((_, reject) =>
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason),
+				),
+			);
+		}) as typeof fetch;
+		expect(
+			await rebuildLoomHlsFromSegments(
+				master,
+				dir,
+				hanging,
+				new AbortController().signal,
+				50,
+			),
+		).toBeNull();
+	});
+
 	test("still stops when the import is cancelled", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "rebuild-test-"));
 		const controller = new AbortController();
