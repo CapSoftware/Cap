@@ -218,6 +218,10 @@ label = "Confirm before recording without a microphone"
 description = "Clean up microphone audio automatically. You can still turn it off for any recording in the editor."
 label = { text = "Studio Sound on new recordings", context = "Studio Sound is the name of Cap's microphone clean-up feature." }
 
+[settings.general.recording.stereo_mic]
+description = "Keep both channels from a stereo source like Loopback or a mixer. Leave off for a regular microphone."
+label = "Record microphone in stereo"
+
 [settings.general.recording.main_window_start]
 description = "What happens to the main window once a recording begins."
 label = "Main window when recording starts"

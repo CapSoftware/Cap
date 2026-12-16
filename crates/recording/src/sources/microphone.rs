@@ -19,203 +19,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const MICROPHONE_TARGET_CHANNELS: u16 = 1;
-const VIRTUAL_INPUT_CHANNELS: u16 = 2;
+const STEREO_TARGET_CHANNELS: u16 = 2;
 
-/// A two-channel virtual input (Loopback, BlackHole) can carry a finished
-/// stereo mix, so Studio records both channels from it. Physical mics stay mono.
-fn studio_target_channels(feed_lock: &MicrophoneFeedLock) -> usize {
-    studio_target_channels_for(
-        feed_lock.audio_info().channels,
-        is_virtual_input(feed_lock.device_name()),
-    )
-}
-
-fn studio_target_channels_for(source_channels: usize, is_virtual: bool) -> usize {
-    if is_virtual && source_channels == usize::from(VIRTUAL_INPUT_CHANNELS) {
-        usize::from(VIRTUAL_INPUT_CHANNELS)
+/// Mono unless the recording asked for stereo and the input has at least two
+/// channels to give.
+fn studio_target_channels(stereo: bool, source_channels: usize) -> usize {
+    if stereo && source_channels >= usize::from(STEREO_TARGET_CHANNELS) {
+        usize::from(STEREO_TARGET_CHANNELS)
     } else {
         usize::from(MICROPHONE_TARGET_CHANNELS)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn is_virtual_input(device_name: &str) -> bool {
-    use cidre::core_audio::{DeviceTransportType, System};
-
-    let Ok(devices) = System::devices() else {
-        return false;
-    };
-    devices
-        .iter()
-        .find(|device| {
-            device
-                .name()
-                .is_ok_and(|name| name.to_string() == device_name)
-                && device.streams().is_ok_and(|streams| {
-                    streams
-                        .iter()
-                        .any(|stream| stream.direction().is_ok_and(|dir| dir == 1))
-                })
-        })
-        .and_then(|device| device.transport_type().ok())
-        .is_some_and(|transport| transport == DeviceTransportType::VIRTUAL)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn is_virtual_input(_device_name: &str) -> bool {
-    false
-}
-
-/// Plays a stereo virtual input the way a mono mic track plays (both sides
-/// carry half of L + R) until it carries real stereo: both channels active,
-/// at similar levels and different. A single mic routed to one side of a
-/// virtual device never shows that, so it stays centred. Once one side has
-/// carried signal alone for a while, the take stays centred.
-struct StereoGuard {
-    state: StereoGuardState,
-    stereo_samples: usize,
-    one_sided_samples: usize,
-    fade: Option<StereoFade>,
-    stereo_after: usize,
-    centre_after: usize,
-    fade_len: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StereoGuardState {
-    Pending,
-    Stereo,
-    Centred,
-}
-
-#[derive(Clone, Copy)]
-struct StereoFade {
-    to_stereo: bool,
-    position: usize,
-}
-
-impl StereoGuard {
-    const STEREO_AFTER: Duration = Duration::from_millis(50);
-    const CENTRE_AFTER: Duration = Duration::from_secs(2);
-    const FADE: Duration = Duration::from_millis(20);
-    // -45 dBFS: one side is active.
-    const ACTIVE_RMS: f64 = 0.005_623;
-    // -40 dBFS: both sides carry real signal.
-    const BOTH_ACTIVE_RMS: f64 = 0.01;
-    // The quiet side is at least 40 dB down.
-    const ONE_SIDED_RATIO: f64 = 0.01;
-    // The quieter side is within 15 dB.
-    const BALANCED_RATIO: f64 = 0.177_8;
-    // L - R is within 26 dB of L + R.
-    const SIDE_RATIO: f64 = 0.05;
-
-    fn new(sample_rate: u32) -> Self {
-        let samples = |duration: Duration| {
-            ((u64::from(sample_rate) * duration.as_millis() as u64) / 1000).max(1) as usize
-        };
-        Self {
-            state: StereoGuardState::Pending,
-            stereo_samples: 0,
-            one_sided_samples: 0,
-            fade: None,
-            stereo_after: samples(Self::STEREO_AFTER),
-            centre_after: samples(Self::CENTRE_AFTER),
-            fade_len: samples(Self::FADE),
-        }
-    }
-
-    fn process(&mut self, frame: &mut ffmpeg::frame::Audio) {
-        if frame.channels() != 2
-            || frame.format() != ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed)
-        {
-            return;
-        }
-        let frames = frame.samples();
-        let bytes = &mut frame.data_mut(0)[..frames * 8];
-        let sample = |bytes: &[u8], index: usize| {
-            f32::from_ne_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
-        };
-
-        let (mut left, mut right, mut mid, mut side) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        for index in 0..frames {
-            let l = f64::from(sample(bytes, index * 2));
-            let r = f64::from(sample(bytes, index * 2 + 1));
-            left += l * l;
-            right += r * r;
-            mid += (l + r) * (l + r);
-            side += (l - r) * (l - r);
-        }
-        self.observe(frames, left, right, mid, side);
-
-        if self.state == StereoGuardState::Stereo && self.fade.is_none() {
-            return;
-        }
-        for index in 0..frames {
-            let l = sample(bytes, index * 2);
-            let r = sample(bytes, index * 2 + 1);
-            let centre = 0.5 * (l + r);
-            let stereo_weight = match &mut self.fade {
-                Some(fade) => {
-                    let progress = (fade.position as f32 / self.fade_len as f32).min(1.0);
-                    fade.position += 1;
-                    if fade.to_stereo {
-                        progress
-                    } else {
-                        1.0 - progress
-                    }
-                }
-                None if self.state == StereoGuardState::Stereo => 1.0,
-                None => 0.0,
-            };
-            let out_l = centre + (l - centre) * stereo_weight;
-            let out_r = centre + (r - centre) * stereo_weight;
-            bytes[index * 8..index * 8 + 4].copy_from_slice(&out_l.to_ne_bytes());
-            bytes[index * 8 + 4..index * 8 + 8].copy_from_slice(&out_r.to_ne_bytes());
-            if self.fade.is_some_and(|fade| fade.position > self.fade_len) {
-                self.fade = None;
-            }
-        }
-    }
-
-    fn observe(&mut self, frames: usize, left: f64, right: f64, mid: f64, side: f64) {
-        if frames == 0 || self.state == StereoGuardState::Centred {
-            return;
-        }
-        let count = frames as f64;
-        let (left, right) = ((left / count).sqrt(), (right / count).sqrt());
-        let (loud, quiet) = (left.max(right), left.min(right));
-        let one_sided = loud > Self::ACTIVE_RMS && quiet < loud * Self::ONE_SIDED_RATIO;
-        let stereo = quiet > Self::BOTH_ACTIVE_RMS
-            && quiet > loud * Self::BALANCED_RATIO
-            && side > mid * Self::SIDE_RATIO * Self::SIDE_RATIO;
-
-        if one_sided {
-            self.one_sided_samples += frames;
-            if self.one_sided_samples >= self.centre_after {
-                if self.state == StereoGuardState::Stereo {
-                    self.fade = Some(StereoFade {
-                        to_stereo: false,
-                        position: 0,
-                    });
-                }
-                self.state = StereoGuardState::Centred;
-            }
-        } else if stereo {
-            match self.state {
-                StereoGuardState::Pending => {
-                    self.stereo_samples += frames;
-                    if self.stereo_samples >= self.stereo_after {
-                        self.state = StereoGuardState::Stereo;
-                        self.fade = Some(StereoFade {
-                            to_stereo: true,
-                            position: 0,
-                        });
-                    }
-                }
-                StereoGuardState::Stereo => self.one_sided_samples = 0,
-                StereoGuardState::Centred => {}
-            }
-        }
     }
 }
 
@@ -720,7 +532,6 @@ impl Microphone {
         mut audio_tx: mpsc::Sender<AudioFrame>,
         ctx: &mut crate::SetupCtx,
         target_channels: usize,
-        stereo_guard: bool,
         switch_requests: Option<flume::Receiver<MicrophoneSwitchRequest>>,
         #[cfg(target_os = "linux")] loss: LinuxSourceLoss,
     ) -> impl Future<Output = anyhow::Result<Self>> + 'static {
@@ -871,8 +682,6 @@ impl Microphone {
                         audio_info.sample_rate * audio_info.channels as u32,
                     );
                     let mut resampler: Option<MicResampler> = None;
-                    let mut stereo_guard = (stereo_guard && audio_info.channels == 2)
-                        .then(|| StereoGuard::new(audio_info.sample_rate));
                     let mut silence_mode = false;
                     let mut silence_start: Option<Instant> = None;
                     let reconnect_in_flight = Arc::new(AtomicBool::new(false));
@@ -1150,10 +959,6 @@ impl Microphone {
                                     drop_counter.fetch_add(1, Ordering::Relaxed);
                                     continue;
                                 };
-
-                                if let Some(guard) = &mut stereo_guard {
-                                    guard.process(&mut audio_frame.inner);
-                                }
 
                                 // Mute by zeroing the payload, never by withholding the
                                 // frame: cadence, sample counts, and timestamps must stay
@@ -1514,7 +1319,6 @@ impl AudioSource for Microphone {
             audio_tx,
             ctx,
             usize::from(MICROPHONE_TARGET_CHANNELS),
-            false,
             None,
             #[cfg(target_os = "linux")]
             LinuxSourceLoss::FailRecording,
@@ -1576,25 +1380,30 @@ impl AudioSource for Microphone {
     }
 }
 
-/// The Studio microphone track: a [`Microphone`] that keeps both channels of a
-/// two-channel virtual input, behind a [`StereoGuard`].
+/// The Studio microphone track. Records in mono like [`Microphone`], or in
+/// stereo when `stereo` is set and the input has two or more channels.
 pub struct StudioMicrophone(Microphone);
 
+pub struct StudioMicrophoneConfig {
+    pub lock: Arc<MicrophoneFeedLock>,
+    pub stereo: bool,
+}
+
 impl AudioSource for StudioMicrophone {
-    type Config = Arc<MicrophoneFeedLock>;
+    type Config = StudioMicrophoneConfig;
 
     fn setup(
-        feed_lock: Self::Config,
+        config: Self::Config,
         audio_tx: mpsc::Sender<AudioFrame>,
         ctx: &mut crate::SetupCtx,
     ) -> impl Future<Output = anyhow::Result<Self>> + 'static {
-        let target_channels = studio_target_channels(&feed_lock);
+        let target_channels =
+            studio_target_channels(config.stereo, config.lock.audio_info().channels);
         let setup = Microphone::setup_with_channels(
-            feed_lock,
+            config.lock,
             audio_tx,
             ctx,
             target_channels,
-            true,
             None,
             #[cfg(target_os = "linux")]
             LinuxSourceLoss::FailRecording,
@@ -1637,7 +1446,6 @@ impl AudioSource for SwitchableMicrophone {
             audio_tx,
             ctx,
             usize::from(MICROPHONE_TARGET_CHANNELS),
-            false,
             Some(config.switch_requests),
             #[cfg(target_os = "linux")]
             LinuxSourceLoss::FailRecording,
@@ -1883,118 +1691,13 @@ mod tests {
     }
 
     #[test]
-    fn studio_keeps_two_channels_only_for_stereo_virtual_inputs() {
-        assert_eq!(studio_target_channels_for(2, true), 2);
-        assert_eq!(studio_target_channels_for(1, true), 1);
-        assert_eq!(studio_target_channels_for(16, true), 1);
-        assert_eq!(studio_target_channels_for(2, false), 1);
-        assert_eq!(studio_target_channels_for(6, false), 1);
-    }
-
-    fn stereo_frame(samples: &[(f32, f32)]) -> ffmpeg::frame::Audio {
-        let mut frame = ffmpeg::frame::Audio::new(
-            Sample::F32(Type::Packed),
-            samples.len(),
-            ffmpeg::ChannelLayout::STEREO,
-        );
-        frame.set_rate(48_000);
-        let bytes = frame.data_mut(0);
-        for (index, (l, r)) in samples.iter().enumerate() {
-            bytes[index * 8..index * 8 + 4].copy_from_slice(&l.to_ne_bytes());
-            bytes[index * 8 + 4..index * 8 + 8].copy_from_slice(&r.to_ne_bytes());
-        }
-        frame
-    }
-
-    fn frame_samples(frame: &ffmpeg::frame::Audio) -> Vec<(f32, f32)> {
-        let bytes = frame.data(0);
-        (0..frame.samples())
-            .map(|index| {
-                let at = |offset: usize| {
-                    f32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap())
-                };
-                (at(index * 8), at(index * 8 + 4))
-            })
-            .collect()
-    }
-
-    /// 10 ms frames of `signal(sample index) -> (l, r)` through the guard.
-    fn run_guard(
-        guard: &mut StereoGuard,
-        start: usize,
-        frames: usize,
-        signal: impl Fn(usize) -> (f32, f32),
-    ) -> Vec<((f32, f32), (f32, f32))> {
-        let mut out = Vec::new();
-        for frame_index in 0..frames {
-            let input = (0..480)
-                .map(|offset| signal(start + frame_index * 480 + offset))
-                .collect::<Vec<_>>();
-            let mut frame = stereo_frame(&input);
-            guard.process(&mut frame);
-            out.extend(input.into_iter().zip(frame_samples(&frame)));
-        }
-        out
-    }
-
-    fn tone(index: usize, hz: f32, amplitude: f32) -> f32 {
-        (index as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * amplitude
-    }
-
-    #[test]
-    fn stereo_guard_keeps_a_one_sided_mic_centred_like_a_mono_track() {
-        let mut guard = StereoGuard::new(48_000);
-        // Three seconds of a mic on the left only, then a real stereo mix.
-        let voice = run_guard(&mut guard, 0, 300, |i| (tone(i, 220.0, 0.3), 0.0));
-        let later = run_guard(&mut guard, 300 * 480, 100, |i| {
-            (tone(i, 440.0, 0.3), tone(i, 554.0, 0.3))
-        });
-        assert_eq!(guard.state, StereoGuardState::Centred);
-        for ((l, r), (out_l, out_r)) in voice.into_iter().chain(later) {
-            assert_eq!(out_l, out_r);
-            assert!((out_l - 0.5 * (l + r)).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn stereo_guard_passes_a_stereo_mix_through_after_a_short_fade() {
-        let mut guard = StereoGuard::new(48_000);
-        let out = run_guard(&mut guard, 0, 200, |i| {
-            (tone(i, 440.0, 0.3), tone(i, 554.0, 0.2))
-        });
-        assert_eq!(guard.state, StereoGuardState::Stereo);
-        // The fifth 10 ms frame reaches 50 ms of stereo and starts a 20 ms
-        // fade (960 samples); every sample from its end on is untouched.
-        for ((l, r), (out_l, out_r)) in out.into_iter().skip(4 * 480 + 960) {
-            assert_eq!((l, r), (out_l, out_r));
-        }
-    }
-
-    #[test]
-    fn stereo_guard_leaves_identical_channels_unchanged() {
-        let mut guard = StereoGuard::new(48_000);
-        let out = run_guard(&mut guard, 0, 300, |i| {
-            let value = tone(i, 300.0, 0.4);
-            (value, value)
-        });
-        for ((l, r), (out_l, out_r)) in out {
-            assert_eq!((l, r), (out_l, out_r));
-        }
-    }
-
-    #[test]
-    fn stereo_guard_returns_to_centre_after_two_seconds_on_one_side() {
-        let mut guard = StereoGuard::new(48_000);
-        run_guard(&mut guard, 0, 100, |i| {
-            (tone(i, 440.0, 0.3), tone(i, 554.0, 0.3))
-        });
-        assert_eq!(guard.state, StereoGuardState::Stereo);
-        run_guard(&mut guard, 100 * 480, 150, |i| (tone(i, 220.0, 0.3), 0.0));
-        assert_eq!(guard.state, StereoGuardState::Stereo);
-        let out = run_guard(&mut guard, 250 * 480, 100, |i| (tone(i, 220.0, 0.3), 0.0));
-        assert_eq!(guard.state, StereoGuardState::Centred);
-        let (_, (out_l, out_r)) = *out.last().unwrap();
-        assert_eq!(out_l, out_r);
+    fn studio_records_stereo_only_when_asked_and_the_input_has_two_channels() {
+        assert_eq!(studio_target_channels(false, 1), 1);
+        assert_eq!(studio_target_channels(false, 2), 1);
+        assert_eq!(studio_target_channels(false, 6), 1);
+        assert_eq!(studio_target_channels(true, 1), 1);
+        assert_eq!(studio_target_channels(true, 2), 2);
+        assert_eq!(studio_target_channels(true, 6), 2);
     }
 
     #[test]

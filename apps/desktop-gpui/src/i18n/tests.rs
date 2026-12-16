@@ -259,6 +259,16 @@ fn english_matches_the_literals_it_replaced() {
             "Studio Sound on new recordings".into(),
         ),
         (
+            tr::settings::general::recording::stereo_mic::description(),
+            "Keep both channels from a stereo source like Loopback or a mixer. \
+                             Leave off for a regular microphone."
+                .into(),
+        ),
+        (
+            tr::settings::general::recording::stereo_mic::label(),
+            "Record microphone in stereo".into(),
+        ),
+        (
             tr::settings::general::recording::main_window_start::description(),
             "What happens to the main window once a recording begins.".into(),
         ),
