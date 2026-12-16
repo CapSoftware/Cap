@@ -503,16 +503,35 @@ mod tests {
             Filter::HueRotate(37.5),
             Filter::Grayscale(0.1),
         ];
+        let zero_filters = [
+            Filter::Brightness(0.0),
+            Filter::Contrast(0.0),
+            Filter::Saturate(0.0),
+            Filter::Sepia(0.0),
+            Filter::HueRotate(0.0),
+            Filter::Grayscale(0.0),
+        ];
+        let edge_filters = [
+            Filter::Brightness(1.75),
+            Filter::Contrast(2.0),
+            Filter::Saturate(2.5),
+            Filter::Sepia(1.5),
+            Filter::HueRotate(-45.0),
+            Filter::HueRotate(-215.5),
+            Filter::Grayscale(1.8),
+        ];
         let overlay = Overlay {
             angle: 135.,
             from: [0.95, 0.45, 0.2, 0.35],
             to: [0.1, 0.3, 0.85, 0.25],
         };
-        for (w, h) in [(1, 1), (17, 11), (120, 68)] {
+        for (w, h) in [(1, 1), (1, 68), (11, 29), (17, 11), (120, 68)] {
             for (f, ov, vig, gr) in [
                 (&filters[..], Some(overlay), 0.45, 0.3),
                 (&filters[..2], None, 0.0, 0.0),
                 (&[][..], Some(overlay), 0.8, 0.0),
+                (&zero_filters[..], Some(overlay), -0.2, 0.0),
+                (&edge_filters[..], Some(overlay), 1.5, 0.25),
             ] {
                 assert_eq!(
                     preset_preview_bgra(f, ov, vig, gr, w, h),
