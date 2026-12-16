@@ -6498,6 +6498,54 @@ mod tests {
     }
 
     #[test]
+    fn camera_blur_mask_counts_only_when_submitted_during_processing() {
+        use cap_camera_effects::{
+            BlurFailure, BlurMaskReceipt, BlurMaskStatus, BlurMode, BlurOutputStatus,
+        };
+
+        let earlier = Instant::now();
+        let processing_started = earlier + std::time::Duration::from_millis(5);
+        let status_with = |mask| BlurOutputStatus {
+            mode: BlurMode::Heavy,
+            output_sequence: 1,
+            output_dimensions: (640, 360),
+            mask,
+        };
+        let ready_from = |input_submitted_at| {
+            status_with(BlurMaskStatus::Ready(BlurMaskReceipt {
+                generation: 1,
+                input_submitted_at,
+                inference_completed_at: input_submitted_at,
+                input_dimensions: (640, 360),
+            }))
+        };
+        let later = processing_started + std::time::Duration::from_millis(5);
+
+        assert!(camera_blur_mask_submitted_since(
+            Some(&ready_from(processing_started)),
+            processing_started
+        ));
+        assert!(camera_blur_mask_submitted_since(
+            Some(&ready_from(later)),
+            processing_started
+        ));
+        assert!(!camera_blur_mask_submitted_since(
+            Some(&ready_from(earlier)),
+            processing_started
+        ));
+        assert!(!camera_blur_mask_submitted_since(None, processing_started));
+        for mask in [
+            BlurMaskStatus::Pending,
+            BlurMaskStatus::Failed(BlurFailure::Inference("model failed".into())),
+        ] {
+            assert!(!camera_blur_mask_submitted_since(
+                Some(&status_with(mask)),
+                processing_started
+            ));
+        }
+    }
+
+    #[test]
     fn camera_blur_output_requires_matching_mode_and_mask_geometry() {
         use cap_camera_effects::{BlurMaskReceipt, BlurMaskStatus, BlurMode, BlurOutputStatus};
 
@@ -10655,8 +10703,12 @@ impl RendererLayers {
         if !reuse_output {
             let processing_started = Instant::now();
             let _ = processor.process(device, queue, source_texture, mode);
-            self.exact_camera_blur_source = exact_source
-                .filter(|_| camera_blur_mask_submitted_since(processor, processing_started));
+            self.exact_camera_blur_source = exact_source.filter(|_| {
+                camera_blur_mask_submitted_since(
+                    processor.output_status().as_ref(),
+                    processing_started,
+                )
+            });
         }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
@@ -10737,8 +10789,12 @@ impl RendererLayers {
             } else {
                 processor.process_into_encoder(device, queue, source_texture, encoder, mode);
             }
-            self.exact_camera_blur_source = exact_source
-                .filter(|_| camera_blur_mask_submitted_since(processor, processing_started));
+            self.exact_camera_blur_source = exact_source.filter(|_| {
+                camera_blur_mask_submitted_since(
+                    processor.output_status().as_ref(),
+                    processing_started,
+                )
+            });
         }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
@@ -11968,10 +12024,10 @@ fn camera_blur_output_reusable(
 }
 
 fn camera_blur_mask_submitted_since(
-    processor: &cap_camera_effects::BlurProcessor,
+    status: Option<&cap_camera_effects::BlurOutputStatus>,
     since: Instant,
 ) -> bool {
-    processor.output_status().is_some_and(|status| {
+    status.is_some_and(|status| {
         matches!(
             status.mask,
             cap_camera_effects::BlurMaskStatus::Ready(mask) if mask.input_submitted_at >= since
