@@ -435,3 +435,85 @@ test.each([
 		}
 	},
 );
+
+test("starts again after a failed upload without leaking the old capture", async () => {
+	let failing = true;
+	const tracks: Track[] = [];
+	const successfulParts: string[] = [];
+	let uploads = 0;
+	let aborts = 0;
+	const globals = {
+		navigator: {
+			mediaDevices: {
+				getDisplayMedia: async () => {
+					const track = new Track("video");
+					tracks.push(track);
+					return new Stream([track]);
+				},
+			},
+		},
+		fetch: async (input: string, init?: RequestInit) => {
+			if (input === UPLOADS_URL) {
+				uploads += 1;
+				return Response.json({
+					videoId: `test-video-${uploads}`,
+					shareUrl: "https://cap.so/s/test-video",
+					embedUrl: "https://cap.so/embed/test-video",
+				});
+			}
+			if (input.endsWith("/upload/multipart/initiate"))
+				return Response.json({ uploadId: "test-upload" });
+			if (input.endsWith("/upload/multipart/presign-part")) {
+				const { partNumbers } = JSON.parse(String(init?.body)) as {
+					partNumbers: number[];
+				};
+				return Response.json({
+					parts: partNumbers.map((partNumber) => ({
+						partNumber,
+						presignedUrl: "https://upload.invalid/part",
+					})),
+				});
+			}
+			if (input === "https://upload.invalid/part") {
+				if (failing) return new Response("boom", { status: 500 });
+				successfulParts.push(await new Response(init?.body).text());
+				return new Response(null, { headers: { ETag: "test-etag" } });
+			}
+			if (input.endsWith("/upload/multipart/abort")) {
+				aborts += 1;
+				return Response.json({ success: true });
+			}
+			if (input.endsWith("/upload/multipart/complete"))
+				return Response.json({ success: true });
+			throw new Error(`Unexpected request: ${input}`);
+		},
+	};
+	for (const [name, value] of Object.entries(globals)) {
+		Object.defineProperty(globalThis, name, { configurable: true, value });
+	}
+	const recorder = new CapRecorder({
+		createUpload,
+		camera: { enabled: false },
+		microphone: { enabled: false },
+	});
+	try {
+		await recorder.start();
+		await expect(recorder.stop()).rejects.toThrow("Failed to upload part 1");
+		expect(recorder.phase).toBe("error");
+		expect(tracks[0]?.readyState).toBe("ended");
+		expect(aborts).toBe(1);
+
+		failing = false;
+		await recorder.start();
+		expect(recorder.phase).toBe("recording");
+		expect(tracks).toHaveLength(2);
+		expect(tracks[1]?.readyState).toBe("live");
+
+		const result = await recorder.stop();
+		expect(result.videoId).toBe("test-video-2");
+		expect(uploads).toBe(2);
+		expect(successfulParts).toEqual(["recording bytesfinal recording bytes"]);
+	} finally {
+		recorder.destroy();
+	}
+});
