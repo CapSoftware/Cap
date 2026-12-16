@@ -4,41 +4,41 @@ use ffmpeg::frame;
 // 16.16 BT.709, full range RGB to limited YUV. The luma row sums to 56284
 // (219/255) and each chroma row sums to 0, so a grey pixel stays on the
 // limited-range axis (black 16/128/128, white 235/128/128).
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const Y_R: i32 = 11_966;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const Y_G: i32 = 40_254;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const Y_B: i32 = 4_064;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CB_R: i32 = -6_596;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CB_G: i32 = -22_189;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CB_B: i32 = 28_785;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CR_R: i32 = 28_785;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CR_G: i32 = -26_145;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const CR_B: i32 = -2_640;
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 const ROUND: i32 = 1 << 15;
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelOrder {
     Bgr,
     Rgb,
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 struct Job {
     src: *const u8,
     src_stride: usize,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     width: usize,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     height: usize,
     order: ChannelOrder,
     y: *mut u8,
@@ -52,13 +52,13 @@ struct Job {
     nv12: bool,
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn luma(r: i32, g: i32, b: i32) -> u8 {
     let y = (Y_R * r + Y_G * g + Y_B * b + ROUND) >> 16;
     (16 + y).clamp(16, 235) as u8
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn chroma_from_sum(r_sum: i32, g_sum: i32, b_sum: i32, n: i32) -> (u8, u8) {
     let shift = 16 + n.trailing_zeros();
     let bias = n << 15;
@@ -70,7 +70,7 @@ fn chroma_from_sum(r_sum: i32, g_sum: i32, b_sum: i32, n: i32) -> (u8, u8) {
     )
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn luma_from_sum(r_sum: i32, g_sum: i32, b_sum: i32, n: i32) -> u8 {
     let shift = 16 + n.trailing_zeros();
     let bias = n << 15;
@@ -78,7 +78,7 @@ fn luma_from_sum(r_sum: i32, g_sum: i32, b_sum: i32, n: i32) -> u8 {
     (16 + y).clamp(16, 235) as u8
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 unsafe fn load_rgb(job: &Job, x: usize, y: usize) -> (i32, i32, i32) {
     unsafe {
         let pixel = job.src.add(y * job.src_stride + x * 4);
@@ -92,7 +92,7 @@ unsafe fn load_rgb(job: &Job, x: usize, y: usize) -> (i32, i32, i32) {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 unsafe fn store_chroma(job: &Job, cx: usize, cy: usize, cb: u8, cr: u8) {
     unsafe {
         if job.nv12 {
@@ -107,7 +107,7 @@ unsafe fn store_chroma(job: &Job, cx: usize, cy: usize, cb: u8, cr: u8) {
 }
 
 /// `x0` and `y0` are even. `x1` and `y1` are exclusive.
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 unsafe fn convert_range(job: &Job, x0: usize, x1: usize, y0: usize, y1: usize) {
     unsafe {
         let mut y = y0;
@@ -141,7 +141,7 @@ unsafe fn convert_range(job: &Job, x0: usize, x1: usize, y0: usize, y1: usize) {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 struct BoxJob {
     src: *const u8,
     src_stride: usize,
@@ -162,7 +162,7 @@ struct BoxJob {
 /// `x0` and `y0` are even output coordinates. Each luma sample is the limited
 /// BT.709 conversion of one 2×2 source block (`n = 4`). Each chroma sample is
 /// that conversion of the 4×4 block behind a 2×2 luma quad (`n = 16`).
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 #[inline(never)]
 unsafe fn convert_box2(job: &BoxJob, x0: usize, x1: usize, y0: usize, y1: usize) {
     unsafe {
@@ -202,7 +202,7 @@ unsafe fn convert_box2(job: &BoxJob, x0: usize, x1: usize, y0: usize, y1: usize)
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 #[inline(always)]
 unsafe fn sample_box(job: &BoxJob, ox: usize, oy: usize) -> (i32, i32, i32) {
     unsafe {
@@ -229,41 +229,48 @@ unsafe fn sample_box(job: &BoxJob, ox: usize, oy: usize) -> (i32, i32, i32) {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn execute_box2(job: &BoxJob) {
     #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
-        // plane covers the active rectangle. The scalar tail covers a partial
-        // output row that the 8-wide kernel did not write.
         unsafe { avx2::execute_box(job) };
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::execute_box(job) };
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     unsafe {
         convert_box2(job, 0, job.dst_width, 0, job.dst_height);
     }
 }
 
-fn avx2_runtime() -> bool {
+fn simd_runtime() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         std::arch::is_x86_feature_detected!("avx2")
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         false
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn execute(job: &Job) {
     #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
-        // plane covers the active rectangle.
         unsafe { avx2::execute(job) };
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::execute(job) };
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let _ = job;
 }
 
@@ -301,13 +308,13 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     if !same && !exact_2x {
         return false;
     }
-    #[cfg(any(target_arch = "x86_64", test))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     let order = match src.format() {
         Pixel::BGRA | Pixel::BGRZ => ChannelOrder::Bgr,
         Pixel::RGBA | Pixel::RGBZ => ChannelOrder::Rgb,
         _ => return false,
     };
-    #[cfg(not(any(target_arch = "x86_64", test)))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", test)))]
     if !matches!(
         src.format(),
         Pixel::BGRA | Pixel::BGRZ | Pixel::RGBA | Pixel::RGBZ
@@ -331,7 +338,7 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     if dst_w == 0 || dst_h == 0 {
         return true;
     }
-    if !avx2_runtime() {
+    if !simd_runtime() {
         return false;
     }
     let Some(src_stride) = positive_linesize(src, 0) else {
@@ -370,10 +377,10 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
         }
         (u_stride, v_stride, 0)
     };
-    #[cfg(not(any(target_arch = "x86_64", test)))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", test)))]
     let _ = (u_stride, v_stride, uv_stride, exact_2x);
 
-    #[cfg(any(target_arch = "x86_64", test))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     {
         let src_ptr = src.data(0).as_ptr();
         let y_ptr = dst.data_mut(0).as_mut_ptr();
@@ -410,9 +417,9 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
             execute(&Job {
                 src: src_ptr,
                 src_stride,
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 width: dst_w,
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 height: dst_h,
                 order,
                 y: y_ptr,
@@ -852,6 +859,363 @@ mod avx2 {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use std::arch::aarch64::*;
+
+    use super::{
+        BoxJob, CB_B, CB_G, CB_R, CR_B, CR_G, CR_R, ChannelOrder, Job, ROUND, Y_B, Y_G, Y_R,
+        convert_box2, convert_range,
+    };
+
+    struct Coeffs {
+        y_r: uint16x4_t,
+        y_g: uint16x4_t,
+        y_b: uint16x4_t,
+        cb_r: int16x4_t,
+        cb_g: int16x4_t,
+        cb_b: int16x4_t,
+        cr_r: int16x4_t,
+        cr_g: int16x4_t,
+        cr_b: int16x4_t,
+        y1_bias: uint32x4_t,
+        y4_bias: uint32x4_t,
+        c4_bias: int32x4_t,
+        c16_bias: int32x4_t,
+    }
+
+    impl Coeffs {
+        #[inline(always)]
+        unsafe fn new() -> Self {
+            unsafe {
+                Self {
+                    y_r: vdup_n_u16(Y_R as u16),
+                    y_g: vdup_n_u16(Y_G as u16),
+                    y_b: vdup_n_u16(Y_B as u16),
+                    cb_r: vdup_n_s16(CB_R as i16),
+                    cb_g: vdup_n_s16(CB_G as i16),
+                    cb_b: vdup_n_s16(CB_B as i16),
+                    cr_r: vdup_n_s16(CR_R as i16),
+                    cr_g: vdup_n_s16(CR_G as i16),
+                    cr_b: vdup_n_s16(CR_B as i16),
+                    y1_bias: vdupq_n_u32(((16 << 16) + ROUND) as u32),
+                    y4_bias: vdupq_n_u32(((16 << 18) + (4 * ROUND)) as u32),
+                    c4_bias: vdupq_n_s32((128 << 18) + (4 * ROUND)),
+                    c16_bias: vdupq_n_s32((128 << 20) + (16 * ROUND)),
+                }
+            }
+        }
+    }
+
+    pub(super) unsafe fn execute(job: &Job) {
+        unsafe {
+            match (job.order, job.nv12) {
+                (ChannelOrder::Bgr, false) => convert::<true, false>(job),
+                (ChannelOrder::Bgr, true) => convert::<true, true>(job),
+                (ChannelOrder::Rgb, false) => convert::<false, false>(job),
+                (ChannelOrder::Rgb, true) => convert::<false, true>(job),
+            }
+        }
+    }
+
+    pub(super) unsafe fn execute_box(job: &BoxJob) {
+        unsafe {
+            match (job.order, job.nv12) {
+                (ChannelOrder::Bgr, false) => convert_box::<true, false>(job),
+                (ChannelOrder::Bgr, true) => convert_box::<true, true>(job),
+                (ChannelOrder::Rgb, false) => convert_box::<false, false>(job),
+                (ChannelOrder::Rgb, true) => convert_box::<false, true>(job),
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_rgb16<const BGR: bool>(ptr: *const u8) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
+        let px = unsafe { vld4q_u8(ptr) };
+        if BGR {
+            (px.2, px.1, px.0)
+        } else {
+            (px.0, px.1, px.2)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn luma4_u16(r: uint16x4_t, g: uint16x4_t, b: uint16x4_t, c: &Coeffs) -> uint16x4_t {
+        unsafe {
+            let acc = vmlal_u16(c.y1_bias, r, c.y_r);
+            let acc = vmlal_u16(acc, g, c.y_g);
+            let acc = vmlal_u16(acc, b, c.y_b);
+            vshrn_n_u32::<16>(acc)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn luma16_u8(r: uint8x16_t, g: uint8x16_t, b: uint8x16_t, c: &Coeffs) -> uint8x16_t {
+        unsafe {
+            let r_lo = vmovl_u8(vget_low_u8(r));
+            let g_lo = vmovl_u8(vget_low_u8(g));
+            let b_lo = vmovl_u8(vget_low_u8(b));
+            let y0 = luma4_u16(
+                vget_low_u16(r_lo),
+                vget_low_u16(g_lo),
+                vget_low_u16(b_lo),
+                c,
+            );
+            let y1 = luma4_u16(
+                vget_high_u16(r_lo),
+                vget_high_u16(g_lo),
+                vget_high_u16(b_lo),
+                c,
+            );
+            let y_lo = vmovn_u16(vcombine_u16(y0, y1));
+
+            let r_hi = vmovl_high_u8(r);
+            let g_hi = vmovl_high_u8(g);
+            let b_hi = vmovl_high_u8(b);
+            let y2 = luma4_u16(
+                vget_low_u16(r_hi),
+                vget_low_u16(g_hi),
+                vget_low_u16(b_hi),
+                c,
+            );
+            let y3 = luma4_u16(
+                vget_high_u16(r_hi),
+                vget_high_u16(g_hi),
+                vget_high_u16(b_hi),
+                c,
+            );
+            let y_hi = vmovn_u16(vcombine_u16(y2, y3));
+
+            vcombine_u8(y_lo, y_hi)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn chroma4_from_sum(
+        r: int16x4_t,
+        g: int16x4_t,
+        b: int16x4_t,
+        bias: int32x4_t,
+        cr_r: int16x4_t,
+        cr_g: int16x4_t,
+        cr_b: int16x4_t,
+    ) -> int32x4_t {
+        unsafe {
+            let acc = vmlal_s16(bias, r, cr_r);
+            let acc = vmlal_s16(acc, g, cr_g);
+            vmlal_s16(acc, b, cr_b)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn chroma8_u8(
+        r_sum: uint16x8_t,
+        g_sum: uint16x8_t,
+        b_sum: uint16x8_t,
+        c: &Coeffs,
+    ) -> (uint8x8_t, uint8x8_t) {
+        unsafe {
+            let r_s = vreinterpretq_s16_u16(r_sum);
+            let g_s = vreinterpretq_s16_u16(g_sum);
+            let b_s = vreinterpretq_s16_u16(b_sum);
+
+            let cb_lo = vshrq_n_s32::<18>(chroma4_from_sum(
+                vget_low_s16(r_s),
+                vget_low_s16(g_s),
+                vget_low_s16(b_s),
+                c.c4_bias,
+                c.cb_r,
+                c.cb_g,
+                c.cb_b,
+            ));
+            let cb_hi = vshrq_n_s32::<18>(chroma4_from_sum(
+                vget_high_s16(r_s),
+                vget_high_s16(g_s),
+                vget_high_s16(b_s),
+                c.c4_bias,
+                c.cb_r,
+                c.cb_g,
+                c.cb_b,
+            ));
+            let cb = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(
+                vmovn_s32(cb_lo),
+                vmovn_s32(cb_hi),
+            )));
+
+            let cr_lo = vshrq_n_s32::<18>(chroma4_from_sum(
+                vget_low_s16(r_s),
+                vget_low_s16(g_s),
+                vget_low_s16(b_s),
+                c.c4_bias,
+                c.cr_r,
+                c.cr_g,
+                c.cr_b,
+            ));
+            let cr_hi = vshrq_n_s32::<18>(chroma4_from_sum(
+                vget_high_s16(r_s),
+                vget_high_s16(g_s),
+                vget_high_s16(b_s),
+                c.c4_bias,
+                c.cr_r,
+                c.cr_g,
+                c.cr_b,
+            ));
+            let cr = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(
+                vmovn_s32(cr_lo),
+                vmovn_s32(cr_hi),
+            )));
+
+            (cb, cr)
+        }
+    }
+
+    unsafe fn convert<const BGR: bool, const NV12: bool>(job: &Job) {
+        unsafe {
+            let c = Coeffs::new();
+            let vec_height = job.height & !1;
+            let vec_width = job.width & !15;
+            let mut top = 0;
+            while top < vec_height {
+                let src0 = job.src.add(top * job.src_stride);
+                let src1 = job.src.add((top + 1) * job.src_stride);
+                let y0 = job.y.add(top * job.y_stride);
+                let y1 = job.y.add((top + 1) * job.y_stride);
+                let cy = top / 2;
+                let mut x = 0;
+                while x < vec_width {
+                    let (r0, g0, b0) = load_rgb16::<BGR>(src0.add(x * 4));
+                    vst1q_u8(y0.add(x), luma16_u8(r0, g0, b0, &c));
+
+                    let (r1, g1, b1) = load_rgb16::<BGR>(src1.add(x * 4));
+                    vst1q_u8(y1.add(x), luma16_u8(r1, g1, b1, &c));
+
+                    let r_sum = vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1));
+                    let g_sum = vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1));
+                    let b_sum = vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1));
+                    let (cb, cr) = chroma8_u8(r_sum, g_sum, b_sum, &c);
+
+                    if NV12 {
+                        vst2_u8(job.uv.add(cy * job.uv_stride + x), uint8x8x2_t(cb, cr));
+                    } else {
+                        let cx = x / 2;
+                        vst1_u8(job.u.add(cy * job.u_stride + cx), cb);
+                        vst1_u8(job.v.add(cy * job.v_stride + cx), cr);
+                    }
+                    x += 16;
+                }
+                if vec_width < job.width {
+                    convert_range(job, vec_width, job.width, top, top + 2);
+                }
+                top += 2;
+            }
+            if vec_height < job.height {
+                convert_range(job, 0, job.width, vec_height, job.height);
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn box_row_sums<const BGR: bool>(
+        row0: *const u8,
+        row1: *const u8,
+    ) -> (uint16x8_t, uint16x8_t, uint16x8_t) {
+        unsafe {
+            let (r0, g0, b0) = load_rgb16::<BGR>(row0);
+            let (r1, g1, b1) = load_rgb16::<BGR>(row1);
+            (
+                vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1)),
+                vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1)),
+                vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)),
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn luma4_box(r: uint16x4_t, g: uint16x4_t, b: uint16x4_t, c: &Coeffs) -> uint16x4_t {
+        unsafe {
+            let acc = vmlal_u16(c.y4_bias, r, c.y_r);
+            let acc = vmlal_u16(acc, g, c.y_g);
+            let acc = vmlal_u16(acc, b, c.y_b);
+            vmovn_u32(vshrq_n_u32::<18>(acc))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn luma8_box(r: uint16x8_t, g: uint16x8_t, b: uint16x8_t, c: &Coeffs) -> uint8x8_t {
+        unsafe {
+            let lo = luma4_box(vget_low_u16(r), vget_low_u16(g), vget_low_u16(b), c);
+            let hi = luma4_box(vget_high_u16(r), vget_high_u16(g), vget_high_u16(b), c);
+            vmovn_u16(vcombine_u16(lo, hi))
+        }
+    }
+
+    unsafe fn convert_box<const BGR: bool, const NV12: bool>(job: &BoxJob) {
+        unsafe {
+            let c = Coeffs::new();
+            let vec_width = job.dst_width & !7;
+            let mut y = 0;
+            while y + 1 < job.dst_height {
+                let s0 = job.src.add((y * 2) * job.src_stride);
+                let s1 = job.src.add((y * 2 + 1) * job.src_stride);
+                let s2 = job.src.add((y * 2 + 2) * job.src_stride);
+                let s3 = job.src.add((y * 2 + 3) * job.src_stride);
+                let y0 = job.y.add(y * job.y_stride);
+                let y1 = job.y.add((y + 1) * job.y_stride);
+                let cy = y / 2;
+                let mut x = 0;
+                while x < vec_width {
+                    let src_off = x * 8;
+                    let (r_top, g_top, b_top) =
+                        box_row_sums::<BGR>(s0.add(src_off), s1.add(src_off));
+                    vst1_u8(y0.add(x), luma8_box(r_top, g_top, b_top, &c));
+
+                    let (r_bot, g_bot, b_bot) =
+                        box_row_sums::<BGR>(s2.add(src_off), s3.add(src_off));
+                    vst1_u8(y1.add(x), luma8_box(r_bot, g_bot, b_bot, &c));
+
+                    let r16 = vreinterpret_s16_u16(vmovn_u32(vpaddlq_u16(vaddq_u16(r_top, r_bot))));
+                    let g16 = vreinterpret_s16_u16(vmovn_u32(vpaddlq_u16(vaddq_u16(g_top, g_bot))));
+                    let b16 = vreinterpret_s16_u16(vmovn_u32(vpaddlq_u16(vaddq_u16(b_top, b_bot))));
+
+                    let cb32 = vshrq_n_s32::<20>(chroma4_from_sum(
+                        r16, g16, b16, c.c16_bias, c.cb_r, c.cb_g, c.cb_b,
+                    ));
+                    let cr32 = vshrq_n_s32::<20>(chroma4_from_sum(
+                        r16, g16, b16, c.c16_bias, c.cr_r, c.cr_g, c.cr_b,
+                    ));
+                    let cb16 = vmovn_s32(cb32);
+                    let cr16 = vmovn_s32(cr32);
+                    let cb_u8 = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(cb16, cb16)));
+                    let cr_u8 = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(cr16, cr16)));
+
+                    if NV12 {
+                        vst1_u8(job.uv.add(cy * job.uv_stride + x), vzip1_u8(cb_u8, cr_u8));
+                    } else {
+                        let cx = x / 2;
+                        let u4 = vget_lane_u32::<0>(vreinterpret_u32_u8(cb_u8)).to_ne_bytes();
+                        let v4 = vget_lane_u32::<0>(vreinterpret_u32_u8(cr_u8)).to_ne_bytes();
+                        std::ptr::copy_nonoverlapping(
+                            u4.as_ptr(),
+                            job.u.add(cy * job.u_stride + cx),
+                            4,
+                        );
+                        std::ptr::copy_nonoverlapping(
+                            v4.as_ptr(),
+                            job.v.add(cy * job.v_stride + cx),
+                            4,
+                        );
+                    }
+                    x += 8;
+                }
+                if vec_width < job.dst_width {
+                    convert_box2(job, vec_width, job.dst_width, y, y + 2);
+                }
+                y += 2;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,9 +1275,9 @@ mod tests {
         let job = Job {
             src: src.data.as_ptr(),
             src_stride: src.stride,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             width,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             height,
             order,
             y: y_plane.data.as_mut_ptr(),
@@ -933,7 +1297,11 @@ mod tests {
                 unsafe {
                     avx2::execute(&job);
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    neon::execute(&job);
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 let _ = job;
             }
         }
@@ -947,7 +1315,7 @@ mod tests {
     }
 
     fn avx2_ready() -> bool {
-        avx2_runtime()
+        simd_runtime()
     }
 
     #[test]
@@ -1468,7 +1836,11 @@ mod tests {
                 unsafe {
                     avx2::execute_box(&job);
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    neon::execute_box(&job);
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 let _ = job;
             }
         }
@@ -1866,7 +2238,7 @@ mod tests {
             })
             .unwrap_or_else(|| "unknown".into());
         println!("cpu: {model}");
-        println!("avx2: {}", avx2_ready());
+        println!("simd: {}", avx2_ready());
         println!("warmup excluded from n; median is the middle sorted sample");
         for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
             bench_conversion(width, height);
@@ -2023,7 +2395,7 @@ mod tests {
     #[ignore = "release timing bench, run with --ignored --nocapture"]
     fn bench_bgrz_box2_4k_to_1080() {
         ffmpeg::init().unwrap();
-        assert!(avx2_ready(), "exact 2x bench requires avx2");
+        assert!(avx2_ready(), "exact 2x bench requires SIMD");
         let model = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .and_then(|text| {
@@ -2038,7 +2410,7 @@ mod tests {
             .unwrap_or(0);
         println!("cpu: {model}");
         println!("logical_cpus: {cpus}");
-        println!("avx2: true");
+        println!("simd: true");
         println!("debug_assertions: {}", cfg!(debug_assertions));
         println!("warmup excluded from n; median is the middle sorted sample");
         println!("formula: exact 2x box, luma n=4 shift 18, chroma n=16 shift 20, BT.709 limited");
