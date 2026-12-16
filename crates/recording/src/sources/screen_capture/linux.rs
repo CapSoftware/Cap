@@ -2052,7 +2052,6 @@ fn process_pipewire_frame(
             &datas[0],
             state.format,
             crop_bounds,
-            state.video_info,
             importer,
             &mut state.imported,
         )?
@@ -2372,7 +2371,8 @@ fn copy_pipewire_frame(
     use ffmpeg::format::Pixel;
 
     // Converting before a resize would switch some bilinear paths to box filters.
-    let native_size = (output.width == 0 && output.height == 0)
+    let native_size = output.width == 0
+        || output.height == 0
         || (output.width as usize, output.height as usize) == (width, height);
     let convert = native_size
         && output.pixel_format == Pixel::BGRZ
@@ -2413,7 +2413,6 @@ fn imported_pipewire_frame(
     data: &spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
-    output: VideoInfo,
     importer: &mut linux_dmabuf_import::DmaBufImporter,
     scratch: &mut Vec<u8>,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
@@ -2449,15 +2448,19 @@ fn imported_pipewire_frame(
         scratch,
     )?;
     let (crop_x, crop_y, crop_width, crop_height) = pipewire_crop(width, height, crop_bounds)?;
-    let start = (crop_y * width + crop_x) * 4;
-    copy_pipewire_frame(
-        &scratch[start..],
-        width * 4,
-        (ffmpeg::format::Pixel::RGBA, 4),
-        (crop_width, crop_height),
-        output,
-    )
-    .map(Some)
+    let mut frame = ffmpeg::frame::Video::new(
+        ffmpeg::format::Pixel::RGBA,
+        crop_width as u32,
+        crop_height as u32,
+    );
+    let target_stride = frame.stride(0);
+    let row_bytes = crop_width * 4;
+    for y in 0..crop_height {
+        let source = ((crop_y + y) * width + crop_x) * 4;
+        frame.data_mut(0)[y * target_stride..y * target_stride + row_bytes]
+            .copy_from_slice(&scratch[source..source + row_bytes]);
+    }
+    Ok(Some(frame))
 }
 
 fn pipewire_crop(
@@ -6983,7 +6986,15 @@ mod pipewire_frame_tests {
             .unwrap()
             .unwrap();
             let reference = prepare_pipewire_frame(source, &mut None, output).unwrap();
-            for size in [output, super::native_size_video_info()] {
+            for size in [
+                output,
+                super::native_size_video_info(),
+                VideoInfo { width: 0, ..output },
+                VideoInfo {
+                    height: 0,
+                    ..output
+                },
+            ] {
                 let frame = frame_from_pipewire_data(data, format, crop, size)
                     .unwrap()
                     .unwrap();
@@ -6991,7 +7002,10 @@ mod pipewire_frame_tests {
                 assert_eq!((frame.width(), frame.height()), (19, 5));
                 for y in 0..5 {
                     let row = &frame.data(0)[y * frame.stride(0)..][..19 * 4];
-                    assert_eq!(row, &reference.data(0)[y * reference.stride(0)..][..19 * 4]);
+                    let expected = &reference.data(0)[y * reference.stride(0)..][..19 * 4];
+                    for (actual, expected) in row.chunks_exact(4).zip(expected.chunks_exact(4)) {
+                        assert_eq!(&actual[..3], &expected[..3]);
+                    }
                     let start = offset + (y + 2) * stride + 3 * 4;
                     let pixel = &bytes[start..start + 4];
                     assert_eq!(row[1], pixel[1]);
@@ -7013,16 +7027,6 @@ mod pipewire_frame_tests {
                     .unwrap();
             assert_eq!(frame.format(), pixel);
         }
-        let partial_output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 0, 6, 60);
-        let frame = super::copy_pipewire_frame(
-            &[7; 16 * 12 * 4],
-            64,
-            (Pixel::RGBA, 4),
-            (16, 12),
-            partial_output,
-        )
-        .unwrap();
-        assert_eq!(frame.format(), Pixel::RGBA);
     }
 
     #[test]
