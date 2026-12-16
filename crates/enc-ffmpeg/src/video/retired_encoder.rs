@@ -14,7 +14,8 @@ use std::{
 use ffmpeg::codec::encoder;
 use tracing::info;
 
-use crate::video::{HwUpload, hardware_crash::HardwareEncoderSession};
+use crate::video::{HwUpload, d3d11_hw::D3D11HwFrames, hardware_crash::HardwareEncoderSession};
+use std::sync::Arc;
 
 const THREAD_NAME: &str = "cap-retired-encoder";
 
@@ -37,6 +38,7 @@ pub(crate) struct RetiredEncoder {
     pub(crate) encoder: encoder::Video,
     pub(crate) hardware_session: Option<HardwareEncoderSession>,
     pub(crate) hw_upload: HwUpload,
+    pub(crate) d3d11_hw: Option<Arc<D3D11HwFrames>>,
     #[cfg(test)]
     pub(crate) hold: Option<&'static DropHold>,
 }
@@ -49,6 +51,7 @@ impl RetiredEncoder {
             encoder,
             hardware_session,
             hw_upload,
+            d3d11_hw,
             #[cfg(test)]
             hold,
         } = self;
@@ -58,7 +61,10 @@ impl RetiredEncoder {
         if let Some(hold) = hold {
             hold.block();
         }
-        drop((encoder, hardware_session, hw_upload));
+        drop(encoder);
+        drop(hardware_session);
+        let _ = hw_upload;
+        drop(d3d11_hw);
         PENDING.fetch_sub(1, Ordering::SeqCst);
         info!(
             encoder = %codec,

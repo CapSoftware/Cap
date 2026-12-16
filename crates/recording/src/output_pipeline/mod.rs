@@ -60,6 +60,9 @@ mod win_segmented_camera;
 pub use win_segmented_camera::*;
 
 #[cfg(windows)]
+mod win_d3d11_nv12;
+
+#[cfg(windows)]
 mod win_fragmented_m4s;
 #[cfg(windows)]
 pub use win_fragmented_m4s::*;
