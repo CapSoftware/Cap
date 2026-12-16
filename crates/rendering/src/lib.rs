@@ -1079,7 +1079,11 @@ impl RecordingSegmentDecoders {
             let camera_frame = camera.transpose()?.flatten();
             let screen = screen?;
 
-            if screen.is_none() && !matches!(fetch, FrameFetch::PlaybackInitial | FrameFetch::Still)
+            if screen.is_none()
+                && !matches!(
+                    fetch,
+                    FrameFetch::PlaybackInitial | FrameFetch::Still | FrameFetch::Prefetch
+                )
             {
                 tracing::warn!(segment_time, "screen decoder returned no frame");
             }

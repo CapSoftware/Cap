@@ -1119,7 +1119,8 @@ enum FrameDeadline {
     /// Offline export: a missed deadline keeps waiting for the same reply.
     Wait,
     /// A read ahead of the frame on screen: the next grid index or an editor
-    /// prefetch. Like `Drop`, but it does not move the playhead.
+    /// prefetch. Like `Drop`, but it does not move the playhead, and it is
+    /// declined when its frame would be the next one evicted.
     Lookahead,
     Clip {
         end: f64,
@@ -1487,6 +1488,9 @@ impl AsyncVideoDecoderHandle {
                     return Ok(None);
                 }
                 Ok(FrameReply::TimedOut) => ("AVAssetReader stopped answering", Ok(None)),
+                Ok(FrameReply::NoFrame) if deadline == FrameDeadline::Lookahead => {
+                    return Ok(None);
+                }
                 Ok(FrameReply::NoFrame) => ("AVAssetReader returned no frame", Ok(None)),
                 Err(error) => ("AVAssetReader stalled", Err(error)),
             };
