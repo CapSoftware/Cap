@@ -229,6 +229,79 @@ impl Editor {
         block.origin = Origin::Author;
     }
 
+    fn replace_ranges_in_block(
+        block: &Block,
+        ranges: &[Range<usize>],
+        replacement: &str,
+        origin: Origin,
+    ) -> Block {
+        let removed_bytes: usize = ranges.iter().map(|r| r.end - r.start).sum();
+        let inserted_bytes = ranges.len() * replacement.len();
+        let mut new_text = String::with_capacity(block.text.len() - removed_bytes + inserted_bytes);
+        let mut cursor = 0;
+        for range in ranges {
+            new_text.push_str(&block.text[cursor..range.start]);
+            new_text.push_str(replacement);
+            cursor = range.end;
+        }
+        new_text.push_str(&block.text[cursor..]);
+
+        let spans = if !block.kind.takes_marks() || block.spans.is_empty() {
+            Vec::new()
+        } else {
+            let repl_len = replacement.len() as isize;
+            let mut prefix_deltas = Vec::with_capacity(ranges.len() + 1);
+            let mut delta = 0isize;
+            prefix_deltas.push(0);
+            for range in ranges {
+                delta += repl_len - (range.end - range.start) as isize;
+                prefix_deltas.push(delta);
+            }
+
+            let map_start = |pos: usize| -> usize {
+                let i = ranges.partition_point(|r| r.end <= pos);
+                if i < ranges.len() && ranges[i].start < pos {
+                    (ranges[i].end as isize + prefix_deltas[i + 1]) as usize
+                } else {
+                    (pos as isize + prefix_deltas[i]) as usize
+                }
+            };
+            let map_end = |pos: usize| -> usize {
+                let i = ranges.partition_point(|r| r.end < pos);
+                if i < ranges.len() && ranges[i].start < pos {
+                    (ranges[i].end as isize + prefix_deltas[i + 1]) as usize
+                } else {
+                    (pos as isize + prefix_deltas[i]) as usize
+                }
+            };
+
+            let mut spans = Vec::with_capacity(block.spans.len());
+            for span in &block.spans {
+                let start = map_start(span.range.start);
+                let end = map_end(span.range.end);
+                if start < end {
+                    spans.push(crate::model::Span {
+                        range: start..end,
+                        mark: span.mark.clone(),
+                    });
+                }
+            }
+            crate::spans::normalize_spans(&new_text, &mut spans);
+            spans
+        };
+
+        Block {
+            id: block.id,
+            kind: block.kind.clone(),
+            indent: block.indent,
+            text: new_text,
+            spans,
+            origin,
+            start: block.start,
+            attrs: block.attrs.clone(),
+        }
+    }
+
     pub fn replace_match(&mut self, found: &Match, replacement: &str) -> Change {
         if !self.valid_match(found) || self.block(found.block).kind.is_rule() {
             return Change::default();
@@ -269,14 +342,9 @@ impl Editor {
         }
         self.begin();
         for (index, ranges) in hits {
-            let mut block = self.block(index).clone();
-            for range in ranges.into_iter().rev() {
-                let marks = block.marks_at(range.start);
-                let start = range.start;
-                block.delete_text(range);
-                block.insert_text_at(start, &to, &marks);
-            }
-            self.replace_block(index, block);
+            let block = self.block(index);
+            let updated = Self::replace_ranges_in_block(block, &ranges, &to, block.origin);
+            self.replace_block(index, updated);
         }
         self.selection = self.clamp_selection(self.selection);
         self.commit(false, false)
@@ -289,15 +357,24 @@ impl Editor {
         }
         let replacement = normalize_newlines(replacement);
         self.begin();
-        let mut index = found.len();
-        while index > 0 {
-            let block_index = found[index - 1].block;
-            let mut block = self.block(block_index).clone();
-            while index > 0 && found[index - 1].block == block_index {
-                Self::replace_in_block(&mut block, found[index - 1].range.clone(), &replacement);
-                index -= 1;
+        let mut end = found.len();
+        let mut ranges = Vec::new();
+        while end > 0 {
+            let block_index = found[end - 1].block;
+            let mut start = end - 1;
+            while start > 0 && found[start - 1].block == block_index {
+                start -= 1;
             }
-            self.replace_block(block_index, block);
+            ranges.clear();
+            ranges.extend(found[start..end].iter().map(|m| m.range.clone()));
+            let updated = Self::replace_ranges_in_block(
+                self.block(block_index),
+                &ranges,
+                &replacement,
+                Origin::Author,
+            );
+            self.replace_block(block_index, updated);
+            end = start;
         }
         self.selection = self.clamp_selection(self.selection);
         self.commit(false, false)
@@ -308,9 +385,11 @@ impl Editor {
 /// or number on either side.
 pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    if token.is_empty() {
+    let Some(first) = token.chars().next() else {
         return out;
-    }
+    };
+    let last = token.chars().next_back();
+    let step = first.len_utf8();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
@@ -322,11 +401,11 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
             (Some(e), Some(i)) => !(word(e) && word(i)),
             _ => true,
         };
-        if edge_ok(before, token.chars().next()) && edge_ok(after, token.chars().next_back()) {
+        if edge_ok(before, Some(first)) && edge_ok(after, last) {
             out.push(start..end);
             from = end;
         } else {
-            from = start + token.chars().next().map_or(1, char::len_utf8);
+            from = start + step;
         }
     }
     out
@@ -377,5 +456,111 @@ mod rename_tests {
         );
         assert!(crate::token_ranges("Banana", "Ana").is_empty());
         assert_eq!(crate::token_ranges("(Person 1)", "Person 1"), vec![1..9]);
+    }
+
+    #[test]
+    fn batch_replace_matches_sequential_reverse_replace_across_random_spans() {
+        use crate::{Block, BlockId, Editor, Mark, Origin, Span};
+
+        let mut seed = 0x5EED_CAFE_1234_5678u64;
+        let mut next = || -> usize {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as usize
+        };
+
+        let marks = [
+            Mark::Bold,
+            Mark::Italic,
+            Mark::Code,
+            Mark::Link {
+                url: "https://a.example".to_string(),
+            },
+            Mark::Link {
+                url: "https://b.example".to_string(),
+            },
+            Mark::Mention {
+                id: "u1".to_string(),
+            },
+        ];
+        let replacements = ["", "X", "Kristen", "long-replacement-value"];
+
+        for case in 0..400 {
+            let len = 12 + (next() % 40);
+            let text: String = (0..len)
+                .map(|_| (b'a' + (next() % 6) as u8) as char)
+                .collect();
+
+            let span_count = next() % 14;
+            let mut spans = Vec::with_capacity(span_count);
+            for _ in 0..span_count {
+                let a = next() % len;
+                let b = a + 1 + (next() % (len - a));
+                spans.push(Span {
+                    range: a..b,
+                    mark: marks[next() % marks.len()].clone(),
+                });
+            }
+            let block = Block::paragraph(BlockId(1), text).with_spans(spans);
+
+            let mut ranges = Vec::new();
+            let mut pos = next() % 3;
+            while pos < len {
+                let end = (pos + 1 + (next() % 5)).min(len);
+                ranges.push(pos..end);
+                // Include adjacent matches (gap == 0) as well as spaced matches.
+                pos = end + (next() % 4);
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            let replacement = replacements[case % replacements.len()];
+
+            let mut expected = block.clone();
+            for range in ranges.iter().rev() {
+                let active = expected.marks_at(range.start);
+                let start = range.start;
+                expected.delete_text(range.clone());
+                expected.insert_text_at(start, replacement, &active);
+            }
+            expected.origin = Origin::Author;
+
+            let actual =
+                Editor::replace_ranges_in_block(&block, &ranges, replacement, Origin::Author);
+            assert_eq!(
+                actual, expected,
+                "case {case} ranges={ranges:?} repl={replacement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_all_with_empty_and_overlapping_links_matches_semantics() {
+        use crate::{Block, BlockId, Document, Editor, Mark, Span};
+
+        let text = "foo bar foo baz foo";
+        let block = Block::paragraph(BlockId(1), text).with_spans(vec![
+            Span {
+                range: 0..10,
+                mark: Mark::Link {
+                    url: "https://one.example".to_string(),
+                },
+            },
+            Span {
+                range: 10..19,
+                mark: Mark::Link {
+                    url: "https://two.example".to_string(),
+                },
+            },
+            Span {
+                range: 4..15,
+                mark: Mark::Bold,
+            },
+        ]);
+        let mut editor = Editor::new(Document::from_blocks(vec![block]));
+        let change = editor.replace_all("foo", true, "");
+        assert!(change.changed());
+        assert_eq!(editor.document().blocks[0].text, " bar  baz ");
+        editor.undo();
+        assert_eq!(editor.document().blocks[0].text, text);
     }
 }

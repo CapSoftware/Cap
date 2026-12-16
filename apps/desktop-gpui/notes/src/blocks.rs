@@ -272,56 +272,90 @@ impl Editor {
     }
 
     fn shift_code_lines(&mut self, start: Pos, end: Pos, deeper: bool) -> Change {
-        let block = self.block(start.block).clone();
+        let block = self.block(start.block);
         let first_line = block.text[..start.offset].rfind('\n').map_or(0, |i| i + 1);
         let mut line_starts: Vec<usize> = vec![first_line];
-        for (i, c) in block.text[first_line..end.offset].char_indices() {
-            if c == '\n' {
+        for (i, b) in block.text.as_bytes()[first_line..end.offset]
+            .iter()
+            .enumerate()
+        {
+            if *b == b'\n' {
                 line_starts.push(first_line + i + 1);
             }
         }
-        let mut text = block.text.clone();
-        let mut deltas: Vec<(usize, isize)> = Vec::new();
-        for &line in line_starts.iter().rev() {
-            if deeper {
-                text.insert(line, '\t');
-                deltas.push((line, 1));
-            } else {
-                let rest = &text[line..];
-                let remove = if rest.starts_with('\t') {
-                    1
-                } else {
-                    rest.bytes().take(4).take_while(|b| *b == b' ').count()
-                };
-                if remove > 0 {
-                    text.replace_range(line..line + remove, "");
-                    deltas.push((line, -(remove as isize)));
+
+        let src = block.text.as_str();
+        let anchor_offset = self.selection.anchor.offset;
+        let head_offset = self.selection.head.offset;
+        let mut new_anchor = anchor_offset as isize;
+        let mut new_head = head_offset as isize;
+
+        let new_text = if deeper {
+            let mut out = String::with_capacity(src.len() + line_starts.len());
+            let mut cursor = 0;
+            for &line in &line_starts {
+                out.push_str(&src[cursor..line]);
+                out.push('\t');
+                cursor = line;
+                if line <= anchor_offset {
+                    new_anchor += 1;
+                }
+                if line <= head_offset {
+                    new_head += 1;
                 }
             }
-        }
-        if deltas.is_empty() {
-            return self.commit_noop();
-        }
-        let map = |pos: Pos| {
-            let p = pos.offset;
-            let mut offset = p as isize;
-            for &(line, delta) in &deltas {
-                if delta > 0 && line <= p {
-                    offset += delta;
-                } else if delta < 0 {
-                    let removed = delta.unsigned_abs();
-                    if p >= line + removed {
-                        offset += delta;
-                    } else if p > line {
-                        offset -= (p - line) as isize;
+            out.push_str(&src[cursor..]);
+            out
+        } else {
+            let indent_remove = |line: usize| -> usize {
+                let rest = &src.as_bytes()[line..];
+                if rest.first() == Some(&b'\t') {
+                    1
+                } else {
+                    rest.iter().take(4).take_while(|b| **b == b' ').count()
+                }
+            };
+            let total_removed: usize = line_starts.iter().map(|&line| indent_remove(line)).sum();
+            if total_removed == 0 {
+                return self.commit_noop();
+            }
+            let mut out = String::with_capacity(src.len() - total_removed);
+            let mut cursor = 0;
+            for &line in &line_starts {
+                out.push_str(&src[cursor..line]);
+                let remove = indent_remove(line);
+                cursor = line + remove;
+                if remove > 0 {
+                    if anchor_offset >= line + remove {
+                        new_anchor -= remove as isize;
+                    } else if anchor_offset > line {
+                        new_anchor -= (anchor_offset - line) as isize;
+                    }
+                    if head_offset >= line + remove {
+                        new_head -= remove as isize;
+                    } else if head_offset > line {
+                        new_head -= (head_offset - line) as isize;
                     }
                 }
             }
-            Pos::new(pos.block, offset.max(0) as usize)
+            out.push_str(&src[cursor..]);
+            out
         };
-        let selection = Selection::new(map(self.selection.anchor), map(self.selection.head));
-        let mut updated = block;
-        updated.text = text;
+
+        let selection = Selection::new(
+            Pos::new(self.selection.anchor.block, new_anchor.max(0) as usize),
+            Pos::new(self.selection.head.block, new_head.max(0) as usize),
+        );
+        let updated = Block {
+            id: block.id,
+            kind: block.kind.clone(),
+            indent: block.indent,
+            text: new_text,
+            spans: block.spans.clone(),
+            origin: block.origin,
+            start: block.start,
+            attrs: block.attrs.clone(),
+        };
         self.replace_range_keeping_selection(start.block..start.block + 1, vec![updated], selection)
     }
 
@@ -387,5 +421,65 @@ impl Editor {
         self.splice(range.start..range.end + 1, blocks);
         self.selection = Selection::new(shift(selection.anchor), shift(selection.head));
         self.commit(false, false)
+    }
+}
+
+#[cfg(test)]
+mod code_indent_tests {
+    use crate::{Block, BlockId, BlockKind, Document, Editor, Pos, Selection};
+
+    fn code_editor(text: &str) -> Editor {
+        Editor::new(Document::from_blocks(vec![Block::new(
+            BlockId(1),
+            BlockKind::Code {
+                language: "rust".to_string(),
+            },
+            text,
+        )]))
+    }
+
+    #[test]
+    fn multiline_code_indent_and_outdent_preserve_selection_and_mixed_whitespace() {
+        let mut ed = code_editor("alpha\n    beta\n  gamma\n\tdelta\nepsilon");
+        // Reversed selection spanning lines 2..=4 (starting mid-indent on line 2).
+        ed.set_selection(Selection::new(Pos::new(0, 25), Pos::new(0, 8)));
+
+        let change = ed.indent();
+        assert!(change.changed());
+        assert_eq!(
+            ed.document().blocks[0].text,
+            "alpha\n\t    beta\n\t  gamma\n\t\tdelta\nepsilon"
+        );
+        assert_eq!(
+            ed.selection(),
+            Selection::new(Pos::new(0, 28), Pos::new(0, 9))
+        );
+
+        let change = ed.outdent();
+        assert!(change.changed());
+        assert_eq!(
+            ed.document().blocks[0].text,
+            "alpha\n    beta\n  gamma\n\tdelta\nepsilon"
+        );
+        assert_eq!(
+            ed.selection(),
+            Selection::new(Pos::new(0, 25), Pos::new(0, 8))
+        );
+
+        // Second outdent strips 4 spaces, 2 spaces, and 1 tab; anchor mid-4-spaces clamps to line start.
+        let change = ed.outdent();
+        assert!(change.changed());
+        assert_eq!(
+            ed.document().blocks[0].text,
+            "alpha\nbeta\ngamma\ndelta\nepsilon"
+        );
+        assert_eq!(
+            ed.selection(),
+            Selection::new(Pos::new(0, 18), Pos::new(0, 6))
+        );
+
+        // Third outdent is a no-op because no selected line has leading whitespace.
+        let noop = ed.outdent();
+        assert!(!noop.changed());
     }
 }
