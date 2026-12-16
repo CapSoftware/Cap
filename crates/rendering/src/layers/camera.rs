@@ -21,6 +21,7 @@ pub struct CameraLayer {
     hidden: bool,
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    frame_generation: u64,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -90,6 +91,7 @@ impl CameraLayer {
             hidden: false,
             last_recording_time: None,
             last_frame_storage: None,
+            frame_generation: 0,
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -297,6 +299,7 @@ impl CameraLayer {
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
+            self.frame_generation += 1;
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -545,6 +548,7 @@ impl CameraLayer {
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
+            self.frame_generation += 1;
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -552,6 +556,10 @@ impl CameraLayer {
 
     pub fn source_time_for_blur(&self) -> Option<f32> {
         self.last_recording_time.filter(|_| !self.hidden)
+    }
+
+    pub fn frame_generation(&self) -> u64 {
+        self.frame_generation
     }
 
     pub fn source_texture_for_blur(&self) -> Option<&wgpu::Texture> {

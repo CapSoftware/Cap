@@ -7841,6 +7841,81 @@ mod style_image_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn export_segments_each_camera_frame_once() {
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "camera-segment-once",
+            "display": { "path": "display.mp4", "fps": 60 },
+            "camera": { "path": "camera.mp4", "fps": 30 },
+            "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let size = XY::new(160, 90);
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: Some(size),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+        let mut project = ProjectConfiguration::default();
+        project.camera.background_blur.mode = cap_project::BackgroundBlurMode::Heavy;
+        let project = Arc::new(project);
+        let cursor = CursorEvents::default();
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
+        let screen = DecodedFrame::new([0, 0, 255, 255].repeat(160 * 90), 160, 90);
+        let first_camera = DecodedFrame::new([200, 160, 120, 255].repeat(160 * 90), 160, 90);
+        let second_camera = DecodedFrame::new([120, 160, 200, 255].repeat(160 * 90), 160, 90);
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut output_sequences = Vec::new();
+        for (frame_number, camera_frame) in [
+            (60, &first_camera),
+            (61, &first_camera),
+            (62, &second_camera),
+        ] {
+            let time = frame_number as f32 / 60.0;
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(screen.clone()),
+                camera_frame: Some(camera_frame.clone()),
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: true,
+                display_placeholder: false,
+            };
+            let uniforms = ProjectUniforms::new(
+                &constants,
+                &project,
+                frame_number,
+                60,
+                size,
+                &cursor,
+                &frames,
+                6.0,
+                &zoom,
+            );
+            layers
+                .prepare(&constants, &uniforms, &frames, &cursor, true)
+                .await
+                .expect("export preparation");
+            let status = layers
+                .camera_blur_processor
+                .as_ref()
+                .expect("camera segmentation")
+                .output_status()
+                .expect("blurred camera");
+            output_sequences.push(status.output_sequence);
+        }
+        assert_eq!(output_sequences[0], output_sequences[1]);
+        assert!(output_sequences[2] > output_sequences[1]);
+    }
+
     #[tokio::test]
     async fn timed_styles_and_images_share_preview_and_export_canvas() {
         let instance = create_wgpu_instance_sync();
@@ -10074,6 +10149,7 @@ pub struct RendererLayers {
     camera_blur_processor: Option<cap_camera_effects::BlurProcessor>,
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
+    exact_camera_blur_source: Option<CameraBlurSource>,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10390,6 +10466,7 @@ impl RendererLayers {
                 camera_blur_processor: None,
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
+                exact_camera_blur_source: None,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10495,6 +10572,20 @@ impl RendererLayers {
         }
     }
 
+    fn camera_blur_source(&self, mode: cap_camera_effects::BlurMode) -> CameraBlurSource {
+        let from_camera_only = self.camera.source_texture_for_blur().is_none();
+        let layer = if from_camera_only {
+            &self.camera_only
+        } else {
+            &self.camera
+        };
+        CameraBlurSource {
+            from_camera_only,
+            frame_generation: layer.frame_generation(),
+            mode,
+        }
+    }
+
     fn run_shared_camera_blur(
         &mut self,
         device: &wgpu::Device,
@@ -10509,6 +10600,7 @@ impl RendererLayers {
 
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
+        let exact_source = (!self.realtime_camera_effects).then(|| self.camera_blur_source(mode));
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10530,7 +10622,17 @@ impl RendererLayers {
         {
             processor.set_frame_time(time);
         }
-        let _ = processor.process(device, queue, source_texture, mode);
+        let reuse_output = exact_source.is_some()
+            && self.exact_camera_blur_source == exact_source
+            && camera_blur_output_is_available(
+                processor.output_status().as_ref(),
+                mode,
+                dimensions,
+            );
+        if !reuse_output {
+            let _ = processor.process(device, queue, source_texture, mode);
+        }
+        self.exact_camera_blur_source = exact_source;
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
 
@@ -10558,6 +10660,7 @@ impl RendererLayers {
         let mut guard = gl.lock();
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
+        let exact_source = (!self.realtime_camera_effects).then(|| self.camera_blur_source(mode));
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10579,26 +10682,38 @@ impl RendererLayers {
         {
             processor.set_frame_time(time);
         }
-        // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
-        let pending = std::mem::replace(
-            encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Camera effects and composition"),
-            }),
-        );
-        queue.submit([pending.finish()]);
-        if gl.is_gl() {
-            processor.process_into_encoder_with_mask_wait(
-                device,
-                queue,
-                source_texture,
-                encoder,
+        let reuse_output = exact_source.is_some()
+            && self.exact_camera_blur_source == exact_source
+            && camera_blur_output_is_available(
+                processor.output_status().as_ref(),
                 mode,
-                |ready| gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll)),
+                dimensions,
             );
-        } else {
-            processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+        if !reuse_output {
+            // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
+            let pending = std::mem::replace(
+                encoder,
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Camera effects and composition"),
+                }),
+            );
+            queue.submit([pending.finish()]);
+            if gl.is_gl() {
+                processor.process_into_encoder_with_mask_wait(
+                    device,
+                    queue,
+                    source_texture,
+                    encoder,
+                    mode,
+                    |ready| {
+                        gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll))
+                    },
+                );
+            } else {
+                processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+            }
         }
+        self.exact_camera_blur_source = exact_source;
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
 
@@ -11779,6 +11894,13 @@ async fn produce_transition_texture(
     }
 
     Ok(incoming_encoder)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CameraBlurSource {
+    from_camera_only: bool,
+    frame_generation: u64,
+    mode: cap_camera_effects::BlurMode,
 }
 
 fn configure_camera_blur_processor(
