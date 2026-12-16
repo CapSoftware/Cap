@@ -59,6 +59,127 @@ fn decode_background_rgba(
     Ok((img.to_rgba8().into_raw(), width, height))
 }
 
+/// BC1 keeps an opaque background at 4 bits per pixel, an eighth of RGBA8:
+/// 2 MB instead of 16 MB for a 2560×1600 wallpaper. `None` for images with
+/// transparency or sides that are not multiples of the 4×4 block.
+fn encode_bc1(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    use rayon::prelude::*;
+    let (width, height) = (width as usize, height as usize);
+    if !width.is_multiple_of(4)
+        || !height.is_multiple_of(4)
+        || rgba.len() != width * height * 4
+        || rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255)
+    {
+        return None;
+    }
+    let blocks_per_row = width / 4;
+    let mut out = vec![0u8; blocks_per_row * (height / 4) * 8];
+    out.par_chunks_mut(blocks_per_row * 8)
+        .enumerate()
+        .for_each(|(block_row, out_row)| {
+            for (block_x, out_block) in out_row.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                let mut pixels = [[0u8; 3]; 16];
+                for (i, pixel) in pixels.iter_mut().enumerate() {
+                    let offset = ((block_row * 4 + i / 4) * width + block_x * 4 + i % 4) * 4;
+                    *pixel = [rgba[offset], rgba[offset + 1], rgba[offset + 2]];
+                }
+                *out_block = encode_bc1_block(&pixels);
+            }
+        });
+    Some(out)
+}
+
+fn rgb565(color: [f32; 3]) -> u16 {
+    let quantize = |value: f32, max: f32| (value.clamp(0.0, 255.0) * max / 255.0).round() as u16;
+    (quantize(color[0], 31.0) << 11) | (quantize(color[1], 63.0) << 5) | quantize(color[2], 31.0)
+}
+
+fn expand565(color: u16) -> [i32; 3] {
+    let (r, g, b) = (
+        i32::from(color >> 11),
+        i32::from((color >> 5) & 63),
+        i32::from(color & 31),
+    );
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
+}
+
+// Endpoints are the block's extremes along its principal colour axis (power
+// iteration on the covariance), then each pixel takes the nearest of the four
+// palette entries the decoder interpolates.
+fn encode_bc1_block(pixels: &[[u8; 3]; 16]) -> [u8; 8] {
+    let mut mean = [0f32; 3];
+    for pixel in pixels {
+        for c in 0..3 {
+            mean[c] += f32::from(pixel[c]) / 16.0;
+        }
+    }
+    let mut cov = [0f32; 6];
+    for pixel in pixels {
+        let d = [0, 1, 2].map(|c| f32::from(pixel[c]) - mean[c]);
+        cov[0] += d[0] * d[0];
+        cov[1] += d[0] * d[1];
+        cov[2] += d[0] * d[2];
+        cov[3] += d[1] * d[1];
+        cov[4] += d[1] * d[2];
+        cov[5] += d[2] * d[2];
+    }
+    let mut axis = [1f32, 1.0, 1.0];
+    for _ in 0..4 {
+        let next = [
+            cov[0] * axis[0] + cov[1] * axis[1] + cov[2] * axis[2],
+            cov[1] * axis[0] + cov[3] * axis[1] + cov[4] * axis[2],
+            cov[2] * axis[0] + cov[4] * axis[1] + cov[5] * axis[2],
+        ];
+        let scale = next.iter().fold(0f32, |m, v| m.max(v.abs()));
+        if scale <= f32::EPSILON {
+            break;
+        }
+        axis = next.map(|v| v / scale);
+    }
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for pixel in pixels {
+        let t: f32 = (0..3)
+            .map(|c| (f32::from(pixel[c]) - mean[c]) * axis[c])
+            .sum();
+        low = low.min(t);
+        high = high.max(t);
+    }
+    let length = axis.iter().map(|v| v * v).sum::<f32>().max(f32::EPSILON);
+    let endpoint = |t: f32| [0, 1, 2].map(|c| mean[c] + axis[c] * t / length);
+    let (mut c0, mut c1) = (rgb565(endpoint(high)), rgb565(endpoint(low)));
+    if c0 < c1 {
+        std::mem::swap(&mut c0, &mut c1);
+    }
+    let mut indices = 0u32;
+    if c0 != c1 {
+        let (e0, e1) = (expand565(c0), expand565(c1));
+        let palette = [
+            e0,
+            e1,
+            [0, 1, 2].map(|c| (2 * e0[c] + e1[c]) / 3),
+            [0, 1, 2].map(|c| (e0[c] + 2 * e1[c]) / 3),
+        ];
+        for (i, pixel) in pixels.iter().enumerate() {
+            let distance = |entry: &[i32; 3]| -> i32 {
+                (0..3)
+                    .map(|c| (i32::from(pixel[c]) - entry[c]).pow(2))
+                    .sum()
+            };
+            let best = (0..4).min_by_key(|&k| distance(&palette[k])).unwrap_or(0);
+            indices |= (best as u32) << (2 * i);
+        }
+    }
+    let mut block = [0u8; 8];
+    block[..2].copy_from_slice(&c0.to_le_bytes());
+    block[2..4].copy_from_slice(&c1.to_le_bytes());
+    block[4..].copy_from_slice(&indices.to_le_bytes());
+    block
+}
+
 struct CachedBackgroundTexture {
     texture: wgpu::Texture,
     last_used: u64,
@@ -204,6 +325,35 @@ impl BackgroundTextureCache {
             }
         };
 
+        let bc1 = if device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        {
+            tokio::task::spawn_blocking(move || {
+                let blocks = encode_bc1(&rgba, width, height);
+                (rgba, blocks)
+            })
+            .await
+            .ok()
+        } else {
+            Some((rgba, None))
+        };
+        let (rgba, bc1) = bc1?;
+        let (format, data, bytes_per_row, rows) = match &bc1 {
+            Some(blocks) => (
+                wgpu::TextureFormat::Bc1RgbaUnorm,
+                blocks.as_slice(),
+                width / 4 * 8,
+                height / 4,
+            ),
+            None => (
+                wgpu::TextureFormat::Rgba8Unorm,
+                rgba.as_slice(),
+                4 * width,
+                height,
+            ),
+        };
+
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Background Image Texture"),
             size: wgpu::Extent3d {
@@ -214,7 +364,7 @@ impl BackgroundTextureCache {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -226,11 +376,11 @@ impl BackgroundTextureCache {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba,
+            data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
                 width,
@@ -853,6 +1003,124 @@ impl GradientOrColorPipeline {
 mod tests {
     use super::*;
     use cap_project::BackgroundSource;
+
+    fn decode_bc1(blocks: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mut rgba = vec![255u8; width * height * 4];
+        for (index, block) in blocks.as_chunks::<8>().0.iter().enumerate() {
+            let (bx, by) = (index % (width / 4), index / (width / 4));
+            let c0 = u16::from_le_bytes([block[0], block[1]]);
+            let c1 = u16::from_le_bytes([block[2], block[3]]);
+            let (e0, e1) = (expand565(c0), expand565(c1));
+            let palette = if c0 > c1 {
+                [
+                    e0,
+                    e1,
+                    [0, 1, 2].map(|c| (2 * e0[c] + e1[c]) / 3),
+                    [0, 1, 2].map(|c| (e0[c] + 2 * e1[c]) / 3),
+                ]
+            } else {
+                [e0, e1, [0, 1, 2].map(|c| (e0[c] + e1[c]) / 2), [0; 3]]
+            };
+            let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+            for i in 0..16 {
+                let entry = palette[((indices >> (2 * i)) & 3) as usize];
+                let offset = ((by * 4 + i / 4) * width + bx * 4 + i % 4) * 4;
+                for c in 0..3 {
+                    rgba[offset + c] = entry[c] as u8;
+                }
+            }
+        }
+        rgba
+    }
+
+    fn psnr(a: &[u8], b: &[u8]) -> f64 {
+        let (mut sum, mut count) = (0f64, 0f64);
+        for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+            for c in 0..3 {
+                sum += (f64::from(a[c]) - f64::from(b[c])).powi(2);
+                count += 1.0;
+            }
+        }
+        10.0 * (255.0f64.powi(2) / (sum / count).max(1e-9)).log10()
+    }
+
+    #[test]
+    fn bc1_keeps_flat_565_colours_exact_and_smooth_gradients_close() {
+        let (width, height) = (64usize, 32usize);
+        let mut flat = vec![255u8; width * height * 4];
+        for pixel in flat.as_chunks_mut::<4>().0 {
+            *pixel = [255, 130, 0, 255];
+        }
+        let blocks = encode_bc1(&flat, width as u32, height as u32).unwrap();
+        assert_eq!(blocks.len(), width * height / 2);
+        assert_eq!(decode_bc1(&blocks, width, height), flat);
+
+        let mut gradient = vec![255u8; width * height * 4];
+        for (i, pixel) in gradient.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % width, i / width);
+            *pixel = [(x * 4) as u8, (y * 8) as u8, ((x + y) * 2) as u8, 255];
+        }
+        let blocks = encode_bc1(&gradient, width as u32, height as u32).unwrap();
+        assert!(psnr(&decode_bc1(&blocks, width, height), &gradient) > 38.0);
+    }
+
+    #[test]
+    fn bc1_leaves_transparent_and_unaligned_images_to_rgba() {
+        let mut rgba = vec![255u8; 8 * 8 * 4];
+        assert!(encode_bc1(&rgba, 8, 8).is_some());
+        assert!(encode_bc1(&rgba[..6 * 8 * 4], 6, 8).is_none());
+        rgba[3] = 254;
+        assert!(encode_bc1(&rgba, 8, 8).is_none());
+    }
+
+    #[test]
+    #[ignore = "release timing bench over the bundled wallpapers, run with --ignored --nocapture"]
+    fn bench_bundled_wallpapers() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop-gpui/assets/backgrounds");
+        let mut paths: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flat_map(|dir| std::fs::read_dir(dir.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.to_string_lossy();
+                name.ends_with(".jpg") && !name.contains("thumbnail")
+            })
+            .collect();
+        paths.sort();
+        let (mut decode_total, mut encode_total, mut worst) = (0f64, 0f64, f64::MAX);
+        let (mut rgba_bytes, mut bc1_bytes) = (0usize, 0usize);
+        for path in &paths {
+            let start = std::time::Instant::now();
+            let (rgba, width, height) =
+                decode_background_rgba(path.to_str().unwrap(), MAX_BACKGROUND_DIMENSION).unwrap();
+            let decode = start.elapsed().as_secs_f64() * 1e3;
+            let start = std::time::Instant::now();
+            let blocks = encode_bc1(&rgba, width, height).unwrap();
+            let encode = start.elapsed().as_secs_f64() * 1e3;
+            let quality = psnr(&decode_bc1(&blocks, width as usize, height as usize), &rgba);
+            println!(
+                "{:<32} {width}x{height} decode {decode:6.1} ms, bc1 {encode:5.1} ms, {:.1} MB -> {:.2} MB, {quality:.1} dB",
+                path.strip_prefix(&root).unwrap().display(),
+                rgba.len() as f64 / 1e6,
+                blocks.len() as f64 / 1e6
+            );
+            decode_total += decode;
+            encode_total += encode;
+            worst = worst.min(quality);
+            rgba_bytes += rgba.len();
+            bc1_bytes += blocks.len();
+        }
+        let n = paths.len() as f64;
+        println!(
+            "{} wallpapers: mean decode {:.1} ms, mean bc1 {:.1} ms, texture memory {:.0} MB -> {:.0} MB, worst {worst:.1} dB",
+            paths.len(),
+            decode_total / n,
+            encode_total / n,
+            rgba_bytes as f64 / 1e6,
+            bc1_bytes as f64 / 1e6
+        );
+    }
 
     #[test]
     fn test_transparent_color_conversion() {
