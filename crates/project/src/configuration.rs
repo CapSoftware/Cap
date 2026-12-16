@@ -4549,6 +4549,7 @@ impl ProjectConfiguration {
         let mut writer = std::io::BufWriter::new(file);
         self.write_file_json(&mut writer)?;
         writer.flush()?;
+        writer.get_ref().sync_all()?;
         drop(writer);
 
         std::fs::rename(&temp_path, &config_path)
