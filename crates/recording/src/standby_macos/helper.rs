@@ -237,6 +237,8 @@ async fn serve(
                     if !say(&out, &HelperMessage::Latest { timestamp_ns }) {
                         return 1;
                     }
+                    // A report counts as a heartbeat.
+                    heartbeat.reset();
                 }
             }
             error = errors.next() => {

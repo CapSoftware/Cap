@@ -7,7 +7,7 @@ use super::{
     transport::Listener,
 };
 use crate::standby::{
-    Decision, Gate, HelperMessage, PipelineMessage, Supervisor, Watchdog, active_stalled,
+    Decision, Gate, HelperMessage, PipelineMessage, Supervisor, Watchdog, active_frozen,
     read_message, write_message,
 };
 use cidre::{arc, cm};
@@ -498,12 +498,8 @@ fn supervise(
     // Launches wait their turn: one helper starts capture at a time.
     let mut queue: std::collections::VecDeque<u8> = Default::default();
     let mut starting: Option<usize> = None;
-    // Frames delivered when the standby first looked ahead of the active.
-    // A still screen sends one frame per change to each helper, and the
-    // standby's report can land before the active's frame: one report past
-    // `STALL_AFTER` is not enough. Two in a row with nothing delivered in
-    // between is a frozen active.
-    let mut suspect: Option<u64> = None;
+    // The newest frame each standby reports holding.
+    let mut standby_latest: HashMap<usize, u64> = HashMap::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -543,31 +539,7 @@ fn supervise(
                         lost.push((id, format!("failed: {why}")));
                     }
                     Some(HelperMessage::Latest { timestamp_ns }) => {
-                        // A standby holding a frame well past anything the
-                        // active delivered: the active is frozen.
-                        let from_standby = links
-                            .iter()
-                            .any(|l| l.id == id && l.role.load(Ordering::SeqCst) == STANDBY);
-                        if from_standby && shared.started.load(Ordering::SeqCst) {
-                            let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
-                            let delivered = shared
-                                .stats
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .frames;
-                            if !active_stalled(last, Some(timestamp_ns)) {
-                                suspect = None;
-                            } else if suspect != Some(delivered) {
-                                suspect = Some(delivered);
-                            } else if let Some(active) = links
-                                .iter()
-                                .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
-                            {
-                                suspect = None;
-                                warn!(pid = active.pid, "Active capture helper stalled; switching");
-                                lost.push((active.id, "stalled".into()));
-                            }
-                        }
+                        standby_latest.insert(id, timestamp_ns);
                     }
                     Some(HelperMessage::Ended) => lost.push((id, "ended".into())),
                     None => lost.push((id, "exited".into())),
@@ -578,6 +550,29 @@ fn supervise(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let now = Instant::now();
+        // Checked on every message and every tick, so a frozen active is
+        // switched away from as soon as its silence passes `SILENT_AFTER`.
+        if shared.started.load(Ordering::SeqCst)
+            && let Some(active) = links
+                .iter()
+                .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
+            && let Some(silent) = dogs.get(&active.id).map(|dog| dog.silent_for(now))
+        {
+            let latest = links
+                .iter()
+                .filter(|l| l.role.load(Ordering::SeqCst) == STANDBY)
+                .filter_map(|l| standby_latest.get(&l.id).copied())
+                .max();
+            let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+            if active_frozen(last, latest, silent) {
+                warn!(
+                    pid = active.pid,
+                    silent_ms = silent.as_millis() as u64,
+                    "Active capture helper stalled; switching"
+                );
+                lost.push((active.id, "stalled".into()));
+            }
+        }
         for link in &links {
             if link.role.load(Ordering::SeqCst) == DEAD {
                 continue;
@@ -600,6 +595,7 @@ fn supervise(
                 continue;
             };
             let role = link.role.swap(DEAD, Ordering::SeqCst);
+            standby_latest.remove(&id);
             if role == DEAD {
                 continue;
             }
