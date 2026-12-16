@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { CapRecorder } from "../src/index";
 import type { RecorderPhase } from "../src/types";
+import { createUpload, UPLOADS_URL } from "./create-upload";
 
 class Track {
 	readonly kind = "video";
@@ -79,43 +80,53 @@ function mockCapture(getDisplayMedia: () => Promise<Stream>) {
 }
 
 interface SdkApiCalls {
-	createdVideos: number;
+	uploads: number;
 	aborts: number;
 	successfulPartBytes: number[];
 }
 
 function mockSdkApi(options?: { failPartUpload?: () => boolean }): SdkApiCalls {
 	const calls: SdkApiCalls = {
-		createdVideos: 0,
+		uploads: 0,
 		aborts: 0,
 		successfulPartBytes: [],
 	};
 	Object.defineProperty(globalThis, "fetch", {
 		configurable: true,
 		value: async (input: string, init?: RequestInit) => {
-			if (input.endsWith("/videos/create")) {
-				calls.createdVideos += 1;
+			if (input === UPLOADS_URL) {
+				calls.uploads += 1;
 				return Response.json({
-					videoId: `test-video-${calls.createdVideos}`,
+					videoId: `test-video-${calls.uploads}`,
 					shareUrl: "https://cap.so/s/test-video",
 					embedUrl: "https://cap.so/embed/test-video",
 				});
 			}
-			if (input.endsWith("/initiate"))
+			if (input.endsWith("/upload/multipart/initiate"))
 				return Response.json({ uploadId: "test-upload" });
-			if (input.endsWith("/presign-part"))
-				return Response.json({ presignedUrl: "https://upload.invalid/part" });
+			if (input.endsWith("/upload/multipart/presign-part")) {
+				const { partNumbers } = JSON.parse(String(init?.body)) as {
+					partNumbers: number[];
+				};
+				return Response.json({
+					parts: partNumbers.map((partNumber) => ({
+						partNumber,
+						presignedUrl: "https://upload.invalid/part",
+					})),
+				});
+			}
 			if (input === "https://upload.invalid/part") {
 				if (options?.failPartUpload?.())
 					return new Response("boom", { status: 500 });
 				calls.successfulPartBytes.push((init?.body as Blob).size);
 				return new Response(null, { headers: { ETag: "test-etag" } });
 			}
-			if (input.endsWith("/abort")) {
+			if (input.endsWith("/upload/multipart/abort")) {
 				calls.aborts += 1;
 				return Response.json({ success: true });
 			}
-			if (input.endsWith("/complete")) return Response.json({ success: true });
+			if (input.endsWith("/upload/multipart/complete"))
+				return Response.json({ success: true });
 			throw new Error(`Unexpected request: ${input}`);
 		},
 	});
@@ -124,7 +135,7 @@ function mockSdkApi(options?: { failPartUpload?: () => boolean }): SdkApiCalls {
 
 function createRecorder() {
 	return new CapRecorder({
-		publicKey: "test-only",
+		createUpload,
 		camera: { enabled: false },
 		microphone: { enabled: false },
 	});
@@ -190,7 +201,7 @@ test("starts again after a failed upload without leaking the old capture", async
 
 		const result = await recorder.stop();
 		expect(result.videoId).toBe("test-video-2");
-		expect(calls.createdVideos).toBe(2);
+		expect(calls.uploads).toBe(2);
 		expect(calls.successfulPartBytes).toEqual([9]);
 	} finally {
 		recorder.destroy();
@@ -224,7 +235,7 @@ test.each(["complete", "error"] as const)(
 
 			const second = await recorder.stop();
 			expect(second.videoId).toBe("test-video-2");
-			expect(calls.createdVideos).toBe(2);
+			expect(calls.uploads).toBe(2);
 		} finally {
 			recorder.destroy();
 		}
@@ -256,7 +267,7 @@ test("starts again after a completed recording with fresh state", async () => {
 
 		const second = await recorder.stop();
 		expect(second.videoId).toBe("test-video-2");
-		expect(calls.createdVideos).toBe(2);
+		expect(calls.uploads).toBe(2);
 	} finally {
 		recorder.destroy();
 	}
