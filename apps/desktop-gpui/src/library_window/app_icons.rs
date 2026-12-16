@@ -252,10 +252,7 @@ pub(crate) mod freedesktop {
     type DirStamp = Vec<(PathBuf, Option<SystemTime>)>;
 
     struct DesktopIndex {
-        /// Lowercased `.desktop` file stem or `Exec` binary name -> earliest `(rank, icon)`
-        /// in `(dirs.data, sorted_path)` priority order.
         by_id: HashMap<String, (usize, String)>,
-        /// Lowercased `Name=` field -> first icon seen in priority order.
         by_name: HashMap<String, String>,
     }
 
@@ -581,11 +578,10 @@ mod tests {
         #[test]
         fn desktop_index_preserves_precedence_and_invalidates_on_directory_change() {
             let tmp = tempfile::tempdir().unwrap();
+            let late_share = tmp.path().join("late_share");
             let user_share = tmp.path().join("user_share");
             let sys_share = tmp.path().join("sys_share");
 
-            // Earlier root has only a display-name match; later root has an id match.
-            // The id match in the later root must still win over the display-name fallback.
             write(
                 &user_share.join("applications/a-display-only.desktop"),
                 b"[Desktop Entry]\nName=Zoom\nExec=other-bin\nIcon=display-icon\n",
@@ -594,8 +590,6 @@ mod tests {
                 &sys_share.join("applications/z-id-match.desktop"),
                 b"[Desktop Entry]\nName=Zoom Workplace\nExec=/opt/zoom/zoom-bin %U\nIcon=id-icon\n",
             );
-            // Two files matching two candidate names: earlier sorted path must win
-            // regardless of the order of `names`.
             write(
                 &sys_share.join("applications/01-first.desktop"),
                 b"[Desktop Entry]\nName=First\nExec=beta-bin\nIcon=first-icon\n",
@@ -610,30 +604,25 @@ mod tests {
             png(&sys_share.join("pixmaps/second-icon.png"), 64);
 
             let dirs = Dirs {
-                data: vec![user_share.clone(), sys_share.clone()],
+                data: vec![late_share.clone(), user_share.clone(), sys_share.clone()],
             };
 
             let zoom = icon_path(&dirs, &["zoom-bin"], "Zoom", 64).unwrap();
             assert!(zoom.ends_with("pixmaps/id-icon.png"), "{zoom:?}");
 
-            // Display fallback still works when no id matches.
             let display_only = icon_path(&dirs, &["nonexistent"], "Zoom", 64).unwrap();
             assert!(
                 display_only.ends_with("pixmaps/display-icon.png"),
                 "{display_only:?}"
             );
 
-            // File priority beats candidate-slice order.
             let multi = icon_path(&dirs, &["alpha-bin", "beta-bin"], "Other", 64).unwrap();
             assert!(multi.ends_with("pixmaps/first-icon.png"), "{multi:?}");
 
-            // Newly installed app invalidates the directory mtime stamp and is found.
             assert_eq!(icon_path(&dirs, &["webex"], "Webex", 64), None);
-            png(&user_share.join("pixmaps/webex.png"), 64);
-            // Ensure directory mtime advances on filesystems with coarse timestamp resolution.
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            png(&late_share.join("pixmaps/webex.png"), 64);
             write(
-                &user_share.join("applications/webex.desktop"),
+                &late_share.join("applications/webex.desktop"),
                 b"[Desktop Entry]\nName=Webex\nExec=webex\nIcon=webex\n",
             );
             let webex = icon_path(&dirs, &["webex"], "Webex", 64).unwrap();
