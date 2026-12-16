@@ -54,6 +54,10 @@ mod x11_tests;
 mod system_audio_channel_tests;
 
 #[cfg(test)]
+#[path = "linux_frame_pool_tests.rs"]
+mod frame_pool_tests;
+
+#[cfg(test)]
 mod audio_only_null_sink_tests;
 
 #[cfg(test)]
@@ -4754,6 +4758,110 @@ pub struct X11Grabber {
     scaler: Option<FrameScaler>,
     show_cursor: bool,
     force_shm_row_copy: bool,
+    frame_pool: CaptureFramePool,
+}
+
+const CAPTURE_FRAME_POOL_CAPACITY: usize = 4;
+
+struct CaptureFramePool {
+    key: Option<(ffmpeg::format::Pixel, u32, u32)>,
+    frames: Arc<parking_lot::Mutex<Vec<ffmpeg::frame::Video>>>,
+}
+
+struct CaptureFrameLease {
+    frame: ffmpeg::frame::Video,
+    frames: std::sync::Weak<parking_lot::Mutex<Vec<ffmpeg::frame::Video>>>,
+}
+
+unsafe extern "C" fn recycle_capture_frame(opaque: *mut libc::c_void, _data: *mut u8) {
+    let lease = unsafe { Box::from_raw(opaque.cast::<CaptureFrameLease>()) };
+    if let Some(frames) = lease.frames.upgrade() {
+        let mut frames = frames.lock();
+        if frames.len() < CAPTURE_FRAME_POOL_CAPACITY {
+            frames.push(lease.frame);
+        }
+    }
+}
+
+impl CaptureFramePool {
+    fn new() -> Self {
+        Self {
+            key: None,
+            frames: Arc::default(),
+        }
+    }
+
+    fn acquire(
+        &mut self,
+        format: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> ffmpeg::frame::Video {
+        if self.key != Some((format, width, height)) {
+            self.key = Some((format, width, height));
+            self.frames = Arc::new(parking_lot::Mutex::new(
+                (0..CAPTURE_FRAME_POOL_CAPACITY)
+                    .map(|_| ffmpeg::frame::Video::new(format, width, height))
+                    .collect(),
+            ));
+        }
+
+        self.frames
+            .lock()
+            .pop()
+            .unwrap_or_else(|| ffmpeg::frame::Video::new(format, width, height))
+    }
+
+    fn share(&mut self, frame: ffmpeg::frame::Video) -> ffmpeg::frame::Video {
+        let raw = unsafe { &*frame.as_ptr() };
+        if self.key != Some((frame.format(), frame.width(), frame.height()))
+            || raw.buf[0].is_null()
+            || raw.buf[1..].iter().any(|buffer| !buffer.is_null())
+            || raw.nb_extended_buf != 0
+        {
+            return frame;
+        }
+        let backing = unsafe { *raw.buf[0] };
+        let mut shared = ffmpeg::frame::Video::empty();
+        let status = unsafe { ffmpeg::ffi::av_frame_ref(shared.as_mut_ptr(), frame.as_ptr()) };
+        if status < 0 {
+            return frame;
+        }
+
+        // Only the final-release callback owns the backing frame. Keeping it in
+        // the idle pool while live would force av_frame_make_writable to copy.
+        let lease = Box::into_raw(Box::new(CaptureFrameLease {
+            frame,
+            frames: Arc::downgrade(&self.frames),
+        }));
+        let buffer = unsafe {
+            ffmpeg::ffi::av_buffer_create(
+                backing.data,
+                backing.size,
+                Some(recycle_capture_frame),
+                lease.cast(),
+                0,
+            )
+        };
+        if buffer.is_null() {
+            return unsafe { Box::from_raw(lease) }.frame;
+        }
+        unsafe {
+            let raw = &mut *shared.as_mut_ptr();
+            ffmpeg::ffi::av_buffer_unref(&mut raw.buf[0]);
+            raw.buf[0] = buffer;
+        }
+        shared
+    }
+
+    fn release(&mut self, frame: ffmpeg::frame::Video) {
+        if self.key == Some((frame.format(), frame.width(), frame.height())) {
+            let mut frames = self.frames.lock();
+            if frames.len() < CAPTURE_FRAME_POOL_CAPACITY {
+                frames.push(frame);
+            }
+        }
+    }
 }
 
 enum GrabBackend {
@@ -5087,6 +5195,7 @@ impl X11Grabber {
             scaler: None,
             show_cursor,
             force_shm_row_copy: false,
+            frame_pool: CaptureFramePool::new(),
         };
         grabber.refresh_window_pixmap()?;
         grabber.backend = grabber.initial_backend(allow_shm);
@@ -5289,8 +5398,7 @@ impl X11Grabber {
                 Err(shm_error) => {
                     // Only abandon MIT-SHM once GetImage succeeds on the same frame;
                     // if both fail the cause is the drawable/region, not SHM.
-                    let mut source = self.allocate_source_frame();
-                    self.read_get_image(drawable, x, y, &mut source)?;
+                    let source = self.read_pooled_get_image(drawable, x, y)?;
                     tracing::warn!(
                         error = %format!("{shm_error:#}"),
                         "X11 MIT-SHM capture failed, switching to GetImage"
@@ -5300,9 +5408,7 @@ impl X11Grabber {
                 }
             }
         } else {
-            let mut source = self.allocate_source_frame();
-            self.read_get_image(drawable, x, y, &mut source)?;
-            source
+            self.read_pooled_get_image(drawable, x, y)?
         };
 
         if let Some(output) = output {
@@ -5319,12 +5425,22 @@ impl X11Grabber {
         Ok(frame)
     }
 
-    fn allocate_source_frame(&self) -> ffmpeg::frame::Video {
-        ffmpeg::frame::Video::new(
+    fn read_pooled_get_image(
+        &mut self,
+        drawable: u32,
+        x: i16,
+        y: i16,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let mut source = self.frame_pool.acquire(
             self.source_pixel,
             u32::from(self.width),
             u32::from(self.height),
-        )
+        );
+        if let Err(error) = self.read_get_image(drawable, x, y, &mut source) {
+            self.frame_pool.release(source);
+            return Err(error);
+        }
+        Ok(self.frame_pool.share(source))
     }
 
     fn read_shm_frame(
