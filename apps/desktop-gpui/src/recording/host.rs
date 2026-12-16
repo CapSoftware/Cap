@@ -43,14 +43,45 @@ fn display_identity(target: &ScreenCaptureTarget) -> Option<[u32; 4]> {
         return None;
     };
     let display = target.display()?.raw_handle().inner();
-    (display.is_active() && (display.is_builtin() || display.serial_number() != 0)).then(|| {
-        [
+    if !display.is_active() {
+        return None;
+    }
+    if display.is_builtin() || display.serial_number() != 0 {
+        return Some([
             display.vendor_number(),
             display.model_number(),
             display.serial_number(),
             display.unit_number(),
-        ]
-    })
+        ]);
+    }
+    // Many TVs and monitors report serial 0. macOS still gives each display a
+    // UUID that stays the same across processes and display sleep, which is
+    // enough to know a restarted host records the same display.
+    display_uuid(display.id)
+}
+
+fn display_uuid(display: u32) -> Option<[u32; 4]> {
+    #[repr(C)]
+    struct UuidBytes([u8; 16]);
+    #[link(name = "ColorSync", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *const std::ffi::c_void;
+    }
+    unsafe extern "C" {
+        fn CFUUIDGetUUIDBytes(uuid: *const std::ffi::c_void) -> UuidBytes;
+        fn CFRelease(object: *const std::ffi::c_void);
+    }
+    let uuid = unsafe { CGDisplayCreateUUIDFromDisplayID(display) };
+    if uuid.is_null() {
+        return None;
+    }
+    let UuidBytes(bytes) = unsafe { CFUUIDGetUUIDBytes(uuid) };
+    unsafe { CFRelease(uuid) };
+    if bytes == [0; 16] {
+        return None;
+    }
+    let word = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    Some([word(0), word(4), word(8), word(12)])
 }
 
 fn config(take: &Take) -> StartConfig {
