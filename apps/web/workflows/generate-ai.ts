@@ -58,6 +58,7 @@ const getAffectedRows = (result: unknown) => {
 };
 
 const MAX_CHARS_PER_CHUNK = 24000;
+const SECTION_ANALYSIS_CONCURRENCY = 3;
 const LEGACY_AI_TITLE_FALLBACK = "Generated Title";
 const LEGACY_AI_SUMMARY_FALLBACK =
 	"The AI was unable to generate a proper summary for this content.";
@@ -632,25 +633,47 @@ ${transcriptWithTimestamps}`;
 	return callAiApi(prompt, parseAiResponse);
 }
 
-async function generateMultipleChunks(
+async function mapInOrder<T, R>(
+	items: T[],
+	concurrency: number,
+	operation: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+	const output = new Array<R>(items.length);
+	const entries = items.entries();
+	const failures: { index: number; error: unknown }[] = [];
+	await Promise.all(
+		Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+			while (failures.length === 0) {
+				const next = entries.next();
+				if (next.done) return;
+				const [index, item] = next.value;
+				try {
+					output[index] = await operation(item, index);
+				} catch (error) {
+					failures.push({ index, error });
+				}
+			}
+		}),
+	);
+	// Items start in index order, so the lowest-index failure is the one a
+	// sequential loop would have thrown.
+	const [firstFailure] = failures.sort((a, b) => a.index - b.index);
+	if (firstFailure) throw firstFailure.error;
+	return output;
+}
+
+export async function generateMultipleChunks(
 	chunks: { text: string; startTime: number; endTime: number }[],
 	videoDuration: number,
 	languageInstruction: string,
 ): Promise<AiResult> {
-	const chunkSummaries: {
-		summary: string;
-		keyPoints: string[];
-		chapters: { title: string; start: number }[];
-		startTime: number;
-		endTime: number;
-	}[] = [];
 	const contentGuidelines = getAiContentGuidelines(videoDuration);
 
-	for (let i = 0; i < chunks.length; i++) {
-		const chunk = chunks[i];
-		if (!chunk) continue;
-
-		const chunkPrompt = `You are Cap AI, analyzing one section of a video for a later final summary. This is section ${i + 1} of ${chunks.length} from a video that is ${videoDuration} seconds long (${Math.floor(videoDuration / 60)}:${String(Math.floor(videoDuration % 60)).padStart(2, "0")} total). This section covers timestamp ${Math.floor(chunk.startTime / 60)}:${String(chunk.startTime % 60).padStart(2, "0")} to ${Math.floor(chunk.endTime / 60)}:${String(chunk.endTime % 60).padStart(2, "0")}.
+	const sectionAnalyses = await mapInOrder(
+		chunks,
+		SECTION_ANALYSIS_CONCURRENCY,
+		async (chunk, i) => {
+			const chunkPrompt = `You are Cap AI, analyzing one section of a video for a later final summary. This is section ${i + 1} of ${chunks.length} from a video that is ${videoDuration} seconds long (${Math.floor(videoDuration / 60)}:${String(Math.floor(videoDuration % 60)).padStart(2, "0")} total). This section covers timestamp ${Math.floor(chunk.startTime / 60)}:${String(chunk.startTime % 60).padStart(2, "0")} to ${Math.floor(chunk.endTime / 60)}:${String(chunk.endTime % 60).padStart(2, "0")}.
 
 Extract only the information needed to understand this section's contribution to the full video and provide JSON:
 {
@@ -670,19 +693,24 @@ Return ONLY valid JSON without any markdown formatting or code blocks.
 Transcript section:
 ${chunk.text}`;
 
-		try {
-			const parsed = await callAiApi(chunkPrompt, parseChunkAnalysis);
-			chunkSummaries.push({
-				...parsed,
-				startTime: chunk.startTime,
-				endTime: chunk.endTime,
-			});
-		} catch (error) {
-			// A chunk is skipped only when every provider returned unusable
-			// JSON; a request-level chain failure still fails the workflow.
-			if (!failedOnInvalidOutput(error)) throw error;
-		}
-	}
+			try {
+				const parsed = await callAiApi(chunkPrompt, parseChunkAnalysis);
+				return {
+					...parsed,
+					startTime: chunk.startTime,
+					endTime: chunk.endTime,
+				};
+			} catch (error) {
+				// A chunk is skipped only when every provider returned unusable
+				// JSON; a request-level chain failure still fails the workflow.
+				if (!failedOnInvalidOutput(error)) throw error;
+				return null;
+			}
+		},
+	);
+	const chunkSummaries = sectionAnalyses.filter(
+		(analysis) => analysis !== null,
+	);
 
 	const allChapters: { title: string; start: number }[] = [];
 	const sortedChapters = chunkSummaries
