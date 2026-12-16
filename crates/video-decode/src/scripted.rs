@@ -443,19 +443,70 @@ mod avf {
     pub(crate) struct AvfReader {
         state: Arc<ScriptState>,
         next: usize,
+        end: usize,
         trimmed_start: Option<cm::Time>,
+        bounded_end_secs: Option<f64>,
+        exhausted: bool,
         failed: bool,
     }
 
     impl AvfReader {
-        pub(crate) fn start(state: Arc<ScriptState>, start: cm::Time) -> Self {
+        pub(crate) fn start(state: Arc<ScriptState>, range: cm::TimeRange) -> Self {
             state.counters.reader_starts.fetch_add(1, Ordering::Relaxed);
-            let script = &state.script;
-            let past_end = state.at_or_before(script.end_pts(), start.value, start.scale);
+            let mut reader = Self {
+                state,
+                next: 0,
+                end: 0,
+                trimmed_start: None,
+                bounded_end_secs: None,
+                exhausted: false,
+                failed: false,
+            };
+            reader.configure_range(range);
+            reader
+        }
+
+        pub(crate) fn reset_range(&mut self, range: cm::TimeRange, max_drain_probes: usize) {
+            if !self.exhausted && self.bounded_end_secs.is_some() && !self.failed {
+                for _ in 0..max_drain_probes {
+                    if self.next >= self.end || self.next >= self.state.script.frames.len() {
+                        self.exhausted = true;
+                        break;
+                    }
+                    if self.state.take_failure(self.next) {
+                        self.failed = true;
+                        break;
+                    }
+                    self.next += 1;
+                }
+            }
+            if self.exhausted && !self.failed {
+                self.state.counters.seeks.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.state
+                    .counters
+                    .reader_starts
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            self.failed = false;
+            self.configure_range(range);
+        }
+
+        pub(crate) fn can_reach(&self, end_time_secs: f64) -> bool {
+            self.bounded_end_secs
+                .is_none_or(|end| !self.exhausted && end_time_secs <= end)
+        }
+
+        fn configure_range(&mut self, range: cm::TimeRange) {
+            let script = &self.state.script;
+            let start = range.start;
+            let past_end = self
+                .state
+                .at_or_before(script.end_pts(), start.value, start.scale);
             let (next, trimmed_start) = if past_end {
                 (script.frames.len(), None)
             } else {
-                match state.newest_at_or_before(start.value, start.scale) {
+                match self.state.newest_at_or_before(start.value, start.scale) {
                     None => (0, None),
                     Some(index) => {
                         let pts = script.frames[index].pts;
@@ -466,12 +517,28 @@ mod avf {
                     }
                 }
             };
-            Self {
-                state,
-                next,
-                trimmed_start,
-                failed: false,
-            }
+            let bounded = range.duration.is_valid()
+                && !range.duration.is_indefinite()
+                && !range.duration.is_pos_infinity();
+            let (end, bounded_end_secs) = if bounded {
+                let start_scale = i128::from(start.scale.max(1));
+                let dur_scale = i128::from(range.duration.scale.max(1));
+                let end_num = i128::from(start.value) * dur_scale
+                    + i128::from(range.duration.value) * start_scale;
+                let end_den = start_scale * dur_scale;
+                let end = script.frames.partition_point(|frame| {
+                    let (num, den) = script.time_base;
+                    i128::from(frame.pts) * i128::from(num) * end_den < end_num * i128::from(den)
+                });
+                (end, Some(end_num as f64 / end_den as f64))
+            } else {
+                (script.frames.len(), None)
+            };
+            self.next = next;
+            self.end = end.max(next.min(script.frames.len()));
+            self.trimmed_start = trimmed_start;
+            self.bounded_end_secs = bounded_end_secs;
+            self.exhausted = false;
         }
 
         pub(crate) fn failed(&self) -> bool {
@@ -482,8 +549,18 @@ mod avf {
             if self.failed {
                 return None;
             }
+            if self.next >= self.end {
+                self.exhausted = true;
+                return None;
+            }
             let script = &self.state.script;
-            let frame = script.frames.get(self.next)?;
+            let frame = match script.frames.get(self.next) {
+                Some(frame) => frame,
+                None => {
+                    self.exhausted = true;
+                    return None;
+                }
+            };
             if self.state.take_failure(self.next) {
                 self.failed = true;
                 return None;

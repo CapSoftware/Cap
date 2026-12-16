@@ -419,14 +419,16 @@ impl DecoderInstance {
         path: PathBuf,
         tokio_handle: TokioHandle,
         start_time: f32,
+        end_time: Option<f64>,
         keyframe_index: Option<Arc<cap_video_decode::avassetreader::KeyframeIndex>>,
         permit: OwnedSemaphorePermit,
     ) -> Result<Self, String> {
         Ok(Self {
-            inner: cap_video_decode::AVAssetReaderDecoder::new_with_keyframe_index(
+            inner: cap_video_decode::AVAssetReaderDecoder::new_with_keyframe_index_range(
                 path.clone(),
                 tokio_handle.clone(),
                 start_time,
+                end_time,
                 keyframe_index.clone(),
             )?,
             is_done: false,
@@ -442,8 +444,8 @@ impl DecoderInstance {
         })
     }
 
-    fn reset(&mut self, requested_time: f32) {
-        match self.inner.reset(requested_time) {
+    fn reset(&mut self, requested_time: f32, end_time: Option<f64>) {
+        match self.inner.reset_range(requested_time, end_time) {
             Ok(()) => {
                 self.is_done = false;
                 self.frames_iter_valid = true;
@@ -551,6 +553,7 @@ impl AVAssetReaderDecoder {
             path.clone(),
             tokio_handle.clone(),
             requested_time,
+            None,
             keyframe_index_arc.clone(),
             permit,
         )?;
@@ -585,6 +588,7 @@ impl AVAssetReaderDecoder {
     fn select_best_decoder(
         &mut self,
         requested_time: f32,
+        end_time: Option<f64>,
         is_scrubbing: bool,
         must_reset: impl Fn(&DecoderInstance) -> bool,
     ) -> (usize, bool) {
@@ -619,7 +623,7 @@ impl AVAssetReaderDecoder {
             };
 
             let Ok(permit) = reader_capacity().clone().try_acquire_owned() else {
-                self.decoders[decoder_idx].reset(requested_time);
+                self.decoders[decoder_idx].reset(requested_time, end_time);
                 self.pool_manager.update_decoder_position(
                     decoder_idx,
                     self.decoders[decoder_idx].current_position(),
@@ -627,7 +631,14 @@ impl AVAssetReaderDecoder {
                 self.active_decoder_idx = decoder_idx;
                 return (decoder_idx, true);
             };
-            match DecoderInstance::new(path, tokio_handle, requested_time, keyframe_index, permit) {
+            match DecoderInstance::new(
+                path,
+                tokio_handle,
+                requested_time,
+                end_time,
+                keyframe_index,
+                permit,
+            ) {
                 Ok(instance) => {
                     let decoder_idx = self.decoders.len();
                     let position = instance.current_position();
@@ -654,7 +665,7 @@ impl AVAssetReaderDecoder {
         }
 
         if needs_reset && decoder_idx < self.decoders.len() {
-            self.decoders[decoder_idx].reset(requested_time);
+            self.decoders[decoder_idx].reset(requested_time, end_time);
             self.pool_manager.update_decoder_position(
                 decoder_idx,
                 self.decoders[decoder_idx].current_position(),
@@ -1014,9 +1025,17 @@ impl AVAssetReaderDecoder {
             let retrying = pending_requests.iter().any(|request| request.retried);
             let before_stream_start =
                 stream_start_frame.is_some_and(|start| requested_frame < start);
+            let needed_end = (f64::from(max_requested_frame) + 0.6) / f64::from(fps);
+            let bounded_end = (is_scrubbing
+                && !retrying
+                && !before_stream_start
+                && keyframe_index.is_some())
+            .then(|| scrub_range_end(last_active_frame, requested_frame, max_requested_frame, fps))
+            .flatten();
             let (decoder_idx, was_reset) =
-                this.select_best_decoder(requested_time, is_scrubbing, |decoder| {
+                this.select_best_decoder(requested_time, bounded_end, is_scrubbing, |decoder| {
                     retrying
+                        || !decoder.inner.can_reach(needed_end)
                         || decoder.would_serve_stale_frame(requested_frame, &cache)
                         || (!before_stream_start
                             && reader_passed_request(decoder.prev_vended, requested_frame))
@@ -1528,6 +1547,21 @@ impl AVAssetReaderDecoder {
     }
 }
 
+fn scrub_range_end(
+    last_active_frame: Option<u32>,
+    requested_frame: u32,
+    max_requested_frame: u32,
+    fps: u32,
+) -> Option<f64> {
+    if fps == 0 {
+        return None;
+    }
+    let slow_forward_scrub = last_active_frame.is_some_and(|last| {
+        requested_frame > last && requested_frame.saturating_sub(last) <= (fps / 2).max(1)
+    });
+    (!slow_forward_scrub).then(|| (f64::from(max_requested_frame) + 1.6) / f64::from(fps))
+}
+
 fn reader_passed_request(prev_vended: Option<u32>, requested_frame: u32) -> bool {
     prev_vended.is_some_and(|prev| prev >= requested_frame)
 }
@@ -1773,6 +1807,22 @@ mod tests {
         assert!(!should_grow_decoder_pool(true, false, 1, 5));
         assert!(!should_grow_decoder_pool(true, true, 5, 5));
         assert!(!should_grow_decoder_pool(true, true, 1, 1));
+    }
+
+    #[test]
+    fn scrub_range_end_bounds_jumps_and_backward_scrubs_but_not_slow_forward() {
+        assert!(scrub_range_end(Some(100), 115, 115, 60).is_none());
+        assert!(scrub_range_end(Some(100), 130, 130, 60).is_none());
+        assert_eq!(
+            scrub_range_end(Some(100), 131, 131, 60),
+            Some((131.0 + 1.6) / 60.0)
+        );
+        assert_eq!(
+            scrub_range_end(Some(100), 90, 90, 60),
+            Some((90.0 + 1.6) / 60.0)
+        );
+        assert_eq!(scrub_range_end(None, 50, 50, 60), Some((50.0 + 1.6) / 60.0));
+        assert!(scrub_range_end(Some(100), 50, 50, 0).is_none());
     }
 
     #[test]
