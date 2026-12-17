@@ -392,15 +392,14 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
     assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
     assert_eq!(
         opening_grab_needed(OpeningGrab::Backdrop, false),
-        crate::overlay_backdrop::SUPPORTED
-            || stills_under_gnome_picker(|| scap_targets::Display::list().len())
+        crate::overlay_backdrop::SUPPORTED || stills_under_gnome_picker()
     );
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn gnome_picker_backdrop_follows_the_session_version_and_display_count() {
-    for mode in [TargetType::Area, TargetType::Display] {
+fn gnome_picker_backdrop_covers_display_area_and_window_overlays() {
+    for mode in [TargetType::Area, TargetType::Display, TargetType::Window] {
         assert_eq!(gnome_backdrop(mode, false, || panic!()), None);
         assert_eq!(gnome_backdrop(mode, true, || false), None);
         assert_eq!(
@@ -408,16 +407,9 @@ fn gnome_picker_backdrop_follows_the_session_version_and_display_count() {
             Some(OpeningGrab::Backdrop)
         );
     }
-    assert_eq!(gnome_backdrop(TargetType::Window, true, || true), None);
-    for version in ["46", "46.0", "46.2-1ubuntu0.24.04.16"] {
-        assert!(gnome_picker_needs_still(true, Some(version), || 1));
+    for mode in [TargetType::CameraOnly, TargetType::AudioOnly] {
+        assert_eq!(gnome_backdrop(mode, true, || true), None);
     }
-    for version in [Some("50.1"), Some("460.0"), Some(""), None] {
-        assert!(!gnome_picker_needs_still(true, version, || 1));
-        assert!(gnome_picker_needs_still(true, version, || 2));
-    }
-    assert!(!gnome_picker_needs_still(false, Some("46.0"), || 1));
-    assert!(!gnome_picker_needs_still(false, None, || 2));
 }
 
 #[test]
