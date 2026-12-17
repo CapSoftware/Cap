@@ -15,7 +15,6 @@ import ReactMarkdown from "react-markdown";
 import { toast } from "sonner";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
-import { Tooltip } from "@/components/Tooltip";
 import { formatClock } from "@/lib/player-time";
 import {
 	useCoarseTime,
@@ -150,20 +149,19 @@ function ChapterRows({
 								{chapter.title}
 							</span>
 						</button>
-						<Tooltip content={copied ? "Copied" : "Copy link to chapter"}>
-							<button
-								type="button"
-								aria-label={`Copy link to ${chapter.title} at ${clock}`}
-								onClick={() => void copyChapterLink(chapter.start, index)}
-								className={`hit flex justify-center items-center mt-1 rounded-md transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] [@media(hover:none)]:opacity-100 ${
-									copied
-										? "opacity-100 text-fg-1"
-										: "opacity-0 group-hover:opacity-100"
-								}`}
-							>
-								<Icon icon={copied ? Check : Link2} size={14} />
-							</button>
-						</Tooltip>
+						<button
+							type="button"
+							aria-label={`Copy link to ${chapter.title} at ${clock}`}
+							title={copied ? "Copied" : "Copy link to chapter"}
+							onClick={() => void copyChapterLink(chapter.start, index)}
+							className={`hit flex justify-center items-center mt-1 rounded-md transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] [@media(hover:none)]:opacity-100 ${
+								copied
+									? "opacity-100 text-fg-1"
+									: "opacity-0 group-hover:opacity-100"
+							}`}
+						>
+							<Icon icon={copied ? Check : Link2} size={14} />
+						</button>
 					</li>
 				);
 			})}

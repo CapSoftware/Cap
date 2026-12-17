@@ -397,6 +397,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 									key={group.label}
 									aria-label={group.label}
 									className={clsx(
+										"flex flex-col shrink-0",
 										groupIndex > 0 && "mt-1 pt-1 border-t border-app-line",
 									)}
 								>
