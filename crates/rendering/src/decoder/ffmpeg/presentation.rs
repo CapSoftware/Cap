@@ -26,21 +26,25 @@ impl ClipRequest {
     }
 }
 
-/// H.264 and HEVC reorder at most 16 pictures.
+/// A writer that repairs a non-increasing dts by one tick, and raises the pts
+/// to match, gives each repaired packet one more tick than the last in decode
+/// order. H.264 and HEVC reorder at most 16 pictures, so B-frames swapped
+/// this way end up fewer than 16 ticks out of display order.
 const MAX_REORDER_TICKS: i64 = 16;
 
-/// How far a sample may step back from the one before it and still be read
-/// as the same moment. A writer that repairs a non-increasing dts by one tick
-/// and raises the pts to match can give neighbouring B-frames times one or a
-/// few ticks apart in decode order, the reverse of display order. That run
-/// fits inside one reorder window. A coarse time base never stretches the
-/// slack past half a frame at the requested rate.
-fn reorder_slack_secs(time_base: ffmpeg::Rational, fps: u32) -> f64 {
-    let slack = pts_secs(MAX_REORDER_TICKS, time_base);
-    if fps == 0 {
-        return slack;
+/// Whether a sample `step` seconds before the one ahead of it is that kind of
+/// swap, to be read as the same moment, rather than a damaged stream. A
+/// coarse time base never stretches this to half a frame at the requested
+/// rate.
+fn is_tick_reorder(step: f64, time_base: ffmpeg::Rational, fps: u32) -> bool {
+    let ticks = (step / pts_secs(1, time_base)).round();
+    if !(0.0..=MAX_REORDER_TICKS as f64).contains(&ticks) {
+        return false;
     }
-    slack.min(0.5 / f64::from(fps))
+    // Whole ticks against half a frame: ticks * num / den < 1 / (2 * fps).
+    fps == 0
+        || 2 * ticks as i128 * i128::from(time_base.numerator()) * i128::from(fps)
+            < i128::from(time_base.denominator())
 }
 
 struct ClipSample {
@@ -223,7 +227,7 @@ impl ClipSamples {
             if let Some(prev) = self.frames.back().map(|sample| sample.secs)
                 && prev > secs
             {
-                if prev - secs > reorder_slack_secs(time_base, request.fps) {
+                if !is_tick_reorder(prev - secs, time_base, request.fps) {
                     return Err("Corrupt or out-of-order video sample".to_string());
                 }
                 // Keep `frames` sorted for the partition_point lookup in `read`.
@@ -261,18 +265,26 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn reorder_slack_is_a_few_ticks_and_never_half_a_frame() {
-        let ticks = |n: f64, den: i32| n / f64::from(den);
-        let slack = reorder_slack_secs(ffmpeg::Rational::new(1, 90_000), 30);
-        assert!(slack >= ticks(15.0, 90_000));
-        assert!(slack < ticks(17.0, 90_000));
-
-        assert_eq!(
-            reorder_slack_secs(ffmpeg::Rational::new(1, 600), 60),
-            0.5 / 60.0
-        );
-        // One tick of a 1/30 time base is a whole frame: never slack.
-        assert!(reorder_slack_secs(ffmpeg::Rational::new(1, 30), 30) < ticks(1.0, 30));
+    fn tick_reorders_are_a_few_ticks_and_under_half_a_frame() {
+        let reorder = |den: i32, prev: i64, pts: i64, fps: u32| {
+            let time_base = ffmpeg::Rational::new(1, den);
+            is_tick_reorder(
+                pts_secs(prev, time_base) - pts_secs(pts, time_base),
+                time_base,
+                fps,
+            )
+        };
+        assert!(reorder(90_000, 9002, 9001, 30));
+        assert!(reorder(90_000, 900_016, 900_000, 60));
+        assert!(!reorder(90_000, 900_017, 900_000, 60));
+        assert!(reorder(90_000, 9002, 9001, 0));
+        assert!(!reorder(90_000, 9017, 9000, 0));
+        // 16 ticks of 1/600 s pass half a 60 fps frame: the frame wins.
+        assert!(reorder(600, 604, 600, 60));
+        assert!(!reorder(600, 605, 600, 60));
+        // One tick is half a frame, or a whole one: always damage.
+        assert!(!reorder(60, 31, 30, 30));
+        assert!(!reorder(30, 31, 30, 30));
     }
 
     fn y_rows(frame: &DecodedFrame) -> Vec<u8> {
