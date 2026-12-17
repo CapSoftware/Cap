@@ -1046,7 +1046,7 @@ impl Helpers {
         if self.stopping {
             return;
         }
-        if self.device_lost(why) {
+        if self.pipeline_device_removed() {
             self.take_back(why);
             return;
         }
@@ -1056,11 +1056,11 @@ impl Helpers {
         self.log_roles();
     }
 
-    /// The pipeline's device was removed, or a helper lost its own device or
-    /// came up on another adapter: every helper shares the fate, and only a
-    /// new device on the pipeline side can carry on.
-    fn device_lost(&self, why: &str) -> bool {
-        why.starts_with(DEVICE_LOST) || unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    /// The pipeline's own device was removed: no helper can share frames with
+    /// it, and only a new device on the pipeline side can carry on. A helper
+    /// that lost only its own device is replaced like any other.
+    fn pipeline_device_removed(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
     /// Stops the helpers and hands the screen capture back to the in-app
@@ -1205,6 +1205,9 @@ impl Helpers {
                             warn!(%error, "Could not start a new standby capture helper");
                         }
                     }
+                    // Helpers that keep losing their device: the in-app
+                    // capture carries on, as without protection.
+                    Decision::GiveUp if why.starts_with(DEVICE_LOST) => self.take_back(why),
                     Decision::GiveUp => {
                         self.fail(anyhow!(
                             "Windows screen capture helpers stopped too often: {why}"
