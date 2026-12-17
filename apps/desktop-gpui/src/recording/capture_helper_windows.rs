@@ -12,6 +12,16 @@ pub(crate) fn run_if_requested() {
     }
 }
 
+fn protected(settings: &crate::store::GeneralSettings, target: &ScreenCaptureTarget) -> bool {
+    settings.protected_recording
+        && matches!(
+            target,
+            ScreenCaptureTarget::Display { .. }
+                | ScreenCaptureTarget::Window { .. }
+                | ScreenCaptureTarget::Area { .. }
+        )
+}
+
 /// With protected recording on, a Studio recording of a display, window or
 /// area writes through the separate writer process into fragmented files and
 /// captures the screen in two helper processes. Off, nothing changes.
@@ -20,14 +30,7 @@ pub(crate) fn apply(
     settings: &crate::store::GeneralSettings,
     target: &ScreenCaptureTarget,
 ) -> studio_recording::ActorBuilder {
-    let protected = settings.protected_recording
-        && matches!(
-            target,
-            ScreenCaptureTarget::Display { .. }
-                | ScreenCaptureTarget::Window { .. }
-                | ScreenCaptureTarget::Area { .. }
-        );
-    if !protected {
+    if !protected(settings, target) {
         return builder.with_capture_helpers(false);
     }
     builder

@@ -11,9 +11,7 @@
 
 use crate::{
     output_pipeline::{self, PipelineHealthEvent},
-    screen_capture::{
-        Direct3DCapture, ScreenFrame, VideoFrame, VideoSource, cadence::FrameCadenceGate,
-    },
+    screen_capture::{Direct3DCapture, ScreenFrame, VideoFrame, cadence::FrameCadenceGate},
     sources::screen_capture::{
         FirstScreenFrame, VideoControl, WindowsFrameScaler, ask_device_state_at_stop,
     },
@@ -64,7 +62,6 @@ pub const HELPER_ARG: &str = "--capture-helper";
 /// encoder reads that burst. Measured: never more than the ring in flight.
 const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
 const KEY: u64 = 0;
-const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const TARGET_LOST: &str = "target-lost: ";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -79,6 +76,16 @@ pub fn set_requested(requested: bool) {
 
 pub fn requested() -> bool {
     REQUESTED.load(Ordering::Relaxed)
+}
+
+fn launch_helper() -> io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .arg(HELPER_ARG)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
 }
 
 /// What a helper needs to capture exactly what the in-app source would.
@@ -663,8 +670,18 @@ impl SharedFrame {
 enum Event {
     Message(usize, HelperMessage),
     Gone(usize, String),
-    Control(VideoControl),
+    /// The in-app capture started; hand over once the active helper has a
+    /// frame.
+    PipelineStarted,
+    /// The in-app capture stopped after the frame stamped `after_ns`: start
+    /// forwarding helper frames newer than that.
+    TakeOver(Option<u64>, std_mpsc::SyncSender<anyhow::Result<()>>),
+    Stop(std_mpsc::SyncSender<()>),
 }
+
+/// How long the helpers get to deliver a frame after the recording started
+/// before the recording stays with the in-app capture.
+const HANDOVER_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Role {
@@ -710,6 +727,10 @@ struct Helpers {
     video_tx: mpsc::Sender<VideoFrame>,
     health_tx: output_pipeline::HealthSender,
     first_frame: FirstScreenFrame,
+    pipeline_ctrl: std_mpsc::SyncSender<VideoControl>,
+    pipeline_started: Option<Instant>,
+    handover_sent: bool,
+    begun: Instant,
     spawned: usize,
     forwarded: u64,
     dropped: u64,
@@ -727,14 +748,7 @@ impl Helpers {
         self.next_id += 1;
         let mut config = self.template.clone();
         config.name_prefix = format!("CapCapture-{}-{id}", self.token);
-        let mut child = Command::new(std::env::current_exe()?)
-            .arg(HELPER_ARG)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .context("start capture helper")?;
+        let mut child = launch_helper().context("start capture helper")?;
         let mut stdin = child
             .stdin
             .take()
@@ -789,7 +803,12 @@ impl Helpers {
             spawned: now,
         });
         self.spawned += 1;
-        info!(helper = id, ?role, pid = ?self.helpers.last().map(|h| h.pid), "Capture helper started");
+        info!(
+            helper = id,
+            ?role,
+            pid = ?self.helpers.last().map(|h| h.pid),
+            "Capture helper started"
+        );
         self.log_roles();
         Ok(id)
     }
@@ -833,7 +852,13 @@ impl Helpers {
     }
 
     fn fail(&mut self, error: anyhow::Error) {
-        if let Some(fatal) = self.fatal.take() {
+        if !self.started {
+            warn!(
+                error = %format!("{error:#}"),
+                "Capture helpers stopped before taking over; the recording stays with the in-app capture"
+            );
+            self.fatal = None;
+        } else if let Some(fatal) = self.fatal.take() {
             error!(error = %format!("{error:#}"), "Capture helpers failed");
             let _ = fatal.send(error);
         }
@@ -1123,30 +1148,48 @@ impl Helpers {
         }
     }
 
-    fn wait_for_hello(&mut self, id: usize) -> anyhow::Result<()> {
-        let deadline = Instant::now() + HELLO_TIMEOUT;
-        loop {
-            let Some(index) = self.index(id) else {
-                bail!("capture helper stopped before it was ready");
-            };
-            if self.helpers[index].hello {
-                return Ok(());
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                bail!("capture helper did not start within {HELLO_TIMEOUT:?}");
-            }
-            match self.events_rx.recv_timeout(left) {
-                Ok(Event::Message(from, HelperMessage::Failed(reason))) if from == id => {
-                    bail!("capture helper failed: {reason}");
-                }
-                Ok(Event::Message(from, message)) => self.handle(from, message),
-                Ok(Event::Gone(from, why)) if from == id => bail!("capture helper {why}"),
-                Ok(Event::Gone(from, why)) => self.lost(from, &why),
-                Ok(Event::Control(_)) => {}
-                Err(_) => {}
-            }
+    /// Asks the in-app capture to hand over once the recording has started
+    /// and the active helper holds a frame, or gives up after
+    /// `HANDOVER_DEADLINE`.
+    fn maybe_hand_over(&mut self) {
+        if self.started || self.handover_sent || self.stopping {
+            return;
         }
+        let Some(since) = self.pipeline_started else {
+            return;
+        };
+        let ready = self
+            .role(Role::Active)
+            .is_some_and(|index| self.helpers[index].hello && self.helpers[index].ready);
+        if ready {
+            if self.pipeline_ctrl.try_send(VideoControl::HandOver).is_ok() {
+                self.handover_sent = true;
+            }
+        } else if since.elapsed() >= HANDOVER_DEADLINE {
+            self.fail(anyhow!(
+                "no capture helper delivered a frame within {HANDOVER_DEADLINE:?}"
+            ));
+        }
+    }
+
+    fn take_over(&mut self, after_ns: Option<u64>) -> anyhow::Result<()> {
+        let index = self
+            .role(Role::Active)
+            .filter(|index| self.helpers[*index].hello && !self.stopping)
+            .ok_or_else(|| anyhow!("no capture helper is ready"))?;
+        if let Some(after) = after_ns {
+            self.gate.accept(after);
+        }
+        self.started = true;
+        self.activate(index, after_ns);
+        info!(
+            since_setup_ms = self.begun.elapsed().as_millis() as u64,
+            since_start_ms = self
+                .pipeline_started
+                .map(|at| at.elapsed().as_millis() as u64),
+            "Capture helpers took over the screen capture"
+        );
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -1184,32 +1227,37 @@ impl Helpers {
             match self.events_rx.recv_timeout(standby::HEARTBEAT_INTERVAL / 2) {
                 Ok(Event::Message(id, message)) => self.handle(id, message),
                 Ok(Event::Gone(id, why)) => self.lost(id, &why),
-                Ok(Event::Control(VideoControl::Start(reply))) => {
-                    self.started = true;
-                    match self.role(Role::Active) {
-                        Some(index) => {
-                            self.activate(index, None);
-                            let _ = reply.send(Ok(()));
-                        }
-                        None => {
-                            let _ = reply.send(Err(anyhow!("no capture helper is running")));
-                        }
+                Ok(Event::PipelineStarted) => {
+                    // The helpers set up their capture once the in-app
+                    // capture runs, so they never slow its start.
+                    self.pipeline_started = Some(Instant::now());
+                    if let Err(error) = self.spawn(Role::Active) {
+                        self.fail(error.context("start capture helper"));
+                    } else if let Err(error) = self.spawn(Role::Standby) {
+                        warn!(%error, "Standby capture helper did not start; continuing with one");
                     }
                 }
-                Ok(Event::Control(VideoControl::Stop(reply))) => {
-                    let at_stop = capture_at_stop.clone();
-                    ask_device_state_at_stop(&device, move |delivering| at_stop.report(delivering));
+                Ok(Event::TakeOver(after_ns, reply)) => {
+                    let _ = reply.send(self.take_over(after_ns));
+                }
+                Ok(Event::Stop(reply)) => {
+                    if self.started {
+                        let at_stop = capture_at_stop.clone();
+                        ask_device_state_at_stop(&device, move |delivering| {
+                            at_stop.report(delivering)
+                        });
+                    }
                     self.stop();
-                    let _ = reply.send(Ok(()));
+                    let _ = reply.send(());
                     return;
                 }
-                Ok(Event::Control(_)) => {}
                 Err(std_mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                     self.stop();
                     return;
                 }
             }
+            self.maybe_hand_over();
             if checked.elapsed() >= standby::HEARTBEAT_INTERVAL / 4 {
                 checked = Instant::now();
                 self.check();
@@ -1227,13 +1275,53 @@ pub(crate) struct SourceParts {
     pub refresh_pacing: bool,
 }
 
-/// Starts two capture helpers for a Studio segment and returns a source that
-/// reads from them. An error means the caller captures in the app instead.
-pub(crate) async fn setup_source(
+/// The pipeline's side of a pair of capture helpers that are starting up
+/// while the recording begins with the in-app capture.
+pub(crate) struct HelperHandle {
+    events: std_mpsc::Sender<Event>,
+}
+
+impl HelperHandle {
+    pub(crate) fn pipeline_started(&self) {
+        let _ = self.events.send(Event::PipelineStarted);
+    }
+
+    pub(crate) fn take_over(&self, after_ns: Option<u64>) -> anyhow::Result<()> {
+        let (tx, rx) = std_mpsc::sync_channel(1);
+        self.events
+            .send(Event::TakeOver(after_ns, tx))
+            .map_err(|_| anyhow!("capture helpers ended"))?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| anyhow!("capture helpers did not answer"))?
+    }
+
+    pub(crate) fn stop(&self) {
+        let (tx, rx) = std_mpsc::sync_channel(1);
+        if self.events.send(Event::Stop(tx)).is_ok() {
+            let _ = rx.recv_timeout(STOP_GRACE * 4);
+        }
+    }
+}
+
+impl Drop for HelperHandle {
+    fn drop(&mut self) {
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        let _ = self.events.send(Event::Stop(tx));
+    }
+}
+
+/// Prepares two capture helpers for a Studio segment. They start once the
+/// in-app capture is running; the recording begins with the in-app capture,
+/// which hands over to the helpers once the active one holds a frame
+/// (`VideoControl::HandOver`), so protection costs no start delay. An error
+/// means the in-app capture simply carries the whole recording.
+pub(crate) fn begin(
     parts: SourceParts,
     video_tx: mpsc::Sender<VideoFrame>,
     ctx: &mut output_pipeline::SetupCtx,
-) -> anyhow::Result<VideoSource> {
+    first_frame: FirstScreenFrame,
+    pipeline_ctrl: std_mpsc::SyncSender<VideoControl>,
+) -> anyhow::Result<HelperHandle> {
     let SourceParts {
         video_info,
         display_id,
@@ -1269,10 +1357,8 @@ pub(crate) async fn setup_source(
     let device: ID3D11Device1 = d3d_device.cast()?;
     let context = unsafe { d3d_device.GetImmediateContext()? };
     let (events_tx, events_rx) = std_mpsc::channel();
-    let (first_tx, first_rx) = oneshot::channel();
-    let first_frame = FirstScreenFrame(Arc::new(Mutex::new(Some(first_tx))));
     let (fatal_tx, fatal_rx) = oneshot::channel::<anyhow::Error>();
-    let mut helpers = Helpers {
+    let helpers = Helpers {
         template,
         token: uuid::Uuid::new_v4().simple().to_string(),
         device,
@@ -1293,6 +1379,10 @@ pub(crate) async fn setup_source(
         video_tx,
         health_tx: ctx.health_tx().clone(),
         first_frame,
+        pipeline_ctrl,
+        pipeline_started: None,
+        handover_sent: false,
+        begun: Instant::now(),
         spawned: 0,
         forwarded: 0,
         dropped: 0,
@@ -1301,49 +1391,17 @@ pub(crate) async fn setup_source(
         max_in_flight: 0,
         stalls: 0,
     };
-
-    let helpers = tokio::task::spawn_blocking(move || -> anyhow::Result<Helpers> {
-        let started = Instant::now();
-        let active = helpers.spawn(Role::Active)?;
-        let standby = helpers.spawn(Role::Standby);
-        if let Err(error) = helpers.wait_for_hello(active) {
-            helpers.stop();
-            return Err(error);
-        }
-        if let Ok(standby) = standby
-            && let Err(error) = helpers.wait_for_hello(standby)
-        {
-            warn!(%error, "Standby capture helper did not start; continuing with one");
-        }
-        info!(
-            ms = started.elapsed().as_millis() as u64,
-            "Capture helpers running"
-        );
-        Ok(helpers)
-    })
-    .await??;
-
-    let (ctrl_tx, ctrl_rx) = std_mpsc::sync_channel::<VideoControl>(4);
-    std::thread::Builder::new()
-        .name("capture-helper-control".into())
-        .spawn(move || {
-            while let Ok(control) = ctrl_rx.recv() {
-                if events_tx.send(Event::Control(control)).is_err() {
-                    break;
-                }
-            }
-        })?;
     let capture_at_stop = ctx.screen_capture_at_stop();
     ctx.tasks().spawn_thread("capture-helpers", move || {
         cap_mediafoundation_utils::thread_init();
         helpers.run(d3d_device, capture_at_stop);
         Ok(())
     });
-    ctx.tasks().spawn("d3d-capture", async move {
+    ctx.tasks().spawn("capture-helpers-failover", async move {
         match fatal_rx.await {
             Ok(error) => Err(error),
             Err(_) => Ok(()),
         }
     });
-    Ok(VideoSource::from_parts(video_info, ctrl_tx, first_rx))
+    Ok(HelperHandle { events: events_tx })
 }

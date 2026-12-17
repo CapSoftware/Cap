@@ -22,7 +22,7 @@ use scap_targets::{Display, DisplayId, Window, WindowId, bounds::PhysicalSize};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{self, AtomicBool, AtomicU32},
+        atomic::{self, AtomicBool, AtomicI64, AtomicU32},
     },
     time::Duration,
 };
@@ -753,20 +753,6 @@ pub struct VideoSource {
     first_frame: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
-impl VideoSource {
-    pub(crate) fn from_parts(
-        video_info: VideoInfo,
-        ctrl_tx: std::sync::mpsc::SyncSender<VideoControl>,
-        first_frame: oneshot::Receiver<Result<(), String>>,
-    ) -> Self {
-        Self {
-            video_info,
-            ctrl_tx,
-            first_frame: Some(first_frame),
-        }
-    }
-}
-
 type SharedFirstScreenFrameSender = Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>>;
 
 #[derive(Clone)]
@@ -798,6 +784,9 @@ pub(crate) enum VideoControl {
     Stop(oneshot::Sender<anyhow::Result<()>>),
     Restart,
     RecreateDevice,
+    /// Protected recording: the capture helpers hold a frame, so stop the
+    /// in-app capture and let them carry on from its last frame.
+    HandOver,
 }
 
 const MAX_CAPTURE_RESTARTS: u32 = 3;
@@ -890,6 +879,8 @@ struct CreateCapturerParams<'a> {
     scaled_frame_count: Arc<AtomicU32>,
     stall_health_tx: output_pipeline::HealthSender,
     first_frame: FirstScreenFrame,
+    /// Capture time (100 ns) of the last frame sent on, for a hand-over.
+    last_frame_hns: Arc<AtomicI64>,
 }
 
 fn create_d3d_capturer(
@@ -951,6 +942,7 @@ fn create_d3d_capturer(
             let scaled_frame_count = params.scaled_frame_count.clone();
             let stall_health_tx = params.stall_health_tx.clone();
             let first_frame = params.first_frame.clone();
+            let last_frame_hns = params.last_frame_hns.clone();
             move |frame| {
                 let result = (|| {
                 let capture_time = frame.inner().SystemRelativeTime()?;
@@ -1029,6 +1021,7 @@ fn create_d3d_capturer(
                 ) {
                     output_pipeline::StallSendOutcome::Sent => {
                         video_frame_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                        last_frame_hns.store(capture_time.Duration, atomic::Ordering::Release);
                         first_frame.complete(Ok(()));
                     }
                     output_pipeline::StallSendOutcome::StalledAndDropped { .. }
@@ -1096,7 +1089,15 @@ impl output_pipeline::VideoSource for VideoSource {
     where
         Self: Sized,
     {
-        if capture_helpers {
+        let (error_tx, mut error_rx) = mpsc::channel::<CaptureClosureEvent>(4);
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::sync_channel::<VideoControl>(4);
+        let monitor_ctrl_tx = ctrl_tx.clone();
+
+        let (first_tx, first_rx) = oneshot::channel();
+        let first_frame = FirstScreenFrame(Arc::new(Mutex::new(Some(first_tx))));
+        // Protected recording: the recording starts with the in-app capture
+        // while two capture helpers start, then hands over to them.
+        let mut helpers = if capture_helpers {
             let parts = crate::standby_windows::SourceParts {
                 video_info,
                 display_id: display_id.clone(),
@@ -1105,20 +1106,24 @@ impl output_pipeline::VideoSource for VideoSource {
                 d3d_device: d3d_device.clone(),
                 refresh_pacing,
             };
-            match crate::standby_windows::setup_source(parts, video_tx.clone(), ctx).await {
-                Ok(source) => return Ok(source),
-                Err(error) => warn!(
+            crate::standby_windows::begin(
+                parts,
+                video_tx.clone(),
+                ctx,
+                first_frame.clone(),
+                ctrl_tx.clone(),
+            )
+            .map_err(|error| {
+                warn!(
                     error = %format!("{error:#}"),
                     "Capture helpers unavailable; capturing in the app"
-                ),
-            }
-        }
-        let (error_tx, mut error_rx) = mpsc::channel::<CaptureClosureEvent>(4);
-        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::sync_channel::<VideoControl>(4);
-        let monitor_ctrl_tx = ctrl_tx.clone();
-
-        let (first_tx, first_rx) = oneshot::channel();
-        let first_frame = FirstScreenFrame(Arc::new(Mutex::new(Some(first_tx))));
+                )
+            })
+            .ok()
+        } else {
+            None
+        };
+        let last_frame_hns = Arc::new(AtomicI64::new(i64::MIN));
         let tokio_rt = tokio::runtime::Handle::current();
         let restart_counter: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
@@ -1183,6 +1188,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             scaled_frame_count: scaled_frame_count.clone(),
                             stall_health_tx: stats_health_tx.clone(),
                             first_frame: first_frame.clone(),
+                            last_frame_hns: last_frame_hns.clone(),
                         }
                     };
                 }
@@ -1274,14 +1280,21 @@ impl output_pipeline::VideoSource for VideoSource {
                 if let Err(ref e) = start_result {
                     error!("Failed to start D3D capturer: {}", e);
                 }
+                let started = start_result.is_ok();
                 if reply.send(start_result).is_err() {
                     error!("Failed to send start result - receiver dropped");
                     return Ok(());
+                }
+                if started && let Some(helpers) = &helpers {
+                    helpers.pipeline_started();
                 }
 
                 loop {
                     match ctrl_rx.recv() {
                         Ok(VideoControl::Stop(reply)) => {
+                            if let Some(helpers) = helpers.take() {
+                                helpers.stop();
+                            }
                             let at_stop = capture_at_stop.clone();
                             ask_device_state_at_stop(&d3d_device, move |delivering| {
                                 at_stop.report(delivering)
@@ -1387,6 +1400,46 @@ impl output_pipeline::VideoSource for VideoSource {
                                         kind: CaptureClosureKind::Transient,
                                         message: format!("restart_create_failed: {e}"),
                                     });
+                                }
+                            }
+                        }
+                        Ok(VideoControl::HandOver) => {
+                            let Some(handle) = helpers.as_ref() else {
+                                continue;
+                            };
+                            if let Some(mut old) = capturer.take() {
+                                let _ = old.stop();
+                            }
+                            // Let a frame callback that was already running
+                            // finish, so its frame counts as the last one.
+                            std::thread::sleep(Duration::from_millis(30));
+                            let last = last_frame_hns.load(atomic::Ordering::Acquire);
+                            let after_ns = (last != i64::MIN).then(|| last.max(0) as u64 * 100);
+                            match handle.take_over(after_ns) {
+                                Ok(()) => info!("Screen capture handed over to the capture helpers"),
+                                Err(error) => {
+                                    warn!(
+                                        error = %format!("{error:#}"),
+                                        "Capture helpers could not take over; capturing in the app"
+                                    );
+                                    if let Some(helpers) = helpers.take() {
+                                        helpers.stop();
+                                    }
+                                    let restarted =
+                                        create_d3d_capturer(&build_params!(&d3d_device), &error_tx)
+                                            .and_then(|mut cap| match cap.start() {
+                                                Ok(()) => Ok(cap),
+                                                Err(error) => Err(anyhow!("{error}")),
+                                            });
+                                    match restarted {
+                                        Ok(cap) => capturer = Some(cap),
+                                        Err(error) => {
+                                            let _ = error_tx.try_send(CaptureClosureEvent {
+                                                kind: CaptureClosureKind::Transient,
+                                                message: format!("handover_restart_failed: {error}"),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
