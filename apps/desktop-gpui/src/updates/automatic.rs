@@ -349,6 +349,22 @@ impl PreparedUpdate {
 #[cfg(windows)]
 struct PreparedUpdate(PathBuf);
 
+/// Runs the silent installer and waits for it. If Cap isn't running from its
+/// install folder a few seconds after the installer ends, it opens Cap again
+/// in the background: the installer stops without reopening Cap when a
+/// command line tool from the install starts at the last moment, or when the
+/// user declines an administrator prompt. Paths arrive through the
+/// environment so no quoting can break the command.
+#[cfg(windows)]
+const INSTALL_WATCHER: &str = r#"$installer = $null
+try { $installer = Start-Process -FilePath $env:CAP_UPDATE_INSTALLER -ArgumentList $env:CAP_UPDATE_ARGUMENTS -PassThru } catch { }
+if ($installer) { while (Get-Process -Id $installer.Id -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 } }
+Start-Sleep -Seconds 5
+$app = [IO.Path]::GetFullPath($env:CAP_UPDATE_APP)
+$name = [IO.Path]::GetFileName($app)
+$running = @(Get-CimInstance Win32_Process -Filter "Name = '$name'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ([IO.Path]::GetFullPath($_.ExecutablePath) -eq $app) })
+if ($running.Count -eq 0 -and (Test-Path -LiteralPath $app)) { Start-Process -FilePath $app -ArgumentList $env:CAP_UPDATE_RELAUNCH }"#;
+
 #[cfg(windows)]
 impl PreparedUpdate {
     fn prepare(package: PathBuf) -> Result<Self, String> {
@@ -356,7 +372,34 @@ impl PreparedUpdate {
     }
 
     fn install(self) -> Result<Option<PathBuf>, String> {
-        installer::launch_installer(&self.0, &["/S", "/R", "/UPDATE", "/ARGS", BACKGROUND_ARG])?;
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        let app = std::env::current_exe().map_err(|error| error.to_string())?;
+        let powershell = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        std::process::Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                INSTALL_WATCHER,
+            ])
+            .env("CAP_UPDATE_INSTALLER", &self.0)
+            .env(
+                "CAP_UPDATE_ARGUMENTS",
+                format!("/S /R /UPDATE /ARGS {BACKGROUND_ARG}"),
+            )
+            .env("CAP_UPDATE_APP", &app)
+            .env("CAP_UPDATE_RELAUNCH", BACKGROUND_ARG)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(|error| format!("Windows could not start the installer: {error}"))?;
         Ok(None)
     }
 }
