@@ -19,6 +19,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -139,10 +140,22 @@ class LiveUpdateShadeTest {
             assertTrue(notice.isOngoing)
             assertEquals(10.minutes.inWholeMilliseconds, notice.notification.timeoutAfter)
 
-            notifications.post(saved, upload(LiveState(LivePhase.Preparing, capId = capId)))
-            notifications.post(capId, upload(LiveState(LivePhase.Uploading, 0.3, capId = capId)))
-            assertEquals(0L, posted(saved).notification.timeoutAfter)
-            assertEquals(0L, posted(capId).notification.timeoutAfter)
+            val savedNotification = upload(LiveState(LivePhase.Preparing, capId = capId))
+            val activeNotification = upload(LiveState(LivePhase.Uploading, 0.3, capId = capId))
+            assertEquals(0L, savedNotification.timeoutAfter)
+            assertEquals(0L, activeNotification.timeoutAfter)
+            notifications.post(saved, savedNotification)
+            notifications.post(capId, activeNotification)
+            // API 37's NotificationManagerService.fixNotification gives every notification
+            // without a timeout its 3-day NOTIFICATION_TTL.
+            for (tag in listOf(saved, capId)) {
+                val timeout = posted(tag).notification.timeoutAfter
+                if (Build.VERSION.SDK_INT < 37) {
+                    assertEquals(0L, timeout)
+                } else {
+                    assertTrue(timeout == 0L || timeout == 3.days.inWholeMilliseconds)
+                }
+            }
 
             hold.release()
             await { job.phase is UploadPhase.Done }
