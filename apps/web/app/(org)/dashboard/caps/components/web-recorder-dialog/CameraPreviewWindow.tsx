@@ -112,6 +112,9 @@ const isVideoPictureInPictureAvailable = () =>
 	typeof HTMLVideoElement !== "undefined" &&
 	typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
 
+export const floatsInDocumentWindow = () =>
+	getDocumentPictureInPicture() !== null;
+
 export const isPictureInPictureAvailable = () =>
 	getDocumentPictureInPicture() !== null || isVideoPictureInPictureAvailable();
 

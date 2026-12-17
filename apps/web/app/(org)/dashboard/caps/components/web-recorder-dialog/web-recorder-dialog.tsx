@@ -25,6 +25,7 @@ import {
 	type CameraFloatState,
 	CameraPreviewWindow,
 	type CameraPreviewWindowHandle,
+	floatsInDocumentWindow,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
 import {
@@ -302,15 +303,24 @@ export const WebRecorderDialog = ({
 	};
 
 	const beginRecording = useCallback(async () => {
-		if (recordingMode !== "camera" && selectedCameraId) {
-			cameraPreviewRef.current?.float();
-		}
+		const floatingCamera =
+			recordingMode !== "camera" && selectedCameraId
+				? cameraPreviewRef.current
+				: null;
+		// Opening a document picture-in-picture window consumes the click's
+		// user activation and getDisplayMedia may need it, so that window opens
+		// right after the picker is requested. Video picture in picture keeps
+		// the activation and opens first.
+		const floatAfterPicker = floatsInDocumentWindow();
+		if (!floatAfterPicker) floatingCamera?.float();
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
 		}
 
-		await startRecording();
+		const starting = startRecording();
+		if (floatAfterPicker) floatingCamera?.float();
+		await starting;
 	}, [recordingMode, selectedCameraId, startRecording]);
 
 	const handleStartClick = useCallback(async () => {
