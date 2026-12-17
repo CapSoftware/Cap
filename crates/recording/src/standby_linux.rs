@@ -687,6 +687,25 @@ pub(crate) struct SlotFrames {
     current: Mutex<Option<Arc<RingWriter>>>,
 }
 
+/// A free slot of a helper's ring, taken for someone else (the X server) to
+/// write a frame into.
+pub(crate) struct RingTarget {
+    /// The slot as a frame; dropping it unsent frees the slot.
+    pub(crate) frame: ffmpeg::frame::Video,
+    pub(crate) generation: u32,
+    /// Where the first plane starts in the ring's memfd.
+    pub(crate) offset: u32,
+    pub(crate) linesize: usize,
+    ring: Arc<RingWriter>,
+}
+
+impl RingTarget {
+    /// The ring's memfd, to share.
+    pub(crate) fn fd(&self) -> io::Result<OwnedFd> {
+        self.ring.fd.try_clone()
+    }
+}
+
 impl SlotFrames {
     /// An empty frame in a free slot of the current ring, if the ring holds
     /// frames of this shape and has a free slot.
@@ -696,6 +715,17 @@ impl SlotFrames {
         width: u32,
         height: u32,
     ) -> Option<ffmpeg::frame::Video> {
+        self.frame_in_ring(pixel, width, height)
+            .map(|target| target.frame)
+    }
+
+    /// Like [`Self::frame`], with where the slot lies in the ring.
+    pub(crate) fn frame_in_ring(
+        &self,
+        pixel: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> Option<RingTarget> {
         let ring = self
             .current
             .lock()
@@ -708,8 +738,18 @@ impl SlotFrames {
         {
             return None;
         }
+        let offset = u32::try_from(header.offset[0] as usize).ok()?;
         let (index, filling) = ring.acquire()?;
-        ring.wrap_for_filling(index, filling)
+        let frame = ring.wrap_for_filling(index, filling)?;
+        Some(RingTarget {
+            frame,
+            generation: header.generation,
+            offset: u32::try_from(header.slot_start(index))
+                .ok()?
+                .checked_add(offset)?,
+            linesize: header.linesize[0] as usize,
+            ring: ring.clone(),
+        })
     }
 
     fn set_current(&self, ring: Arc<RingWriter>) {
@@ -1030,6 +1070,7 @@ fn helper_main() -> anyhow::Result<()> {
             };
             let stop = stop.clone();
             let liveness = liveness.clone();
+            let slots = slot_frames.clone();
             Box::new(move || {
                 screen_capture::capture_x11_for_helper(
                     video,
@@ -1037,8 +1078,11 @@ fn helper_main() -> anyhow::Result<()> {
                     video_tx,
                     stop,
                     health_tx,
-                    liveness,
-                    RING_DEPTH + 4,
+                    screen_capture::X11HelperCapture {
+                        liveness,
+                        publish_slots: RING_DEPTH + 4,
+                        ring: slots,
+                    },
                 )
             })
         }

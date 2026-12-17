@@ -1266,8 +1266,7 @@ pub(crate) fn capture_x11_for_helper(
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
-    liveness: Arc<AtomicU64>,
-    publish_slots: usize,
+    helper: X11HelperCapture,
 ) -> anyhow::Result<()> {
     capture_x11_ticking(
         video_info,
@@ -1275,8 +1274,18 @@ pub(crate) fn capture_x11_for_helper(
         video_tx,
         stop_token,
         health_tx,
-        Some((liveness, publish_slots)),
+        Some(helper),
     )
+}
+
+/// What a capture helper adds to X11 capture.
+pub(crate) struct X11HelperCapture {
+    /// Stamped each capture tick, so the helper can show capture runs.
+    pub(crate) liveness: Arc<AtomicU64>,
+    /// Shared-memory frames the standby may keep at once.
+    pub(crate) publish_slots: usize,
+    /// The helper's ring, for frames the X server writes straight into it.
+    pub(crate) ring: Arc<crate::standby_linux::SlotFrames>,
 }
 
 /// A standby capture helper's newest frames, kept in their PipeWire buffers
@@ -5199,9 +5208,16 @@ fn capture_x11_ticking(
     mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
-    helper: Option<(Arc<AtomicU64>, usize)>,
+    helper: Option<X11HelperCapture>,
 ) -> anyhow::Result<()> {
-    let (liveness, publish_slots) = helper.unzip();
+    let (liveness, publish_slots, ring) = match helper {
+        Some(helper) => (
+            Some(helper.liveness),
+            Some(helper.publish_slots),
+            Some(helper.ring),
+        ),
+        None => (None, None, None),
+    };
     let tick = || {
         if let Some(liveness) = &liveness {
             liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
@@ -5211,6 +5227,9 @@ fn capture_x11_ticking(
     let mut grabber = X11Grabber::new(&input_config)?;
     if let Some(slots) = publish_slots {
         grabber.set_publish_slots(slots);
+    }
+    if let Some(ring) = ring {
+        grabber.set_ring(ring);
     }
     grabber.output = video_info;
     let output = if input_config.window_id.is_none() {
@@ -5332,6 +5351,11 @@ pub struct X11Grabber {
     scaler: Option<FrameScaler>,
     show_cursor: bool,
     force_shm_row_copy: bool,
+    /// A capture helper's shared ring: the X server writes frames straight
+    /// into its slots.
+    ring: Option<Arc<crate::standby_linux::SlotFrames>>,
+    /// The ring generation attached to the X server, and its segment.
+    ring_seg: Option<(u32, x11rb::protocol::shm::Seg)>,
 }
 
 enum GrabBackend {
@@ -5667,6 +5691,8 @@ impl X11Grabber {
             scaler: None,
             show_cursor,
             force_shm_row_copy: false,
+            ring: None,
+            ring_seg: None,
         };
         grabber.refresh_window_pixmap()?;
         grabber.backend = grabber.initial_backend(allow_shm);
@@ -5871,7 +5897,9 @@ impl X11Grabber {
                 self.y,
             ),
         };
-        let source = if self.uses_shm() {
+        let source = if let Some(frame) = self.read_into_ring(drawable, x, y) {
+            frame
+        } else if self.uses_shm() {
             match self.read_shm_frame(drawable, x, y) {
                 Ok(frame) => frame,
                 Err(shm_error) => {
@@ -5905,6 +5933,97 @@ impl X11Grabber {
         }
 
         Ok(frame)
+    }
+
+    /// A capture helper's frame, written by the X server straight into a
+    /// free slot of the helper's ring. `None` when the frame cannot go there
+    /// as it is (it would be scaled, or rows differ), so the usual read runs.
+    fn read_into_ring(&mut self, drawable: u32, x: i16, y: i16) -> Option<ffmpeg::frame::Video> {
+        let slots = self.ring.clone()?;
+        let (width, height) = (u32::from(self.width), u32::from(self.height));
+        if !self.uses_shm()
+            || self.output.pixel_format != self.source_pixel
+            || self.output.width != width
+            || self.output.height != height
+        {
+            return None;
+        }
+        let stride = linux_shm::image_stride(self.width, self.bits_per_pixel, self.scanline_pad)?;
+        let target = slots.frame_in_ring(self.source_pixel, width, height)?;
+        if target.linesize != stride {
+            return None;
+        }
+        match self.read_ring_image(&target, drawable, x, y, stride) {
+            Ok(()) => Some(target.frame),
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "X11 capture into the shared ring failed; copying frames instead"
+                );
+                self.ring = None;
+                None
+            }
+        }
+    }
+
+    fn read_ring_image(
+        &mut self,
+        target: &crate::standby_linux::RingTarget,
+        drawable: u32,
+        x: i16,
+        y: i16,
+        stride: usize,
+    ) -> anyhow::Result<()> {
+        use x11rb::protocol::shm::ConnectionExt as _;
+        let seg = match self.ring_seg {
+            Some((generation, seg)) if generation == target.generation => seg,
+            _ => {
+                if let Some((_, old)) = self.ring_seg.take()
+                    && let Ok(cookie) = self.conn.shm_detach(old)
+                {
+                    cookie.ignore_error();
+                }
+                let seg = self
+                    .conn
+                    .generate_id()
+                    .context("allocate MIT-SHM segment id")?;
+                self.conn
+                    .shm_attach_fd(seg, target.fd().context("share the ring")?, false)
+                    .context("request MIT-SHM fd attach")?
+                    .check()
+                    .context("X server could not attach the ring")?;
+                self.ring_seg = Some((target.generation, seg));
+                seg
+            }
+        };
+        let reply = self
+            .conn
+            .shm_get_image(
+                drawable,
+                x,
+                y,
+                self.width,
+                self.height,
+                u32::MAX,
+                ImageFormat::Z_PIXMAP.into(),
+                seg,
+                target.offset,
+            )
+            .context("request X11 image into the ring")?
+            .reply()
+            .context("read X11 image into the ring")?;
+        let written = usize::try_from(reply.size).unwrap_or(usize::MAX);
+        let expected = stride * usize::from(self.height);
+        anyhow::ensure!(
+            written == expected,
+            "X11 image into the ring was {written} bytes, expected {expected}"
+        );
+        Ok(())
+    }
+
+    /// A capture helper's ring for frames the X server writes in place.
+    pub(crate) fn set_ring(&mut self, ring: Arc<crate::standby_linux::SlotFrames>) {
+        self.ring = Some(ring);
     }
 
     fn allocate_source_frame(&self) -> ffmpeg::frame::Video {
