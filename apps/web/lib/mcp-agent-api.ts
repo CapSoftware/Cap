@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { withInProcessAgentPrincipal } from "@cap/web-backend";
 import type { Agent, Organisation, User } from "@cap/web-domain";
 import { firewallRequestHeaders } from "@/lib/rate-limit";
@@ -13,7 +13,11 @@ export type McpAgentCaller = {
 	tokenId: string;
 	expiresAt: Date;
 	headers: Headers;
+	scopes: readonly string[];
 };
+
+export const isIdempotencyKey = (value: unknown): value is string =>
+	typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
 
 export class McpAgentApiError extends Error {
 	constructor(
@@ -40,35 +44,6 @@ const agentApi = async () => {
 	return handlers;
 };
 
-const canonical = (value: unknown): unknown =>
-	Array.isArray(value)
-		? value.map(canonical)
-		: value && typeof value === "object"
-			? Object.fromEntries(
-					Object.keys(value)
-						.sort()
-						.map((key) => [
-							key,
-							canonical((value as Record<string, unknown>)[key]),
-						]),
-				)
-			: value;
-
-// A repeated create (a client retrying after a lost response) must replay the
-// first result instead of running twice, so its key is derived from the call.
-// Overwrites keep a fresh key: setting A, then B, then A again must apply A.
-export const replayKey = (
-	tokenId: string,
-	method: AgentMethod,
-	path: string,
-	body: unknown,
-) =>
-	`mcp.${createHash("sha256")
-		.update(
-			`${tokenId}\n${method}\n${path}\n${JSON.stringify(canonical(body ?? {}))}`,
-		)
-		.digest("hex")}`;
-
 export const callAgentApi = async <T>(
 	caller: McpAgentCaller,
 	scopes: readonly Agent.AgentScope[],
@@ -77,7 +52,7 @@ export const callAgentApi = async <T>(
 	options: {
 		body?: Record<string, unknown>;
 		confirmed?: boolean;
-		replayable?: boolean;
+		idempotencyKey?: unknown;
 	} = {},
 ): Promise<T> => {
 	if (method !== "GET" && options.confirmed !== true)
@@ -91,10 +66,19 @@ export const callAgentApi = async <T>(
 	headers.set("Accept", "application/json");
 	if (method !== "GET") {
 		headers.set("Content-Type", "application/json");
+		if (
+			options.idempotencyKey !== undefined &&
+			!isIdempotencyKey(options.idempotencyKey)
+		)
+			throw new McpAgentApiError(
+				400,
+				"INVALID_REQUEST",
+				"idempotencyKey must be 8 to 128 letters, digits, dots, dashes or underscores",
+			);
 		headers.set(
 			"Idempotency-Key",
-			options.replayable
-				? replayKey(caller.tokenId, method, path, body)
+			isIdempotencyKey(options.idempotencyKey)
+				? options.idempotencyKey
 				: randomUUID(),
 		);
 		headers.set("X-Cap-Confirmation", "user");
@@ -113,7 +97,7 @@ export const callAgentApi = async <T>(
 			email: caller.email,
 			activeOrganizationId:
 				caller.activeOrganizationId as Organisation.OrganisationId,
-			scopes: new Set(scopes),
+			scopes: new Set(scopes.filter((scope) => caller.scopes.includes(scope))),
 			tokenId: caller.tokenId,
 			tokenKind: "mcp",
 			expiresAt: caller.expiresAt,

@@ -159,6 +159,7 @@ async function handlePost(request: Request) {
 					tokenId: principal.tokenId,
 					expiresAt: principal.expiresAt,
 					headers: request.headers,
+					scopes: principal.scopes,
 				},
 			},
 		},

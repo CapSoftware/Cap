@@ -47,6 +47,23 @@ const caller = {
 	tokenId: "token",
 	expiresAt: new Date(Date.now() + 60_000),
 	headers: new Headers(),
+	scopes: [
+		"caps:read",
+		"library:read",
+		"organizations:read",
+		"profile:read",
+		"caps:comment",
+		"caps:write",
+		"caps:upload",
+		"library:write",
+		"caps:process",
+		"analytics:read",
+		"notifications:read",
+		"notifications:write",
+		"caps:delete",
+		"organizations:manage",
+		"organizations:members",
+	],
 };
 
 const sample = (schema: Record<string, unknown>) => {
@@ -133,35 +150,69 @@ describe("hosted MCP write confirmation", () => {
 		}
 	});
 
-	it("replays a retried create but applies a repeated overwrite", async () => {
+	it("replays a create only when the caller reuses its key", async () => {
 		const { mcpTools } = await import("@/lib/mcp-tools");
-		const tool = (name: string) => {
-			const found = mcpTools.find((entry) => entry.name === name);
-			if (!found) throw new Error(name);
-			return found;
-		};
-		const keys = async (name: string, input: Record<string, unknown>) => {
+		const comment = mcpTools.find((entry) => entry.name === "caps_comment");
+		if (!comment) throw new Error("caps_comment");
+		expect(
+			(comment.inputSchema.properties as Record<string, unknown>)
+				.idempotencyKey,
+		).toMatchObject({ type: "string" });
+		const keys = async (input: Record<string, unknown>) => {
 			calls.length = 0;
-			await tool(name).run(caller, { ...input, confirmed: true });
-			await tool(name).run(caller, { ...input, confirmed: true });
+			await comment.run(caller, { ...input, confirmed: true });
+			await comment.run(caller, { ...input, confirmed: true });
 			return calls.map((request) => request.headers.get("idempotency-key"));
 		};
-		const [first, second] = await keys("caps_comment", {
+		const [first, second] = await keys({
 			id: "video-1",
-			content: "Hi",
+			content: "+1",
+			idempotencyKey: "retry-key-1",
 		});
-		expect(first).toMatch(/^mcp\.[0-9a-f]{64}$/);
-		expect(second).toBe(first);
-		const [other] = await keys("caps_comment", {
-			id: "video-1",
-			content: "Something else",
-		});
-		expect(other).not.toBe(first);
-		const [a, b] = await keys("caps_set_visibility", {
-			id: "video-1",
-			public: true,
-		});
+		expect(first).toBe("retry-key-1");
+		expect(second).toBe("retry-key-1");
+		const [a, b] = await keys({ id: "video-1", content: "+1" });
 		expect(a).not.toBe(b);
+		await expect(
+			comment.run(caller, {
+				id: "video-1",
+				content: "+1",
+				idempotencyKey: "bad key!",
+				confirmed: true,
+			}),
+		).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+	});
+
+	it("never sends the agent API a scope the user did not grant", async () => {
+		const { mcpTools } = await import("@/lib/mcp-tools");
+		const loom = mcpTools.find((entry) => entry.name === "caps_import_loom");
+		if (!loom) throw new Error("caps_import_loom");
+		const uploadOnly = { ...caller, scopes: ["caps:read", "caps:upload"] };
+		calls.length = 0;
+		await expect(
+			loom.run(uploadOnly, {
+				organizationId: "org-12345",
+				loomUrl: "https://www.loom.com/share/abc",
+				confirmed: true,
+			}),
+		).rejects.toMatchObject({
+			code: "MISSING_PERMISSION",
+			message: expect.stringContaining("Edit recordings and transcripts"),
+		});
+		await expect(
+			loom.run(
+				{ ...caller, scopes: ["caps:read", "caps:upload", "caps:write"] },
+				{
+					organizationId: "org-12345",
+					loomUrl: "https://www.loom.com/share/abc",
+					spaceName: "Imports",
+					confirmed: true,
+				},
+			),
+		).rejects.toMatchObject({
+			message: expect.stringContaining("Organize your library"),
+		});
+		expect(calls).toHaveLength(0);
 	});
 
 	it("sends reads without a confirmation", async () => {
