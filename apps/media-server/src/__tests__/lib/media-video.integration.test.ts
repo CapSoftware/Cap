@@ -214,6 +214,9 @@ describe("recording upload cancellation", () => {
 			const headers = new Headers(init?.headers);
 			expect(headers.get("Content-Length")).toBe("4");
 			expect(headers.get("Content-Type")).toBe("image/jpeg");
+			expect(headers.get("Cache-Control")).toBe(
+				"public, max-age=31536000, immutable",
+			);
 			expect(init?.body).toBeInstanceOf(Blob);
 			const bytes = await new Response(init?.body).bytes();
 			expect([...bytes]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
@@ -224,6 +227,8 @@ describe("recording upload cancellation", () => {
 				slab.subarray(2, 6),
 				"https://storage.example/screenshot.jpg",
 				"image/jpeg",
+				undefined,
+				"public, max-age=31536000, immutable",
 			);
 			expect(attempts).toBe(1);
 		} finally {

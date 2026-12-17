@@ -193,3 +193,19 @@ describe("agent duplicate_cap workflow", () => {
 		expect([...objects.keys()]).toEqual(sourceKeys);
 	});
 });
+
+describe("duplicating a Cap with a share ladder", () => {
+	it("starts the copy on its progressive MP4", async () => {
+		const { planVideoDuplicate } = await import(
+			"@cap/web-backend/src/Videos/duplicate"
+		);
+		const ladder = "owner/source/.recording/outputs/share-hls/abc/master.m3u8";
+		const plan = planVideoDuplicate({
+			id: "source",
+			ownerId: "owner",
+			source: { type: "webMP4", hlsMasterKey: ladder },
+		});
+		expect(plan.source).toEqual({ type: "webMP4" });
+		expect(plan.copiesListedKey(ladder)).toBe(false);
+	});
+});

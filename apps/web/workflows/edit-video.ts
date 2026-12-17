@@ -48,6 +48,7 @@ import {
 } from "@/lib/video-edits";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
+import { queueShareHlsLadder } from "./share-hls-ladder";
 
 interface EditVideoWorkflowPayload {
 	videoId: string;
@@ -158,6 +159,8 @@ export async function editVideoWorkflow(
 			result.metadata,
 			operation,
 		);
+
+		await queueShareHlsLadder(videoId, userId);
 
 		if (transcriptRemapped) {
 			// Captions were derived from the immutable word transcript, so the
@@ -835,6 +838,7 @@ export async function saveEditResultAndComplete(
 			if (source.type === "desktopMP4" || source.type === "webMP4") {
 				delete source.audioLevelSourceKey;
 				delete source.audioLevelOutputKey;
+				delete source.hlsMasterKey;
 			}
 			const nextMetadata = clearAiMetadata(lockedVideo.metadata);
 			delete nextMetadata.desktopRecordingUpload;
