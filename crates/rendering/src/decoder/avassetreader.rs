@@ -1742,6 +1742,32 @@ mod tests {
     }
 
     #[test]
+    fn inserted_frames_evict_away_from_the_previous_request_past_a_pinned_later_frame() {
+        let fill = |cached: [u32; 4], number: u32, previous: u32| {
+            let (mut cache, mut bytes) = (BTreeMap::new(), 0);
+            for frame in cached.into_iter().chain([number]) {
+                let cached_frame = CachedFrame(ProcessedFrame {
+                    number: frame,
+                    frame: DecodedFrame::new(vec![0; 4], 1, 1),
+                });
+                insert_cached_frame(
+                    &mut cache,
+                    &mut bytes,
+                    frame,
+                    cached_frame,
+                    4,
+                    number,
+                    Some(previous),
+                    |frame| frame == 40,
+                );
+            }
+            cache.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(fill([10, 11, 12, 40], 13, 12), [11, 12, 13, 40]);
+        assert_eq!(fill([20, 21, 22, 40], 19, 20), [19, 20, 21, 40]);
+    }
+
+    #[test]
     fn reused_readers_never_answer_with_frames_from_an_unrelated_seek() {
         assert!(!reuse_would_serve_stale_frame(None, None, Some(10)));
         assert!(!reuse_would_serve_stale_frame(Some(40), Some(55), Some(48)));
