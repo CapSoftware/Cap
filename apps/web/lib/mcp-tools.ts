@@ -1630,7 +1630,8 @@ export const mcpToolFailure = (error: unknown) => {
 			)
 		)
 			message = planMessage();
-		else if (error.status < 500) message = error.message;
+		else if (error.status < 500 || error.code === "TRY_AGAIN")
+			message = error.message;
 	}
 	return {
 		content: [{ type: "text" as const, text: message }],

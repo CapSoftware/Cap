@@ -10,7 +10,10 @@ import {
 	McpAgentApiError,
 	type McpAgentCaller,
 } from "./mcp-agent-api";
-import { probeVideoViaMediaServer } from "./media-client";
+import {
+	isMediaServerConfigured,
+	probeVideoViaMediaServer,
+} from "./media-client";
 import { openPublicHttps } from "./public-https";
 
 export const maxImportBytes = 500 * 1024 * 1024;
@@ -24,6 +27,27 @@ type UploadTarget = {
 
 const invalid = (message: string) =>
 	new McpAgentApiError(400, "INVALID_REQUEST", message);
+
+export const probeRetryDelayMs = { value: 1_500 };
+
+// The duration only lets a Free account pass the plan check before the upload;
+// completion measures the stored file either way. A probe that cannot run is
+// skipped instead of failing the import.
+const probeSource = async (url: string) => {
+	if (!isMediaServerConfigured()) return null;
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		if (attempt > 0)
+			await new Promise((resolve) =>
+				setTimeout(resolve, probeRetryDelayMs.value),
+			);
+		const probe = await probeVideoViaMediaServer(url, { maxRetries: 0 }).catch(
+			() => null,
+		);
+		if (probe && Number.isFinite(probe.duration) && probe.duration > 0)
+			return probe;
+	}
+	return null;
+};
 
 const fileNameFor = (url: string, fileName?: string) => {
 	const named = fileName?.trim();
@@ -105,11 +129,7 @@ export const importVideoFromUrl = async (
 			throw invalid("Imports can be up to 500 MB. Use caps_upload_start.");
 		if (!isVideoType(response.headers["content-type"]))
 			throw invalid("The link must point to an MP4 video.");
-		const probe = await probeVideoViaMediaServer(input.url, {
-			maxRetries: 0,
-		}).catch(() => null);
-		if (!probe || !Number.isFinite(probe.duration) || probe.duration <= 0)
-			throw invalid("Cap could not read that video. Use an MP4 file.");
+		const probe = await probeSource(input.url);
 		const created = await callAgentApi<{
 			id: string;
 			shareUrl: string;
@@ -120,10 +140,14 @@ export const importVideoFromUrl = async (
 				fileName: fileNameFor(input.url, input.fileName),
 				contentType: "video/mp4",
 				contentLength: length,
-				durationSeconds: probe.duration,
-				...(probe.width > 0 ? { width: probe.width } : {}),
-				...(probe.height > 0 ? { height: probe.height } : {}),
-				...(probe.fps > 0 ? { fps: probe.fps } : {}),
+				...(probe
+					? {
+							durationSeconds: probe.duration,
+							...(probe.width > 0 ? { width: probe.width } : {}),
+							...(probe.height > 0 ? { height: probe.height } : {}),
+							...(probe.fps > 0 ? { fps: probe.fps } : {}),
+						}
+					: {}),
 				...(input.title ? { title: input.title } : {}),
 				...(input.organizationId
 					? { organizationId: input.organizationId }
@@ -132,6 +156,14 @@ export const importVideoFromUrl = async (
 			},
 			confirmed: true,
 			idempotencyKey: input.idempotencyKey,
+		}).catch((error: unknown) => {
+			if (!probe && error instanceof McpAgentApiError && error.status === 403)
+				throw new McpAgentApiError(
+					503,
+					"TRY_AGAIN",
+					"Cap could not check this video's length just now. Try the import again in a minute.",
+				);
+			throw error;
 		});
 		if (created.upload.type !== "put")
 			throw invalid("This organization's storage does not accept imports.");
