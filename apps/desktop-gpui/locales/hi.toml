@@ -209,7 +209,7 @@ seconds_3 = "3 सेकंड"
 seconds_5 = "5 सेकंड"
 
 [settings.general.recording.confirm_without_mic]
-description = "जब कोई माइक्रोफ़ोन चुना न हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
+description = "जब आपने माइक्रोफ़ोन का विकल्प न चुना हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
 label = "बिना माइक्रोफ़ोन रिकॉर्ड करने से पहले पुष्टि करें"
 
 [settings.general.recording.studio_sound]
