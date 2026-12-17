@@ -261,18 +261,34 @@ impl Session {
         let reusable = if let Some(dimensions) = repeated {
             self.cleanup.mask.clone_from(&self.repeat.mask);
             job.mask_dimensions = dimensions;
-            repeated
+            if self.cleanup.finish_repeated(dimensions, &mut job.mask) {
+                repeated
+            } else {
+                self.cleanup
+                    .motion_frame_from_bgra(&job.bgra, job.dimensions, dimensions);
+                self.cleanup.finish(dimensions, &mut job.mask, None);
+                repeated
+            }
         } else {
             self.analyse(&input, job)?;
-            (from_pixels && matches!(self.request, Request::Instances(_))).then(|| {
-                self.repeat.mask.clone_from(&self.cleanup.mask);
+            let cache_repeat = from_pixels && matches!(self.request, Request::Instances(_));
+            if from_pixels {
+                self.cleanup
+                    .motion_frame_from_bgra(&job.bgra, job.dimensions, job.mask_dimensions);
+            } else {
+                self.cleanup.motion_frame(&input, job.mask_dimensions)?;
+            }
+            self.cleanup.finish(
+                job.mask_dimensions,
+                &mut job.mask,
+                cache_repeat.then_some(&mut self.repeat.mask),
+            );
+            cache_repeat.then(|| {
                 std::mem::swap(&mut self.repeat.pixels, &mut job.bgra);
                 self.repeat.dimensions = job.dimensions;
                 job.mask_dimensions
             })
         };
-        self.cleanup.motion_frame(&input, job.mask_dimensions)?;
-        self.cleanup.finish(job.mask_dimensions, &mut job.mask);
         self.repeat.mask_dimensions = reusable;
         Ok(())
     }
@@ -329,6 +345,10 @@ impl Cleanup {
     ) -> Result<(), String> {
         let (source_width, source_height) = (frame.width(), frame.height());
         let (width, height) = (width as usize, height as usize);
+        if width == 0 || height == 0 || source_width == 0 || source_height == 0 {
+            self.motion.clear();
+            return Ok(());
+        }
         self.motion_columns.clear();
         self.motion_columns
             .extend((0..width).map(|x| x * source_width / width * 4));
@@ -359,7 +379,46 @@ impl Cleanup {
         )
     }
 
-    fn finish(&mut self, dimensions: (u32, u32), output: &mut Vec<u8>) {
+    fn motion_frame_from_bgra(
+        &mut self,
+        bgra: &[u8],
+        (source_width, source_height): (u32, u32),
+        (width, height): (u32, u32),
+    ) {
+        let (source_width, source_height) = (source_width as usize, source_height as usize);
+        let (width, height) = (width as usize, height as usize);
+        if width == 0
+            || height == 0
+            || source_width == 0
+            || source_height == 0
+            || bgra.len() < source_width * source_height * 4
+        {
+            self.motion.clear();
+            return;
+        }
+        self.motion_columns.clear();
+        self.motion_columns
+            .extend((0..width).map(|x| x * source_width / width * 4));
+        let columns = &self.motion_columns;
+        let stride = source_width * 4;
+        let motion = &mut self.motion;
+        motion.clear();
+        motion.resize(width * height * 4, 0);
+        for (y, output) in motion.chunks_exact_mut(width * 4).enumerate() {
+            let row_start = y * source_height / height * stride;
+            let row = &bgra[row_start..row_start + stride];
+            for (pixel, &column) in output.chunks_exact_mut(4).zip(columns) {
+                pixel.copy_from_slice(&row[column..column + 4]);
+            }
+        }
+    }
+
+    fn finish(
+        &mut self,
+        dimensions: (u32, u32),
+        output: &mut Vec<u8>,
+        cleaned_out: Option<&mut Vec<f32>>,
+    ) {
         let (refiner, resized) = match &mut self.refiner {
             Some((current, refiner)) if *current == dimensions => (refiner, false),
             slot => (
@@ -375,12 +434,31 @@ impl Cleanup {
         // Pockets up to 0.75% of the frame: logos, glare, jewellery.
         let max_hole = self.mask.len() * 3 / 400;
         refiner.fill_holes(&mut self.mask, max_hole);
+        refiner.remove_weak_regions(&mut self.mask);
+        if let Some(cleaned) = cleaned_out {
+            cleaned.clone_from(&self.mask);
+        }
         let smooth = !resized && self.previous.len() == self.mask.len();
-        refiner.refine(&mut self.mask, &self.previous, &mut self.motion, smooth);
+        refiner.temporal_smooth(&mut self.mask, &self.previous, &mut self.motion, smooth);
         self.previous.clear();
         self.previous.extend_from_slice(&self.mask);
         output.clear();
         output.extend(self.mask.iter().map(|value| (value * 255.0).round() as u8));
+    }
+
+    fn finish_repeated(&mut self, dimensions: (u32, u32), output: &mut Vec<u8>) -> bool {
+        let Some((current, refiner)) = &mut self.refiner else {
+            return false;
+        };
+        if *current != dimensions || self.previous.len() != self.mask.len() {
+            return false;
+        }
+        refiner.temporal_smooth_static(&mut self.mask, &self.previous);
+        self.previous.clear();
+        self.previous.extend_from_slice(&self.mask);
+        output.clear();
+        output.extend(self.mask.iter().map(|value| (value * 255.0).round() as u8));
+        true
     }
 }
 

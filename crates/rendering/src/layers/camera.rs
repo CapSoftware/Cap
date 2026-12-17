@@ -129,10 +129,7 @@ impl CameraLayer {
         let is_same_frame = self
             .last_frame_storage
             .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            .is_some_and(|last| last.matches(&frame_storage));
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;
@@ -398,10 +395,7 @@ impl CameraLayer {
         let is_same_frame = self
             .last_frame_storage
             .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            .is_some_and(|last| last.matches(&frame_storage));
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;

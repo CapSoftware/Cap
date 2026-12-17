@@ -4658,7 +4658,11 @@ impl ProjectUniforms {
         source_size: XY<u32>,
     ) -> f64 {
         let crop_size = Self::get_crop(options, project).size.map(f64::from);
-        let source_scale = source_size.map(f64::from) / options.screen_size.map(f64::from);
+        let screen_size = XY::new(
+            f64::from(options.screen_size.x.max(1)),
+            f64::from(options.screen_size.y.max(1)),
+        );
+        let source_scale = source_size.map(f64::from) / screen_size;
         let crop_size = crop_size * source_scale;
         (crop_size.x / crop_size.y.max(f64::EPSILON)).max(f64::EPSILON)
     }
@@ -6192,12 +6196,15 @@ impl ProjectUniforms {
                 let output_size = [output_size.0 as f32, output_size.1 as f32];
                 let frame_size = [camera_size.x as f32, camera_size.y as f32];
 
-                let aspect = frame_size[0] / frame_size[1];
-                let padding =
-                    output_size[0].min(output_size[1]) * camera_only_padding as f32 / 100.0;
+                let aspect = frame_size[0].max(1.0) / frame_size[1].max(1.0);
+                let max_padding = (output_size[0].min(output_size[1]) - 1.0).max(0.0) * 0.5;
+                let padding = (output_size[0].min(output_size[1])
+                    * camera_only_padding.clamp(0.0, 49.9) as f32
+                    / 100.0)
+                    .min(max_padding);
                 let padded_size = [
-                    output_size[0] - padding * 2.0,
-                    output_size[1] - padding * 2.0,
+                    (output_size[0] - padding * 2.0).max(1.0),
+                    (output_size[1] - padding * 2.0).max(1.0),
                 ];
                 let output_aspect = padded_size[0] / padded_size[1];
 

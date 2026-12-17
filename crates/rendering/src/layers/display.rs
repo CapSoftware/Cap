@@ -24,6 +24,7 @@ struct PendingTextureCopy {
 pub struct DisplayLayer {
     frame_textures: [wgpu::Texture; 2],
     frame_texture_views: [wgpu::TextureView; 2],
+    frame_texture_generations: [u64; 2],
     current_texture: usize,
     uniforms_buffer: CompositeUniformsBuffer,
     pipeline: std::sync::Arc<CompositeVideoFramePipeline>,
@@ -39,7 +40,16 @@ pub struct DisplayLayer {
     enhancer: Option<ScreenEnhancer>,
     pending_enhancement: Option<PendingEnhancement>,
     enhanced_bind_group: Option<wgpu::BindGroup>,
+    enhanced_bind_group_cache: Option<(EnhancedBindGroupKey, wgpu::BindGroup)>,
     frame_id: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EnhancedBindGroupKey {
+    texture_index: usize,
+    texture_generation: u64,
+    source_generation: Option<u64>,
+    upscaled_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +66,7 @@ impl DisplayLayer {
         self.last_frame_storage = None;
         self.has_valid_frame = false;
         self.enhanced_bind_group = None;
+        self.enhanced_bind_group_cache = None;
     }
 
     #[allow(dead_code)]
@@ -104,6 +115,7 @@ impl DisplayLayer {
         Self {
             frame_textures: [frame_texture_0, frame_texture_1],
             frame_texture_views: [frame_texture_view_0, frame_texture_view_1],
+            frame_texture_generations: [1, 1],
             current_texture: 0,
             uniforms_buffer,
             pipeline: composite_pipeline,
@@ -119,6 +131,7 @@ impl DisplayLayer {
             enhancer: None,
             pending_enhancement: None,
             enhanced_bind_group: None,
+            enhanced_bind_group_cache: None,
             frame_id: 0,
         }
     }
@@ -190,6 +203,7 @@ impl DisplayLayer {
             .get_or_insert_with(|| ScreenEnhancer::new(device));
         let produced = enhancer.encode(
             device,
+            queue,
             encoder,
             screen_enhance::EnhanceInput {
                 view: &self.frame_texture_views[self.current_texture],
@@ -213,8 +227,15 @@ impl DisplayLayer {
         if !produced {
             return;
         }
-        self.enhanced_bind_group = Some(
-            self.pipeline.bind_group_with_enhancement(
+        let cache_key = EnhancedBindGroupKey {
+            texture_index: self.current_texture,
+            texture_generation: self.frame_texture_generations[self.current_texture],
+            source_generation: views.source_generation,
+            upscaled_generation: upscaled.and(views.upscaled_generation),
+        };
+        let bind_group = match self.enhanced_bind_group_cache.take() {
+            Some((key, group)) if key == cache_key => group,
+            _ => self.pipeline.bind_group_with_enhancement(
                 device,
                 self.uniforms_buffer.buffer(),
                 views
@@ -222,7 +243,9 @@ impl DisplayLayer {
                     .unwrap_or(&self.frame_texture_views[self.current_texture]),
                 upscaled,
             ),
-        );
+        };
+        self.enhanced_bind_group_cache = Some((cache_key, bind_group.clone()));
+        self.enhanced_bind_group = Some(bind_group);
     }
 
     #[cfg(target_os = "windows")]
@@ -304,10 +327,7 @@ impl DisplayLayer {
         let skipped = self
             .last_frame_storage
             .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - current_recording_time).abs() < 0.001);
+            .is_some_and(|last| last.matches(&frame_storage));
 
         let mut frame_uploaded = false;
 
@@ -325,6 +345,8 @@ impl DisplayLayer {
                     );
                 self.frame_texture_views[next_texture] =
                     self.frame_textures[next_texture].create_view(&Default::default());
+                self.frame_texture_generations[next_texture] =
+                    self.frame_texture_generations[next_texture].wrapping_add(1);
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,
@@ -724,10 +746,7 @@ impl DisplayLayer {
         let skipped = self
             .last_frame_storage
             .as_ref()
-            .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - current_recording_time).abs() < 0.001);
+            .is_some_and(|last| last.matches(&frame_storage));
 
         let mut frame_uploaded = false;
 
@@ -745,6 +764,8 @@ impl DisplayLayer {
                     );
                 self.frame_texture_views[next_texture] =
                     self.frame_textures[next_texture].create_view(&Default::default());
+                self.frame_texture_generations[next_texture] =
+                    self.frame_texture_generations[next_texture].wrapping_add(1);
 
                 self.bind_groups[next_texture] = Some(self.pipeline.bind_group(
                     device,

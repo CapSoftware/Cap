@@ -1,5 +1,4 @@
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::{composite_frame::CompositeVideoFrameUniforms, screen_upscale_net::ScreenUpscaleNet};
 
@@ -409,9 +408,12 @@ impl ScreenEnhancePipelines {
     }
 }
 
+static NEXT_TARGET_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct EnhanceTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    generation: u64,
 }
 
 impl EnhanceTarget {
@@ -460,7 +462,12 @@ impl EnhanceTarget {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        *slot = Some(Self { texture, view });
+        let generation = NEXT_TARGET_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *slot = Some(Self {
+            texture,
+            view,
+            generation,
+        });
         true
     }
 }
@@ -477,7 +484,9 @@ pub struct EnhanceInput<'a> {
 /// to keep the original) and the upscaled region with its output-pixel rect.
 pub struct EnhancedViews<'a> {
     pub source: Option<&'a wgpu::TextureView>,
+    pub source_generation: Option<u64>,
     pub upscaled: Option<(&'a wgpu::TextureView, [u32; 4])>,
+    pub upscaled_generation: Option<u64>,
 }
 
 /// The decoded frame and deband settings a deband result was made from.
@@ -504,6 +513,9 @@ struct NetKey {
 /// them.
 pub struct ScreenEnhancer {
     pipelines: ScreenEnhancePipelines,
+    deband_uniforms: wgpu::Buffer,
+    upscale_uniforms: wgpu::Buffer,
+    rcas_bind_group: Option<(u64, wgpu::BindGroup)>,
     deband_target: Option<EnhanceTarget>,
     upscale_target: Option<EnhanceTarget>,
     sharpen_target: Option<EnhanceTarget>,
@@ -518,8 +530,24 @@ pub struct ScreenEnhancer {
 
 impl ScreenEnhancer {
     pub fn new(device: &wgpu::Device) -> Self {
+        let uniform_size = std::mem::size_of::<EnhanceUniforms>() as u64;
+        let deband_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Screen enhance deband uniforms"),
+            size: uniform_size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let upscale_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Screen enhance upscale uniforms"),
+            size: uniform_size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             pipelines: ScreenEnhancePipelines::new(device),
+            deband_uniforms,
+            upscale_uniforms,
+            rcas_bind_group: None,
             deband_target: None,
             upscale_target: None,
             sharpen_target: None,
@@ -533,21 +561,13 @@ impl ScreenEnhancer {
         }
     }
 
-    fn pass(
+    fn create_pass_bind_group(
         &self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-        uniforms: &EnhanceUniforms,
+        buffer: &wgpu::Buffer,
         source: &wgpu::TextureView,
-        (target, viewport): (&wgpu::TextureView, [u32; 2]),
-    ) {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Screen enhance uniforms"),
-            contents: bytemuck::bytes_of(uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Screen enhance bind group"),
             layout: &self.pipelines.layout,
             entries: &[
@@ -564,7 +584,15 @@ impl ScreenEnhancer {
                     resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler),
                 },
             ],
-        });
+        })
+    }
+
+    fn draw_pass(
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        bind_group: &wgpu::BindGroup,
+        (target, viewport): (&wgpu::TextureView, [u32; 2]),
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Screen enhance pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -582,7 +610,7 @@ impl ScreenEnhancer {
         pass.set_viewport(0.0, 0.0, viewport[0] as f32, viewport[1] as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, viewport[0], viewport[1]);
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -591,6 +619,7 @@ impl ScreenEnhancer {
     pub fn encode(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: EnhanceInput<'_>,
         uniforms: &CompositeVideoFrameUniforms,
@@ -628,12 +657,13 @@ impl ScreenEnhancer {
             }
             if let Some(target) = &self.deband_target {
                 if self.deband_key != Some(key) {
-                    self.pass(
-                        device,
+                    queue.write_buffer(&self.deband_uniforms, 0, bytemuck::bytes_of(&base));
+                    let bind_group =
+                        self.create_pass_bind_group(device, &self.deband_uniforms, source);
+                    Self::draw_pass(
                         encoder,
                         &self.pipelines.deband,
-                        &base,
-                        source,
+                        &bind_group,
                         (&target.view, source_size),
                     );
                     self.deband_key = Some(key);
@@ -723,14 +753,20 @@ impl ScreenEnhancer {
                 _ => upscale_source,
             };
             if let Some(upscaled) = &self.upscale_target {
-                self.pass(
-                    device,
+                queue.write_buffer(
+                    &self.upscale_uniforms,
+                    0,
+                    bytemuck::bytes_of(&upscale_uniforms),
+                );
+                let upscale_bind_group =
+                    self.create_pass_bind_group(device, &self.upscale_uniforms, upscale_input);
+                Self::draw_pass(
                     encoder,
                     &self.pipelines.upscale,
-                    &upscale_uniforms,
-                    upscale_input,
+                    &upscale_bind_group,
                     (&upscaled.view, size),
                 );
+                let upscaled_generation = upscaled.generation;
                 self.upscale_region = Some(region);
                 if network {
                     // The network's output is final; the sharpen target is
@@ -747,16 +783,30 @@ impl ScreenEnhancer {
                     PASS_TARGET_USAGE,
                     "Screen sharpen texture",
                 );
-                if let Some(sharpened) = &self.sharpen_target {
+                if self.sharpen_target.is_some() {
                     self.sharpened = true;
-                    self.pass(
-                        device,
-                        encoder,
-                        &self.pipelines.rcas,
-                        &upscale_uniforms,
-                        &upscaled.view,
-                        (&sharpened.view, size),
+                    let needs_bind_group = !matches!(
+                        &self.rcas_bind_group,
+                        Some((generation, _)) if *generation == upscaled_generation
                     );
+                    if needs_bind_group && let Some(upscaled) = &self.upscale_target {
+                        let bind_group = self.create_pass_bind_group(
+                            device,
+                            &self.upscale_uniforms,
+                            &upscaled.view,
+                        );
+                        self.rcas_bind_group = Some((upscaled_generation, bind_group));
+                    }
+                    if let (Some((_, bind_group)), Some(sharpened)) =
+                        (&self.rcas_bind_group, &self.sharpen_target)
+                    {
+                        Self::draw_pass(
+                            encoder,
+                            &self.pipelines.rcas,
+                            bind_group,
+                            (&sharpened.view, size),
+                        );
+                    }
                 }
             }
         }
@@ -765,19 +815,21 @@ impl ScreenEnhancer {
     }
 
     pub fn views(&self) -> EnhancedViews<'_> {
+        let source_target = self.deband_target.as_ref().filter(|_| self.debanded);
+        let upscaled_target = if self.sharpened {
+            self.sharpen_target.as_ref()
+        } else {
+            self.upscale_target.as_ref()
+        };
         EnhancedViews {
-            source: self
-                .deband_target
-                .as_ref()
-                .filter(|_| self.debanded)
-                .map(|target| &target.view),
-            upscaled: if self.sharpened {
-                self.sharpen_target.as_ref()
-            } else {
-                self.upscale_target.as_ref()
-            }
-            .zip(self.upscale_region)
-            .map(|(target, region)| (&target.view, region)),
+            source: source_target.map(|target| &target.view),
+            source_generation: source_target.map(|target| target.generation),
+            upscaled: upscaled_target
+                .zip(self.upscale_region)
+                .map(|(target, region)| (&target.view, region)),
+            upscaled_generation: upscaled_target
+                .filter(|_| self.upscale_region.is_some())
+                .map(|target| target.generation),
         }
     }
 }

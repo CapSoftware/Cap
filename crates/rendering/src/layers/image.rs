@@ -545,13 +545,15 @@ impl ImageLayer {
             return;
         };
         let project_path = &constants.recording_meta.project_path;
-        let referenced: HashSet<_> = timeline
-            .image_segments
-            .iter()
-            .filter(|segment| !segment.path.is_empty())
-            .map(|segment| project_path.join(&segment.path))
-            .collect();
-        self.cache.retain(|path, _| referenced.contains(path));
+        if !self.cache.is_empty() {
+            let referenced: HashSet<_> = timeline
+                .image_segments
+                .iter()
+                .filter(|segment| !segment.path.is_empty())
+                .map(|segment| project_path.join(&segment.path))
+                .collect();
+            self.cache.retain(|path, _| referenced.contains(path));
+        }
         let images = visible_images(
             &timeline.image_segments,
             uniforms.frame_number,
@@ -562,28 +564,37 @@ impl ImageLayer {
             self.cached_draws.clear();
             return;
         }
-        let paths: HashSet<_> = images
-            .iter()
-            .map(|(segment, _)| project_path.join(&segment.path))
-            .collect();
-        let versions = match tokio::task::spawn_blocking(move || {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let version = FileVersion::read(&path);
-                    (path, version)
-                })
-                .collect::<HashMap<_, _>>()
-        })
-        .await
-        {
-            Ok(versions) => versions,
-            Err(error) => {
-                tracing::warn!(%error, "Image overlay metadata task failed");
-                self.cached_draws.clear();
-                return;
+        let skip_disk_stat = uniforms.quality == crate::RenderQuality::Export;
+        let mut versions: HashMap<PathBuf, FileVersion> = HashMap::new();
+        let mut uncached_paths: HashSet<PathBuf> = HashSet::new();
+        for (segment, _) in &images {
+            let path = project_path.join(&segment.path);
+            if skip_disk_stat && let Some(active) = previous_textures.get(&path) {
+                versions.insert(path, active.version.clone());
+            } else {
+                uncached_paths.insert(path);
             }
-        };
+        }
+        if !uncached_paths.is_empty() {
+            match tokio::task::spawn_blocking(move || {
+                uncached_paths
+                    .into_iter()
+                    .map(|path| {
+                        let version = FileVersion::read(&path);
+                        (path, version)
+                    })
+                    .collect::<HashMap<_, _>>()
+            })
+            .await
+            {
+                Ok(loaded) => versions.extend(loaded),
+                Err(error) => {
+                    tracing::warn!(%error, "Image overlay metadata task failed");
+                    self.cached_draws.clear();
+                    return;
+                }
+            }
+        }
         for (segment, image_uniforms) in images {
             let path = project_path.join(&segment.path);
             let Some(version) = versions.get(&path) else {

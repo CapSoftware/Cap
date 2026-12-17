@@ -28,7 +28,23 @@ impl MaskRefiner {
         frame: &mut Vec<u8>,
         initialized: bool,
     ) {
+        if self.width == 0 || mask.len() < self.width {
+            return;
+        }
         self.remove_weak_regions(mask);
+        self.temporal_smooth(mask, previous, frame, initialized);
+    }
+
+    pub fn temporal_smooth(
+        &mut self,
+        mask: &mut [f32],
+        previous: &[f32],
+        frame: &mut Vec<u8>,
+        initialized: bool,
+    ) {
+        if self.width == 0 || mask.len() < self.width {
+            return;
+        }
         if initialized {
             for ((difference, current), previous) in self
                 .frame_difference
@@ -81,6 +97,26 @@ impl MaskRefiner {
         std::mem::swap(&mut self.previous_frame, frame);
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub fn temporal_smooth_static(&mut self, mask: &mut [f32], previous: &[f32]) {
+        if self.width == 0 || mask.len() < self.width {
+            return;
+        }
+        let len = mask
+            .len()
+            .min(previous.len())
+            .min(self.motion_history.len());
+        for ((history, value), &prev) in self.motion_history[..len]
+            .iter_mut()
+            .zip(&mut mask[..len])
+            .zip(&previous[..len])
+        {
+            let motion = (u16::from(*history) * 3 / 4) as u8;
+            *history = motion;
+            *value = smooth_mask_value(prev, *value, f32::from(motion) / 255.0);
+        }
+    }
+
     /// Fills pockets inside the person that the background cannot reach from
     /// the frame edge. Segmentation dips over printed logos, glasses glare
     /// and bright jewellery; the guided filter then sharpens those dips into
@@ -90,6 +126,9 @@ impl MaskRefiner {
     pub fn fill_holes(&mut self, mask: &mut [f32], max_area: usize) {
         const SOLID: f32 = 0.9;
         let width = self.width;
+        if width == 0 || mask.len() < width {
+            return;
+        }
         let components = &mut self.components;
         components.label(mask, width, |value| value < SOLID);
         components.sizes.clear();
@@ -119,8 +158,11 @@ impl MaskRefiner {
     }
 
     pub fn remove_weak_regions(&mut self, mask: &mut [f32]) {
-        let threshold = (peak(mask) * 0.5).clamp(0.1, 0.5);
         let width = self.width;
+        if width == 0 || mask.len() < width {
+            return;
+        }
+        let threshold = (peak(mask) * 0.5).clamp(0.1, 0.5);
         let components = &mut self.components;
         components.label(mask, width, |value| value >= threshold);
         if components.runs.is_empty() {
@@ -738,5 +780,99 @@ mod tests {
                 previous = actual;
             }
         }
+    }
+
+    #[test]
+    fn zero_dimension_masks_do_not_panic() {
+        for (width, height) in [(0, 0), (0, 10), (10, 0)] {
+            let mut refiner = MaskRefiner::new(width, height);
+            let mut mask = Vec::new();
+            let mut frame = Vec::new();
+            refiner.fill_holes(&mut mask, 10);
+            refiner.remove_weak_regions(&mut mask);
+            refiner.refine(&mut mask, &[], &mut frame, true);
+            refiner.temporal_smooth_static(&mut mask, &[]);
+        }
+    }
+
+    #[test]
+    fn temporal_smooth_static_matches_full_refine_bit_for_bit() {
+        let mut random = Random(0x57a7_1c);
+        let (width, height) = (48, 36);
+        let max_area = width * height * 3 / 400;
+        let mut full_refiner = MaskRefiner::new(width, height);
+        let mut fast_refiner = MaskRefiner::new(width, height);
+
+        let frame_a: Vec<u8> = (0..width * height * 4)
+            .map(|_| random.next() as u8)
+            .collect();
+        let frame_b: Vec<u8> = (0..width * height * 4)
+            .map(|_| random.next() as u8)
+            .collect();
+        let frame_c: Vec<u8> = (0..width * height * 4)
+            .map(|_| random.next() as u8)
+            .collect();
+        let mask_a = random_mask(&mut random, width, height);
+        let mask_b = random_mask(&mut random, width, height);
+        let mask_c = random_mask(&mut random, width, height);
+
+        let mut prev_full = vec![0.0; width * height];
+        let mut prev_fast = vec![0.0; width * height];
+
+        let mut m_full = mask_a.clone();
+        let mut f_full = frame_a.clone();
+        full_refiner.fill_holes(&mut m_full, max_area);
+        full_refiner.refine(&mut m_full, &prev_full, &mut f_full, false);
+        prev_full.clone_from(&m_full);
+
+        let mut m_fast = mask_a;
+        let mut f_fast = frame_a;
+        fast_refiner.fill_holes(&mut m_fast, max_area);
+        fast_refiner.remove_weak_regions(&mut m_fast);
+        fast_refiner.temporal_smooth(&mut m_fast, &prev_fast, &mut f_fast, false);
+        prev_fast.clone_from(&m_fast);
+        assert_eq!(bits(&prev_full), bits(&prev_fast));
+
+        let mut m_full = mask_b.clone();
+        let mut f_full = frame_b.clone();
+        full_refiner.fill_holes(&mut m_full, max_area);
+        full_refiner.refine(&mut m_full, &prev_full, &mut f_full, true);
+        prev_full.clone_from(&m_full);
+
+        let mut m_fast = mask_b.clone();
+        let mut f_fast = frame_b.clone();
+        fast_refiner.fill_holes(&mut m_fast, max_area);
+        fast_refiner.remove_weak_regions(&mut m_fast);
+        let cleaned_b = m_fast.clone();
+        fast_refiner.temporal_smooth(&mut m_fast, &prev_fast, &mut f_fast, true);
+        prev_fast.clone_from(&m_fast);
+        assert_eq!(bits(&prev_full), bits(&prev_fast));
+
+        for repeat in 0..8 {
+            let mut m_full = mask_b.clone();
+            let mut f_full = frame_b.clone();
+            full_refiner.fill_holes(&mut m_full, max_area);
+            full_refiner.refine(&mut m_full, &prev_full, &mut f_full, true);
+            prev_full.clone_from(&m_full);
+
+            let mut m_fast = cleaned_b.clone();
+            fast_refiner.temporal_smooth_static(&mut m_fast, &prev_fast);
+            prev_fast.clone_from(&m_fast);
+            assert_eq!(bits(&prev_full), bits(&prev_fast), "repeat {repeat}");
+        }
+
+        let mut m_full = mask_c.clone();
+        let mut f_full = frame_c.clone();
+        full_refiner.fill_holes(&mut m_full, max_area);
+        full_refiner.refine(&mut m_full, &prev_full, &mut f_full, true);
+        prev_full.clone_from(&m_full);
+
+        let mut m_fast = mask_c;
+        let mut f_fast = frame_c;
+        fast_refiner.fill_holes(&mut m_fast, max_area);
+        fast_refiner.remove_weak_regions(&mut m_fast);
+        fast_refiner.temporal_smooth(&mut m_fast, &prev_fast, &mut f_fast, true);
+        prev_fast.clone_from(&m_fast);
+        assert_eq!(bits(&prev_full), bits(&prev_fast));
     }
 }
