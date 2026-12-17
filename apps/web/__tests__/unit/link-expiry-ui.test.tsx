@@ -228,6 +228,25 @@ describe("SharingDialog auto-expire controls", () => {
 			action: null,
 		});
 	});
+
+	it("labels the primary button Schedule deletion when scheduling auto-delete", async () => {
+		await renderDialog({ isPublic: true });
+
+		const expirySwitch = findAutoExpireSwitch();
+		await act(async () => {
+			expirySwitch?.click();
+		});
+		await flush();
+
+		const deleteRadio = findRadioByLabel("Delete");
+		await act(async () => {
+			deleteRadio?.click();
+		});
+		await flush();
+
+		expect(findButtonByText("Schedule deletion")).toBeTruthy();
+		expect(document.body.textContent).toContain("Cannot be undone");
+	});
 });
 
 describe("LinkExpiredState", () => {

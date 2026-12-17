@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { getCurrentUser } from "@cap/database/auth/session";
 import { videos } from "@cap/database/schema";
 import {
 	findScreenshotObjectKey,
@@ -14,6 +15,10 @@ import { Effect, Exit } from "effect";
 import type { NextRequest } from "next/server";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
+import {
+	capValidityToLinkExpiry,
+	DEFAULT_SIGNED_URL_EXPIRES_SECONDS,
+} from "@/lib/signed-url-validity";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { getHeaders } from "@/utils/helpers";
 
@@ -66,6 +71,32 @@ export async function GET(request: NextRequest) {
 			},
 		);
 
+	const hasExpiry = query.linkExpiresAt instanceof Date;
+	const viewer = hasExpiry ? await getCurrentUser().catch(() => null) : null;
+	const viewerIsOwner = viewer?.id === query.ownerId;
+	const validity = hasExpiry
+		? capValidityToLinkExpiry(
+				{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
+				{
+					linkExpiresAt: query.linkExpiresAt,
+					linkExpiryAction: query.linkExpiryAction,
+					viewerIsOwner,
+				},
+			)
+		: undefined;
+	if (validity === null) {
+		return new Response(
+			JSON.stringify({ error: true, message: "Video not found" }),
+			{
+				status: 404,
+				headers: {
+					...getHeaders(origin),
+					"Cache-Control": "private, no-store, max-age=0",
+				},
+			},
+		);
+	}
+
 	const video = decodeStorageVideo(query);
 
 	const prefix = `${video.ownerId}/${video.id}/`;
@@ -95,13 +126,21 @@ export async function GET(request: NextRequest) {
 				},
 			);
 
-		const thumbnailUrl = await bucket
-			.getSignedObjectUrl(thumbnailKey)
-			.pipe(runPromise);
+		const thumbnailUrl = await (validity
+			? bucket.getSignedObjectUrl(thumbnailKey, validity)
+			: bucket.getSignedObjectUrl(thumbnailKey)
+		).pipe(runPromise);
+
+		const headers: Record<string, string> = {
+			...getHeaders(origin),
+			...(query.linkExpiresAt || query.linkExpiredAt
+				? { "Cache-Control": "private, no-store, max-age=0" }
+				: {}),
+		};
 
 		return new Response(JSON.stringify({ screen: thumbnailUrl }), {
 			status: 200,
-			headers: getHeaders(origin),
+			headers,
 		});
 	} catch (error) {
 		return new Response(

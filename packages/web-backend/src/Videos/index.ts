@@ -467,7 +467,6 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo)) return false;
 				const [video] = maybeVideo.value;
 
-				const [bucket] = yield* storage.getAccessForVideo(video);
 				const claimed = yield* repo.prepareDeleteExpired(
 					video.id,
 					video.ownerId,
@@ -475,8 +474,18 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				);
 				if (!claimed) return false;
 
-				yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
-				yield* repo.delete(video.id, video.ownerId);
+				const retryAt = new Date(now.getTime() + 15 * 60 * 1000);
+				yield* Effect.gen(function* () {
+					const [bucket] = yield* storage.getAccessForVideo(video);
+					yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
+					yield* repo.delete(video.id, video.ownerId);
+				}).pipe(
+					Effect.tapError(() =>
+						repo
+							.deferDeleteExpiredRetry(video.id, now, retryAt)
+							.pipe(Effect.ignore),
+					),
+				);
 				yield* Effect.log(`Expired and deleted video ${video.id}`);
 				return true;
 			}),

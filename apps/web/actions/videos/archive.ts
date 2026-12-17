@@ -4,7 +4,7 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { videos } from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { MAX_ARCHIVE_ITEMS } from "@/lib/video-archive";
 
@@ -31,10 +31,11 @@ export async function setVideosArchived(input: {
 		throw new Error(`You can archive up to ${MAX_ARCHIVE_ITEMS} Caps at once`);
 	const archived = input.archived === true;
 
+	const now = new Date();
 	const result = await db()
 		.update(videos)
 		.set({
-			archivedAt: archived ? new Date() : null,
+			archivedAt: archived ? now : null,
 			updatedAt: sql`${videos.updatedAt}`,
 		})
 		.where(
@@ -44,6 +45,24 @@ export async function setVideosArchived(input: {
 				archived ? isNull(videos.archivedAt) : isNotNull(videos.archivedAt),
 			),
 		);
+
+	if (!archived) {
+		await db()
+			.update(videos)
+			.set({
+				linkExpiresAt: null,
+				linkExpiryAction: null,
+				updatedAt: sql`${videos.updatedAt}`,
+			})
+			.where(
+				and(
+					eq(videos.ownerId, user.id),
+					inArray(videos.id, videoIds),
+					eq(videos.linkExpiryAction, "archive"),
+					lte(videos.linkExpiresAt, now),
+				),
+			);
+	}
 
 	revalidatePath("/dashboard/caps");
 	revalidatePath("/dashboard/caps/archived");

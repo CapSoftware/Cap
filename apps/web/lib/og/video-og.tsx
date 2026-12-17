@@ -366,7 +366,10 @@ const statusLayout = (
 	</OgCanvas>
 );
 
-export async function renderVideoOg(variant: VideoOgVariant) {
+export async function renderVideoOg(
+	variant: VideoOgVariant,
+	options?: { cacheControl?: string },
+) {
 	const screenshotUrl =
 		variant.kind === "video" ? variant.video.screenshotUrl : undefined;
 	const [fonts, assets, thumbnail] = await Promise.all([
@@ -413,7 +416,9 @@ export async function renderVideoOg(variant: VideoOgVariant) {
 		width: OG_WIDTH,
 		height: OG_HEIGHT,
 		fonts,
-		headers: VIDEO_OG_HEADERS,
+		headers: options?.cacheControl
+			? { ...VIDEO_OG_HEADERS, "Cache-Control": options.cacheControl }
+			: VIDEO_OG_HEADERS,
 	});
 }
 
@@ -421,7 +426,10 @@ export type VideoOgStatus = Exclude<VideoOgVariant["kind"], "video">;
 
 const statusImages = new Map<VideoOgStatus, Promise<ArrayBuffer>>();
 
-export async function renderVideoOgStatus(kind: VideoOgStatus) {
+export async function renderVideoOgStatus(
+	kind: VideoOgStatus,
+	options?: { cacheControl?: string },
+) {
 	let image = statusImages.get(kind);
 	if (!image) {
 		const rendered = renderVideoOg({ kind }).then((response) =>
@@ -434,6 +442,12 @@ export async function renderVideoOgStatus(kind: VideoOgStatus) {
 		image = rendered;
 	}
 	return new Response(await image, {
-		headers: { "content-type": "image/png", ...VIDEO_OG_HEADERS },
+		headers: {
+			"content-type": "image/png",
+			...VIDEO_OG_HEADERS,
+			...(options?.cacheControl
+				? { "Cache-Control": options.cacheControl }
+				: {}),
+		},
 	});
 }

@@ -198,7 +198,7 @@ export function LinkExpirySection({
 					<div className="space-y-1.5">
 						<span
 							id={`${id}-when`}
-							className="block font-medium uppercase text-micro tracking-[0.06em] text-fg-3"
+							className="block font-medium text-caption text-fg-2"
 						>
 							Expire after
 						</span>
@@ -268,7 +268,7 @@ export function LinkExpirySection({
 					<div className="space-y-1.5">
 						<span
 							id={`${id}-then`}
-							className="block font-medium uppercase text-micro tracking-[0.06em] text-fg-3"
+							className="block font-medium text-caption text-fg-2"
 						>
 							When it expires
 						</span>
@@ -397,6 +397,7 @@ export function LinkExpirySection({
 								</span>{" "}
 								on {formatExpiryDateTime(expiresAt)} ·{" "}
 								{formatExpiryCountdownLong(expiresAt)}
+								{action === "delete" ? " · Cannot be undone" : ""}
 							</p>
 						</div>
 					)}

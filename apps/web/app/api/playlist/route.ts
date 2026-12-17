@@ -43,6 +43,7 @@ import {
 import { apiToHandler } from "@/lib/server";
 import { isVideoLockedByShareableLinkLimit } from "@/lib/shareable-link-quota";
 import {
+	capValidityToLinkExpiry,
 	playbackUrlValidity,
 	streamUrlValidity,
 } from "@/lib/signed-url-validity";
@@ -310,6 +311,29 @@ const getPlaylistResponse = (
 	viewerIsOwner: boolean,
 ) =>
 	Effect.gen(function* () {
+		const expirySigningContext = {
+			linkExpiresAt: video.linkExpiresAt,
+			linkExpiryAction: video.linkExpiryAction,
+			viewerIsOwner,
+		};
+		const resolvedPlaybackValidity = () => {
+			const capped = capValidityToLinkExpiry(
+				playbackUrlValidity(),
+				expirySigningContext,
+			);
+			return capped
+				? Effect.succeed(capped)
+				: Effect.fail(new HttpApiError.Forbidden());
+		};
+		const resolvedStreamValidity = () => {
+			const capped = capValidityToLinkExpiry(
+				streamUrlValidity(),
+				expirySigningContext,
+			);
+			return capped
+				? Effect.succeed(capped)
+				: Effect.fail(new HttpApiError.Forbidden());
+		};
 		const [bucket, customBucket] = yield* Storage.getAccessForVideo(video);
 		const source = Video.Video.getSource(video);
 		const isMp4Source = source instanceof Video.Mp4Source;
@@ -320,8 +344,9 @@ const getPlaylistResponse = (
 		if (urlParams.videoType === "raw-preview") {
 			const rawFileKey = yield* resolveRawPreviewKey(video);
 			yield* measureBeforeServing(video, rawFileKey, viewerIsOwner);
+			const validity = yield* resolvedPlaybackValidity();
 			return yield* bucket
-				.getSignedObjectUrl(rawFileKey, playbackUrlValidity())
+				.getSignedObjectUrl(rawFileKey, validity)
 				.pipe(Effect.map(HttpServerResponse.redirect));
 		}
 
@@ -509,7 +534,7 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.NotFound());
 			}
 
-			const streamValidity = streamUrlValidity();
+			const streamValidity = yield* resolvedStreamValidity();
 			const signedInitUrl = yield* bucket.getSignedObjectUrl(
 				initKey,
 				streamValidity,
@@ -603,8 +628,9 @@ const getPlaylistResponse = (
 
 		if (defaultStorage) {
 			if (isMp4Source || urlParams.videoType === "mp4") {
+				const validity = yield* resolvedPlaybackValidity();
 				return HttpServerResponse.redirect(
-					yield* bucket.getSignedObjectUrl(mp4Key, playbackUrlValidity()),
+					yield* bucket.getSignedObjectUrl(mp4Key, validity),
 				);
 			}
 
@@ -659,7 +685,7 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.BadRequest());
 			}
 
-			const streamValidity = streamUrlValidity();
+			const streamValidity = yield* resolvedStreamValidity();
 			const lines = yield* Effect.forEach(
 				playlistLines,
 				(line) => {
@@ -707,15 +733,14 @@ const getPlaylistResponse = (
 			urlParams.fileType.value === "enhanced-audio"
 		) {
 			const enhancedAudioKey = `${video.ownerId}/${video.id}/enhanced-audio.mp3`;
-			return yield* bucket
-				.getSignedObjectUrl(enhancedAudioKey, playbackUrlValidity())
-				.pipe(
-					Effect.map(HttpServerResponse.redirect),
-					Effect.catchTag("StorageError", () =>
-						Effect.fail(new HttpApiError.NotFound()),
-					),
-					Effect.withSpan("fetchEnhancedAudio"),
-				);
+			const validity = yield* resolvedPlaybackValidity();
+			return yield* bucket.getSignedObjectUrl(enhancedAudioKey, validity).pipe(
+				Effect.map(HttpServerResponse.redirect),
+				Effect.catchTag("StorageError", () =>
+					Effect.fail(new HttpApiError.NotFound()),
+				),
+				Effect.withSpan("fetchEnhancedAudio"),
+			);
 		}
 
 		yield* Effect.log("Resolving path with custom bucket");
@@ -736,7 +761,7 @@ const getPlaylistResponse = (
 				);
 
 				const lines = playlistText.split("\n");
-				const streamValidity = streamUrlValidity();
+				const streamValidity = yield* resolvedStreamValidity();
 
 				for (const [index, line] of lines.entries()) {
 					if (line.endsWith(".ts")) {
@@ -758,8 +783,9 @@ const getPlaylistResponse = (
 				});
 			} else if (isMp4Source) {
 				yield* Effect.log(`Returning path ${mp4Key}`);
+				const validity = yield* resolvedPlaybackValidity();
 				return yield* bucket
-					.getSignedObjectUrl(mp4Key, playbackUrlValidity())
+					.getSignedObjectUrl(mp4Key, validity)
 					.pipe(Effect.map(HttpServerResponse.redirect));
 			}
 
@@ -815,7 +841,7 @@ const getPlaylistResponse = (
 				maxKeys: urlParams.thumbnail ? 1 : undefined,
 			});
 
-			const streamValidity = streamUrlValidity();
+			const streamValidity = yield* resolvedStreamValidity();
 			const chunksUrls = yield* Effect.all(
 				(objects.Contents || []).map((object) =>
 					Effect.gen(function* () {

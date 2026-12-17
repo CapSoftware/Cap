@@ -6,10 +6,15 @@ import {
 	hashPassword,
 	verifyPassword as verifyPlainPassword,
 } from "@cap/database/crypto";
-import { spaces, spaceVideos, videos } from "@cap/database/schema";
+import {
+	spaces,
+	spaceVideos,
+	videos,
+	videoViewerGrants,
+} from "@cap/database/schema";
 import { collectPasswordHashes } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { isPasswordAttemptLimited } from "@/lib/password-attempt-limit";
 import {
@@ -18,6 +23,7 @@ import {
 } from "@/lib/password-attempts";
 import { setVerifiedPasswordCookie } from "@/lib/password-cookie";
 import { RATE_LIMIT_IDS } from "@/lib/rate-limit";
+import { canUserDownloadVideo } from "@/lib/video-download-permissions";
 
 export async function setVideoPassword(
 	videoId: Video.VideoId,
@@ -127,6 +133,46 @@ export async function verifyVideoPassword(
 			.where(eq(videos.id, videoId));
 
 		if (!video) return { success: false, error: "Failed to verify password" };
+
+		const nowMs = Date.now();
+		const isDue =
+			video.linkExpiresAt instanceof Date &&
+			video.linkExpiresAt.getTime() <= nowMs;
+		if (isDue && video.linkExpiryAction === "delete") {
+			return { success: false, error: "Failed to verify password" };
+		}
+		const linkRevoked =
+			(isDue &&
+				(video.linkExpiryAction === "private" ||
+					video.linkExpiryAction === "archive")) ||
+			(!video.public && video.linkExpiredAt instanceof Date);
+		if (linkRevoked) {
+			const user = await getCurrentUser();
+			if (!user) {
+				return { success: false, error: "Failed to verify password" };
+			}
+			const hasMemberAccess = await canUserDownloadVideo({
+				userId: user.id,
+				ownerId: video.ownerId,
+				videoId: video.id,
+			});
+			if (!hasMemberAccess) {
+				const [grant] = await db()
+					.select({ id: videoViewerGrants.id })
+					.from(videoViewerGrants)
+					.where(
+						and(
+							eq(videoViewerGrants.videoId, video.id),
+							eq(videoViewerGrants.email, user.email.trim().toLowerCase()),
+							isNull(videoViewerGrants.revokedAt),
+						),
+					)
+					.limit(1);
+				if (!grant) {
+					return { success: false, error: "Failed to verify password" };
+				}
+			}
+		}
 
 		const spacePasswords = await db()
 			.select({ password: spaces.password })

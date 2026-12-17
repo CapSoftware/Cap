@@ -112,4 +112,73 @@ describe("expireDueVideoLinks", () => {
 		});
 		expect(deps.onError).toHaveBeenCalledWith("v-fail", boom);
 	});
+
+	it("runs fast DB-only private and archive expirations ahead of storage deletes", async () => {
+		const order: string[] = [];
+		const deps: ExpireVideoLinksDeps = {
+			listDueVideos: vi.fn(async () => [
+				{
+					id: Video.VideoId.make("v-del"),
+					linkExpiryAction: "delete" as const,
+				},
+				{
+					id: Video.VideoId.make("v-priv"),
+					linkExpiryAction: "private" as const,
+				},
+				{
+					id: Video.VideoId.make("v-arch"),
+					linkExpiryAction: "archive" as const,
+				},
+			]),
+			applyPrivate: vi.fn(async (id) => {
+				order.push(id);
+				return true;
+			}),
+			applyArchive: vi.fn(async (id) => {
+				order.push(id);
+				return true;
+			}),
+			applyDelete: vi.fn(async (id) => {
+				order.push(id);
+				return true;
+			}),
+			clearUnknownAction: vi.fn(async () => {}),
+			onError: vi.fn(),
+		};
+
+		await expireDueVideoLinks({ now: NOW, deps });
+		expect(order).toEqual(["v-priv", "v-arch", "v-del"]);
+	});
+
+	it("stops processing once the wall-clock budget is exhausted", async () => {
+		let tick = 0;
+		const deps: ExpireVideoLinksDeps = {
+			listDueVideos: vi.fn(async () => [
+				{
+					id: Video.VideoId.make("v-1"),
+					linkExpiryAction: "private" as const,
+				},
+				{
+					id: Video.VideoId.make("v-2"),
+					linkExpiryAction: "private" as const,
+				},
+			]),
+			applyPrivate: vi.fn(async () => {
+				tick += 500;
+				return true;
+			}),
+			applyArchive: vi.fn(async () => true),
+			applyDelete: vi.fn(async () => true),
+			clearUnknownAction: vi.fn(async () => {}),
+			clock: () => tick,
+		};
+
+		const result = await expireDueVideoLinks({
+			now: NOW,
+			budgetMs: 250,
+			deps,
+		});
+		expect(result.madePrivate).toBe(1);
+		expect(deps.applyPrivate).toHaveBeenCalledTimes(1);
+	});
 });

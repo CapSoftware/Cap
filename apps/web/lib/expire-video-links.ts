@@ -1,14 +1,15 @@
 import { db } from "@cap/database";
-import { videos } from "@cap/database/schema";
+import { videoProcessingJobs, videos } from "@cap/database/schema";
 import { Videos } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
-import { and, asc, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { linkAccessSettingsPatch } from "@/lib/link-access";
 import { isLinkExpiryAction, type LinkExpiryAction } from "@/lib/link-expiry";
 import * as EffectRuntime from "@/lib/server";
 
 export const DEFAULT_EXPIRE_VIDEO_LINKS_BATCH = 50;
+export const DEFAULT_EXPIRE_VIDEO_LINKS_BUDGET_MS = 45_000;
 
 export interface DueExpiringVideo {
 	id: Video.VideoId;
@@ -25,6 +26,7 @@ export interface ExpireVideoLinksDeps {
 	applyDelete: (id: Video.VideoId, now: Date) => Promise<boolean>;
 	clearUnknownAction: (id: Video.VideoId, now: Date) => Promise<void>;
 	onError?: (videoId: Video.VideoId, error: unknown) => void;
+	clock?: () => number;
 }
 
 export interface ExpireVideoLinksResult {
@@ -41,18 +43,57 @@ function affectedRows(result: unknown): number {
 }
 
 const defaultDeps: ExpireVideoLinksDeps = {
-	listDueVideos: (now, limit) =>
-		db()
+	// Run pure-DB expirations (private/archive) ahead of storage-deleting ones,
+	// and skip deletes backed off in `videoProcessingJobs`, so broken custom
+	// buckets can never poison-pill or starve healthy users' expiring links.
+	listDueVideos: async (now, limit) => {
+		const nonDeleteDue = await db()
 			.select({
 				id: videos.id,
 				linkExpiryAction: videos.linkExpiryAction,
 			})
 			.from(videos)
 			.where(
-				and(isNotNull(videos.linkExpiresAt), lte(videos.linkExpiresAt, now)),
+				and(
+					isNotNull(videos.linkExpiresAt),
+					lte(videos.linkExpiresAt, now),
+					or(
+						isNull(videos.linkExpiryAction),
+						ne(videos.linkExpiryAction, "delete"),
+					),
+				),
 			)
 			.orderBy(asc(videos.linkExpiresAt))
-			.limit(limit),
+			.limit(limit);
+
+		const remaining = limit - nonDeleteDue.length;
+		if (remaining <= 0) return nonDeleteDue;
+
+		const deleteDue = await db()
+			.select({
+				id: videos.id,
+				linkExpiryAction: videos.linkExpiryAction,
+			})
+			.from(videos)
+			.leftJoin(videoProcessingJobs, eq(videos.id, videoProcessingJobs.videoId))
+			.where(
+				and(
+					isNotNull(videos.linkExpiresAt),
+					lte(videos.linkExpiresAt, now),
+					eq(videos.linkExpiryAction, "delete"),
+					or(
+						isNull(videoProcessingJobs.videoId),
+						ne(videoProcessingJobs.errorCode, "video-deleting"),
+						isNull(videoProcessingJobs.nextRetryAt),
+						lte(videoProcessingJobs.nextRetryAt, now),
+					),
+				),
+			)
+			.orderBy(asc(videos.linkExpiresAt))
+			.limit(remaining);
+
+		return [...nonDeleteDue, ...deleteDue];
+	},
 
 	applyPrivate: async (id, now) => {
 		const result = await db()
@@ -132,13 +173,21 @@ const defaultDeps: ExpireVideoLinksDeps = {
 export async function expireDueVideoLinks(options?: {
 	now?: Date;
 	limit?: number;
+	budgetMs?: number;
 	deps?: ExpireVideoLinksDeps;
 }): Promise<ExpireVideoLinksResult> {
 	const now = options?.now ?? new Date();
 	const limit = options?.limit ?? DEFAULT_EXPIRE_VIDEO_LINKS_BATCH;
+	const budgetMs = options?.budgetMs ?? DEFAULT_EXPIRE_VIDEO_LINKS_BUDGET_MS;
 	const deps = options?.deps ?? defaultDeps;
+	const clock = deps.clock ?? Date.now;
+	const startedAt = clock();
 
 	const dueVideos = await deps.listDueVideos(now, limit);
+	const orderedDueVideos = [
+		...dueVideos.filter((video) => video.linkExpiryAction !== "delete"),
+		...dueVideos.filter((video) => video.linkExpiryAction === "delete"),
+	];
 	const counts: ExpireVideoLinksResult = {
 		madePrivate: 0,
 		archived: 0,
@@ -147,7 +196,10 @@ export async function expireDueVideoLinks(options?: {
 		failed: 0,
 	};
 
-	for (const video of dueVideos) {
+	for (const video of orderedDueVideos) {
+		if (budgetMs > 0 && clock() - startedAt >= budgetMs) {
+			break;
+		}
 		try {
 			if (!isLinkExpiryAction(video.linkExpiryAction)) {
 				await deps.clearUnknownAction(video.id, now);

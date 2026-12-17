@@ -47,6 +47,18 @@ export async function shareCap({
 			return { success: false, error: "Unauthorized" };
 		}
 
+		const nowMs = Date.now();
+		if (
+			cap.linkExpiryAction === "delete" &&
+			cap.linkExpiresAt !== null &&
+			cap.linkExpiresAt.getTime() <= nowMs
+		) {
+			return {
+				success: false,
+				error: "This Cap has already expired and is scheduled for deletion.",
+			};
+		}
+
 		if (linkAccess === "anyone") {
 			const [organization] = await db()
 				.select({ settings: organizations.settings })
@@ -181,9 +193,19 @@ export async function shareCap({
 			nextLinkAccess === undefined
 				? {}
 				: { settings: linkAccessSettingsPatch(nextLinkAccess) };
+		const clearDueNonDelete =
+			isPublic === true &&
+			cap.linkExpiresAt !== null &&
+			cap.linkExpiresAt.getTime() <= nowMs &&
+			cap.linkExpiryAction !== "delete";
 		const expiryPatch =
 			isPublic === true
-				? { linkExpiredAt: null }
+				? {
+						linkExpiredAt: null,
+						...(clearDueNonDelete
+							? { linkExpiresAt: null, linkExpiryAction: null }
+							: {}),
+					}
 				: isPublic === false && cap.linkExpiryAction === "private"
 					? { linkExpiresAt: null, linkExpiryAction: null }
 					: {};
@@ -203,6 +225,7 @@ export async function shareCap({
 		revalidatePath("/dashboard/caps");
 		revalidatePath(`/dashboard/caps/${capId}`);
 		revalidatePath(`/s/${capId}`);
+		revalidatePath(`/embed/${capId}`);
 		return { success: true };
 	} catch (error) {
 		console.error("Error sharing cap:", error);

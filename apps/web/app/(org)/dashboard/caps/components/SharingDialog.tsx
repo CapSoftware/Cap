@@ -454,7 +454,10 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			onSharingUpdated(newSelectedSpaces);
 			onClose();
 		},
-		onError: (error) => {
+		onError: (error, vars) => {
+			if (vars.shareChanged) {
+				router.refresh();
+			}
 			toast.error(
 				getClientErrorMessage(error, "Failed to update sharing settings"),
 			);
@@ -646,9 +649,20 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			toast.error("Please enter a password");
 			return;
 		}
+		let resolvedExpiryExpiresAt = expiryExpiresAt;
 		if (expiryDirty && expiryEnabled) {
+			if (expiryPreset !== "custom") {
+				const matchedPreset = LINK_EXPIRY_PRESETS.find(
+					(candidate) => candidate.id === expiryPreset,
+				);
+				if (matchedPreset) {
+					resolvedExpiryExpiresAt = new Date(
+						Date.now() + matchedPreset.durationMs,
+					);
+				}
+			}
 			const validated = validateLinkExpiryInput({
-				expiresAt: expiryExpiresAt,
+				expiresAt: resolvedExpiryExpiresAt,
 				action: expiryAction,
 			});
 			if (!validated.ok) {
@@ -675,7 +689,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			shareChanged: shareDirty,
 			expiryChanged: expiryDirty,
 			expiryEnabled,
-			expiryExpiresAt,
+			expiryExpiresAt: resolvedExpiryExpiresAt,
 			expiryAction: expiryEnabled ? expiryAction : null,
 		});
 	};
@@ -1172,11 +1186,17 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 									disabled={!isDirty}
 									aria-busy={updateSharing.isPending || undefined}
 									size="md"
-									variant="dark"
+									variant={
+										expiryDirty && expiryEnabled && expiryAction === "delete"
+											? "destructive"
+											: "dark"
+									}
 									className="aria-busy:pointer-events-none"
 									onClick={handleSave}
 								>
-									Save
+									{expiryDirty && expiryEnabled && expiryAction === "delete"
+										? "Schedule deletion"
+										: "Save"}
 								</Button>
 							</>
 						) : (

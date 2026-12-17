@@ -181,6 +181,26 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 				}),
 			);
 
+		const deferDeleteExpiredRetry = (
+			id: Video.VideoId,
+			now: Date,
+			retryAt: Date,
+		) =>
+			db.use((database) =>
+				database
+					.update(Db.videoProcessingJobs)
+					.set({
+						nextRetryAt: retryAt,
+						updatedAt: now,
+					})
+					.where(
+						Dz.and(
+							Dz.eq(Db.videoProcessingJobs.videoId, id),
+							Dz.eq(Db.videoProcessingJobs.errorCode, "video-deleting"),
+						),
+					),
+			);
+
 		const delete_ = (id: Video.VideoId, ownerId?: User.UserId) =>
 			db.use(async (db) => {
 				await db.transaction(async (db) => {
@@ -205,6 +225,11 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 						db
 							.delete(Db.notifications)
 							.where(Dz.eq(Db.notifications.videoId, id)),
+						db.delete(Db.comments).where(Dz.eq(Db.comments.videoId, id)),
+						db
+							.delete(Db.videoViewerGrants)
+							.where(Dz.eq(Db.videoViewerGrants.videoId, id)),
+						db.delete(Db.videoEdits).where(Dz.eq(Db.videoEdits.videoId, id)),
 						db.delete(Db.importedVideos).where(Dz.eq(Db.importedVideos.id, id)),
 						db.delete(Db.videos).where(Dz.eq(Db.videos.id, id)),
 						db
@@ -290,6 +315,7 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 			isLinkOpenToAnyone,
 			prepareDelete,
 			prepareDeleteExpired,
+			deferDeleteExpiredRetry,
 			delete: delete_,
 			create,
 		};

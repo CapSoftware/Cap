@@ -60,6 +60,7 @@ import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	formatExpiryBadge,
 	formatExpiryCountdown,
+	formatExpiryDateTime,
 	formatExpiryTooltip,
 	isExpiryUrgent,
 	type LinkExpiryAction,
@@ -576,6 +577,16 @@ export const ShareHeader = ({
 
 	const expiryBadge = formatExpiryBadge(linkExpiresAt, linkExpiryAction);
 	const expiryTooltip = formatExpiryTooltip(linkExpiresAt, linkExpiryAction);
+	const viewerExpiryCountdown =
+		!isOwner && linkExpiresAt ? formatExpiryCountdown(linkExpiresAt) : null;
+	const viewerExpiryBadge =
+		viewerExpiryCountdown && viewerExpiryCountdown !== "now"
+			? `Expires in ${viewerExpiryCountdown}`
+			: null;
+	const viewerExpiryTooltip =
+		!isOwner && linkExpiresAt
+			? `This shareable link expires on ${formatExpiryDateTime(linkExpiresAt)}`
+			: null;
 	const expiryCountdown =
 		linkExpiresAt && linkExpiryAction
 			? formatExpiryCountdown(linkExpiresAt)
@@ -1055,6 +1066,21 @@ export const ShareHeader = ({
 							>
 								<Icon icon={ExpiryIcon} size={12} />
 								{expiryBadge}
+							</span>
+						</Tooltip>
+					)}
+					{!isOwner && viewerExpiryBadge && viewerExpiryTooltip && (
+						<Tooltip content={viewerExpiryTooltip} position="bottom">
+							<span
+								className={clsx(
+									"inline-flex gap-1 items-center px-2 h-6 rounded-full font-medium tabular-nums text-caption",
+									expiryUrgent
+										? "bg-amber-3 text-amber-11 ring-1 ring-inset ring-amber-6"
+										: "bg-app-sunken text-fg-2 ring-1 ring-inset ring-app-line",
+								)}
+							>
+								<Icon icon={Clock} size={12} />
+								{viewerExpiryBadge}
 							</span>
 						</Tooltip>
 					)}

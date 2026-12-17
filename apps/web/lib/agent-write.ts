@@ -664,6 +664,8 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 					name: Db.videos.name,
 					public: Db.videos.public,
 					metadata: Db.videos.metadata,
+					linkExpiresAt: Db.videos.linkExpiresAt,
+					linkExpiryAction: Db.videos.linkExpiryAction,
 				})
 				.from(Db.videos)
 				.where(
@@ -679,6 +681,30 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				return { state: "not_found" as const };
 			}
 			const now = new Date();
+			const isDueDelete =
+				video.linkExpiryAction === "delete" &&
+				video.linkExpiresAt !== null &&
+				video.linkExpiresAt.getTime() <= now.getTime();
+			if (isDueDelete) {
+				await releaseIdempotency(tx, idempotency.record.id);
+				return { state: "not_found" as const };
+			}
+			const clearDueNonDelete =
+				input.public === true &&
+				video.linkExpiresAt !== null &&
+				video.linkExpiresAt.getTime() <= now.getTime() &&
+				video.linkExpiryAction !== "delete";
+			const expiryPatch =
+				input.public === true
+					? {
+							linkExpiredAt: null,
+							...(clearDueNonDelete
+								? { linkExpiresAt: null, linkExpiryAction: null }
+								: {}),
+						}
+					: input.public === false && video.linkExpiryAction === "private"
+						? { linkExpiresAt: null, linkExpiryAction: null }
+						: {};
 			const metadata =
 				video.metadata &&
 				typeof video.metadata === "object" &&
@@ -690,6 +716,7 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				.set({
 					name: title ?? video.name,
 					public: input.public ?? video.public,
+					...expiryPatch,
 					updatedAt: now,
 					metadata:
 						title === undefined

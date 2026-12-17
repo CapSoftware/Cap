@@ -49,7 +49,9 @@ export type PublicShareVideo = Omit<
 	| "jobStatus"
 	| "skipProcessing"
 	| "linkExpiresAt"
->;
+> & {
+	hasExpiringLink?: boolean;
+};
 
 export const isPublicShareVideoCandidateEligible = (
 	video: PublicShareVideoCandidate,
@@ -151,5 +153,6 @@ export async function getPublicShareVideo(
 		height: candidate.height,
 		duration: candidate.duration,
 		thumbnailVersion: candidate.thumbnailVersion,
+		hasExpiringLink: Boolean(candidate.linkExpiresAt),
 	};
 }

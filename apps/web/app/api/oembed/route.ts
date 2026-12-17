@@ -25,14 +25,18 @@ class Api extends HttpApi.make("CapOEmbedApi").add(
 	),
 ) {}
 
-const jsonResponse = (body: unknown, status = 200) =>
+const jsonResponse = (
+	body: unknown,
+	status = 200,
+	options?: { noStore?: boolean },
+) =>
 	HttpServerResponse.text(JSON.stringify(body), {
 		status,
 		contentType: "application/json; charset=utf-8",
 		headers: {
 			"Access-Control-Allow-Origin": "*",
 			"Cache-Control":
-				status === 200
+				status === 200 && !options?.noStore
 					? "public, max-age=300, stale-while-revalidate=3600"
 					: "private, no-store",
 			"X-Content-Type-Options": "nosniff",
@@ -67,6 +71,8 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 							maxWidth: urlParams.maxwidth,
 							maxHeight: urlParams.maxheight,
 						}),
+						200,
+						{ noStore: video.hasExpiringLink },
 					);
 				}).pipe(
 					Effect.catchAll(() =>

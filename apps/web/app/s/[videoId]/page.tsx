@@ -750,7 +750,9 @@ async function AuthorizedContent({
 		(video.source.type === "desktopMP4" || video.source.type === "webMP4")
 			? playbackLockedPromise.then(async (locked) => {
 					if (locked) return null;
-					const source = await getSharePlaybackSource(video);
+					const source = await getSharePlaybackSource(video, {
+						viewerIsOwner: user?.id === video.owner.id,
+					});
 					if (source && !ownerIsPro)
 						measureFreePlanObjectIfNeeded(
 							{
@@ -789,7 +791,9 @@ async function AuthorizedContent({
 				metadata: video.metadata,
 			});
 	const posterUrlPromise = customThumbnailKey
-		? getCustomThumbnailUrl(video, customThumbnailKey)
+		? getCustomThumbnailUrl(video, customThumbnailKey, {
+				viewerIsOwner: user?.id === video.owner.id,
+			})
 		: Promise.resolve(null);
 
 	const aiGenerationEnabledPromise = isAiGenerationEnabled(video.owner);
@@ -1107,9 +1111,24 @@ async function AuthorizedContent({
 			})
 		: null;
 	const viewerIsOwner = user?.id === video.owner.id;
+	const viewerHasMemberAccess =
+		viewerIsOwner || (await memberCanDownloadPromise);
+	const viewerAffectedByExpiry =
+		!viewerIsOwner &&
+		video.linkExpiresAt !== null &&
+		video.linkExpiresAt.getTime() > Date.now() &&
+		(video.linkExpiryAction === "delete" ||
+			(video.public && !viewerHasMemberAccess));
 
 	const videoWithOrganizationInfo = {
 		...video,
+		linkExpiresAt: viewerIsOwner
+			? video.linkExpiresAt
+			: viewerAffectedByExpiry
+				? video.linkExpiresAt
+				: null,
+		linkExpiryAction: viewerIsOwner ? video.linkExpiryAction : null,
+		linkExpiredAt: viewerIsOwner ? video.linkExpiredAt : null,
 		hasActiveUpload,
 		ownerIsOverShareLimit,
 		ownerIsOverDurationLimit,

@@ -164,6 +164,8 @@ export default async function EmbedVideoPage(
 					storageIntegrationId: videos.storageIntegrationId,
 					metadata: videos.metadata,
 					public: videos.public,
+					linkExpiresAt: videos.linkExpiresAt,
+					linkExpiryAction: videos.linkExpiryAction,
 					videoStartTime: videos.videoStartTime,
 					audioStartTime: videos.audioStartTime,
 					awsRegion: videos.awsRegion,
@@ -244,11 +246,7 @@ async function EmbedContent({
 }: {
 	video: Omit<
 		typeof videos.$inferSelect,
-		| "password"
-		| "archivedAt"
-		| "linkExpiresAt"
-		| "linkExpiryAction"
-		| "linkExpiredAt"
+		"password" | "archivedAt" | "linkExpiredAt"
 	> & {
 		sharedOrganization: { organizationId: Organisation.OrganisationId } | null;
 		hasActiveUpload: boolean | undefined;
@@ -488,6 +486,7 @@ async function EmbedContent({
 				? getCustomThumbnailUrl(
 						{ ...video, owner: { id: video.ownerId } },
 						customThumbnailKey,
+						{ viewerIsOwner: user?.id === video.ownerId },
 					)
 				: Promise.resolve(null),
 		],
@@ -498,7 +497,12 @@ async function EmbedContent({
 		organizationMetadata,
 	});
 
-	const { orgSettings: _orgSettings, ...embedData } = video;
+	const {
+		orgSettings: _orgSettings,
+		linkExpiresAt: _linkExpiresAt,
+		linkExpiryAction: _linkExpiryAction,
+		...embedData
+	} = video;
 
 	return (
 		<EmbedVideo

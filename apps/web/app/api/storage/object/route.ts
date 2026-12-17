@@ -5,6 +5,7 @@ import {
 	provideOptionalAuth,
 	Storage,
 	Videos,
+	VideosPolicy,
 	VideosRepo,
 	verifyStorageObjectToken,
 } from "@cap/web-backend";
@@ -22,7 +23,12 @@ import {
 import { firstViewDecision } from "@/lib/free-plan-measure-probe";
 import { runPromise } from "@/lib/server";
 import { isVideoLockedByShareableLinkLimit } from "@/lib/shareable-link-quota";
-import { playbackUrlValidity } from "@/lib/signed-url-validity";
+import {
+	capValidityToLinkExpiry,
+	DEFAULT_SIGNED_URL_EXPIRES_SECONDS,
+	playbackUrlValidity,
+	unwrapOptionalValue,
+} from "@/lib/signed-url-validity";
 import { isEditSourceObjectKey } from "@/lib/video-edit-processing";
 import { CACHE_CONTROL_HEADERS } from "@/utils/helpers";
 
@@ -159,7 +165,7 @@ const getTokenVideo = (videoId: Video.VideoId) =>
 		const repo = yield* VideosRepo;
 		const maybeVideo = yield* repo.getById(videoId);
 		if (Option.isNone(maybeVideo)) return yield* Effect.fail("not-found");
-		return maybeVideo.value[0];
+		return maybeVideo.value;
 	});
 
 const getPolicyVideo = (videoId: Video.VideoId) =>
@@ -246,9 +252,27 @@ export async function GET(request: NextRequest) {
 		const videoId = Video.VideoId.make(videoIdParam);
 		const hasKeyToken =
 			tokenPayload?.videoId === videoIdParam && tokenPayload.key === key;
-		const video = hasKeyToken
-			? yield* getTokenVideo(videoId)
-			: yield* getPolicyVideo(videoId);
+		const internalRead =
+			internalDownload || (hasKeyToken && tokenPayload?.internal === true);
+		let video: Video.Video;
+		if (hasKeyToken) {
+			const [tokenVideo, tokenPassword] = yield* getTokenVideo(videoId);
+			video = tokenVideo;
+			if (!internalRead) {
+				const expiresAt = unwrapOptionalValue(video.linkExpiresAt);
+				const expiredAt = unwrapOptionalValue(video.linkExpiredAt);
+				const isDue = expiresAt !== null && expiresAt.getTime() <= Date.now();
+				if (isDue || (!video.public && expiredAt !== null)) {
+					const videosPolicy = yield* VideosPolicy;
+					yield* videosPolicy.canViewLoaded(
+						video,
+						tokenPassword ?? Option.none(),
+					);
+				}
+			}
+		} else {
+			video = yield* getPolicyVideo(videoId);
+		}
 
 		if (!key.startsWith(`${video.ownerId}/${video.id}/`)) {
 			return yield* Effect.fail("not-found" as const);
@@ -291,8 +315,6 @@ export async function GET(request: NextRequest) {
 		}
 
 		const [storage] = yield* Storage.getAccessForVideo(video);
-		const internalRead =
-			internalDownload || (hasKeyToken && tokenPayload?.internal === true);
 		if (!internalRead && isPlayableMediaKey(key)) {
 			const viewer = yield* Effect.serviceOption(CurrentUser);
 			if (!Option.exists(viewer, (user) => user.id === video.ownerId)) {
@@ -326,9 +348,28 @@ export async function GET(request: NextRequest) {
 		}
 
 		if (!("getObjectResponse" in storage)) {
+			const viewer = yield* Effect.serviceOption(CurrentUser);
+			const viewerIsOwner =
+				internalRead ||
+				Option.exists(viewer, (user) => user.id === video.ownerId);
+			const expiresAt = unwrapOptionalValue(video.linkExpiresAt);
+			const signingContext = {
+				linkExpiresAt: expiresAt,
+				linkExpiryAction: unwrapOptionalValue(video.linkExpiryAction),
+				viewerIsOwner,
+			};
+			const validity = capValidityToLinkExpiry(
+				downloadName
+					? { expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS }
+					: playbackUrlValidity(),
+				signingContext,
+			);
+			if (!validity) return yield* Effect.fail("not-found" as const);
 			const url = downloadName
-				? yield* storage.getSignedDownloadUrl(key, downloadName)
-				: yield* storage.getSignedObjectUrl(key, playbackUrlValidity());
+				? expiresAt && !viewerIsOwner
+					? yield* storage.getSignedDownloadUrl(key, downloadName, validity)
+					: yield* storage.getSignedDownloadUrl(key, downloadName)
+				: yield* storage.getSignedObjectUrl(key, validity);
 			return Response.redirect(url);
 		}
 
