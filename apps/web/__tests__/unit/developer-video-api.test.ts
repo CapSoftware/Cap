@@ -224,6 +224,52 @@ describe("developer video API", () => {
 		expect(body.data.captions).toEqual([]);
 	});
 
+	it("looks up the captions and the import together on get", async () => {
+		mocks.store.captionRows = [{ videoId: "video-1", language: "en" }];
+		const imported = {
+			sourceUrl: "https://media.example.com/a.mp4",
+			state: "complete",
+			errorCode: null,
+		};
+		const database = (await import("@cap/database")).db();
+		const selectDistinct = database.selectDistinct;
+		let started = 0;
+		let bothStarted = () => {};
+		const together = new Promise<void>((resolve) => {
+			bothStarted = resolve;
+		});
+		const begin = () => {
+			started += 1;
+			if (started === 2) bothStarted();
+			return together;
+		};
+		const spy = vi
+			.spyOn(database, "selectDistinct")
+			.mockImplementation((() => ({
+				from: (table: never) => ({
+					where: async (condition: never) => {
+						await begin();
+						return selectDistinct().from(table).where(condition);
+					},
+				}),
+			})) as never);
+		mocks.importView.mockImplementationOnce(async () => {
+			await begin();
+			return imported;
+		});
+
+		const { status, body } = await get("/video-1");
+		spy.mockRestore();
+
+		expect(status).toBe(200);
+		expect(started).toBe(2);
+		expect(body.data.captions).toEqual([
+			{ language: "en", url: `${BASE}/captions-en.vtt` },
+		]);
+		expect(body.data.import).toEqual(imported);
+		expect(Object.keys(body.data).slice(-2)).toEqual(["captions", "import"]);
+	}, 2_000);
+
 	describe("output states", () => {
 		const outputsOf = async (path: string) =>
 			(await get(path)).body.data.outputs;
