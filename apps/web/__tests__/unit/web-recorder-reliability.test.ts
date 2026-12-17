@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	initiate: vi.fn(),
 	finalize: vi.fn(),
 	open: vi.fn(),
+	navigate: vi.fn(),
 	refresh: vi.fn(),
 	status: vi.fn(),
 	spoolCreate: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("@cap/recorder-core/recorder-utils", async (original) => ({
 	}),
 	selectRecordingPipeline: () => mocks.pipeline,
 	openShareUrlInNewTab: mocks.open,
+	openShareUrlInThisTab: mocks.navigate,
 }));
 vi.mock("@cap/recorder-core/recording-spool", async (original) => ({
 	...(await original<object>()),
@@ -235,6 +237,7 @@ describe("web recording upload recovery", () => {
 		URL.createObjectURL = vi.fn(() => `blob:recording-${++objectUrl}`);
 		mocks.recovered.mockResolvedValue([]);
 		mocks.uploadRecovered.mockReset();
+		mocks.navigate.mockReset();
 		URL.revokeObjectURL = vi.fn();
 		track = new Track();
 		mocks.acquire.mockResolvedValue(new Stream([track]));
@@ -339,7 +342,8 @@ describe("web recording upload recovery", () => {
 			expect(spool.markUploaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
 				spool.dispose.mock.invocationCallOrder[0] ?? 0,
 			);
-			expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
+			expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+			expect(mocks.open).not.toHaveBeenCalled();
 		},
 	);
 
@@ -681,6 +685,7 @@ describe("web recording upload recovery", () => {
 		});
 		expect(spool.dispose).not.toHaveBeenCalled();
 		expect(mocks.open).not.toHaveBeenCalled();
+		expect(mocks.navigate).not.toHaveBeenCalled();
 	});
 
 	it("preserves the final chunk when unmounted during an in-flight stop", async () => {
@@ -712,6 +717,7 @@ describe("web recording upload recovery", () => {
 		expect(mocks.uploaders[0]?.suspend).toHaveBeenCalledOnce();
 		expect(mocks.finalize).not.toHaveBeenCalled();
 		expect(mocks.open).not.toHaveBeenCalled();
+		expect(mocks.navigate).not.toHaveBeenCalled();
 		expect(mocks.delete).not.toHaveBeenCalled();
 	});
 
@@ -1049,5 +1055,25 @@ describe("web recording upload recovery", () => {
 		expect(recorder.phase).toBe("error");
 		expect(spool.markPartial).toHaveBeenCalledOnce();
 		expect(mocks.finalize).not.toHaveBeenCalled();
+	});
+
+	it("goes to the share page when sharing ends, without a leave prompt", async () => {
+		recordingMode = "tab";
+		await rerender();
+		const prompts: boolean[] = [];
+		mocks.navigate.mockImplementation(() => {
+			const leaving = new Event("beforeunload", { cancelable: true });
+			window.dispatchEvent(leaving);
+			prompts.push(leaving.defaultPrevented);
+		});
+		await start();
+		await act(async () => {
+			track.readyState = "ended";
+			track.dispatchEvent(new Event("ended"));
+		});
+		expect(recorder.phase).toBe("completed");
+		expect(mocks.navigate).toHaveBeenCalledOnce();
+		expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(prompts).toEqual([false]);
 	});
 });

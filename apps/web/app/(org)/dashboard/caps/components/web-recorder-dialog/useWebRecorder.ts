@@ -24,6 +24,7 @@ import {
 	detectCapabilities,
 	getMediaRecorderOptions,
 	openShareUrlInNewTab,
+	openShareUrlInThisTab,
 	type RecorderCapabilities,
 	type RecordingPipeline,
 	selectRecordingPipeline,
@@ -284,6 +285,7 @@ export const useWebRecorder = ({
 	const onFreePlanLimitUpgradeRef = useRef(onFreePlanLimitUpgrade);
 	onFreePlanLimitUpgradeRef.current = onFreePlanLimitUpgrade;
 	const shareUrlOpenedRef = useRef(false);
+	const stoppedAtFreeLimitRef = useRef(false);
 	const errorDownloadUrlRef = useRef<string | null>(null);
 	const stopInFlightRef = useRef(false);
 	const stoppedRecordingRef = useRef<{
@@ -1495,9 +1497,13 @@ export const useWebRecorder = ({
 			replaceErrorDownload(null);
 			setUploadStatus(undefined);
 			updatePhase("completed");
-			toast.success("Recording uploaded. Your share link is ready.");
-			openShareUrl(creation.shareUrl);
-			router.refresh();
+			if (stoppedAtFreeLimitRef.current) {
+				toast.success("Recording uploaded. Your share link is ready.");
+				openShareUrl(creation.shareUrl);
+				router.refresh();
+			} else {
+				openShareUrlInThisTab(creation.shareUrl);
+			}
 		} catch (error) {
 			if (generation !== setupGenerationRef.current) return;
 			console.error("Failed to upload recording", error);
@@ -1629,14 +1635,15 @@ export const useWebRecorder = ({
 	}, [phase, canRetryUpload, uploadStoppedRecording]);
 
 	useEffect(() => {
-		if (
-			(phase === "idle" || phase === "completed") &&
-			!recoveredDownloads.some((download) =>
-				memoryRecoveredRecordingsRef.current.has(download.id),
-			)
-		)
+		const keepsUnsentRecording = recoveredDownloads.some((download) =>
+			memoryRecoveredRecordingsRef.current.has(download.id),
+		);
+		if ((phase === "idle" || phase === "completed") && !keepsUnsentRecording)
 			return;
 		const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+			const settled =
+				phaseRef.current === "idle" || phaseRef.current === "completed";
+			if (settled && !keepsUnsentRecording) return;
 			event.preventDefault();
 		};
 		window.addEventListener("beforeunload", handleBeforeUnload);
@@ -1671,6 +1678,7 @@ export const useWebRecorder = ({
 		) {
 			freePlanAutoStopTriggeredRef.current = true;
 			const stopAtLimit = () => {
+				stoppedAtFreeLimitRef.current = true;
 				setStoppedAtFreeLimit(true);
 				limitToastIdRef.current = toast.info(
 					"Free plan recordings are limited to 5 minutes. Recording stopped automatically.",
@@ -1710,7 +1718,10 @@ export const useWebRecorder = ({
 	}, [durationMs, isFreePlan, phase]);
 
 	useEffect(() => {
-		if (phase === "recording" || phase === "idle") setStoppedAtFreeLimit(false);
+		if (phase === "recording" || phase === "idle") {
+			stoppedAtFreeLimitRef.current = false;
+			setStoppedAtFreeLimit(false);
+		}
 	}, [phase]);
 
 	useEffect(() => {
