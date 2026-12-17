@@ -322,6 +322,15 @@ impl WindowsOOPFragmentedM4SMuxer {
                     && let Err(e) = encoder.flush(|pkt| subprocess.dispatch_video(pkt))
                 {
                     warn!("Windows OOP encoder flush error: {e:?}");
+                    // A hardware encoder whose GPU went away (a driver
+                    // restart) can take many seconds to tear down. Stop does
+                    // not wait for that.
+                    struct Teardown<T>(T);
+                    // SAFETY: the encoder is not used again; only its drop
+                    // runs on the other thread.
+                    unsafe impl<T> Send for Teardown<T> {}
+                    let teardown = Teardown(encoder);
+                    std::thread::spawn(move || drop(teardown));
                 }
 
                 let subprocess_report = subprocess.finish()?;
