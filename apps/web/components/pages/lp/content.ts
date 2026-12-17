@@ -1,9 +1,7 @@
 import { PRICING } from "@/data/pricing";
 
 export const LOOM_BUSINESS = {
-	/** Per user, billed monthly. */
 	monthly: 18,
-	/** Per user, charged once a year. */
 	yearlyTotal: 180,
 } as const;
 
@@ -68,7 +66,6 @@ export const teamsFaqs: Faq[] = [
 	},
 ];
 
-// Paid landing pages: kept out of search results and the sitemap.
 export const LANDING_ROBOTS = {
 	index: false,
 	follow: false,

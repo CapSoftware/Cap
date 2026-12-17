@@ -33,7 +33,6 @@ const NON_INDEXABLE_PATHS = new Set([
 	"/redeem",
 	"/blackfriday/plan",
 ]);
-// /lp holds paid landing pages, which are noindex.
 const NON_INDEXABLE_PREFIXES = ["/admin", "/cli", "/mcp", "/lp"];
 
 function isIndexablePath(routePath: string) {

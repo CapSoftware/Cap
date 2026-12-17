@@ -22,10 +22,6 @@ import {
 import { TRUST_PORTAL_URL } from "./content";
 import { DownloadAppLink, StartFreeLink } from "./LpActions";
 
-// Shared building blocks for the paid landing pages under /lp. They are built
-// from the home page's own sky, stages and sections so the pages look like
-// cap.so, not a separate template.
-
 const RISE_CSS = `
 .lp-rise { animation: lp-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both; }
 @keyframes lp-rise {
@@ -64,7 +60,6 @@ export const LandingShell = ({ children }: { children: ReactNode }) => (
 	</div>
 );
 
-/** The home page hero's painted sky, with room for the stage under it. */
 export const SkyBand = ({
 	children,
 	footer,
@@ -194,7 +189,6 @@ export const GlassCard = ({
 	</div>
 );
 
-/** A white band with one line of copy and the primary action. */
 export const CtaBand = ({
 	title,
 	body,

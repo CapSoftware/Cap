@@ -142,7 +142,7 @@ export const PriceCompare = ({
 						value={draft}
 						onChange={(event) => {
 							setDraft(event.target.value);
-							const parsed = Number.parseInt(event.target.value, 10);
+							const parsed = event.target.valueAsNumber;
 							if (Number.isFinite(parsed)) setSeats(clampSeats(parsed));
 						}}
 						onBlur={() => setDraft(String(seats))}

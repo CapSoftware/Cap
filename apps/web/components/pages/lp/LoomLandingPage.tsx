@@ -123,9 +123,7 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 					anchor="pricing"
 					className="w-full shadow-[0_0_0_1px_rgba(17,17,17,0.06),0_1px_2px_rgba(17,17,17,0.04),0_40px_80px_-40px_rgba(30,58,110,0.4)]"
 				/>
-				<div className="hidden sm:block">
-					<MigratePromoBadge sourcePage={SOURCE_PAGE} />
-				</div>
+				<MigratePromoBadge sourcePage={SOURCE_PAGE} />
 			</div>
 		</div>
 		<ImportBox signedIn={signedIn} />
