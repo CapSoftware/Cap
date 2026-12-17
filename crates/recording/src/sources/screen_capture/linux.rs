@@ -5308,8 +5308,11 @@ fn capture_x11_ticking(
             (Err(error), None) => {
                 // X11 servers can transiently fail GetImage (e.g. while the
                 // root geometry changes). Log, back off one interval, retry.
+                // A capture helper that retries is still running, as the
+                // app's own capture keeps running here.
                 tracing::warn!(error = %error, "X11 frame capture failed");
                 std::thread::sleep(frame_interval);
+                tick();
                 continue;
             }
         };
