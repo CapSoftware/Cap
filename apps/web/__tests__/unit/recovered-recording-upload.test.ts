@@ -26,7 +26,7 @@ vi.mock("@cap/recorder-core/recording-spool", () => ({
 	canUseRecordingSpoolLocks: mocks.locksAvailable,
 	holdRecordingSpoolLock: mocks.hold,
 	deleteRecoveredRecordingSpool: mocks.deleteSpool,
-	markRecoveredRecordingSpoolUploaded: mocks.markUploaded,
+	markRecoveredRecordingSpool: mocks.markUploaded,
 }));
 
 import { MultipartCompletionUncertainError } from "@cap/recorder-core/instant-mp4-uploader";
@@ -93,11 +93,11 @@ describe("uploading a recovered recording", () => {
 			fps: 30,
 			subpath: "raw-upload.mp4",
 		});
-		expect(mocks.markUploaded).toHaveBeenCalledWith("session");
+		expect(mocks.markUploaded).toHaveBeenCalledWith("session", "uploaded");
 		expect(mocks.deleteSpool).toHaveBeenCalledWith("session");
-		expect(
-			mocks.markUploaded.mock.invocationCallOrder[0] ?? 0,
-		).toBeLessThan(mocks.deleteSpool.mock.invocationCallOrder[0] ?? 0);
+		expect(mocks.markUploaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+			mocks.deleteSpool.mock.invocationCallOrder[0] ?? 0,
+		);
 		expect(release).toHaveBeenCalledOnce();
 	});
 
@@ -193,6 +193,20 @@ describe("uploading a recovered recording", () => {
 		});
 		expect(result.status).toBe("failed");
 		expect(mocks.cancel).not.toHaveBeenCalled();
+		expect(mocks.markUploaded).toHaveBeenCalledWith(
+			"session",
+			"completionUncertain",
+		);
+		expect(mocks.deleteSpool).not.toHaveBeenCalled();
+	});
+
+	it("keeps a backup local when its completion was uncertain and the row is gone", async () => {
+		const result = await uploadRecoveredRecording(
+			spool({ completionUncertain: true }),
+			{ getServerState: async () => "untracked" },
+		);
+		expect(result).toEqual({ status: "keep-local" });
+		expect(mocks.initiate).not.toHaveBeenCalled();
 		expect(mocks.deleteSpool).not.toHaveBeenCalled();
 	});
 

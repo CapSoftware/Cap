@@ -25,7 +25,6 @@ import {
 	type CameraFloatState,
 	CameraPreviewWindow,
 	type CameraPreviewWindowHandle,
-	floatsInDocumentWindow,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
 import {
@@ -102,6 +101,7 @@ export const WebRecorderDialog = ({
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
 	const cameraPreviewRef = useRef<CameraPreviewWindowHandle>(null);
+	const pendingFloatRef = useRef<Promise<boolean> | null>(null);
 	const [cameraFloatState, setCameraFloatState] =
 		useState<CameraFloatState>("starting");
 
@@ -237,6 +237,13 @@ export const WebRecorderDialog = ({
 		onRecordingSurfaceDetected: (mode) => {
 			setRecordingMode(mode);
 		},
+		onDisplayStreamReady: () => {
+			const pending = pendingFloatRef.current;
+			pendingFloatRef.current = null;
+			void pending?.then((floating) => {
+				if (!floating) void cameraPreviewRef.current?.float();
+			});
+		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
 		onFreePlanLimitUpgrade: () => limitUpgradeHandlerRef.current?.("auto_stop"),
@@ -307,20 +314,18 @@ export const WebRecorderDialog = ({
 			recordingMode !== "camera" && selectedCameraId
 				? cameraPreviewRef.current
 				: null;
-		// Opening a document picture-in-picture window consumes the click's
-		// user activation and getDisplayMedia may need it, so that window opens
-		// right after the picker is requested. Video picture in picture keeps
-		// the activation and opens first.
-		const floatAfterPicker = floatsInDocumentWindow();
-		if (!floatAfterPicker) floatingCamera?.float();
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
 		}
 
+		// getDisplayMedia is requested before picture in picture because
+		// opening a floating camera consumes the click's activation. A browser
+		// whose picker consumes it instead gets a second try once sharing starts.
 		const starting = startRecording();
-		if (floatAfterPicker) floatingCamera?.float();
+		pendingFloatRef.current = floatingCamera?.float() ?? null;
 		await starting;
+		pendingFloatRef.current = null;
 	}, [recordingMode, selectedCameraId, startRecording]);
 
 	const handleStartClick = useCallback(async () => {
@@ -477,7 +482,7 @@ export const WebRecorderDialog = ({
 										state={cameraFloatState}
 										recordingMode={recordingMode}
 										disabled={isBusy}
-										onFloat={() => cameraPreviewRef.current?.float()}
+										onFloat={() => void cameraPreviewRef.current?.float()}
 										onUseFullScreen={() => setRecordingMode("fullscreen")}
 									/>
 								)}

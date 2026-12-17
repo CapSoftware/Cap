@@ -76,6 +76,7 @@ interface UseWebRecorderOptions {
 	isProUser: boolean;
 	onPhaseChange?: (phase: RecorderPhase) => void;
 	onRecordingSurfaceDetected?: (mode: RecordingMode) => void;
+	onDisplayStreamReady?: () => void;
 	onRecordingStart?: () => void;
 	onRecordingStop?: () => void;
 	onFreePlanLimitUpgrade?: () => void;
@@ -150,6 +151,7 @@ export const useWebRecorder = ({
 	isProUser,
 	onPhaseChange,
 	onRecordingSurfaceDetected,
+	onDisplayStreamReady,
 	onRecordingStart,
 	onRecordingStop,
 	onFreePlanLimitUpgrade,
@@ -1117,6 +1119,7 @@ export const useWebRecorder = ({
 					},
 				});
 				displayStreamRef.current = videoStream;
+				onDisplayStreamReady?.();
 				firstTrack = videoStream.getVideoTracks()[0] ?? null;
 			}
 
@@ -1496,6 +1499,11 @@ export const useWebRecorder = ({
 			if (generation !== setupGenerationRef.current) return;
 			recording.completionUncertain =
 				error instanceof MultipartCompletionUncertainError;
+			if (recording.completionUncertain) {
+				void recordingSpoolRef.current
+					?.markCompletionUncertain()
+					.catch(() => {});
+			}
 			if (!recording.completionUncertain && instantUploaderRef.current) {
 				uploadCancellationRef.current = instantUploaderRef.current.cancel();
 				instantUploaderRef.current = null;

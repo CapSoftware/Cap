@@ -2,7 +2,7 @@ import {
 	deleteRecoveredRecordingSpool,
 	holdRecordingSpoolLock,
 	listHeldRecordingSpoolLocks,
-	markRecoveredRecordingSpoolUploaded,
+	markRecoveredRecordingSpool,
 	RecordingSpool,
 	type RecordingSpoolBackend,
 	RecordingSpoolBackpressureError,
@@ -569,7 +569,7 @@ describe("RecordingSpool", () => {
 			createdAt: 1,
 			updatedAt: 1,
 		});
-		await markRecoveredRecordingSpoolUploaded("recovered", backend);
+		await markRecoveredRecordingSpool("recovered", "uploaded", backend);
 		const sessions = await backend.listSessions();
 		expect(
 			sessions.find((session) => session.sessionId === "recovered")?.uploaded,

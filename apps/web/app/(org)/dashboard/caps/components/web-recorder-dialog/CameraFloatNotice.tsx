@@ -25,7 +25,8 @@ export const CameraFloatNotice = ({
 	const floating = state === "floating";
 	let title: string;
 	let body: string;
-	let action: { label: string; onClick: () => void } | null = null;
+	let action: { label: string; onClick: () => void; disabled: boolean } | null =
+		null;
 
 	if (state === "unsupported") {
 		title = "Your camera stays on this page";
@@ -34,7 +35,11 @@ export const CameraFloatNotice = ({
 	} else if (recordingMode !== "fullscreen") {
 		title = "Your camera won't be in this recording";
 		body = "A floating camera only shows up when you record your full screen.";
-		action = { label: "Use full screen", onClick: onUseFullScreen };
+		action = {
+			label: "Use full screen",
+			onClick: onUseFullScreen,
+			disabled,
+		};
 	} else if (floating) {
 		title = "Camera is in picture in picture";
 		body =
@@ -45,7 +50,9 @@ export const CameraFloatNotice = ({
 				? "Starting your camera"
 				: "Float your camera on top";
 		body = floatExplanation;
-		if (state === "ready") action = { label: "Turn on", onClick: onFloat };
+		if (state === "ready") {
+			action = { label: "Turn on", onClick: onFloat, disabled: false };
+		}
 	}
 
 	return (
@@ -71,7 +78,7 @@ export const CameraFloatNotice = ({
 					<button
 						type="button"
 						onClick={action.onClick}
-						disabled={disabled}
+						disabled={action.disabled}
 						className="mt-2 self-start h-7 rounded-full bg-gray-12 px-3 text-xs font-medium text-gray-1 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
 					>
 						{action.label}

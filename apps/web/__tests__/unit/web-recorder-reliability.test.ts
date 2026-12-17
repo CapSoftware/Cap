@@ -197,6 +197,7 @@ const makeSpool = () => {
 		setDurationMs: vi.fn(),
 		markPartial: vi.fn(async () => {}),
 		markUploaded: vi.fn(async () => {}),
+		markCompletionUncertain: vi.fn(async () => {}),
 		releaseLock: vi.fn(),
 	};
 };
@@ -331,9 +332,9 @@ describe("web recording upload recovery", () => {
 			expect(recorder.phase).toBe("completed");
 			expect(spool.markUploaded).toHaveBeenCalledOnce();
 			expect(spool.dispose).toHaveBeenCalledOnce();
-			expect(
-				spool.markUploaded.mock.invocationCallOrder[0] ?? 0,
-			).toBeLessThan(spool.dispose.mock.invocationCallOrder[0] ?? 0);
+			expect(spool.markUploaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+				spool.dispose.mock.invocationCallOrder[0] ?? 0,
+			);
 			expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
 		},
 	);
@@ -615,6 +616,7 @@ describe("web recording upload recovery", () => {
 		);
 		await act(async () => recorder.stopRecording());
 		expect(recorder.phase).toBe("error");
+		expect(spool.markCompletionUncertain).toHaveBeenCalledOnce();
 		await act(async () => {
 			window.dispatchEvent(new Event("online"));
 		});

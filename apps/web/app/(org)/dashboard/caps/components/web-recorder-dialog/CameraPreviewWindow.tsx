@@ -112,9 +112,6 @@ const isVideoPictureInPictureAvailable = () =>
 	typeof HTMLVideoElement !== "undefined" &&
 	typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
 
-export const floatsInDocumentWindow = () =>
-	getDocumentPictureInPicture() !== null;
-
 export const isPictureInPictureAvailable = () =>
 	getDocumentPictureInPicture() !== null || isVideoPictureInPictureAvailable();
 
@@ -141,7 +138,7 @@ const floatingWindowSize = (
 
 export interface CameraPreviewWindowHandle {
 	stopStream: () => void;
-	float: () => void;
+	float: () => Promise<boolean>;
 }
 
 interface CameraPreviewWindowProps {
@@ -306,48 +303,42 @@ export const CameraPreviewWindow = forwardRef<
 		);
 	}, []);
 
-	const requestFloat = useCallback(() => {
+	const requestFloat = useCallback((): Promise<boolean> => {
 		const video = videoRef.current;
-		if (
-			!video ||
-			!pictureInPictureSupported ||
-			pipWindowRef.current ||
-			document.pictureInPictureElement === video ||
-			video.readyState < HTMLMediaElement.HAVE_METADATA
-		) {
-			return;
+		if (!video || !pictureInPictureSupported) return Promise.resolve(false);
+		if (pipWindowRef.current || document.pictureInPictureElement === video) {
+			return Promise.resolve(true);
 		}
+		if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+			return Promise.resolve(false);
+		}
+
+		const reportFailure = (error: unknown) => {
+			if (
+				!(error instanceof DOMException && error.name === "NotAllowedError")
+			) {
+				console.error("Failed to float the camera", error);
+			}
+			return false;
+		};
 
 		const documentPictureInPicture = getDocumentPictureInPicture();
 		if (documentPictureInPicture) {
-			documentPictureInPicture
+			return documentPictureInPicture
 				.requestWindow(
 					floatingWindowSize(shapeRef.current, videoDimensionsRef.current),
 				)
 				.then((pipWindow) => {
 					if (!videoRef.current) {
 						pipWindow.close();
-						return;
+						return false;
 					}
 					showInFloatingWindow(pipWindow);
-				})
-				.catch((error: unknown) => {
-					if (
-						!(error instanceof DOMException && error.name === "NotAllowedError")
-					) {
-						console.error("Failed to float the camera", error);
-					}
-				});
-			return;
+					return true;
+				}, reportFailure);
 		}
 
-		video.requestPictureInPicture().catch((error: unknown) => {
-			if (
-				!(error instanceof DOMException && error.name === "NotAllowedError")
-			) {
-				console.error("Failed to float the camera", error);
-			}
-		});
+		return video.requestPictureInPicture().then(() => true, reportFailure);
 	}, [pictureInPictureSupported, showInFloatingWindow]);
 
 	const stopFloating = useCallback((expected: boolean) => {
@@ -370,7 +361,7 @@ export const CameraPreviewWindow = forwardRef<
 
 	const float = useCallback(() => {
 		floatDeclinedRef.current = false;
-		requestFloat();
+		return requestFloat();
 	}, [requestFloat]);
 
 	useImperativeHandle(
@@ -486,7 +477,7 @@ export const CameraPreviewWindow = forwardRef<
 		const userActivation =
 			typeof navigator === "undefined" ? undefined : navigator.userActivation;
 		if (userActivation && !userActivation.isActive) return;
-		requestFloat();
+		void requestFloat();
 	}, [floatEnabled, videoDimensions, requestFloat]);
 
 	useEffect(() => {
@@ -507,7 +498,7 @@ export const CameraPreviewWindow = forwardRef<
 		const action = "enterpictureinpicture" as MediaSessionAction;
 		try {
 			mediaSession.setActionHandler(action, () => {
-				if (!floatDeclinedRef.current) requestFloat();
+				if (!floatDeclinedRef.current) void requestFloat();
 			});
 		} catch {
 			return;
@@ -615,7 +606,7 @@ export const CameraPreviewWindow = forwardRef<
 			return;
 		}
 
-		float();
+		void float();
 	}, [pictureInPictureSupported, float, stopFloating]);
 
 	useEffect(() => {
@@ -787,7 +778,7 @@ export const CameraPreviewWindow = forwardRef<
 								>
 									<FlipHorizontal className="size-5.5" />
 								</button>
-								{pictureInPictureSupported && !stream && (
+								{pictureInPictureSupported && floatEnabled && !stream && (
 									<button
 										type="button"
 										aria-label="Float camera over other windows"

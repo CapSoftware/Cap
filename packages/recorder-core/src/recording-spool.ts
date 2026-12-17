@@ -19,6 +19,7 @@ export type RecordingSpoolSessionRecord = {
 	lockGuarded?: boolean;
 	partial?: boolean;
 	uploaded?: boolean;
+	completionUncertain?: boolean;
 };
 
 type RecordingSpoolChunk = {
@@ -444,6 +445,10 @@ export class RecordingSpool {
 		return this.writeSession({ uploaded: true });
 	}
 
+	markCompletionUncertain() {
+		return this.writeSession({ completionUncertain: true });
+	}
+
 	setDurationMs(durationMs: number) {
 		if (Number.isFinite(durationMs) && durationMs >= 0) {
 			this.durationMs = Math.round(durationMs);
@@ -518,7 +523,10 @@ export class RecordingSpool {
 
 	private writeSession(
 		fields: Partial<
-			Pick<RecordingSpoolSessionRecord, "upload" | "partial" | "uploaded">
+			Pick<
+				RecordingSpoolSessionRecord,
+				"upload" | "partial" | "uploaded" | "completionUncertain"
+			>
 		>,
 	): Promise<void> {
 		if (this.disposed || this.writeError) {
@@ -719,8 +727,9 @@ export const recoverRecordingSpoolSession = async (
 	};
 };
 
-export const markRecoveredRecordingSpoolUploaded = async (
+export const markRecoveredRecordingSpool = async (
 	sessionId: string,
+	mark: "uploaded" | "completionUncertain",
 	backend: RecordingSpoolBackend = new IndexedDbRecordingSpoolBackend(),
 ) => {
 	await backend.initialize();
@@ -730,7 +739,7 @@ export const markRecoveredRecordingSpoolUploaded = async (
 				(entry) => entry.sessionId === sessionId,
 			) ?? null);
 	if (!session) return;
-	await backend.createSession({ ...session, uploaded: true });
+	await backend.createSession({ ...session, [mark]: true });
 };
 
 export const deleteRecoveredRecordingSpool = async (
