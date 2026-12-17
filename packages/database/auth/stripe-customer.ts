@@ -100,13 +100,11 @@ export async function isStripeCustomerOwnedByAnotherUser(
 	);
 }
 
-export async function ensureUserStripeCustomer(
-	db: StripeCustomerOwnershipDb,
+async function resolveOrCreateStripeCustomer(
+	db: Pick<MySql2Database, "select">,
 	user: StripeCustomerUser,
 	options?: EnsureStripeCustomerOptions,
-): Promise<string> {
-	if (user.stripeCustomerId) return user.stripeCustomerId;
-
+): Promise<Stripe.Customer> {
 	const email = user.email.trim();
 	const candidates = email
 		? orderStripeCustomerCandidates(
@@ -133,7 +131,6 @@ export async function ensureUserStripeCustomer(
 			? [user.name, user.lastName].filter(Boolean).join(" ")
 			: undefined;
 
-	let customer: Stripe.Customer;
 	if (claimable) {
 		const updateParams: Stripe.CustomerUpdateParams = {
 			...(fullName ? { name: fullName } : {}),
@@ -142,25 +139,35 @@ export async function ensureUserStripeCustomer(
 				userId: user.id,
 			},
 		};
-		customer = options?.updateIdempotencyKey
-			? await stripe().customers.update(claimable.id, updateParams, {
+		return options?.updateIdempotencyKey
+			? stripe().customers.update(claimable.id, updateParams, {
 					idempotencyKey: options.updateIdempotencyKey,
 				})
-			: await stripe().customers.update(claimable.id, updateParams);
-	} else {
-		const createParams: Stripe.CustomerCreateParams = {
-			email: user.email,
-			...(fullName ? { name: fullName } : {}),
-			metadata: {
-				userId: user.id,
-			},
-		};
-		customer = options?.createIdempotencyKey
-			? await stripe().customers.create(createParams, {
-					idempotencyKey: options.createIdempotencyKey,
-				})
-			: await stripe().customers.create(createParams);
+			: stripe().customers.update(claimable.id, updateParams);
 	}
+
+	const createParams: Stripe.CustomerCreateParams = {
+		email: user.email,
+		...(fullName ? { name: fullName } : {}),
+		metadata: {
+			userId: user.id,
+		},
+	};
+	return options?.createIdempotencyKey
+		? stripe().customers.create(createParams, {
+				idempotencyKey: options.createIdempotencyKey,
+			})
+		: stripe().customers.create(createParams);
+}
+
+export async function ensureUserStripeCustomer(
+	db: StripeCustomerOwnershipDb,
+	user: StripeCustomerUser,
+	options?: EnsureStripeCustomerOptions,
+): Promise<string> {
+	if (user.stripeCustomerId) return user.stripeCustomerId;
+
+	const customer = await resolveOrCreateStripeCustomer(db, user, options);
 
 	await db
 		.update(users)
@@ -182,13 +189,13 @@ export async function provisionStripeCustomer(
 ) {
 	if (row.stripeCustomerId) return row;
 
-	const customerId = await ensureUserStripeCustomer(db, row, {
+	const customer = await resolveOrCreateStripeCustomer(db, row, {
 		includeName: true,
 		createIdempotencyKey: `cap-signup-${row.id}`,
 	});
 
 	const subscriptions = await stripe().subscriptions.list({
-		customer: customerId,
+		customer: customer.id,
 		status: "active",
 		limit: 100,
 	});
@@ -206,16 +213,17 @@ export async function provisionStripeCustomer(
 
 	const mostRecentSubscription = proSubscriptions[0];
 
-	if (mostRecentSubscription) {
-		await db
-			.update(users)
-			.set({
+	await db
+		.update(users)
+		.set({
+			stripeCustomerId: customer.id,
+			...(mostRecentSubscription && {
 				stripeSubscriptionId: mostRecentSubscription.id,
 				stripeSubscriptionStatus: proEntitlementStatus(mostRecentSubscription),
 				inviteQuota: inviteQuota || 1,
-			})
-			.where(and(eq(users.id, row.id), eq(users.stripeCustomerId, customerId)));
-	}
+			}),
+		})
+		.where(and(eq(users.id, row.id), isNull(users.stripeCustomerId)));
 
 	const [updatedRow] = await db
 		.select()

@@ -519,6 +519,57 @@ describe("Stripe customer ownership guards", () => {
 		expect(result.inviteQuota).toBe(3);
 	});
 
+	it("provisionStripeCustomer leaves stripeCustomerId unset if subscriptions.list fails so a retry still recovers Pro", async () => {
+		const user = makeUser({ id: "user_retry", email: "retry@acme.test" });
+		let stripeMetadata: Record<string, string> = {};
+		mocks.stripe.customers.list.mockImplementation(async () => ({
+			data: [
+				{
+					id: "cus_retry_pro",
+					deleted: false,
+					metadata: { ...stripeMetadata },
+				},
+			],
+		}));
+		mocks.stripe.customers.update.mockImplementation(
+			async (id: string, params: { metadata?: Record<string, string> }) => {
+				stripeMetadata = { ...(params.metadata ?? {}) };
+				return { id, metadata: { ...stripeMetadata } };
+			},
+		);
+		mocks.stripe.subscriptions.list
+			.mockRejectedValueOnce(new Error("Stripe 503"))
+			.mockResolvedValueOnce({
+				data: [
+					{
+						id: "sub_pro_retry",
+						status: "active",
+						metadata: {},
+						items: { data: [{ quantity: 4, price: { id: "price_pro" } }] },
+					},
+				],
+			});
+
+		await expect(
+			provisionStripeCustomer(fakeDb as never, user as never),
+		).rejects.toThrow("Stripe 503");
+
+		expect(mocks.dbState.usersById.get(user.id)?.stripeCustomerId).toBeNull();
+		expect(
+			mocks.dbState.usersById.get(user.id)?.stripeSubscriptionId,
+		).toBeNull();
+
+		const recovered = await provisionStripeCustomer(
+			fakeDb as never,
+			user as never,
+		);
+		expect(recovered.stripeCustomerId).toBe("cus_retry_pro");
+		expect(recovered.stripeSubscriptionId).toBe("sub_pro_retry");
+		expect(recovered.stripeSubscriptionStatus).toBe("active");
+		expect(recovered.inviteQuota).toBe(4);
+		expect(mocks.stripe.customers.create).not.toHaveBeenCalled();
+	});
+
 	it("manageBilling action, POST /api/settings/billing/manage, and ensureDeveloperStripeCustomer refuse another user's customer", async () => {
 		makeUser({
 			id: "user_victim",
