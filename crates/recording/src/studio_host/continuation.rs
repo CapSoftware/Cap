@@ -375,7 +375,10 @@ mod tests {
         let path = empty.path();
         std::fs::remove_file(path.join("content/segments/segment-0/display/segment_0.m4s"))
             .unwrap();
-        let error = recover_held(path).unwrap_err().to_string();
+        let Err(error) = recover_held(path) else {
+            panic!("an empty held take must not save");
+        };
+        let error = error.to_string();
         assert!(error.contains("Nothing was recorded"), "{error}");
         assert!(
             path.join("content/empty-segments/segment-0-unfinished-0")
