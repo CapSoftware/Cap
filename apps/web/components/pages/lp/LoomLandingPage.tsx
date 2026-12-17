@@ -249,7 +249,7 @@ export const LoomLandingPage = ({ signedIn }: { signedIn: boolean }) => (
 		<FinalCta
 			title="Ready to leave Loom?"
 			tail="Your videos come too."
-			body="Create a free account, paste your first Loom link, and your library starts moving in minutes."
+			body="Upgrade to Cap Pro, paste your first Loom link, and your library starts moving in minutes."
 			actions={
 				<>
 					<StartFreeLink sourcePage={SOURCE_PAGE} location="final_cta" />
