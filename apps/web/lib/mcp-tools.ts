@@ -187,19 +187,24 @@ type Context = {
 		value: { title: string; startMs: number }[] | null;
 	};
 	transcript: { status: string; text: string | null };
-	comments: {
-		status: string;
-		value:
-			| {
-					id: string;
-					content: string;
-					timestampMs: number | null;
-					parentCommentId: string | null;
-					createdAt: string;
-					author: { name: string | null };
-			  }[]
-			| null;
-	};
+};
+
+type CapComments = {
+	id: string;
+	status: string;
+	comments:
+		| {
+				id: string;
+				type: "text" | "audio" | "video";
+				content: string;
+				timestampMs: number | null;
+				durationMs: number | null;
+				parentCommentId: string | null;
+				url: string;
+				createdAt: string;
+				author: { name: string | null };
+		  }[]
+		| null;
 };
 
 type Cue = { startMs: number; endMs: number; text: string };
@@ -375,25 +380,28 @@ export const mcpTools: McpToolDefinition[] = [
 		properties: { id, offset: { type: "integer", minimum: 0 } },
 		required: ["id"],
 		run: async (caller, input) => {
-			const context = await get<Context>(
+			const result = await get<CapComments>(
 				caller,
 				read,
-				`/caps/${segment(input.id)}/context`,
+				`/caps/${segment(input.id)}/comments`,
 			);
-			const comments = context.comments.value ?? [];
+			const comments = result.comments ?? [];
 			const offset = Number(input.offset ?? 0);
 			const end = offset + 200;
 			return {
-				id: context.cap.id,
-				status: context.comments.status,
+				id: result.id,
+				status: result.status,
 				total: comments.length,
 				comments: comments.slice(offset, end).map((comment) => ({
 					id: comment.id,
+					type: comment.type,
 					content: comment.content,
 					timestampMs: comment.timestampMs,
+					durationMs: comment.durationMs,
 					parentCommentId: comment.parentCommentId,
 					author: comment.author.name,
 					createdAt: comment.createdAt,
+					url: comment.url,
 				})),
 				nextOffset: end < comments.length ? end : null,
 			};
