@@ -862,7 +862,7 @@ describe("edit re-encode args", () => {
 			"-preset",
 			"veryfast",
 			"-crf",
-			"21",
+			"18",
 			"-pix_fmt",
 			"yuv420p",
 			"-enc_time_base:v",

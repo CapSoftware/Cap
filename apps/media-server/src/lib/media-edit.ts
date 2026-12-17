@@ -36,14 +36,14 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_OUTPUT_FPS = 30;
 const MAX_TRANSCODE_RANGES_PER_BATCH = 4;
-const NVENC_EDIT_CRF = 18;
+const EDIT_CRF = 18;
 const LIBX264_EDIT_ARGS = [
 	"-c:v",
 	"libx264",
 	"-preset",
 	"veryfast",
 	"-crf",
-	"21",
+	String(EDIT_CRF),
 ];
 
 function roundTime(value: number) {
@@ -204,9 +204,7 @@ export function buildTranscodeEditArgs(
 		[...filters, concat].join(";"),
 		"-map",
 		"[v]",
-		...(nvenc
-			? buildNvencEncodeArgs(nvenc, NVENC_EDIT_CRF)
-			: LIBX264_EDIT_ARGS),
+		...(nvenc ? buildNvencEncodeArgs(nvenc, EDIT_CRF) : LIBX264_EDIT_ARGS),
 		"-pix_fmt",
 		"yuv420p",
 		"-enc_time_base:v",
