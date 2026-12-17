@@ -44,7 +44,13 @@ import { currentUserIsPro } from "@/actions/billing/plan-status";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useUploadingContext } from "../../UploadingContext";
 import { sendProgressUpdate } from "../sendProgressUpdate";
-import { upgradedBeforeLimit } from "./free-limit-upgrade";
+import {
+	FREE_LIMIT_STOPPED_MESSAGE,
+	FREE_LIMIT_WARNING_MESSAGE,
+	type LimitUpgradePlacement,
+	shouldWarnNearFreeLimit,
+	upgradedBeforeLimit,
+} from "./free-limit-upgrade";
 import type { RecordingMode } from "./RecordingModeSelector";
 import {
 	loadRecoveredRecordingSpools,
@@ -72,7 +78,9 @@ interface UseWebRecorderOptions {
 	onRecordingSurfaceDetected?: (mode: RecordingMode) => void;
 	onRecordingStart?: () => void;
 	onRecordingStop?: () => void;
-	onFreePlanLimitUpgrade?: () => void;
+	onFreePlanLimitUpgrade?: (
+		placement: Exclude<LimitUpgradePlacement, "pre_start">,
+	) => void;
 }
 
 const INSTANT_UPLOAD_REQUEST_INTERVAL_MS = 1000;
@@ -259,6 +267,8 @@ export const useWebRecorder = ({
 	const [upgradedDuringSession, setUpgradedDuringSession] = useState(false);
 	const limitUpgradeOpenedRef = useRef(false);
 	const limitToastIdRef = useRef<string | number | null>(null);
+	const limitWarningToastIdRef = useRef<string | number | null>(null);
+	const freePlanWarningShownRef = useRef(false);
 	const onFreePlanLimitUpgradeRef = useRef(onFreePlanLimitUpgrade);
 	onFreePlanLimitUpgradeRef.current = onFreePlanLimitUpgrade;
 	const shareUrlOpenedRef = useRef(false);
@@ -1467,16 +1477,22 @@ export const useWebRecorder = ({
 			freePlanAutoStopTriggeredRef.current = true;
 			const stopAtLimit = () => {
 				setStoppedAtFreeLimit(true);
-				limitToastIdRef.current = toast.info(
-					"Free plan recordings are limited to 5 minutes. Recording stopped automatically.",
-					{
-						duration: 10_000,
-						action: {
-							label: "Upgrade",
-							onClick: () => onFreePlanLimitUpgradeRef.current?.(),
-						},
+				if (limitWarningToastIdRef.current !== null) {
+					toast.dismiss(limitWarningToastIdRef.current);
+					limitWarningToastIdRef.current = null;
+				}
+				const clearLimitToast = () => {
+					limitToastIdRef.current = null;
+				};
+				limitToastIdRef.current = toast.info(FREE_LIMIT_STOPPED_MESSAGE, {
+					duration: 15_000,
+					onDismiss: clearLimitToast,
+					onAutoClose: clearLimitToast,
+					action: {
+						label: "Upgrade",
+						onClick: () => onFreePlanLimitUpgradeRef.current?.("auto_stop"),
 					},
-				);
+				});
 				stopRecordingRef.current?.().catch((error) => {
 					console.error("Failed to stop recording at free plan limit", error);
 				});
@@ -1505,13 +1521,45 @@ export const useWebRecorder = ({
 	}, [durationMs, isFreePlan, phase]);
 
 	useEffect(() => {
+		const isRecordingPhase = phase === "recording" || phase === "paused";
+		if (!isFreePlan || !isRecordingPhase) {
+			freePlanWarningShownRef.current = false;
+			if (limitWarningToastIdRef.current !== null) {
+				toast.dismiss(limitWarningToastIdRef.current);
+				limitWarningToastIdRef.current = null;
+			}
+			return;
+		}
+		if (
+			freePlanWarningShownRef.current ||
+			!shouldWarnNearFreeLimit({ isFreePlan, phase, durationMs })
+		)
+			return;
+		freePlanWarningShownRef.current = true;
+		limitWarningToastIdRef.current = toast.warning(FREE_LIMIT_WARNING_MESSAGE, {
+			duration: 10_000,
+			action: {
+				label: "Upgrade",
+				onClick: () => onFreePlanLimitUpgradeRef.current?.("countdown"),
+			},
+		});
+	}, [durationMs, isFreePlan, phase]);
+
+	useEffect(() => {
 		if (phase === "recording" || phase === "idle") setStoppedAtFreeLimit(false);
 	}, [phase]);
 
 	useEffect(
 		() => () => {
+			if (limitWarningToastIdRef.current !== null)
+				toast.dismiss(limitWarningToastIdRef.current);
+			// The first upload refreshes the dashboard and unmounts the recorder,
+			// so keep the stop message on screen without the action that needs it.
 			if (limitToastIdRef.current !== null)
-				toast.dismiss(limitToastIdRef.current);
+				toast.info(FREE_LIMIT_STOPPED_MESSAGE, {
+					id: limitToastIdRef.current,
+					action: undefined,
+				});
 		},
 		[],
 	);

@@ -4,8 +4,37 @@ import { FREE_PLAN_MAX_RECORDING_MS } from "./web-recorder-constants";
 export const COUNTDOWN_UPGRADE_WINDOW_MS = 60_000;
 export const LIMIT_PLAN_CHECK_TIMEOUT_MS = 3_000;
 
+export type LimitUpgradePlacement = "pre_start" | "countdown" | "auto_stop";
+
+export const FREE_PLAN_MAX_RECORDING_MINUTES =
+	FREE_PLAN_MAX_RECORDING_MS / 60_000;
+
+export const FREE_LIMIT_WARNING_MESSAGE = `1 minute left. Free recordings in the browser stop at ${FREE_PLAN_MAX_RECORDING_MINUTES} minutes.`;
+
+export const FREE_LIMIT_STOPPED_MESSAGE = `You reached the ${FREE_PLAN_MAX_RECORDING_MINUTES} minute limit for free recordings. Your recording stopped and is being saved.`;
+
 const isRecordingPhase = (phase: RecorderPhase) =>
 	phase === "recording" || phase === "paused";
+
+export const shouldShowFreeLimitNotice = ({
+	isFreePlan,
+	phase,
+}: {
+	isFreePlan: boolean;
+	phase: RecorderPhase;
+}) => isFreePlan && phase === "idle";
+
+export const shouldWarnNearFreeLimit = ({
+	isFreePlan,
+	phase,
+	durationMs,
+}: {
+	isFreePlan: boolean;
+	phase: RecorderPhase;
+	durationMs: number;
+}) =>
+	shouldOfferCountdownUpgrade({ isFreePlan, phase, durationMs }) &&
+	durationMs < FREE_PLAN_MAX_RECORDING_MS;
 
 export const shouldOfferCountdownUpgrade = ({
 	isFreePlan,

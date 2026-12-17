@@ -25,9 +25,13 @@ import {
 	type CameraPreviewWindowHandle,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
+import { FreeLimitNotice } from "./FreeLimitNotice";
 import {
 	checkoutNeedsNewTab,
+	FREE_PLAN_MAX_RECORDING_MINUTES,
+	type LimitUpgradePlacement,
 	shouldOfferCountdownUpgrade,
+	shouldShowFreeLimitNotice,
 	shouldShowLimitUpgradePrompt,
 } from "./free-limit-upgrade";
 import { HowItWorksButton } from "./HowItWorksButton";
@@ -141,7 +145,7 @@ export const WebRecorderDialog = ({
 
 	const { activeOrganization, user } = useDashboardContext();
 	const limitUpgradeHandlerRef = useRef<
-		((placement: "countdown" | "auto_stop") => void) | null
+		((placement: LimitUpgradePlacement) => void) | null
 	>(null);
 	const organisationId = activeOrganization?.organization.id;
 	const { devices: availableMics, refresh: refreshMics } =
@@ -233,10 +237,11 @@ export const WebRecorderDialog = ({
 		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
-		onFreePlanLimitUpgrade: () => limitUpgradeHandlerRef.current?.("auto_stop"),
+		onFreePlanLimitUpgrade: (placement) =>
+			limitUpgradeHandlerRef.current?.(placement),
 	});
 
-	const openLimitUpgrade = (placement: "countdown" | "auto_stop") => {
+	const openLimitUpgrade = (placement: LimitUpgradePlacement) => {
 		trackEvent("limit_upgrade_opened", { source: "length_limit", placement });
 		noteLimitUpgradeOpened();
 		setLimitUpgradeMounted(true);
@@ -376,6 +381,8 @@ export const WebRecorderDialog = ({
 		phase,
 		durationMs,
 	});
+	const showFreeLimitNotice =
+		!showLimitUpgradePrompt && shouldShowFreeLimitNotice({ isFreePlan, phase });
 
 	return (
 		<>
@@ -495,6 +502,14 @@ export const WebRecorderDialog = ({
 										onStop={handleStopClick}
 									/>
 								)}
+								{showFreeLimitNotice && (
+									<FreeLimitNotice
+										onUpgrade={() => openLimitUpgrade("pre_start")}
+										onUpgradeIntent={() => {
+											void importUpgradeModal();
+										}}
+									/>
+								)}
 								{!isBrowserSupported && unsupportedReason && (
 									<div className="rounded-md border border-red-6 bg-red-3/70 px-3 py-2 text-xs leading-snug text-red-12">
 										{unsupportedReason}
@@ -519,11 +534,12 @@ export const WebRecorderDialog = ({
 								{showLimitUpgradePrompt && (
 									<div className="rounded-md border border-gray-4 bg-gray-3 px-3 py-3 text-xs text-gray-12">
 										<div className="font-medium">
-											Free recordings stop at{" "}
-											{FREE_PLAN_MAX_RECORDING_MS / 60_000} minutes
+											Free recordings stop at {FREE_PLAN_MAX_RECORDING_MINUTES}{" "}
+											minutes
 										</div>
 										<div className="mt-1 leading-snug text-gray-11">
-											Cap Pro has no recording limit.
+											Studio mode in Cap Desktop and Cap Pro have no recording
+											limit.
 										</div>
 										<Button
 											variant="dark"
@@ -592,6 +608,7 @@ export const WebRecorderDialog = ({
 				<InProgressRecordingBar
 					phase={phase}
 					durationMs={recordingTimerDisplayMs}
+					timerCountsDown={isFreePlan}
 					hasAudioTrack={hasAudioTrack}
 					chunkUploads={chunkUploads}
 					errorDownload={errorDownload}

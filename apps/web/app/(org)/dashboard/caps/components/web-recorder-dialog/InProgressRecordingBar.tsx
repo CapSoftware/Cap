@@ -59,6 +59,7 @@ interface InProgressRecordingBarProps {
 	onNewRecording?: () => Promise<void>;
 	shareUrl?: string | null;
 	onUpgrade?: () => void;
+	timerCountsDown?: boolean;
 }
 
 const DRAG_PADDING = 12;
@@ -78,6 +79,7 @@ export const InProgressRecordingBar = ({
 	onNewRecording,
 	shareUrl,
 	onUpgrade,
+	timerCountsDown = false,
 }: InProgressRecordingBarProps) => {
 	const [mounted, setMounted] = useState(false);
 	const [position, setPosition] = useState({ x: 0, y: 24 });
@@ -194,7 +196,7 @@ export const InProgressRecordingBar = ({
 	const canStop = (phase === "recording" || isPaused) && !isErrorState;
 	const showTimer = (phase === "recording" || isPaused) && !isErrorState;
 	const statusText = showTimer
-		? formatClock(durationMs / 1000)
+		? `${formatClock(durationMs / 1000)}${timerCountsDown ? " left" : ""}`
 		: (phaseMessages[phase] ?? "Processing");
 
 	const handleStop = () => {
