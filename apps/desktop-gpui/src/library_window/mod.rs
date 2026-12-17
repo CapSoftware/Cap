@@ -1047,6 +1047,7 @@ impl LibraryWindow {
                         event,
                         crate::meetings::MeetingEvent::LibraryChanged
                             | crate::meetings::MeetingEvent::SpeakerRenamed { .. }
+                            | crate::meetings::MeetingEvent::MergeUndone { .. }
                     ) {
                         this.reload(cx);
                     }

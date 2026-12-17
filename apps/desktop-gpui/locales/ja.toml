@@ -4422,6 +4422,7 @@ replace = "置き換える"
 [documents.toast]
 moved_line = "{name} に移動しました"
 renamed = "{name} に名前を変更しました"
+merged = "{name} と統合しました"
 copied = "コピーしました"
 nothing_to_copy = "コピーするものはまだありません"
 exported = "書き出しました"
