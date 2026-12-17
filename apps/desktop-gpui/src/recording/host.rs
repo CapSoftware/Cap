@@ -38,10 +38,24 @@ fn host_command() -> anyhow::Result<Command> {
     command(HOST)
 }
 
+/// What a new host must find again to continue the take: the same display for
+/// Display and Area takes (the Area's crop is in the target itself), the same
+/// window, still owned by the same process, for Window takes.
+fn identity(target: &ScreenCaptureTarget) -> Option<[u32; 4]> {
+    match target {
+        ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. } => {
+            display_identity(target)
+        }
+        ScreenCaptureTarget::Window { id } => {
+            let window = scap_targets::Window::from_id_direct(id)?;
+            let pid = window.raw_handle().owner_pid()?;
+            Some([id.to_string().parse().ok()?, pid as u32, 0, 0])
+        }
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => None,
+    }
+}
+
 fn display_identity(target: &ScreenCaptureTarget) -> Option<[u32; 4]> {
-    let ScreenCaptureTarget::Display { .. } = target else {
-        return None;
-    };
     let display = target.display()?.raw_handle().inner();
     if !display.is_active() {
         return None;
@@ -111,7 +125,7 @@ pub(super) async fn start(
     let in_progress = Arc::new(crate::library::RecordingInProgress::begin(&project));
     let take = Take {
         project: project.clone(),
-        display_identity: display_identity(&config.target),
+        identity: identity(&config.target),
         target: config.target,
         system_audio: config.system_audio,
         excluded_windows: config.excluded_windows,
@@ -195,43 +209,27 @@ pub(crate) fn run_if_requested() {
     let runtime = crate::app_runtime();
     let result = studio_host::serve(
         |take, resume| {
-            let mut config = config(take);
-            anyhow::ensure!(hostable(&config), "Studio host unavailable");
-            let continuation = if let Some(position) = resume {
-                anyhow::ensure!(
-                    take.display_identity.is_some()
-                        && take.display_identity == display_identity(&take.target)
-                        && !take.system_audio
-                        && !position.paused
-                        && !position.continued,
-                    "Original Studio display unavailable"
-                );
-                anyhow::ensure!(
-                    cap_recording::studio_host::can_resume_display(&take.project)?,
-                    "Studio capture permission or storage unavailable"
-                );
-                Some(studio_host::Continuation::reserve(
-                    &take.project,
-                    position.markers,
-                )?)
-            } else {
-                std::fs::create_dir(&take.project)?;
-                None
-            };
-            let gate = cap_recording::RecordingStartGate::new();
-            gate.hold_failsafe();
-            config.start_gate = Some(gate.clone());
-            let active = runtime.block_on(start_attempt_with_upload(
-                config,
-                take.project.clone(),
-                None,
-                continuation,
-            ))?;
-            Ok(HostedTake {
+            anyhow::ensure!(hostable(&config(take)), "Studio host unavailable");
+            // A paused or stopping take waits in this state for resume or stop.
+            let mut hosted = HostedTake {
                 runtime: &runtime,
-                active,
-                gate,
-            })
+                take: take.clone(),
+                state: State::Held {
+                    markers: resume.map_or(0, |position| position.markers),
+                    gone: false,
+                },
+            };
+            match resume {
+                None => {
+                    std::fs::create_dir(&take.project)?;
+                    hosted.state = hosted.record(None)?;
+                }
+                Some(position) if !position.paused => {
+                    hosted.state = hosted.continue_take(position.markers)?;
+                }
+                Some(_) => {}
+            }
+            Ok(hosted)
         },
         || command(REATTACH),
     );
@@ -245,47 +243,133 @@ pub(crate) fn run_if_requested() {
 
 struct HostedTake<'a> {
     runtime: &'a tokio::runtime::Runtime,
-    active: ActiveRecording,
-    gate: cap_recording::RecordingStartGate,
+    take: Take,
+    state: State,
+}
+
+enum State {
+    Recording {
+        active: ActiveRecording,
+        gate: cap_recording::RecordingStartGate,
+    },
+    /// A host that took over a paused or stopping take records nothing until
+    /// resume. `gone` means the window or display it recorded is no longer
+    /// there, so the take ends like a capture whose source went away.
+    Held { markers: usize, gone: bool },
+}
+
+impl HostedTake<'_> {
+    fn record(
+        &self,
+        continuation: Option<studio_host::Continuation>,
+    ) -> anyhow::Result<State> {
+        let mut config = config(&self.take);
+        let gate = cap_recording::RecordingStartGate::new();
+        gate.hold_failsafe();
+        config.start_gate = Some(gate.clone());
+        let active = self.runtime.block_on(start_attempt_with_upload(
+            config,
+            self.take.project.clone(),
+            None,
+            continuation,
+        ))?;
+        Ok(State::Recording { active, gate })
+    }
+
+    /// Records the take on in a fresh segment, if its window or display is
+    /// still the one it started with.
+    fn continue_take(&self, markers: usize) -> anyhow::Result<State> {
+        if self.take.identity.is_none() || self.take.identity != identity(&self.take.target) {
+            tracing::warn!("The recorded window or display is gone. Saving the take");
+            return Ok(State::Held {
+                markers,
+                gone: true,
+            });
+        }
+        anyhow::ensure!(
+            cap_recording::studio_host::can_resume_display(&self.take.project)?,
+            "Studio capture permission or storage unavailable"
+        );
+        let continuation = studio_host::Continuation::reserve(&self.take.project, markers)?;
+        self.record(Some(continuation))
+    }
 }
 
 impl Capture for HostedTake<'_> {
     fn arm(&mut self) {
-        self.gate.arm();
+        if let State::Recording { gate, .. } = &self.state {
+            gate.arm();
+        }
     }
 
     fn set_paused(&mut self, paused: bool) -> anyhow::Result<()> {
+        if let State::Held { markers, gone } = self.state {
+            if !paused && !gone {
+                self.state = self.continue_take(markers)?;
+                self.arm();
+            }
+            return Ok(());
+        }
+        let State::Recording { active, .. } = &self.state else {
+            unreachable!()
+        };
         let operation = if paused {
-            self.active.pause_handle()
+            active.pause_handle()
         } else {
-            self.active.resume_handle()
+            active.resume_handle()
         };
         self.runtime.block_on(operation)
     }
 
     fn is_paused(&self) -> anyhow::Result<bool> {
-        self.runtime.block_on(self.active.is_paused_handle())
+        match &self.state {
+            State::Recording { active, .. } => self.runtime.block_on(active.is_paused_handle()),
+            State::Held { gone, .. } => Ok(!gone),
+        }
     }
 
     fn marker(&self, at: Instant) -> anyhow::Result<usize> {
-        self.active
+        let State::Recording { active, .. } = &self.state else {
+            anyhow::bail!("Recording is paused");
+        };
+        active
             .studio_handle()
             .context("Missing Studio marker control")?
             .add_persisted_marker(at)
     }
 
     fn ended(&self) -> Option<Result<(), String>> {
-        self.active
-            .done_fut()
-            .now_or_never()
-            .map(|result| result.map_err(|error| error.to_string()))
+        match &self.state {
+            State::Recording { active, .. } => active
+                .done_fut()
+                .now_or_never()
+                .map(|result| result.map_err(|error| error.to_string())),
+            State::Held { gone, .. } => gone.then_some(Ok(())),
+        }
     }
 
     fn finish(self, discard: bool) -> anyhow::Result<Option<Duration>> {
+        let active = match self.state {
+            State::Recording { active, .. } => active,
+            State::Held { .. } if discard => {
+                std::fs::remove_dir_all(&self.take.project)?;
+                return Ok(None);
+            }
+            State::Held { .. } => {
+                let completed = studio_host::recover_held(&self.take.project)?;
+                self.runtime.block_on(finalize_studio(
+                    completed,
+                    self.take.target.clone(),
+                    None,
+                    None,
+                ))?;
+                return Ok(None);
+            }
+        };
         let stop = if discard {
-            self.active.discard_handle()
+            active.discard_handle()
         } else {
-            self.active.clean_studio_stop_handle(None, None)
+            active.clean_studio_stop_handle(None, None)
         }
         .context("Missing Studio host stop control")?;
         let (stopped, result) = self.runtime.block_on(stop);
