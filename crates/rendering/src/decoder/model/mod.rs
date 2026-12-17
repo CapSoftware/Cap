@@ -1465,23 +1465,25 @@ fn avassetreader_scrubbing_backwards_reuses_the_frames_below_each_seek() {
 #[cfg(target_os = "macos")]
 #[test]
 fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
-    let script = Script {
-        time_base: (1, 30),
+    // At 120 ticks a second, frame 41 is captured a quarter of a cell early in
+    // `early`, so it is already on screen three quarters into cell 40.
+    let script = |early: bool| Script {
+        time_base: (1, 120),
         frames: (0..300)
-            .map(|pts| scripted::ScriptFrame {
-                pts,
-                keyframe: pts % 30 == 0,
+            .map(|frame| scripted::ScriptFrame {
+                pts: frame * 4 - i64::from(early && frame == 41),
+                keyframe: frame % 30 == 0,
             })
             .collect(),
-        last_duration: 1,
+        last_duration: 4,
     };
     let request = |frame: f32, initial: bool| Request {
         time: frame / 30.0,
         initial,
     };
-    // Three quarters into a cell, a paused read also reads the next frame,
-    // which can be the one on screen.
-    for on_screen in [40.0, 40.75] {
+    // Only the frame on screen is kept: the next one is dropped while
+    // reading ahead unless it is the one shown, and reading it again seeks.
+    for (on_screen, early, starts) in [(40.0, false, 1), (40.75, true, 1), (40.75, false, 2)] {
         let case = Case {
             name: "on-screen-read-ahead".into(),
             seed_index: 0,
@@ -1490,7 +1492,7 @@ fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
             mode: Mode::Playback,
             fps: 30,
             max_fallback_distance: 2,
-            script: script.clone(),
+            script: script(early),
             requests: std::iter::once(request(on_screen, true))
                 .chain((42..=200).map(|frame| request(frame as f32, false)))
                 .chain(std::iter::once(request(on_screen, true)))
@@ -1500,8 +1502,8 @@ fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
         assert_eq!(outcome.requests, case.requests.len());
         assert_eq!(
-            outcome.starts, 1,
-            "the return to the on-screen frame at {on_screen} seeked"
+            outcome.starts, starts,
+            "returning to {on_screen} with an early frame 41: {early}"
         );
     }
 }

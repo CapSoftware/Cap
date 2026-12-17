@@ -749,7 +749,8 @@ impl AVAssetReaderDecoder {
 
         #[allow(unused)]
         let mut last_active_frame = None::<u32>;
-        let mut on_screen_frames = [None::<u32>; 2];
+        let mut on_screen_request = None::<(u32, f32)>;
+        let mut next_on_screen = None::<u32>;
         let last_sent_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         // pts holes (start frame -> first frame after the hole) discovered
@@ -838,8 +839,8 @@ impl AVAssetReaderDecoder {
                     ) => {
                         let frame = super::request_frame(requested_time, fps);
                         if on_screen {
-                            on_screen_frames =
-                                [Some(frame), super::request_next_frame(requested_time, fps)];
+                            on_screen_request = Some((frame, requested_time));
+                            next_on_screen = None;
                         }
                         if !sender.is_closed() {
                             pending_requests.push(PendingRequest {
@@ -865,8 +866,8 @@ impl AVAssetReaderDecoder {
                         ) => {
                             let frame = super::request_frame(requested_time, fps);
                             if on_screen {
-                                on_screen_frames =
-                                    [Some(frame), super::request_next_frame(requested_time, fps)];
+                                on_screen_request = Some((frame, requested_time));
+                                next_on_screen = None;
                             }
                             if !sender.is_closed() {
                                 pending_requests.push(PendingRequest {
@@ -1108,6 +1109,12 @@ impl AVAssetReaderDecoder {
                     let current_frame =
                         pts_to_frame(frame.pts().value, Rational::new(1, frame.pts().scale), fps);
                     let current_secs = frame.pts().value as f64 / f64::from(frame.pts().scale);
+                    if let Some((_, time)) = on_screen_request
+                        && super::request_next_frame(time, fps) == Some(current_frame)
+                        && super::presented_by(current_secs, time, fps)
+                    {
+                        next_on_screen = Some(current_frame);
+                    }
 
                     let duration_secs = frame.duration().as_secs();
                     let vended_before = decoder.prev_vended;
@@ -1160,7 +1167,9 @@ impl AVAssetReaderDecoder {
                                     last_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
-                                            || on_screen_frames.contains(&Some(frame))
+                                            || on_screen_request
+                                                .is_some_and(|(shown, _)| shown == frame)
+                                            || next_on_screen == Some(frame)
                                             || pinned_frames.contains(&frame)
                                     },
                                 );
@@ -1212,7 +1221,8 @@ impl AVAssetReaderDecoder {
                             last_active_frame,
                             |frame| {
                                 Some(frame) == vended_before
-                                    || on_screen_frames.contains(&Some(frame))
+                                    || on_screen_request.is_some_and(|(shown, _)| shown == frame)
+                                    || next_on_screen == Some(frame)
                                     || pinned_frames.contains(&frame)
                             },
                         );
