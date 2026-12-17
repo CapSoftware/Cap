@@ -27,9 +27,13 @@ vi.mock("@/lib/public-https", async (importOriginal) => ({
 const state = vi.hoisted(() => ({
 	transcript: "",
 	comments: 0,
+	commentsDisabled: false,
 	revision: "rev-1",
+	reads: [] as string[],
 	writes: [] as { method: string; path: string; body: unknown }[],
 }));
+const commentType = (index: number) =>
+	index % 3 === 1 ? "audio" : index % 3 === 2 ? "video" : "text";
 const handler = async (request: Request) => {
 	const path = new URL(request.url).pathname.replace("/api/v1", "");
 	if (request.method !== "GET") {
@@ -40,6 +44,34 @@ const handler = async (request: Request) => {
 		});
 		return Response.json({ ok: true });
 	}
+	state.reads.push(path);
+	if (path.endsWith("/comments"))
+		return Response.json(
+			state.commentsDisabled
+				? {
+						id: "video-1",
+						status: "unavailable",
+						reason: "CONTENT_DISABLED",
+						comments: null,
+					}
+				: {
+						id: "video-1",
+						status: "available",
+						reason: null,
+						comments: Array.from({ length: state.comments }, (_, index) => ({
+							id: `comment-${index}`,
+							type: commentType(index),
+							content: commentType(index) === "text" ? `Comment ${index}` : "",
+							timestampMs: index * 1_000,
+							durationMs: commentType(index) === "text" ? null : 4_000,
+							parentCommentId: null,
+							url: `https://cap.so/s/video-1?comment=comment-${index}`,
+							createdAt: "2026-12-17T00:00:00.000Z",
+							updatedAt: "2026-12-17T00:00:00.000Z",
+							author: { id: "owner", name: "Owner" },
+						})),
+					},
+		);
 	if (path.endsWith("/transcript"))
 		return Response.json({
 			revision: state.revision,
@@ -60,17 +92,7 @@ const handler = async (request: Request) => {
 		summary: { value: "Summary", status: "available" },
 		chapters: { value: [] },
 		transcript: { status: "available", text: state.transcript },
-		comments: {
-			status: "available",
-			value: Array.from({ length: state.comments }, (_, index) => ({
-				id: `comment-${index}`,
-				content: `Comment ${index}`,
-				timestampMs: null,
-				parentCommentId: null,
-				createdAt: "2026-12-17T00:00:00.000Z",
-				author: { name: "Owner" },
-			})),
-		},
+		comments: { status: "available", value: [] },
 	});
 };
 vi.mock("@/app/api/v1/[...route]/route", () => ({
@@ -118,7 +140,9 @@ describe("hosted MCP tool behaviour", () => {
 	beforeEach(() => {
 		state.transcript = "";
 		state.comments = 0;
+		state.commentsDisabled = false;
 		state.revision = "rev-1";
+		state.reads = [];
 		state.writes = [];
 		limits.limited = false;
 		limits.downloads = 0;
@@ -155,6 +179,47 @@ describe("hosted MCP tool behaviour", () => {
 		expect(last.comments).toHaveLength(50);
 		expect(last.comments[0]?.id).toBe("comment-400");
 		expect(last.nextOffset).toBeNull();
+	});
+
+	it("reads comments from the comments route, not the full context", async () => {
+		state.comments = 3;
+		const result = (await run("caps_comments", { id: "video-1" })) as {
+			status: string;
+			total: number;
+			comments: {
+				id: string;
+				type: string;
+				content: string;
+				durationMs: number | null;
+				url: string;
+			}[];
+		};
+		expect(state.reads).toEqual(["/caps/video-1/comments"]);
+		expect(result.status).toBe("available");
+		expect(result.total).toBe(3);
+		expect(result.comments.map((comment) => comment.type)).toEqual([
+			"text",
+			"audio",
+			"video",
+		]);
+		expect(result.comments[1]).toMatchObject({
+			id: "comment-1",
+			content: "",
+			durationMs: 4_000,
+			url: "https://cap.so/s/video-1?comment=comment-1",
+		});
+	});
+
+	it("reports disabled comments without a list", async () => {
+		state.commentsDisabled = true;
+		const result = await run("caps_comments", { id: "video-1" });
+		expect(result).toEqual({
+			id: "video-1",
+			status: "unavailable",
+			total: 0,
+			comments: [],
+			nextOffset: null,
+		});
 	});
 
 	it("edits transcript cues only on the expected revision", async () => {
