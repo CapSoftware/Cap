@@ -42,7 +42,7 @@ const annotationsFor = (kind: Kind, idempotent?: boolean): Annotations => ({
 const confirmedProperty = {
 	type: "boolean",
 	const: true,
-	description: "True only after the user approved this exact change",
+	description: "Whether the user approved this exact change",
 };
 
 const idempotencyKeyProperty = {
@@ -70,9 +70,7 @@ const define = (tool: {
 		scope: tool.scope,
 		title: tool.title,
 		kind: tool.kind,
-		description: write
-			? `${tool.description} Only call after the user approves it, with confirmed true.`
-			: tool.description,
+		description: tool.description,
 		inputSchema: {
 			type: "object",
 			properties: write
@@ -271,7 +269,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:read",
 		title: "Search Cap recordings",
 		description:
-			"Search recordings you own or that are shared with you, by title. Returns ids for fetch.",
+			"Search recordings you own or that are shared with you, by title. Returns their ids, titles and share links.",
 		kind: "read",
 		properties: { query: text(200) },
 		required: ["query"],
@@ -784,7 +782,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:write",
 		title: "Edit a Cap transcript",
 		description:
-			"Change transcript cues. Pass the revision from caps_transcript, then edits (index and new text) or every cue.",
+			"Change transcript cues. expectedRevision is the transcript revision being edited; edits change cues by index, or cues replaces every cue.",
 		kind: "edit",
 		properties: {
 			id,
@@ -867,7 +865,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:write",
 		title: "Duplicate a Cap",
 		description:
-			"Copy a recording you own. Returns an operation; use operations_get to get the new id.",
+			"Copy a recording you own. Returns an operation that ends with the new recording id.",
 		kind: "add",
 		properties: { id },
 		required: ["id"],
@@ -886,7 +884,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:upload",
 		title: "Start a Cap upload",
 		description:
-			"Create a recording and get a short-lived link to PUT one MP4 file to, with its headers. Then call caps_upload_finish.",
+			"Create a recording and get a short-lived link and headers to PUT one MP4 file to.",
 		kind: "add",
 		properties: {
 			fileName: { type: "string", minLength: 1, maxLength: 200 },
@@ -1001,7 +999,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:upload",
 		title: "Import a Loom video",
 		description:
-			"Copy a Loom video into an organization. Also needs the edit permission, and spaceName needs the organize permission. Returns an operation to follow with operations_get.",
+			"Copy a Loom video into an organization. Also needs the edit permission, and spaceName needs the organize permission. Returns an operation.",
 		kind: "add",
 		properties: {
 			organizationId: id,
@@ -1028,7 +1026,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "library:write",
 		title: "Move a Cap",
 		description:
-			"Move a recording you own. Use container personal, organization or space to match where folders_list found the folder. folderId null moves it to the top level.",
+			"Move a recording you own. container is personal, organization or space, matching where the folder lives. folderId null moves it to the top level.",
 		kind: "edit",
 		properties: {
 			id,
