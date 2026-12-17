@@ -55,6 +55,39 @@ use crate::{
 use cap_meetings::apps::AppInfo;
 
 pub const TITLE: &str = "Cap Library";
+const WINDOWS_CAPTION_HEIGHT: f32 = 32.;
+
+fn caption_height(window: &Window) -> f32 {
+    if crate::ui::needs_client_caption_controls(window) {
+        WINDOWS_CAPTION_HEIGHT
+    } else {
+        0.
+    }
+}
+
+fn windows_caption(theme: crate::theme::Theme, window: &Window) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(WINDOWS_CAPTION_HEIGHT))
+        .flex()
+        .justify_end()
+        .when(cfg!(target_os = "windows"), |bar| {
+            bar.window_control_area(gpui::WindowControlArea::Drag)
+        })
+        .when(cfg!(target_os = "linux"), |bar| {
+            crate::ui::attach_client_titlebar_drag(bar, true)
+        })
+        .child(crate::ui::windows_caption_controls(
+            theme,
+            window.is_window_active(),
+            window.is_maximized(),
+            true,
+            true,
+        ))
+}
 
 #[derive(Default)]
 struct LibraryWindowSlot(Option<AnyWindowHandle>);
@@ -1022,6 +1055,7 @@ impl LibraryWindow {
                         event,
                         crate::meetings::MeetingEvent::LibraryChanged
                             | crate::meetings::MeetingEvent::SpeakerRenamed { .. }
+                            | crate::meetings::MeetingEvent::MergeUndone { .. }
                     ) {
                         this.reload(cx);
                     }
@@ -1682,7 +1716,10 @@ impl LibraryWindow {
             0.
         };
         let right = f32::from(window.viewport_size().width) - inset - (style::CONTENT_PAD - 6.);
-        gpui::point(px(right - 200.), px(inset + style::TOOLBAR_HEIGHT - 6.))
+        gpui::point(
+            px(right - 200.),
+            px(caption_height(window) + inset + style::TOOLBAR_HEIGHT - 6.),
+        )
     }
 
     fn open_new_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
@@ -2142,8 +2179,10 @@ impl LibraryWindow {
                         if let Some(index) = found {
                             this.update_in(cx, |this, window, cx| {
                                 let width = f32::from(window.viewport_size().width);
-                                let at =
-                                    gpui::point(px(width - 250.), px(style::TOOLBAR_HEIGHT + 44.));
+                                let at = gpui::point(
+                                    px(width - 250.),
+                                    px(caption_height(window) + style::TOOLBAR_HEIGHT + 44.),
+                                );
                                 this.open_item_menu(index, at, window, cx);
                             })
                             .ok();
@@ -4437,8 +4476,13 @@ impl Render for LibraryWindow {
         for image in self.thumbs.take_evicted().into_iter().chain(waves) {
             window.drop_image(image).ok();
         }
+        let client_caption = crate::ui::needs_client_caption_controls(window);
         div()
             .id("library-window")
+            .pt(px(caption_height(window)))
+            .when(client_caption, |el| {
+                el.child(windows_caption(self.theme, window))
+            })
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -4552,6 +4596,38 @@ fn with_people(items: &[Item], names: &HashMap<String, Vec<String>>) -> Option<V
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[gpui::test]
+    fn windows_caption_fits_above_the_library_at_minimum_width(cx: &mut gpui::TestAppContext) {
+        struct Caption(crate::theme::Theme);
+        impl Render for Caption {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .relative()
+                    .pt(px(WINDOWS_CAPTION_HEIGHT))
+                    .child(windows_caption(self.0, window))
+            }
+        }
+        for theme in [crate::theme::Theme::light(), crate::theme::Theme::dark()] {
+            let handle = cx
+                .open_window(size(px(style::MIN_WIDTH), px(style::MIN_HEIGHT)), |_, _| {
+                    Caption(theme)
+                });
+            cx.run_until_parked();
+            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+            let mut right = px(style::MIN_WIDTH);
+            for name in ["caption-close", "caption-maximize", "caption-minimize"] {
+                let bounds = visual.debug_bounds(name).unwrap();
+                assert_eq!(bounds.right(), right);
+                assert_eq!(bounds.top(), px(0.));
+                assert_eq!(bounds.bottom(), px(WINDOWS_CAPTION_HEIGHT));
+                assert!(bounds.size.width > px(0.));
+                right = bounds.left();
+            }
+            assert!(right > px(style::SIDEBAR_WIDTH));
+        }
+    }
 
     fn folder(id: &str) -> SmartFolder {
         SmartFolder {

@@ -238,7 +238,15 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 						<Segmented
 							ariaLabel="Billing cycle for Cap Pro"
 							value={annual ? "annual" : "monthly"}
-							onChange={(value) => setAnnual(value === "annual")}
+							onChange={(value) => {
+								if ((value === "annual") === annual) return;
+								setAnnual(value === "annual");
+								trackEvent("pricing_billing_toggled", {
+									source_page: "pricing_cards",
+									plan_name: "pro",
+									target_billing_period: value,
+								});
+							}}
 							options={[
 								{ value: "monthly", label: "Monthly" },
 								{

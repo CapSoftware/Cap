@@ -7166,12 +7166,8 @@ impl OverlayWindow {
             .flatten()
     }
 
-    /// See `capture_overlay::stills_under_gnome_picker`.
     fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
-        if !crate::capture_overlay::stills_under_gnome_picker(|| {
-            cx.global::<app_windows::AppWindows>().overlays.len()
-        })
-        {
+        if !crate::capture_overlay::stills_under_gnome_picker() {
             return None;
         }
         crate::capture_overlay::opening_backdrop(&self.display_id, cx)

@@ -1540,6 +1540,74 @@ fn renaming_a_speaker_renames_the_summary_and_saves_it(cx: &mut TestAppContext) 
     });
 }
 
+/// "Same person as" renames the merged speaker in the summary; its undo
+/// puts back only that change, never the other speaker's own mentions.
+/// A summary changed since is left as it is.
+#[gpui::test]
+fn undoing_a_merge_puts_the_summary_back_exactly(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let meeting = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .map(|d| d.id.clone())
+            .unwrap()
+    });
+    let original = "### Decisions\n\n- Person 2 proposed it\n- Kristen approved it\n";
+    let mut summary = Document::from_markdown(original);
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    f.library
+        .write_enhanced(&meeting, &summary.to_json())
+        .unwrap();
+    f.store.update(cx, |s, cx| {
+        s.update_meta(
+            &meeting,
+            |meta| {
+                if let Some(m) = meta.meeting.as_mut() {
+                    m.has_enhanced = true;
+                }
+            },
+            cx,
+        )
+    });
+    f.store
+        .update(cx, |s, cx| s.open(Some(meeting.clone()), cx));
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        f.pane
+            .read_with(cx, |pane, cx| pane.enhanced.read(cx).document().to_markdown())
+    };
+    let before = shown(cx);
+
+    f.pane
+        .update(cx, |pane, cx| pane.merge_in_summary(7, "Person 2", "Kristen", cx));
+    cx.run_until_parked();
+    let merged = shown(cx);
+    assert!(merged.contains("Kristen proposed it"), "{merged}");
+    f.pane
+        .update(cx, |pane, cx| pane.undo_merge_in_summary(7, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), before, "both names as they were");
+
+    f.pane
+        .update(cx, |pane, cx| pane.merge_in_summary(8, "Person 2", "Kristen", cx));
+    f.pane.update(cx, |pane, cx| {
+        pane.rename_in_summary("Kristen", "Kris", cx)
+    });
+    cx.run_until_parked();
+    let changed = shown(cx);
+    f.pane
+        .update(cx, |pane, cx| pane.undo_merge_in_summary(8, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), changed, "a summary changed since is left alone");
+    f.pane.read_with(cx, |pane, _| {
+        assert!(!pane.enhanced_edited, "a merge and its undo are not edits")
+    });
+}
+
 #[test]
 fn streamed_and_saved_pages_match_whatever_their_block_ids() {
     let a = Document::from_markdown("### Summary\n\nShip it\n");
@@ -2217,6 +2285,226 @@ fn the_not_me_toast_names_the_voice_once_the_choice_is_saved(cx: &mut TestAppCon
     assert_eq!(
         shown.borrow().as_deref(),
         Some(tr::documents::toast::moved_line(&now).to_string().as_str())
+    );
+}
+
+/// "Same person as" on a finished meeting moves every line of the voice to
+/// the picked speaker, voice and all: a later rename of that speaker names
+/// them too. Before, the voice only took the speaker's label as a name, so
+/// it split off again as soon as the speaker was renamed.
+#[gpui::test]
+fn same_person_as_joins_a_split_voice_for_good(cx: &mut TestAppContext) {
+    use crate::meetings::SpeakerRef;
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let meta = cx
+        .update(|cx| super::store::library(cx))
+        .and_then(|library| library.load(&doc).ok())
+        .expect("the meeting is saved");
+    let palette = Palette::new(&Theme::light());
+    let cx = cx.add_empty_window();
+    let view = cx.update(|_, cx| {
+        cx.new(|cx| {
+            super::transcript::TranscriptView::new(gpui::WeakEntity::new_invalid(), palette, cx)
+        })
+    });
+    view.update(cx, |t, cx| t.set_doc(Some(meta), cx));
+    cx.run_until_parked();
+    let label = |id: &str, cx: &mut VisualTestContext| {
+        view.read_with(cx, |t, _| {
+            t.labels_shown()
+                .into_iter()
+                .find(|(line, _)| line == id)
+                .map(|(_, label)| label)
+        })
+        .expect("the line is shown")
+    };
+    let you = label("m1", cx);
+    let other = label("m2", cx);
+    assert_ne!(you, other);
+
+    let offered = view.update_in(cx, |t, window, cx| {
+        t.pick_same_person(&other, &you, window, cx)
+    });
+    assert!(offered.contains(&you), "{offered:?}");
+    cx.run_until_parked();
+    assert_eq!(label("m2", cx), you, "one person now");
+
+    meetings.update(cx, |m, cx| {
+        m.rename_speaker(&doc, SpeakerRef::Id(1), "Ana", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(label("m1", cx), "Ana");
+    assert_eq!(
+        label("m2", cx),
+        "Ana",
+        "the joined voice follows the rename"
+    );
+}
+
+/// Undo after "Same person as" gives the lines back their own voice.
+#[gpui::test]
+fn undoing_same_person_as_splits_the_voices_again(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let voice = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .and_then(|t| t.get("m2").map(|u| (u.speaker.clone(), u.speaker_id)))
+        })
+    };
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: Some(1),
+        label: "You".into(),
+    };
+    let undo = meetings
+        .update(cx, |m, cx| {
+            m.merge_lines(&doc, &SpeakerRef::Id(2), &["m2".to_string()], &into, cx)
+        })
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(voice(cx), Some((None, Some(1))));
+    let left_behind = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .map(|t| t.speaker(Source::Mic, None, Some(2)))
+        })
+    };
+    assert_eq!(
+        left_behind(cx),
+        Some(cap_meetings::transcript::SpeakerLabel::Named("You".into())),
+        "lines a late correction moves onto the old voice read as the same person"
+    );
+    assert!(
+        meetings
+            .update(cx, |m, cx| {
+                m.merge_lines(&doc, &SpeakerRef::Id(2), &["m2".to_string()], &into, cx)
+            })
+            .is_none(),
+        "nothing left to move"
+    );
+
+    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
+    cx.run_until_parked();
+    assert_eq!(voice(cx), Some((None, Some(2))));
+    assert_ne!(
+        left_behind(cx),
+        Some(cap_meetings::transcript::SpeakerLabel::Named("You".into()))
+    );
+}
+
+/// Joining a voice left out of the notes: the voice left behind is left out
+/// too, so a line the after-Stop correction moves onto it, which reads as
+/// the joined voice, stays out like the rest. Undo takes that back.
+#[gpui::test]
+fn the_voice_left_behind_follows_a_left_out_target(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let old_voice_out = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .map(|t| t.is_left_out(Source::Mic, None, Some(2)))
+        })
+    };
+    meetings
+        .update(cx, |m, cx| m.leave_out_speaker(&doc, SpeakerRef::Id(1), true, cx))
+        .expect("voice 1 was in the notes");
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(false));
+
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: Some(1),
+        label: "You".into(),
+    };
+    let undo = meetings
+        .update(cx, |m, cx| {
+            m.merge_lines(&doc, &SpeakerRef::Id(2), &["m2".to_string()], &into, cx)
+        })
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(true));
+
+    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(false));
+}
+
+/// Lines left out of the notes stay out when their voice joins another:
+/// the joined voice is left out with them, and undo puts it back in.
+#[gpui::test]
+fn same_person_as_keeps_left_out_lines_out(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let out = |id: &'static str, cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc).map(|t| {
+                let u = t.get(id).unwrap();
+                t.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+            })
+        })
+    };
+    meetings
+        .update(cx, |m, cx| m.leave_out_speaker(&doc, SpeakerRef::Id(2), true, cx))
+        .expect("voice 2 was in the notes");
+    cx.run_until_parked();
+    assert_eq!((out("m1", cx), out("m2", cx)), (Some(false), Some(true)));
+
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: Some(1),
+        label: "You".into(),
+    };
+    let undo = meetings
+        .update(cx, |m, cx| {
+            m.merge_lines(&doc, &SpeakerRef::Id(2), &["m2".to_string()], &into, cx)
+        })
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(
+        (out("m1", cx), out("m2", cx)),
+        (Some(true), Some(true)),
+        "the left-out line stays out"
+    );
+
+    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
+    cx.run_until_parked();
+    assert_eq!((out("m1", cx), out("m2", cx)), (Some(false), Some(true)));
+}
+
+/// A speaker known only by its track takes lines from that track alone:
+/// from the other track there is no voice to share, so the name is given
+/// instead. A told-apart voice takes lines from either track.
+#[test]
+fn only_a_shared_voice_joins_lines_across_tracks() {
+    use crate::meetings::MergeTarget;
+    let by_track = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: None,
+        label: "You".into(),
+    };
+    assert!(by_track.joins(Source::Mic));
+    assert!(!by_track.joins(Source::System));
+    let voice = MergeTarget {
+        speaker_id: Some(1),
+        ..by_track
+    };
+    assert!(voice.joins(Source::System));
+    let line = Utterance {
+        id: "s1".into(),
+        source: Source::System,
+        speaker: Some("Bob".into()),
+        speaker_id: Some(4),
+        ..Utterance::default()
+    };
+    let moved = voice.take(&line);
+    assert_eq!(
+        (moved.source, moved.speaker, moved.speaker_id),
+        (Source::System, None, Some(1))
     );
 }
 
