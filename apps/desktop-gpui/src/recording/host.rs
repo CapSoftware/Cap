@@ -215,7 +215,7 @@ pub(crate) fn run_if_requested() {
                 runtime: &runtime,
                 take: take.clone(),
                 state: State::Held {
-                    markers: resume.map_or(0, |position| position.markers),
+                    markers: resume.map_or(0, |position| position.markers).into(),
                     gone: false,
                 },
             };
@@ -255,7 +255,10 @@ enum State {
     /// A host that took over a paused or stopping take records nothing until
     /// resume. `gone` means the window or display it recorded is no longer
     /// there, so the take ends like a capture whose source went away.
-    Held { markers: usize, gone: bool },
+    Held {
+        markers: std::cell::Cell<usize>,
+        gone: bool,
+    },
 }
 
 impl HostedTake<'_> {
@@ -282,7 +285,7 @@ impl HostedTake<'_> {
         if self.take.identity.is_none() || self.take.identity != identity(&self.take.target) {
             tracing::warn!("The recorded window or display is gone. Saving the take");
             return Ok(State::Held {
-                markers,
+                markers: markers.into(),
                 gone: true,
             });
         }
@@ -303,7 +306,8 @@ impl Capture for HostedTake<'_> {
     }
 
     fn set_paused(&mut self, paused: bool) -> anyhow::Result<()> {
-        if let State::Held { markers, gone } = self.state {
+        if let State::Held { markers, gone } = &self.state {
+            let (markers, gone) = (markers.get(), *gone);
             if !paused && !gone {
                 self.state = self.continue_take(markers)?;
                 self.arm();
@@ -329,8 +333,13 @@ impl Capture for HostedTake<'_> {
     }
 
     fn marker(&self, at: Instant) -> anyhow::Result<usize> {
-        let State::Recording { active, .. } = &self.state else {
-            anyhow::bail!("Recording is paused");
+        let active = match &self.state {
+            State::Recording { active, .. } => active,
+            State::Held { markers, .. } => {
+                let count = studio_host::add_held_marker(&self.take.project)?;
+                markers.set(count);
+                return Ok(count);
+            }
         };
         active
             .studio_handle()
@@ -356,13 +365,14 @@ impl Capture for HostedTake<'_> {
                 return Ok(None);
             }
             State::Held { .. } => {
-                let completed = studio_host::recover_held(&self.take.project)?;
-                self.runtime.block_on(finalize_studio(
-                    completed,
-                    self.take.target.clone(),
-                    None,
-                    None,
-                ))?;
+                if let Some(completed) = studio_host::recover_held(&self.take.project)? {
+                    self.runtime.block_on(finalize_studio(
+                        completed,
+                        self.take.target.clone(),
+                        None,
+                        None,
+                    ))?;
+                }
                 return Ok(None);
             }
         };

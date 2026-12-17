@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    markers::RecordingMarkers,
+    markers::{RecordedMarker, RecordingMarkers, rewrite_recorded_markers},
     recovery::{RecordingLockHolder, RecoveryManager, is_apple_double, validate_recovery_paths},
     studio_recording::CompletedRecording,
 };
@@ -96,10 +96,30 @@ fn segment_count(project: &Path) -> Result<u32> {
     indexes.sort_unstable();
     let count = u32::try_from(indexes.len())?;
     ensure!(
-        count > 0 && indexes.into_iter().eq(0..count),
+        indexes.into_iter().eq(0..count),
         "Missing recording segment"
     );
     Ok(count)
+}
+
+/// Whether a segment holds any screen fragment recovery could use.
+fn holds_screen_media(segment: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(segment) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if is_apple_double(&name) {
+            return false;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            return holds_screen_media(&path);
+        }
+        let name = name.to_string_lossy();
+        (name.ends_with(".m4s") || name.ends_with(".m4s.tmp"))
+            && entry.metadata().is_ok_and(|meta| meta.len() > 0)
+    })
 }
 
 /// A host that died while it opened a segment (on resume, or as a continued
@@ -108,22 +128,26 @@ fn segment_count(project: &Path) -> Result<u32> {
 /// Earlier segments are never touched.
 fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
     let count = segment_count(project)?;
-    if count < 2 {
-        return Ok(());
-    }
-    let last = count - 1;
-    let Some(incomplete) = RecoveryManager::find_incomplete_single(project) else {
+    let Some(last) = count.checked_sub(1) else {
         return Ok(());
     };
-    if !incomplete
-        .recoverable_segments
-        .iter()
-        .map(|segment| segment.index)
-        .eq(0..last)
-    {
+    let content = project.join("content");
+    let unrecoverable = if last == 0 {
+        // Recovery finds nothing in a take whose first host died before any
+        // fragment, so look at the files: no screen fragment, nothing to keep.
+        !holds_screen_media(&content.join("segments/segment-0"))
+    } else {
+        RecoveryManager::find_incomplete_single(project).is_some_and(|incomplete| {
+            incomplete
+                .recoverable_segments
+                .iter()
+                .map(|segment| segment.index)
+                .eq(0..last)
+        })
+    };
+    if !unrecoverable {
         return Ok(());
     }
-    let content = project.join("content");
     let aside = content.join("empty-segments");
     std::fs::create_dir_all(&aside)?;
     let target = (0..)
@@ -131,6 +155,18 @@ fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
         .find(|path| !path.exists())
         .context("No name for the unfinished segment")?;
     std::fs::rename(content.join(format!("segments/segment-{last}")), &target)?;
+    // Its markers move to the end of the segment before, like the markers of
+    // an empty segment. The count stays, since the controls track it.
+    if let Some(before) = last.checked_sub(1) {
+        rewrite_recorded_markers(project, |markers| {
+            for marker in markers.iter_mut().filter(|marker| marker.segment == last) {
+                *marker = RecordedMarker {
+                    segment: before,
+                    offset: None,
+                };
+            }
+        })?;
+    }
     tracing::warn!(
         segment = last,
         "A recording host stopped while it opened this segment; leaving it out and keeping the rest of the recording"
@@ -140,11 +176,34 @@ fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
 
 /// Saves a take whose current host recorded nothing (it took over while the
 /// take was paused or stopping): every segment came from earlier hosts.
-pub fn recover_held(project: &Path) -> Result<CompletedRecording> {
+/// `None` when an earlier host already saved the take before it died.
+pub fn recover_held(project: &Path) -> Result<Option<CompletedRecording>> {
     let _lock = RecordingLockHolder::exclusive(project)?;
+    let meta = RecordingMeta::load_for_project(project).map_err(|error| anyhow!("{error:?}"))?;
+    if matches!(meta.studio_meta(), Some(StudioRecordingMeta::MultipleSegments { inner })
+        if matches!(inner.status, Some(StudioRecordingStatus::Complete)))
+    {
+        return Ok(None);
+    }
     validate_recovery_paths(project)?;
     set_aside_unrecoverable_tail(project)?;
-    recover_continued(project, segment_count(project)?)
+    let count = segment_count(project)?;
+    ensure!(count > 0, "Nothing was recorded");
+    recover_continued(project, count).map(Some)
+}
+
+/// A marker pressed while a held host has the take: it belongs at the end of
+/// the last recorded segment, like any marker pressed while paused.
+pub fn add_held_marker(project: &Path) -> Result<usize> {
+    let last = segment_count(project)?
+        .checked_sub(1)
+        .context("Nothing was recorded")?;
+    rewrite_recorded_markers(project, |markers| {
+        markers.push(RecordedMarker {
+            segment: last,
+            offset: None,
+        })
+    })
 }
 
 pub fn recover_continued(project: &Path, expected: u32) -> Result<CompletedRecording> {
@@ -192,7 +251,12 @@ mod tests {
     fn project() -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path();
-        std::fs::create_dir_all(project.join("content/segments/segment-0")).unwrap();
+        std::fs::create_dir_all(project.join("content/segments/segment-0/display")).unwrap();
+        std::fs::write(
+            project.join("content/segments/segment-0/display/segment_0.m4s"),
+            b"fragment",
+        )
+        .unwrap();
         std::fs::create_dir(project.join("content/cursors")).unwrap();
         RecordingMeta {
             project_path: project.to_owned(),
@@ -220,7 +284,7 @@ mod tests {
     fn restart_preserves_existing_segments_cursors_and_markers() {
         let root = project();
         let path = root.path();
-        let original = path.join("content/segments/segment-0/display");
+        let original = path.join("content/segments/segment-0/display/segment_0.m4s");
         std::fs::write(&original, b"original").unwrap();
         std::fs::write(path.join("content/cursors/cursor_7.png"), b"cursor").unwrap();
         std::fs::write(
@@ -259,8 +323,53 @@ mod tests {
         let root = project();
         let path = root.path();
         std::fs::write(path.join("content/segments/._segment-0"), b"xattr").unwrap();
+        std::fs::write(
+            path.join("content/segments/segment-0/display/._segment_0.m4s"),
+            b"xattr",
+        )
+        .unwrap();
         let next = Continuation::reserve(path, 0).unwrap();
         assert_eq!(next.index, 1);
         assert!(path.join("content/segments/._segment-0").exists());
+    }
+
+    #[test]
+    fn a_first_segment_without_screen_media_is_set_aside_and_reused() {
+        let root = project();
+        let path = root.path();
+        let first = path.join("content/segments/segment-0");
+        std::fs::remove_file(first.join("display/segment_0.m4s")).unwrap();
+        std::fs::write(first.join("display/init.mp4"), b"init").unwrap();
+        std::fs::write(
+            path.join("content/markers.json"),
+            br#"{"markers":[{"segment":0,"offset":0.1}]}"#,
+        )
+        .unwrap();
+        let next = Continuation::reserve(path, 1).unwrap();
+        assert_eq!(next.index, 0);
+        assert_eq!(next.markers.count(), 1);
+        assert!(first.is_dir() && !first.join("display").exists());
+        assert_eq!(
+            std::fs::read(
+                path.join("content/empty-segments/segment-0-unfinished-0/display/init.mp4")
+            )
+            .unwrap(),
+            b"init"
+        );
+    }
+
+    #[test]
+    fn a_marker_on_a_held_take_goes_to_the_end_of_the_last_segment() {
+        let root = project();
+        let path = root.path();
+        std::fs::create_dir_all(path.join("content/segments/segment-1/display")).unwrap();
+        assert_eq!(add_held_marker(path).unwrap(), 1);
+        assert_eq!(
+            crate::markers::read_recorded_markers(path),
+            vec![RecordedMarker {
+                segment: 1,
+                offset: None
+            }]
+        );
     }
 }
