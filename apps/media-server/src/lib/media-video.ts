@@ -2244,6 +2244,25 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 		input.inputPath,
 	];
 
+	// h264_nvenc stalls then segfaults when a frame's size or aspect differs from the first, so browser captures
+	// are pinned to the first output size inside the graph. For a capture that never resizes this is a no-op.
+	const nvencFixedSize =
+		!gpuDecode &&
+		hdr === null &&
+		source.width > 0 &&
+		source.height > 0 &&
+		(input.videoCodec === "vp8" || input.videoCodec === "vp9")
+			? fitWithinEven(
+					source.width,
+					source.height,
+					opts.maxWidth,
+					opts.maxHeight,
+				)
+			: null;
+	const nvencScaleFilter = nvencFixedSize
+		? `${cpuScaleFilter},scale=${nvencFixedSize.width}:${nvencFixedSize.height},setsar=1`
+		: cpuScaleFilter;
+
 	if (input.normalizeH264Level) {
 		ffmpegArgs.push(
 			"-c:v",
@@ -2257,7 +2276,7 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 				...buildNvencEncodeArgs(nvenc.options, opts.crf),
 				...(gpuDecode
 					? ["-vf", GPU_DECODE_FORMAT_FILTER]
-					: ["-vf", cpuScaleFilter, "-pix_fmt", "yuv420p"]),
+					: ["-vf", nvencScaleFilter, "-pix_fmt", "yuv420p"]),
 			);
 		} else {
 			ffmpegArgs.push(

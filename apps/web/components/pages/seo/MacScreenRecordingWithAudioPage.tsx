@@ -163,6 +163,7 @@ export const macScreenRecordingWithAudioContent: SeoPageContent = {
 		title: "Record Your Mac Screen with Audio — Free",
 		buttonText: "Download Cap Free for Mac",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 
