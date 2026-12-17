@@ -893,49 +893,7 @@ fn translated_path(
 pub enum WaveformTrack {
     Mic,
     System,
-    Imported,
-}
-
-pub fn imported_waveform_project(
-    project: &ProjectConfiguration,
-) -> std::borrow::Cow<'_, ProjectConfiguration> {
-    let mut preview = std::borrow::Cow::Borrowed(project);
-    let Some(timeline) = &project.timeline else {
-        return preview;
-    };
-    if timeline
-        .audio_segments
-        .iter()
-        .all(|segment| segment.enabled)
-    {
-        return preview;
-    }
-    let audible = cap_editor::music_track_ranges(project);
-    let rate = f64::from(cap_audio::AudioData::SAMPLE_RATE);
-    for (index, segment) in timeline.audio_segments.iter().enumerate() {
-        if segment.enabled || gain_to_scale(segment.volume_db.into()) <= 0. {
-            continue;
-        }
-        let Some(windows) = audible.get(segment.path.as_str()) else {
-            continue;
-        };
-        let (Some(&(first, _)), Some(&(_, last))) = (windows.first(), windows.last()) else {
-            continue;
-        };
-        let trim = segment.trim_start.max(0.);
-        let start = trim.max(first as f64 / rate);
-        let end = (trim + segment.end - segment.start).min(last as f64 / rate);
-        if end > start
-            && let Some(timeline) = &mut preview.to_mut().timeline
-        {
-            let clip = &mut timeline.audio_segments[index];
-            clip.enabled = true;
-            clip.trim_start = start;
-            clip.start = 0.;
-            clip.end = end - start;
-        }
-    }
-    preview
+    Imported(usize),
 }
 
 /// An imported audio file's 10 Hz peak table, built from the samples playback
@@ -958,16 +916,35 @@ impl ImportedWaveform {
         }
     }
 
-    fn at_trim(windows: &[Self], trim_start: f64, duration: f64) -> Option<&Self> {
+    fn overlapping(windows: &[Self], trim_start: f64, duration: f64) -> &[Self] {
         let frame =
             (trim_start.max(0.) * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize;
         let index = windows.partition_point(|window| window.source_end <= frame);
         let end = frame.saturating_add(
             (duration * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize,
         );
-        windows
-            .get(index)
-            .filter(|window| window.source_start < end)
+        let remaining = &windows[index..];
+        &remaining[..remaining.partition_point(|window| window.source_start < end)]
+    }
+
+    fn sources(
+        windows: &[Self],
+        index: usize,
+        trim_start: f64,
+        duration: f64,
+        scale: f64,
+    ) -> Vec<WaveformSource> {
+        Self::overlapping(windows, trim_start, duration)
+            .iter()
+            .filter(|waveform| !waveform.peaks.is_empty())
+            .map(|waveform| WaveformSource {
+                slot: (index, WaveformTrack::Imported(waveform.source_start)),
+                peaks: waveform.peaks.clone(),
+                scale,
+                source_start: waveform.source_origin(trim_start),
+                timescale: 1.,
+            })
+            .collect()
     }
 
     pub fn covers(&self, (start, end): (usize, usize)) -> bool {
@@ -4135,26 +4112,27 @@ fn render_imported_waveform(
     color: Hsla,
 ) -> AnyElement {
     let scale = gain_to_scale(volume_db);
-    let Some(waveform) = model
+    let Some(windows) = model
         .imported_waveforms
         .get(path.as_ref())
-        .and_then(|windows| {
-            ImportedWaveform::at_trim(windows, trim_start, segment.end - segment.start)
-        })
-        .filter(|waveform| scale > 0. && !waveform.peaks.is_empty())
+        .filter(|_| scale > 0.)
     else {
         return div().into_any_element();
     };
+    let sources = ImportedWaveform::sources(
+        windows,
+        index,
+        trim_start,
+        segment.end - segment.start,
+        scale,
+    );
+    if sources.is_empty() {
+        return div().into_any_element();
+    }
     waveform_canvas(
         model,
         segment,
-        vec![WaveformSource {
-            slot: (index, WaveformTrack::Imported),
-            peaks: waveform.peaks.clone(),
-            scale,
-            source_start: waveform.source_origin(trim_start),
-            timescale: 1.,
-        }],
+        sources,
         Vec::new(),
         view,
         width,
@@ -4203,6 +4181,13 @@ fn waveform_canvas(
             };
 
             for source in &sources {
+                if matches!(source.slot.1, WaveformTrack::Imported(_))
+                    && (source.source_start + layout.range.1 <= 0.
+                        || source.source_start + layout.range.0
+                            >= source.peaks.len() as f64 * WAVEFORM_SAMPLE_STEP)
+                {
+                    continue;
+                }
                 let geometry = WaveformGeometry {
                     peaks: source.peaks.clone(),
                     range: layout.range,
@@ -6911,24 +6896,53 @@ mod tests {
     }
 
     #[test]
-    fn disabled_waveform_in_a_gap_does_not_change_playback_ranges() {
+    fn disabled_full_length_clip_draws_both_excerpts_without_decoding_the_gap() {
         let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
             "timeline": {
                 "segments": [], "zoomSegments": [],
                 "audioSegments": [
-                    {"path":"music", "start":0, "end":1},
-                    {"path":"music", "start":1, "end":2, "trimStart":5, "enabled":false},
-                    {"path":"music", "start":2, "end":3, "trimStart":10},
-                    {"path":"other", "start":3, "end":4, "enabled":false}
+                    {"path":"music", "start":0, "end":15},
+                    {"path":"music", "start":15, "end":30, "trimStart":3585},
+                    {"path":"music", "start":0, "end":3600, "enabled":false},
+                    {"path":"other", "start":0, "end":3600, "enabled":false}
                 ]
             }
         }))
         .unwrap();
-        let preview = imported_waveform_project(&project);
-        let ranges = cap_editor::music_track_ranges(&preview);
+        let ranges = cap_editor::music_track_ranges(&project);
         assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges["music"].len(), 3);
-        assert_eq!(cap_editor::music_track_ranges(&project)["music"].len(), 2);
+        let rate = AUDIO_SAMPLE_RATE;
+        assert_eq!(
+            ranges["music"],
+            [(0, 15 * rate), (3585 * rate, 3600 * rate)]
+        );
+        let windows = ranges["music"]
+            .iter()
+            .map(|&(source_start, source_end)| ImportedWaveform {
+                peaks: Arc::new(vec![-3.; 150]),
+                source_start,
+                source_end,
+            })
+            .collect::<Vec<_>>();
+        let disabled = &project.timeline.as_ref().unwrap().audio_segments[2];
+        let sources = ImportedWaveform::sources(
+            &windows,
+            2,
+            disabled.trim_start,
+            disabled.end - disabled.start,
+            1.,
+        );
+        assert_eq!(sources.len(), 2);
+        assert_ne!(sources[0].slot, sources[1].slot);
+        let amplitude = |time: f64| {
+            sources
+                .iter()
+                .map(|source| waveform_amplitude(&source.peaks, Some(source.source_start + time)))
+                .sum::<f64>()
+        };
+        assert!(amplitude(1.) > 0.8);
+        assert_eq!(amplitude(1800.), 0.);
+        assert!(amplitude(3599.) > 0.8);
     }
 
     #[test]
@@ -6938,26 +6952,13 @@ mod tests {
             source_start: second * AUDIO_SAMPLE_RATE,
             source_end: (second + 1) * AUDIO_SAMPLE_RATE,
         });
-        assert!(ImportedWaveform::at_trim(&windows, 1., 0.5).is_none());
-        assert!(ImportedWaveform::at_trim(&windows, 4.5, 0.5).is_none());
-        assert_eq!(
-            ImportedWaveform::at_trim(&windows, 4.5, 1.)
-                .unwrap()
-                .source_origin(4.5),
-            -0.5
-        );
-        assert_eq!(
-            ImportedWaveform::at_trim(&windows, 5., 0.5)
-                .unwrap()
-                .source_origin(5.),
-            0.
-        );
-        assert_eq!(
-            ImportedWaveform::at_trim(&windows, 5.25, 0.5)
-                .unwrap()
-                .source_origin(5.25),
-            0.25
-        );
+        assert!(ImportedWaveform::overlapping(&windows, 1., 0.5).is_empty());
+        assert!(ImportedWaveform::overlapping(&windows, 4.5, 0.5).is_empty());
+        for trim in [4.5, 5., 5.25] {
+            let visible = ImportedWaveform::overlapping(&windows, trim, 1.);
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].source_origin(trim), trim - 5.);
+        }
     }
 
     #[test]
@@ -7031,7 +7032,7 @@ mod tests {
                 .get_or_build((0, WaveformTrack::Mic), geometry(clip.clone()))
                 .unwrap();
             paths
-                .get_or_build((0, WaveformTrack::Imported), geometry(imported.clone()))
+                .get_or_build((0, WaveformTrack::Imported(0)), geometry(imported.clone()))
                 .unwrap();
         }
         let stats = paths.stats();

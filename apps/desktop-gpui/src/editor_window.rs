@@ -3386,8 +3386,7 @@ impl EditorWindow {
         };
         self.imported_waveforms_stale = false;
 
-        let preview = timeline::imported_waveform_project(&self.project);
-        let wanted = cap_editor::music_track_ranges(&preview);
+        let wanted = cap_editor::music_track_ranges(&self.project);
         if self
             .timeline
             .imported_waveforms
@@ -3431,7 +3430,7 @@ impl EditorWindow {
         }
 
         self.imported_waveforms_loading = true;
-        let project = preview.into_owned();
+        let project = self.project.clone();
         let load =
             gpui_tokio::Tokio::spawn(
                 cx,

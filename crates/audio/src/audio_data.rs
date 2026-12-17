@@ -1100,6 +1100,56 @@ mod tests {
         }
     }
 
+    fn check_compressed_seeks(extension: &str, codec: &str) {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("tone.{extension}"));
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=997:sample_rate=44100:duration=8",
+            ])
+            .args(["-ac", "2", "-c:a", codec, "-b:a", "192k"])
+            .arg(&path)
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            eprintln!("ffmpeg CLI with {codec} unavailable, skipping");
+            return;
+        }
+        let full = AudioData::from_file(&path).unwrap();
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let channels = usize::from(full.channels());
+        for start in [6 * rate + 137, 0, 3 * rate + 71, 50, 6 * rate + 137] {
+            let end = start + 4096;
+            let window = decoder.decode_range(start..end).unwrap();
+            let expected = &full.samples()[start * channels..end * channels];
+            assert_eq!(window.samples().len(), expected.len());
+            assert!(
+                window
+                    .samples()
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{codec} at frame {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_decoder_rewinds_to_aac_priming_packet() {
+        check_compressed_seeks("m4a", "aac");
+    }
+
+    #[test]
+    fn shared_decoder_repeated_mp3_seeks_match_continuous_decode() {
+        check_compressed_seeks("mp3", "libmp3lame");
+    }
+
     #[test]
     fn shared_decoder_matches_continuous_and_independent_ranges_after_seeks() {
         ffmpeg::init().unwrap();
