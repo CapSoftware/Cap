@@ -877,6 +877,71 @@ fn build_seek_probe_positions(duration_us: i64, sample_count: usize) -> Vec<i64>
     positions
 }
 
+/// Opens an MP4 without `avformat_find_stream_info`, which reads and decodes
+/// packets. The MP4 header already holds every stream's duration and average
+/// rate, so probes that only need those skip the stream analysis.
+fn open_mp4_headers(path: &Path) -> Option<avformat::context::Input> {
+    let path = CString::new(path.to_str()?).ok()?;
+    let mut context = ptr::null_mut();
+    let result = unsafe {
+        ffmpeg::ffi::avformat_open_input(&mut context, path.as_ptr(), ptr::null(), ptr::null_mut())
+    };
+    if result < 0 {
+        return None;
+    }
+    let input = unsafe { avformat::context::Input::wrap(context) };
+    input.format().name().starts_with("mov,").then_some(input)
+}
+
+/// The container duration `avformat_find_stream_info` derives from the
+/// stream timings: the longer of the widest start-to-end span and the
+/// longest stream.
+fn header_media_duration(path: &Path) -> Option<Duration> {
+    let input = open_mp4_headers(path)?;
+    let mut start = None::<i64>;
+    let mut end = None::<i64>;
+    let mut longest = 0_i64;
+    for stream in input.streams() {
+        let time_base = stream.time_base();
+        let duration = stream.duration();
+        if duration == ffmpeg::ffi::AV_NOPTS_VALUE {
+            return None;
+        }
+        let duration_us = unsafe {
+            ffmpeg::ffi::av_rescale_q_rnd(
+                duration,
+                time_base.into(),
+                ffmpeg::ffi::AV_TIME_BASE_Q,
+                ffmpeg::ffi::AVRounding::AV_ROUND_NEAR_INF,
+            )
+        };
+        longest = longest.max(duration_us);
+        if stream.start_time() != ffmpeg::ffi::AV_NOPTS_VALUE {
+            let stream_start = ffmpeg::Rescale::rescale(
+                &stream.start_time(),
+                time_base,
+                ffmpeg::rescale::TIME_BASE,
+            );
+            start = Some(start.map_or(stream_start, |start| start.min(stream_start)));
+            let stream_end = stream_start + duration_us;
+            end = Some(end.map_or(stream_end, |end| end.max(stream_end)));
+        }
+    }
+    let span = start.zip(end).map_or(0, |(start, end)| end - start);
+    let duration = span.max(longest);
+    (duration > 0).then(|| Duration::from_micros(duration as u64))
+}
+
+fn header_video_fps(path: &Path) -> Option<u32> {
+    let input = open_mp4_headers(path)?;
+    let rate = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)?
+        .avg_frame_rate();
+    (rate.numerator() > 0 && rate.denominator() > 0)
+        .then(|| (rate.numerator() as f64 / rate.denominator() as f64).round() as u32)
+}
+
 pub fn get_media_duration(path: &Path) -> Option<Duration> {
     suppress_ffmpeg_logs();
     let result = get_media_duration_inner(path);
@@ -885,6 +950,9 @@ pub fn get_media_duration(path: &Path) -> Option<Duration> {
 }
 
 fn get_media_duration_inner(path: &Path) -> Option<Duration> {
+    if let Some(duration) = header_media_duration(path) {
+        return Some(duration);
+    }
     let input = open_input_without_rate_analysis(path).ok()?;
     let duration_ts = input.duration();
     if duration_ts <= 0 {
@@ -920,6 +988,9 @@ pub fn get_video_fps(path: &Path) -> Option<u32> {
 }
 
 fn get_video_fps_inner(path: &Path) -> Option<u32> {
+    if let Some(fps) = header_video_fps(path) {
+        return Some(fps);
+    }
     let input = avformat::input(path).ok()?;
     let stream = input.streams().best(ffmpeg::media::Type::Video)?;
     let rate = stream.avg_frame_rate();
@@ -2367,6 +2438,43 @@ mod tests {
             super::get_media_duration(&path),
             Some(Duration::from_micros(default.duration() as u64))
         );
+    }
+
+    #[test]
+    fn header_probes_match_the_full_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let timestamps: Vec<Duration> = (0..240u64)
+            .map(|i| {
+                let gap = if i % 37 == 3 { 0.012 } else { 0.0 };
+                Duration::from_secs_f64(i as f64 / 60.0 + gap + jitter(i, 0.003).abs())
+            })
+            .collect();
+        let variable_rate = encode_test_mp4(dir.path(), &timestamps);
+        let bursty_dir = dir.path().join("bursty");
+        std::fs::create_dir(&bursty_dir).unwrap();
+        let bursty = encode_test_mp4(&bursty_dir, &bursty_timestamps(20, 6, 30));
+        let (init, segments) = encode_test_segments(&dir.path().join("source"));
+        let concatenated = dir.path().join("concatenated.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &concatenated).unwrap();
+
+        for path in [&variable_rate, &bursty, &concatenated] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let rate = full
+                .streams()
+                .best(ffmpeg::media::Type::Video)
+                .unwrap()
+                .avg_frame_rate();
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
+                "{path:?}"
+            );
+            assert_eq!(
+                super::header_video_fps(path),
+                Some((rate.numerator() as f64 / rate.denominator() as f64).round() as u32),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
