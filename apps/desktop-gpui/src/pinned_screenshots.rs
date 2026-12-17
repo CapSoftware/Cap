@@ -463,10 +463,12 @@ pub fn image_path(path: &Path) -> PathBuf {
             return original;
         }
         if let Some(png) = std::fs::read_dir(path).ok().and_then(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
+            entries.flatten().map(|entry| entry.path()).find(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                    && !path
+                        .file_name()
+                        .is_some_and(cap_recording::recovery::is_apple_double)
+            })
         }) {
             return png;
         }

@@ -209,12 +209,16 @@ seconds_3 = "3 segundos"
 seconds_5 = "5 segundos"
 
 [settings.general.recording.confirm_without_mic]
-description = "Pide confirmación si no hay ningún micrófono seleccionado o si el micrófono seleccionado no está disponible."
+description = "Pide confirmación si aún no has elegido una opción de micrófono o si el micrófono seleccionado no está disponible."
 label = "Confirmar antes de grabar sin micrófono"
 
 [settings.general.recording.studio_sound]
 description = "Limpia el audio del micrófono automáticamente. Puedes desactivarlo en el editor para cualquier grabación."
 label = "Studio Sound en las grabaciones nuevas"
+
+[settings.general.recording.stereo_mic]
+description = "Conserva los dos canales de una fuente estéreo como Loopback o una mesa de mezclas. Déjalo desactivado para un micrófono normal."
+label = "Grabar el micrófono en estéreo"
 
 [settings.general.recording.main_window_start]
 description = "Qué ocurre con la ventana principal cuando empieza una grabación."
@@ -1326,6 +1330,7 @@ personal = "Personal"
 cancel = "Cancelar grabación"
 paused_notice = "Grabación en pausa. Cap se ocultará antes de reanudar."
 resume = "Reanudar"
+saving = "Guardando... {percent} %"
 starting = "Iniciando..."
 starts_in = "La grabación empieza en {remaining}"
 stop = "Detener grabación"
@@ -1457,6 +1462,7 @@ paused = "En pausa"
 pausing = "Pausa…"
 resuming = "Continúa…"
 saving = "Guardar…"
+saving_percent = "{percent} %"
 starting = "Iniciando"
 
 [controls.disconnected]
@@ -3383,6 +3389,7 @@ draw = "Trazar"
 add_shot = "Añadir toma"
 add_shot_with_look = "Añadir toma · {look} · {seconds} s"
 paused = "En pausa"
+saving = "Guardando… {percent} %"
 title = "Línea de tiempo"
 
 [editor.timeline.empty]
@@ -4425,6 +4432,7 @@ replace = "Reemplazar"
 [documents.toast]
 moved_line = "Movida a {name}"
 renamed = "Renombrado a {name}"
+merged = "Combinado con {name}"
 copied = "Copiado"
 nothing_to_copy = "Aún no hay nada que copiar"
 exported = "Exportado"

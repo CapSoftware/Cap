@@ -25,6 +25,7 @@ use tracing::{debug, warn};
 use crate::output_pipeline::{HealthSender, PipelineHealthEvent, emit_health};
 use crate::studio_recording::CompletedRecording;
 
+mod finalize_progress;
 mod instant_scratch;
 mod prefix;
 mod preparing_observer;
@@ -34,6 +35,7 @@ mod retirement;
 #[cfg(any(windows, test))]
 mod windows_links;
 
+pub use finalize_progress::studio_finalization_progress;
 #[cfg(windows)]
 pub use windows_links::check_recording_folder;
 
@@ -1802,7 +1804,14 @@ impl RecoveryManager {
             RetiredDiagnostics::retire(project)?
         };
         let mut preparing = preparing;
-        let before = recovery_snapshot(project)?;
+        // Pass order: source snapshot, staging copy, staged snapshot, a second
+        // source snapshot under full validation, join, staged sync, source recheck.
+        let full_validation = purpose
+            .video_validation(recording.meta.studio_meta().map(|studio| studio.status()))
+            == VideoValidation::Full;
+        let finalizing =
+            finalize_progress::Finalizing::begin(project, if full_validation { 7 } else { 6 });
+        let before = recovery_snapshot_with_progress(project, Some(&finalizing))?;
         debug!(
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
             "Studio finalization source snapshot ready"
@@ -1826,7 +1835,10 @@ impl RecoveryManager {
         create_private_recovery_dir(&workspace)?;
         let staged = workspace.join("staged");
         create_private_recovery_dir(&staged)?;
+        let _staged_reads =
+            cap_enc_ffmpeg::read_progress::track(&staged, finalizing.counter().clone());
         let prepared = (|| {
+            finalizing.start_pass(1);
             let copying = Instant::now();
             for name in RECOVERY_INPUTS {
                 let source = project.join(name);
@@ -1840,10 +1852,14 @@ impl RecoveryManager {
             );
             let checking = Instant::now();
             // Clean finalization mutates only staged bytes and rechecks originals before publication.
-            if recovery_snapshot(&staged)? != before
-                || (video_validation == VideoValidation::Full
-                    && recovery_snapshot(project)? != before)
-            {
+            finalizing.start_pass(2);
+            let mut changed =
+                recovery_snapshot_with_progress(&staged, Some(&finalizing))? != before;
+            if !changed && video_validation == VideoValidation::Full {
+                finalizing.start_pass(3);
+                changed = recovery_snapshot_with_progress(project, Some(&finalizing))? != before;
+            }
+            if changed {
                 return Err(RecoveryError::Validation(
                     "Recording changed while copying".into(),
                 ));
@@ -1852,6 +1868,7 @@ impl RecoveryManager {
                 elapsed_ms = checking.elapsed().as_secs_f64() * 1000.0,
                 "Studio finalization staging snapshot ready"
             );
+            finalizing.start_pass(if full_validation { 4 } else { 3 });
             let staged_meta = RecordingMeta::load_for_project(&staged)
                 .map_err(|error| RecoveryError::Validation(error.to_string()))?;
             for (index, track) in legacy_omitted_tracks(&staged_meta, &staged)? {
@@ -1956,6 +1973,7 @@ impl RecoveryManager {
                 return Err(RecoveryError::Validation("Staged metadata mismatch".into()));
             }
             let syncing = Instant::now();
+            finalizing.start_pass(if full_validation { 5 } else { 4 });
             sync_recovery_input(&staged)?;
             debug!(
                 elapsed_ms = syncing.elapsed().as_secs_f64() * 1000.0,
@@ -1966,7 +1984,8 @@ impl RecoveryManager {
                 Self::require_no_track_failure(project)?;
             }
             let rechecking = Instant::now();
-            if recovery_snapshot(project)? != before {
+            finalizing.start_pass(if full_validation { 6 } else { 5 });
+            if recovery_snapshot_with_progress(project, Some(&finalizing))? != before {
                 return Err(RecoveryError::Validation(
                     "Recording changed before publication".into(),
                 ));
@@ -5077,7 +5096,7 @@ fn reject_recovery_link(metadata: &std::fs::Metadata) -> Result<(), RecoveryErro
 /// every time: https://github.com/CapSoftware/Cap/issues/2386. Cap never
 /// writes `._` names, so these entries are filesystem bookkeeping, not
 /// recording data.
-pub(crate) fn is_apple_double(name: &std::ffi::OsStr) -> bool {
+pub fn is_apple_double(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b"._")
 }
 
@@ -5107,21 +5126,24 @@ fn copy_recovery_input_with_durability(
         }
     } else if metadata.is_file() {
         let mut input = std::fs::File::open(source)?;
+        let progress = cap_enc_ffmpeg::read_progress::counter_for(destination);
         #[cfg(target_os = "macos")]
         if clone_recovery_file(&input, destination) {
             if durability == RecoveryCopyDurability::Durable {
                 std::fs::File::open(destination)?.sync_all()?;
             }
+            cap_enc_ffmpeg::read_progress::add(progress.as_ref(), metadata.len());
             return Ok(());
         }
         let mut output = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(destination)?;
-        std::io::copy(&mut input, &mut output)?;
+        let copied = std::io::copy(&mut input, &mut output)?;
         if durability == RecoveryCopyDurability::Durable {
             output.sync_all()?;
         }
+        cap_enc_ffmpeg::read_progress::add(progress.as_ref(), copied);
     } else {
         return Err(RecoveryError::Validation(format!(
             "Unsupported recovery input: {}",
@@ -5143,7 +5165,11 @@ fn clone_recovery_file(input: &std::fs::File, destination: &Path) -> bool {
 
 type RecoverySnapshot = std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>;
 
-fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), RecoveryError> {
+fn hash_recovery_file(
+    root: &Path,
+    path: &Path,
+    counter: Option<&std::sync::atomic::AtomicU64>,
+) -> Result<(PathBuf, Vec<u8>), RecoveryError> {
     use std::io::Read;
 
     let metadata = path.symlink_metadata()?;
@@ -5163,6 +5189,9 @@ fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), Re
             break;
         }
         digest.update(&buffer[..count]);
+        if let Some(counter) = counter {
+            counter.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     let relative = path
         .strip_prefix(root)
@@ -5171,10 +5200,14 @@ fn hash_recovery_file(root: &Path, path: &Path) -> Result<(PathBuf, Vec<u8>), Re
     Ok((relative, digest.finalize().as_bytes().to_vec()))
 }
 
-fn hash_recovery_files(root: &Path, paths: &[PathBuf]) -> Result<RecoverySnapshot, RecoveryError> {
+fn hash_recovery_files(
+    root: &Path,
+    paths: &[PathBuf],
+    counter: Option<&std::sync::atomic::AtomicU64>,
+) -> Result<RecoverySnapshot, RecoveryError> {
     let mut entries = RecoverySnapshot::new();
     for path in paths {
-        let (relative, hash) = hash_recovery_file(root, path)?;
+        let (relative, hash) = hash_recovery_file(root, path, counter)?;
         let _ = entries.insert(relative, Some(hash));
     }
     Ok(entries)
@@ -5186,6 +5219,7 @@ fn hash_recovery_files_parallel(
     root: &Path,
     paths: &[PathBuf],
     workers: usize,
+    counter: Option<&std::sync::atomic::AtomicU64>,
 ) -> Result<RecoverySnapshot, RecoveryError> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -5197,7 +5231,7 @@ fn hash_recovery_files_parallel(
             let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 break;
             };
-            match hash_recovery_file(root, path) {
+            match hash_recovery_file(root, path, counter) {
                 Ok(hash) => hashes.push(hash),
                 Err(error) => {
                     failed.store(true, Ordering::Relaxed);
@@ -5244,6 +5278,13 @@ fn hash_recovery_files_parallel(
 }
 
 fn recovery_snapshot(project: &Path) -> Result<RecoverySnapshot, RecoveryError> {
+    recovery_snapshot_with_progress(project, None)
+}
+
+fn recovery_snapshot_with_progress(
+    project: &Path,
+    progress: Option<&finalize_progress::Finalizing>,
+) -> Result<RecoverySnapshot, RecoveryError> {
     fn visit(
         root: &Path,
         path: &Path,
@@ -5291,10 +5332,14 @@ fn recovery_snapshot(project: &Path) -> Result<RecoverySnapshot, RecoveryError> 
         .map_or(1, |count| count.get())
         .min(MAX_RECOVERY_HASH_WORKERS)
         .min(files.len());
+    if let Some(progress) = progress {
+        progress.observe_recording_bytes(bytes);
+    }
+    let counter = progress.map(|progress| progress.counter().as_ref());
     let hashes = if bytes >= 32 * 1024 * 1024 && workers > 1 {
-        hash_recovery_files_parallel(project, &files, workers)?
+        hash_recovery_files_parallel(project, &files, workers, counter)?
     } else {
-        hash_recovery_files(project, &files)?
+        hash_recovery_files(project, &files, counter)?
     };
     entries.extend(hashes);
     Ok(entries)
@@ -5306,11 +5351,16 @@ fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
             sync_recovery_input(&entry?.path())?;
         }
     } else {
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)?
-            .sync_all()?;
+            .open(path)?;
+        file.sync_all()?;
+        // The staged folder holds the copy and the joined output, about twice
+        // the recording, so its sync pass counts half of each file.
+        if let Some(counter) = cap_enc_ffmpeg::read_progress::counter_for(path) {
+            cap_enc_ffmpeg::read_progress::add(Some(&counter), file.metadata()?.len() / 2);
+        }
     }
     Ok(())
 }
@@ -8965,6 +9015,42 @@ mod clean_studio_snapshot_tests {
     }
 
     #[test]
+    fn clean_finalization_reports_progress_through_every_pass() {
+        let directory = playable_studio_project(StudioRecordingStatus::NeedsRemux);
+        let project = directory.path();
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        assert_eq!(studio_finalization_progress(project), None);
+        let after_copy = Cell::new(None);
+        let before_recheck = Cell::new(None);
+        RecoveryManager::finalize_with_operations(
+            &recording,
+            RecoveryPurpose::Finalize,
+            |source, destination, durability| {
+                copy_recovery_input_with_durability(source, destination, durability)?;
+                if source == project.join("content") {
+                    after_copy.set(studio_finalization_progress(project));
+                }
+                Ok(())
+            },
+            |_, _| {
+                before_recheck.set(studio_finalization_progress(project));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let after_copy = after_copy.get().unwrap();
+        assert!((0.25..=2.0 / 6.0).contains(&after_copy), "{after_copy}");
+        let before_recheck = before_recheck.get().unwrap();
+        // Past the start of the sync pass, so the sync counted bytes.
+        assert!(
+            before_recheck > 4.0 / 6.0 && before_recheck <= 5.0 / 6.0,
+            "{before_recheck}"
+        );
+        assert_eq!(studio_finalization_progress(project), None);
+        assert_staged_output(project);
+    }
+
+    #[test]
     fn clean_finalization_accepts_source_restored_identically_before_publication() {
         let directory = playable_studio_project(StudioRecordingStatus::NeedsRemux);
         let project = directory.path();
@@ -11990,9 +12076,9 @@ mod transactional_recovery_tests {
 
         let mut files = fragments.clone();
         files.push(dir.path().join("recording-meta.json"));
-        let sequential = hash_recovery_files(dir.path(), &files).unwrap();
+        let sequential = hash_recovery_files(dir.path(), &files, None).unwrap();
         assert_eq!(
-            hash_recovery_files_parallel(dir.path(), &files, 4).unwrap(),
+            hash_recovery_files_parallel(dir.path(), &files, 4, None).unwrap(),
             sequential
         );
         for (path, hash) in &sequential {
@@ -12023,8 +12109,8 @@ mod transactional_recovery_tests {
     fn parallel_recovery_hashing_reports_unreadable_inputs() {
         let (dir, mut fragments) = large_recovery_project();
         fragments.insert(12, dir.path().join("content/missing.m4s"));
-        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 4).is_err());
-        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 1).is_err());
+        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 4, None).is_err());
+        assert!(hash_recovery_files_parallel(dir.path(), &fragments, 1, None).is_err());
     }
 
     #[test]
