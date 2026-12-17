@@ -1288,6 +1288,9 @@ impl output_pipeline::VideoSource for VideoSource {
                 if started && let Some(helpers) = &helpers {
                     helpers.pipeline_started();
                 }
+                // The capture helpers own the screen capture: the in-app
+                // capturer stays stopped until they give it back.
+                let mut handed_over = false;
 
                 loop {
                     match ctrl_rx.recv() {
@@ -1307,6 +1310,19 @@ impl output_pipeline::VideoSource for VideoSource {
                             break;
                         }
                         Ok(VideoControl::RecreateDevice) => {
+                            if handed_over {
+                                // A device loss the in-app capture reported
+                                // before the handover: the helpers carry on
+                                // unless the device really is gone.
+                                if unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok() {
+                                    info!("Capture helpers own the screen capture; device recreation skipped");
+                                    continue;
+                                }
+                                if let Some(helpers) = helpers.take() {
+                                    helpers.stop();
+                                }
+                                handed_over = false;
+                            }
                             warn!("Recreating D3D device after device-lost");
                             if let Some(mut old) = capturer.take() {
                                 let _ = old.stop();
@@ -1360,6 +1376,12 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         }
                         Ok(VideoControl::Restart) => {
+                            if handed_over {
+                                // Queued by the in-app capture before it
+                                // handed over; the helpers capture now.
+                                info!("Capture helpers own the screen capture; in-app restart skipped");
+                                continue;
+                            }
                             info!("Restarting Windows screen capture");
                             output_pipeline::emit_health(
                                 &stats_health_tx,
@@ -1416,7 +1438,10 @@ impl output_pipeline::VideoSource for VideoSource {
                             let last = last_frame_hns.load(atomic::Ordering::Acquire);
                             let after_ns = (last != i64::MIN).then(|| last.max(0) as u64 * 100);
                             match handle.take_over(after_ns) {
-                                Ok(()) => info!("Screen capture handed over to the capture helpers"),
+                                Ok(()) => {
+                                    handed_over = true;
+                                    info!("Screen capture handed over to the capture helpers")
+                                }
                                 Err(error) => {
                                     warn!(
                                         error = %format!("{error:#}"),
