@@ -596,8 +596,10 @@ fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppCont
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
     let original = dir.path().join("original.png");
     let edited = dir.path().join("edited.png");
-    image::RgbaImage::new(8, 8).save(&original).unwrap();
-    image::RgbaImage::new(8, 8).save(&edited).unwrap();
+    // The pin's own size at the test window's 2x scale, so the edit keeps
+    // the window as it is.
+    image::RgbaImage::new(640, 360).save(&original).unwrap();
+    image::RgbaImage::new(640, 360).save(&edited).unwrap();
     let pin = test_pin(&original, cx);
     decode(&original, cx);
     pin.update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
