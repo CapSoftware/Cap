@@ -57,6 +57,7 @@ const state = vi.hoisted(() => ({
 		"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.",
 	uploadUrl: "",
 	opens: 0,
+	failPut: false,
 	pro: false,
 	limited: false,
 	records: new Map<
@@ -105,9 +106,13 @@ const handler = async (request: Request) => {
 				},
 				{ status: 403 },
 			);
+		const key = request.headers.get("idempotency-key") ?? "";
+		const id = key.startsWith("resume")
+			? `video-${key}`
+			: `video-${state.created.length + 1}`;
 		return Response.json({
-			id: "video-2",
-			shareUrl: "https://cap.so/s/video-2",
+			id,
+			shareUrl: `https://cap.so/s/${id}`,
 			rawFileKey: "owner/video-2/agent-upload.mp4",
 			upload: { type: "put", url: state.uploadUrl, headers: {} },
 		});
@@ -140,7 +145,13 @@ describe("hosted MCP URL import", () => {
 			request.on("data", (chunk: Buffer) => {
 				state.received += chunk.length;
 			});
-			request.on("end", () => response.end());
+			request.on("end", () => {
+				if (state.failPut) {
+					state.failPut = false;
+					response.statusCode = 500;
+				}
+				response.end();
+			});
 		});
 		await new Promise<void>((resolve) =>
 			server.listen(0, "127.0.0.1", resolve),
@@ -164,6 +175,7 @@ describe("hosted MCP URL import", () => {
 		state.created = [];
 		state.received = 0;
 		state.opens = 0;
+		state.failPut = false;
 		state.pro = false;
 		state.limited = false;
 		state.records.clear();
@@ -179,7 +191,10 @@ describe("hosted MCP URL import", () => {
 
 	it("sends the probed duration and streams the file", async () => {
 		state.probes = [12.5];
-		expect(await run()).toMatchObject({ id: "video-2", processing: "started" });
+		expect(await run()).toMatchObject({
+			id: expect.stringMatching(/^video-/),
+			processing: "started",
+		});
 		expect(state.created[0]).toMatchObject({
 			durationSeconds: 12.5,
 			width: 640,
@@ -241,6 +256,23 @@ describe("hosted MCP URL import", () => {
 		expect(state.opens).toBe(1);
 		expect(state.probeCalls).toBe(1);
 		expect(state.received).toBe(video.length);
+	});
+
+	it("finishes a failed import on retry in the same recording", async () => {
+		state.probes = [12, 12];
+		state.failPut = true;
+		await expect(run("resume-key-1")).rejects.toThrow();
+		expect(state.records.has("resume-key-1")).toBe(false);
+		const retried = await run("resume-key-1");
+		expect(retried).toMatchObject({ id: "video-resume-key-1" });
+		expect(retried.replayed).toBeUndefined();
+		expect(state.records.get("resume-key-1")?.state).toBe("complete");
+		const replayed = await run("resume-key-1");
+		expect(replayed).toMatchObject({
+			id: "video-resume-key-1",
+			replayed: true,
+		});
+		expect(state.opens).toBe(2);
 	});
 
 	it("refuses a reused key with a different request before any download", async () => {
