@@ -2252,6 +2252,118 @@ mod tests {
         assert_concat_roundtrip("recording\n");
     }
 
+    fn test_audio_frame(pts: i64) -> ffmpeg::frame::Audio {
+        let mut frame = ffmpeg::frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            1024,
+            ffmpeg::ChannelLayout::MONO,
+        );
+        frame.set_rate(48_000);
+        frame.set_pts(Some(pts));
+        for (index, sample) in frame.plane_mut::<f32>(0).iter_mut().enumerate() {
+            *sample = 0.25 * (index as f32 / 8.0).sin();
+        }
+        frame
+    }
+
+    fn test_audio_info() -> cap_media_info::AudioInfo {
+        cap_media_info::AudioInfo::new_raw(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            48_000,
+            1,
+        )
+    }
+
+    /// An AAC track of `frames` 1024-sample frames alone in an m4a, like a
+    /// recorded mic track.
+    fn encode_test_m4a(path: &Path, frames: i64) {
+        ffmpeg::init().ok();
+        let mut output = ffmpeg::format::output(path).unwrap();
+        let mut encoder = crate::aac::AACEncoder::init(test_audio_info(), &mut output).unwrap();
+        output.write_header().unwrap();
+        for index in 0..frames {
+            encoder
+                .send_frame(test_audio_frame(index * 1024), Duration::MAX, &mut output)
+                .unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    /// Copies `source` with the packets of `shifted` stream delayed by
+    /// `delay_us`, so the streams start at different times.
+    fn remux_with_delayed_stream(source: &Path, destination: &Path, shifted: usize, delay_us: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            let out_base = output.stream(index).unwrap().time_base();
+            packet.rescale_ts(time_bases[index], out_base);
+            if index == shifted {
+                let delay = ffmpeg::Rescale::rescale(&delay_us, (1, 1_000_000), out_base);
+                packet.set_pts(packet.pts().map(|pts| pts + delay));
+                packet.set_dts(packet.dts().map(|dts| dts + delay));
+            }
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    /// Two seconds of 30 fps video with an AAC track.
+    fn encode_test_av_mp4(path: &Path) {
+        use crate::h264::H264Encoder;
+        use crate::mp4::MP4File;
+
+        ffmpeg::init().ok();
+        let video_info = cap_media_info::VideoInfo {
+            pixel_format: cap_media_info::Pixel::NV12,
+            width: 320,
+            height: 240,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let mut file = MP4File::init(
+            "header-probe-test",
+            path.to_path_buf(),
+            false,
+            |o| H264Encoder::builder(video_info).build(o),
+            |o| {
+                Some(
+                    crate::aac::AACEncoder::init(test_audio_info(), o)
+                        .map(|encoder| {
+                            Box::new(encoder) as Box<dyn crate::audio::AudioEncoder + Send>
+                        })
+                        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>),
+                )
+            },
+        )
+        .unwrap();
+        for index in 0..60u64 {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            for plane in 0..frame.planes() {
+                frame.data_mut(plane).fill(128);
+            }
+            file.queue_video_frame(frame, Duration::from_secs_f64(index as f64 / 30.0))
+                .unwrap();
+        }
+        for index in 0..60 {
+            file.queue_audio_frame(test_audio_frame(index * 1024));
+        }
+        file.finish().unwrap();
+    }
+
     /// Encodes a small mp4 whose frames are stamped with the given
     /// timestamps, mirroring how recordings reach disk.
     fn encode_test_mp4(dir: &std::path::Path, timestamps: &[Duration]) -> std::path::PathBuf {
@@ -2472,6 +2584,30 @@ mod tests {
             assert_eq!(
                 super::header_video_fps(path),
                 Some((rate.numerator() as f64 / rate.denominator() as f64).round() as u32),
+                "{path:?}"
+            );
+        }
+
+        let mic = dir.path().join("mic.m4a");
+        encode_test_m4a(&mic, 90);
+        let av = dir.path().join("av.mp4");
+        encode_test_av_mp4(&av);
+        let late_video = dir.path().join("late-video.mp4");
+        remux_with_delayed_stream(&av, &late_video, 0, 700_000);
+        let late_audio = dir.path().join("late-audio.mp4");
+        remux_with_delayed_stream(&av, &late_audio, 1, 700_000);
+
+        for path in [&mic, &av, &late_video, &late_audio] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let starts: Vec<_> = full.streams().map(|stream| stream.start_time()).collect();
+            assert_eq!(
+                starts.windows(2).all(|pair| pair[0] == pair[1]),
+                path != &late_video && path != &late_audio,
+                "{path:?} {starts:?}"
+            );
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
                 "{path:?}"
             );
         }
