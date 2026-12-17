@@ -469,6 +469,13 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
     cx.try_global::<StackGlobal>().map(|global| global.0.clone())
 }
 
+/// The captures the open cards stand for.
+pub(crate) fn captures(cx: &App) -> Vec<PathBuf> {
+    existing_model(cx)
+        .map(|model| model.read(cx).cards.iter().map(|card| card.png.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// A screenshot was written. Shows its card and runs the after-capture save
 /// and upload the settings ask for. Copy and the editor are handled by the
 /// caller, which already owns those.
