@@ -20,6 +20,8 @@ import {
 } from "../../loom-importer/job";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
+const LOOM_ID = "006c0b2f77f9465fb8b020d1031652d1";
+const LOOM_RESOURCE = `id/${LOOM_ID}/rev/${LOOM_ID}/resource/hls`;
 
 function ffmpeg(args: string[], cwd: string) {
 	const result = spawnSync({
@@ -338,6 +340,71 @@ describe("runLoomImport", () => {
 		);
 		await cp(audioOnly, join(root, "hls-audio-gap"), { recursive: true });
 		await rm(join(root, "hls-audio-gap", "audio-001.ts"));
+		const lostSource = join(root, "loom-lost-source");
+		await mkdir(lostSource);
+		for (const [name, args] of [
+			[
+				"video-bitrate4000",
+				["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-an"],
+			],
+			[
+				"video-bitrate2000",
+				["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=30", "-an"],
+			],
+			[
+				"audio",
+				["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-vn"],
+			],
+		] as const) {
+			ffmpeg(
+				[
+					...args,
+					"-t",
+					"10",
+					...(name === "audio"
+						? ["-c:a", "aac"]
+						: ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30"]),
+					"-f",
+					"hls",
+					"-hls_time",
+					"4",
+					"-hls_playlist_type",
+					"vod",
+					"-hls_segment_filename",
+					`${LOOM_ID}-${name}-%d.ts`,
+					`${name}.m3u8`,
+				],
+				lostSource,
+			);
+		}
+		const lostHls = join(root, "loom-lost", LOOM_RESOURCE);
+		await mkdir(lostHls, { recursive: true });
+		for (const entry of await readdir(lostSource))
+			if (entry.endsWith(".ts"))
+				await cp(join(lostSource, entry), join(lostHls, entry));
+		await writeFile(
+			join(lostHls, "playlist.m3u8"),
+			[
+				"#EXTM3U",
+				"#EXT-X-VERSION:3",
+				"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=160x120",
+				"mediaplaylist-video-bitrate2000.m3u8",
+				"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=320x240",
+				"mediaplaylist-video-bitrate4000.m3u8",
+			].join("\n"),
+		);
+		for (const [copy, removed] of [
+			["loom-lost-hole", `${LOOM_ID}-video-bitrate4000-1.ts`],
+			["loom-lost-audio", `${LOOM_ID}-audio-1.ts`],
+			["loom-lost-audio-hole", `${LOOM_ID}-audio-1.ts`],
+		] as const) {
+			const target = join(root, copy, LOOM_RESOURCE);
+			await cp(lostHls, target, { recursive: true });
+			await rm(join(target, removed));
+		}
+		await rm(
+			join(root, "loom-lost-audio", LOOM_RESOURCE, `${LOOM_ID}-audio-2.ts`),
+		);
 		ffmpeg(
 			[
 				"-f",
@@ -768,6 +835,40 @@ describe("runLoomImport", () => {
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toBe("HLS playlist has no media segments");
 	}, 60_000);
+
+	test("rebuilds Loom playlists that are gone from the segments still stored", async () => {
+		const job = await run(
+			request(
+				"loom-lost",
+				`${base}/media/loom-lost/${LOOM_RESOURCE}/playlist.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 320,
+			height: 240,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+	});
+
+	test("keeps the playlist error when rebuilt Loom segments have a hole", async () => {
+		for (const copy of [
+			"loom-lost-hole",
+			"loom-lost-audio",
+			"loom-lost-audio-hole",
+		]) {
+			const job = await run(
+				request(
+					copy,
+					`${base}/media/${copy}/${LOOM_RESOURCE}/playlist.m3u8?${SIGNATURE}`,
+				),
+			);
+			expect(job?.phase).toBe("error");
+			expect(job?.error).toContain("Failed to fetch HLS playlist: 404");
+		}
+	});
 
 	test("re-encodes AAC audio that cannot be stream copied", async () => {
 		const job = await run(

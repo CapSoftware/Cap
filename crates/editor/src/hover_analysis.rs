@@ -46,6 +46,13 @@ pub fn needs_analysis(display: &Path) -> bool {
     display_bytes(display).is_some() && cached_changes(display).is_none()
 }
 
+pub(crate) fn has_pointer_position(cursor: &CursorEvents) -> bool {
+    cursor
+        .moves
+        .iter()
+        .any(|m| !m.is_visibility_break() && m.x.is_finite() && m.y.is_finite())
+}
+
 fn write_cache(display: &Path, changes_ms: &[f64]) -> Result<(), String> {
     let path = cache_path(display).ok_or("display video has no folder")?;
     let cache = HoverCache {
@@ -79,6 +86,15 @@ pub fn analyze(
     should_pause: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Option<Vec<f64>>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    if !has_pointer_position(cursor) && display_bytes(display).is_some() {
+        // A missing cursor file can be temporary. The cache key only covers the video.
+        progress(1.0);
+        return Ok(Some(Vec::new()));
+    }
+
     #[cfg(test)]
     OPENED_FOR_TEST
         .lock()
@@ -638,25 +654,89 @@ mod tests {
         detector.finish()
     }
 
+    fn positions(events: &[(f64, f64, f64)]) -> CursorEvents {
+        CursorEvents {
+            moves: events
+                .iter()
+                .map(|&(time_ms, x, y)| cap_project::CursorMoveEvent {
+                    time_ms,
+                    x,
+                    y,
+                    cursor_id: "primary".into(),
+                    active_modifiers: vec![],
+                })
+                .collect(),
+            clicks: vec![],
+        }
+    }
+
+    #[test]
+    fn no_pointer_positions_finishes_without_opening_or_caching_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let display = directory.path().join("display.mp4");
+        std::fs::write(&display, []).unwrap();
+        for cursor in [
+            CursorEvents::default(),
+            clicks(&[(0, true, 10.0), (0, false, 20.0)]),
+            positions(&[(0.0, -1.0, -1.0), (100.0, -1.0, -1.0)]),
+        ] {
+            let mut progress = Vec::new();
+            let result = analyze(
+                &display,
+                &cursor,
+                0.0,
+                &AtomicBool::new(false),
+                &|| panic!("nothing to pause"),
+                &mut |p| progress.push(p),
+            );
+            assert_eq!(result, Ok(Some(Vec::new())));
+            assert_eq!(progress, [1.0]);
+        }
+        assert!(!directory.path().join(CACHE_FILE).exists());
+        assert!(!OPENED_FOR_TEST.lock().unwrap().contains(&display));
+    }
+
+    #[test]
+    fn cancellation_takes_precedence_over_empty_analysis() {
+        let result = analyze(
+            Path::new("missing.mp4"),
+            &CursorEvents::default(),
+            0.0,
+            &AtomicBool::new(true),
+            &|| false,
+            &mut |_| panic!("cancelled"),
+        );
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn stationary_and_reentering_pointers_still_need_analysis() {
+        assert!(has_pointer_position(&positions(&[(0.0, 0.5, 0.5)])));
+        assert!(has_pointer_position(&positions(&[
+            (0.0, -1.0, -1.0),
+            (100.0, 0.5, 0.5),
+        ])));
+        let crossing = positions(&[(0.0, -0.5, 0.5), (40.0, 1.5, 0.5)]);
+        assert!(has_pointer_position(&crossing));
+        assert_eq!(
+            PointerTrack::new(&crossing).position(20.0),
+            Some((0.5, 0.5))
+        );
+    }
+
+    #[test]
+    fn invalid_pointer_positions_do_not_start_analysis() {
+        let invalid = positions(&[(0.0, f64::NAN, 0.5), (100.0, 0.5, f64::INFINITY)]);
+        assert!(!has_pointer_position(&invalid));
+    }
+
     #[test]
     fn cursor_visibility_break_excludes_hover_probes_until_reentry() {
-        let track = PointerTrack::new(&CursorEvents {
-            moves: [
-                (995.0, 0.999, 0.8),
-                (1000.0, -1.0, -1.0),
-                (1010.0, 0.1, 0.2),
-            ]
-            .into_iter()
-            .map(|(time_ms, x, y)| cap_project::CursorMoveEvent {
-                time_ms,
-                x,
-                y,
-                cursor_id: "primary".into(),
-                active_modifiers: vec![],
-            })
-            .collect(),
-            clicks: vec![],
-        });
+        let track = PointerTrack::new(&positions(&[
+            (995.0, 0.999, 0.8),
+            (1000.0, -1.0, -1.0),
+            (1010.0, 0.1, 0.2),
+        ]));
         assert_eq!(track.position(999.0), Some((0.999, 0.8)));
         assert_eq!(track.position(1000.0), None);
         assert_eq!(track.position(1009.0), None);
