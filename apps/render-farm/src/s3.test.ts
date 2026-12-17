@@ -141,14 +141,13 @@ describe("S3 signing", () => {
 	}
 
 	test("copy sources use the same escaping while retaining key separators", async () => {
-		let capturedPathname: string | undefined;
-		let capturedCopySource: string | null = null;
+		const captured: { pathname?: string; copySource?: string | null } = {};
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
 			fetch(req) {
-				capturedPathname = new URL(req.url).pathname;
-				capturedCopySource = req.headers.get("x-amz-copy-source");
+				captured.pathname = new URL(req.url).pathname;
+				captured.copySource = req.headers.get("x-amz-copy-source");
 				return new Response(
 					"<CopyPartResult><ETag>&quot;copied&quot;</ETag></CopyPartResult>",
 				);
@@ -166,8 +165,8 @@ describe("S3 signing", () => {
 					key: "recordings/it's (final)!*.mp4",
 				}),
 			).toBe('"copied"');
-			expect(capturedPathname).toBe("/media/out/export.mp4");
-			expect(capturedCopySource).toBe(
+			expect(captured.pathname).toBe("/media/out/export.mp4");
+			expect(captured.copySource).toBe(
 				"/source-bucket/recordings/it%27s%20%28final%29%21%2A.mp4",
 			);
 		} finally {
