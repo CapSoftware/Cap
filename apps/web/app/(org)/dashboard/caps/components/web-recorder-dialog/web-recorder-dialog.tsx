@@ -609,7 +609,6 @@ export const WebRecorderDialog = ({
 					phase={phase}
 					durationMs={recordingTimerDisplayMs}
 					timerCountsDown={isFreePlan}
-					nearTimeLimit={offerCountdownUpgrade}
 					hasAudioTrack={hasAudioTrack}
 					chunkUploads={chunkUploads}
 					errorDownload={errorDownload}

@@ -60,7 +60,6 @@ interface InProgressRecordingBarProps {
 	shareUrl?: string | null;
 	onUpgrade?: () => void;
 	timerCountsDown?: boolean;
-	nearTimeLimit?: boolean;
 }
 
 const DRAG_PADDING = 12;
@@ -81,7 +80,6 @@ export const InProgressRecordingBar = ({
 	shareUrl,
 	onUpgrade,
 	timerCountsDown = false,
-	nearTimeLimit = false,
 }: InProgressRecordingBarProps) => {
 	const [mounted, setMounted] = useState(false);
 	const [position, setPosition] = useState({ x: 0, y: 24 });
@@ -335,12 +333,7 @@ export const InProgressRecordingBar = ({
 							className="py-[0.25rem] px-[0.5rem] text-red-300 gap-[0.35rem] flex flex-row items-center rounded-lg transition-opacity disabled:opacity-60"
 						>
 							<StopCircle className="size-5" />
-							<span
-								className={clsx(
-									"font-[500] text-[0.875rem] tabular-nums",
-									showTimer && nearTimeLimit && "text-amber-11",
-								)}
-							>
+							<span className="font-[500] text-[0.875rem] tabular-nums">
 								{statusText}
 							</span>
 						</button>
