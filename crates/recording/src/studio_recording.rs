@@ -815,7 +815,10 @@ impl Actor {
         let source = segments_dir.join(format!("segment-{index}"));
         if source.exists() {
             let target_dir = segments_dir.with_file_name("empty-segments");
-            let target = target_dir.join(format!("segment-{index}-{}", self.empty_segments));
+            let target = (self.empty_segments..)
+                .map(|n| target_dir.join(format!("segment-{index}-{n}")))
+                .find(|path| !path.exists())
+                .context("No name for the empty segment")?;
             std::fs::create_dir_all(&target_dir)
                 .and_then(|()| std::fs::rename(&source, &target))
                 .with_context(|| {
