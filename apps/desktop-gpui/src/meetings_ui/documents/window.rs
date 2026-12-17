@@ -1003,10 +1003,7 @@ impl Render for DocumentsWindow {
             });
         }
         let palette = self.palette;
-        let radius = self
-            .theme
-            .settings_window_radius()
-            .min(style::MATERIAL_RADIUS as f32);
+        let radius = shell_radius(&self.theme);
         let narrow =
             too_narrow_for_sidebar(f32::from(window.viewport_size().width), self.naming_folder);
         if narrow != self.narrow {
@@ -1161,6 +1158,18 @@ impl Render for DocumentsWindow {
     }
 }
 
+/// Windows keeps its native frame, so DWM supplies the outer corners; a
+/// rounded shell there drew its own curve inside them at the top.
+fn shell_radius(theme: &Theme) -> f32 {
+    if cfg!(target_os = "windows") {
+        0.
+    } else {
+        theme
+            .settings_window_radius()
+            .min(style::MATERIAL_RADIUS as f32)
+    }
+}
+
 #[cfg(debug_assertions)]
 impl DocumentsWindow {
     pub fn debug_toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1181,6 +1190,12 @@ mod tests {
                 .filter(|w| w.downcast::<super::DocumentsWindow>().is_some())
                 .count()
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_shell_leaves_the_corners_to_windows() {
+        assert_eq!(super::shell_radius(&crate::theme::Theme::light()), 0.);
     }
 
     /// Opening the notes window while it is open raises that window. It

@@ -209,12 +209,16 @@ seconds_3 = "3 सेकंड"
 seconds_5 = "5 सेकंड"
 
 [settings.general.recording.confirm_without_mic]
-description = "जब कोई माइक्रोफ़ोन चुना न हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
+description = "जब आपने माइक्रोफ़ोन का विकल्प न चुना हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
 label = "बिना माइक्रोफ़ोन रिकॉर्ड करने से पहले पुष्टि करें"
 
 [settings.general.recording.studio_sound]
 description = "माइक्रोफ़ोन ऑडियो को अपने-आप साफ़ करें। आप एडिटर में किसी भी रिकॉर्डिंग के लिए इसे बंद कर सकते हैं।"
 label = "नई रिकॉर्डिंग में Studio Sound"
+
+[settings.general.recording.stereo_mic]
+description = "Loopback या मिक्सर जैसे स्टीरियो स्रोत के दोनों चैनल रखें। सामान्य माइक्रोफ़ोन के लिए इसे बंद रखें।"
+label = "माइक्रोफ़ोन को स्टीरियो में रिकॉर्ड करें"
 
 [settings.general.recording.main_window_start]
 description = "रिकॉर्डिंग शुरू होने पर मुख्य विंडो के साथ क्या होता है।"
@@ -1324,6 +1328,7 @@ personal = "पर्सनल"
 cancel = "रिकॉर्डिंग रद्द करें"
 paused_notice = "रिकॉर्डिंग रुकी हुई है। फिर से शुरू करने से पहले Cap छिप जाएगा।"
 resume = "फिर से शुरू करें"
+saving = "सहेजा जा रहा है... {percent}%"
 starting = "शुरू हो रहा है..."
 starts_in = "रिकॉर्डिंग {remaining} सेकंड में शुरू होगी"
 stop = "रिकॉर्डिंग रोकें"
@@ -1455,6 +1460,7 @@ paused = "पॉज़"
 pausing = "पॉज़…"
 resuming = "फिर शुरू…"
 saving = "सहेज रहा…"
+saving_percent = "{percent}%"
 starting = "शुरू हो रहा"
 
 [controls.disconnected]
@@ -3381,6 +3387,7 @@ draw = "ड्रॉ"
 add_shot = "शॉट जोड़ें"
 add_shot_with_look = "शॉट जोड़ें · {look} · {seconds} सेकंड"
 paused = "रुका हुआ"
+saving = "सहेज रहा… {percent}%"
 title = "टाइमलाइन"
 
 [editor.timeline.empty]
@@ -4423,6 +4430,7 @@ replace = "बदलें"
 [documents.toast]
 moved_line = "{name} को दी गई"
 renamed = "नाम बदलकर {name} किया गया"
+merged = "{name} के साथ मिलाया गया"
 copied = "कॉपी हो गया"
 nothing_to_copy = "अभी कॉपी करने को कुछ नहीं है"
 exported = "एक्सपोर्ट हो गया"

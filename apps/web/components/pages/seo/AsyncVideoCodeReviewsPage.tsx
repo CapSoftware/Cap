@@ -281,6 +281,7 @@ export const asyncVideoCodeReviewsContent: SeoPageContent = {
 		title: "Start Doing Code Reviews with Async Video",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Pricing",
+		secondaryButtonHref: "/pricing",
 	},
 };
 
