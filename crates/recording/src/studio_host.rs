@@ -152,8 +152,11 @@ impl Peer {
     fn send(&mut self, value: &impl Serialize) -> Result<()> {
         let data = serde_json::to_vec(value)?;
         ensure!(data.len() <= MAX_MESSAGE, "Recording message too long");
-        self.stream.write_all(&(data.len() as u32).to_be_bytes())?;
-        self.stream.write_all(&data)?;
+        // One write, so a reader that times out never stops inside a message.
+        let mut message = Vec::with_capacity(4 + data.len());
+        message.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        message.extend_from_slice(&data);
+        self.stream.write_all(&message)?;
         Ok(())
     }
 
@@ -166,6 +169,16 @@ impl Peer {
         self.stream.read_exact(&mut data)?;
         Ok(serde_json::from_slice(&data)?)
     }
+}
+
+/// A read that hit the socket timeout, not a closed connection.
+fn timed_out(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        )
+    })
 }
 
 fn exited(pid: i32) -> bool {
@@ -284,7 +297,18 @@ pub fn serve<C: Capture>(
         {
             break;
         }
-        while let Ok(request) = peer.read::<Request>() {
+        loop {
+            let request = match peer.read::<Request>() {
+                Ok(request) => request,
+                // The app is alive but has not written for a while (a busy
+                // or stopped main thread): keep recording. Only an app that
+                // is gone, or a closed connection, ends the take.
+                Err(error) if armed && timed_out(&error) && !peer.controller_exited() => {
+                    tracing::warn!("Recording controls quiet; the app is alive, still recording");
+                    continue;
+                }
+                Err(_) => break,
+            };
             if let Request::Finish { discard } = request {
                 let result = capture.finish(discard);
                 let reply = result
@@ -333,21 +357,46 @@ struct Connection {
     armed: bool,
     position: Position,
     last_status: Instant,
+    /// The host has been armed: from then on it hears from the app at least
+    /// every `HEARTBEAT`, paused or not.
+    heartbeats: bool,
     host_pid: Arc<AtomicI32>,
     stopping: Arc<AtomicBool>,
     pause_requested: Arc<AtomicBool>,
 }
 
 impl Connection {
+    /// The next request for the host. With none for a heartbeat interval
+    /// once the take is armed, a Check, so the host hears from the app even
+    /// while its main thread is busy.
     fn next(&mut self) -> Option<Message> {
+        let check = Message {
+            request: Request::Check,
+            reply: None,
+        };
+        let heartbeat = self.heartbeats && !self.stopping.load(Ordering::Acquire);
         let rx = &self.requests;
         let Some(exit) = self.peer.exit.as_ref().filter(|_| self.can_continue()) else {
-            return rx.recv().ok();
+            if !heartbeat {
+                return rx.recv().ok();
+            }
+            return match rx.recv_timeout(HEARTBEAT) {
+                Ok(message) => Some(message),
+                Err(flume::RecvTimeoutError::Timeout) => Some(check),
+                Err(flume::RecvTimeoutError::Disconnected) => None,
+            };
         };
-        let event = flume::Selector::new()
+        let selector = flume::Selector::new()
             .recv(rx, |message| Ok(message.ok()))
-            .recv(exit, |status| Err(status.unwrap_or(false)))
-            .wait();
+            .recv(exit, |status| Err(status.unwrap_or(false)));
+        let event = if heartbeat {
+            match selector.wait_timeout(HEARTBEAT) {
+                Ok(event) => event,
+                Err(_) => return Some(check),
+            }
+        } else {
+            selector.wait()
+        };
         match event {
             Ok(message) => message,
             Err(signaled) => {
@@ -383,6 +432,7 @@ impl Connection {
             self.last_status = Instant::now();
             if matches!(request, Request::Arm) {
                 self.armed = true;
+                self.heartbeats = true;
             }
         } else if matches!(request, Request::Pause(_)) {
             self.armed = false;
@@ -501,6 +551,7 @@ impl Controller {
             armed,
             position,
             last_status: Instant::now(),
+            heartbeats: armed,
             host_pid: host_pid.clone(),
             stopping: stopping.clone(),
             pause_requested: pause_requested.clone(),
@@ -747,6 +798,7 @@ mod tests {
             armed: false,
             position: Position::default(),
             last_status: Instant::now(),
+            heartbeats: false,
             host_pid: Arc::default(),
             stopping: Arc::default(),
             pause_requested: Arc::default(),
