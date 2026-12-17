@@ -10,7 +10,12 @@ const mockDb = {
 
 const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), update: vi.fn(), cancel: vi.fn() },
-	invoices: { list: vi.fn(), voidInvoice: vi.fn(), retrieve: vi.fn() },
+	invoices: {
+		list: vi.fn(),
+		update: vi.fn(),
+		voidInvoice: vi.fn(),
+		retrieve: vi.fn(),
+	},
 };
 
 vi.mock("@cap/database", () => ({ db: () => mockDb }));
@@ -73,6 +78,11 @@ function subscription(overrides: Record<string, unknown> = {}) {
 	};
 }
 
+const MARKED = {
+	id: "in_open_renewal",
+	metadata: { cap_void_on_cancel: "true" },
+};
+
 function setup(sub = subscription()) {
 	mockGetCurrentUser.mockResolvedValue({ id: "user_1" });
 	mockDb.select.mockReturnValue(mockDb);
@@ -86,9 +96,10 @@ function setup(sub = subscription()) {
 		...sub,
 		status: "canceled",
 	});
-	mockStripe.invoices.list.mockResolvedValue({
-		data: [{ id: "in_open_renewal" }],
-	});
+	// Stripe returns the invoice with the marker once it has been set.
+	mockStripe.invoices.list
+		.mockResolvedValueOnce({ data: [{ id: "in_open_renewal", metadata: {} }] })
+		.mockResolvedValue({ data: [MARKED] });
 	mockStripe.invoices.retrieve.mockResolvedValue({
 		id: "in_open_renewal",
 		status: "open",
@@ -113,16 +124,18 @@ describe("cancelSubscription", () => {
 		});
 
 		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
-		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
-			metadata: { cap_void_open_invoices: "true" },
+		// The plan itself is never updated, so no subscription.updated event
+		// with the old past_due status can land after the deleted one.
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.update).toHaveBeenCalledWith("in_open_renewal", {
+			metadata: { cap_void_on_cancel: "true" },
 		});
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith("sub_1", {
 			cancellation_details: { feedback: "unused", comment: "done" },
 			invoice_now: false,
 			prorate: false,
 		});
-		const [flaggedAt] =
-			mockStripe.subscriptions.update.mock.invocationCallOrder;
+		const [flaggedAt] = mockStripe.invoices.update.mock.invocationCallOrder;
 		const [canceledAt] =
 			mockStripe.subscriptions.cancel.mock.invocationCallOrder;
 		expect(flaggedAt).toBeLessThan(canceledAt ?? 0);
@@ -164,9 +177,7 @@ describe("cancelSubscription", () => {
 			endedNow: true,
 			invoiceVoided: false,
 		});
-		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
-			metadata: { cap_void_open_invoices: "true" },
-		});
+		expect(mockStripe.invoices.update).toHaveBeenCalledTimes(1);
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
 		errorSpy.mockRestore();
 	});
@@ -189,9 +200,9 @@ describe("cancelSubscription", () => {
 		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
 	});
 
-	it("does not cancel when the void flag cannot be saved", async () => {
+	it("does not cancel when the void marker cannot be saved", async () => {
 		setup(subscription({ status: "past_due" }));
-		mockStripe.subscriptions.update.mockRejectedValueOnce(new Error("down"));
+		mockStripe.invoices.update.mockRejectedValueOnce(new Error("down"));
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { cancelSubscription } = await import(
 			"@/actions/billing/cancel-flow"
@@ -209,10 +220,10 @@ describe("cancelSubscription", () => {
 		setup(
 			subscription({
 				status: "canceled",
-				metadata: { cap_void_open_invoices: "true" },
 				cancellation_details: { reason: "cancellation_requested" },
 			}),
 		);
+		mockStripe.invoices.list.mockReset().mockResolvedValue({ data: [MARKED] });
 		const { cancelSubscription } = await import(
 			"@/actions/billing/cancel-flow"
 		);
@@ -227,13 +238,9 @@ describe("cancelSubscription", () => {
 		);
 	});
 
-	it("does not flag a plan again on a retry", async () => {
-		setup(
-			subscription({
-				status: "past_due",
-				metadata: { cap_void_open_invoices: "true" },
-			}),
-		);
+	it("does not mark an invoice again on a retry", async () => {
+		setup(subscription({ status: "past_due" }));
+		mockStripe.invoices.list.mockReset().mockResolvedValue({ data: [MARKED] });
 		const { cancelSubscription } = await import(
 			"@/actions/billing/cancel-flow"
 		);
@@ -241,8 +248,32 @@ describe("cancelSubscription", () => {
 		const result = await cancelSubscription({ reason: "unused" });
 
 		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+		expect(mockStripe.invoices.update).not.toHaveBeenCalled();
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not void an open invoice it did not mark", async () => {
+		setup(
+			subscription({
+				status: "canceled",
+				cancellation_details: { reason: "cancellation_requested" },
+			}),
+		);
+		mockStripe.invoices.list
+			.mockReset()
+			.mockResolvedValue({ data: [{ id: "in_other", metadata: {} }] });
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result.ok).toBe(false);
+		expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+		errorSpy.mockRestore();
 	});
 
 	it("leaves invoices alone on a plan that ended outside the cancel flow", async () => {

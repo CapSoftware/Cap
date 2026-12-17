@@ -647,14 +647,14 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 	});
 
 	describe("a subscription the cancel flow ended", () => {
-		const ended = (
-			metadata: Record<string, string>,
-			reason = "cancellation_requested",
-		) => ({
+		const ended = (reason = "cancellation_requested") => ({
 			...fakeSubscription("sub_own", "cus_own", 1, "canceled"),
-			metadata,
 			cancellation_details: { reason },
 		});
+		const marked = {
+			id: "in_renewal",
+			metadata: { cap_void_on_cancel: "true" },
+		};
 
 		beforeEach(() => {
 			state.users = [
@@ -672,17 +672,15 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 				email: "owner@example.com",
 				metadata: { userId: "user-own" },
 			});
-			mockStripe.invoices.list.mockResolvedValue({
-				data: [{ id: "in_renewal" }],
-			});
+			mockStripe.invoices.list.mockResolvedValue({ data: [marked] });
 			mockStripe.invoices.retrieve.mockResolvedValue({
 				id: "in_renewal",
 				status: "open",
 			});
 		});
 
-		it("voids its open renewal and ends Pro", async () => {
-			const canceled = ended({ cap_void_open_invoices: "true" });
+		it("voids its marked open renewal and ends Pro", async () => {
+			const canceled = ended();
 			stripeSubscriptions([canceled]);
 			mockStripe.webhooks.constructEvent.mockReturnValue(
 				subscriptionEvent("customer.subscription.deleted", canceled),
@@ -703,7 +701,7 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		});
 
 		it("asks Stripe to redeliver when the void fails", async () => {
-			const canceled = ended({ cap_void_open_invoices: "true" });
+			const canceled = ended();
 			stripeSubscriptions([canceled]);
 			mockStripe.invoices.voidInvoice.mockRejectedValueOnce(new Error("down"));
 			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -725,7 +723,7 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		});
 
 		it("accepts a renewal the cancel flow already voided", async () => {
-			const canceled = ended({ cap_void_open_invoices: "true" });
+			const canceled = ended();
 			stripeSubscriptions([canceled]);
 			mockStripe.invoices.voidInvoice.mockRejectedValueOnce(
 				new Error("not open"),
@@ -741,22 +739,68 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			expect((await POST(request())).status).toBe(200);
 		});
 
-		it.each([
-			["has no flag", ended({})],
-			[
-				"was ended by failed payments",
-				ended({ cap_void_open_invoices: "true" }, "payment_failed"),
-			],
-		])("leaves invoices alone when the subscription %s", async (_, sub) => {
-			stripeSubscriptions([sub]);
+		it("leaves an open invoice without the marker alone", async () => {
+			const canceled = ended();
+			stripeSubscriptions([canceled]);
+			mockStripe.invoices.list.mockResolvedValue({
+				data: [{ id: "in_other", metadata: {} }],
+			});
 			mockStripe.webhooks.constructEvent.mockReturnValue(
-				subscriptionEvent("customer.subscription.deleted", sub),
+				subscriptionEvent("customer.subscription.deleted", canceled),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+		});
+
+		it("leaves invoices alone when failed payments ended the plan", async () => {
+			const canceled = ended("payment_failed");
+			stripeSubscriptions([canceled]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", canceled),
 			);
 
 			expect((await POST(request())).status).toBe(200);
 			expect(mockStripe.invoices.list).not.toHaveBeenCalled();
 			expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
 			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+		});
+
+		it("stays canceled when the marker's invoice.updated lands after the deleted event", async () => {
+			const canceled = ended();
+			stripeSubscriptions([canceled]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", canceled),
+			);
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+			const writes = state.updates.length;
+
+			mockStripe.webhooks.constructEvent.mockReturnValue({
+				type: "invoice.updated",
+				data: {
+					object: {
+						id: "in_renewal",
+						status: "open",
+						customer: "cus_own",
+						subscription: "sub_own",
+						metadata: { cap_void_on_cancel: "true" },
+					},
+				},
+			});
+			// The route does not handle invoice.updated, so it writes nothing.
+			await POST(request());
+
+			expect(state.updates).toHaveLength(writes);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
 				stripeSubscriptionStatus: "canceled",
 			});
 		});

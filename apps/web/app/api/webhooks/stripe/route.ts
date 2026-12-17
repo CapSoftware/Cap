@@ -30,8 +30,8 @@ import {
 	isSignedBaaSubscription,
 } from "@/lib/baa/billing";
 import {
-	voidOpenInvoices,
-	voidsOpenInvoicesOnEnd,
+	endedByCancelRequest,
+	voidMarkedOpenInvoices,
 } from "@/lib/billing/void-open-invoices";
 import {
 	CAP_FRIDAY_METADATA,
@@ -1155,8 +1155,8 @@ export const POST = async (req: Request) => {
 				const subscription = event.data.object as Stripe.Subscription;
 
 				// Throws on failure so Stripe redelivers the event.
-				if (voidsOpenInvoicesOnEnd(subscription)) {
-					await voidOpenInvoices(subscription.id);
+				if (endedByCancelRequest(subscription)) {
+					await voidMarkedOpenInvoices(subscription.id);
 				}
 
 				if (isSignedBaaSubscription(subscription)) {

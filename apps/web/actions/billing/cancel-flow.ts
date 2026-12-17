@@ -23,9 +23,9 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import type Stripe from "stripe";
 import {
-	VOID_OPEN_INVOICES_METADATA,
-	voidOpenInvoices,
-	voidsOpenInvoicesOnEnd,
+	endedByCancelRequest,
+	markOpenInvoicesForVoid,
+	voidMarkedOpenInvoices,
 } from "@/lib/billing/void-open-invoices";
 import {
 	CANCEL_COMMENT_MAX_LENGTH,
@@ -638,36 +638,38 @@ export async function cancelSubscription(input: {
 			...(comment ? { comment } : {}),
 		};
 
-		if (
-			cancelsImmediately(subscription) ||
-			(subscription.status === "canceled" &&
-				voidsOpenInvoicesOnEnd(subscription))
-		) {
-			if (subscription.status !== "canceled") {
-				if (subscription.metadata?.[VOID_OPEN_INVOICES_METADATA] !== "true") {
-					await stripe().subscriptions.update(subscription.id, {
-						metadata: { [VOID_OPEN_INVOICES_METADATA]: "true" },
-					});
-				}
-				await stripe().subscriptions.cancel(subscription.id, {
-					cancellation_details: cancellationDetails,
-					invoice_now: false,
-					prorate: false,
+		// Resolves to how many marked invoices were voided, or null on failure.
+		const voidMarked = () =>
+			voidMarkedOpenInvoices(subscription.id).catch((error) => {
+				console.error("[cancel-flow] Could not void open invoices", {
+					userId: owned.user.id,
+					subscriptionId: subscription.id,
+					error: error instanceof Error ? error.message : String(error),
 				});
-			}
-			const invoiceVoided = await voidOpenInvoices(subscription.id).then(
-				() => true,
-				(error) => {
-					console.error("[cancel-flow] Could not void open invoices", {
-						userId: owned.user.id,
-						subscriptionId: subscription.id,
-						error: error instanceof Error ? error.message : String(error),
-					});
-					return false;
-				},
-			);
+				return null;
+			});
+		const endedNow = (voided: number | null): CancelResult => {
 			revalidatePath("/dashboard", "layout");
-			return { ok: true, endedNow: true, invoiceVoided };
+			return { ok: true, endedNow: true, invoiceVoided: voided !== null };
+		};
+
+		if (cancelsImmediately(subscription)) {
+			await markOpenInvoicesForVoid(subscription.id);
+			await stripe().subscriptions.cancel(subscription.id, {
+				cancellation_details: cancellationDetails,
+				invoice_now: false,
+				prorate: false,
+			});
+			return endedNow(await voidMarked());
+		}
+
+		// A retry after the plan ended but its renewal could not be voided.
+		if (
+			subscription.status === "canceled" &&
+			endedByCancelRequest(subscription)
+		) {
+			const voided = await voidMarked();
+			if (voided !== 0) return endedNow(voided);
 		}
 
 		if (subscription.cancel_at_period_end) return { ok: true, endedNow: false };
