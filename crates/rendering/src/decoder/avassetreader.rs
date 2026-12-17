@@ -840,7 +840,14 @@ impl AVAssetReaderDecoder {
                         let frame = super::request_frame(requested_time, fps);
                         if on_screen {
                             on_screen_request = Some((frame, requested_time));
-                            next_on_screen = None;
+                            next_on_screen =
+                                super::request_next_frame(requested_time, fps).filter(|next| {
+                                    cache.get(next).is_some_and(|cached| {
+                                        cached.data().frame.presentation_secs().is_some_and(
+                                            |secs| super::presented_by(secs, requested_time, fps),
+                                        )
+                                    })
+                                });
                         }
                         if !sender.is_closed() {
                             pending_requests.push(PendingRequest {
@@ -867,7 +874,16 @@ impl AVAssetReaderDecoder {
                             let frame = super::request_frame(requested_time, fps);
                             if on_screen {
                                 on_screen_request = Some((frame, requested_time));
-                                next_on_screen = None;
+                                next_on_screen = super::request_next_frame(requested_time, fps)
+                                    .filter(|next| {
+                                        cache.get(next).is_some_and(|cached| {
+                                            cached.data().frame.presentation_secs().is_some_and(
+                                                |secs| {
+                                                    super::presented_by(secs, requested_time, fps)
+                                                },
+                                            )
+                                        })
+                                    });
                             }
                             if !sender.is_closed() {
                                 pending_requests.push(PendingRequest {

@@ -1493,7 +1493,10 @@ fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
             fps: 30,
             max_fallback_distance: 2,
             script: script(early),
-            requests: std::iter::once(request(on_screen, true))
+            // The second paused read is a re-render (a slider drag) that the
+            // cache answers without decoding.
+            requests: [request(on_screen, true), request(on_screen, true)]
+                .into_iter()
                 .chain((42..=200).map(|frame| request(frame as f32, false)))
                 .chain(std::iter::once(request(on_screen, true)))
                 .collect(),
