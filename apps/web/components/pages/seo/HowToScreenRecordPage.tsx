@@ -29,7 +29,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record on Windows 10 and 11 with Audio",
 			description:
-				"To screen record with audio on Windows 10 and Windows 11, use Cap Desktop. It records your microphone for narration and your PC's system audio for sounds from applications, along with your screen. Read more about Cap's <a href='/screen-recorder-windows'>screen recorder for Windows</a>.",
+				"To screen record with audio on Windows 10 and Windows 11, use Cap Desktop. It records your microphone for narration and your PC's system audio for sounds from applications, along with your screen. To keep a copy of a work call, follow our guide to <a href='/blog/how-to-record-a-teams-meeting'>recording a Teams meeting</a>. Read more about Cap's <a href='/screen-recorder-windows'>screen recorder for Windows</a>.",
 		},
 		{
 			title: "How to Screen Record in Your Browser",
