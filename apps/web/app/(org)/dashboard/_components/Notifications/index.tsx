@@ -54,11 +54,58 @@ const EMPTY_COPY: Record<FilterType, string> = {
 
 const EASE = [0.23, 1, 0.32, 1] as const;
 
+type NotificationTimeBucket = "Today" | "Yesterday" | "This week" | "Earlier";
+
+const TIME_BUCKET_ORDER: readonly NotificationTimeBucket[] = [
+	"Today",
+	"Yesterday",
+	"This week",
+	"Earlier",
+];
+
+function getTimeBucket(
+	createdAt: Date | string | undefined,
+	now: Date,
+): NotificationTimeBucket {
+	if (!createdAt) return "Earlier";
+	const date = createdAt instanceof Date ? createdAt : new Date(createdAt);
+	if (!Number.isFinite(date.getTime())) return "Earlier";
+	const startOfToday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate(),
+	).getTime();
+	const time = date.getTime();
+	if (time >= startOfToday) return "Today";
+	const dayMs = 24 * 60 * 60 * 1000;
+	if (time >= startOfToday - dayMs) return "Yesterday";
+	if (time >= startOfToday - 7 * dayMs) return "This week";
+	return "Earlier";
+}
+
+function groupNotificationsByTime(
+	items: readonly NotificationWithVideo[],
+	now = new Date(),
+): { label: NotificationTimeBucket; items: NotificationWithVideo[] }[] {
+	const grouped = new Map<NotificationTimeBucket, NotificationWithVideo[]>();
+	for (const item of items) {
+		const bucket = getTimeBucket(item.createdAt, now);
+		const list = grouped.get(bucket);
+		if (list) list.push(item);
+		else grouped.set(bucket, [item]);
+	}
+	return TIME_BUCKET_ORDER.flatMap((label) => {
+		const bucketItems = grouped.get(label);
+		return bucketItems?.length ? [{ label, items: bucketItems }] : [];
+	});
+}
+
 const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 	(props, ref) => {
 		const { className, onClose, onMarkedRead, ...rest } = props;
 		const { activeOrganization } = useDashboardContext();
 		const [activeFilter, setActiveFilter] = useState<FilterType>("all");
+		const [unreadOnly, setUnreadOnly] = useState(false);
 		const api = useApiClient();
 		const queryClient = useQueryClient();
 		const reduceMotion = useReducedMotion();
@@ -146,7 +193,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 			}
 			panel?.focus({ preventScroll: true });
 
-			const moveRow = (e: KeyboardEvent) => {
+			const moveRow = (e: KeyboardEvent, direction: 1 | -1) => {
 				const list = listRef.current;
 				if (!list || !(e.target instanceof Node)) return;
 				if (!panel?.contains(e.target)) return;
@@ -157,7 +204,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				e.preventDefault();
 				const index = rows.indexOf(e.target as HTMLAnchorElement);
 				const next =
-					e.key === "ArrowDown"
+					direction === 1
 						? Math.min(index + 1, rows.length - 1)
 						: index === -1
 							? rows.length - 1
@@ -168,7 +215,18 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 			const onKeyDown = (e: KeyboardEvent) => {
 				if (e.defaultPrevented) return;
 				if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-					moveRow(e);
+					moveRow(e, e.key === "ArrowDown" ? 1 : -1);
+					return;
+				}
+				if (
+					!e.metaKey &&
+					!e.ctrlKey &&
+					!e.altKey &&
+					!(e.target instanceof HTMLInputElement) &&
+					!(e.target instanceof HTMLTextAreaElement) &&
+					(e.key === "j" || e.key === "k")
+				) {
+					moveRow(e, e.key === "j" ? 1 : -1);
 					return;
 				}
 				if (e.key !== "Escape") return;
@@ -218,10 +276,20 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 
 		const filteredNotifications = useMemo(
 			() =>
-				notifications.data?.notifications.filter((notification) =>
-					matchNotificationFilter(activeFilter, notification.type),
+				notifications.data?.notifications.filter(
+					(notification) =>
+						matchNotificationFilter(activeFilter, notification.type) &&
+						(!unreadOnly || unread.has(notification.id)),
 				),
-			[notifications.data, activeFilter],
+			[notifications.data, activeFilter, unreadOnly, unread],
+		);
+
+		const groupedNotifications = useMemo(
+			() =>
+				filteredNotifications
+					? groupNotificationsByTime(filteredNotifications)
+					: [],
+			[filteredNotifications],
 		);
 
 		const hidden = reduceMotion
@@ -261,9 +329,15 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				>
 					<NotificationHeader
 						unreadCount={unread.size}
+						unreadOnly={unreadOnly}
+						onUnreadOnlyChange={(next) => {
+							if (listRef.current) listRef.current.scrollTop = 0;
+							setUnreadOnly(next);
+						}}
 						onClose={onClose && dismiss}
 						onMarkedRead={() => {
 							setUnread(new Set());
+							setUnreadOnly(false);
 							applyAllRead();
 						}}
 					/>
@@ -307,21 +381,38 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 							<div className="flex flex-col gap-1.5 justify-center items-center px-6 min-h-[240px] text-center">
 								<Icon icon={BellOff} size={20} className="mb-1 text-fg-3" />
 								<p className="font-medium text-ui text-fg-1">
-									{EMPTY_COPY[activeFilter]}
+									{unreadOnly
+										? "No unread notifications"
+										: EMPTY_COPY[activeFilter]}
 								</p>
-								{activeFilter === "all" && (
+								{activeFilter === "all" && !unreadOnly && (
 									<p className="text-caption text-fg-2 max-w-[240px]">
 										Comments, replies and reactions on your Caps show up here.
 									</p>
 								)}
 							</div>
 						) : (
-							filteredNotifications?.map((notification) => (
-								<NotificationItem
-									key={notification.id}
-									notification={notification}
-									isUnread={unread.has(notification.id)}
-								/>
+							groupedNotifications.map((group, groupIndex) => (
+								<section
+									key={group.label}
+									aria-label={group.label}
+									className={clsx(
+										groupIndex > 0 && "mt-1 pt-1 border-t border-app-line",
+									)}
+								>
+									{groupedNotifications.length > 1 && (
+										<p className="px-4 pt-2 pb-1 font-medium text-caption text-fg-3">
+											{group.label}
+										</p>
+									)}
+									{group.items.map((notification) => (
+										<NotificationItem
+											key={notification.id}
+											notification={notification}
+											isUnread={unread.has(notification.id)}
+										/>
+									))}
+								</section>
 							))
 						)}
 					</div>

@@ -47,6 +47,8 @@ export const OrganizationIndicator = ({
 }: OrganizationIndicatorProps) => {
 	const [open, setOpen] = useState(false);
 
+	const previewMembers = members.slice(0, 3);
+
 	return (
 		<div className="flex gap-2 items-center">
 			<Dialog open={open} onOpenChange={setOpen}>
@@ -55,7 +57,24 @@ export const OrganizationIndicator = ({
 						variant="secondary"
 						className="z-10 h-10 shrink-0 tabular-nums sm:h-9 sm:[@media(pointer:coarse)]:h-10"
 					>
-						<Icon icon={Building2} size={16} className="text-fg-3" />
+						{previewMembers.length > 0 ? (
+							<span
+								aria-hidden
+								className="flex items-center -space-x-1.5 mr-0.5"
+							>
+								{previewMembers.map((member) => (
+									<SignedImageUrl
+										key={member.id}
+										image={member.image}
+										name={member.name || member.email}
+										className="size-5 rounded-full ring-2 ring-app-surface"
+										letterClass="text-[10px]"
+									/>
+								))}
+							</span>
+						) : (
+							<Icon icon={Building2} size={16} className="text-fg-3" />
+						)}
 						{memberCount} {memberCount === 1 ? "member" : "members"}
 					</AppButton>
 				</DialogTrigger>

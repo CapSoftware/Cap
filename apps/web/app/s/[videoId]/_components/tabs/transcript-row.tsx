@@ -1,34 +1,38 @@
-import { LoaderCircle, PenLine } from "lucide-react";
+import { Check, Link2, LoaderCircle, PenLine } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Kbd } from "@/components/app-ui/kbd";
+import { Tooltip } from "@/components/Tooltip";
 import { formatClock } from "@/lib/player-time";
 import type { TranscriptEntry } from "../utils/parse-transcript-vtt";
 
 export const TranscriptRow = memo(function TranscriptRow({
 	entry,
 	selected,
+	copied = false,
 	canEdit,
 	isSaving,
 	onSelect,
 	onEdit,
+	onCopyLink,
 }: {
 	entry: TranscriptEntry;
 	selected: boolean;
+	copied?: boolean;
 	canEdit: boolean;
 	isSaving: boolean;
 	onSelect: (entry: TranscriptEntry) => void;
 	onEdit: (entry: TranscriptEntry) => void;
+	onCopyLink?: (entry: TranscriptEntry) => void;
 }) {
 	const clock = formatClock(entry.startTime);
 	return (
 		<div
-			className={`group flex items-start gap-1 rounded-lg px-2 transition-colors duration-150 ${
-				selected ? "bg-app-hover" : ""
+			className={`group flex items-start gap-1 rounded-lg px-2 transition-colors duration-150 ease-snap ${
+				selected ? "bg-app-hover" : "hover:bg-app-hover"
 			}`}
 		>
-			{/* Inset ring: the list is a scroller and clips anything outside. */}
 			<button
 				className="flex flex-1 gap-3 items-baseline py-1.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 				onClick={() => onSelect(entry)}
@@ -36,7 +40,11 @@ export const TranscriptRow = memo(function TranscriptRow({
 				aria-current={selected || undefined}
 				aria-label={`Play from ${clock}. ${entry.text}`}
 			>
-				<span className="w-10 tabular-nums shrink-0 text-caption text-fg-2">
+				<span
+					className={`w-10 tabular-nums shrink-0 text-caption ${
+						selected ? "font-medium text-app-accent-text" : "text-fg-2"
+					}`}
+				>
 					{clock}
 				</span>
 				<span
@@ -47,22 +55,43 @@ export const TranscriptRow = memo(function TranscriptRow({
 					{entry.text}
 				</span>
 			</button>
-			{canEdit && (
-				<button
-					disabled={isSaving}
-					onClick={(event) => {
-						event.stopPropagation();
-						onEdit(entry);
-					}}
-					type="button"
-					data-transcript-edit={entry.id}
-					aria-label={`Edit line at ${clock}`}
-					title="Edit transcript entry"
-					className="hit flex justify-center items-center mt-0.5 rounded-md opacity-0 transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-				>
-					<Icon icon={PenLine} size={14} />
-				</button>
-			)}
+			<div className="flex items-center gap-0.5 mt-1 shrink-0">
+				{onCopyLink && (
+					<Tooltip content={copied ? "Copied" : "Copy link to timestamp"}>
+						<button
+							type="button"
+							onClick={(event) => {
+								event.stopPropagation();
+								onCopyLink(entry);
+							}}
+							aria-label={`Copy link at ${clock}`}
+							className={`hit flex justify-center items-center rounded-md transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] [@media(hover:none)]:opacity-100 ${
+								copied
+									? "opacity-100 text-fg-1"
+									: "opacity-0 group-hover:opacity-100"
+							}`}
+						>
+							<Icon icon={copied ? Check : Link2} size={14} />
+						</button>
+					</Tooltip>
+				)}
+				{canEdit && (
+					<button
+						disabled={isSaving}
+						onClick={(event) => {
+							event.stopPropagation();
+							onEdit(entry);
+						}}
+						type="button"
+						data-transcript-edit={entry.id}
+						aria-label={`Edit line at ${clock}`}
+						title="Edit transcript entry"
+						className="hit flex justify-center items-center rounded-md opacity-0 transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+					>
+						<Icon icon={PenLine} size={14} />
+					</button>
+				)}
+			</div>
 		</div>
 	);
 });

@@ -9,18 +9,14 @@ import {
 } from "@/actions/videos/download";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 
-/** A refusal the server worded for people, safe to show as is. */
-class DownloadRefusedError extends Error {}
+class DownloadRefusedError extends Error {
+	constructor(readonly reason: string) {
+		super(reason);
+	}
+}
 
 const DOWNLOAD_FAILED = "Couldn't start the download. Try again.";
 
-/**
- * Fetches a signed URL and saves it to disk, with a toast for the wait.
- *
- * Shared because downloads are offered from three places now: the editor's
- * own menu, the share page's "Manage Cap" menu, and the plain Download button
- * a space member sees on someone else's Cap.
- */
 export function useVideoDownload(videoId: Video.VideoId) {
 	const [isDownloading, setIsDownloading] = useState(false);
 
@@ -42,10 +38,9 @@ export function useVideoDownload(videoId: Video.VideoId) {
 			toast.promise(promise, {
 				loading: "Preparing download…",
 				success: "Download started",
-				// Network and runtime errors ("Failed to fetch") never reach the toast.
-				error: (error) =>
-					error instanceof DownloadRefusedError
-						? error.message
+				error: (failure) =>
+					failure instanceof DownloadRefusedError
+						? failure.reason
 						: DOWNLOAD_FAILED,
 			});
 			promise.catch(() => undefined).finally(() => setIsDownloading(false));

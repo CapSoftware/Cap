@@ -1,12 +1,21 @@
 "use client";
 
 import type { Video } from "@cap/web-domain";
-import { ListTree, LoaderCircle, PenLine, RotateCcw } from "lucide-react";
+import {
+	Check,
+	Link2,
+	ListTree,
+	LoaderCircle,
+	PenLine,
+	RotateCcw,
+} from "lucide-react";
 import dynamic from "next/dynamic";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { toast } from "sonner";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { Tooltip } from "@/components/Tooltip";
 import { formatClock } from "@/lib/player-time";
 import {
 	useCoarseTime,
@@ -81,35 +90,80 @@ function ChapterRows({
 	onSeek,
 	current,
 }: ChapterListProps & { current: number }) {
+	const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+	const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(
+		() => () => {
+			if (copiedTimer.current) clearTimeout(copiedTimer.current);
+		},
+		[],
+	);
+
+	const copyChapterLink = async (start: number, index: number) => {
+		try {
+			const url = new URL(window.location.href);
+			url.searchParams.set("t", String(Math.max(0, Math.floor(start))));
+			url.searchParams.delete("comment");
+			url.searchParams.delete("reply");
+			await navigator.clipboard.writeText(url.toString());
+			setCopiedIndex(index);
+			if (copiedTimer.current) clearTimeout(copiedTimer.current);
+			copiedTimer.current = setTimeout(() => setCopiedIndex(null), 1600);
+			toast.success("Chapter link copied");
+		} catch {
+			toast.error("Couldn't copy chapter link");
+		}
+	};
+
 	return (
 		<ol className="-mx-2 space-y-0.5">
 			{chapters.map((chapter, index) => {
 				const active = index === current;
+				const copied = copiedIndex === index;
+				const clock = formatClock(chapter.start);
 				return (
-					<li key={`${chapter.start}-${index}`}>
+					<li
+						key={`${chapter.start}-${index}`}
+						className={`group flex items-start gap-1 rounded-lg px-2 transition-colors duration-150 ease-snap ${
+							active ? "bg-app-hover" : "hover:bg-app-hover"
+						}`}
+					>
 						<button
 							type="button"
 							aria-current={active ? "true" : undefined}
 							onClick={() => onSeek(chapter.start)}
-							className={`flex gap-3 items-start px-2 py-1.5 w-full text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] ${
-								active ? "bg-app-hover" : ""
-							}`}
+							className="flex flex-1 gap-3 items-start py-1.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 						>
 							<span
 								className={`w-10 tabular-nums shrink-0 pt-px text-caption ${
 									active ? "font-medium text-app-accent-text" : "text-fg-2"
 								}`}
 							>
-								{formatClock(chapter.start)}
+								{clock}
 							</span>
 							<span
-								className={`flex-1 min-w-0 text-ui break-words ${
-									active ? "text-fg-1" : "text-fg-2"
+								className={`flex-1 min-w-0 text-ui break-words transition-colors duration-150 ${
+									active ? "text-fg-1" : "text-fg-2 group-hover:text-fg-1"
 								}`}
 							>
 								{chapter.title}
 							</span>
 						</button>
+						<Tooltip content={copied ? "Copied" : "Copy link to chapter"}>
+							<button
+								type="button"
+								aria-label={`Copy link to ${chapter.title} at ${clock}`}
+								onClick={() => void copyChapterLink(chapter.start, index)}
+								className={`hit flex justify-center items-center mt-1 rounded-md transition-[opacity,background-color,color] duration-150 size-6 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] [@media(hover:none)]:opacity-100 ${
+									copied
+										? "opacity-100 text-fg-1"
+										: "opacity-0 group-hover:opacity-100"
+								}`}
+							>
+								<Icon icon={copied ? Check : Link2} size={14} />
+							</button>
+						</Tooltip>
 					</li>
 				);
 			})}

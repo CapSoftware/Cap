@@ -1,10 +1,11 @@
 import type { Comment } from "@cap/web-domain";
 import clsx from "clsx";
-import { Reply, Trash2, X } from "lucide-react";
+import { Check, Link2, Reply, Trash2, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import { memo, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { Icon } from "@/components/app-ui/icon";
 import { LinkifiedText } from "@/components/LinkifiedText";
@@ -90,11 +91,35 @@ const CommentComponent: React.FC<{
 	const commentParams = useSearchParams().get("comment");
 	const replyParams = useSearchParams().get("reply");
 	const [confirmingDelete, setConfirmingDelete] = useState(false);
+	const [linkCopied, setLinkCopied] = useState(false);
+	const linkCopiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// Mounted on first use and kept, so closing still animates while rows that
 	// are never deleted pay nothing for the dialog.
 	const [deleteDialogMounted, setDeleteDialogMounted] = useState(false);
 	const replyButtonRef = useRef<HTMLButtonElement>(null);
 	const wasReplying = useRef(isReplying);
+
+	useEffect(
+		() => () => {
+			if (linkCopiedTimer.current) clearTimeout(linkCopiedTimer.current);
+		},
+		[],
+	);
+
+	const copyCommentLink = async () => {
+		try {
+			const url = new URL(window.location.href);
+			url.searchParams.set("comment", comment.id);
+			url.searchParams.delete("reply");
+			await navigator.clipboard.writeText(url.toString());
+			setLinkCopied(true);
+			if (linkCopiedTimer.current) clearTimeout(linkCopiedTimer.current);
+			linkCopiedTimer.current = setTimeout(() => setLinkCopied(false), 1600);
+			toast.success("Comment link copied");
+		} catch {
+			toast.error("Couldn't copy comment link");
+		}
+	};
 
 	// Closing a reply box unmounts the field that held focus, so hand it back to
 	// Reply. Skipped when focus already moved on, such as to another reply box.
@@ -207,6 +232,7 @@ const CommentComponent: React.FC<{
 
 	const isMedia = isMediaComment(comment);
 	const showReply = Boolean(user && !isReplying && canReply);
+	const showCopyLink = !comment.sending;
 	const showDelete = isOwnComment && !comment.sending;
 
 	return (
@@ -300,7 +326,7 @@ const CommentComponent: React.FC<{
 							</span>
 						)}
 					</div>
-					{(showReply || showDelete) && (
+					{(showReply || showCopyLink || showDelete) && (
 						<div className="flex col-start-2 row-start-1 gap-0.5 items-start opacity-0 transition-opacity duration-150 group-hover/comment:opacity-100 group-focus-within/comment:opacity-100 [@media(hover:none)]:opacity-100">
 							{showReply && (
 								<Tooltip content="Reply">
@@ -312,6 +338,22 @@ const CommentComponent: React.FC<{
 										className={clsx(rowActionClass, quietHover)}
 									>
 										<Icon icon={Reply} size={14} />
+									</button>
+								</Tooltip>
+							)}
+							{showCopyLink && (
+								<Tooltip content={linkCopied ? "Copied" : "Copy link"}>
+									<button
+										type="button"
+										aria-label={`Copy link to ${authorName}'s comment`}
+										onClick={() => void copyCommentLink()}
+										className={clsx(
+											rowActionClass,
+											quietHover,
+											linkCopied && "text-fg-1",
+										)}
+									>
+										<Icon icon={linkCopied ? Check : Link2} size={14} />
 									</button>
 								</Tooltip>
 							)}

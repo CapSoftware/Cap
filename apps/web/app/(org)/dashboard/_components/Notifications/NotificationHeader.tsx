@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
 import { CheckCheck, X } from "lucide-react";
 import { markAsRead } from "@/actions/notifications/mark-as-read";
 import { Icon } from "@/components/app-ui/icon";
@@ -6,10 +7,14 @@ import { showNotificationReadError } from "./read-error";
 
 export const NotificationHeader = ({
 	unreadCount,
+	unreadOnly,
+	onUnreadOnlyChange,
 	onMarkedRead,
 	onClose,
 }: {
 	unreadCount: number;
+	unreadOnly: boolean;
+	onUnreadOnlyChange: (next: boolean) => void;
 	onMarkedRead: () => void;
 	onClose?: () => void;
 }) => {
@@ -24,6 +29,24 @@ export const NotificationHeader = ({
 			<h2 className="mr-auto font-medium text-title-sm text-fg-1">
 				Notifications
 			</h2>
+			<button
+				type="button"
+				aria-pressed={unreadOnly}
+				onClick={() => onUnreadOnlyChange(!unreadOnly)}
+				className={clsx(
+					"inline-flex gap-1.5 items-center px-2 h-8 font-medium rounded-md transition-colors duration-150 text-ui ease-snap focus-ring [@media(pointer:coarse)]:h-11",
+					unreadOnly
+						? "bg-app-accent-soft text-app-accent-text"
+						: "text-fg-2 hover:bg-app-hover hover:text-fg-1",
+				)}
+			>
+				Unread
+				{unreadCount > 0 && (
+					<span className="tabular-nums text-micro opacity-80">
+						{unreadCount > 99 ? "99+" : unreadCount}
+					</span>
+				)}
+			</button>
 			<button
 				type="button"
 				onClick={() => mutation.mutate()}

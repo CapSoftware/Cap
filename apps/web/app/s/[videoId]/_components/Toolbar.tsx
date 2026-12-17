@@ -52,6 +52,7 @@ const RecorderSurface = dynamic(
 // million-ignore
 interface ToolbarProps {
 	onViewComment?: (id: string) => void;
+	commentListVisible?: boolean;
 	data: VideoData;
 	onOptimisticComment?: (comment: CommentType) => void;
 	onCommentSuccess?: (comment: CommentType) => void;
@@ -318,7 +319,7 @@ const EmojiButton = ({
 				<span
 					aria-hidden
 					className={clsx(
-						"pointer-events-none absolute z-10 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold tabular-nums max-sm:px-0.5 max-[389px]:h-3.5 max-[389px]:min-w-3.5",
+						"pointer-events-none absolute z-10 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-medium tabular-nums max-sm:px-0.5 max-[389px]:h-3.5 max-[389px]:min-w-3.5",
 						count > 9
 							? "inset-x-0 top-0.5 mx-auto w-fit"
 							: "left-[calc(50%+6px)] top-0.5 max-[389px]:inset-x-0 max-[389px]:mx-auto max-[389px]:w-fit",
@@ -477,7 +478,7 @@ export function CompactReactionBar({
 							<span
 								aria-hidden
 								className={clsx(
-									"pointer-events-none absolute flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums",
+									"pointer-events-none absolute flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-medium tabular-nums",
 									count > 9
 										? "inset-x-0 -top-2 mx-auto w-fit"
 										: "-top-1 left-[calc(50%+4px)]",
@@ -509,6 +510,7 @@ const pauseVideo = () => {
 export const Toolbar = ({
 	data,
 	onViewComment,
+	commentListVisible = true,
 	onOptimisticComment,
 	onCommentSuccess,
 	disableComments,
@@ -714,13 +716,10 @@ export const Toolbar = ({
 				onCommentSuccess?.(newCommentData);
 			});
 			closeCommentBox(true);
-			// Below lg the comment list sits far under the fold, so say it landed
-			// and offer a way to it.
-			if (
-				onViewComment &&
+			const desktopRail =
 				typeof window.matchMedia === "function" &&
-				!window.matchMedia("(min-width: 1024px)").matches
-			) {
+				window.matchMedia("(min-width: 1024px)").matches;
+			if (onViewComment && (!desktopRail || !commentListVisible)) {
 				toast.success("Comment posted", {
 					action: {
 						label: "View",

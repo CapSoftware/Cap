@@ -849,6 +849,11 @@ const ShareContent = ({
 	];
 	const showRail = visibleTabs.length > 0;
 	const [railCollapsed, setRailCollapsed] = useState(false);
+	const [activeRailTab, setActiveRailTab] = useState<string>(
+		recordingStopped && visibleTabs.some((tab) => tab.id === "transcript")
+			? "transcript"
+			: (visibleTabs[0]?.id ?? "activity"),
+	);
 	const [requestedCommentId, setRequestedCommentId] = useState<string | null>(
 		null,
 	);
@@ -1203,6 +1208,11 @@ const ShareContent = ({
 														<div className="min-w-0 max-w-full max-sm:flex-1">
 															<Toolbar
 																onViewComment={setRequestedCommentId}
+																commentListVisible={
+																	showRail &&
+																	!railCollapsed &&
+																	activeRailTab === "activity"
+																}
 																onOptimisticComment={handleOptimisticComment}
 																onCommentSuccess={handleCommentSuccess}
 																disableComments={areCommentStampsDisabled}
@@ -1393,6 +1403,7 @@ const ShareContent = ({
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}
 									onCollapse={toggleRail}
+									onActiveTabChange={setActiveRailTab}
 									ref={activityRef}
 								/>
 							</div>

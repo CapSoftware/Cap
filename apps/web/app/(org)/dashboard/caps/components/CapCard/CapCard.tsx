@@ -531,7 +531,13 @@ export const CapCard = ({
 				onClick={() => {
 					toast.promise(duplicateMutation.mutateAsync().then(rejectOnFailure), {
 						loading: "Duplicating",
-						success: "Duplicated",
+						success: (duplicatedId) => ({
+							message: "Duplicated",
+							action: {
+								label: "Open",
+								onClick: () => router.push(`/s/${duplicatedId}`),
+							},
+						}),
 						error: "Couldn't duplicate. Try again.",
 					});
 				}}

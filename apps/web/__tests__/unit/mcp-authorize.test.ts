@@ -86,6 +86,7 @@ describe("MCP authorize page", () => {
 		mocks.validate.mockResolvedValueOnce({
 			clientName: "Test Agent",
 			redirectUri,
+			scopes: ["caps:read"],
 		});
 		const html = renderToStaticMarkup(
 			await McpAuthorizePage({

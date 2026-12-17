@@ -81,6 +81,7 @@ interface SidebarProps {
 	canRecordMedia?: boolean;
 	/** Supplied on desktop, where the rail can be folded away. */
 	onCollapse?: () => void;
+	onActiveTabChange?: (tab: TabType) => void;
 }
 
 const TabContent = motion.div;
@@ -110,6 +111,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			recordingStopped = false,
 			canRecordMedia = false,
 			onCollapse,
+			onActiveTabChange,
 		},
 		ref,
 	) => {
@@ -154,6 +156,10 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			visibleTabs.some((tab) => tab.id === selectedTab)
 				? selectedTab
 				: (visibleTabs[0]?.id ?? selectedTab);
+
+		useEffect(() => {
+			onActiveTabChange?.(activeTab);
+		}, [activeTab, onActiveTabChange]);
 
 		const switchTab = useCallback(
 			(next: TabType) => {

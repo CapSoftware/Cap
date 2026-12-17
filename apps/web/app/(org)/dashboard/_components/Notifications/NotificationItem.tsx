@@ -142,10 +142,10 @@ export const NotificationItem = ({
 function getLink(notification: APINotification) {
 	switch (notification.type) {
 		case "reply":
-			return `/s/${notification.videoId}/?reply=${notification.comment.id}`;
+			return `/s/${notification.videoId}?reply=${notification.comment.id}`;
 		case "comment":
 		case "reaction":
-			return `/s/${notification.videoId}/?comment=${notification.comment.id}`;
+			return `/s/${notification.videoId}?comment=${notification.comment.id}`;
 		case "view":
 		case "anon_view":
 			return `/s/${notification.videoId}`;

@@ -182,7 +182,16 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const [isSaving, setIsSaving] = useState(false);
 	const [isCopying, setIsCopying] = useState(false);
 	const [copyPressed, setCopyPressed] = useState(false);
+	const [copiedRowId, setCopiedRowId] = useState<number | null>(null);
+	const copiedRowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [downloadPressed, setDownloadPressed] = useState(false);
+
+	useEffect(
+		() => () => {
+			if (copiedRowTimer.current) clearTimeout(copiedRowTimer.current);
+		},
+		[],
+	);
 	const downloadPressedTimer = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
@@ -428,6 +437,27 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const startEditing = useCallback((entry: TranscriptEntry) => {
 		setEditingEntry(entry.id);
+	}, []);
+
+	const copyTimestampLink = useCallback((entry: TranscriptEntry) => {
+		void (async () => {
+			try {
+				const url = new URL(window.location.href);
+				url.searchParams.set(
+					"t",
+					String(Math.max(0, Math.floor(entry.startTime))),
+				);
+				url.searchParams.delete("comment");
+				url.searchParams.delete("reply");
+				await navigator.clipboard.writeText(url.toString());
+				setCopiedRowId(entry.id);
+				if (copiedRowTimer.current) clearTimeout(copiedRowTimer.current);
+				copiedRowTimer.current = setTimeout(() => setCopiedRowId(null), 1600);
+				toast.success("Timestamp link copied");
+			} catch {
+				toast.error("Couldn't copy timestamp link");
+			}
+		})();
 	}, []);
 
 	// The editor replaces the row, so focus would otherwise drop to the page.
@@ -970,10 +1000,12 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 									key={entry.id}
 									entry={entry}
 									selected={(selectedEntry ?? activeId) === entry.id}
+									copied={copiedRowId === entry.id}
 									canEdit={canEdit}
 									isSaving={isSaving}
 									onSelect={handleTranscriptClick}
 									onEdit={startEditing}
+									onCopyLink={copyTimestampLink}
 								/>
 							),
 						)}

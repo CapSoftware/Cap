@@ -15,6 +15,7 @@ import {
 import clsx from "clsx";
 import { useDetectPlatform } from "hooks/useDetectPlatform";
 import {
+	Archive,
 	ArrowDown,
 	ArrowUp,
 	BarChart3,
@@ -197,17 +198,10 @@ export function DashboardSearch({
 	const quickActions = useMemo<SearchItem[]>(
 		() => [
 			{
-				id: "my-caps",
-				title: "My Caps",
-				href: "/dashboard/caps",
-				value: "my caps videos recordings library",
-				icon: FileVideo,
-			},
-			{
 				id: "record-cap",
 				title: "Record a Cap",
 				href: "/dashboard/caps/record",
-				value: "record cap screen video browser recorder",
+				value: "record cap new screen video browser recorder",
 				icon: Radio,
 			},
 			{
@@ -216,6 +210,20 @@ export function DashboardSearch({
 				href: loomImportPageHref(loomImportDestinationFromPathname(pathname)),
 				value: "import upload loom video image media file",
 				icon: Upload,
+			},
+			{
+				id: "my-caps",
+				title: "My Caps",
+				href: "/dashboard/caps",
+				value: "my caps videos recordings library",
+				icon: FileVideo,
+			},
+			{
+				id: "archived-caps",
+				title: "Archived Caps",
+				href: "/dashboard/caps/archived",
+				value: "archived caps hidden restore library",
+				icon: Archive,
 			},
 			{
 				id: "analytics",
