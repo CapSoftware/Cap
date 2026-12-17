@@ -29,6 +29,7 @@ import {
 } from "@/components/pages/HomeTwo/showcase/layout";
 import {
 	AiSection,
+	NotesSection,
 	OwnershipSection,
 } from "@/components/pages/HomeTwo/showcase/sections";
 import { Stage } from "@/components/pages/HomeTwo/showcase/stage";
@@ -260,6 +261,7 @@ export const TeamsLandingPage = () => (
 		<TeamFeatures />
 		<Studio />
 		<AiSection />
+		<NotesSection />
 		<CtaBand
 			title="Try it with your team this week"
 			body="Create a free account, record your first update, and share the link the moment you stop."

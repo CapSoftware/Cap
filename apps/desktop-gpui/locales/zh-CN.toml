@@ -216,6 +216,10 @@ label = "无麦克风录制前确认"
 description = "自动优化麦克风音频。你仍可在编辑器中为任意录制关闭此功能。"
 label = "新录制默认开启 Studio Sound"
 
+[settings.general.recording.stereo_mic]
+description = "保留 Loopback 或调音台等立体声音源的两个声道。普通麦克风请保持关闭。"
+label = "以立体声录制麦克风"
+
 [settings.general.recording.main_window_start]
 description = "录制开始后主窗口的处理方式。"
 label = "开始录制时的主窗口"
@@ -1324,6 +1328,7 @@ personal = "个人版"
 cancel = "取消录制"
 paused_notice = "录制已暂停。继续录制前 Cap 会先隐藏。"
 resume = "继续"
+saving = "正在保存... {percent}%"
 starting = "正在开始..."
 starts_in = "{remaining} 秒后开始录制"
 stop = "停止录制"
@@ -1455,6 +1460,7 @@ paused = "已暂停"
 pausing = "暂停中…"
 resuming = "恢复中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "正在开始"
 
 [controls.disconnected]
@@ -3377,6 +3383,7 @@ draw = "描绘"
 add_shot = "添加镜头"
 add_shot_with_look = "添加镜头 · {look} · {seconds} 秒"
 paused = "已暂停"
+saving = "保存中… {percent}%"
 title = "时间线"
 
 [editor.timeline.empty]
@@ -4419,6 +4426,7 @@ replace = "替换"
 [documents.toast]
 moved_line = "已移到 {name}"
 renamed = "已重命名为 {name}"
+merged = "已合并到 {name}"
 copied = "已复制"
 nothing_to_copy = "还没有可复制的内容"
 exported = "已导出"
