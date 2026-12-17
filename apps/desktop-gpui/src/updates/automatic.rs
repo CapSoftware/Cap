@@ -13,6 +13,11 @@ use super::{
 
 pub(crate) const BACKGROUND_ARG: &str = "--cap-background-update";
 
+/// Staging folders from an install that never finished (a crash or a kill
+/// mid-install) are removed at startup once they are this old.
+#[cfg(unix)]
+const STALE_STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 pub(crate) fn supports_auto_install() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -223,6 +228,61 @@ fn blocks_install(name: &OsStr, exe: Option<&Path>, cmd: &[OsString], folder: &P
             .windows(2)
             .any(|pair| pair[0] == "mcp" && pair[1] == "serve");
     same_folder && !mcp_server
+}
+
+/// Removes `.cap-update-*` folders that an install which never finished left
+/// beside the app bundle or AppImage.
+#[cfg(unix)]
+pub(super) fn remove_stale_staging() {
+    #[cfg(target_os = "macos")]
+    let installed = std::env::current_exe().ok().and_then(|executable| {
+        executable
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .map(Path::to_path_buf)
+    });
+    #[cfg(target_os = "linux")]
+    let installed = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    if let Some(parent) = installed.as_deref().and_then(Path::parent) {
+        remove_stale_staging_in(parent, STALE_STAGING_AGE);
+    }
+}
+
+#[cfg(unix)]
+fn remove_stale_staging_in(parent: &Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".cap-update-")
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let old = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|elapsed| elapsed >= age);
+        if !metadata.is_dir() || !old {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => {
+                tracing::info!(path = %entry.path().display(), "removed a stale update folder")
+            }
+            Err(error) => {
+                tracing::warn!(path = %entry.path().display(), %error, "could not remove a stale update folder")
+            }
+        }
+    }
 }
 
 fn prepare(staged: StagedUpdate) -> Result<PreparedUpdate, String> {
@@ -655,5 +715,24 @@ mod tests {
                 &folder
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_update_folders_beside_the_app_are_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let automatic = parent.path().join(".cap-update-abc123");
+        let manual = parent.path().join(".cap-update-4242-0");
+        let app = parent.path().join("Cap.app");
+        let note = parent.path().join(".cap-update-note");
+        for directory in [&automatic, &manual, &app] {
+            std::fs::create_dir_all(directory.join("Contents")).unwrap();
+        }
+        std::fs::write(&note, "kept").unwrap();
+        remove_stale_staging_in(parent.path(), std::time::Duration::from_secs(3600));
+        assert!(automatic.exists() && manual.exists());
+        remove_stale_staging_in(parent.path(), std::time::Duration::ZERO);
+        assert!(!automatic.exists() && !manual.exists());
+        assert!(app.exists() && note.exists());
     }
 }

@@ -496,6 +496,10 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         automatic_install: None,
         upload_pause: None,
     });
+    #[cfg(unix)]
+    cx.background_executor()
+        .spawn(async { automatic::remove_stale_staging() })
+        .detach();
 
     #[cfg(debug_assertions)]
     if let Some(version) = harness_update_version() {
