@@ -249,15 +249,18 @@ pub(super) struct CaptureSessions {
 
 impl CaptureSessions {
     pub(super) fn new() -> Self {
-        let com = ComGuard::init();
         Self {
-            enumerator: unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok(),
+            enumerator: None,
             managers: Managers::default(),
-            _com: com,
+            _com: ComGuard::init(),
         }
     }
 
     pub(super) fn list(&mut self) -> Vec<Session> {
+        if self.enumerator.is_none() {
+            self.enumerator =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
+        }
         let Some(enumerator) = &self.enumerator else {
             return Vec::new();
         };
