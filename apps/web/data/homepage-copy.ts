@@ -350,6 +350,7 @@ export const homepageCopy: HomePageCopy = {
 				"Everything in Desktop plus unlimited cloud features for seamless sharing and collaboration.",
 			features: [
 				"Everything in Desktop License",
+				"Unlimited shareable links of any length",
 				"Unlimited cloud storage & bandwidth",
 				"Auto-generated titles, summaries, clickable chapters, and transcriptions for every recording",
 				"SOC 2 Type II & ISO 27001 compliant",

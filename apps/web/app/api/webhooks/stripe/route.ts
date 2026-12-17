@@ -30,6 +30,10 @@ import {
 	isSignedBaaSubscription,
 } from "@/lib/baa/billing";
 import {
+	endedByCancelRequest,
+	voidMarkedOpenInvoices,
+} from "@/lib/billing/void-open-invoices";
+import {
 	CAP_FRIDAY_METADATA,
 	grantCapFridayCredit,
 	reverseCapFridayCredit,
@@ -1149,6 +1153,11 @@ export const POST = async (req: Request) => {
 
 			if (event.type === "customer.subscription.deleted") {
 				const subscription = event.data.object as Stripe.Subscription;
+
+				// Throws on failure so Stripe redelivers the event.
+				if (endedByCancelRequest(subscription)) {
+					await voidMarkedOpenInvoices(subscription.id);
+				}
 
 				if (isSignedBaaSubscription(subscription)) {
 					return await syncSignedBaaStatus(subscription);
