@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Props = {
 	hlsUrl: string | null;
@@ -20,19 +20,26 @@ export function Player({
 	captions,
 }: Props) {
 	const ref = useRef<HTMLVideoElement>(null);
+	const [playingMp4, setPlayingMp4] = useState(false);
 
 	useEffect(() => {
 		const video = ref.current;
 		if (!video) return;
 		let stopped = false;
 		let destroyHls = () => {};
+		setPlayingMp4(false);
+
+		const startMp4 = (url: string) => {
+			video.src = url;
+			setPlayingMp4(true);
+		};
 
 		const playMp4 = () => {
 			const position = video.currentTime;
 			const wasPlaying = !video.paused;
 			destroyHls();
 			if (!mp4Url) return;
-			video.src = mp4Url;
+			startMp4(mp4Url);
 			video.currentTime = position;
 			if (wasPlaying) video.play().catch(() => {});
 		};
@@ -55,11 +62,11 @@ export function Player({
 					video.src = hlsUrl;
 					video.addEventListener("error", playMp4, { once: true });
 				} else if (mp4Url) {
-					video.src = mp4Url;
+					startMp4(mp4Url);
 				}
 			});
 		} else if (mp4Url) {
-			video.src = mp4Url;
+			startMp4(mp4Url);
 		}
 
 		return () => {
@@ -82,16 +89,15 @@ export function Player({
 				width && height ? { aspectRatio: `${width} / ${height}` } : undefined
 			}
 		>
-			{hlsUrl
-				? null
-				: captions.map((track) => (
-						<track
-							key={track.language}
-							kind="captions"
-							srcLang={track.language}
-							src={track.url}
-						/>
-					))}
+			{playingMp4 &&
+				captions.map((track) => (
+					<track
+						key={track.language}
+						kind="captions"
+						srcLang={track.language}
+						src={track.url}
+					/>
+				))}
 		</video>
 	);
 }
