@@ -1141,6 +1141,7 @@ fn avassetreader_answers_match_the_reference_model() {
     run_suite(Decoder::Avf);
     avassetreader_scrubbing_backwards_reuses_the_frames_below_each_seek();
     avassetreader_stops_reading_only_once_every_request_is_abandoned();
+    avassetreader_keeps_the_on_screen_frame_while_reading_ahead();
 }
 
 /// A native reader can fail mid-stream with a decode error and vend nothing
@@ -1474,31 +1475,35 @@ fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
             .collect(),
         last_duration: 1,
     };
-    let request = |frame: u32, initial: bool| Request {
-        time: frame as f32 / 30.0,
+    let request = |frame: f32, initial: bool| Request {
+        time: frame / 30.0,
         initial,
     };
-    let case = Case {
-        name: "on-screen-read-ahead".into(),
-        seed_index: 0,
-        seed: 0,
-        decoder: Decoder::Avf,
-        mode: Mode::Playback,
-        fps: 30,
-        max_fallback_distance: 2,
-        script,
-        requests: std::iter::once(request(40, true))
-            .chain((41..=200).map(|frame| request(frame, false)))
-            .chain(std::iter::once(request(40, true)))
-            .collect(),
-    };
-    let outcome = run_case(&case, &runtime(), false);
-    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    assert_eq!(outcome.requests, case.requests.len());
-    assert_eq!(
-        outcome.starts, 1,
-        "the return to the on-screen frame seeked"
-    );
+    // Three quarters into a cell, a paused read also reads the next frame,
+    // which can be the one on screen.
+    for on_screen in [40.0, 40.75] {
+        let case = Case {
+            name: "on-screen-read-ahead".into(),
+            seed_index: 0,
+            seed: 0,
+            decoder: Decoder::Avf,
+            mode: Mode::Playback,
+            fps: 30,
+            max_fallback_distance: 2,
+            script: script.clone(),
+            requests: std::iter::once(request(on_screen, true))
+                .chain((42..=200).map(|frame| request(frame as f32, false)))
+                .chain(std::iter::once(request(on_screen, true)))
+                .collect(),
+        };
+        let outcome = run_case(&case, &runtime(), false);
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.requests, case.requests.len());
+        assert_eq!(
+            outcome.starts, 1,
+            "the return to the on-screen frame at {on_screen} seeked"
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]

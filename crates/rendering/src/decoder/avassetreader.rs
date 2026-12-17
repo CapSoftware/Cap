@@ -749,7 +749,7 @@ impl AVAssetReaderDecoder {
 
         #[allow(unused)]
         let mut last_active_frame = None::<u32>;
-        let mut on_screen_frame = None::<u32>;
+        let mut on_screen_frames = [None::<u32>; 2];
         let last_sent_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         // pts holes (start frame -> first frame after the hole) discovered
@@ -838,7 +838,8 @@ impl AVAssetReaderDecoder {
                     ) => {
                         let frame = super::request_frame(requested_time, fps);
                         if on_screen {
-                            on_screen_frame = Some(frame);
+                            on_screen_frames =
+                                [Some(frame), super::request_next_frame(requested_time, fps)];
                         }
                         if !sender.is_closed() {
                             pending_requests.push(PendingRequest {
@@ -864,7 +865,8 @@ impl AVAssetReaderDecoder {
                         ) => {
                             let frame = super::request_frame(requested_time, fps);
                             if on_screen {
-                                on_screen_frame = Some(frame);
+                                on_screen_frames =
+                                    [Some(frame), super::request_next_frame(requested_time, fps)];
                             }
                             if !sender.is_closed() {
                                 pending_requests.push(PendingRequest {
@@ -1158,7 +1160,7 @@ impl AVAssetReaderDecoder {
                                     last_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
-                                            || Some(frame) == on_screen_frame
+                                            || on_screen_frames.contains(&Some(frame))
                                             || pinned_frames.contains(&frame)
                                     },
                                 );
@@ -1210,7 +1212,7 @@ impl AVAssetReaderDecoder {
                             last_active_frame,
                             |frame| {
                                 Some(frame) == vended_before
-                                    || Some(frame) == on_screen_frame
+                                    || on_screen_frames.contains(&Some(frame))
                                     || pinned_frames.contains(&frame)
                             },
                         );
