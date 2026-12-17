@@ -397,4 +397,40 @@ mod tests {
         );
         assert_eq!(menu_text("Studio"), "Studio");
     }
+
+    /// Windows lets one item per menu be the default (bold) item and refuses
+    /// a second, so no header is made one: every header looks the same.
+    #[test]
+    fn section_headers_are_plain_disabled_rows() {
+        use tray_icon::menu::ContextMenu as _;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GMDI_USEDISABLED, GetMenuDefaultItem, GetMenuItemCount, GetMenuState, MF_BYPOSITION,
+            MF_GRAYED,
+        };
+
+        let header = |title: &str| Entry::SectionHeader {
+            title: title.to_string(),
+        };
+        let entries = [
+            Entry::item("Open main window", TrayItem::OpenCap),
+            Entry::Separator,
+            header("Screenshot"),
+            Entry::item("Area", TrayItem::ScreenshotArea),
+            header("Record"),
+            Entry::item("Area", TrayItem::RecordArea),
+            header("Pins"),
+            Entry::item("Pin last screenshot", TrayItem::PinLastScreenshot),
+        ];
+        let native = build_native_menu(&entries).expect("menu");
+        let menu = native.menu.hpopupmenu() as _;
+        // SAFETY: `menu` is the live popup menu `native` owns.
+        unsafe {
+            assert_eq!(GetMenuItemCount(menu), entries.len() as i32);
+            assert_eq!(GetMenuDefaultItem(menu, 1, GMDI_USEDISABLED), u32::MAX);
+            for position in [2, 4, 6] {
+                let state = GetMenuState(menu, position, MF_BYPOSITION);
+                assert_ne!(state & MF_GRAYED, 0, "header at {position} is disabled");
+            }
+        }
+    }
 }
