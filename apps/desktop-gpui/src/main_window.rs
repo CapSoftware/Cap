@@ -6577,6 +6577,7 @@ impl MainWindow {
                                 .top_0()
                                 .bottom_0()
                                 .w(gpui::relative(f32::from(percent) / 100.))
+                                .rounded_l(px(12.))
                                 .bg(gpui::white().opacity(0.16)),
                         )
                     })

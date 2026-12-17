@@ -30,7 +30,7 @@ impl Progress {
         if passes == 0 || total == 0 {
             return 0.0;
         }
-        let completed = self.completed.load(Ordering::Relaxed).min(passes);
+        let completed = self.completed.load(Ordering::Acquire).min(passes);
         let current = (self.pass_bytes.load(Ordering::Relaxed) as f64 / total as f64).min(1.0);
         let fraction = ((f64::from(completed) + current) / f64::from(passes)).min(0.99);
         // A pass resets its byte count and bumps the pass index in two
@@ -79,7 +79,7 @@ impl Finalizing {
 
     pub(crate) fn start_pass(&self, index: u32) {
         self.progress.pass_bytes.store(0, Ordering::Relaxed);
-        self.progress.completed.store(index, Ordering::Relaxed);
+        self.progress.completed.store(index, Ordering::Release);
     }
 
     pub(crate) fn counter(&self) -> &Arc<AtomicU64> {

@@ -832,6 +832,7 @@ impl ControlsWindow {
                         .top_0()
                         .bottom_0()
                         .w(gpui::relative(f32::from(percent) / 100.))
+                        .rounded_l(px(8.))
                         .bg(Theme::with_alpha(theme.red_300, 0.12)),
                 )
             })

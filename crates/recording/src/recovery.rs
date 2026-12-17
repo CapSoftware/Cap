@@ -1804,12 +1804,12 @@ impl RecoveryManager {
         };
         let mut preparing = preparing;
         // Pass order: source snapshot, staging copy, staged snapshot, a second
-        // source snapshot under full validation, join, source recheck.
+        // source snapshot under full validation, join, staged sync, source recheck.
         let full_validation = purpose
             .video_validation(recording.meta.studio_meta().map(|studio| studio.status()))
             == VideoValidation::Full;
         let finalizing =
-            finalize_progress::Finalizing::begin(project, if full_validation { 6 } else { 5 });
+            finalize_progress::Finalizing::begin(project, if full_validation { 7 } else { 6 });
         let before = recovery_snapshot_with_progress(project, Some(&finalizing))?;
         debug!(
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
@@ -1972,6 +1972,7 @@ impl RecoveryManager {
                 return Err(RecoveryError::Validation("Staged metadata mismatch".into()));
             }
             let syncing = Instant::now();
+            finalizing.start_pass(if full_validation { 5 } else { 4 });
             sync_recovery_input(&staged)?;
             debug!(
                 elapsed_ms = syncing.elapsed().as_secs_f64() * 1000.0,
@@ -1982,7 +1983,7 @@ impl RecoveryManager {
                 Self::require_no_track_failure(project)?;
             }
             let rechecking = Instant::now();
-            finalizing.start_pass(if full_validation { 5 } else { 4 });
+            finalizing.start_pass(if full_validation { 6 } else { 5 });
             if recovery_snapshot_with_progress(project, Some(&finalizing))? != before {
                 return Err(RecoveryError::Validation(
                     "Recording changed before publication".into(),
@@ -5313,11 +5314,17 @@ fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
             sync_recovery_input(&entry?.path())?;
         }
     } else {
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)?
-            .sync_all()?;
+            .open(path)?;
+        file.sync_all()?;
+        // The staged folder holds the copy and the joined output, about twice
+        // the recording, so its sync pass counts half of each file.
+        cap_enc_ffmpeg::read_progress::add(
+            cap_enc_ffmpeg::read_progress::counter_for(path).as_ref(),
+            file.metadata()?.len() / 2,
+        );
     }
     Ok(())
 }
@@ -8948,11 +8955,12 @@ mod clean_studio_snapshot_tests {
         )
         .unwrap();
         let after_copy = after_copy.get().unwrap();
-        assert!((0.3..=0.4).contains(&after_copy), "{after_copy}");
-        // Metadata is a large share of this tiny fixture, so the join fills
-        // only part of its pass after the first three (0.6).
+        assert!((0.25..=2.0 / 6.0).contains(&after_copy), "{after_copy}");
         let before_recheck = before_recheck.get().unwrap();
-        assert!((0.65..=0.8).contains(&before_recheck), "{before_recheck}");
+        assert!(
+            (4.0 / 6.0..=5.0 / 6.0).contains(&before_recheck),
+            "{before_recheck}"
+        );
         assert_eq!(studio_finalization_progress(project), None);
         assert_staged_output(project);
     }
