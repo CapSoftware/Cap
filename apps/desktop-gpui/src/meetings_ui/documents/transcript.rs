@@ -1414,7 +1414,7 @@ impl TranscriptView {
                 .child(
                     div()
                         .id("speaker-merge-list")
-                        .max_h(px(84.))
+                        .max_h(px(100.))
                         .overflow_y_scroll()
                         .flex()
                         .flex_wrap()
