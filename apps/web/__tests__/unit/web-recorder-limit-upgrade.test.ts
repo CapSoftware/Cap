@@ -3,8 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	COUNTDOWN_UPGRADE_WINDOW_MS,
 	checkoutNeedsNewTab,
+	FREE_LIMIT_STOPPED_MESSAGE,
+	FREE_LIMIT_WARNING_MESSAGE,
 	shouldOfferCountdownUpgrade,
+	shouldShowFreeLimitNotice,
 	shouldShowLimitUpgradePrompt,
+	shouldWarnNearFreeLimit,
 	upgradedBeforeLimit,
 } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/free-limit-upgrade";
 import { FREE_PLAN_MAX_RECORDING_MS } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/web-recorder-constants";
@@ -86,6 +90,44 @@ describe("free plan limit upgrade prompt", () => {
 		)) {
 			expect(offer(true, phase, FREE_PLAN_MAX_RECORDING_MS)).toBe(false);
 		}
+	});
+
+	it("tells free owners about the limit before they start", () => {
+		expect(
+			ALL_PHASES.filter((phase) =>
+				shouldShowFreeLimitNotice({ isFreePlan: true, phase }),
+			),
+		).toEqual(["idle"]);
+		expect(
+			ALL_PHASES.some((phase) =>
+				shouldShowFreeLimitNotice({ isFreePlan: false, phase }),
+			),
+		).toBe(false);
+	});
+
+	it("warns in the last minute until the limit is reached", () => {
+		const windowStart =
+			FREE_PLAN_MAX_RECORDING_MS - COUNTDOWN_UPGRADE_WINDOW_MS;
+		const warn = (
+			isFreePlan: boolean,
+			phase: RecorderPhase,
+			durationMs: number,
+		) => shouldWarnNearFreeLimit({ isFreePlan, phase, durationMs });
+
+		expect(warn(true, "recording", windowStart - 1)).toBe(false);
+		expect(warn(true, "recording", windowStart)).toBe(true);
+		expect(warn(true, "paused", FREE_PLAN_MAX_RECORDING_MS - 1)).toBe(true);
+		expect(warn(true, "recording", FREE_PLAN_MAX_RECORDING_MS)).toBe(false);
+		expect(warn(false, "recording", windowStart)).toBe(false);
+		expect(warn(true, "idle", windowStart)).toBe(false);
+	});
+
+	it("names the limit from the plan constant", () => {
+		const minutes = `${FREE_PLAN_MAX_RECORDING_MS / 60_000} minute`;
+		expect(FREE_LIMIT_WARNING_MESSAGE).toContain(minutes);
+		expect(FREE_LIMIT_STOPPED_MESSAGE).toContain(minutes);
+		expect(COUNTDOWN_UPGRADE_WINDOW_MS).toBe(60_000);
+		expect(FREE_LIMIT_WARNING_MESSAGE.startsWith("1 minute left.")).toBe(true);
 	});
 
 	it("opens checkout in a new tab whenever leaving the page would drop the take", () => {
