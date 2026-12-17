@@ -21,7 +21,7 @@ vi.mock("@/lib/rate-limit", () => ({
 }));
 vi.mock("@/lib/mcp-upload-guard", () => ({
 	accountIsPro: async () => state.pro,
-	importLeaseMs: 180_000,
+	importLeaseMs: 30,
 	readImportRecord: async (_userId: string, key: string) => {
 		const record = state.records.get(key);
 		return record && record.expiresAt > Date.now() ? record : null;
@@ -32,39 +32,44 @@ vi.mock("@/lib/mcp-upload-guard", () => ({
 		requestHash: string,
 	) => {
 		const record = state.records.get(key);
-		if (record && record.expiresAt > Date.now()) return false;
+		if (record && record.expiresAt > Date.now()) return null;
+		const owner = `owner-${key}-${state.owners++}`;
 		state.records.set(key, {
+			owner,
 			requestHash,
 			state: "pending",
 			response: null,
 			expiresAt: Date.now() + 180_000,
 		});
-		return true;
+		return owner;
 	},
-	renewImportRecord: async (
-		_userId: string,
-		key: string,
-		response?: unknown,
-	) => {
-		const record = state.records.get(key);
-		if (record?.state === "pending")
-			state.records.set(key, {
-				...record,
-				expiresAt: Date.now() + 180_000,
-				...(response === undefined ? {} : { response }),
-			});
+	renewImportRecord: async (owner: string, response?: unknown) => {
+		for (const [key, record] of state.records)
+			if (record.owner === owner && record.state === "pending") {
+				state.records.set(key, {
+					...record,
+					expiresAt: Date.now() + 180_000,
+					...(response === undefined ? {} : { response }),
+				});
+				return true;
+			}
+		return false;
 	},
-	finishImportRecord: async (
-		_userId: string,
-		key: string,
-		response: unknown,
-	) => {
-		const record = state.records.get(key);
-		if (record)
-			state.records.set(key, { ...record, state: "complete", response });
+	finishImportRecord: async (owner: string, response: unknown) => {
+		for (const [key, record] of state.records)
+			if (record.owner === owner && record.state === "pending") {
+				state.records.set(key, { ...record, state: "complete", response });
+				return true;
+			}
+		return false;
 	},
-	dropImportRecord: async (_userId: string, key: string) => {
-		if (state.records.get(key)?.state === "pending") state.records.delete(key);
+	dropImportRecord: async (owner: string) => {
+		for (const [key, record] of state.records)
+			if (record.owner === owner && record.state === "pending") {
+				state.records.delete(key);
+				return true;
+			}
+		return false;
 	},
 }));
 vi.mock("@/lib/mcp-auth", () => ({ mcpIssuer: () => "https://cap.so" }));
@@ -79,12 +84,15 @@ const state = vi.hoisted(() => ({
 		"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.",
 	uploadUrl: "",
 	opens: 0,
+	owners: 0,
+	holdPutMs: 0,
 	failPut: false,
 	pro: false,
 	limited: false,
 	records: new Map<
 		string,
 		{
+			owner: string;
 			requestHash: string;
 			state: "pending" | "complete";
 			response: unknown;
@@ -172,7 +180,9 @@ describe("hosted MCP URL import", () => {
 			request.on("data", (chunk: Buffer) => {
 				state.received += chunk.length;
 			});
-			request.on("end", () => {
+			request.on("end", async () => {
+				if (state.holdPutMs)
+					await new Promise((resolve) => setTimeout(resolve, state.holdPutMs));
 				if (state.failPut) {
 					state.failPut = false;
 					response.statusCode = 500;
@@ -203,6 +213,7 @@ describe("hosted MCP URL import", () => {
 		state.received = 0;
 		state.opens = 0;
 		state.failPut = false;
+		state.holdPutMs = 0;
 		state.pro = false;
 		state.limited = false;
 		state.records.clear();
@@ -306,6 +317,7 @@ describe("hosted MCP URL import", () => {
 		const { importRequestHash } = await import("@/lib/mcp-import");
 		state.probes = [12];
 		state.records.set("lease-key-1", {
+			owner: "owner-old-1",
 			requestHash: importRequestHash("owner", {
 				url: "https://example.com/clip.mp4",
 				idempotencyKey: "lease-key-1",
@@ -323,6 +335,7 @@ describe("hosted MCP URL import", () => {
 	it("reports the recording of an import that is still running", async () => {
 		const { importRequestHash } = await import("@/lib/mcp-import");
 		state.records.set("lease-key-2", {
+			owner: "owner-old-2",
 			requestHash: importRequestHash("owner", {
 				url: "https://example.com/clip.mp4",
 				idempotencyKey: "lease-key-2",
@@ -336,6 +349,29 @@ describe("hosted MCP URL import", () => {
 			message: expect.stringContaining("video-lease-key-2"),
 		});
 		expect(state.opens).toBe(0);
+	});
+
+	it("stops an import whose lease a newer attempt took over", async () => {
+		state.probes = [12];
+		state.holdPutMs = 200;
+		const first = run("lease-key-3");
+		while (!state.records.get("lease-key-3"))
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		const original = state.records.get("lease-key-3");
+		if (!original) throw new Error("no record");
+		const takeover = {
+			...original,
+			owner: "owner-newer",
+			response: { id: "video-lease-key-3" },
+			expiresAt: Date.now() + 180_000,
+		};
+		state.records.set("lease-key-3", takeover);
+		await expect(first).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("superseded"),
+		});
+		expect(state.records.get("lease-key-3")).toEqual(takeover);
 	});
 
 	it("refuses a reused key with a different request before any download", async () => {

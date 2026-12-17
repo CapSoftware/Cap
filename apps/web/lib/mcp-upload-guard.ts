@@ -63,61 +63,63 @@ export const startImportRecord = async (
 				lte(Db.agentApiIdempotency.expiresAt, new Date()),
 			),
 		);
+	const owner = nanoId();
 	try {
 		await db()
 			.insert(Db.agentApiIdempotency)
 			.values({
-				id: nanoId(),
+				id: owner,
 				userId: userId as User.UserId,
 				operation,
 				keyHash: hash(key),
 				requestHash,
 				expiresAt: new Date(Date.now() + importLeaseMs),
 			});
-		return true;
+		return owner;
 	} catch {
-		return false;
+		return null;
 	}
 };
 
-export const renewImportRecord = (
-	userId: string,
-	key: string,
-	response?: unknown,
-) =>
-	db()
-		.update(Db.agentApiIdempotency)
-		.set({
-			expiresAt: new Date(Date.now() + importLeaseMs),
-			...(response === undefined ? {} : { response }),
-		})
-		.where(
-			and(recordFor(userId, key), eq(Db.agentApiIdempotency.state, "pending")),
-		);
+const affectedRows = (result: unknown) => {
+	const value = Array.isArray(result) ? result[0] : result;
+	return (value as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
+};
 
-export const finishImportRecord = (
-	userId: string,
-	key: string,
-	response: unknown,
-) =>
-	db()
-		.update(Db.agentApiIdempotency)
-		.set({
-			state: "complete",
-			statusCode: 200,
-			response,
-			expiresAt: new Date(Date.now() + keepForMs),
-		})
-		.where(
-			and(recordFor(userId, key), eq(Db.agentApiIdempotency.state, "pending")),
-		);
+const ownedBy = (owner: string) =>
+	and(
+		eq(Db.agentApiIdempotency.id, owner),
+		eq(Db.agentApiIdempotency.state, "pending"),
+	);
 
-export const dropImportRecord = (userId: string, key: string) =>
-	db()
-		.delete(Db.agentApiIdempotency)
-		.where(
-			and(recordFor(userId, key), eq(Db.agentApiIdempotency.state, "pending")),
-		);
+export const renewImportRecord = async (owner: string, response?: unknown) =>
+	affectedRows(
+		await db()
+			.update(Db.agentApiIdempotency)
+			.set({
+				expiresAt: new Date(Date.now() + importLeaseMs),
+				...(response === undefined ? {} : { response }),
+			})
+			.where(ownedBy(owner)),
+	) === 1;
+
+export const finishImportRecord = async (owner: string, response: unknown) =>
+	affectedRows(
+		await db()
+			.update(Db.agentApiIdempotency)
+			.set({
+				state: "complete",
+				statusCode: 200,
+				response,
+				expiresAt: new Date(Date.now() + keepForMs),
+			})
+			.where(ownedBy(owner)),
+	) === 1;
+
+export const dropImportRecord = async (owner: string) =>
+	affectedRows(
+		await db().delete(Db.agentApiIdempotency).where(ownedBy(owner)),
+	) === 1;
 
 export const accountIsPro = async (userId: string) => {
 	const [account] = await db()

@@ -216,25 +216,35 @@ export const importVideoFromUrl = async (
 			return { ...(existing.response as ImportResult), replayed: true };
 		throw stillRunning(existing.response);
 	}
-	if (!(await startImportRecord(caller.userId, key, requestHash)))
-		throw stillRunning(null);
-	const renew = setInterval(
-		() => renewImportRecord(caller.userId, key).catch(() => undefined),
-		importLeaseMs / 3,
-	);
+	const owner = await startImportRecord(caller.userId, key, requestHash);
+	if (!owner) throw stillRunning(null);
+	const lease = new AbortController();
+	const keep = async (response?: unknown) => {
+		const held = await renewImportRecord(owner, response).catch(() => true);
+		if (!held) lease.abort();
+	};
+	const renew = setInterval(() => void keep(), importLeaseMs / 3);
 	try {
-		const result = await runImport(caller, input, (created) =>
-			renewImportRecord(caller.userId, key, created).catch(() => undefined),
+		const result = await runImport(caller, input, lease.signal, (created) =>
+			keep(created),
 		);
-		await finishImportRecord(caller.userId, key, result);
+		if (!(await finishImportRecord(owner, result))) throw superseded();
 		return result;
 	} catch (error) {
-		await dropImportRecord(caller.userId, key).catch(() => undefined);
+		if (lease.signal.aborted) throw superseded();
+		await dropImportRecord(owner).catch(() => undefined);
 		throw error;
 	} finally {
 		clearInterval(renew);
 	}
 };
+
+const superseded = () =>
+	new McpAgentApiError(
+		409,
+		"CONFLICT",
+		"This import was superseded by a newer attempt with the same idempotencyKey.",
+	);
 
 const stillRunning = (started: unknown) => {
 	const id =
@@ -253,6 +263,7 @@ const stillRunning = (started: unknown) => {
 const runImport = async (
 	caller: McpAgentCaller,
 	input: ImportInput,
+	signal?: AbortSignal,
 	onCreated?: (created: { id: string; shareUrl: string }) => Promise<unknown>,
 ): Promise<ImportResult> => {
 	await limitVideoUploads(caller);
@@ -266,7 +277,10 @@ const runImport = async (
 		});
 		if (!opened) throw cannotDownload();
 		const { response, close } = opened;
+		const stop = () => close();
+		signal?.addEventListener("abort", stop, { once: true });
 		try {
+			if (signal?.aborted) throw superseded();
 			const length = Number(response.headers["content-length"]);
 			if (!Number.isSafeInteger(length) || length <= 0)
 				throw invalid("The link must report its file size.");
@@ -324,6 +338,7 @@ const runImport = async (
 				processing: completed.processing,
 			};
 		} finally {
+			signal?.removeEventListener("abort", stop);
 			close();
 		}
 	} finally {
