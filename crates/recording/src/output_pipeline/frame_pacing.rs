@@ -108,11 +108,19 @@ impl FramePacer {
             });
             // A repeat fires about two intervals after the slot it fills, so
             // past this point it would fill a slot after the stop request.
+            // A held first repeat fires later than that, so with a hold the
+            // slot itself decides: repeats owed for slots up to the stop
+            // request still go out.
             #[cfg(windows)]
-            let stopped = self
-                .stop_cut
-                .as_ref()
-                .is_some_and(|cut| cut.excludes(Instant::now(), self.interval * STALL_INTERVALS));
+            let stopped = match (self.stop_cut.as_ref(), self.last.as_ref()) {
+                (Some(cut), Some(last)) if !self.first_repeat_hold.is_zero() => {
+                    cut.instant().is_some_and(|cut| {
+                        last.arrived + self.interval * (last.repeats + 1) > cut + self.interval
+                    })
+                }
+                (Some(cut), _) => cut.excludes(Instant::now(), self.interval * STALL_INTERVALS),
+                (None, _) => false,
+            };
             #[cfg(not(windows))]
             let stopped = false;
             let received = match due {
@@ -288,6 +296,38 @@ mod tests {
             repeats.len() <= 1,
             "repeats after the stop request: {repeats:?}"
         );
+    }
+
+    /// A held pacer still sends the repeats owed for slots before the stop
+    /// request when the hold ends after it, and none after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_stall_keeps_the_repeats_owed_before_the_stop_request() {
+        let (tx, rx) = sync_channel(4);
+        let cut = super::super::core::StopCut::default();
+        let hold = INTERVAL * (STALL_INTERVALS + 2);
+        let mut pacer = FramePacer::new(FPS)
+            .stopping_at(Some(cut.clone()))
+            .holding_first_repeat(Some(hold));
+        let paused = AtomicBool::new(false);
+        tx.send(Some((7u32, at(10)))).unwrap();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(7, ts) if ts == at(10)));
+        std::thread::sleep(INTERVAL / 2);
+        assert!(cut.mark());
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(hold + INTERVAL * 3);
+            tx.send(None).unwrap();
+        });
+        let mut repeats = Vec::new();
+        loop {
+            match pacer.next(&rx, &paused) {
+                Paced::Repeat(ts) => repeats.push(ts),
+                Paced::End => break,
+                Paced::Frame(..) => panic!("no frame was sent"),
+            }
+        }
+        ender.join().unwrap();
+        assert_eq!(repeats, vec![at(11)]);
     }
 
     #[test]
