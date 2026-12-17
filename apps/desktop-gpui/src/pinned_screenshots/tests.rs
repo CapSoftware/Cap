@@ -557,6 +557,60 @@ fn pin_actions_follow_the_editor(cx: &mut gpui::TestAppContext) {
     crate::capture_history::drop_drag_copies(&bundle);
 }
 
+fn decoded(png: &Path, cx: &mut gpui::TestAppContext) -> bool {
+    let source = gpui::Resource::Path(png.into());
+    cx.update(|cx| cx.peek_asset::<gpui::ImgResourceLoader>(&source).is_some())
+}
+
+fn decode(png: &Path, cx: &mut gpui::TestAppContext) {
+    let source = gpui::Resource::Path(png.into());
+    cx.update(|cx| {
+        cx.fetch_asset::<gpui::ImgResourceLoader>(&source);
+    });
+    cx.run_until_parked();
+    assert!(decoded(png, cx));
+}
+
+fn close_pin(pin: WindowHandle<PinView>, cx: &mut gpui::TestAppContext) {
+    pin.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_closed_pin_lets_go_of_its_decoded_image(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("Shot.png");
+    image::RgbaImage::new(8, 8).save(&png).unwrap();
+    let first = test_pin(&png, cx);
+    let second = test_pin(&png, cx);
+    decode(&png, cx);
+
+    close_pin(first, cx);
+    assert!(decoded(&png, cx), "the other pin still shows it");
+    close_pin(second, cx);
+    assert!(!decoded(&png, cx));
+}
+
+#[gpui::test]
+fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(8, 8).save(&original).unwrap();
+    image::RgbaImage::new(8, 8).save(&edited).unwrap();
+    let pin = test_pin(&original, cx);
+    decode(&original, cx);
+    pin.update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
+        .unwrap();
+    decode(&edited, cx);
+    cx.run_until_parked();
+    assert!(decoded(&original, cx), "kept while the pin is open");
+
+    close_pin(pin, cx);
+    assert!(!decoded(&original, cx));
+    assert!(!decoded(&edited, cx));
+}
+
 #[gpui::test]
 fn pin_actions_follow_a_replaced_edit(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
