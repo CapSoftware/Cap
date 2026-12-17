@@ -477,8 +477,6 @@ pub struct RecordingSession {
     pub screen_stopped_updating: Option<Duration>,
     /// Stop handed the app back while the last recording was still saving.
     pub recording_still_saving: bool,
-    /// How much of the stopped Studio recording has been saved, in whole
-    /// percent, while it is joined into one file.
     pub saving_percent: Option<u8>,
     /// That recording stopped making progress, so it is not expected to
     /// finish saving in this session.
@@ -571,7 +569,6 @@ pub struct RecordingSession {
 struct SessionGlobal(Entity<RecordingSession>);
 impl Global for SessionGlobal {}
 
-/// A finalization fraction as the whole percent the UI shows.
 pub(crate) fn saving_percent(progress: f32) -> u8 {
     (progress.clamp(0.0, 1.0) * 100.0).floor() as u8
 }
@@ -660,8 +657,6 @@ impl RecordingSession {
             && cx.global::<SessionGlobal>().0.read(cx).phase != Phase::Idle
     }
 
-    /// Follows how far the stopped recording's finalization has got, for the
-    /// Stop button, until this stop ends.
     fn watch_saving_progress(&mut self, project: std::path::PathBuf, cx: &mut Context<Self>) {
         let generation = self.recording_generation;
         self.saving_percent = None;

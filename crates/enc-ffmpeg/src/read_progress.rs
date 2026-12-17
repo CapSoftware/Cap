@@ -1,7 +1,3 @@
-//! Counts bytes read from files under a folder, so a long job that joins
-//! them (Studio finalization) can report progress without threading a
-//! callback through every remux helper.
-
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -12,8 +8,8 @@ use std::{
 
 static TRACKED: Mutex<Vec<(PathBuf, Arc<AtomicU64>)>> = Mutex::new(Vec::new());
 
-/// Adds every byte later read from a file under `folder` to `counter`, until
-/// the returned guard drops. Readers look the counter up when they open.
+// Keyed by folder so finalization counts its staged copy only, not the
+// preparing editor's reads of the originals.
 #[must_use]
 pub fn track(folder: &Path, counter: Arc<AtomicU64>) -> Tracking {
     let folder = folder.to_path_buf();

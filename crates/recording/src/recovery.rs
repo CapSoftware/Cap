@@ -1803,9 +1803,8 @@ impl RecoveryManager {
             RetiredDiagnostics::retire(project)?
         };
         let mut preparing = preparing;
-        // Passes over the whole recording, in order: source snapshot, staging
-        // copy, staged snapshot, a second source snapshot under full
-        // validation, the join, and the source recheck.
+        // Pass order: source snapshot, staging copy, staged snapshot, a second
+        // source snapshot under full validation, join, source recheck.
         let full_validation = purpose
             .video_validation(recording.meta.studio_meta().map(|studio| studio.status()))
             == VideoValidation::Full;
@@ -8948,13 +8947,10 @@ mod clean_studio_snapshot_tests {
             },
         )
         .unwrap();
-        // Five passes: the source snapshot is done and the staging copy has
-        // copied the media.
         let after_copy = after_copy.get().unwrap();
         assert!((0.3..=0.4).contains(&after_copy), "{after_copy}");
-        // The snapshots and the copy are done (0.6), and the join counted the
-        // media it read; the recheck is left. Metadata is a large share of
-        // this tiny fixture, so the join covers only part of its pass.
+        // Metadata is a large share of this tiny fixture, so the join fills
+        // only part of its pass after the first three (0.6).
         let before_recheck = before_recheck.get().unwrap();
         assert!((0.65..=0.8).contains(&before_recheck), "{before_recheck}");
         assert_eq!(studio_finalization_progress(project), None);

@@ -29,7 +29,6 @@ fn main() -> anyhow::Result<()> {
     );
     let started = Instant::now();
     let finished = Arc::new(AtomicBool::new(false));
-    // Samples progress the way the Stop button does, four times a second.
     let sampler = std::thread::spawn({
         let path = path.clone();
         let finished = finished.clone();

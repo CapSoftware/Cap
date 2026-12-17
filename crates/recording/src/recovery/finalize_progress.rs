@@ -1,11 +1,3 @@
-//! How far a Studio finalization has got, looked up by project folder, so the
-//! stop button and the preparing editor can show it.
-//!
-//! Finalization reads the whole recording several times (integrity snapshot,
-//! staging copy, staged snapshot, join, recheck). Each pass counts the bytes
-//! it handles; progress is the share of passes done plus the share of the
-//! current pass.
-
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -28,6 +20,7 @@ struct Progress {
     passes: AtomicU32,
     completed: AtomicU32,
     pass_bytes: Arc<AtomicU64>,
+    shown_millionths: AtomicU32,
 }
 
 impl Progress {
@@ -39,11 +32,18 @@ impl Progress {
         }
         let completed = self.completed.load(Ordering::Relaxed).min(passes);
         let current = (self.pass_bytes.load(Ordering::Relaxed) as f64 / total as f64).min(1.0);
-        ((f64::from(completed) + current) / f64::from(passes)).min(0.99) as f32
+        let fraction = ((f64::from(completed) + current) / f64::from(passes)).min(0.99);
+        // A pass resets its byte count and bumps the pass index in two
+        // stores, so a read between them would dip; never show less than before.
+        let millionths = (fraction * 1_000_000.0) as u32;
+        let shown = self
+            .shown_millionths
+            .fetch_max(millionths, Ordering::Relaxed)
+            .max(millionths);
+        (f64::from(shown) / 1_000_000.0) as f32
     }
 }
 
-/// Registers a finalization for `project` until it drops.
 pub(crate) struct Finalizing {
     project: PathBuf,
     progress: Arc<Progress>,
@@ -68,7 +68,6 @@ impl Finalizing {
         }
     }
 
-    /// Sets the size one pass covers, the first time it is known.
     pub(crate) fn observe_recording_bytes(&self, bytes: u64) {
         let _ = self.progress.recording_bytes.compare_exchange(
             0,
@@ -83,7 +82,6 @@ impl Finalizing {
         self.progress.completed.store(index, Ordering::Relaxed);
     }
 
-    /// Bytes the current pass has handled.
     pub(crate) fn counter(&self) -> &Arc<AtomicU64> {
         &self.progress.pass_bytes
     }
@@ -105,13 +103,10 @@ impl Drop for Finalizing {
     }
 }
 
-/// How far the running Studio finalization of `project` has got, from 0 to
-/// just under 1, or `None` when none is running.
 pub fn studio_finalization_progress(project: &Path) -> Option<f32> {
     let progress = match find_active(|path, _| path == project) {
         (true, _) => return None,
         (false, Some(progress)) => progress,
-        // Resolve the path outside the lock, only when a finalization runs.
         (false, None) => {
             let wanted = project.canonicalize().ok()?;
             find_active(|_, canonical| canonical == Some(wanted.as_path())).1?
@@ -120,7 +115,6 @@ pub fn studio_finalization_progress(project: &Path) -> Option<f32> {
     Some(progress.fraction())
 }
 
-/// Whether no finalization is running, and the newest one `matches` accepts.
 fn find_active(matches: impl Fn(&Path, Option<&Path>) -> bool) -> (bool, Option<Arc<Progress>>) {
     let active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
     let found = active
@@ -146,6 +140,8 @@ mod tests {
         finalizing.counter().fetch_add(500, Ordering::Relaxed);
         assert_eq!(finalizing.fraction(), 0.125);
         finalizing.counter().fetch_add(5000, Ordering::Relaxed);
+        assert_eq!(finalizing.fraction(), 0.25);
+        finalizing.counter().store(0, Ordering::Relaxed);
         assert_eq!(finalizing.fraction(), 0.25);
         finalizing.start_pass(1);
         assert_eq!(finalizing.fraction(), 0.25);

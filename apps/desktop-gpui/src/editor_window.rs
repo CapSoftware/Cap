@@ -2060,8 +2060,6 @@ pub struct EditorWindow {
     preparing_retry_pending: bool,
     preparing_sequence: u64,
     preparing_presentation: Option<crate::editor_preparing::presentation::PreparingPresentation>,
-    /// How much of this recording has been saved, in whole percent, while
-    /// its stop is still joining it into one file.
     saving_percent: Option<u8>,
     ordinary_handoff_frame: Option<u32>,
     #[cfg(debug_assertions)]
@@ -4048,8 +4046,6 @@ impl EditorWindow {
         self.panel_tab() == crate::editor_side_panel::PanelTab::Style && self.visual_ready()
     }
 
-    /// Follows the stop that is still saving this recording, until the
-    /// project is ready or fails to load.
     fn watch_saving_progress(project: PathBuf, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
