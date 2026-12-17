@@ -35,6 +35,19 @@ const TICK: Duration = Duration::from_millis(10);
 /// The first standby starts this long after the active is sending, clear of
 /// the pipeline's own stream shrinking at the handover.
 const FIRST_STANDBY_DELAY: Duration = Duration::from_millis(300);
+/// Replacement launches after failures that keep coming, as the pipeline's
+/// own stream restarts after an interruption.
+const FAILURE_BACKOFF: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(250),
+    Duration::from_millis(1750),
+];
+const FAILURE_WINDOW: Duration = Duration::from_secs(5);
+/// Within one run of failures (each under `FAILURE_WINDOW` after the last),
+/// only the first is charged to the restart budget for this long, so one
+/// interruption costs what one loss does. A run that goes on longer is
+/// charged in full and ends the take as before.
+const FREE_RETRIES_FOR: Duration = Duration::from_secs(10);
 
 /// Failures a replacement helper cannot fix. The pipeline's own stream sees
 /// the same thing and ends the take the usual way.
@@ -585,6 +598,9 @@ fn supervise(
     // stream time to shrink (two of the app's streams starting within about
     // 100 ms stall), and replacements back off after repeated failures.
     let mut launch_after = Some(Instant::now() + FIRST_STANDBY_DELAY);
+    let mut failures: std::collections::VecDeque<Instant> = Default::default();
+    // When the current run of failures began.
+    let mut failure_run: Option<Instant> = None;
     // The newest frame each standby reports holding.
     let mut standby_latest: HashMap<usize, u64> = HashMap::new();
     loop {
@@ -702,6 +718,22 @@ fn supervise(
             if starting.is_some_and(|(starting, _)| starting == id) {
                 starting = None;
             }
+            // Failures that are not a kill (an interrupted capture service,
+            // a helper that could not start) back off, as the pipeline's own
+            // stream does: 0, 250 ms, then 1.75 s while they keep coming.
+            let mut free = false;
+            if cause.starts_with("failed") || cause.starts_with("did not start") {
+                failures.retain(|at| now.duration_since(*at) < FAILURE_WINDOW);
+                if failures.is_empty() {
+                    failure_run = Some(now);
+                }
+                failures.push_back(now);
+                free = failures.len() > 1
+                    && failure_run.is_some_and(|run| now.duration_since(run) < FREE_RETRIES_FOR);
+                let delay = FAILURE_BACKOFF[(failures.len() - 1).min(FAILURE_BACKOFF.len() - 1)];
+                let at = now + delay;
+                launch_after = Some(launch_after.map_or(at, |after| after.max(at)));
+            }
             if terminal || gave_up || shared.closed.load(Ordering::SeqCst) {
                 continue;
             }
@@ -712,7 +744,13 @@ fn supervise(
                     && l.ready.load(Ordering::SeqCst)
             });
             if role == ACTIVE {
-                let decision = supervisor.active_lost(standby.is_some(), lost_at);
+                let decision = if !free {
+                    supervisor.active_lost(standby.is_some(), lost_at)
+                } else if standby.is_some() {
+                    Decision::Promote
+                } else {
+                    Decision::ColdRestart
+                };
                 warn!(pid = link.pid, %cause, ?decision, "Active capture helper lost");
                 match decision {
                     Decision::Promote => {
@@ -759,7 +797,7 @@ fn supervise(
                         ));
                     }
                 }
-            } else if supervisor.standby_lost(lost_at) {
+            } else if free || supervisor.standby_lost(lost_at) {
                 warn!(pid = link.pid, %cause, "Standby capture helper lost; replacing it");
                 shared
                     .stats

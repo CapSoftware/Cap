@@ -1032,9 +1032,15 @@ pub(crate) struct HelperStream {
 impl HelperStream {
     pub(crate) async fn open(spec: HelperSpec) -> Result<Self, String> {
         CAPTURE_HELPER_PROCESS.store(true, atomic::Ordering::Relaxed);
-        let mut content = sc::ShareableContent::current()
-            .await
-            .map_err(|e| format!("permission: {e}"))?;
+        // Only a missing permission ends the take as a lost target; any other
+        // failure (the capture service restarting, say) is retried.
+        let mut content = sc::ShareableContent::current().await.map_err(|e| {
+            if scap_screencapturekit::has_permission() {
+                format!("open: {e}")
+            } else {
+                format!("permission: {e}")
+            }
+        })?;
         if content.displays().is_empty()
             && let Ok(process) = sc::ShareableContent::current_process().await
             && !process.displays().is_empty()
