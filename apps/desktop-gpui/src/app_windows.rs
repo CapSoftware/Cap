@@ -1868,25 +1868,7 @@ pub fn open_settings(page: Page, cx: &mut App) {
         on_screen,
     );
     if let Some(handle) = cx.global::<AppWindows>().settings {
-        // `ShowCapWindow::show` reuses a live window: show, focus, and let
-        // the page argument re-target it.
-        let native = handle
-            .update(cx, |view, window, cx| {
-                view.set_page(page, window, cx);
-                // `show_native` has nothing to show on Linux: bring the
-                // window forward through the window manager instead.
-                #[cfg(target_os = "linux")]
-                window.activate_window();
-                platform::native_window(window)
-            })
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                platform::show_native(native);
-            }
-        })
-        .detach();
+        raise_settings(handle, page, cx);
         hide_main_and_park_camera_preview(cx);
         return;
     }
@@ -2007,6 +1989,27 @@ pub fn open_settings(page: Page, cx: &mut App) {
     .detach();
 
     hide_main_and_park_camera_preview(cx);
+}
+
+/// `ShowCapWindow::show` reuses a live window: the page argument
+/// re-targets it, and it comes to the front with the keyboard. Showing alone
+/// leaves a window already open behind others where it is on Windows, and
+/// does nothing on Linux, so it is activated too.
+fn raise_settings(handle: WindowHandle<SettingsWindow>, page: Page, cx: &mut App) {
+    let native = handle
+        .update(cx, |view, window, cx| {
+            view.set_page(page, window, cx);
+            window.activate_window();
+            platform::native_window(window)
+        })
+        .ok()
+        .flatten();
+    cx.spawn(async move |_| {
+        if let Some(native) = &native {
+            platform::show_native(native);
+        }
+    })
+    .detach();
 }
 
 /// Close the settings window from our side (Cmd-W). The close button goes
@@ -12048,6 +12051,42 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// Settings chosen again while its window sits behind another one brings
+    /// that window to the front.
+    #[gpui::test]
+    fn choosing_settings_again_raises_the_open_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+
+        use crate::settings_window::{Page, recording_action_tests::settings_fixture};
+
+        let settings = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            settings_fixture(window, cx)
+        });
+        struct Other;
+        impl gpui::Render for Other {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::Empty
+            }
+        }
+
+        let other = cx.open_window(size(px(300.), px(200.)), |_, _| Other);
+        cx.update(|cx| {
+            other
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(other.into()));
+
+        cx.update(|cx| super::raise_settings(settings, Page::General, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(settings.into()));
+    }
+
     #[gpui::test]
     fn only_the_latest_screenshot_can_resume_a_portal_or_overlay_wait(
         cx: &mut gpui::TestAppContext,
