@@ -22,6 +22,7 @@ import {
 import {
 	AiSection,
 	InstantSection,
+	NotesSection,
 	OwnershipSection,
 } from "@/components/pages/HomeTwo/showcase/sections";
 import { Testimonials } from "@/components/pages/HomeTwo/Testimonials";
@@ -237,6 +238,7 @@ export const LoomLandingPage = ({ signedIn }: { signedIn: boolean }) => (
 			location="mid_cta"
 		/>
 		<AiSection />
+		<NotesSection />
 		<OwnershipSection />
 		<TrustLink />
 		<Testimonials eyebrow={false} picks={QUOTE_PICKS} />
