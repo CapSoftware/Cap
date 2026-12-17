@@ -33,6 +33,7 @@ import {
 	deleteRecoveredRecordingSpool,
 	RECORDING_SPOOL_HEARTBEAT_INTERVAL_MS,
 	RecordingSpool,
+	type RecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 import { moveRecordingSpoolToInMemoryBackup } from "@cap/recorder-core/recording-spool-fallback";
 import { Organisation } from "@cap/web-domain";
@@ -51,6 +52,11 @@ import {
 	removeRecoveredRecordingSpoolFromCache,
 	resetRecoveredRecordingSpoolsCache,
 } from "./recovered-recording-cache";
+import {
+	isRecoveredRecordingUploading,
+	type RecoveredRecordingServerState,
+	uploadRecoveredRecording,
+} from "./recovered-recording-upload";
 import { useMediaRecorderSetup } from "./useMediaRecorderSetup";
 import { useRecordingTimer } from "./useRecordingTimer";
 import { useStreamManagement } from "./useStreamManagement";
@@ -123,6 +129,16 @@ const triggerBrowserDownload = (url: string, fileName: string) => {
 };
 
 const recoveredToastId = (id: string) => `recovered-${id}`;
+const MAX_RECOVERED_UPLOAD_ATTEMPTS = 5;
+
+export type RecoveredRecordingEntry = RecoveredRecordingDownload & {
+	savingProgress?: number;
+};
+
+const errorTag = (error: unknown) =>
+	error && typeof error === "object" && "_tag" in error
+		? String(error._tag)
+		: null;
 
 export const useWebRecorder = ({
 	organisationId,
@@ -143,6 +159,9 @@ export const useWebRecorder = ({
 	const [videoId, setVideoId] = useState<VideoId | null>(null);
 	const [hasAudioTrack, setHasAudioTrack] = useState(false);
 	const [isSettingUp, setIsSettingUp] = useState(false);
+	const [liveCameraStream, setLiveCameraStream] = useState<MediaStream | null>(
+		null,
+	);
 	const [isMicrophoneUnavailable, setIsMicrophoneUnavailable] = useState(false);
 	const microphoneDecisionRef = useRef<((proceed: boolean) => void) | null>(
 		null,
@@ -156,7 +175,7 @@ export const useWebRecorder = ({
 		null,
 	);
 	const [recoveredDownloads, setRecoveredDownloads] = useState<
-		RecoveredRecordingDownload[]
+		RecoveredRecordingEntry[]
 	>([]);
 	const [capabilities, setCapabilities] = useState<RecorderCapabilities>(() =>
 		detectCapabilities(),
@@ -182,6 +201,7 @@ export const useWebRecorder = ({
 		resumeTimer,
 		commitPausedDuration,
 		syncDurationFromClock,
+		readElapsedMs,
 	} = useRecordingTimer();
 
 	const {
@@ -279,6 +299,7 @@ export const useWebRecorder = ({
 	const recordingSpoolDegradingRef = useRef(false);
 	const recordingSpoolWarningShownRef = useRef(false);
 	const recordingSpoolHeartbeatRef = useRef<number | null>(null);
+	const memoryBackupCompleteRef = useRef(false);
 	const recoveredDownloadUrlsRef = useRef(new Map<string, string>());
 	const memoryRecoveredRecordingsRef = useRef(new Set<string>());
 	const dismissedRecoveredIdsRef = useRef(new Set<string>());
@@ -357,12 +378,190 @@ export const useWebRecorder = ({
 		};
 	}, []);
 
+	const uploadProgressLookup = useEffectMutation({
+		mutationFn: (id: VideoId) => rpc.GetUploadProgress(id),
+	});
+	const downloadInfoLookup = useEffectMutation({
+		mutationFn: (id: VideoId) => rpc.VideoGetDownloadInfo(id),
+	});
+	const getRecoveredServerStateRef = useRef<
+		(id: VideoId) => Promise<RecoveredRecordingServerState>
+	>(async () => "unavailable");
+	getRecoveredServerStateRef.current = async (id) => {
+		try {
+			const missingOrUnavailable = (cause: Cause.Cause<unknown>) => {
+				const tag = errorTag(Cause.squash(cause));
+				return tag === "VideoNotFoundError" || tag === "PolicyDenied"
+					? ("missing" as const)
+					: ("unavailable" as const);
+			};
+			const exit = await uploadProgressLookup.mutateAsync(id);
+			if (Exit.isFailure(exit)) return missingOrUnavailable(exit.cause);
+			if (Option.isSome(exit.value)) {
+				return exit.value.value.phase === "uploading" ? "uploading" : "saved";
+			}
+			// An aborted upload deletes the progress row too, so a missing row
+			// only means "already saved" when the video has a stored file.
+			const download = await downloadInfoLookup.mutateAsync(id);
+			if (Exit.isFailure(download)) return missingOrUnavailable(download.cause);
+			return Option.isSome(download.value) ? "saved" : "uploading";
+		} catch (error) {
+			console.error("Failed to check a recovered recording's upload", error);
+			return "unavailable";
+		}
+	};
+	const recoveredAutoSaveSettledRef = useRef(new Set<string>());
+	const recoveredAttemptsRef = useRef(new Map<string, number>());
+	const routerRef = useRef(router);
+	routerRef.current = router;
+
 	useEffect(() => {
 		if (!canUseRecordingSpool()) {
 			return;
 		}
 
 		let cancelled = false;
+
+		const objectUrlFor = (item: RecoveredRecordingSpool) => {
+			const url =
+				recoveredDownloadUrlsRef.current.get(item.sessionId) ??
+				URL.createObjectURL(item.blob);
+			recoveredDownloadUrlsRef.current.set(item.sessionId, url);
+			return url;
+		};
+
+		const toEntry = (
+			item: RecoveredRecordingSpool,
+		): RecoveredRecordingEntry => ({
+			id: item.sessionId,
+			url: objectUrlFor(item),
+			fileName: createRecordingDownloadName(
+				item.createdAt,
+				item.blob.type || item.mimeType,
+			),
+			createdAt: item.createdAt,
+		});
+
+		const upsertEntries = (entries: RecoveredRecordingEntry[]) => {
+			if (entries.length === 0) return;
+			setRecoveredDownloads((current) => [
+				...current.filter(
+					(download) => !entries.some((next) => next.id === download.id),
+				),
+				...entries,
+			]);
+		};
+
+		const removeEntry = (id: string) => {
+			setRecoveredDownloads((current) =>
+				current.filter((download) => download.id !== id),
+			);
+			removeRecoveredRecordingSpoolFromCache(id);
+			const url = recoveredDownloadUrlsRef.current.get(id);
+			if (url) {
+				URL.revokeObjectURL(url);
+				recoveredDownloadUrlsRef.current.delete(id);
+			}
+		};
+
+		const showDownloadToast = (
+			download: RecoveredRecordingEntry,
+			description: string,
+		) => {
+			toast.info("Recovered an unfinished recording", {
+				id: recoveredToastId(download.id),
+				duration: Infinity,
+				description,
+				action: {
+					label: "Download",
+					onClick: () => {
+						triggerBrowserDownload(download.url, download.fileName);
+					},
+				},
+				cancel: {
+					label: "Dismiss",
+					onClick: () => {
+						dismissRecoveredDownload(download.id);
+					},
+				},
+			});
+		};
+
+		const saveRecoveredRecording = async (
+			item: RecoveredRecordingSpool,
+			announced: boolean,
+		) => {
+			const entry = toEntry(item);
+			upsertEntries([{ ...entry, savingProgress: 0 }]);
+			const toastId = recoveredToastId(item.sessionId);
+			if (!announced) {
+				toast.loading("Saving your unfinished recording", {
+					id: toastId,
+					duration: Infinity,
+					description: "It goes to the same link as before.",
+				});
+			}
+			let lastReported = 0;
+			const result = await uploadRecoveredRecording(item, {
+				getServerState: (id) => getRecoveredServerStateRef.current(id),
+				sendProgressUpdate,
+				onProgress: (progress) => {
+					if (progress - lastReported < 0.02 && progress < 1) return;
+					lastReported = progress;
+					setRecoveredDownloads((current) =>
+						current.map((download) =>
+							download.id === item.sessionId
+								? { ...download, savingProgress: progress }
+								: download,
+						),
+					);
+				},
+			});
+			if (dismissedRecoveredIdsRef.current.has(item.sessionId)) return;
+
+			if (result.status === "uploaded") {
+				removeEntry(item.sessionId);
+				toast.success("Your unfinished recording is saved", {
+					id: toastId,
+					duration: 10_000,
+					description: "It's at the same link as before.",
+					action: {
+						label: "Open",
+						onClick: () => {
+							openShareUrlInNewTab(result.shareUrl);
+						},
+					},
+				});
+				routerRef.current.refresh();
+				return;
+			}
+
+			if (result.status === "already-saved" || result.status === "busy") {
+				removeEntry(item.sessionId);
+				toast.dismiss(toastId);
+				return;
+			}
+
+			if (result.status === "keep-local") {
+				recoveredAutoSaveSettledRef.current.add(item.sessionId);
+			} else {
+				console.error("Failed to upload a recovered recording", result.error);
+				const attempts =
+					(recoveredAttemptsRef.current.get(item.sessionId) ?? 0) + 1;
+				recoveredAttemptsRef.current.set(item.sessionId, attempts);
+				if (attempts >= MAX_RECOVERED_UPLOAD_ATTEMPTS) {
+					recoveredAutoSaveSettledRef.current.add(item.sessionId);
+				}
+			}
+			upsertEntries([entry]);
+			if (announced) return;
+			showDownloadToast(
+				entry,
+				result.status === "keep-local"
+					? new Date(item.createdAt).toLocaleString()
+					: "It's saved on this device. We'll keep trying to upload it.",
+			);
+		};
 
 		const refreshRecoveredRecordings = () =>
 			void loadRecoveredRecordingSpools()
@@ -376,52 +575,30 @@ export const useWebRecorder = ({
 					}
 
 					const previousIds = new Set(recoveredDownloadUrlsRef.current.keys());
-					const nextDownloads = recovered
-						.filter(
-							(item) => !dismissedRecoveredIdsRef.current.has(item.sessionId),
-						)
-						.map((item) => {
-							const url =
-								recoveredDownloadUrlsRef.current.get(item.sessionId) ??
-								URL.createObjectURL(item.blob);
-							recoveredDownloadUrlsRef.current.set(item.sessionId, url);
-							return {
-								id: item.sessionId,
-								url,
-								fileName: createRecordingDownloadName(
-									item.createdAt,
-									item.blob.type || item.mimeType,
-								),
-								createdAt: item.createdAt,
-							} satisfies RecoveredRecordingDownload;
-						});
+					const candidates = recovered.filter(
+						(item) =>
+							!dismissedRecoveredIdsRef.current.has(item.sessionId) &&
+							!isRecoveredRecordingUploading(item.sessionId),
+					);
+					const autoSave = candidates.filter(
+						(item) =>
+							item.upload &&
+							!recoveredAutoSaveSettledRef.current.has(item.sessionId),
+					);
+					const nextDownloads = candidates
+						.filter((item) => !autoSave.includes(item))
+						.map(toEntry);
 
-					setRecoveredDownloads((current) => [
-						...current.filter(
-							(download) =>
-								!nextDownloads.some((next) => next.id === download.id),
-						),
-						...nextDownloads,
-					]);
+					upsertEntries(nextDownloads);
 					for (const download of nextDownloads) {
 						if (previousIds.has(download.id)) continue;
-						toast.info("Recovered an unfinished recording", {
-							id: recoveredToastId(download.id),
-							duration: Infinity,
-							description: new Date(download.createdAt).toLocaleString(),
-							action: {
-								label: "Download",
-								onClick: () => {
-									triggerBrowserDownload(download.url, download.fileName);
-								},
-							},
-							cancel: {
-								label: "Dismiss",
-								onClick: () => {
-									dismissRecoveredDownload(download.id);
-								},
-							},
-						});
+						showDownloadToast(
+							download,
+							new Date(download.createdAt).toLocaleString(),
+						);
+					}
+					for (const item of autoSave) {
+						void saveRecoveredRecording(item, previousIds.has(item.sessionId));
 					}
 				})
 				.catch((error) => {
@@ -484,7 +661,7 @@ export const useWebRecorder = ({
 			}
 
 			try {
-				const spool = await RecordingSpool.create({ mimeType });
+				const spool = await RecordingSpool.create({ mimeType, lock: true });
 				recordingSpoolDegradingRef.current = false;
 				recordingSpoolWarningShownRef.current = false;
 				recordingSpoolRef.current = spool;
@@ -524,6 +701,7 @@ export const useWebRecorder = ({
 				const recovered = await fallback;
 				spoolFallbackRef.current = null;
 				recordingSpoolDegradingRef.current = false;
+				memoryBackupCompleteRef.current = recovered;
 				if (!recovered) {
 					toast.error(
 						"Local storage became unavailable. Stopping to protect the available recording.",
@@ -549,7 +727,7 @@ export const useWebRecorder = ({
 				toast.warning(
 					"Local recovery switched to in-memory backup. Upload will continue, but large recordings may use more memory.",
 				);
-				if (!instantUploaderRef.current && isStreamingPipelineActive()) {
+				if (!instantUploaderRef.current) {
 					void stopRecordingRef.current?.();
 				}
 			});
@@ -559,7 +737,6 @@ export const useWebRecorder = ({
 			replaceLocalRecording,
 			setLocalRecordingStrategy,
 			stopRecordingSpoolHeartbeat,
-			isStreamingPipelineActive,
 		],
 	);
 
@@ -706,6 +883,7 @@ export const useWebRecorder = ({
 				recordingSpoolRef.current = null;
 				stopRecordingSpoolHeartbeat();
 				await spool?.flush().catch(() => {});
+				spool?.releaseLock();
 				resetRecoveredRecordingSpoolsCache();
 			} else {
 				await disposeRecordingSpool();
@@ -836,7 +1014,7 @@ export const useWebRecorder = ({
 		if (stopInFlightRef.current) return;
 		const spool = recordingSpoolRef.current;
 		const uploader = instantUploaderRef.current;
-		if (spool) {
+		if (spool || memoryBackupCompleteRef.current) {
 			if (uploader) {
 				instantUploaderRef.current = null;
 				uploadCancellationRef.current = uploader.cancel();
@@ -859,6 +1037,7 @@ export const useWebRecorder = ({
 						clearInstantChunkGuard();
 					}
 				}
+				recordingSpoolRef.current?.setDurationMs(readElapsedMs());
 				persistChunkToRecordingSpool(chunk);
 				try {
 					instantUploaderRef.current?.handleChunk(chunk, totalBytes);
@@ -874,6 +1053,7 @@ export const useWebRecorder = ({
 			isStreamingPipelineActive,
 			persistChunkToRecordingSpool,
 			handleLiveUploadFailure,
+			readElapsedMs,
 		],
 	);
 
@@ -928,6 +1108,7 @@ export const useWebRecorder = ({
 				}
 				videoStream = await acquireCameraStream(selectedCameraId);
 				cameraStreamRef.current = videoStream;
+				setLiveCameraStream(videoStream);
 				firstTrack = videoStream.getVideoTracks()[0] ?? null;
 			} else {
 				videoStream = await acquireDisplayStream({
@@ -1046,6 +1227,7 @@ export const useWebRecorder = ({
 			const spool = await createRecordingSpool(pipeline.mimeType);
 			assertSetupActive();
 			setLocalRecordingStrategy({ mode: spool ? "off" : "full" });
+			memoryBackupCompleteRef.current = !spool;
 			automaticUploadRetriesRef.current = 0;
 			stoppedRecordingRef.current = null;
 			setCanRetryUpload(false);
@@ -1077,12 +1259,20 @@ export const useWebRecorder = ({
 				setVideoId(creation.id);
 				pendingInstantVideoIdRef.current = creation.id;
 				assertSetupActive();
-			}
-
-			if (pipeline.mode === "streaming-webm") {
-				const creationResult = videoCreationRef.current;
-				if (!creationResult) throw new Error("Recording link is unavailable");
 				const rawSubpath = `raw-upload.${pipeline.fileExtension}`;
+				void spool
+					?.setUploadTarget({
+						videoId: creation.id,
+						shareUrl: creation.shareUrl,
+						subpath: rawSubpath,
+						...dimensionsRef.current,
+					})
+					.catch((error) => {
+						console.error(
+							"Failed to save the recording's upload target",
+							error,
+						);
+					});
 				const uploadSession = await initiateMultipartUpload({
 					videoId: creationResult.id,
 					contentType: pipeline.mimeType,
@@ -1371,6 +1561,9 @@ export const useWebRecorder = ({
 			if (generation !== setupGenerationRef.current) return;
 			console.error("Browser failed to finish recording", error);
 			recording.captureFailed = true;
+			void recordingSpoolRef.current?.markPartial().catch((markError) => {
+				console.error("Failed to mark the recording as partial", markError);
+			});
 			recording.blob = await resolveFailureBlob(null);
 			if (generation !== setupGenerationRef.current) return;
 			replaceErrorDownload(recording.blob);
@@ -1508,6 +1701,11 @@ export const useWebRecorder = ({
 		if (phase === "recording" || phase === "idle") setStoppedAtFreeLimit(false);
 	}, [phase]);
 
+	useEffect(() => {
+		if (phase !== "recording" && phase !== "paused" && !isSettingUp)
+			setLiveCameraStream(null);
+	}, [phase, isSettingUp]);
+
 	useEffect(
 		() => () => {
 			if (limitToastIdRef.current !== null)
@@ -1588,6 +1786,8 @@ export const useWebRecorder = ({
 		isSettingUp,
 		isMicrophoneUnavailable,
 		respondToMicrophoneFailure,
+		liveCameraStream:
+			phase === "recording" || phase === "paused" ? liveCameraStream : null,
 		isRecording: isRecordingActive,
 		isPaused,
 		isBusy: isBusyState,
