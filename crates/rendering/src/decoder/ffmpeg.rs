@@ -485,24 +485,17 @@ impl CachedFrame {
         }
         match self {
             Self::Raw { frame, .. } => {
-                let height = frame.height() as usize;
-                match frame.format() {
-                    format::Pixel::YUV420P => {
-                        frame.stride(0).saturating_mul(height).saturating_add(
-                            frame
-                                .stride(1)
-                                .saturating_add(frame.stride(2))
-                                .saturating_mul(frame.plane_height(1) as usize),
-                        )
-                    }
-                    format::Pixel::NV12 => frame.stride(0).saturating_mul(height).saturating_add(
-                        frame
-                            .stride(1)
-                            .saturating_mul(frame.plane_height(1) as usize),
-                    ),
-                    _ => (frame.width() as usize)
-                        .saturating_mul(height)
-                        .saturating_mul(4),
+                let plane_bytes = (0..frame.planes()).fold(0usize, |acc, plane| {
+                    let stride =
+                        unsafe { (*frame.as_ptr()).linesize[plane] }.unsigned_abs() as usize;
+                    acc.saturating_add(stride.saturating_mul(frame.plane_height(plane) as usize))
+                });
+                if plane_bytes > 0 {
+                    plane_bytes
+                } else {
+                    (frame.width() as usize)
+                        .saturating_mul(frame.height() as usize)
+                        .saturating_mul(4)
                 }
             }
             Self::Processed(frame) => frame.estimated_bytes(),
@@ -2345,6 +2338,39 @@ mod cache_tests {
         insert_cached_frame(&mut cache, 26, frame(26, 4), 25, None, 12);
 
         assert_eq!(cache.keys().copied().collect::<Vec<_>>(), vec![20, 26, 30]);
+    }
+
+    #[test]
+    fn raw_frame_estimated_bytes_counts_actual_planes() {
+        for (pixel_format, min_bytes_per_pixel) in [
+            (format::Pixel::YUV444P10LE, 6usize),
+            (format::Pixel::RGBA64LE, 8usize),
+        ] {
+            let source = frame::Video::new(pixel_format, 32, 16);
+            let expected: usize = (0..source.planes())
+                .map(|plane| source.stride(plane) * source.plane_height(plane) as usize)
+                .sum();
+            let cached = CachedFrame::Raw {
+                frame: source,
+                number: 0,
+                presentation_secs: 0.0,
+            };
+            assert_eq!(cached.estimated_bytes(), expected);
+            assert!(cached.estimated_bytes() >= 32 * 16 * min_bytes_per_pixel);
+        }
+
+        for pixel_format in [format::Pixel::YUV420P, format::Pixel::NV12] {
+            let source = frame::Video::new(pixel_format, 32, 16);
+            let expected: usize = (0..source.planes())
+                .map(|plane| source.stride(plane) * source.plane_height(plane) as usize)
+                .sum();
+            let cached = CachedFrame::Raw {
+                frame: source,
+                number: 0,
+                presentation_secs: 0.0,
+            };
+            assert_eq!(cached.estimated_bytes(), expected);
+        }
     }
 
     #[test]
