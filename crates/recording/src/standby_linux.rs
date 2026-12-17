@@ -174,7 +174,7 @@ pub(crate) fn mono_now_ns() -> u64 {
 
 /// `Instant` on Linux reads CLOCK_MONOTONIC, which every process shares, so
 /// a helper's frame times mean the same thing in the recording.
-fn instant_to_ns(at: Instant) -> u64 {
+pub(crate) fn instant_to_ns(at: Instant) -> u64 {
     let now = Instant::now();
     let mono = mono_now_ns();
     if at <= now {
@@ -935,6 +935,8 @@ pub fn run_helper_if_requested() {
 
 enum HelperEvent {
     Frame(FFmpegVideoFrame),
+    /// The standby's capture holds a frame (monotonic ns) without copying it.
+    Held(u64),
     Control(PipelineMessage),
     ControlClosed,
     CaptureDone(anyhow::Result<()>),
@@ -986,6 +988,17 @@ fn helper_main() -> anyhow::Result<()> {
 
     let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
     let slot_frames = Arc::new(SlotFrames::default());
+    let hold = matches!(spec.source, SourceSpec::Wayland { .. }).then(|| {
+        let events_tx = std::sync::Mutex::new(events_tx.clone());
+        Arc::new(screen_capture::HeldPipewireFrames::new(Box::new(
+            move |timestamp_ns| {
+                let _ = events_tx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(HelperEvent::Held(timestamp_ns));
+            },
+        )))
+    });
     let (health_tx, health_rx) = tokio::sync::mpsc::channel(64);
     std::thread::Builder::new()
         .name("helper-health".into())
@@ -1055,6 +1068,7 @@ fn helper_main() -> anyhow::Result<()> {
             let stop = stop.clone();
             let liveness = liveness.clone();
             let slots = slot_frames.clone();
+            let hold = hold.clone();
             Box::new(move || {
                 screen_capture::capture_pipewire_for_helper(
                     video,
@@ -1068,6 +1082,7 @@ fn helper_main() -> anyhow::Result<()> {
                         cursor,
                         liveness: Some(liveness),
                         slots: Some(slots),
+                        hold,
                     },
                     video_tx,
                     stop,
@@ -1115,6 +1130,7 @@ fn helper_main() -> anyhow::Result<()> {
         socket: &control,
         rings: HashMap::new(),
         slot_frames: slot_frames.clone(),
+        hold,
         current: None,
         kept: Ring::default(),
         active: false,
@@ -1148,6 +1164,8 @@ struct HelperLoop<'a> {
     rings: HashMap<u32, Arc<RingWriter>>,
     /// The current ring, offered to the capture code to write frames into.
     slot_frames: Arc<SlotFrames>,
+    /// A Wayland standby's frames, held in their PipeWire buffers.
+    hold: Option<Arc<screen_capture::HeldPipewireFrames>>,
     current: Option<u32>,
     kept: Ring<ffmpeg::frame::Video>,
     active: bool,
@@ -1196,6 +1214,7 @@ impl HelperLoop<'_> {
         loop {
             match events.recv_timeout(Duration::from_millis(10)) {
                 Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
+                Ok(HelperEvent::Held(timestamp_ns)) => self.held(timestamp_ns)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
                 }
@@ -1287,6 +1306,20 @@ impl HelperLoop<'_> {
         Ok(())
     }
 
+    /// The standby's capture holds a frame uncopied: report it like a kept
+    /// frame.
+    fn held(&mut self, timestamp_ns: u64) -> anyhow::Result<()> {
+        if self.active {
+            return Ok(());
+        }
+        self.kept_newest = Some(self.kept_newest.unwrap_or(0).max(timestamp_ns));
+        self.kept_frames += 1;
+        if self.kept_frames > 1 {
+            self.send(&HelperMessage::Latest { timestamp_ns })?;
+        }
+        Ok(())
+    }
+
     fn send_frame(
         &mut self,
         timestamp_ns: u64,
@@ -1324,9 +1357,15 @@ impl HelperLoop<'_> {
         self.active = true;
         self.active_flag.store(true, Ordering::Release);
         self.activated_at = Some(received);
-        let kept = self.kept.len();
+        let mut kept = self.kept.len();
+        let (mut send, _older) = self.kept.drain_after(after_ns);
+        if let Some(hold) = &self.hold {
+            let held = hold.activate(after_ns);
+            kept += held.len();
+            send.extend(held);
+            send.sort_by_key(|(timestamp_ns, _)| *timestamp_ns);
+        }
         let newest = self.kept_newest.filter(|_| kept > 0);
-        let (send, _older) = self.kept.drain_after(after_ns);
         let sent = send.len();
         for (timestamp_ns, frame) in send {
             self.send_frame(timestamp_ns, &frame)?;
@@ -1334,7 +1373,7 @@ impl HelperLoop<'_> {
         if trace_promotions() {
             let ms = |ns: u64| ns as f64 / 1e6;
             eprintln!(
-                "Cap capture helper {}: activated at {received}, kept {kept} sent {sent}, newest kept {} ms before, after {} ms before, flush {:.1} ms",
+                "Cap capture helper {}: activated at {received}, kept {kept} sent {sent}, newest kept {} ms before, after {} ms before, flush {:.1} ms, PipeWire buffers {}",
                 std::process::id(),
                 newest.map_or("none".into(), |n| format!(
                     "{:.1}",
@@ -1344,7 +1383,10 @@ impl HelperLoop<'_> {
                     "{:.1}",
                     ms(received.saturating_sub(n))
                 )),
-                ms(mono_now_ns().saturating_sub(received))
+                ms(mono_now_ns().saturating_sub(received)),
+                self.hold
+                    .as_ref()
+                    .map_or("none".into(), |hold| hold.buffer_count().to_string())
             );
         }
         Ok(())
@@ -2463,7 +2505,10 @@ mod tests {
         let index = ring.slot_of(&frame).unwrap();
         assert!(ring.mark_sent(index));
         drop(frame);
-        assert!(!ring.all_free(), "a sent slot stays taken after the frame drops");
+        assert!(
+            !ring.all_free(),
+            "a sent slot stays taken after the frame drops"
+        );
         let view = RingView::open(ring.fd.try_clone().unwrap()).unwrap();
         rows_match(&source, &view.copy(index));
         ring.release(index);
@@ -2474,7 +2519,10 @@ mod tests {
             .map(|_| slots.frame(format, 98, 54).unwrap())
             .collect();
         assert!(slots.frame(format, 98, 54).is_none(), "ring full");
-        assert!(ring.slot_of(&source).is_none(), "a heap frame is not in the ring");
+        assert!(
+            ring.slot_of(&source).is_none(),
+            "a heap frame is not in the ring"
+        );
         drop(kept);
         assert!(ring.all_free());
 
