@@ -209,7 +209,7 @@ seconds_3 = "3 secondes"
 seconds_5 = "5 secondes"
 
 [settings.general.recording.confirm_without_mic]
-description = "Demander une confirmation si aucun micro n'est sélectionné ou si le micro sélectionné est indisponible."
+description = "Demander une confirmation si vous n'avez pas encore fait de choix de micro ou si le micro sélectionné est indisponible."
 label = "Confirmer avant d'enregistrer sans micro"
 
 [settings.general.recording.studio_sound]

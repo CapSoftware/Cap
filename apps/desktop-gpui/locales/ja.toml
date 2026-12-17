@@ -209,7 +209,7 @@ seconds_3 = "3秒"
 seconds_5 = "5秒"
 
 [settings.general.recording.confirm_without_mic]
-description = "マイクが選択されていないとき、または選択したマイクが使用できないときに確認します。"
+description = "マイクの設定をまだ選んでいないとき、または選択したマイクが使用できないときに確認します。"
 label = "マイクなしで録画する前に確認"
 
 [settings.general.recording.studio_sound]

@@ -209,7 +209,7 @@ seconds_3 = "3 秒"
 seconds_5 = "5 秒"
 
 [settings.general.recording.confirm_without_mic]
-description = "未选择麦克风或所选麦克风不可用时，要求确认。"
+description = "尚未选择麦克风选项或所选麦克风不可用时，要求确认。"
 label = "无麦克风录制前确认"
 
 [settings.general.recording.studio_sound]

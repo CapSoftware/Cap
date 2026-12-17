@@ -510,8 +510,8 @@ const FinalCta = ({ signedIn }: { signedIn: boolean }) => (
 			<p
 				className={`${BODY_TEXT} mt-6 max-w-[520px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)]`}
 			>
-				Create a free account, paste your first Loom link, and your library
-				starts moving in minutes.
+				Upgrade to Cap Pro, paste your first Loom link, and your library starts
+				moving in minutes.
 			</p>
 			<div className="mt-9 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 				<LoomImportLink

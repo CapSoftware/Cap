@@ -1699,6 +1699,19 @@ pub fn set_recording_microphone_name(name: Option<&str>) -> bool {
     )
 }
 
+/// Kept apart from a null `micName`, which the Tauri app also wrote when no
+/// microphone had ever been picked.
+pub fn recording_microphone_off() -> bool {
+    store_section(RECORDING_SETTINGS)
+        .get("microphoneOff")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn set_recording_microphone_off(off: bool) -> bool {
+    set_store_setting(RECORDING_SETTINGS, "microphoneOff", Value::Bool(off))
+}
+
 /// `RecordingSettingsStore.mode`, i.e. `cap_recording::RecordingMode` under
 /// `#[serde(rename_all = "camelCase")]` -- one lowercase word per variant
 /// (`studio`, `instant`, `screenshot`). `None` when the key is absent, which
@@ -3454,6 +3467,22 @@ mod tests {
         expected[RECORDING_SETTINGS]["cameraId"] = Value::Null;
         expected[RECORDING_SETTINGS]["micName"] = Value::Null;
         assert_eq!(store.read(), expected);
+    }
+
+    #[test]
+    fn a_null_microphone_name_is_not_a_choice_to_turn_it_off() {
+        let store = TempStore::new(
+            "recording-inputs-microphone-off",
+            Some(r#"{"recording_settings":{"micName":null,"systemAudio":true}}"#),
+        );
+        assert!(!recording_microphone_off());
+
+        assert!(set_recording_microphone_off(true));
+        assert!(recording_microphone_off());
+        assert_eq!(store.read()[RECORDING_SETTINGS]["systemAudio"], true);
+
+        assert!(set_recording_microphone_off(false));
+        assert!(!recording_microphone_off());
     }
 
     #[test]
