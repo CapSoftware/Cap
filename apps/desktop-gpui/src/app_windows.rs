@@ -12059,6 +12059,8 @@ mod tests {
 
         use crate::settings_window::{Page, recording_action_tests::settings_fixture};
 
+        let (_meetings, _fixture) =
+            crate::meetings_ui::settings::tests::install(cx, Default::default());
         let settings = cx.open_window(size(px(600.), px(400.)), |window, cx| {
             settings_fixture(window, cx)
         });
