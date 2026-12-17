@@ -59,25 +59,15 @@ pub fn ring_depth(fps: u32) -> usize {
 /// Sent by a capture helper to the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HelperMessage {
-    Hello {
-        pid: u32,
-        width: u32,
-        height: u32,
-    },
+    Hello { pid: u32, width: u32, height: u32 },
     /// The first frame arrived, so a promotion would deliver pictures.
     Ready,
     /// A frame in transport slot `slot`, stamped on the shared capture clock.
-    Frame {
-        seq: u64,
-        timestamp_ns: u64,
-        slot: u32,
-    },
+    Frame { seq: u64, timestamp_ns: u64, slot: u32 },
     Heartbeat,
     /// Standby only: the timestamp of the newest frame it holds, sent for
     /// every frame it keeps so the pipeline can spot a frozen active helper.
-    Latest {
-        timestamp_ns: u64,
-    },
+    Latest { timestamp_ns: u64 },
     Failed(String),
     Ended,
 }
@@ -87,13 +77,9 @@ pub enum HelperMessage {
 pub enum PipelineMessage {
     /// Start sending frames: first the kept frames newer than `after_ns`,
     /// then every new frame.
-    Activate {
-        after_ns: Option<u64>,
-    },
+    Activate { after_ns: Option<u64> },
     /// The pipeline no longer reads this slot.
-    Release {
-        slot: u32,
-    },
+    Release { slot: u32 },
     Stop,
 }
 
@@ -109,9 +95,7 @@ pub fn write_message<W: Write, M: Serialize>(writer: &mut W, message: &M) -> io:
 }
 
 /// `Ok(None)` means the peer closed the stream between messages.
-pub fn read_message<R: Read, M: for<'de> Deserialize<'de>>(
-    reader: &mut R,
-) -> io::Result<Option<M>> {
+pub fn read_message<R: Read, M: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result<Option<M>> {
     let mut len = [0u8; 4];
     loop {
         match reader.read(&mut len[..1]) {
@@ -124,10 +108,7 @@ pub fn read_message<R: Read, M: for<'de> Deserialize<'de>>(
     reader.read_exact(&mut len[1..])?;
     let len = u32::from_le_bytes(len);
     if len > MAX_MESSAGE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "message too large",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
     }
     let mut body = vec![0; len as usize];
     reader.read_exact(&mut body)?;
@@ -336,16 +317,8 @@ mod tests {
     fn messages_round_trip_and_eof_between_messages_is_clean() {
         let mut bytes = Vec::new();
         let sent = [
-            HelperMessage::Hello {
-                pid: 7,
-                width: 1920,
-                height: 1080,
-            },
-            HelperMessage::Frame {
-                seq: 3,
-                timestamp_ns: 99,
-                slot: 1,
-            },
+            HelperMessage::Hello { pid: 7, width: 1920, height: 1080 },
+            HelperMessage::Frame { seq: 3, timestamp_ns: 99, slot: 1 },
             HelperMessage::Ended,
         ];
         for message in &sent {
@@ -353,12 +326,7 @@ mod tests {
         }
         let mut reader = bytes.as_slice();
         for message in &sent {
-            assert_eq!(
-                read_message::<_, HelperMessage>(&mut reader)
-                    .unwrap()
-                    .as_ref(),
-                Some(message)
-            );
+            assert_eq!(read_message::<_, HelperMessage>(&mut reader).unwrap().as_ref(), Some(message));
         }
         assert_eq!(read_message::<_, HelperMessage>(&mut reader).unwrap(), None);
     }
@@ -368,10 +336,7 @@ mod tests {
         let mut bytes = Vec::new();
         write_message(&mut bytes, &PipelineMessage::Activate { after_ns: Some(5) }).unwrap();
         for cut in 1..bytes.len() {
-            assert!(
-                read_message::<_, PipelineMessage>(&mut &bytes[..cut]).is_err(),
-                "cut at {cut}"
-            );
+            assert!(read_message::<_, PipelineMessage>(&mut &bytes[..cut]).is_err(), "cut at {cut}");
         }
     }
 
@@ -422,21 +387,9 @@ mod tests {
         let step = STALL_AFTER.as_nanos() as u64;
         let behind = (Some(step), Some(2 * step + 1));
         assert!(active_frozen(behind.0, behind.1, SILENT_AFTER));
-        assert!(!active_frozen(
-            behind.0,
-            behind.1,
-            SILENT_AFTER.saturating_sub(Duration::from_millis(1))
-        ));
-        assert!(!active_frozen(
-            Some(step),
-            Some(2 * step),
-            Duration::from_secs(10)
-        ));
-        assert!(!active_frozen(
-            None,
-            Some(10 * step),
-            Duration::from_secs(10)
-        ));
+        assert!(!active_frozen(behind.0, behind.1, SILENT_AFTER.saturating_sub(Duration::from_millis(1))));
+        assert!(!active_frozen(Some(step), Some(2 * step), Duration::from_secs(10)));
+        assert!(!active_frozen(None, Some(10 * step), Duration::from_secs(10)));
     }
 
     #[test]
