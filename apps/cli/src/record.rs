@@ -76,6 +76,12 @@ pub struct RecordParams {
     /// Capture from the microphone with this device name (see `cap targets mics`)
     #[arg(long)]
     mic: Option<String>,
+    #[arg(
+        long,
+        requires = "mic",
+        help = "Record a stereo microphone input, like a Loopback device, in stereo. Studio only; microphones are mono by default"
+    )]
+    stereo_mic: bool,
     /// Whether to capture system audio
     #[arg(long)]
     system_audio: bool,
@@ -122,6 +128,12 @@ impl RecordParams {
         if self.fps == Some(0) {
             return Err("--fps must be greater than 0".to_string());
         }
+        if self.stereo_mic && !cfg!(target_os = "macos") {
+            return Err("--stereo-mic is only available on macOS".to_string());
+        }
+        if self.stereo_mic && self.mode != RecordMode::Studio {
+            return Err("--stereo-mic only applies to Studio recordings".to_string());
+        }
         if let Some(mbps) = self.video_bitrate {
             if self.mode != RecordMode::Studio {
                 return Err("--video-bitrate only applies to Studio recordings".to_string());
@@ -158,6 +170,9 @@ impl RecordParams {
         if let Some(mic) = &self.mic {
             args.push("--mic".to_string());
             args.push(mic.clone());
+        }
+        if self.stereo_mic {
+            args.push("--stereo-mic".to_string());
         }
         if self.system_audio {
             args.push("--system-audio".to_string());
@@ -1485,6 +1500,7 @@ async fn start_recording(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let camera_only_target = matches!(target, ScreenCaptureTarget::CameraOnly);
     let mut studio_builder = studio_recording::Actor::builder(path.clone(), target.clone())
+        .with_stereo_mic(params.stereo_mic)
         .with_system_audio(params.system_audio)
         .with_window_only(params.window_only)
         .with_cursor_mode(params.cursor_mode());
@@ -2231,6 +2247,7 @@ mod tests {
         for args in [
             &["--window", "21", "--window-only", "--no-automations"][..],
             &["--screen", "3", "--area", "10,20,1280,720", "--no-keyboard"],
+            &["--screen", "3", "--mic", "Loopback Audio", "--stereo-mic"],
             &[
                 "--camera-only",
                 "--camera",
@@ -2261,6 +2278,30 @@ mod tests {
             }
             assert_eq!(worker.params.to_cli_args(), worker_args);
         }
+    }
+
+    #[test]
+    fn stereo_mic_needs_a_mic_and_studio_mode() {
+        assert!(record_params(&["--screen", "3", "--stereo-mic"]).is_err());
+        let instant = record_params(&[
+            "--screen",
+            "3",
+            "--mic",
+            "mic",
+            "--stereo-mic",
+            "--mode",
+            "instant",
+        ])
+        .unwrap();
+        assert!(instant.validate().is_err());
+        let studio = record_params(&["--screen", "3", "--mic", "mic", "--stereo-mic"]).unwrap();
+        assert_eq!(studio.validate().is_ok(), cfg!(target_os = "macos"));
+        assert!(studio.stereo_mic);
+        assert!(
+            !record_params(&["--screen", "3", "--mic", "mic"])
+                .unwrap()
+                .stereo_mic
+        );
     }
 
     #[test]
@@ -2378,6 +2419,7 @@ mod tests {
             mode,
             camera: None,
             mic: None,
+            stereo_mic: false,
             system_audio: false,
             path: None,
             fps: None,
@@ -2437,6 +2479,7 @@ mod tests {
             mode: RecordMode::Studio,
             camera: None,
             mic: None,
+            stereo_mic: false,
             system_audio: false,
             path: Some(path.clone()),
             fps: None,
@@ -2473,6 +2516,7 @@ mod tests {
                 mode,
                 camera: None,
                 mic: Some(format!("missing-microphone-{}", Uuid::new_v4())),
+                stereo_mic: false,
                 system_audio: false,
                 path: Some(path.clone()),
                 fps: None,
