@@ -2432,7 +2432,12 @@ fn process_pipewire_frame(
     stream: &pw::stream::Stream,
     state: &mut PipewireCaptureState,
 ) -> anyhow::Result<Option<StallSendOutcome>> {
-    if state.pace.as_ref().is_some_and(|pace| pace.skip()) {
+    let holding = state.hold.as_ref().is_some_and(|hold| hold.holding());
+    if state
+        .pace
+        .as_ref()
+        .is_some_and(|pace| pace.skip_unless_holding(holding))
+    {
         // A paced standby gives this frame straight back.
         drop(stream.dequeue_buffer());
         return Ok(None);

@@ -855,6 +855,14 @@ impl HelperPace {
         let tick = self.ticks.fetch_add(1, Ordering::AcqRel);
         every > 1 && tick % every != 0
     }
+
+    /// Like [`skip`](Self::skip), but never for a standby that holds its
+    /// buffers. Holding costs the producer nothing, and a damage-driven
+    /// stream (GNOME) may send a change only once, so a skipped frame could
+    /// leave the old screen in the recording after a promotion.
+    pub(crate) fn skip_unless_holding(&self, holding: bool) -> bool {
+        !holding && self.skip()
+    }
 }
 
 /// A frame copied out of a ring: its memory and its share of the budget.
@@ -3017,6 +3025,15 @@ mod tests {
         dog.seen(ns_to_instant(stall_end_arrival(instant_to_ns(now))));
         assert!(!dog.expired(now + STALL_END_GRACE - Duration::from_millis(5)));
         assert!(dog.expired(now + STALL_END_GRACE + Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_standby_holding_its_buffers_is_never_paced() {
+        let pace = HelperPace::new(Arc::new(AtomicBool::new(false)));
+        pace.set(3);
+        assert!((0..6).all(|_| !pace.skip_unless_holding(true)));
+        let skipped = (0..6).filter(|_| pace.skip_unless_holding(false)).count();
+        assert_eq!(skipped, 4);
     }
 
     #[test]
