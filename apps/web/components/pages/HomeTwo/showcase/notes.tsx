@@ -227,7 +227,7 @@ const NotesWindow = ({
 							General meeting
 						</span>
 					</div>
-					<div className="mt-4 flex gap-1">
+					<div className="mt-3.5 flex gap-1">
 						{TABS.map((item) => (
 							<span
 								key={item.key}
@@ -243,10 +243,10 @@ const NotesWindow = ({
 						))}
 					</div>
 				</div>
-				<div className="relative min-h-0 flex-1 overflow-hidden px-8 pt-4">
+				<div className="relative min-h-0 flex-1 overflow-hidden px-8 pt-3">
 					{children}
 				</div>
-				<div className="flex h-[60px] shrink-0 items-center justify-center">
+				<div className="flex h-[58px] shrink-0 items-center justify-center">
 					{dock}
 				</div>
 			</div>
@@ -313,7 +313,7 @@ const TranscriptRows = ({
 	const latest = LINES.findLastIndex((line) => t >= appearAt(line.at));
 	const focus = highlight ?? latest;
 	return (
-		<div className="-mx-2.5 flex flex-col gap-0.5">
+		<div className="-mx-2.5 flex flex-col">
 			{LINES.map((line, i) => {
 				const from = appearAt(line.at);
 				if (t < from) return null;
@@ -322,7 +322,7 @@ const TranscriptRows = ({
 				return (
 					<div
 						key={line.at}
-						className="ht-fade-in flex items-baseline gap-3 rounded-[9px] px-2.5 py-[7px] transition-colors duration-300"
+						className="ht-fade-in flex items-baseline gap-3 rounded-[9px] px-2.5 py-[6px] transition-colors duration-300"
 						style={{ background: i === focus ? ROSE.wash : "transparent" }}
 					>
 						<span className="w-7 shrink-0 text-[11px] tabular-nums text-[#9A9A9A]">
