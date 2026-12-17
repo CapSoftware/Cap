@@ -92,6 +92,9 @@ const state = vi.hoisted(() => ({
 	},
 	leaseLost: null as null | (() => void),
 	completes: 0,
+	uploadType: "put",
+	putHeaders: {} as Record<string, string | string[] | undefined>,
+	deleted: [] as string[],
 	failPut: false,
 	pro: false,
 	limited: false,
@@ -155,8 +158,16 @@ const handler = async (request: Request) => {
 			id,
 			shareUrl: `https://cap.so/s/${id}`,
 			rawFileKey: "owner/video-2/agent-upload.mp4",
-			upload: { type: "put", url: state.uploadUrl, headers: {} },
+			upload: {
+				type: state.uploadType,
+				url: state.uploadUrl,
+				headers: { "Content-Type": "video/mp4" },
+			},
 		});
+	}
+	if (request.method === "DELETE") {
+		state.deleted.push(path);
+		return Response.json({ deleted: true });
 	}
 	state.completes += 1;
 	return Response.json({ id: "video-2", processing: "started" });
@@ -184,6 +195,7 @@ let server: Server;
 describe("hosted MCP URL import", () => {
 	beforeAll(async () => {
 		server = createServer((request, response) => {
+			state.putHeaders = request.headers;
 			request.on("data", (chunk: Buffer) => {
 				state.received += chunk.length;
 			});
@@ -226,6 +238,9 @@ describe("hosted MCP URL import", () => {
 		state.holdPut = null;
 		state.leaseLost = null;
 		state.completes = 0;
+		state.uploadType = "put";
+		state.putHeaders = {};
+		state.deleted = [];
 		state.pro = false;
 		state.limited = false;
 		state.records.clear();
@@ -432,5 +447,27 @@ describe("hosted MCP URL import", () => {
 		expect(state.opens).toBe(0);
 		expect(state.probeCalls).toBe(0);
 		expect(state.created).toHaveLength(0);
+	});
+
+	it("imports into Google Drive storage with one request", async () => {
+		state.probes = [12];
+		state.uploadType = "driveResumable";
+		const result = await run();
+		expect(result).toMatchObject({ processing: "started" });
+		expect(state.received).toBe(video.length);
+		expect(state.putHeaders["content-length"]).toBe(String(video.length));
+		expect(state.putHeaders["content-range"]).toBe(
+			`bytes 0-${video.length - 1}/${video.length}`,
+		);
+		expect(state.completes).toBe(1);
+	});
+
+	it("removes the recording when its storage cannot take the file", async () => {
+		state.probes = [12];
+		state.uploadType = "s3Post";
+		await expect(run()).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+		expect(state.deleted).toEqual(["/api/v1/caps/video-2"]);
+		expect(state.received).toBe(0);
+		expect(state.completes).toBe(0);
 	});
 });

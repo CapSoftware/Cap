@@ -128,6 +128,19 @@ const isVideoType = (value: string | undefined) => {
 	);
 };
 
+const streamableTargets = new Set(["put", "driveResumable"]);
+
+// Removes a recording this import created when its file cannot be sent, so no
+// empty recording is left behind. The user approved creating it in this call.
+const removeCreated = (caller: McpAgentCaller, id: string) =>
+	callAgentApi(
+		{ ...caller, scopes: [...caller.scopes, "caps:delete"] },
+		["caps:delete"],
+		"DELETE",
+		`/caps/${encodeURIComponent(id)}`,
+		{ confirmed: true },
+	).catch(() => undefined);
+
 const putStream = (
 	target: UploadTarget,
 	source: IncomingMessage,
@@ -140,7 +153,14 @@ const putStream = (
 			url,
 			{
 				method: "PUT",
-				headers: { ...target.headers, "Content-Length": String(length) },
+				headers: {
+					...target.headers,
+					"Content-Length": String(length),
+					// Google Drive takes the whole file in one request of a resumable session.
+					...(target.type === "driveResumable"
+						? { "Content-Range": `bytes 0-${length - 1}/${length}` }
+						: {}),
+				},
 			},
 			(response) => {
 				response.resume();
@@ -318,8 +338,10 @@ const runImport = async (
 				idempotencyKey: input.idempotencyKey,
 			});
 			await onCreated?.({ id: created.id, shareUrl: created.shareUrl });
-			if (created.upload.type !== "put")
+			if (!streamableTargets.has(created.upload.type)) {
+				await removeCreated(caller, created.id);
 				throw invalid("This organization's storage does not accept imports.");
+			}
 			await putStream(created.upload, response, length);
 			if (signal?.aborted) throw superseded();
 			const completed = await callAgentApi<{ processing: string }>(
