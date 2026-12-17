@@ -4,7 +4,6 @@ use super::{
 };
 use crate::decoder::{
     DecodedFrame, in_requested_cell, matches_presentation_time, presented_by, pts_secs,
-    pts_to_frame,
 };
 use cap_video_decode::FFmpegDecoder;
 use std::collections::VecDeque;
@@ -25,6 +24,23 @@ impl ClipRequest {
     fn seek_time(self) -> f32 {
         self.time.min(self.end as f32).max(0.0)
     }
+}
+
+/// H.264 and HEVC reorder at most 16 pictures.
+const MAX_REORDER_TICKS: i64 = 16;
+
+/// How far a sample may step back from the one before it and still be read
+/// as the same moment. A writer that repairs a non-increasing dts by one tick
+/// and raises the pts to match can give neighbouring B-frames times one or a
+/// few ticks apart in decode order, the reverse of display order. That run
+/// fits inside one reorder window. A coarse time base never stretches the
+/// slack past half a frame at the requested rate.
+fn reorder_slack_secs(time_base: ffmpeg::Rational, fps: u32) -> f64 {
+    let slack = pts_secs(MAX_REORDER_TICKS, time_base);
+    if fps == 0 {
+        return slack;
+    }
+    slack.min(0.5 / f64::from(fps))
 }
 
 struct ClipSample {
@@ -200,23 +216,25 @@ impl ClipSamples {
             };
             let frame = next.map_err(|error| error.to_string())?;
             let pts = frame.pts().ok_or("Missing video sample timestamp")?;
-            let secs = pts_secs(pts, time_base);
-            if frame.is_corrupt()
-                || !secs.is_finite()
-                || self
-                    .frames
-                    .back()
-                    .map(|sample| sample.secs)
-                    .is_some_and(|prev| prev > secs)
-            {
+            let mut secs = pts_secs(pts, time_base);
+            if frame.is_corrupt() || !secs.is_finite() {
                 return Err("Corrupt or out-of-order video sample".to_string());
+            }
+            if let Some(prev) = self.frames.back().map(|sample| sample.secs)
+                && prev > secs
+            {
+                if prev - secs > reorder_slack_secs(time_base, request.fps) {
+                    return Err("Corrupt or out-of-order video sample".to_string());
+                }
+                // Keep `frames` sorted for the partition_point lookup in `read`.
+                secs = prev;
             }
             self.frames.push_back(ClipSample {
                 secs,
                 verified_start: self.frames.is_empty() && Some(secs) == self.opening_secs,
                 frame: CachedFrame::Raw {
                     frame,
-                    number: pts_to_frame(pts, time_base, request.fps),
+                    number: (secs * f64::from(request.fps)).round() as u32,
                     presentation_secs: secs,
                 },
             });
@@ -234,5 +252,106 @@ impl ClipSamples {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn reorder_slack_is_a_few_ticks_and_never_half_a_frame() {
+        let ticks = |n: f64, den: i32| n / f64::from(den);
+        let slack = reorder_slack_secs(ffmpeg::Rational::new(1, 90_000), 30);
+        assert!(slack >= ticks(15.0, 90_000));
+        assert!(slack < ticks(17.0, 90_000));
+
+        assert_eq!(
+            reorder_slack_secs(ffmpeg::Rational::new(1, 600), 60),
+            0.5 / 60.0
+        );
+        // One tick of a 1/30 time base is a whole frame: never slack.
+        assert!(reorder_slack_secs(ffmpeg::Rational::new(1, 30), 30) < ticks(1.0, 30));
+    }
+
+    fn y_rows(frame: &DecodedFrame) -> Vec<u8> {
+        let stride = frame.y_stride() as usize;
+        let width = frame.width() as usize;
+        frame
+            .y_plane()
+            .unwrap()
+            .chunks(stride)
+            .take(frame.height() as usize)
+            .flat_map(|row| row[..width].iter().copied())
+            .collect()
+    }
+
+    // Decoder output of the fixture, in 1/90000 ticks: 0, 9002, 9001, 19500,
+    // 24000, then 3000 apart. The B-frame pair is laid out like the screen
+    // track in #5771: pts = dts = last dts + 1, + 2 in decode order.
+    #[test]
+    fn a_b_frame_one_tick_out_of_order_still_reads_every_frame() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-one-tick-backward-pts.mp4");
+
+        let mut reference = cap_video_decode::FFmpegDecoder::new(fixture.clone(), None).unwrap();
+        let mut converter = FrameConverter::new();
+        let expected: Vec<(i64, Vec<u8>)> = reference
+            .frames()
+            .map(Result::unwrap)
+            .map(|frame| {
+                let pts = frame.pts().unwrap();
+                let decoded = CachedFrame::Raw {
+                    frame,
+                    number: 0,
+                    presentation_secs: 0.0,
+                }
+                .produce(&mut converter)
+                .frame;
+                (pts, y_rows(&decoded))
+            })
+            .collect();
+        let pts: Vec<i64> = expected.iter().take(5).map(|(pts, _)| *pts).collect();
+        assert_eq!(pts, [0, 9002, 9001, 19500, 24000]);
+
+        let input = DecoderInput::Ordinary(fixture.clone());
+        let mut decoder = cap_video_decode::FFmpegDecoder::new(fixture, None).unwrap();
+        let time_base = decoder.decoder().time_base();
+        assert_eq!(time_base, ffmpeg::Rational::new(1, 90_000));
+        let mut clips = ClipSamples::default();
+        let fps = 30;
+        let mut shown = Vec::new();
+        for index in 0..34u32 {
+            let time = index as f32 / fps as f32;
+            let frame = clips
+                .read(
+                    "screen",
+                    &input,
+                    &mut decoder,
+                    &mut converter,
+                    ClipRequest {
+                        time,
+                        end: 10.0,
+                        fps,
+                        time_base,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("frame {index}: {error}"));
+            let secs = frame.presentation_secs().unwrap();
+            let rows = y_rows(&frame);
+            let source = expected
+                .iter()
+                .position(|(_, expected)| *expected == rows)
+                .unwrap_or_else(|| panic!("frame {index} matches no decoded picture"));
+            shown.push((secs, source));
+        }
+
+        assert!(shown.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert!(shown.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        // Both pictures of the swapped pair reach the screen, in display order.
+        assert!(shown.iter().any(|(_, source)| *source == 1));
+        assert!(shown.iter().any(|(_, source)| *source == 2));
+        assert_eq!(shown.last().unwrap().1, expected.len() - 1);
     }
 }
