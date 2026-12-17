@@ -178,6 +178,34 @@ type VideoFrameItem = Option<QueuedFrame>;
 struct EncoderState {
     video_tx: std::sync::mpsc::SyncSender<VideoFrameItem>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
+    /// Resolves once the encoder worker is up. The take does not wait for
+    /// it: frames wait in `video_tx` meanwhile, in order.
+    ready: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
+    /// Frames sent and not yet taken by the encoder thread, and the most
+    /// there have been.
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+    peak: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl EncoderState {
+    /// `Err` once the worker failed to start: the take ends with the error
+    /// a failed setup gave before the worker started in parallel.
+    fn check_ready(&mut self) -> anyhow::Result<()> {
+        let Some(ready) = self.ready.as_mut() else {
+            return Ok(());
+        };
+        match ready.try_recv() {
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(()),
+            Ok(result) => {
+                self.ready = None;
+                result.context("Unable to start recording encoder")
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.ready = None;
+                Err(anyhow!("Encoder exited during startup"))
+            }
+        }
+    }
 }
 
 pub struct OutOfProcessFragmentedM4SMuxerConfig {
@@ -270,7 +298,7 @@ impl Muxer for OutOfProcessFragmentedM4SMuxer {
             health_tx: SharedHealthSender::new(),
             max_respawns: config.max_respawns,
         };
-        muxer.start_encoder().await?;
+        muxer.start_encoder()?;
         Ok(muxer)
     }
 
@@ -298,7 +326,18 @@ impl Muxer for OutOfProcessFragmentedM4SMuxer {
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
         match self.state.take() {
-            Some(state) => finish_oop_encoder(state, timestamp),
+            Some(mut state) => {
+                let ready = state.ready.take();
+                let finished = finish_oop_encoder(state, timestamp);
+                // A take stopped before any frame reached a worker that
+                // failed to start still reports that failure.
+                if let Some(mut ready) = ready
+                    && let Ok(Err(error)) = ready.try_recv()
+                {
+                    return Ok(Err(error.context("Unable to start recording encoder")));
+                }
+                finished
+            }
             None => Ok(Ok(())),
         }
     }
@@ -327,7 +366,12 @@ fn finish_oop_encoder(
 }
 
 impl OutOfProcessFragmentedM4SMuxer {
-    async fn start_encoder(&mut self) -> anyhow::Result<()> {
+    /// Starts the encoder worker in parallel with the take. Setup does not
+    /// wait for it: the take starts at once, frames wait in the bounded
+    /// channel in front of the encoder thread until the worker is up, and
+    /// then go to it in order. A worker that fails to start ends the take
+    /// with the same error a failed setup gave.
+    fn start_encoder(&mut self) -> anyhow::Result<()> {
         let buffer_size = get_muxer_buffer_size();
         debug!(
             buffer_size = buffer_size,
@@ -354,10 +398,15 @@ impl OutOfProcessFragmentedM4SMuxer {
         let (sender, receiver) = std::os::unix::net::UnixStream::pair()?;
         let config = worker::Config::new(video_config, preset, bpp, output_size)?;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let thread_queued = queued.clone();
+        let thread_peak = peak.clone();
         let encoder_handle = std::thread::Builder::new()
             .name("oop-m4s-segment-encoder".to_string())
             .spawn(move || {
                 let mut last_timestamp: Option<Duration> = None;
+                let startup = std::time::Instant::now();
                 let mut encoder = match Encoder::start(
                     bin_path.clone(),
                     config,
@@ -372,6 +421,11 @@ impl OutOfProcessFragmentedM4SMuxer {
                         return Ok(());
                     }
                 };
+                info!(
+                    startup_ms = startup.elapsed().as_millis() as u64,
+                    waiting_frames = thread_queued.load(std::sync::atomic::Ordering::Relaxed),
+                    "OOP M4S encoder worker ready"
+                );
                 if ready_tx.send(Ok(())).is_err() {
                     return Ok(());
                 }
@@ -440,6 +494,7 @@ impl OutOfProcessFragmentedM4SMuxer {
                 let inputs = std::iter::once(first)
                     .chain(video_rx.into_iter().map_while(std::convert::identity));
                 for frame in inputs {
+                    thread_queued.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                     let timestamp = frame.timestamp;
                     last_timestamp = Some(timestamp);
 
@@ -505,6 +560,10 @@ impl OutOfProcessFragmentedM4SMuxer {
                 }
 
                 let final_ts = last_timestamp.unwrap_or(Duration::ZERO);
+                info!(
+                    peak_queued_frames = thread_peak.load(std::sync::atomic::Ordering::Relaxed),
+                    "OOP M4S encoder queue"
+                );
 
                 if !subprocess.has_failed() && encoder_result.is_ok() {
                     encoder_result = encoder.finish().and_then(|packets| {
@@ -544,18 +603,17 @@ impl OutOfProcessFragmentedM4SMuxer {
                 Ok(())
             })?;
 
-        ready_rx
-            .await
-            .context("Encoder exited during startup")?
-            .context("Unable to start recording encoder")?;
         self.state = Some(EncoderState {
             video_tx,
             encoder_handle: Some(encoder_handle),
+            ready: Some(ready_rx),
+            queued,
+            peak,
         });
 
         info!(
             path = %self.base_path.display(),
-            "Started OOP M4S fragmented video encoder subprocess"
+            "Starting OOP M4S fragmented video encoder subprocess"
         );
 
         Ok(())
@@ -583,7 +641,8 @@ impl VideoMuxer for OutOfProcessFragmentedM4SMuxer {
             return Ok(());
         };
 
-        if let Some(state) = &self.state {
+        if let Some(state) = &mut self.state {
+            state.check_ready()?;
             let Some(queued) =
                 self.queue
                     .prepare(frame.sample_buf, adjusted_timestamp, self.video_config)?
@@ -591,8 +650,23 @@ impl VideoMuxer for OutOfProcessFragmentedM4SMuxer {
                 self.frame_drops.record_drop();
                 return Ok(());
             };
-            match state.video_tx.try_send(Some(queued)) {
+            // Counted before the send: the encoder thread can take the
+            // frame before this thread runs again.
+            let waiting = state
+                .queued
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            let sent = state.video_tx.try_send(Some(queued));
+            if sent.is_err() {
+                state
+                    .queued
+                    .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            match sent {
                 Ok(()) => {
+                    state
+                        .peak
+                        .fetch_max(waiting, std::sync::atomic::Ordering::Relaxed);
                     self.frame_drops.record_frame();
                 }
                 Err(e) => match e {
@@ -620,6 +694,36 @@ impl AudioMuxer for OutOfProcessFragmentedM4SMuxer {
 mod tests {
     use super::*;
     use cap_media_info::RawVideoFormat;
+
+    #[test]
+    fn frames_wait_for_a_starting_worker_and_a_failed_start_ends_the_take() {
+        let state = |ready| EncoderState {
+            video_tx: std::sync::mpsc::sync_channel(1).0,
+            encoder_handle: None,
+            ready: Some(ready),
+            queued: Default::default(),
+            peak: Default::default(),
+        };
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut starting = state(rx);
+        assert!(starting.check_ready().is_ok());
+        assert!(starting.ready.is_some());
+        tx.send(Ok(())).unwrap();
+        assert!(starting.check_ready().is_ok());
+        assert!(starting.ready.is_none());
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut failed = state(rx);
+        tx.send(Err(anyhow!("no worker"))).unwrap();
+        let error = failed.check_ready().unwrap_err();
+        assert!(format!("{error:#}").contains("Unable to start recording encoder"));
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<anyhow::Result<()>>();
+        let mut gone = state(rx);
+        drop(tx);
+        assert!(gone.check_ready().is_err());
+    }
 
     #[test]
     fn worker_startup_budget_leaves_space_to_retry_without_growing_the_queue() {
