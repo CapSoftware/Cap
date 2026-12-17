@@ -130,7 +130,7 @@ const SidebarItem = ({
 		<div className="mt-1 flex items-center gap-1.5 text-[11.5px] leading-none text-[#8F8F8F]">
 			{recording ? (
 				<span className="relative flex size-1.5">
-					<span className="absolute inline-flex size-full animate-ping rounded-full bg-[#F43F5E] opacity-60" />
+					<span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-[#F43F5E] opacity-60" />
 					<span className="relative inline-flex size-1.5 rounded-full bg-[#F43F5E]" />
 				</span>
 			) : null}
@@ -289,7 +289,7 @@ const RecordDock = ({ t }: { t: number }) => {
 	return (
 		<Pill>
 			<span className="relative ml-1.5 flex size-2">
-				<span className="absolute inline-flex size-full animate-ping rounded-full bg-[#F43F5E] opacity-60" />
+				<span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-[#F43F5E] opacity-60" />
 				<span className="relative inline-flex size-2 rounded-full bg-[#F43F5E]" />
 			</span>
 			<span className="w-8 text-[12.5px] tabular-nums text-[#1C1C1C]">
@@ -520,7 +520,7 @@ const WritingDock = ({ t }: { t: number }) =>
 		<Pill>
 			<span className="ml-2 flex items-center gap-2 pr-2 text-[12.5px] text-[#5F5F5F]">
 				<span className="relative flex size-1.5">
-					<span className="absolute inline-flex size-full animate-ping rounded-full bg-[#F43F5E] opacity-60" />
+					<span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-[#F43F5E] opacity-60" />
 					<span className="relative inline-flex size-1.5 rounded-full bg-[#F43F5E]" />
 				</span>
 				Writing the summary
