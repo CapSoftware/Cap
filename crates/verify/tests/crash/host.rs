@@ -152,6 +152,11 @@ impl Capture for Synthetic {
         ensure!(!discard, "unexpected discard");
         let elapsed = self.armed_at.map_or(0, |at| at.elapsed().as_millis());
         std::fs::write(self.path.join("stopping"), elapsed.to_string())?;
+        // Like the app, which keeps at least a second of a segment that a
+        // Stop reaches right after it started.
+        if self.recording.is_some() && self.continuation.is_some() {
+            until(|| frames(&self.path) >= 16)?;
+        }
         self.stop.store(true, Ordering::Release);
         if self.recording.is_none() && self.continuation.is_some() {
             std::fs::write(self.path.join("never-armed"), b"")?;
@@ -315,16 +320,18 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
     }
     if matches!(scenario, "host-stop" | "host-pause") {
         until(|| path.join("replacing").is_file())?;
-        if scenario == "host-stop" {
-            let finish = controls.finish(false);
-            std::fs::write(path.join("abort"), b"")?;
-            ensure!(rt.block_on(finish).1.is_err());
-        } else {
+        // A Stop or Pause pressed while the new host starts waits for it.
+        if scenario == "host-pause" {
             let pause = controls.set_paused(true);
             std::fs::write(path.join("abort"), b"")?;
-            ensure!(rt.block_on(pause).is_err());
+            rt.block_on(pause)?;
+            ensure!(rt.block_on(controls.position())?.paused);
         }
-        until(|| segment(path, 1).join("never-armed").is_file())?;
+        let finish = controls.finish(false);
+        std::fs::write(path.join("abort"), b"")?;
+        let (stopped, result) = rt.block_on(finish);
+        result?;
+        ensure!(stopped);
         return Ok(());
     }
     if matches!(scenario, "host-paused" | "host-twice") {
@@ -474,13 +481,17 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
             return Ok(());
         }
         ensure!(!segment(&path, 2).exists(), "second replacement launched");
+        if matches!(scenario, "host-stop" | "host-pause") {
+            ensure!(segment(&path, 1).join("armed").is_file());
+            ensure!(path.join("saved").is_file(), "continued take not saved");
+            case.note("request during the new host's launch went to it and the take saved");
+            if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+                std::fs::remove_dir_all(path)?;
+            }
+            return Ok(());
+        }
         ensure!(!path.join("saved").exists(), "reported a clean save");
         match scenario {
-            "host-stop" | "host-pause" => {
-                ensure!(segment(&path, 1).join("never-armed").is_file());
-                ensure!(!segment(&path, 1).join("armed").exists());
-                case.note("interrupted replacement never armed");
-            }
             "host-paused" => {
                 ensure!(segment(&path, 1).join("never-armed").is_file());
                 ensure!(!segment(&path, 1).join("boundary").exists());
