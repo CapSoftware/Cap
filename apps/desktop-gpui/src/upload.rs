@@ -2286,6 +2286,31 @@ impl ReplacementUploadSource {
         Ok(())
     }
 
+    fn verify_recorded_chunk(
+        &self,
+        part_number: u32,
+        offset: u64,
+        bytes: &[u8],
+        file_size: u64,
+    ) -> Result<(), AuthApiError> {
+        let index = usize::try_from(part_number)
+            .ok()
+            .and_then(|part| part.checked_sub(1))
+            .ok_or_else(replacement_source_changed)?;
+        if file_size != self.file.size || bytes.is_empty() {
+            return Err(replacement_source_changed());
+        }
+        let chunk = ReplacementUploadChunk {
+            offset,
+            size: bytes.len(),
+            md5: md5_base64(bytes),
+        };
+        if self.chunks.get(index) != Some(&chunk) {
+            return Err(replacement_source_changed());
+        }
+        Ok(())
+    }
+
     fn seal_parts(&mut self, parts: &[UploadedPart]) -> Result<(), AuthApiError> {
         if parts.len() != self.chunks.len() || parts.is_empty() {
             return Err(replacement_source_changed());
@@ -2793,21 +2818,36 @@ async fn upload_file_parts(
             Ok(part) => parts.push(part),
             Err(error) => {
                 check_export_cancelled(cancel)?;
+                if matches!(
+                    error,
+                    AuthApiError::InvalidAuthentication | AuthApiError::UpgradeRequired
+                ) {
+                    return Err(error);
+                }
                 tracing::warn!(part_number, error = %error, "chunk upload failed; will retry");
-                failed.push((chunk, error));
+                failed.push((part_number, offset, size, error));
             }
         }
         offset += size as u64;
         part_number += 1;
     }
 
-    for (chunk, first_error) in failed {
+    for (part_number, offset, size, first_error) in failed {
         if cancel.load(Ordering::Relaxed) {
             return Err(AuthApiError::Other("Export cancelled".into()));
         }
+        let bytes = read_chunk(file_path, offset, size)?;
+        if let Some(source) = &replacement_source {
+            source.verify_recorded_chunk(part_number, offset, &bytes, file_size)?;
+        }
+        let chunk = PartChunk {
+            part_number,
+            offset,
+            bytes: bytes.into(),
+        };
         match upload_part_chunk(transport, &chunk, file_size, cancel).await {
             Ok(part) => {
-                uploaded_bytes += chunk.bytes.len() as u64;
+                uploaded_bytes += size as u64;
                 progress((uploaded_bytes as f64 / file_size as f64).min(0.99));
                 parts.push(part);
             }
@@ -6043,5 +6083,21 @@ mod exported_upload_cancellation_tests {
         })
         .await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn replacement_source_verifies_retried_chunks_before_seal() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("video.mp4");
+        std::fs::write(&file_path, b"abcdef123456").unwrap();
+        let mut source = ReplacementUploadSource::new(&file_path).unwrap();
+
+        source.check_chunk(1, 0, b"abcdef", 12).unwrap();
+        source.check_chunk(2, 6, b"123456", 12).unwrap();
+
+        source.verify_recorded_chunk(1, 0, b"abcdef", 12).unwrap();
+        source.verify_recorded_chunk(2, 6, b"123456", 12).unwrap();
+        assert!(source.verify_recorded_chunk(1, 0, b"ABCdef", 12).is_err());
+        assert!(source.verify_recorded_chunk(3, 12, b"x", 12).is_err());
     }
 }

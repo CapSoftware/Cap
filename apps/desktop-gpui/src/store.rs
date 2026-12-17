@@ -777,11 +777,16 @@ fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        file.write_all(bytes)
+        file.write_all(bytes)?;
+        file.sync_all()
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, bytes)
+        use std::io::Write as _;
+
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
     }
 }
 
@@ -1541,10 +1546,12 @@ pub fn set_studio_sound_isolation(isolation: cap_project::VoiceIsolation) -> boo
 }
 
 pub fn set_studio_sound_defaults(enabled: bool, isolation: cap_project::VoiceIsolation) -> bool {
-    let mut section = store_section(AUDIO_ENHANCEMENT);
-    section.insert(STUDIO_SOUND_BY_DEFAULT_KEY.into(), Value::Bool(enabled));
-    section.insert("isolation".into(), serde_json::to_value(isolation).unwrap());
-    set_store_value(AUDIO_ENHANCEMENT, Value::Object(section))
+    let isolation_value = serde_json::to_value(isolation).unwrap();
+    update_store_section(AUDIO_ENHANCEMENT, |section| {
+        section.insert(STUDIO_SOUND_BY_DEFAULT_KEY.into(), Value::Bool(enabled));
+        section.insert("isolation".into(), isolation_value);
+        true
+    })
 }
 /// `RecordingSettingsStore::KEY` (`src-tauri/src/recording_settings.rs:37`) --
 /// the section the tray's mode picker reads and writes.
@@ -1783,12 +1790,16 @@ pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
         ("fresh", Map::new(), false),
         (
             "onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true }),
+            ),
             true,
         ),
         (
             "started, not onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false }),
+            ),
             true,
         ),
     ]

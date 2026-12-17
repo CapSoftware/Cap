@@ -249,7 +249,10 @@ impl WavWriter {
     }
 
     fn header(samples: u64) -> [u8; 44] {
-        let data = u32::try_from(samples * 2).unwrap_or(u32::MAX - 36);
+        let max_data = u32::MAX - 36;
+        let data = u32::try_from(samples.saturating_mul(2))
+            .unwrap_or(max_data)
+            .min(max_data);
         let mut header = [0u8; 44];
         header[0..4].copy_from_slice(b"RIFF");
         header[4..8].copy_from_slice(&(data + 36).to_le_bytes());
@@ -463,5 +466,16 @@ mod tests {
         assert_eq!(written, output);
         let exported = std::fs::metadata(&output).unwrap().len();
         assert!(exported > 100_000, "exported only {exported} bytes");
+    }
+
+    #[test]
+    fn wav_header_clamps_huge_sample_counts_without_overflow() {
+        for samples in [u64::from(u32::MAX / 2), u64::from(u32::MAX), u64::MAX] {
+            let header = WavWriter::header(samples);
+            let riff_size = u32::from_le_bytes(header[4..8].try_into().unwrap());
+            let data_size = u32::from_le_bytes(header[40..44].try_into().unwrap());
+            assert_eq!(riff_size, data_size + 36);
+            assert_eq!(data_size, u32::MAX - 36);
+        }
     }
 }

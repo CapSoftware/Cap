@@ -2897,12 +2897,22 @@ pub(crate) fn sweep_missing(
         .iter()
         .map(|(a, b)| (a.saturating_sub(SWEEP_HEARD_SLACK_MS), b + SWEEP_HEARD_SLACK_MS))
         .collect();
+    let levels_sorted = levels.windows(2).all(|w| w[0].0 <= w[1].0);
     let loud_frames = |a_ms: u64, b_ms: u64| {
         let (from, to) = (timeline::ms_to_samples(a_ms), timeline::ms_to_samples(b_ms));
-        levels
-            .iter()
-            .filter(|(at, db)| *at >= from && *at < to && *db >= threshold)
-            .count()
+        if levels_sorted {
+            let lo = levels.partition_point(|(at, _)| *at < from);
+            let hi = levels.partition_point(|(at, _)| *at < to);
+            levels[lo..hi.max(lo)]
+                .iter()
+                .filter(|(_, db)| *db >= threshold)
+                .count()
+        } else {
+            levels
+                .iter()
+                .filter(|(at, db)| *at >= from && *at < to && *db >= threshold)
+                .count()
+        }
     };
     let mut missing: Vec<(u64, u64)> = Vec::new();
     for (start, end, frames) in stretches {

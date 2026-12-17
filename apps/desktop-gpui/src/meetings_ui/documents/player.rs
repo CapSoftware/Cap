@@ -307,24 +307,59 @@ impl Shared {
 
 struct MixSource {
     rx: flume::Receiver<Vec<f32>>,
+    recycle: flume::Sender<Vec<f32>>,
     chunk: Vec<f32>,
     at: usize,
+    pending_emitted: u64,
     shared: Arc<Shared>,
     generation: u64,
     done: bool,
+}
+
+impl MixSource {
+    fn flush_emitted(&mut self) {
+        if self.pending_emitted > 0
+            && self.shared.generation.load(Ordering::Acquire) == self.generation
+        {
+            self.shared
+                .emitted
+                .fetch_add(self.pending_emitted, Ordering::Relaxed);
+        }
+        self.pending_emitted = 0;
+    }
+}
+
+impl Drop for MixSource {
+    fn drop(&mut self) {
+        self.flush_emitted();
+        let spent = std::mem::take(&mut self.chunk);
+        if !spent.is_empty() {
+            let _ = self.recycle.try_send(spent);
+        }
+    }
 }
 
 impl Iterator for MixSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.shared.generation.load(Ordering::Relaxed) != self.generation {
+        const EMIT_BATCH: u64 = 128;
+        if self.pending_emitted == 0
+            && self.shared.generation.load(Ordering::Relaxed) != self.generation
+        {
             return None;
         }
         if self.at >= self.chunk.len() {
+            self.flush_emitted();
+            if self.shared.generation.load(Ordering::Relaxed) != self.generation {
+                return None;
+            }
             match self.rx.try_recv() {
                 Ok(chunk) => {
-                    self.chunk = chunk;
+                    let spent = std::mem::replace(&mut self.chunk, chunk);
+                    if !spent.is_empty() {
+                        let _ = self.recycle.try_send(spent);
+                    }
                     self.at = 0;
                 }
                 Err(flume::TryRecvError::Empty) if !self.done => {
@@ -340,7 +375,10 @@ impl Iterator for MixSource {
         }
         let sample = self.chunk.get(self.at).copied().unwrap_or(0.);
         self.at += 1;
-        self.shared.emitted.fetch_add(1, Ordering::Relaxed);
+        self.pending_emitted += 1;
+        if self.pending_emitted >= EMIT_BATCH {
+            self.flush_emitted();
+        }
         Some(sample)
     }
 }
@@ -380,6 +418,7 @@ fn decode(
     parts: Vec<Part>,
     from_ms: u64,
     tx: flume::Sender<Vec<f32>>,
+    recycle_rx: flume::Receiver<Vec<f32>>,
     shared: Arc<Shared>,
     generation: u64,
 ) {
@@ -399,11 +438,15 @@ fn decode(
         let [first, second] = &mut tracks;
         first.next_chunk(&mut a);
         second.next_chunk(&mut b);
-        let mixed: Vec<f32> = a
-            .iter()
-            .zip(&b)
-            .map(|(x, y)| ((x + y) * 0.9).clamp(-1., 1.))
-            .collect();
+        let mut mixed = recycle_rx
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(CHUNK));
+        mixed.clear();
+        mixed.extend(
+            a.iter()
+                .zip(&b)
+                .map(|(x, y)| ((x + y) * 0.9).clamp(-1., 1.)),
+        );
         if tx.send(mixed).is_err() {
             return;
         }
@@ -516,10 +559,13 @@ fn run(parts: Vec<Part>, commands: flume::Receiver<Command>, shared: Arc<Shared>
                     }
                 };
                 let (tx, rx) = flume::bounded(QUEUE_CHUNKS);
+                let (recycle_tx, recycle_rx) = flume::bounded(QUEUE_CHUNKS + 2);
                 let decode_shared = shared.clone();
                 let spawned = std::thread::Builder::new()
                     .name("cap-documents-decode".into())
-                    .spawn(move || decode(decode_parts, ms, tx, decode_shared, generation));
+                    .spawn(move || {
+                        decode(decode_parts, ms, tx, recycle_rx, decode_shared, generation)
+                    });
                 if spawned.is_err() {
                     continue;
                 }
@@ -530,8 +576,10 @@ fn run(parts: Vec<Part>, commands: flume::Receiver<Command>, shared: Arc<Shared>
                 shared.playing.store(true, Ordering::Relaxed);
                 new_sink.append(MixSource {
                     rx,
+                    recycle: recycle_tx,
                     chunk: Vec::new(),
                     at: 0,
+                    pending_emitted: 0,
                     shared: shared.clone(),
                     generation,
                     done: false,
@@ -590,5 +638,33 @@ mod tests {
         track.next_chunk(&mut out);
         assert!(out.iter().all(|s| *s == 0.));
         assert!(track.finished());
+    }
+
+    #[test]
+    fn stale_mix_source_drop_does_not_shift_new_generation_playhead() {
+        let shared = Arc::new(Shared::default());
+        shared.generation.store(1, Ordering::Release);
+        let (tx, rx) = flume::bounded(2);
+        let (recycle_tx, _recycle_rx) = flume::bounded(2);
+        tx.send(vec![0.5; 64]).unwrap();
+
+        let mut old = MixSource {
+            rx,
+            recycle: recycle_tx,
+            chunk: Vec::new(),
+            at: 0,
+            pending_emitted: 0,
+            shared: shared.clone(),
+            generation: 1,
+            done: false,
+        };
+        for _ in 0..50 {
+            assert_eq!(old.next(), Some(0.5));
+        }
+
+        shared.generation.store(2, Ordering::Release);
+        shared.emitted.store(0, Ordering::Relaxed);
+        drop(old);
+        assert_eq!(shared.emitted.load(Ordering::Relaxed), 0);
     }
 }

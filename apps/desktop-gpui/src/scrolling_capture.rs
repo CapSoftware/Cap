@@ -3340,13 +3340,21 @@ fn ended_empty(end: Option<AutoEnd>, snapshot: Snapshot) -> bool {
 }
 
 fn card_preview(image: &image::RgbImage, width: u32, height: u32) -> Arc<RenderImage> {
-    let scale = (image.width() as f64 / width as f64).min(image.height() as f64 / height as f64);
-    let left = (image.width() as f64 - width as f64 * scale) * 0.5;
-    let top = (image.height() as f64 - height as f64 * scale) * 0.5;
+    let (src_w, src_h) = image.dimensions();
+    if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
+        return Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+            image::RgbaImage::new(width.max(1), height.max(1))
+        )]));
+    }
+    let scale = (src_w as f64 / width as f64).min(src_h as f64 / height as f64);
+    let left = (src_w as f64 - width as f64 * scale) * 0.5;
+    let top = (src_h as f64 - height as f64 * scale) * 0.5;
+    let max_x = src_w - 1;
+    let max_y = src_h - 1;
     let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
-        let x = (left + (x as f64 + 0.5) * scale) as u32;
-        let y = (top + (y as f64 + 0.5) * scale) as u32;
-        let [r, g, b] = image.get_pixel(x, y).0;
+        let sx = ((left + (x as f64 + 0.5) * scale).max(0.0) as u32).min(max_x);
+        let sy = ((top + (y as f64 + 0.5) * scale).max(0.0) as u32).min(max_y);
+        let [r, g, b] = image.get_pixel(sx, sy).0;
         image::Rgba([b, g, r, 255])
     });
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(

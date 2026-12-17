@@ -731,10 +731,11 @@ fn without_controls(target: &ScreenCaptureTarget) -> Option<image::DynamicImage>
     };
     let bgra = crate::overlay_backdrop::grab_without_controls(display, rect)?;
     let (width, height) = bgra.dimensions();
-    let rgb = bgra
-        .pixels()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-        .collect();
+    let rgb = cap_gpui_kernels::frame::crop_bgra_to_rgb(
+        bgra.as_raw(),
+        (width, height),
+        (0, 0, width, height),
+    )?;
     tracing::debug!(width, height, "grabbed without the recording controls");
     image::RgbImage::from_raw(width, height, rgb).map(image::DynamicImage::ImageRgb8)
 }
