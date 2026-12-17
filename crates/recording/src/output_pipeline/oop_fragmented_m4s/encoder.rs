@@ -1,4 +1,4 @@
-use super::{PipelineHealthEvent, QueuedFrame, SharedHealthSender};
+use super::{PipelineHealthEvent, SharedHealthSender, protected::QueuedFrame};
 use anyhow::{Context, Result, ensure};
 use cap_enc_ffmpeg::h264_packet::{
     EncodedPacket,
@@ -178,6 +178,7 @@ impl Encoder {
                         }
                         self.attempts += 1;
                         tracing::warn!(error = %failure, attempt = self.attempts, pending = self.pending.len(), "Restarting recording encoder");
+                        let restart = Instant::now();
                         match Worker::spawn_with_timeout(
                             &self.binary,
                             &self.config,
@@ -189,6 +190,12 @@ impl Encoder {
                                 ensure!(
                                     stream == self.stream,
                                     "Replacement encoder changed the H.264 stream"
+                                );
+                                tracing::info!(
+                                    restart_ms = restart.elapsed().as_secs_f64() * 1000.0,
+                                    deadline_ms = self.recovery_timeout.as_millis() as u64,
+                                    attempt = self.attempts,
+                                    "Recording encoder replaced"
                                 );
                                 self.worker = Some(worker);
                                 break;

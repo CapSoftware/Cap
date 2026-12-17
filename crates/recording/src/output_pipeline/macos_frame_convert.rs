@@ -231,6 +231,17 @@ pub(crate) fn fill_frame_from_sample_buf<'a>(
     Ok(())
 }
 
+pub(crate) fn ffmpeg_pixel_format_for_cap(
+    cap_pixel: cap_media_info::Pixel,
+) -> ffmpeg::format::Pixel {
+    match cap_pixel {
+        cap_media_info::Pixel::NV12 => ffmpeg::format::Pixel::NV12,
+        cap_media_info::Pixel::BGRA => ffmpeg::format::Pixel::BGRA,
+        cap_media_info::Pixel::UYVY422 => ffmpeg::format::Pixel::UYVY422,
+        _ => ffmpeg::format::Pixel::NV12,
+    }
+}
+
 fn clear_uncovered(frame: &mut WritableFrame<'_>, width: usize, height: usize) {
     for i in 0..frame.planes() {
         let (row_bytes, rows, black): (_, _, &[u8]) = match (frame.format(), i) {

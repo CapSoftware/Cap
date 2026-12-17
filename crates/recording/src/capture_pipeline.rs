@@ -77,6 +77,7 @@ pub trait MakeCapturePipeline: ScreenCaptureFormat + std::fmt::Debug + 'static {
         start_gate: Option<RecordingStartGate>,
         fragmented: bool,
         use_oop_muxer: bool,
+        protected: bool,
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
@@ -110,6 +111,7 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
         start_gate: Option<RecordingStartGate>,
         fragmented: bool,
         use_oop_muxer: bool,
+        protected: bool,
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
@@ -176,21 +178,31 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
             if oop_ok {
                 use crate::output_pipeline::{
                     OutOfProcessFragmentedM4SMuxer, OutOfProcessFragmentedM4SMuxerConfig,
+                    ProtectedFragmentedM4SMuxer,
                 };
 
-                OutputPipeline::builder(fragments_dir)
+                let builder = OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
                     .with_timestamps(start_time)
-                    .with_start_gate(start_gate.clone())
-                    .build::<OutOfProcessFragmentedM4SMuxer>(OutOfProcessFragmentedM4SMuxerConfig {
-                        preset,
-                        bpp,
-                        video_bitrate,
-                        output_size,
-                        shared_pause_state,
-                        ..Default::default()
-                    })
-                    .await
+                    .with_start_gate(start_gate.clone());
+                let config = OutOfProcessFragmentedM4SMuxerConfig {
+                    preset,
+                    bpp,
+                    video_bitrate,
+                    output_size,
+                    shared_pause_state,
+                    ..Default::default()
+                };
+                // Protected recording encodes in a worker process and guards
+                // and replays the writer; otherwise the separate writer is
+                // the one recordings have always used.
+                if protected {
+                    builder.build::<ProtectedFragmentedM4SMuxer>(config).await
+                } else {
+                    builder
+                        .build::<OutOfProcessFragmentedM4SMuxer>(config)
+                        .await
+                }
             } else {
                 let frame_accounting = screen_capture.frame_accounting();
                 OutputPipeline::builder(fragments_dir)
@@ -264,6 +276,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         start_gate: Option<RecordingStartGate>,
         fragmented: bool,
         use_oop_muxer: bool,
+        protected: bool,
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
@@ -331,6 +344,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         shared_pause_state,
                         disk_space_callback: None,
                         segment_tx: None,
+                        protected,
                         ..Default::default()
                     })
                     .await
@@ -418,6 +432,7 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
         start_gate: Option<RecordingStartGate>,
         fragmented: bool,
         use_oop_muxer: bool,
+        _protected: bool,
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
