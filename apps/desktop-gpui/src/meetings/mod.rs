@@ -462,13 +462,15 @@ pub struct MergeTarget {
 }
 
 /// What undoes a merge: the lines as they were, the choices on voices it
-/// made, and the summary's rename.
+/// made, and which merge's summary rename to take back.
 #[derive(Clone, Debug)]
 pub struct MergeUndo {
     lines: Vec<LogLine>,
     choices: Vec<ChoiceUndo>,
-    renamed: Option<(String, String)>,
+    merge: u64,
 }
+
+static NEXT_MERGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl MergeTarget {
     /// Whether a line from `source` can become this speaker's: a speaker
@@ -630,10 +632,19 @@ pub enum MeetingEvent {
     },
     /// A speaker took a new name in this meeting's transcript. `from` is the
     /// label the summary was written with ("Person 2"), `to` the new name.
+    /// `merge` is set when "Same person as" made the change, so its undo
+    /// can take back exactly what it changed.
     SpeakerRenamed {
         doc_id: String,
         from: String,
         to: String,
+        merge: Option<u64>,
+    },
+    /// A merge's undo: a summary still as that merge left it goes back to
+    /// how it was before.
+    MergeUndone {
+        doc_id: String,
+        merge: u64,
     },
     WantsAttention {
         reason: AttentionReason,
@@ -6072,6 +6083,7 @@ impl Meetings {
             doc_id: doc_id.to_string(),
             from: from.clone(),
             to: to.clone(),
+            merge: None,
         });
         Some(RenameUndo { back, from, to })
     }
@@ -6196,11 +6208,13 @@ impl Meetings {
             choices.extend(self.leave_out_speaker(doc_id, who, true, cx));
         }
         self.notes_follow_left_out(doc_id, cx);
-        if let Some((from, to)) = renamed.clone() {
+        let merge = NEXT_MERGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some((from, to)) = renamed {
             cx.emit(MeetingEvent::SpeakerRenamed {
                 doc_id: doc_id.to_string(),
                 from,
                 to,
+                merge: Some(merge),
             });
         }
         Some(MergeUndo {
@@ -6209,7 +6223,7 @@ impl Meetings {
                 .map(|utterance| LogLine::Upsert { utterance })
                 .collect(),
             choices,
-            renamed,
+            merge,
         })
     }
 
@@ -6222,13 +6236,10 @@ impl Meetings {
             self.undo_speaker_choice(doc_id, choice, cx);
         }
         self.notes_follow_left_out(doc_id, cx);
-        if let Some((from, to)) = undo.renamed {
-            cx.emit(MeetingEvent::SpeakerRenamed {
-                doc_id: doc_id.to_string(),
-                from: to,
-                to: from,
-            });
-        }
+        cx.emit(MeetingEvent::MergeUndone {
+            doc_id: doc_id.to_string(),
+            merge: undo.merge,
+        });
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
@@ -6427,6 +6438,7 @@ impl Meetings {
             doc_id: doc_id.to_string(),
             from: undo.to,
             to: undo.from,
+            merge: None,
         });
     }
 
@@ -6721,6 +6733,7 @@ impl Meetings {
                 doc_id: doc_id.to_string(),
                 from,
                 to,
+                merge: None,
             });
         }
     }

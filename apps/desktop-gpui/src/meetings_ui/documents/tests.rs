@@ -1540,6 +1540,74 @@ fn renaming_a_speaker_renames_the_summary_and_saves_it(cx: &mut TestAppContext) 
     });
 }
 
+/// "Same person as" renames the merged speaker in the summary; its undo
+/// puts back only that change, never the other speaker's own mentions.
+/// A summary changed since is left as it is.
+#[gpui::test]
+fn undoing_a_merge_puts_the_summary_back_exactly(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let meeting = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .map(|d| d.id.clone())
+            .unwrap()
+    });
+    let original = "### Decisions\n\n- Person 2 proposed it\n- Kristen approved it\n";
+    let mut summary = Document::from_markdown(original);
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    f.library
+        .write_enhanced(&meeting, &summary.to_json())
+        .unwrap();
+    f.store.update(cx, |s, cx| {
+        s.update_meta(
+            &meeting,
+            |meta| {
+                if let Some(m) = meta.meeting.as_mut() {
+                    m.has_enhanced = true;
+                }
+            },
+            cx,
+        )
+    });
+    f.store
+        .update(cx, |s, cx| s.open(Some(meeting.clone()), cx));
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        f.pane
+            .read_with(cx, |pane, cx| pane.enhanced.read(cx).document().to_markdown())
+    };
+    let before = shown(cx);
+
+    f.pane
+        .update(cx, |pane, cx| pane.merge_in_summary(7, "Person 2", "Kristen", cx));
+    cx.run_until_parked();
+    let merged = shown(cx);
+    assert!(merged.contains("Kristen proposed it"), "{merged}");
+    f.pane
+        .update(cx, |pane, cx| pane.undo_merge_in_summary(7, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), before, "both names as they were");
+
+    f.pane
+        .update(cx, |pane, cx| pane.merge_in_summary(8, "Person 2", "Kristen", cx));
+    f.pane.update(cx, |pane, cx| {
+        pane.rename_in_summary("Kristen", "Kris", cx)
+    });
+    cx.run_until_parked();
+    let changed = shown(cx);
+    f.pane
+        .update(cx, |pane, cx| pane.undo_merge_in_summary(8, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), changed, "a summary changed since is left alone");
+    f.pane.read_with(cx, |pane, _| {
+        assert!(!pane.enhanced_edited, "a merge and its undo are not edits")
+    });
+}
+
 #[test]
 fn streamed_and_saved_pages_match_whatever_their_block_ids() {
     let a = Document::from_markdown("### Summary\n\nShip it\n");
