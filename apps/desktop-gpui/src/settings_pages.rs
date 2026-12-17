@@ -32,8 +32,8 @@ use cap_cli_install::{
 };
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ListAlignment, ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, list, prelude::FluentBuilder, px, rgb, svg,
+    ListAlignment, ListOffset, ListState, MouseButton, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px, rgb, svg,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -205,6 +205,55 @@ impl ChangelogContent {
             rows: rows.into(),
         }
     }
+
+    /// The release at the top of the list, and how far into it the reader is.
+    /// A refetch can put a new release first, so a bare row index would land
+    /// on different text.
+    fn scroll_anchor(&self) -> Option<ChangelogAnchor> {
+        let top = self.scroll.logical_scroll_top();
+        let item_ix = top.item_ix.min(self.rows.len().checked_sub(1)?);
+        let header_ix = self.rows[..=item_ix]
+            .iter()
+            .rposition(|row| matches!(row, ChangelogRow::Header { .. }))?;
+        let ChangelogRow::Header { version, .. } = &self.rows[header_ix] else {
+            return None;
+        };
+        Some(ChangelogAnchor {
+            version: version.clone(),
+            row_in_release: item_ix - header_ix,
+            offset_in_row: top.offset_in_item,
+        })
+    }
+
+    fn restore_scroll(&self, anchor: &ChangelogAnchor) {
+        let Some(header_ix) = self.rows.iter().position(
+            |row| matches!(row, ChangelogRow::Header { version, .. } if *version == anchor.version),
+        ) else {
+            return;
+        };
+        let release_end = self.rows[header_ix + 1..]
+            .iter()
+            .position(|row| matches!(row, ChangelogRow::Header { .. }))
+            .map_or(self.rows.len(), |next| header_ix + 1 + next);
+        let item_ix = header_ix + anchor.row_in_release;
+        self.scroll.scroll_to(if item_ix < release_end {
+            ListOffset {
+                item_ix,
+                offset_in_item: anchor.offset_in_row,
+            }
+        } else {
+            ListOffset {
+                item_ix: release_end - 1,
+                offset_in_item: Pixels::ZERO,
+            }
+        });
+    }
+}
+
+struct ChangelogAnchor {
+    version: SharedString,
+    row_in_release: usize,
+    offset_in_row: Pixels,
 }
 
 impl ChangelogRow {
@@ -4562,10 +4611,10 @@ impl SettingsWindow {
                     Ok((200, body)) => serde_json::from_value::<Vec<ChangelogEntry>>(body)
                         .map(|entries| {
                             let changelog = ChangelogContent::new(entries);
-                            if let Some(Ok(previous)) = &this.pages.changelog {
-                                changelog
-                                    .scroll
-                                    .scroll_to(previous.scroll.logical_scroll_top());
+                            if let Some(Ok(previous)) = &this.pages.changelog
+                                && let Some(anchor) = previous.scroll_anchor()
+                            {
+                                changelog.restore_scroll(&anchor);
                             }
                             changelog
                         })
