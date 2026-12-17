@@ -2076,13 +2076,31 @@ fn wait_bounded(child: &mut Child, until: Instant) -> bool {
 
 /// Reaps killed helpers, waiting at most `REAP_LIMIT` in all.
 fn reap_bounded(children: impl IntoIterator<Item = Child>) {
-    let until = Instant::now() + REAP_LIMIT;
+    reap_within(children, REAP_LIMIT);
+}
+
+/// Reaps killed helpers, waiting at most `limit` in all. A helper still there
+/// is reaped on its own thread once it ends, so it does not stay a zombie for
+/// the life of the app.
+fn reap_within(children: impl IntoIterator<Item = Child>, limit: Duration) {
+    let until = Instant::now() + limit;
     for mut child in children {
-        if !wait_bounded(&mut child, until) {
-            tracing::warn!(
-                pid = child.id(),
-                "Capture helper did not end after it was killed; leaving it behind"
-            );
+        if wait_bounded(&mut child, until) {
+            continue;
+        }
+        let pid = child.id();
+        tracing::warn!(
+            pid,
+            "Capture helper did not end after it was killed; leaving it behind"
+        );
+        let reaper = std::thread::Builder::new()
+            .name("capture-helper-reap".into())
+            .spawn(move || {
+                let status = child.wait();
+                tracing::info!(pid, ?status, "Capture helper left behind has ended");
+            });
+        if let Err(error) = reaper {
+            tracing::warn!(pid, %error, "Capture helper reaper did not start");
         }
     }
 }
@@ -3049,6 +3067,21 @@ mod tests {
         assert!((0..6).all(|_| !pace.skip_unless_holding(true)));
         let skipped = (0..6).filter(|_| pace.skip_unless_holding(false)).count();
         assert_eq!(skipped, 4);
+    }
+
+    #[test]
+    fn a_helper_left_behind_is_reaped_when_it_ends() {
+        let child = Command::new("sleep").arg("0.3").spawn().unwrap();
+        let pid = child.id();
+        let started = Instant::now();
+        reap_within([child], Duration::from_millis(20));
+        assert!(started.elapsed() < Duration::from_millis(250));
+        let gone = || !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(), "the helper was reaped, not left a zombie");
     }
 
     #[test]
