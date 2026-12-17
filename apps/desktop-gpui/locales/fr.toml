@@ -3379,7 +3379,7 @@ draw = "Tracé"
 add_shot = "Ajouter un plan"
 add_shot_with_look = "Ajouter un plan · {look} · {seconds} s"
 paused = "En pause"
-saving = "Sauvegarde... {percent} %"
+saving = "Sauvegarde… {percent} %"
 title = "Timeline"
 
 [editor.timeline.empty]

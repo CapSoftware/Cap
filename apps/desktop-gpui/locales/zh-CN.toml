@@ -3379,7 +3379,7 @@ draw = "描绘"
 add_shot = "添加镜头"
 add_shot_with_look = "添加镜头 · {look} · {seconds} 秒"
 paused = "已暂停"
-saving = "正在保存... {percent}%"
+saving = "保存中… {percent}%"
 title = "时间线"
 
 [editor.timeline.empty]

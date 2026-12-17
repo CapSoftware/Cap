@@ -3379,7 +3379,7 @@ draw = "Zeichnen"
 add_shot = "Einstellung hinzufügen"
 add_shot_with_look = "Einstellung hinzufügen · {look} · {seconds} s"
 paused = "Pausiert"
-saving = "Wird gespeichert... {percent} %"
+saving = "Sichert… {percent} %"
 title = "Zeitleiste"
 
 [editor.timeline.empty]

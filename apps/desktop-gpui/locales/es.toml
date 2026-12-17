@@ -3379,7 +3379,7 @@ draw = "Trazar"
 add_shot = "Añadir toma"
 add_shot_with_look = "Añadir toma · {look} · {seconds} s"
 paused = "En pausa"
-saving = "Guardando... {percent} %"
+saving = "Guardando… {percent} %"
 title = "Línea de tiempo"
 
 [editor.timeline.empty]

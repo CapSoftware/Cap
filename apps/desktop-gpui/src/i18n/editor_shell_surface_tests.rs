@@ -1947,7 +1947,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     for key in FORMATTED {
         assert!(KEYS.contains(key), "{key}");
     }
-    assert_eq!(tr::editor::timeline::saving(7), "Saving... 7%");
+    assert_eq!(tr::editor::timeline::saving(7), "Saving… 7%");
     assert_eq!(
         tr::editor::window::frame_image::capture_name("Demo", "1:05"),
         "Demo (1:05)"

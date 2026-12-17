@@ -3379,7 +3379,7 @@ draw = "描画"
 add_shot = "ショットを追加"
 add_shot_with_look = "ショットを追加 · {look} · {seconds}秒"
 paused = "一時停止中"
-saving = "保存しています... {percent}%"
+saving = "保存中… {percent}%"
 title = "タイムライン"
 
 [editor.timeline.empty]

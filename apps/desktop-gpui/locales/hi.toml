@@ -3379,7 +3379,7 @@ draw = "ड्रॉ"
 add_shot = "शॉट जोड़ें"
 add_shot_with_look = "शॉट जोड़ें · {look} · {seconds} सेकंड"
 paused = "रुका हुआ"
-saving = "सहेजा जा रहा है... {percent}%"
+saving = "सहेज रहा… {percent}%"
 title = "टाइमलाइन"
 
 [editor.timeline.empty]
