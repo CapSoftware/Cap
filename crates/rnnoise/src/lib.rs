@@ -102,6 +102,19 @@ mod tests {
     }
 
     #[test]
+    fn digital_silence_after_audio_settles_to_zero() {
+        let mut state = DenoiseState::new();
+        let mut output = [0.0; FRAME_SIZE];
+        let mut impulse = [0.0; FRAME_SIZE];
+        impulse[FRAME_SIZE - 1] = 16_384.0;
+        state.process_frame(&mut output, &impulse);
+        for _ in 0..64 {
+            state.process_frame(&mut output, &[0.0; FRAME_SIZE]);
+        }
+        assert!(output.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
     fn bundled_model_processes_non_silent_audio() {
         let mut state = DenoiseState::new();
         let mut output = [0.0; FRAME_SIZE];

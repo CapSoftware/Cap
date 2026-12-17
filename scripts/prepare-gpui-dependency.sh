@@ -24,6 +24,7 @@ patch_paths=(
 	"apps/desktop-gpui/patches/zed-wayland-outputs.patch"
 	"apps/desktop-gpui/patches/zed-wayland-drag.patch"
 	"apps/desktop-gpui/patches/zed-linux-emoji.patch"
+	"apps/desktop-gpui/patches/zed-mirror.patch"
 )
 patch_files=("${patch_paths[@]/#/$repo_root/}")
 base_revision="5d1f83d9f27a19bec1fb241dc33b42238af9cf8d"
