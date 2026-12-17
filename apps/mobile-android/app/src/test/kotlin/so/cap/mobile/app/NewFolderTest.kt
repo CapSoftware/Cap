@@ -114,6 +114,51 @@ class NewFolderTest {
     }
 
     @Test
+    fun anOrganizationChangeWaitsForAFolderThatIsBeingSaved() = runBlocking {
+        val held = HeldReply(created)
+        val session = session { held.answer() }
+        val library = session.loaded()
+        session.draft("Launch")
+        val acme = checkNotNull(session.bootstrap).organizations.first { it.id == "org_acme" }
+
+        val save = checkNotNull(session.saveFolder())
+        held.arrived.await()
+        assertTrue(session.organizationWrites.isLocked)
+        session.cancelFolder()
+        val switch = checkNotNull(session.switchOrganization(acme))
+        assertFalse(switch.isCompleted)
+
+        held.release.complete(Unit)
+        save.join()
+        switch.join()
+        val paths = checkNotNull(server).requests.map { it.path }
+        assertTrue(
+            paths.indexOf("/api/mobile/folders") <
+                paths.indexOf("/api/mobile/user/active-organization")
+        )
+        assertEquals(listOf("new", "old"), library.folderIds)
+        assertEquals("org_acme", session.organizationId)
+    }
+
+    @Test
+    fun aFolderSaveThatWaitedPastAnOrganizationChangeIsNotSent() = runBlocking {
+        val session = session { created }
+        session.loaded()
+        val draft = session.draft("Launch")
+
+        session.organizationWrites.lock()
+        val save = checkNotNull(session.saveFolder())
+        bootstrap = Samples.bootstrap(activeOrganizationId = "org_acme")
+        session.reloadBootstrap().join()
+        assertEquals("org_acme", session.organizationId)
+        session.organizationWrites.unlock()
+        save.join()
+
+        assertTrue(posts.isEmpty())
+        assertFalse(draft.isSaving)
+    }
+
+    @Test
     fun aFolderCannotBeAddedToASpaceSomeoneElseManages() = runBlocking {
         bootstrap = bootstrap.replace(""""canManage":true""", """"canManage":false""")
         val session = session { created }
