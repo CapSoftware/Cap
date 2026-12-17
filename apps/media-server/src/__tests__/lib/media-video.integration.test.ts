@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "../../lib/media-common";
 import { probeVideo } from "../../lib/media-probe";
+import { readAvcParameterSets } from "../../lib/media-probe-read";
 import {
 	buildStreamingDownloadFfmpegArgs,
 	copyFileToMp4,
@@ -2101,4 +2102,308 @@ describe("DASH segment expansion", () => {
 			expect(performance.now() - startedAt).toBeLessThan(5_000);
 		},
 	);
+});
+
+describe("browser H.264 captures", () => {
+	const sections = ["320x240", "240x180", "320x240"];
+	let workDir: string;
+	let constantSize: string;
+	let changingSize: string;
+
+	function readFrameSizes(filePath: string): string[] {
+		return execFileSync("ffprobe", [
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-show_entries",
+			"frame=width,height",
+			"-of",
+			"csv=p=0",
+			filePath,
+		])
+			.toString()
+			.split("\n")
+			.flatMap((line) => /^\d+,\d+/.exec(line) ?? [])
+			.map((size) => size.replace(",", "x"));
+	}
+
+	function readVideoTag(filePath: string): string {
+		return execFileSync("ffprobe", [
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-show_entries",
+			"stream=codec_tag_string",
+			"-of",
+			"default=noprint_wrappers=1:nokey=1",
+			filePath,
+		])
+			.toString()
+			.trim();
+	}
+
+	function fragmentedAvc3(
+		name: string,
+		sizes: string[],
+		spsIds: number[] = sizes.map(() => 0),
+	): string {
+		const annexB = join(workDir, `${name}.h264`);
+		writeFileSync(
+			annexB,
+			Buffer.concat(
+				sizes.map((size, index) => {
+					const part = join(workDir, `${name}-${index}.h264`);
+					execFileSync("ffmpeg", [
+						"-v",
+						"error",
+						"-f",
+						"lavfi",
+						"-i",
+						`testsrc2=s=${size}:r=30:d=1`,
+						"-c:v",
+						"libx264",
+						"-preset",
+						"ultrafast",
+						"-g",
+						"30",
+						"-x264-params",
+						`sps-id=${spsIds[index]}`,
+						"-pix_fmt",
+						"yuv420p",
+						"-f",
+						"h264",
+						"-y",
+						part,
+					]);
+					return readFileSync(part);
+				}),
+			),
+		);
+		const output = join(workDir, `${name}.mp4`);
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-f",
+			"h264",
+			"-r",
+			"30",
+			"-i",
+			annexB,
+			"-f",
+			"lavfi",
+			"-i",
+			`sine=d=${sizes.length}`,
+			"-c:v",
+			"copy",
+			"-tag:v",
+			"avc3",
+			"-c:a",
+			"aac",
+			"-shortest",
+			"-movflags",
+			"frag_keyframe+empty_moov+default_base_moof",
+			"-y",
+			output,
+		]);
+		return output;
+	}
+
+	function readAvcConfig(filePath: string): Uint8Array {
+		const bytes = readFileSync(filePath);
+		const type = bytes.indexOf("avcC");
+		return bytes.subarray(type + 4, type - 4 + bytes.readUInt32BE(type - 4));
+	}
+
+	function withoutHeaderParameterSets(source: string, name: string): string {
+		const bytes = Buffer.from(readFileSync(source));
+		bytes[bytes.indexOf("avcC") + 4 + 5] = 0xe0;
+		const output = join(workDir, `${name}.mp4`);
+		writeFileSync(output, bytes);
+		return output;
+	}
+
+	function withSecondVideoTrack(source: string, name: string): string {
+		const output = join(workDir, `${name}.mp4`);
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-i",
+			source,
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=s=160x120:r=30:d=2",
+			"-map",
+			"0",
+			"-map",
+			"1:v",
+			"-c",
+			"copy",
+			"-c:v:1",
+			"libx264",
+			"-preset",
+			"ultrafast",
+			"-tag:v",
+			"avc3",
+			"-movflags",
+			"frag_keyframe+empty_moov+default_base_moof",
+			"-y",
+			output,
+		]);
+		return output;
+	}
+
+	function withEmptyFirstSampleDescription(
+		source: string,
+		name: string,
+	): string {
+		const bytes = readFileSync(source);
+		const stsd = bytes.indexOf("stsd") - 4;
+		const stsdEnd = stsd + bytes.readUInt32BE(stsd);
+		const entry = bytes.subarray(stsd + 16, stsdEnd);
+		const emptied = Buffer.from(entry);
+		emptied[emptied.indexOf("avcC") + 4 + 5] = 0xe0;
+		const grown = Buffer.concat([
+			bytes.subarray(0, stsd + 16),
+			emptied,
+			entry,
+			bytes.subarray(stsdEnd),
+		]);
+		grown.writeUInt32BE(2, stsd + 12);
+		for (const box of ["moov", "trak", "mdia", "minf", "stbl", "stsd"]) {
+			const at = grown.indexOf(box) - 4;
+			grown.writeUInt32BE(grown.readUInt32BE(at) + entry.length, at);
+		}
+		const output = join(workDir, `${name}.mp4`);
+		writeFileSync(output, grown);
+		return output;
+	}
+
+	const hasUsableHeader = (filePath: string) =>
+		readAvcParameterSets(readAvcConfig(filePath)) !== null;
+
+	let headerWithoutParameterSets: string;
+	let newParameterSetsAtSameSize: string;
+	let twoVideoTracks: string;
+	let twoSampleDescriptions: string;
+
+	beforeAll(() => {
+		workDir = mkdtempSync(join(tmpdir(), "cap-browser-h264-"));
+		constantSize = fragmentedAvc3("constant", ["320x240", "320x240"]);
+		changingSize = fragmentedAvc3("changing", sections);
+		headerWithoutParameterSets = withoutHeaderParameterSets(
+			constantSize,
+			"no-header-parameter-sets",
+		);
+		newParameterSetsAtSameSize = fragmentedAvc3(
+			"new-parameter-sets",
+			["320x240", "320x240"],
+			[0, 1],
+		);
+		twoVideoTracks = withSecondVideoTrack(constantSize, "two-video-tracks");
+		twoSampleDescriptions = withEmptyFirstSampleDescription(
+			constantSize,
+			"two-sample-descriptions",
+		);
+	});
+
+	afterAll(() => {
+		rmSync(workDir, { recursive: true, force: true });
+	});
+
+	async function processed(source: string) {
+		const output = await processVideo(
+			source,
+			await probeVideo(`file://${source}`),
+		);
+		tempFiles.push(output.path);
+		const result = {
+			tag: readVideoTag(output.path),
+			usableHeader: hasUsableHeader(output.path),
+			sizes: readFrameSizes(output.path),
+			hash: readDecodedStreamHash(output.path, "v"),
+		};
+		await output.cleanup();
+		return result;
+	}
+
+	async function remuxed(source: string) {
+		const output = await copyFileToMp4(source);
+		tempFiles.push(output.path);
+		const result = {
+			tag: readVideoTag(output.path),
+			hash: readDecodedStreamHash(output.path, "v"),
+		};
+		await output.cleanup();
+		return result;
+	}
+
+	test("the fixtures carry what each case needs", () => {
+		expect(new Set(readFrameSizes(changingSize))).toEqual(new Set(sections));
+		expect(readFrameSizes(newParameterSetsAtSameSize)).toHaveLength(60);
+		expect(new Set(readFrameSizes(newParameterSetsAtSameSize))).toEqual(
+			new Set(["320x240"]),
+		);
+		for (const source of [
+			constantSize,
+			changingSize,
+			newParameterSetsAtSameSize,
+			twoVideoTracks,
+		]) {
+			expect(readVideoTag(source)).toBe("avc3");
+			expect(hasUsableHeader(source)).toBe(true);
+		}
+		expect(hasUsableHeader(headerWithoutParameterSets)).toBe(false);
+		expect(hasUsableHeader(twoSampleDescriptions)).toBe(false);
+		expect(readFrameSizes(twoSampleDescriptions)).toHaveLength(60);
+	});
+
+	test("copies a capture whose header holds every parameter set and labels it avc1", async () => {
+		const output = await processed(constantSize);
+		expect(output.tag).toBe("avc1");
+		expect(output.usableHeader).toBe(true);
+		expect(output.hash).toBe(readDecodedStreamHash(constantSize, "v"));
+		expect(output.sizes).toHaveLength(60);
+	});
+
+	test("re-encodes a capture that changes size to its first size", async () => {
+		const output = await processed(changingSize);
+		expect(output.tag).toBe("avc1");
+		expect(output.usableHeader).toBe(true);
+		expect(output.sizes).toHaveLength(90);
+		expect(new Set(output.sizes)).toEqual(new Set(["320x240"]));
+	});
+
+	test("re-encodes a capture that needs parameter sets its header lacks", async () => {
+		for (const source of [
+			newParameterSetsAtSameSize,
+			headerWithoutParameterSets,
+			twoVideoTracks,
+			twoSampleDescriptions,
+		]) {
+			const output = await processed(source);
+			expect(output.tag).toBe("avc1");
+			expect(output.usableHeader).toBe(true);
+			expect(output.hash).not.toBe(readDecodedStreamHash(source, "v"));
+		}
+	});
+
+	test("a remux relabels only a capture whose header holds every parameter set", async () => {
+		const tags = [];
+		for (const source of [
+			constantSize,
+			changingSize,
+			newParameterSetsAtSameSize,
+			headerWithoutParameterSets,
+			twoVideoTracks,
+			twoSampleDescriptions,
+		]) {
+			const output = await remuxed(source);
+			expect(output.hash).toBe(readDecodedStreamHash(source, "v"));
+			tags.push(output.tag);
+		}
+		expect(tags).toEqual(["avc1", "avc3", "avc3", "avc3", "avc3", "avc3"]);
+	});
 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	type AudioCodec,
 	EncodedPacketSink,
@@ -523,6 +524,115 @@ export async function computeTrackSpans(path: string): Promise<TrackSpans> {
 			audioTrack ? span(audioTrack) : null,
 		]);
 		return { video, audio };
+	} finally {
+		input.dispose();
+	}
+}
+
+export interface AvcParameterSets {
+	lengthSize: number;
+	sets: Buffer[];
+}
+
+const SPS_NAL_TYPE = 7;
+const PPS_NAL_TYPE = 8;
+
+export function readAvcParameterSets(
+	config: Uint8Array,
+): AvcParameterSets | null {
+	if (config[0] !== 1 || config.byteLength < 7) return null;
+	const bytes = Buffer.from(
+		config.buffer,
+		config.byteOffset,
+		config.byteLength,
+	);
+	const sets: Buffer[] = [];
+	let offset = 5;
+	for (const [countMask, nalType] of [
+		[0x1f, SPS_NAL_TYPE],
+		[0xff, PPS_NAL_TYPE],
+	] as const) {
+		const count = (bytes[offset] ?? 0) & countMask;
+		offset += 1;
+		if (count === 0) return null;
+		for (let index = 0; index < count; index++) {
+			if (offset + 2 > bytes.byteLength) return null;
+			const end = offset + 2 + bytes.readUInt16BE(offset);
+			const set = bytes.subarray(offset + 2, end);
+			if (end > bytes.byteLength || ((set[0] ?? 0) & 0x1f) !== nalType) {
+				return null;
+			}
+			sets.push(set);
+			offset = end;
+		}
+	}
+	const lengthSize = ((bytes[4] ?? 0) & 0x03) + 1;
+	return lengthSize === 3 ? null : { lengthSize, sets };
+}
+
+export function sampleUsesOnlyKnownParameterSets(
+	sample: Uint8Array,
+	known: AvcParameterSets,
+): boolean {
+	const bytes = Buffer.from(
+		sample.buffer,
+		sample.byteOffset,
+		sample.byteLength,
+	);
+	if (bytes.byteLength === 0) return false;
+	let offset = 0;
+	while (offset < bytes.byteLength) {
+		if (offset + known.lengthSize > bytes.byteLength) return false;
+		const start = offset + known.lengthSize;
+		const end = start + bytes.readUIntBE(offset, known.lengthSize);
+		if (end === start || end > bytes.byteLength) return false;
+		const nal = bytes.subarray(start, end);
+		const nalType = (nal[0] ?? 0) & 0x1f;
+		if (
+			(nalType === SPS_NAL_TYPE || nalType === PPS_NAL_TYPE) &&
+			!known.sets.some((set) => set.equals(nal))
+		) {
+			return false;
+		}
+		offset = end;
+	}
+	return true;
+}
+
+export async function avc3HeaderCoveringStream(
+	path: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const input = createMediaInput(path);
+	try {
+		const videoTracks = await input.getVideoTracks();
+		const config = await videoTracks[0]?.getDecoderConfig();
+		const header =
+			videoTracks.length === 1 && config?.description
+				? ArrayBuffer.isView(config.description)
+					? new Uint8Array(
+							config.description.buffer,
+							config.description.byteOffset,
+							config.description.byteLength,
+						)
+					: new Uint8Array(config.description)
+				: null;
+		const known = header && readAvcParameterSets(header);
+		if (!videoTracks[0] || !header || !known) return null;
+		const packets = new EncodedPacketSink(videoTracks[0]).packets(
+			undefined,
+			undefined,
+			{ skipLiveWait: true },
+		);
+		let samples = 0;
+		for await (const packet of packets) {
+			signal?.throwIfAborted();
+			if (!sampleUsesOnlyKnownParameterSets(packet.data, known)) return null;
+			samples += 1;
+		}
+		return samples > 0
+			? createHash("sha256").update(header).digest("hex")
+			: null;
 	} finally {
 		input.dispose();
 	}
