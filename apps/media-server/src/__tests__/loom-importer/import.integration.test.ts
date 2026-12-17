@@ -905,6 +905,15 @@ describe("runLoomImport", () => {
 			audioCodec: "aac",
 		});
 		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+		const imported = join(root, "late-video.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-late-video/result.mp4") ?? new Uint8Array(),
+		);
+		const output = probe(imported);
+		expect(
+			streamStart(output, "video") - streamStart(output, "audio"),
+		).toBeCloseTo(6, 1);
 	});
 
 	test("still fails when the video rendition has no segments", async () => {
