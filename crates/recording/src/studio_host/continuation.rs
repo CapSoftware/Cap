@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
     markers::{RecordedMarker, RecordingMarkers, rewrite_recorded_markers},
-    recovery::{RecordingLockHolder, RecoveryManager, is_apple_double, validate_recovery_paths},
+    recovery::{
+        RecordingLockHolder, RecoveryManager, audio_has_no_frames, is_apple_double,
+        validate_recovery_paths,
+    },
     studio_recording::CompletedRecording,
 };
 use cap_project::{RecordingMeta, StudioRecordingMeta, StudioRecordingStatus};
@@ -146,14 +149,9 @@ fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
         })
     };
     if !unrecoverable {
-        return Ok(());
+        return set_aside_soundless_audio(&content, last);
     }
-    let aside = content.join("empty-segments");
-    std::fs::create_dir_all(&aside)?;
-    let target = (0..)
-        .map(|n| aside.join(format!("segment-{last}-unfinished-{n}")))
-        .find(|path| !path.exists())
-        .context("No name for the unfinished segment")?;
+    let target = free_aside_name(&content, &format!("segment-{last}"))?;
     std::fs::rename(content.join(format!("segments/segment-{last}")), &target)?;
     // Its markers move to the end of the segment before, like the markers of
     // an empty segment. The count stays, since the controls track it.
@@ -169,9 +167,41 @@ fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
     }
     tracing::warn!(
         segment = last,
-        "A recording host stopped while it opened this segment; leaving it out and keeping the rest of the recording"
+        "A recording host stopped while it opened this segment; set it aside and kept the rest of the recording"
     );
     Ok(())
+}
+
+/// A host that died right after it opened an audio file leaves a header with
+/// no samples, which would fail the whole save. Set such a file aside; the
+/// segment keeps its picture and the other tracks.
+fn set_aside_soundless_audio(content: &Path, last: u32) -> Result<()> {
+    let segment = content.join(format!("segments/segment-{last}"));
+    for name in ["system_audio", "audio-input"] {
+        for extension in ["m4a", "ogg", "mp3"] {
+            let file = segment.join(format!("{name}.{extension}"));
+            if !file.is_file() || !audio_has_no_frames(&file) {
+                continue;
+            }
+            let target = free_aside_name(content, &format!("segment-{last}-{name}.{extension}"))?;
+            std::fs::rename(&file, &target)?;
+            tracing::warn!(
+                segment = last,
+                track = name,
+                "A recording host stopped before this audio track had any sound; set it aside"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn free_aside_name(content: &Path, stem: &str) -> Result<PathBuf> {
+    let aside = content.join("empty-segments");
+    std::fs::create_dir_all(&aside)?;
+    (0..)
+        .map(|n| aside.join(format!("{stem}-unfinished-{n}")))
+        .find(|path| !path.exists())
+        .context("No name for the unfinished track")
 }
 
 /// Saves a take whose current host recorded nothing (it took over while the
@@ -375,12 +405,26 @@ mod tests {
         let path = empty.path();
         std::fs::remove_file(path.join("content/segments/segment-0/display/segment_0.m4s"))
             .unwrap();
-        let error = recover_held(path).unwrap_err().to_string();
+        let Err(error) = recover_held(path) else {
+            panic!("an empty held take must not save");
+        };
+        let error = error.to_string();
         assert!(error.contains("Nothing was recorded"), "{error}");
         assert!(
             path.join("content/empty-segments/segment-0-unfinished-0")
                 .is_dir()
         );
+    }
+
+    #[test]
+    fn an_audio_file_without_sound_in_the_last_segment_is_set_aside() {
+        let root = project();
+        let path = root.path();
+        let segment = path.join("content/segments/segment-0");
+        // A header the decoder cannot read is not "no sound", so it stays.
+        std::fs::write(segment.join("system_audio.m4a"), b"not audio").unwrap();
+        set_aside_unrecoverable_tail(path).unwrap();
+        assert!(segment.join("system_audio.m4a").is_file());
     }
 
     #[test]
