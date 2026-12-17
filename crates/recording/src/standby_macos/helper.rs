@@ -207,6 +207,8 @@ async fn serve(
                 Some(PipelineMessage::Release { slot }) => {
                     state.held.remove(&slot);
                 }
+                // Pacing is Linux only for now.
+                Some(PipelineMessage::Pace { .. }) => {}
                 Some(PipelineMessage::Stop) => {
                     let _ = tokio::time::timeout(Duration::from_secs(2), stream.stop()).await;
                     state.held.clear();

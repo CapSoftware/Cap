@@ -506,6 +506,8 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
                     Ok(Some(PipelineMessage::Release { slot })) => {
                         state.lock().unwrap_or_else(|e| e.into_inner()).free(slot)
                     }
+                    // Pacing is Linux only for now.
+                    Ok(Some(PipelineMessage::Pace { .. })) => {}
                     Ok(Some(PipelineMessage::Stop)) | Ok(None) | Err(_) => break,
                 }
             }

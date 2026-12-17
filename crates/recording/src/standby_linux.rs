@@ -1371,6 +1371,7 @@ impl HelperLoop<'_> {
                     self.activate(after_ns)?
                 }
                 Ok(HelperEvent::Control(PipelineMessage::Release { slot })) => self.free(slot),
+                Ok(HelperEvent::Control(PipelineMessage::Pace { .. })) => {}
                 Ok(HelperEvent::Control(PipelineMessage::Stop))
                 | Ok(HelperEvent::ControlClosed) => {
                     stop.cancel();
