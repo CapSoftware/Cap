@@ -1487,15 +1487,6 @@ fn mix_music(
             continue;
         }
 
-        let gain = music_gain(segment.volume_db);
-        if gain <= 0.0 {
-            continue;
-        }
-
-        let Some(data) = music.get(&segment.path) else {
-            continue;
-        };
-
         let start_sample = (segment.start * sample_rate).round() as i64;
         let end_sample = (segment.end * sample_rate).round() as i64;
         let segment_len = end_sample - start_sample;
@@ -1510,45 +1501,47 @@ fn mix_music(
             continue;
         }
 
+        let gain = music_gain(segment.volume_db);
+        if gain <= 0.0 {
+            continue;
+        }
+
+        let Some(data) = music.get(&segment.path) else {
+            continue;
+        };
+
         let trim_sample = (segment.trim_start.max(0.0) * sample_rate).round() as i64;
         let fade_in = (segment.fade_in.max(0.0) * sample_rate).round() as i64;
         let fade_out = (segment.fade_out.max(0.0) * sample_rate).round() as i64;
 
         let channels = data.channels() as usize;
-        let src = data.samples();
-        let src_frames = data.sample_count() as i64;
+        let src_index = trim_sample + (lo - start_sample) - data.source_start_sample() as i64;
+        let first_source = src_index.max(0) as usize;
+        if first_source >= data.sample_count() {
+            continue;
+        }
+        let first_output = lo + (-src_index).max(0);
+        let input = data.samples()[first_source * channels..].chunks_exact(channels);
 
-        for out_sample in lo..hi {
+        for (out_sample, source) in (first_output..hi).zip(input) {
             let local = out_sample - start_sample;
-            let src_index = trim_sample + local - data.source_start_sample() as i64;
-            if src_index < 0 || src_index >= src_frames {
-                continue;
-            }
-
             let mut g = gain;
-            if fade_in > 0 && local < fade_in {
+            if local < fade_in {
                 g *= local as f32 / fade_in as f32;
             }
             let until_end = segment_len - local;
-            if fade_out > 0 && until_end <= fade_out {
-                g *= (until_end as f32 / fade_out as f32).clamp(0.0, 1.0);
+            if until_end <= fade_out {
+                g *= until_end as f32 / fade_out as f32;
             }
             if g <= 0.0 {
                 continue;
             }
 
             let (l, r) = if channels == 1 {
-                let Some(sample) = src.get(src_index as usize) else {
-                    continue;
-                };
-                let s = sample * 0.707;
+                let s = source[0] * 0.707;
                 (s, s)
             } else {
-                let base = (src_index as usize) * channels;
-                let (Some(l), Some(r)) = (src.get(base), src.get(base + 1)) else {
-                    continue;
-                };
-                (*l, *r)
+                (source[0], source[1])
             };
 
             let frame = (out_sample - frame_start) as usize;
