@@ -14,6 +14,40 @@ plugins {
     alias(libs.plugins.androidx.baselineprofile)
 }
 
+val uploadKeystore = providers.environmentVariable("CAP_UPLOAD_KEYSTORE").orNull
+val uploadStorePassword = providers.environmentVariable("CAP_UPLOAD_STORE_PASSWORD").orNull
+val uploadKeyAlias = providers.environmentVariable("CAP_UPLOAD_KEY_ALIAS").orNull
+val uploadKeyPassword = providers.environmentVariable("CAP_UPLOAD_KEY_PASSWORD").orNull
+val uploadSigningParts =
+    listOf(uploadKeystore, uploadStorePassword, uploadKeyAlias, uploadKeyPassword)
+val uploadSigningRequested = uploadSigningParts.any { it != null }
+
+require(!uploadSigningRequested || uploadSigningParts.all { !it.isNullOrBlank() }) {
+    "CAP_UPLOAD_KEYSTORE, CAP_UPLOAD_STORE_PASSWORD, CAP_UPLOAD_KEY_ALIAS and " +
+        "CAP_UPLOAD_KEY_PASSWORD must either all be set or all be absent."
+}
+
+if (uploadSigningRequested) {
+    require(file(requireNotNull(uploadKeystore)).isFile) {
+        "CAP_UPLOAD_KEYSTORE does not point at a file: $uploadKeystore"
+    }
+}
+
+val capVersionCodeInput =
+    providers
+        .environmentVariable("CAP_ANDROID_VERSION_CODE")
+        .orElse(providers.environmentVariable("GITHUB_RUN_NUMBER"))
+        .orNull
+val capVersionCode = capVersionCodeInput?.toIntOrNull()
+
+require(capVersionCodeInput == null || (capVersionCode != null && capVersionCode > 0)) {
+    "CAP_ANDROID_VERSION_CODE or GITHUB_RUN_NUMBER must be a positive integer."
+}
+
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "so.cap.mobile"
     ndkVersion = "30.0.16248370"
@@ -25,10 +59,21 @@ android {
         applicationId = "so.cap.mobile"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
+        versionCode = capVersionCode ?: 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "WEB_UPGRADE", "false")
+    }
+
+    signingConfigs {
+        if (uploadSigningRequested) {
+            create("release") {
+                storeFile = file(requireNotNull(uploadKeystore))
+                storePassword = requireNotNull(uploadStorePassword)
+                keyAlias = requireNotNull(uploadKeyAlias)
+                keyPassword = requireNotNull(uploadKeyPassword)
+            }
+        }
     }
 
     buildTypes {
@@ -39,6 +84,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (uploadSigningRequested) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
