@@ -8575,6 +8575,37 @@ mod clean_studio_snapshot_tests {
         assert_eq!(recover_without_segment_metadata(project), 60);
     }
 
+    /// Unprotected takes too: a recovered take whose segment metadata has no
+    /// frame rate gets the rate the capture ran at, which is what a normal
+    /// Stop records (`video_info.fps()`), not the rate the screen happened
+    /// to change at. Here a 60 fps capture of a 30 fps animation: the MP4
+    /// alone says 30.
+    #[test]
+    fn studio_finalization_without_a_recorded_fps_uses_the_capture_rate() {
+        let times = (0..60u64).map(|k| k * 1_000_000 / 30);
+        let directory = studio_project_with_frames(StudioRecordingStatus::NeedsRemux, 60, times);
+        let project = directory.path();
+        let mut meta = RecordingMeta::load_for_project(project).unwrap();
+        let RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+            panic!()
+        };
+        let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+            panic!()
+        };
+        inner.segments[0].display.fps = 0;
+        meta.save_for_project().unwrap();
+
+        assert!(RecoveryManager::remux_if_needed(project).unwrap());
+        let meta = RecordingMeta::load_for_project(project).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+            panic!()
+        };
+        let display = meta.path(&inner.segments[0].display.path);
+        let from_file = cap_enc_ffmpeg::remux::get_video_fps(&display).unwrap();
+        assert!(from_file <= 31, "fixture reads as {from_file} fps");
+        assert_eq!(inner.segments[0].display.fps, 60);
+    }
+
     #[test]
     fn studio_finalization_without_a_recorded_fps_uses_the_base_rate_not_the_average() {
         // A 60 fps capture of a mostly static screen: short bursts on the
