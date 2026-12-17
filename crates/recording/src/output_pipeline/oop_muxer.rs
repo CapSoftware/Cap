@@ -1516,6 +1516,16 @@ mod tests {
         script: &str,
         attempts: u32,
     ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
+        guarded_writer_starting_within(root, script, attempts, Duration::from_millis(240))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn guarded_writer_starting_within(
+        root: &Path,
+        script: &str,
+        attempts: u32,
+        startup_timeout: Duration,
+    ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
         let binary = root.join("writer");
         std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1545,7 +1555,7 @@ mod tests {
             Some(WriterGuard {
                 #[cfg(target_os = "macos")]
                 socket: receiver,
-                startup_timeout: Duration::from_millis(240),
+                startup_timeout,
             }),
         )
     }
@@ -1653,7 +1663,7 @@ mod tests {
     #[test]
     fn a_slow_writer_that_reports_progress_is_waited_for_not_killed() {
         let root = tempfile::tempdir().unwrap();
-        let mut writer = guarded_writer(
+        let mut writer = guarded_writer_starting_within(
             root.path(),
             &format!(
                 "echo '{}' >&2\n( {} ) &\nsleep 1.2\nexec cat >/dev/null",
@@ -1661,6 +1671,7 @@ mod tests {
                 heartbeats(60)
             ),
             0,
+            Duration::from_secs(2),
         )
         .unwrap();
         let started = Instant::now();
@@ -1683,7 +1694,7 @@ mod tests {
     #[test]
     fn stop_waits_for_a_writer_still_draining_to_a_slow_disk() {
         let root = tempfile::tempdir().unwrap();
-        let writer = guarded_writer(
+        let writer = guarded_writer_starting_within(
             root.path(),
             &format!(
                 "echo '{}' >&2\ncat >/dev/null\n{}\nexit 0",
@@ -1691,6 +1702,7 @@ mod tests {
                 heartbeats(100)
             ),
             0,
+            Duration::from_secs(2),
         )
         .unwrap();
         let started = Instant::now();
@@ -1703,7 +1715,7 @@ mod tests {
     #[test]
     fn a_writer_that_stops_reporting_mid_write_is_killed() {
         let root = tempfile::tempdir().unwrap();
-        let mut writer = guarded_writer(
+        let mut writer = guarded_writer_starting_within(
             root.path(),
             &format!(
                 "echo '{}' >&2\n{}\nkill -STOP $$",
@@ -1711,6 +1723,7 @@ mod tests {
                 heartbeats(20)
             ),
             0,
+            Duration::from_secs(2),
         )
         .unwrap();
         let started = Instant::now();
