@@ -47,9 +47,10 @@ impl Finalizing {
     pub(crate) fn begin(project: &Path, passes: u32) -> Self {
         let progress = Arc::new(Progress::default());
         progress.passes.store(passes, Ordering::Relaxed);
+        let canonical = project.canonicalize().ok();
         ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).push((
             project.to_path_buf(),
-            project.canonicalize().ok(),
+            canonical,
             progress.clone(),
         ));
         Self {
@@ -98,23 +99,27 @@ impl Drop for Finalizing {
 /// How far the running Studio finalization of `project` has got, from 0 to
 /// just under 1, or `None` when none is running.
 pub fn studio_finalization_progress(project: &Path) -> Option<f32> {
-    let progress = {
-        let active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        match active.iter().rev().find(|(path, _, _)| path == project) {
-            Some((_, _, progress)) => progress.clone(),
-            None if active.is_empty() => return None,
-            None => {
-                let canonical = project.canonicalize().ok()?;
-                active
-                    .iter()
-                    .rev()
-                    .find(|(_, path, _)| path.as_ref() == Some(&canonical))?
-                    .2
-                    .clone()
-            }
+    let progress = match find_active(|path, _| path == project) {
+        (true, _) => return None,
+        (false, Some(progress)) => progress,
+        // Resolve the path outside the lock, only when a finalization runs.
+        (false, None) => {
+            let wanted = project.canonicalize().ok()?;
+            find_active(|_, canonical| canonical == Some(wanted.as_path())).1?
         }
     };
     Some(progress.fraction())
+}
+
+/// Whether no finalization is running, and the newest one `matches` accepts.
+fn find_active(matches: impl Fn(&Path, Option<&Path>) -> bool) -> (bool, Option<Arc<Progress>>) {
+    let active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = active
+        .iter()
+        .rev()
+        .find(|(path, canonical, _)| matches(path, canonical.as_deref()))
+        .map(|(_, _, progress)| progress.clone());
+    (active.is_empty(), found)
 }
 
 #[cfg(test)]
