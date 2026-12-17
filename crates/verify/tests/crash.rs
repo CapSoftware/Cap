@@ -349,7 +349,10 @@ mod windows_writer {
         screen_capture,
     };
 
-    pub struct FromPixels(WindowsOOPFragmentedM4SMuxer);
+    pub struct FromPixels(
+        WindowsOOPFragmentedM4SMuxer,
+        screen_capture::FramesFromPixels,
+    );
 
     impl cap_recording::Muxer for FromPixels {
         type Config = WindowsOOPFragmentedM4SMuxerConfig;
@@ -372,6 +375,7 @@ mod windows_writer {
                     tasks,
                 )
                 .await?,
+                screen_capture::FramesFromPixels::new()?,
             ))
         }
 
@@ -403,7 +407,7 @@ mod windows_writer {
             for line in frame.inner.data(0).chunks(stride).take(height as usize) {
                 pixels.extend_from_slice(&line[..row]);
             }
-            let screen = screen_capture::ScreenFrame::from_bgra_for_testing(pixels, width, height)?;
+            let screen = self.1.frame(pixels, width, height)?;
             self.0.send_video_frame(
                 screen_capture::VideoFrame {
                     frame: screen,

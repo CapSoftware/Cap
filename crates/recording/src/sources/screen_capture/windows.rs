@@ -355,30 +355,35 @@ impl WindowsFrameScaler {
     }
 }
 
-impl ScreenFrame {
-    /// A frame from tightly packed BGRA pixels, for tests that drive the
-    /// Windows writers without Windows Graphics Capture. Writers read it
-    /// through `as_ffmpeg`, like a scaled capture frame.
-    #[doc(hidden)]
-    pub fn from_bgra_for_testing(
+/// Frames from tightly packed BGRA pixels, for tests that drive the Windows
+/// writers without Windows Graphics Capture. Writers read them through
+/// `as_ffmpeg`, like scaled capture frames.
+#[doc(hidden)]
+pub struct FramesFromPixels {
+    device: ID3D11Device,
+}
+
+// SAFETY: the D3D11 device is free-threaded.
+unsafe impl Send for FramesFromPixels {}
+
+impl FramesFromPixels {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            device: crate::capture_pipeline::create_d3d_device()?,
+        })
+    }
+
+    pub fn frame(
+        &self,
         pixel_data: Vec<u8>,
         width: u32,
         height: u32,
-    ) -> anyhow::Result<Self> {
-        thread_local! {
-            static DEVICE: std::cell::OnceCell<ID3D11Device> = const { std::cell::OnceCell::new() };
-        }
+    ) -> anyhow::Result<ScreenFrame> {
         anyhow::ensure!(
             pixel_data.len() >= width as usize * height as usize * 4,
             "not enough pixels"
         );
-        let device = DEVICE.with(|device| {
-            if let Some(device) = device.get() {
-                return Ok(device.clone());
-            }
-            let created = crate::capture_pipeline::create_d3d_device()?;
-            Ok::<_, anyhow::Error>(device.get_or_init(|| created).clone())
-        })?;
+        let device = &self.device;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
