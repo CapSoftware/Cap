@@ -5,6 +5,7 @@ import {
 	HttpApiGroup,
 } from "@effect/platform";
 import { Layer } from "effect";
+import { preloadAgentApi } from "@/lib/mcp-agent-api";
 import {
 	authenticateMcpBearer,
 	mcpIssuer,
@@ -121,6 +122,7 @@ async function handlePost(request: Request) {
 	const authorization = request.headers.get("authorization");
 	const principal = await authenticateMcpBearer(authorization);
 	if (!principal) return challenge(request);
+	preloadAgentApi();
 	if (
 		request.headers.get("content-type")?.split(";")[0] !== "application/json"
 	) {

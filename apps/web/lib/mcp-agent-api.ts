@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { withInProcessAgentPrincipal } from "@cap/web-backend";
 import type { Agent, Organisation, User } from "@cap/web-domain";
+import { after } from "next/server";
 import { firewallRequestHeaders } from "@/lib/rate-limit";
 import { mcpIssuer } from "./mcp-auth";
 
@@ -31,8 +32,34 @@ export class McpAgentApiError extends Error {
 
 export type AgentMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
+let agentRoute:
+	| Promise<typeof import("@/app/api/v1/[...route]/route")>
+	| undefined;
+
+const loadAgentRoute = () => {
+	agentRoute ??= import("@/app/api/v1/[...route]/route").catch((error) => {
+		agentRoute = undefined;
+		throw error;
+	});
+	return agentRoute;
+};
+
+// The v1 module is large, so a cold instance starts loading it once the first
+// MCP response is sent, while the client is still on its way to a tool call.
+export const preloadAgentApi = () => {
+	if (agentRoute) return;
+	try {
+		after(() =>
+			loadAgentRoute().then(
+				() => undefined,
+				() => undefined,
+			),
+		);
+	} catch {}
+};
+
 const agentApi = async () => {
-	const route = await import("@/app/api/v1/[...route]/route");
+	const route = await loadAgentRoute();
 	const handlers: Record<AgentMethod, (request: Request) => Promise<Response>> =
 		{
 			GET: route.GET,
