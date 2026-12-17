@@ -2279,20 +2279,24 @@ const HELPER_PIPEWIRE_BUFFERS: i32 = crate::standby::RING_DEPTH as i32 + 2;
 /// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
 /// (`hold`), more buffers.
 fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
-    let mut properties = Vec::new();
-    if dmabuf {
-        let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
-        properties.push(spa::pod::Property::new(
-            spa::sys::SPA_PARAM_BUFFERS_dataType,
-            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
-                spa::utils::ChoiceFlags::empty(),
-                spa::utils::ChoiceEnum::Flags {
-                    default: dmabuf,
-                    flags: vec![dmabuf],
-                },
-            ))),
-        ));
-    }
+    // The data types always come with the request: a Buffers parameter
+    // without them would let a shared-memory stream switch to DMA-BUFs,
+    // which are far slower to read on the CPU.
+    let types = if dmabuf {
+        1 << spa::buffer::DataType::DmaBuf.as_raw()
+    } else {
+        (1 << spa::buffer::DataType::MemFd.as_raw()) | (1 << spa::buffer::DataType::MemPtr.as_raw())
+    };
+    let mut properties = vec![spa::pod::Property::new(
+        spa::sys::SPA_PARAM_BUFFERS_dataType,
+        spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+            spa::utils::ChoiceFlags::empty(),
+            spa::utils::ChoiceEnum::Flags {
+                default: types,
+                flags: vec![types],
+            },
+        ))),
+    )];
     if hold {
         properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_buffers,
