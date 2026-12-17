@@ -1246,7 +1246,7 @@ impl AVAssetReaderDecoder {
                     let duration_secs = frame.duration().as_secs();
                     let vended_before = decoder.prev_vended;
                     if let Some(prev) = vended_before
-                        && current_frame > prev + 1
+                        && has_pts_hole(prev, current_frame)
                     {
                         record_pts_hole(&mut pts_holes, prev, current_frame);
                     }
@@ -1275,7 +1275,7 @@ impl AVAssetReaderDecoder {
                             // pins a buffer of the reader's own pool, and with
                             // dozens outstanding the reader stops vending.
                             if current_frame >= cache_min
-                                && current_frame + MAX_CACHED_FRAMES_BELOW_REQUEST
+                                && current_frame.saturating_add(MAX_CACHED_FRAMES_BELOW_REQUEST)
                                     >= minimum_fallback_frame
                             {
                                 insert_cached_frame(
@@ -1799,9 +1799,20 @@ fn should_grow_decoder_pool(
     is_scrubbing && needs_reset && decoder_count < max_decoder_count
 }
 
+fn has_pts_hole(prev: u32, current: u32) -> bool {
+    current > prev.saturating_add(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_fps_huge_does_not_create_a_hole_at_saturated_indices() {
+        let frame = |pts| pts_to_frame(pts, Rational::new(1, 30), u32::MAX);
+        assert!(has_pts_hole(frame(29), frame(30)));
+        assert!(!has_pts_hole(frame(30), frame(31)));
+    }
 
     #[test]
     fn negative_times_do_not_select_the_first_sample() {
