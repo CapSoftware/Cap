@@ -211,6 +211,10 @@ fn with_overlay(kind: &str, path: &str) -> ProjectConfiguration {
                 .unwrap(),
             );
         }
+        "shape" => timeline.shape_segments.push(cap_project::ShapeSegment {
+            end: 3.0,
+            ..Default::default()
+        }),
         _ => panic!("Unknown test overlay"),
     }
     project
@@ -232,13 +236,17 @@ async fn deferred_editor_layers_draw_overlays_added_after_opening() {
             crate::OverlayPlan::for_editor(project),
         )
     };
-    let mut deferred = editor_layers(&project());
     let mut eager = editor_layers(&with_overlay("text", ""));
-    assert!(deferred.overlays.is_none() && eager.overlays.is_some());
-    let plain = pixels(&render(&constants, &project(), &mut deferred, 30).await.0);
-    assert!(plain == pixels(&render(&constants, &project(), &mut eager, 30).await.0));
-    assert!(deferred.overlays.is_none());
-    for kind in ["image", "text", "captions", "keyboard"] {
+    assert!(eager.overlays.is_some());
+    let plain = pixels(&render(&constants, &project(), &mut eager, 30).await.0);
+    for kind in ["image", "text", "captions", "keyboard", "shape"] {
+        let mut deferred = editor_layers(&project());
+        assert!(deferred.overlays.is_none(), "{kind}");
+        assert!(
+            pixels(&render(&constants, &project(), &mut deferred, 30).await.0) == plain,
+            "{kind}"
+        );
+        assert!(deferred.overlays.is_none(), "{kind}");
         let project = with_overlay(kind, "overlay.png");
         deferred.reset_frame_state();
         eager.reset_frame_state();
