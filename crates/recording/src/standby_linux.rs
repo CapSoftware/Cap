@@ -1882,6 +1882,38 @@ pub(crate) struct Protected {
 const REMOTE_WAIT: Duration = Duration::from_secs(2);
 /// How long opening a spare remote in the background may take.
 const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// How long Stop waits for killed helpers to end. A helper stuck in the
+/// kernel (uninterruptible sleep) ends on SIGKILL only once it leaves it, so
+/// Stop leaves such a helper behind instead of hanging on it.
+const REAP_LIMIT: Duration = Duration::from_secs(2);
+
+/// Waits until `until` at most for `child` to end. `false`: still running.
+fn wait_bounded(child: &mut Child, until: Instant) -> bool {
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) => {}
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Reaps killed helpers, waiting at most `REAP_LIMIT` in all.
+fn reap_bounded(children: impl IntoIterator<Item = Child>) {
+    let until = Instant::now() + REAP_LIMIT;
+    for mut child in children {
+        if !wait_bounded(&mut child, until) {
+            tracing::warn!(
+                pid = child.id(),
+                "Capture helper did not end after it was killed; leaving it behind"
+            );
+        }
+    }
+}
+
 /// How long after a helper process exits its closed socket may still be on
 /// the way.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
@@ -2521,9 +2553,7 @@ pub(crate) fn run(
                 if let Some(helper) = standby.take() {
                     protected.retire(helper);
                 }
-                for mut child in protected.dead.drain(..) {
-                    let _ = child.wait();
-                }
+                reap_bounded(protected.dead.drain(..));
                 return fallback(protected.source, video_tx);
             }
             tracing::warn!(
@@ -2669,9 +2699,7 @@ pub(crate) fn run(
     {
         protected.retire(helper);
     }
-    for mut child in protected.dead.drain(..) {
-        let _ = child.wait();
-    }
+    reap_bounded(protected.dead.drain(..));
     let stats = &protected.stats;
     let gaps = stats
         .gaps_ms
@@ -2775,6 +2803,22 @@ mod tests {
         );
         assert!(!shared_stall(true, None), "no standby to compare with");
         assert!(!shared_stall(false, quiet), "active not past its watchdog");
+    }
+
+    #[test]
+    fn reaping_a_helper_that_will_not_end_is_bounded() {
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let started = Instant::now();
+        assert!(!wait_bounded(
+            &mut child,
+            Instant::now() + Duration::from_millis(100)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        child.kill().unwrap();
+        assert!(wait_bounded(
+            &mut child,
+            Instant::now() + Duration::from_secs(5)
+        ));
     }
 
     #[test]
