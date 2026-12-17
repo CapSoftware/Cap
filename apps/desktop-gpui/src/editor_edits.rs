@@ -2637,23 +2637,26 @@ pub fn clip_min_recorded_duration(
         .max(neighbouring * 2. * segment.timescale)
 }
 
-/// `availableTimelineDuration` (`TL/ClipTrack.tsx:1163-1167`): how much of the
-/// recording is not already on the timeline, plus this clip's own share of it.
-fn clip_available_timeline_duration(
+fn clip_available_source_duration(
     timeline: &TimelineConfiguration,
     index: usize,
+    clip_display_durations: &[f64],
     recording_duration: f64,
 ) -> f64 {
-    let total: f64 = timeline
+    let used: f64 = timeline
         .segments
         .iter()
-        .map(|segment| segment.end - segment.start)
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, segment)| {
+            let media_end = clip_display_durations
+                .get(segment.recording_clip as usize)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            (segment.end.min(media_end) - segment.start).max(0.)
+        })
         .sum();
-    let own = timeline
-        .segments
-        .get(index)
-        .map_or(0., |segment| segment.end - segment.start);
-    recording_duration - (total - own)
+    (recording_duration - used).max(0.)
 }
 
 /// The clip start handle's clamp (`TL/ClipTrack.tsx:1186-1196`).
@@ -2674,7 +2677,8 @@ pub fn clip_trim_start(
         .get(segment.recording_clip as usize)
         .copied()
         .unwrap_or(f64::INFINITY);
-    let available = clip_available_timeline_duration(timeline, index, recording_duration);
+    let available =
+        clip_available_source_duration(timeline, index, clip_display_durations, recording_duration);
     let max_duration = max_segment.min(available);
     // A clip whose end already runs past its media (a late-audio clip moved
     // by `cap_project::migrate_late_audio_alignment`) holds its last frame
@@ -2724,7 +2728,8 @@ pub fn clip_trim_end(
         .get(segment.recording_clip as usize)
         .copied()
         .unwrap_or(f64::INFINITY);
-    let available = clip_available_timeline_duration(timeline, index, recording_duration);
+    let available =
+        clip_available_source_duration(timeline, index, clip_display_durations, recording_duration);
 
     // Mirror of the start handle's floor: the next clip's start is only a
     // ceiling when that clip really is the right-hand half of a split,
@@ -4350,7 +4355,7 @@ mod tests {
     // and can still open the clip back to the footage before its start.
     #[test]
     fn clip_trim_keeps_a_migrated_held_tail() {
-        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
             "segments": [
                 { "recordingSegment": 0, "start": 4.0, "end": 14.0, "timescale": 1.0 }
             ],
@@ -4373,6 +4378,12 @@ mod tests {
         assert_eq!(
             clip_trim_start(&timeline, 0, 2.5, spp, &displays, recording),
             Some(2.5)
+        );
+        timeline.segments[0].start =
+            clip_trim_start(&timeline, 0, 0.0, spp, &displays, recording).unwrap();
+        assert_eq!(
+            clip_trim_end(&timeline, 0, 13.9, spp, &displays, recording),
+            Some(13.9)
         );
     }
 

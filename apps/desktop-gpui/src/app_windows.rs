@@ -11769,7 +11769,7 @@ fn open_screenshot_editor_window(
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Cap Screenshot Editor".into()),
                 appears_transparent: true,
-                traffic_light_position: None,
+                traffic_light_position: Some(screenshot_editor::TRAFFIC_LIGHTS),
             }),
             // The header drags the window itself, so a double-click on one of
             // its controls never zooms it.
