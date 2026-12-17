@@ -12,15 +12,26 @@ use cap_enc_ffmpeg::{fragment_manifest::FragmentManifestTracker, h264::H264Encod
 use cap_media_info::{AudioInfo, VideoInfo};
 use std::{
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+    },
     thread::JoinHandle,
     time::Duration,
 };
 
 type Picture = (ffmpeg::frame::Video, Duration);
 
+/// How long the first frame waits for the writer to open its encoder and
+/// start cap-muxer.
+const WRITER_START_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct StudioMuxer {
     frames: Option<flume::Sender<Picture>>,
+    /// Until the writer is ready: the recording starts at once, like the
+    /// in-process writer, and frames wait upstream for it.
+    started: Option<Receiver<()>>,
     worker: Option<JoinHandle<Result<()>>>,
     pause: SharedPauseState,
     drops: FrameDropTracker,
@@ -36,17 +47,8 @@ struct Recording {
 }
 
 impl Recording {
-    fn run(
-        self,
-        frames: flume::Receiver<Picture>,
-        ready: tokio::sync::oneshot::Sender<()>,
-    ) -> Result<()> {
+    fn run(self, frames: flume::Receiver<Picture>, ready: SyncSender<()>) -> Result<()> {
         let mut disk = DiskSpaceMonitor::new();
-        disk.poll(&self.directory, &self.health);
-        ensure!(
-            !disk.is_stopped(),
-            "Insufficient disk space to start recording"
-        );
         let mut builder = H264EncoderBuilder::new(self.video)
             .with_preset(self.config.preset)
             .with_bpp(H264EncoderBuilder::bpp_for_video_bitrate(
@@ -97,10 +99,9 @@ impl Recording {
             }),
         )?;
         tracker.write_initial_manifest();
-        if ready.send(()).is_err() {
-            writer.finish()?;
-            return Ok(());
-        }
+        // The receiver is gone when the recording stopped before its first
+        // frame; frames still in the channel are written either way.
+        let _ = ready.try_send(());
         let first = frames.recv().ok();
         if let Some(tx) = self.health.get() {
             writer.attach_health_sender(tx);
@@ -151,8 +152,14 @@ impl Muxer for StudioMuxer {
             health: health.clone(),
         };
         std::fs::create_dir_all(&recording.directory)?;
+        let mut disk = DiskSpaceMonitor::new();
+        disk.poll(&recording.directory, &recording.health);
+        ensure!(
+            !disk.is_stopped(),
+            "Insufficient disk space to start recording"
+        );
         let (frames, receiver) = flume::bounded(get_muxer_buffer_size());
-        let (ready, started) = tokio::sync::oneshot::channel();
+        let (ready, started) = sync_channel(1);
         let scope = PipelineBuildScope::current();
         let completion = scope.as_ref().map(PipelineBuildScope::task_completion);
         let worker = std::thread::Builder::new()
@@ -167,12 +174,9 @@ impl Muxer for StudioMuxer {
                 }
                 result
             })?;
-        if started.await.is_err() {
-            join_segmented_encoder(Some(worker))?;
-            anyhow::bail!("Linux screen encoder stopped during startup");
-        }
         Ok(Self {
             frames: Some(frames),
+            started: Some(started),
             worker: Some(worker),
             pause,
             drops: FrameDropTracker::new(),
@@ -195,10 +199,42 @@ impl Muxer for StudioMuxer {
     }
 }
 
+impl StudioMuxer {
+    /// Waits, once, for the writer to open its encoder and start cap-muxer.
+    /// Frames meanwhile wait in the pipeline's source channel, as they do
+    /// while the in-process writer opens its encoder on the first frame.
+    fn wait_until_started(&mut self) -> Result<()> {
+        let Some(started) = self.started.as_ref() else {
+            return Ok(());
+        };
+        let wait = || started.recv_timeout(WRITER_START_TIMEOUT);
+        let result = if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(wait)
+        } else {
+            wait()
+        };
+        match result {
+            Ok(()) => {
+                self.started = None;
+                Ok(())
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                anyhow::bail!("Linux screen encoder did not start in time")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                anyhow::bail!("Linux screen encoder stopped during startup")
+            }
+        }
+    }
+}
+
 impl VideoMuxer for StudioMuxer {
     type VideoFrame = FFmpegVideoFrame;
 
     fn send_video_frame(&mut self, frame: Self::VideoFrame, timestamp: Duration) -> Result<()> {
+        self.wait_until_started()?;
         if let Some(timestamp) = self.pause.adjust(timestamp)? {
             let frames = self
                 .frames

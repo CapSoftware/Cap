@@ -54,6 +54,13 @@ const SLOTS: usize = 12;
 /// Past this many held slots the recording copies a frame out and releases
 /// its slot at once, so the helper never runs out of slots.
 const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
+/// Frames the recording may hold copied out of the rings while the encoder is
+/// behind: as many as the in-app capture may queue (the pipeline's video
+/// source channel). Past it a frame is dropped, so a protected recording
+/// buffers and drops as one without protection does.
+fn copy_budget_bytes(slot_size: u64) -> usize {
+    (slot_size as usize).saturating_mul(crate::output_pipeline::get_video_source_channel_capacity())
+}
 const _: () = assert!(
     SLOTS > RING_DEPTH + 2,
     "the ring needs slots beyond the standby's kept frames"
@@ -610,6 +617,7 @@ impl RingView {
         Ok(frame)
     }
 
+    #[cfg(test)]
     fn copy(&self, index: usize) -> ffmpeg::frame::Video {
         let mut frame =
             ffmpeg::frame::Video::new(self.pixel, self.header.width, self.header.height);
@@ -636,6 +644,106 @@ impl RingView {
             }
         }
         frame
+    }
+}
+
+impl RingView {
+    /// Copies slot `index` into memory of its own, counted against the copy
+    /// budget until the frame is freed. `None` when the budget is spent.
+    fn copy_counted(
+        &self,
+        index: usize,
+        budget: &Arc<CopyBudget>,
+        limit: usize,
+    ) -> Option<ffmpeg::frame::Video> {
+        let len = self.header.slot_size as usize;
+        let ticket = budget.take(len, limit)?;
+        let layout = std::alloc::Layout::from_size_align(len, 64).ok()?;
+        // SAFETY: `len` is the non-zero slot size.
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        if ptr.is_null() {
+            return None;
+        }
+        let start = self.header.slot_start(index);
+        // SAFETY: slot `index` lies inside the mapping and `ptr` holds `len` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(self.map.ptr.add(start), ptr, len) };
+        let copied = CopiedSlot {
+            ptr,
+            layout,
+            _ticket: ticket,
+        };
+        let opaque = Box::into_raw(Box::new(copied)).cast::<libc::c_void>();
+        // SAFETY: the buffer covers the copy; `free_copied` frees `opaque`.
+        let buffer =
+            unsafe { ffmpeg::ffi::av_buffer_create(ptr, len, Some(free_copied), opaque, 0) };
+        if buffer.is_null() {
+            // SAFETY: av_buffer_create failed and did not take `opaque`.
+            drop(unsafe { Box::from_raw(opaque.cast::<CopiedSlot>()) });
+            return None;
+        }
+        let mut frame = self.empty_frame();
+        // SAFETY: `frame` came from av_frame_alloc; its planes point into
+        // `buffer`, which owns the copy while the frame lives.
+        unsafe {
+            let raw = frame.as_mut_ptr();
+            for plane in 0..self.header.planes as usize {
+                (*raw).data[plane] = ptr.add(self.header.offset[plane] as usize);
+                (*raw).linesize[plane] = self.header.linesize[plane];
+            }
+            (*raw).buf[0] = buffer;
+            (*raw).extended_data = std::ptr::addr_of_mut!((*raw).data).cast();
+        }
+        Some(frame)
+    }
+}
+
+/// Bytes held in frames copied out of the rings.
+#[derive(Default)]
+struct CopyBudget(AtomicUsize);
+
+impl CopyBudget {
+    fn take(self: &Arc<Self>, bytes: usize, limit: usize) -> Option<CopyTicket> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(bytes).filter(|total| *total <= limit)
+            })
+            .ok()?;
+        Some(CopyTicket {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+}
+
+struct CopyTicket {
+    budget: Arc<CopyBudget>,
+    bytes: usize,
+}
+
+impl Drop for CopyTicket {
+    fn drop(&mut self) {
+        self.budget.0.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// A frame copied out of a ring: its memory and its share of the budget.
+struct CopiedSlot {
+    ptr: *mut u8,
+    layout: std::alloc::Layout,
+    _ticket: CopyTicket,
+}
+
+impl Drop for CopiedSlot {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` came from `alloc` with `layout`, freed once.
+        unsafe { std::alloc::dealloc(self.ptr, self.layout) };
+    }
+}
+
+unsafe extern "C" fn free_copied(opaque: *mut libc::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        // SAFETY: `opaque` is the Box<CopiedSlot> from `copy_counted`, freed once.
+        drop(unsafe { Box::from_raw(opaque.cast::<CopiedSlot>()) });
     }
 }
 
@@ -1687,6 +1795,8 @@ struct Stats {
     gaps_ms: Vec<f64>,
     forwarded: u64,
     copied: u64,
+    /// Frames dropped because the copy budget was spent.
+    dropped: u64,
     late: u64,
     stall_switches: usize,
 }
@@ -1707,6 +1817,7 @@ pub(crate) struct Protected {
     supervisor: Supervisor,
     gate: Gate,
     stats: Stats,
+    copies: Arc<CopyBudget>,
     dead: Vec<Child>,
     /// A PipeWire remote opened ahead of need, so starting a standby never
     /// waits on the portal.
@@ -1979,6 +2090,7 @@ pub(crate) fn run(
         supervisor: Supervisor::default(),
         gate: Gate::default(),
         stats: Stats::default(),
+        copies: Arc::new(CopyBudget::default()),
         dead: Vec::new(),
         spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
@@ -2098,9 +2210,14 @@ pub(crate) fn run(
                             continue;
                         };
                         let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
-                            protected.stats.copied += 1;
-                            let frame = view.copy(index);
+                            let limit = copy_budget_bytes(view.header.slot_size);
+                            let copy = view.copy_counted(index, &protected.copies, limit);
                             link.release(slot);
+                            let Some(frame) = copy else {
+                                protected.stats.dropped += 1;
+                                continue;
+                            };
+                            protected.stats.copied += 1;
                             frame
                         } else {
                             let lease = Lease {
@@ -2443,13 +2560,14 @@ pub(crate) fn run(
         .collect::<Vec<_>>()
         .join(" ");
     tracing::info!(
-        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, late {}, switch gaps ms [{}], stall switches {}",
+        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, dropped {}, late {}, switch gaps ms [{}], stall switches {}",
         stats.started,
         protected.supervisor.promotions(),
         protected.supervisor.cold_restarts(),
         stats.standby_replaced,
         stats.forwarded,
         stats.copied,
+        stats.dropped,
         stats.late,
         gaps,
         stats.stall_switches
@@ -2581,6 +2699,36 @@ mod tests {
         assert!(!ring.all_free());
         drop(second);
         assert!(ring.all_free());
+    }
+
+    #[test]
+    fn copies_out_of_the_ring_stay_inside_their_budget() {
+        ffmpeg::init().ok();
+        let source = test_frame(ffmpeg::format::Pixel::BGRZ, 640, 360);
+        let header = RingHeader::for_frame(&source, 1).unwrap();
+        let writer = RingWriter::new(header).unwrap();
+        writer.write(0, &source);
+        let view = RingView::open(writer.fd.try_clone().unwrap()).unwrap();
+        let budget = Arc::new(CopyBudget::default());
+        let per_copy = header.slot_size as usize;
+        let mut copies = Vec::new();
+        let limit = 4 * per_copy;
+        while let Some(copy) = view.copy_counted(0, &budget, limit) {
+            copies.push(copy);
+        }
+        assert_eq!(copies.len(), 4);
+        rows_match(&source, &copies[0]);
+        drop(copies.pop());
+        assert!(
+            view.copy_counted(0, &budget, limit).is_some(),
+            "a freed copy gives its bytes back"
+        );
+        assert_eq!(
+            copy_budget_bytes(header.slot_size),
+            per_copy * crate::output_pipeline::get_video_source_channel_capacity()
+        );
+        drop(copies);
+        assert!(budget.0.load(Ordering::Acquire) <= per_copy);
     }
 
     #[test]
