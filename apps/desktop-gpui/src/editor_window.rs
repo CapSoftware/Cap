@@ -2120,6 +2120,7 @@ pub struct EditorWindow {
     preparing_retry_pending: bool,
     preparing_sequence: u64,
     preparing_presentation: Option<crate::editor_preparing::presentation::PreparingPresentation>,
+    saving_percent: Option<u8>,
     ordinary_handoff_frame: Option<u32>,
     #[cfg(debug_assertions)]
     preparing_auto_played: bool,
@@ -3015,6 +3016,7 @@ impl EditorWindow {
         });
         let timeline_overlay_view =
             cx.new(move |cx| EditorSectionView::new(&editor, EditorSection::TimelineOverlay, cx));
+        Self::watch_saving_progress(project_path.clone(), cx);
 
         Self {
             // No material and no transparency: `applyMacOSWindowMaterial` runs
@@ -3034,6 +3036,7 @@ impl EditorWindow {
             preparing_retry_pending: false,
             preparing_sequence: 0,
             preparing_presentation: None,
+            saving_percent: None,
             ordinary_handoff_frame: None,
             #[cfg(debug_assertions)]
             preparing_auto_played: false,
@@ -4133,6 +4136,35 @@ impl EditorWindow {
         self.add_track = None;
         self.clip_speed = None;
         self.presets_menu = None;
+    }
+
+    fn watch_saving_progress(project: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let progress = cap_recording::recovery::studio_finalization_progress(&project);
+                let keep_watching = this
+                    .update(cx, |this, cx| {
+                        let waiting =
+                            !this.project_ready() && !matches!(this.state, LoadState::Failed(_));
+                        let percent = progress
+                            .filter(|_| waiting)
+                            .map(crate::session::saving_percent);
+                        if this.saving_percent != percent {
+                            this.saving_percent = percent;
+                            cx.notify();
+                        }
+                        waiting
+                    })
+                    .unwrap_or(false);
+                if !keep_watching {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn project_ready(&self) -> bool {
@@ -14503,11 +14535,12 @@ impl EditorWindow {
         self.timeline_rows_key
             .set(Some(timeline_rows_key(self.view, self.timeline_merged(cx))));
         if !self.project_ready() {
-            if self
-                .preparing_presentation
-                .as_ref()
-                .and_then(|presentation| presentation.progress.total_duration)
-                .is_none()
+            if self.saving_percent.is_none()
+                && self
+                    .preparing_presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.progress.total_duration)
+                    .is_none()
             {
                 return loading::timeline(&theme, !matches!(self.state, LoadState::Failed(_)));
             }
@@ -14521,6 +14554,7 @@ impl EditorWindow {
                     self.preparing_presentation
                         .as_ref()
                         .map(|presentation| &presentation.progress),
+                    self.saving_percent,
                 ))
                 .when(self.preparing_controls_ready(), |timeline| {
                     timeline.on_mouse_down(

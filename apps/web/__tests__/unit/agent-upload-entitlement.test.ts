@@ -87,7 +87,12 @@ describe("agent upload entitlement", () => {
 
 		expect(entitlementCheck).toBeGreaterThan(-1);
 		expect(uploadSource).toContain("userIsPro(account)");
-		expect(source).toContain(
+		expect(
+			readFileSync(
+				join(process.cwd(), "lib/agent-upload-entitlement.ts"),
+				"utf8",
+			),
+		).toContain(
 			"Free plan uploads require a recording duration of 5 minutes or less",
 		);
 		expect(uploadSource).toContain("AGENT_UPLOAD_PLAN_LIMIT_MESSAGE");
