@@ -7440,6 +7440,7 @@ pub(crate) fn render_preparing_timeline(
     view: TimelineView,
     viewport_width: f32,
     progress: Option<&cap_editor::PreparingEditorProgress>,
+    saving_percent: Option<u8>,
 ) -> AnyElement {
     let known_duration = progress.and_then(|progress| progress.total_duration);
     let playable_until = progress.map_or(0.0, |progress| progress.playable_until);
@@ -7519,7 +7520,10 @@ pub(crate) fn render_preparing_timeline(
                         .bottom_0()
                         .text_size(px(12.))
                         .text_color(Hsla::from(theme.editor.text_3))
-                        .child(tr::editor::timeline::title()),
+                        .child(match saving_percent {
+                            Some(percent) => tr::editor::timeline::saving(percent),
+                            None => tr::editor::timeline::title().to_string(),
+                        }),
                 ),
         )
         .child(

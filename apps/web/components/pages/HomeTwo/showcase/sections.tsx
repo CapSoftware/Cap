@@ -2,11 +2,14 @@ import { classNames } from "@cap/utils/helpers";
 import {
 	ArrowUpRight,
 	AudioLines,
+	BookA,
 	Bot,
 	Braces,
+	CalendarDays,
 	Captions,
 	ChartNoAxesColumn,
 	ClipboardCheck,
+	CloudOff,
 	Code,
 	Crop,
 	Download,
@@ -18,17 +21,23 @@ import {
 	Image as ImageIcon,
 	Import,
 	Layers,
+	LayoutTemplate,
+	LifeBuoy,
 	Lock,
 	LockOpen,
 	MessageSquare,
+	MicOff,
 	MousePointer2,
 	MoveUpRight,
+	NotebookPen,
 	Palette,
 	PencilLine,
+	PhoneIncoming,
 	Plug,
 	Rotate3d,
 	Scissors,
 	ScrollText,
+	Search,
 	ShieldCheck,
 	SquareDashedMousePointer,
 	SquareTerminal,
@@ -44,7 +53,13 @@ import {
 	StudioIcon,
 } from "@/components/pages/HomePage/modeIcons";
 import { BTN_SECONDARY } from "../theme";
-import { AI_COPY, INSTANT_COPY, STORAGE_COPY, STUDIO_COPY } from "./copy";
+import {
+	AI_COPY,
+	INSTANT_COPY,
+	NOTES_COPY,
+	STORAGE_COPY,
+	STUDIO_COPY,
+} from "./copy";
 import {
 	Badge,
 	Details,
@@ -277,6 +292,75 @@ export const AiSection = () => (
 				},
 			]}
 		/>
+	</Section>
+);
+
+export const NotesSection = () => (
+	<Section anchor="notes" tone={TONES.notes}>
+		<SectionHead
+			title="Meeting notes, with no bot in the call"
+			badge={<Badge icon={<NotebookPen />}>Cap Notes</Badge>}
+		>
+			<Em>Cap Notes</Em> is built into the Cap desktop app. Nothing joins your
+			call. Cap records your mic and your computer&apos;s audio, shows a live
+			transcript, and <Em>writes up the notes when you hang up</Em>.
+		</SectionHead>
+		<Stage name="notes" canvas={WIDE} tone={TONES.notes} className="mt-14" />
+		<StageFeatures items={NOTES_COPY} />
+		<Details
+			className="mt-16"
+			items={[
+				{
+					lead: "No bot in the guest list.",
+					icon: <MicOff />,
+					body: "Nothing joins your Zoom, Teams or Meet call. Cap records it from your own computer.",
+				},
+				{
+					lead: "Spots the call for you.",
+					icon: <PhoneIncoming />,
+					body: "Cap notices calls in about 30 apps, including Zoom, Teams, Google Meet, Slack huddles, Discord and FaceTime. It can start on its own and stop when the call ends.",
+				},
+				{
+					lead: "Calendar aware.",
+					icon: <CalendarDays />,
+					body: "Connect the macOS Calendar app or a private iCal link from Google, Outlook or iCloud. Cap names each note after the event and reminds you before it starts.",
+				},
+				{
+					lead: "Templates for every meeting.",
+					icon: <LayoutTemplate />,
+					body: 'Pick from 10 templates such as Stand-up, Sales discovery and Interview, or ask for a rewrite like "Make it shorter".',
+				},
+				{
+					lead: "Your own notes, kept.",
+					icon: <PencilLine />,
+					body: "Type your own notes during the call. Cap uses them for the summary and never writes over them.",
+				},
+				{
+					lead: "Free, offline transcription.",
+					icon: <CloudOff />,
+					body: "Transcribe on your own computer for free, with no account and no internet. Cap Cloud transcription is the most accurate, and comes with Cap Pro.",
+				},
+				{
+					lead: "Speakers and spelling.",
+					icon: <BookA />,
+					body: "Rename or merge speakers in a click, and teach Cap the names and terms it should always spell right.",
+				},
+				{
+					lead: "Search, folders, and export.",
+					icon: <Search />,
+					body: "Search every note and transcript, sort notes into folders, and export as Markdown or download the audio.",
+				},
+				{
+					lead: "Nothing lost.",
+					icon: <LifeBuoy />,
+					body: "If Cap quits mid-meeting, it finishes the note on the next launch. Offline meetings finish transcribing when you are back.",
+				},
+			]}
+		/>
+		<p className="mx-auto mt-12 max-w-[560px] text-balance text-center text-[14px] leading-[1.55] text-[rgba(17,17,17,0.55)]">
+			On Mac, Windows, and Linux. AI notes and Ask come with Cap Pro, and every
+			free account gets them for its first three meetings.
+		</p>
 	</Section>
 );
 
