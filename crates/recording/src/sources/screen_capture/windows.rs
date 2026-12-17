@@ -1402,6 +1402,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             control @ (VideoControl::RecreateDevice | VideoControl::TakeBack),
                         ) => {
                             let take_back = matches!(control, VideoControl::TakeBack);
+                            let from_helpers = handed_over || take_back;
                             if handed_over {
                                 // A device loss the in-app capture reported
                                 // before the handover: the helpers carry on
@@ -1420,6 +1421,21 @@ impl output_pipeline::VideoSource for VideoSource {
                                 continue;
                             }
                             refind_display!();
+                            // Without protection a device loss leaves the
+                            // capture where it is: the picture stops and the
+                            // take ends cleanly. Do the same when the recorded
+                            // display did not come back.
+                            if from_helpers
+                                && display_key.is_some()
+                                && window_id.is_none()
+                                && Display::from_id(&display_id).is_none()
+                            {
+                                warn!(
+                                    "The recorded display is gone after the device loss; the picture stops here"
+                                );
+                                capture_at_stop.report(false);
+                                continue;
+                            }
                             warn!("Recreating D3D device after device-lost");
                             if let Some(mut old) = capturer.take() {
                                 let _ = old.stop();
