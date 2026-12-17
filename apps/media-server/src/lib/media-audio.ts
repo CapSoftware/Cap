@@ -19,8 +19,14 @@ export interface AudioExtractionOptions {
 	format?: "mp3";
 	codec?: "libmp3lame";
 	bitrate?: string;
+	channels?: number;
 	timeoutMs?: number;
 }
+
+type ResolvedAudioExtractionOptions = Required<
+	Omit<AudioExtractionOptions, "channels">
+> &
+	AudioExtractionOptions;
 
 export interface StreamingExtractResult {
 	stream: ReadableStream<Uint8Array>;
@@ -37,12 +43,20 @@ const AUDIO_PROBE_SCHEMA = z.object({
 	streams: z.array(z.object({ codec_type: z.string().optional() })),
 });
 
-const DEFAULT_OPTIONS: Required<AudioExtractionOptions> = {
+const DEFAULT_OPTIONS: ResolvedAudioExtractionOptions = {
 	format: "mp3",
 	codec: "libmp3lame",
 	bitrate: "128k",
 	timeoutMs: EXTRACT_TIMEOUT_MS,
 };
+
+// Same bits per channel as the stereo default. The sample rate is kept on
+// purpose: libmp3lame's priming delay is fixed in samples, so resampling to
+// 16 kHz would shift every transcript word ~48 ms later than the media.
+export const SPEECH_AUDIO_OPTIONS = {
+	bitrate: "64k",
+	channels: 1,
+} satisfies AudioExtractionOptions;
 
 export { canAcceptNewAudioOperation, getActiveAudioOperationCount };
 
@@ -116,13 +130,14 @@ function redactProcessOutput(output: string, url: string): string {
 
 function getAudioExtractArgs(
 	videoUrl: string,
-	options: Required<AudioExtractionOptions>,
+	options: ResolvedAudioExtractionOptions,
 ): string[] {
 	return [
 		"ffmpeg",
 		"-i",
 		videoUrl,
 		"-vn",
+		...(options.channels ? ["-ac", String(options.channels)] : []),
 		"-acodec",
 		options.codec,
 		"-b:a",
