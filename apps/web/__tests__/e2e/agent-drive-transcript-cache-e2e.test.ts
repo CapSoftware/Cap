@@ -388,4 +388,20 @@ e2e("Drive transcript cache through the real agent API", () => {
 		expect(cueText(after)).toEqual(["Reprocessed transcript"]);
 		expect(drive.mediaReads).toBe(reads + 1);
 	});
+
+	it("checks a replacement against Drive, not the cached text", async () => {
+		const cached = await readTranscript();
+		expect(cueText(cached)).toEqual(["Reprocessed transcript"]);
+		drive.files.set(driveFileId, vtt("Edited directly in Drive"));
+
+		const replaced = await api("PUT", `/caps/${videoId}/transcript`, {
+			body: {
+				expectedRevision: cached.json?.revision,
+				cues: [{ startMs: 0, endMs: 1000, text: "Agent overwrite" }],
+			},
+		});
+		expect(replaced.status, replaced.text).toBe(409);
+		expect(replaced.json?.code).toBe("CONFLICT");
+		expect(drive.files.get(driveFileId)).toBe(vtt("Edited directly in Drive"));
+	});
 });

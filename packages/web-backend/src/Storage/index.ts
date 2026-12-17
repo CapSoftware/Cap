@@ -18,6 +18,7 @@ import type {
 import {
 	driveTextVersion,
 	isCacheableDriveTextKey,
+	type ObjectReadOptions,
 	readDriveText,
 	writeDriveText,
 } from "./drive-text-cache.ts";
@@ -470,7 +471,8 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 		key: string,
 		signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
 	) => mapStorageError(s3.getInternalSignedObjectUrl(key, signingArgs)),
-	getObject: (key: string) => mapStorageError(s3.getObject(key)),
+	getObject: (key: string, _options?: ObjectReadOptions) =>
+		mapStorageError(s3.getObject(key)),
 	getObjectWithETag: (key: string) =>
 		mapStorageError(s3.getObjectWithETag(key)),
 	listObjects: (input: {
@@ -959,7 +961,7 @@ const makeGoogleDriveAccess = ({
 			key: string,
 			signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
 		) => createDriveObjectUrl(key, signingArgs?.expiresIn ?? 7200, true),
-		getObject: (key: string) =>
+		getObject: (key: string, options?: ObjectReadOptions) =>
 			Effect.gen(function* () {
 				const object = yield* mapStorageError(
 					repo.getObjectByKey(integrationId, key),
@@ -968,7 +970,7 @@ const makeGoogleDriveAccess = ({
 				const version = isCacheableDriveTextKey(key)
 					? driveTextVersion(object.value)
 					: null;
-				if (version !== null) {
+				if (version !== null && options?.allowCachedText) {
 					const cached = readDriveText(integrationId, key, version);
 					if (cached !== null) return Option.some(cached);
 				}
@@ -1194,7 +1196,8 @@ function withPublishedRecordingOutput<
 	};
 	const shared = {
 		...access,
-		getObject: (key: string) => access.getObject(resolve(key)),
+		getObject: (key: string, options?: ObjectReadOptions) =>
+			access.getObject(resolve(key), options),
 		headObject: (key: string) => access.headObject(resolve(key)),
 		getSignedObjectUrl: (
 			key: string,

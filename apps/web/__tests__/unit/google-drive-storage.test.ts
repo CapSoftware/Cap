@@ -13,7 +13,11 @@ vi.mock("@cap/env", () => ({
 
 import { S3Buckets } from "../../../../packages/web-backend/src/S3Buckets";
 import { Storage as StorageService } from "../../../../packages/web-backend/src/Storage";
-import { clearDriveTextCache } from "../../../../packages/web-backend/src/Storage/drive-text-cache";
+import {
+	clearDriveTextCache,
+	readDriveText,
+	writeDriveText,
+} from "../../../../packages/web-backend/src/Storage/drive-text-cache";
 import {
 	copyGoogleDriveFile,
 	createGoogleDriveResumableUpload,
@@ -1871,9 +1875,15 @@ describe("Google Drive transcript text cache", () => {
 		);
 		return reads;
 	};
-	const readText = async (harness: RepoHarness, key: string) => {
+	const readText = async (
+		harness: RepoHarness,
+		key: string,
+		allowCachedText = true,
+	) => {
 		const access = await getStorageAccess(harness);
-		return Effect.runPromise(access.getObject(key)).then(Option.getOrNull);
+		return Effect.runPromise(access.getObject(key, { allowCachedText })).then(
+			Option.getOrNull,
+		);
 	};
 
 	afterEach(() => {
@@ -1944,6 +1954,39 @@ describe("Google Drive transcript text cache", () => {
 			await readText(harness, jsonKey);
 		}
 		expect(reads).toEqual(["vtt-1", "json-1", "vtt-1", "json-1"]);
+	});
+
+	it("always reads Drive for callers that did not opt in, and refreshes the cache", async () => {
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(transcriptKey, "vtt-1", {
+				contentType: "text/vtt",
+				uploadSessionUrl: "session-1",
+			}),
+		);
+		const files = { "vtt-1": "WEBVTT\n\nfirst" };
+		const reads = stubDriveText(files);
+
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nfirst");
+		files["vtt-1"] = "WEBVTT\n\nedited in Drive";
+		expect(await readText(harness, transcriptKey, false)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(await readText(harness, transcriptKey, false)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(await readText(harness, transcriptKey)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(reads).toEqual(["vtt-1", "vtt-1", "vtt-1"]);
+	});
+
+	it("keeps at most a fixed number of entries, empty ones included", () => {
+		for (let i = 0; i <= 1_000; i++)
+			writeDriveText("integration", `${i}.vtt`, "v1", "");
+		expect(readDriveText("integration", "0.vtt", "v1")).toBeNull();
+		expect(readDriveText("integration", "1.vtt", "v1")).toBe("");
+		expect(readDriveText("integration", "1000.vtt", "v1")).toBe("");
 	});
 
 	it("reads Drive again after five minutes for edits made in Drive itself", async () => {

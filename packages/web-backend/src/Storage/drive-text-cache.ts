@@ -6,10 +6,15 @@ type Entry = { version: string; text: string; expiresAt: number };
 
 const MAX_TEXT_LENGTH = 2_000_000;
 const MAX_TOTAL_LENGTH = 16_000_000;
+const MAX_ENTRIES = 1_000;
 const TTL_MS = 5 * 60_000;
 
 const entries = new Map<string, Entry>();
 let totalLength = 0;
+
+// Only read-only callers opt in. Reads that feed a write always go to Drive, so a
+// revision check or an edit never works from cached text.
+export type ObjectReadOptions = { allowCachedText?: boolean };
 
 export const isCacheableDriveTextKey = (key: string) => key.endsWith(".vtt");
 
@@ -69,7 +74,7 @@ export const writeDriveText = (
 	entries.set(id, { version, text, expiresAt: now + TTL_MS });
 	totalLength += text.length;
 	for (const oldest of entries.keys()) {
-		if (totalLength <= MAX_TOTAL_LENGTH) break;
+		if (totalLength <= MAX_TOTAL_LENGTH && entries.size <= MAX_ENTRIES) break;
 		remove(oldest);
 	}
 };
