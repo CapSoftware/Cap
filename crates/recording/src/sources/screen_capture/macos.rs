@@ -124,8 +124,14 @@ fn stream_settings(
     captures_window: bool,
     crop_bounds: Option<super::CropBounds>,
 ) -> arc::R<sc::StreamCfg> {
+    let max_queue_depth = get_max_queue_depth();
     let queue_depth = capture_queue_depth(config.fps as f32);
-    debug!(queue_depth, ?crop_bounds, "Screen capture queue depth");
+    debug!(
+        queue_depth,
+        max_queue_depth,
+        ?crop_bounds,
+        "Screen capture queue depth"
+    );
 
     let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
         .with_width(video_info.width as usize)
@@ -344,12 +350,14 @@ pub(crate) fn capture_queue_depth(fps: f32) -> isize {
     if CAPTURE_HELPER_PROCESS.load(atomic::Ordering::Relaxed) {
         return HELPER_QUEUE_DEPTH.max(crate::standby::RING_DEPTH as isize + 2);
     }
-    let max_depth = std::env::var("CAP_MAX_QUEUE_DEPTH")
+    ((fps / 30.0 * 5.0).ceil() as isize).clamp(3, get_max_queue_depth())
+}
+
+fn get_max_queue_depth() -> isize {
+    std::env::var("CAP_MAX_QUEUE_DEPTH")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8)
-        .max(3);
-    ((fps / 30.0 * 5.0).ceil() as isize).clamp(3, max_depth)
 }
 
 #[derive(Debug)]
@@ -1123,7 +1131,7 @@ impl HelperStream {
     }
 
     pub(crate) async fn start(&self) -> Result<(), String> {
-        self.capturer.start().await.map_err(|e| {
+        self.capturer.start_classified().await.map_err(|e| {
             if scap_screencapturekit::has_permission() {
                 format!("start: {e:#}")
             } else {
@@ -1306,6 +1314,19 @@ impl Capturer {
     }
 
     async fn start(&self) -> anyhow::Result<()> {
+        self.start_with(|err| anyhow!(format!("{err}"))).await
+    }
+
+    /// Protected takes only: an interrupted capture service is a temporary
+    /// failure their restart policy retries.
+    async fn start_classified(&self) -> anyhow::Result<()> {
+        self.start_with(restart::stream_error).await
+    }
+
+    async fn start_with(
+        &self,
+        map_err: impl FnOnce(arc::R<ns::Error>) -> anyhow::Error,
+    ) -> anyhow::Result<()> {
         if self
             .started
             .compare_exchange(
@@ -1316,7 +1337,7 @@ impl Capturer {
             )
             .is_ok()
         {
-            self.capturer.start().await.map_err(restart::stream_error)?;
+            self.capturer.start().await.map_err(map_err)?;
         }
 
         Ok(())
@@ -1743,15 +1764,26 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         };
 
-                        // didStopWithError means the stream is already dead. Stop must not wait
-                        // for it to confirm cleanup while a replacement is being prepared.
-                        if let Ok(guard) = active_capturer.lock() {
-                            guard.as_ref().unwrap_or(&original_capturer).mark_stopped();
-                        } else {
-                            original_capturer.mark_stopped();
+                        let protected = rebuild_params.video_gate.is_some();
+                        let mark_stopped = || {
+                            if let Ok(guard) = active_capturer.lock() {
+                                guard.as_ref().unwrap_or(&original_capturer).mark_stopped();
+                            } else {
+                                original_capturer.mark_stopped();
+                            }
+                        };
+                        // didStopWithError means the stream is already dead. In a protected
+                        // take Stop must not wait for it to confirm cleanup while a
+                        // replacement is being prepared. Unprotected takes mark it where
+                        // main does.
+                        if protected {
+                            mark_stopped();
                         }
                         let user_stopped = is_user_stop_error(err.as_ref());
                         if user_stopped || is_capture_source_gone_error(err.as_ref()) {
+                            if !protected {
+                                mark_stopped();
+                            }
                             if user_stopped {
                                 info!(
                                     "Screen capture stream stopped from macOS sharing controls"
@@ -1780,10 +1812,12 @@ impl output_pipeline::VideoSource for VideoSource {
                             break Ok(());
                         }
 
-                        if rebuild_params.video_gate.is_none() && is_system_stop_error(err.as_ref()) {
+                        if !protected && is_system_stop_error(err.as_ref()) {
                             if monitor_cancel.is_cancelled() {
                                 break Ok(());
                             }
+
+                            mark_stopped();
 
                             if restart_count >= MAX_CAPTURE_RESTARTS {
                                 error!(
@@ -1833,14 +1867,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                 .take()
                                 .map(|watch| watch.exclusion.writers)
                                 .unwrap_or_default();
-                            let rebuilt = match rebuild_capturer(&rebuild_params, writers).await {
-                                Ok((new_capturer, exclusion)) => new_capturer
-                                    .start()
-                                    .await
-                                    .map(|()| (new_capturer, exclusion)),
-                                Err(error) => Err(error),
-                            };
-                            match rebuilt {
+                            match rebuild_capturer(&rebuild_params, writers).await {
                                 Ok((new_capturer, exclusion)) => {
                                     if let Ok(mut guard) = active_capturer.lock() {
                                         *guard = Some(new_capturer);
@@ -1870,7 +1897,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         }
 
-                        if rebuild_params.video_gate.is_some() && restart::interrupted(&err) {
+                        if protected && restart::interrupted(&err) {
                             output_pipeline::emit_health(
                                 &health_tx,
                                 output_pipeline::PipelineHealthEvent::SourceRestarting,
@@ -1930,6 +1957,11 @@ impl output_pipeline::VideoSource for VideoSource {
                             continue;
                         }
 
+                        if !protected {
+                            // didStopWithError means the stream has already stopped, so Stop must
+                            // not wait on it, or it can never confirm cleanup.
+                            mark_stopped();
+                        }
                         error!(error = %err, "Screen capture stream stopped with an error");
                         return Err(anyhow!(format!("{err}")));
                     }
@@ -2326,7 +2358,7 @@ async fn start_replacement(
     if cancel.is_cancelled() || stop.is_cancelled() || !errors.is_empty() {
         return Ok(None);
     }
-    stream.start().await?;
+    stream.start_classified().await?;
     Ok(Some((stream, exclusion)))
 }
 
@@ -2335,13 +2367,33 @@ async fn rebuild_capturer(
     params: &CapturerRebuildParams,
     mut writers: Vec<sys::Pid>,
 ) -> anyhow::Result<(Capturer, HiddenSinkExclusion)> {
-    let shareable_content = sc::ShareableContent::current()
-        .await
-        .map_err(restart::stream_error)
-        .context("Failed to get shareable content during restart")?;
+    // Unprotected takes keep main's errors and start the stream here; a
+    // protected take classifies errors and starts the stream itself.
+    let protected = params.video_gate.is_some();
+    let shareable_content = match sc::ShareableContent::current().await {
+        Ok(content) => content,
+        Err(e) if protected => {
+            return Err(
+                restart::stream_error(e).context("Failed to get shareable content during restart")
+            );
+        }
+        Err(e) => {
+            return Err(anyhow!(
+                "Failed to get shareable content during restart: {e}"
+            ));
+        }
+    };
 
-    let display = Display::from_id(&params.display_id)
-        .ok_or(restart::TemporaryFailure::DisplayUnavailable)?;
+    let display = match Display::from_id(&params.display_id) {
+        Some(display) => display,
+        None if protected => return Err(restart::TemporaryFailure::DisplayUnavailable.into()),
+        None => {
+            return Err(anyhow!(
+                "Display not found during restart: {:?}",
+                params.display_id
+            ));
+        }
+    };
 
     let window = capturable_window(&params.config, &params.excluded_windows, "restart");
     let window_filter = window
@@ -2609,10 +2661,15 @@ async fn rebuild_capturer(
             }
         });
 
-    let capturer = Capturer::new(
-        Arc::new(builder.build().map_err(restart::stream_error)?),
-        crop_bounds,
-    );
+    if protected {
+        let capturer = Capturer::new(
+            Arc::new(builder.build().map_err(restart::stream_error)?),
+            crop_bounds,
+        );
+        return Ok((capturer, hidden_sink));
+    }
+    let capturer = Capturer::new(Arc::new(builder.build()?), crop_bounds);
+    capturer.start().await?;
     Ok((capturer, hidden_sink))
 }
 
