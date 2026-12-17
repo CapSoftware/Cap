@@ -747,8 +747,8 @@ impl AVAssetReaderDecoder {
         let mut cache_bytes = 0usize;
         let mut request_direction = RequestDirection::default();
 
-        let mut playhead = None::<u32>;
-        let mut playhead_moved_back = None::<bool>;
+        #[allow(unused)]
+        let mut last_active_frame = None::<u32>;
         let last_sent_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         // pts holes (start frame -> first frame after the hole) discovered
@@ -769,7 +769,6 @@ impl AVAssetReaderDecoder {
             max_fallback_distance: u32,
             sender: oneshot::Sender<DecodedFrame>,
             retried: bool,
-            lookahead: bool,
         }
 
         let mut deferred_requests = VecDeque::<PendingRequest>::new();
@@ -831,7 +830,6 @@ impl AVAssetReaderDecoder {
                         requested_time,
                         FrameRequest {
                             max_fallback_distance,
-                            lookahead,
                             ..
                         },
                         sender,
@@ -843,7 +841,6 @@ impl AVAssetReaderDecoder {
                                 max_fallback_distance,
                                 sender,
                                 retried: false,
-                                lookahead,
                             });
                         }
                     }
@@ -855,7 +852,6 @@ impl AVAssetReaderDecoder {
                             requested_time,
                             FrameRequest {
                                 max_fallback_distance,
-                                lookahead,
                                 ..
                             },
                             sender,
@@ -867,7 +863,6 @@ impl AVAssetReaderDecoder {
                                     max_fallback_distance,
                                     sender,
                                     retried: false,
-                                    lookahead,
                                 });
                             }
                         }
@@ -891,15 +886,6 @@ impl AVAssetReaderDecoder {
 
             if let (Some(first), Some(last)) = (pending_requests.first(), pending_requests.last()) {
                 request_direction.record_batch(first.frame, last.frame);
-            }
-            if let Some(frame) = pending_requests
-                .iter()
-                .find(|request| !request.lookahead)
-                .map(|request| request.frame)
-                && let Some(previous) = playhead.replace(frame)
-                && previous != frame
-            {
-                playhead_moved_back = Some(frame < previous);
             }
 
             let is_scrubbing =
@@ -980,27 +966,6 @@ impl AVAssetReaderDecoder {
                 }
                 pending_requests = after_start;
             }
-
-            let frame_limit =
-                request_direction.frame_cache_limit(sequential_access.load(Ordering::Relaxed));
-
-            let vended: Vec<u32> = this
-                .iter()
-                .flat_map(|reader| &reader.decoders)
-                .filter_map(|decoder| decoder.prev_vended)
-                .collect();
-            pending_requests.retain(|request| {
-                !request.lookahead
-                    || !lookahead_is_next_victim(
-                        &cache,
-                        cache_bytes,
-                        frame_limit,
-                        playhead,
-                        playhead_moved_back,
-                        request.frame,
-                        |frame| vended.contains(&frame),
-                    )
-            });
 
             if pending_requests.is_empty() {
                 continue;
@@ -1091,6 +1056,10 @@ impl AVAssetReaderDecoder {
                     .fold(0usize, usize::saturating_add);
             }
 
+            let previous_active_frame = last_active_frame.replace(requested_frame);
+
+            let frame_limit =
+                request_direction.frame_cache_limit(sequential_access.load(Ordering::Relaxed));
             let mut exit = false;
             let mut abandoned = false;
             let mut frames_iterated = 0u32;
@@ -1177,8 +1146,7 @@ impl AVAssetReaderDecoder {
                                     ),
                                     frame_limit,
                                     requested_frame,
-                                    playhead,
-                                    playhead_moved_back,
+                                    previous_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
                                             || pinned_frames.contains(&frame)
@@ -1229,8 +1197,7 @@ impl AVAssetReaderDecoder {
                             cache_frame.clone(),
                             frame_limit,
                             requested_frame,
-                            playhead,
-                            playhead_moved_back,
+                            previous_active_frame,
                             |frame| Some(frame) == vended_before || pinned_frames.contains(&frame),
                         );
 
@@ -1585,70 +1552,58 @@ fn insert_cached_frame(
     frame: CachedFrame,
     frame_limit: usize,
     requested_frame: u32,
-    playhead: Option<u32>,
-    playhead_moved_back: Option<bool>,
+    last_active_frame: Option<u32>,
     is_pinned: impl Fn(u32) -> bool,
 ) {
     let frame_bytes = frame.byte_len();
     if let Some(replaced) = cache.remove(&number) {
         *cache_bytes = cache_bytes.saturating_sub(replaced.byte_len());
     }
-    let forward = playhead_moved_back.map_or(number >= requested_frame, |back| !back);
-    let center = playhead.unwrap_or(requested_frame);
     while !cache.is_empty()
         && frame_cache_needs_eviction(cache.len(), *cache_bytes, frame_bytes, frame_limit)
     {
-        let victim = cache_eviction_victim(cache, center, forward, &is_pinned);
-        if let Some(removed) = victim.and_then(|frame| cache.remove(&frame)) {
-            *cache_bytes = cache_bytes.saturating_sub(removed.byte_len());
+        if let Some(last_active) = last_active_frame {
+            let from_oldest = if requested_frame > last_active {
+                true
+            } else if requested_frame < last_active {
+                false
+            } else {
+                number > *cache.keys().next_back().unwrap()
+            };
+            let victim = cache_eviction_victim(cache, from_oldest, &is_pinned);
+            if let Some(removed) = victim.and_then(|frame| cache.remove(&frame)) {
+                *cache_bytes = cache_bytes.saturating_sub(removed.byte_len());
+            }
+        } else {
+            cache.clear();
+            *cache_bytes = 0;
         }
     }
     *cache_bytes = cache_bytes.saturating_add(frame_bytes);
     cache.insert(number, frame);
 }
 
-// A lookahead frame that would be the next one evicted is decoded only to be
-// dropped, leaving a gap the reader has already passed.
-fn lookahead_is_next_victim(
-    cache: &BTreeMap<u32, CachedFrame>,
-    cache_bytes: usize,
-    frame_limit: usize,
-    playhead: Option<u32>,
-    playhead_moved_back: Option<bool>,
-    frame: u32,
-    is_pinned: impl Fn(u32) -> bool,
-) -> bool {
-    let Some(center) = playhead.filter(|&center| frame.abs_diff(center) > 1) else {
-        return false;
-    };
-    let forward = playhead_moved_back != Some(true);
-    let rank = |frame| eviction_rank(frame, center, forward);
-    cache.values().next().is_some_and(|cached| {
-        frame_cache_needs_eviction(cache.len(), cache_bytes, cached.byte_len(), frame_limit)
-    }) && cache_eviction_victim(cache, center, forward, is_pinned)
-        .is_some_and(|victim| rank(frame) > rank(victim))
-}
-
-// Drops the frame farthest from the playhead, so the cache keeps a window on
-// both sides of it; a tie drops the side the playhead is moving away from.
-// Pinned frames are skipped unless every frame is pinned.
+// Drops from the end the cache is trimmed from, skipping pinned frames unless
+// every frame is pinned.
 fn cache_eviction_victim<V>(
     cache: &BTreeMap<u32, V>,
-    center: u32,
-    forward: bool,
+    from_oldest: bool,
     is_pinned: impl Fn(u32) -> bool,
 ) -> Option<u32> {
-    let rank = |&frame: &u32| eviction_rank(frame, center, forward);
-    cache
-        .keys()
-        .copied()
-        .filter(|&frame| !is_pinned(frame))
-        .max_by_key(rank)
-        .or_else(|| cache.keys().copied().max_by_key(rank))
-}
-
-fn eviction_rank(frame: u32, center: u32, forward: bool) -> (u32, bool) {
-    (frame.abs_diff(center), (frame < center) == forward)
+    if from_oldest {
+        cache
+            .keys()
+            .copied()
+            .find(|&frame| !is_pinned(frame))
+            .or_else(|| cache.keys().next().copied())
+    } else {
+        cache
+            .keys()
+            .rev()
+            .copied()
+            .find(|&frame| !is_pinned(frame))
+            .or_else(|| cache.keys().next_back().copied())
+    }
 }
 
 // Requests the reader has already passed, or that fall in a gap before its
@@ -1772,119 +1727,17 @@ mod tests {
             .into_iter()
             .map(|f| (f, ()))
             .collect();
+        assert_eq!(cache_eviction_victim(&cache, true, |_| false), Some(415));
+        assert_eq!(cache_eviction_victim(&cache, false, |_| false), Some(751));
         assert_eq!(
-            cache_eviction_victim(&cache, 751, true, |_| false),
-            Some(415)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 415, false, |_| false),
-            Some(751)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 415, false, |f| f == 751),
+            cache_eviction_victim(&cache, false, |f| f == 751),
             Some(749)
         );
+        assert_eq!(cache_eviction_victim(&cache, true, |f| f < 420), Some(421));
+        assert_eq!(cache_eviction_victim(&cache, true, |_| true), Some(415));
         assert_eq!(
-            cache_eviction_victim(&cache, 751, true, |f| f < 420),
-            Some(421)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 751, true, |_| true),
-            Some(415)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 420, true, |_| false),
-            Some(751)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 420, true, |f| !(419..=421).contains(&f)),
-            Some(419)
-        );
-        assert_eq!(
-            cache_eviction_victim(&cache, 420, false, |f| !(419..=421).contains(&f)),
-            Some(421)
-        );
-        assert_eq!(
-            cache_eviction_victim(&BTreeMap::<u32, ()>::new(), 0, true, |_| false),
+            cache_eviction_victim(&BTreeMap::<u32, ()>::new(), true, |_| false),
             None
-        );
-    }
-
-    #[test]
-    fn cache_eviction_keeps_a_window_on_both_sides_of_the_playhead() {
-        const PLAYHEAD: u32 = 100;
-        fn fill(
-            frames: impl IntoIterator<Item = u32>,
-            frame_limit: usize,
-            moved_back: bool,
-            is_pinned: impl Fn(u32, u32) -> bool,
-        ) -> Vec<u32> {
-            let (mut cache, mut bytes) = (BTreeMap::new(), 0);
-            for number in frames {
-                let lookahead = number > PLAYHEAD;
-                if lookahead
-                    && lookahead_is_next_victim(
-                        &cache,
-                        bytes,
-                        frame_limit,
-                        Some(PLAYHEAD),
-                        Some(moved_back),
-                        number,
-                        |frame| is_pinned(number, frame),
-                    )
-                {
-                    continue;
-                }
-                let frame = CachedFrame(ProcessedFrame {
-                    number,
-                    frame: DecodedFrame::new(vec![0; 4], 1, 1),
-                });
-                insert_cached_frame(
-                    &mut cache,
-                    &mut bytes,
-                    number,
-                    frame,
-                    frame_limit,
-                    number,
-                    Some(PLAYHEAD),
-                    Some(moved_back),
-                    |frame| is_pinned(number, frame),
-                );
-            }
-            cache.into_keys().collect()
-        }
-        let unpinned = |_, _| false;
-        assert_eq!(
-            fill(88..=112, 20, true, unpinned),
-            (90..=109).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            fill(90..=115, 20, false, unpinned),
-            (91..=110).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            fill([98, 99, 100, 105, 130, 101], 5, false, |_, frame| frame
-                == 130),
-            [98, 99, 100, 101, 130]
-        );
-        assert_eq!(
-            fill([100, 101, 102, 90], 3, false, unpinned),
-            [90, 100, 101]
-        );
-        let other_reader_and_previous_vend = |number, frame| frame == 130 || frame + 1 == number;
-        assert_eq!(
-            fill(
-                [130].into_iter().chain(90..=115),
-                20,
-                false,
-                other_reader_and_previous_vend
-            ),
-            (91..=109).chain([130]).collect::<Vec<_>>()
-        );
-        let seek_back = (101..=112).chain(88..=100);
-        assert_eq!(
-            fill(seek_back, 12, true, |_, frame| frame == 112),
-            (95..=105).chain([112]).collect::<Vec<_>>()
         );
     }
 

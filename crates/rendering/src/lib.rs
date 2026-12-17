@@ -604,7 +604,6 @@ pub struct PreparedMask {
 #[derive(Clone, Copy)]
 enum FrameFetch {
     Playback,
-    Prefetch,
     PlaybackInitial,
     Still,
     Offline(OfflineFetch),
@@ -625,7 +624,6 @@ impl FrameFetch {
     ) -> Result<Option<DecodedFrame>, decoder::ExportDecodeError> {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
-            Self::Prefetch => Ok(decoder.get_frame_lookahead(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
             Self::Offline(OfflineFetch::Export { initial, end }) => {
                 decoder
@@ -921,25 +919,6 @@ impl RecordingSegmentDecoders {
         .flatten()
     }
 
-    pub async fn get_frames_prefetch(
-        &self,
-        segment_time: f32,
-        needs_camera: bool,
-        needs_display: bool,
-        offsets: ClipOffsets,
-    ) -> Option<DecodedSegmentFrames> {
-        self.fetch_frames(
-            segment_time,
-            needs_camera,
-            needs_display,
-            offsets,
-            FrameFetch::Prefetch,
-        )
-        .await
-        .ok()
-        .flatten()
-    }
-
     pub async fn get_frames_initial(
         &self,
         segment_time: f32,
@@ -1079,11 +1058,7 @@ impl RecordingSegmentDecoders {
             let camera_frame = camera.transpose()?.flatten();
             let screen = screen?;
 
-            if screen.is_none()
-                && !matches!(
-                    fetch,
-                    FrameFetch::PlaybackInitial | FrameFetch::Still | FrameFetch::Prefetch
-                )
+            if screen.is_none() && !matches!(fetch, FrameFetch::PlaybackInitial | FrameFetch::Still)
             {
                 tracing::warn!(segment_time, "screen decoder returned no frame");
             }

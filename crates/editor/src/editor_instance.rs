@@ -1983,7 +1983,7 @@ impl EditorInstance {
                                         tokio::select! {
                                             biased;
                                             _ = cancel_token.cancelled() => break,
-                                            _ = prefetch_segment_media.decoders.get_frames_prefetch(
+                                            _ = prefetch_segment_media.decoders.get_frames(
                                                 prefetch_segment_time as f32,
                                                 project.requires_camera(),
                                                 true,

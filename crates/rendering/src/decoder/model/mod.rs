@@ -1375,39 +1375,6 @@ fn avassetreader_switches_to_software_only_when_its_reader_stops_answering() {
     });
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn avassetreader_keeps_its_reader_when_a_prefetch_is_dropped() {
-    let script = Script {
-        time_base: (1, 30),
-        frames: (0..60)
-            .map(|pts| scripted::ScriptFrame {
-                pts,
-                keyframe: pts % 30 == 0,
-            })
-            .collect(),
-        last_duration: 1,
-    };
-    let time = |frame: u32| frame as f32 / 30.0;
-    let registration = scripted::register(script);
-    let path = registration.path().to_path_buf();
-    runtime().block_on(async {
-        let handle = spawn_decoder("model", path, 30, 0.0, false).await.unwrap();
-        handle.prefer_sequential_access();
-        for frame in 0..20 {
-            let answer = handle.get_frame(time(frame)).await;
-            assert_eq!(answer.as_ref().and_then(frame_identity), Some(frame));
-        }
-        let mut prefetched = Vec::new();
-        for frame in 20..25 {
-            let answer = handle.get_frame_lookahead(time(frame)).await;
-            prefetched.push(answer.as_ref().and_then(frame_identity));
-        }
-        assert_eq!(prefetched, [Some(20), Some(21), Some(22), Some(23), None]);
-        assert_eq!(handle.decoder_type(), DecoderType::AVAssetReader);
-    });
-}
-
 #[test]
 fn ffmpeg_answers_match_the_reference_model() {
     run_suite(Decoder::Ffmpeg);
