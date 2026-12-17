@@ -252,6 +252,14 @@ impl TeleprompterWindow {
         Self::with_theme(theme, window, cx)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_task = None;
+        self.save.borrow_mut().flush();
+        cx.defer(crate::app_windows::teleprompter_closed);
+        window.remove_window();
+    }
+
     fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = TeleprompterState::load();
         let save = Rc::new(RefCell::new(PendingSave {
@@ -687,6 +695,7 @@ impl TeleprompterWindow {
             ("icons/eye-off.svg", tr::dialog::teleprompter::hidden())
         };
 
+        let client_caption = ui::needs_client_caption_controls(_window);
         let header = div()
             .flex()
             .flex_row()
@@ -702,7 +711,7 @@ impl TeleprompterWindow {
                 div()
                     .ml_auto()
                     .mr(px(12.))
-                    .when(cfg!(target_os = "windows"), |note| {
+                    .when(client_caption, |note| {
                         note.flex_1()
                             .min_w_0()
                             .ml(px(12.))
@@ -730,16 +739,22 @@ impl TeleprompterWindow {
                     }),
             );
 
-        #[cfg(target_os = "windows")]
         let header = header
-            .window_control_area(gpui::WindowControlArea::Drag)
-            .child(ui::windows_caption_controls(
-                theme,
-                _window.is_window_active(),
-                _window.is_maximized(),
-                true,
-                true,
-            ));
+            .when(cfg!(target_os = "windows"), |header| {
+                header.window_control_area(gpui::WindowControlArea::Drag)
+            })
+            .when(cfg!(target_os = "linux") && client_caption, |header| {
+                ui::attach_client_titlebar_drag(header, true)
+            })
+            .when(client_caption, |header| {
+                header.child(ui::windows_caption_controls(
+                    theme,
+                    _window.is_window_active(),
+                    _window.is_maximized(),
+                    true,
+                    true,
+                ))
+            });
 
         header
     }
