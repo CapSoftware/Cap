@@ -2643,7 +2643,9 @@ pub(crate) fn run(
                 lost.link.id,
                 lost.pid()
             );
-            let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            // A standby found lost in this same tick is not promoted.
+            let standby_ready =
+                !lost_standby && standby.as_ref().is_some_and(|helper| helper.ready);
             if kind == "stalled" && standby_ready {
                 if let Some(old) = draining.replace(lost) {
                     protected.retire(old);
