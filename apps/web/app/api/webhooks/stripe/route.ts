@@ -1000,17 +1000,13 @@ export const POST = async (req: Request) => {
 					inviteQuota,
 				});
 
-				// A pause event can arrive after the owner resumed or paused
-				// again, so a paused entitlement and its dates come from the
-				// subscription as Stripe has it now rather than from the event.
-				// Plans that are not paused keep using the event, as before.
-				const pauseInvolved =
-					Boolean(subscription.pause_collection) ||
-					dbUser.stripeSubscriptionStatus === "paused";
-				const entitlementSource = pauseInvolved
-					? (subscriptions.data.find((sub) => sub.id === subscription.id) ??
-						(await stripe().subscriptions.retrieve(subscription.id)))
-					: subscription;
+				// Stripe can deliver an update after a newer one, such as a pause
+				// after the owner resumed or an `active` after a cancellation, so
+				// the entitlement and its pause dates come from the subscription
+				// as Stripe has it now rather than from the event.
+				const entitlementSource =
+					subscriptions.data.find((sub) => sub.id === subscription.id) ??
+					(await stripe().subscriptions.retrieve(subscription.id));
 
 				await db()
 					.update(users)
