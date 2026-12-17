@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -11,7 +12,13 @@ import {
 	McpAgentApiError,
 	type McpAgentCaller,
 } from "./mcp-agent-api";
-import { accountIsPro, findCompletedUpload } from "./mcp-upload-guard";
+import {
+	accountIsPro,
+	dropImportRecord,
+	finishImportRecord,
+	readImportRecord,
+	startImportRecord,
+} from "./mcp-upload-guard";
 import {
 	isMediaServerConfigured,
 	probeVideoViaMediaServer,
@@ -152,25 +159,84 @@ const putStream = (
 		pipeline(source, limit, put).catch(reject);
 	});
 
+type ImportResult = {
+	id: string;
+	shareUrl: string;
+	bytes: number;
+	processing: string;
+	replayed?: boolean;
+};
+
+type ImportInput = {
+	url: string;
+	fileName?: string;
+	title?: string;
+	organizationId?: string;
+	folderId?: string;
+	idempotencyKey?: unknown;
+};
+
+const importRequestHash = (userId: string, input: ImportInput) =>
+	createHash("sha256")
+		.update(
+			JSON.stringify([
+				userId,
+				input.url,
+				input.fileName ?? null,
+				input.title ?? null,
+				input.organizationId ?? null,
+				input.folderId ?? null,
+			]),
+		)
+		.digest("hex");
+
 export const importVideoFromUrl = async (
 	caller: McpAgentCaller,
-	input: {
-		url: string;
-		fileName?: string;
-		title?: string;
-		organizationId?: string;
-		folderId?: string;
-		idempotencyKey?: unknown;
-	},
-) => {
+	input: ImportInput,
+): Promise<ImportResult> => {
 	if (!isPublicHttpsUrl(input.url)) throw cannotDownload();
-	if (isIdempotencyKey(input.idempotencyKey)) {
-		const replayed = await findCompletedUpload(
-			caller.userId,
-			input.idempotencyKey,
+	if (input.idempotencyKey === undefined) return runImport(caller, input);
+	if (!isIdempotencyKey(input.idempotencyKey))
+		throw invalid(
+			"idempotencyKey must be 8 to 128 letters, digits, dots, dashes or underscores",
 		);
-		if (replayed) return { ...replayed, replayed: true };
+	const key = input.idempotencyKey;
+	const requestHash = importRequestHash(caller.userId, input);
+	const existing = await readImportRecord(caller.userId, key);
+	if (existing) {
+		if (existing.requestHash !== requestHash)
+			throw new McpAgentApiError(
+				409,
+				"IDEMPOTENCY_CONFLICT",
+				"Idempotency key was already used for a different request",
+			);
+		if (existing.state === "complete")
+			return { ...(existing.response as ImportResult), replayed: true };
+		throw stillRunning();
 	}
+	if (!(await startImportRecord(caller.userId, key, requestHash)))
+		throw stillRunning();
+	try {
+		const result = await runImport(caller, input);
+		await finishImportRecord(caller.userId, key, result);
+		return result;
+	} catch (error) {
+		await dropImportRecord(caller.userId, key).catch(() => undefined);
+		throw error;
+	}
+};
+
+const stillRunning = () =>
+	new McpAgentApiError(
+		409,
+		"CONFLICT",
+		"An import with this idempotencyKey is still running. Check it with caps_status later.",
+	);
+
+const runImport = async (
+	caller: McpAgentCaller,
+	input: ImportInput,
+): Promise<ImportResult> => {
 	await limitVideoUploads(caller);
 	const release = holdImportSlot(caller.userId);
 	try {

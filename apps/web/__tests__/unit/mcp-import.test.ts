@@ -21,8 +21,29 @@ vi.mock("@/lib/rate-limit", () => ({
 }));
 vi.mock("@/lib/mcp-upload-guard", () => ({
 	accountIsPro: async () => state.pro,
-	findCompletedUpload: async (_userId: string, key: string) =>
-		state.saved.get(key) ?? null,
+	readImportRecord: async (_userId: string, key: string) =>
+		state.records.get(key) ?? null,
+	startImportRecord: async (
+		_userId: string,
+		key: string,
+		requestHash: string,
+	) => {
+		if (state.records.has(key)) return false;
+		state.records.set(key, { requestHash, state: "pending", response: null });
+		return true;
+	},
+	finishImportRecord: async (
+		_userId: string,
+		key: string,
+		response: unknown,
+	) => {
+		const record = state.records.get(key);
+		if (record)
+			state.records.set(key, { ...record, state: "complete", response });
+	},
+	dropImportRecord: async (_userId: string, key: string) => {
+		if (state.records.get(key)?.state === "pending") state.records.delete(key);
+	},
 }));
 vi.mock("@/lib/mcp-auth", () => ({ mcpIssuer: () => "https://cap.so" }));
 
@@ -38,7 +59,10 @@ const state = vi.hoisted(() => ({
 	opens: 0,
 	pro: false,
 	limited: false,
-	saved: new Map<string, { id: string; shareUrl: string }>(),
+	records: new Map<
+		string,
+		{ requestHash: string; state: "pending" | "complete"; response: unknown }
+	>(),
 	created: [] as Record<string, unknown>[],
 	received: 0,
 }));
@@ -73,7 +97,6 @@ const handler = async (request: Request) => {
 	if (path === "/api/v1/uploads") {
 		const body = (await request.json()) as Record<string, unknown>;
 		state.created.push(body);
-		const key = request.headers.get("idempotency-key");
 		if (state.freeAccount && body.durationSeconds === undefined)
 			return Response.json(
 				{
@@ -82,11 +105,6 @@ const handler = async (request: Request) => {
 				},
 				{ status: 403 },
 			);
-		if (key)
-			state.saved.set(key, {
-				id: "video-2",
-				shareUrl: "https://cap.so/s/video-2",
-			});
 		return Response.json({
 			id: "video-2",
 			shareUrl: "https://cap.so/s/video-2",
@@ -148,15 +166,15 @@ describe("hosted MCP URL import", () => {
 		state.opens = 0;
 		state.pro = false;
 		state.limited = false;
-		state.saved.clear();
+		state.records.clear();
 	});
 
-	const run = async (idempotencyKey?: string) => {
+	const run = async (
+		idempotencyKey?: string,
+		url = "https://example.com/clip.mp4",
+	) => {
 		const { importVideoFromUrl } = await import("@/lib/mcp-import");
-		return importVideoFromUrl(caller, {
-			url: "https://example.com/clip.mp4",
-			idempotencyKey,
-		});
+		return importVideoFromUrl(caller, { url, idempotencyKey });
 	};
 
 	it("sends the probed duration and streams the file", async () => {
@@ -223,6 +241,17 @@ describe("hosted MCP URL import", () => {
 		expect(state.opens).toBe(1);
 		expect(state.probeCalls).toBe(1);
 		expect(state.received).toBe(video.length);
+	});
+
+	it("refuses a reused key with a different request before any download", async () => {
+		state.probes = [12];
+		await run("replay-key-2");
+		await expect(
+			run("replay-key-2", "https://example.com/other.mp4"),
+		).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+		expect(state.opens).toBe(1);
+		expect(state.probeCalls).toBe(1);
+		expect(state.created).toHaveLength(1);
 	});
 
 	it("stops imports past the limit before any download", async () => {
