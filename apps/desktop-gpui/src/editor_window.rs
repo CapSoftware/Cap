@@ -4997,6 +4997,74 @@ impl EditorWindow {
         self.timeline.segments(TrackKind::Zoom).len()
     }
 
+    /// In memory only: a long session's keyboard lane and a word-timed
+    /// transcript, plus one zoom to drag. Returns the zoom's index.
+    pub(crate) fn bench_seed_segment_drag(
+        &mut self,
+        keystrokes: usize,
+        captions: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let total = self.total_duration();
+        let timeline = self.project.timeline.as_mut()?;
+        let key_step = total / keystrokes as f64;
+        timeline.keyboard_segments = (0..keystrokes)
+            .map(|index| cap_project::KeyboardTrackSegment {
+                id: format!("bench-key-{index}"),
+                start: index as f64 * key_step,
+                end: (index as f64 + 0.8) * key_step,
+                display_text: "⌘S".to_string(),
+                keys: vec![
+                    cap_project::KeyPressDisplay {
+                        key: "Meta".to_string(),
+                        time_offset: 0.,
+                    },
+                    cap_project::KeyPressDisplay {
+                        key: "s".to_string(),
+                        time_offset: 20.,
+                    },
+                ],
+                fade_duration_override: None,
+                position_override: None,
+                color_override: None,
+                background_color_override: None,
+                font_size_override: None,
+                uppercase_override: None,
+            })
+            .collect();
+        let caption_step = total / captions as f64;
+        timeline.caption_segments = (0..captions)
+            .map(|index| {
+                let start = index as f64 * caption_step;
+                let word_step = caption_step * 0.08;
+                cap_project::CaptionTrackSegment {
+                    id: format!("bench-caption-{index}"),
+                    start,
+                    end: start + caption_step * 0.8,
+                    text: format!("Caption line {index} with a handful of words"),
+                    words: (0..10)
+                        .map(|word| cap_project::CaptionWord {
+                            text: format!("word{word}"),
+                            start: (start + word as f64 * word_step) as f32,
+                            end: (start + (word as f64 + 0.9) * word_step) as f32,
+                        })
+                        .collect(),
+                    fade_duration_override: None,
+                    linger_duration_override: None,
+                    position_override: None,
+                    color_override: None,
+                    background_color_override: None,
+                    font_size_override: None,
+                }
+            })
+            .collect();
+        timeline.zoom_segments.clear();
+        let index = edits::insert_zoom_segment(timeline, total * 0.4, total * 0.45, 1.5);
+        self.rebuild_timeline();
+        cx.notify();
+        Some(index)
+    }
+
     pub(crate) fn bench_zoom_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
         let total = self.total_duration();
         self.view
@@ -7039,6 +7107,8 @@ impl EditorWindow {
                 self.drag_snap_time = engaged;
                 let (track, index) = (drag.track, drag.index);
                 self.edit_live(
+                    track,
+                    index,
                     |timeline| {
                         edits::move_segment(timeline, track, index, start + shift, end + shift)
                     },
@@ -7052,6 +7122,8 @@ impl EditorWindow {
                 self.drag_snap_time = engaged.filter(|target| (target - next).abs() < 1e-9);
                 let (track, index) = (drag.track, drag.index);
                 if self.edit_live(
+                    track,
+                    index,
                     |timeline| edits::set_segment_start(timeline, track, index, next),
                     cx,
                 ) {
@@ -7065,6 +7137,8 @@ impl EditorWindow {
                 self.drag_snap_time = engaged.filter(|target| (target - next).abs() < 1e-9);
                 let (track, index) = (drag.track, drag.index);
                 if self.edit_live(
+                    track,
+                    index,
                     |timeline| edits::set_segment_end(timeline, track, index, next),
                     cx,
                 ) {
@@ -7135,6 +7209,8 @@ impl EditorWindow {
                             return;
                         }
                         self.edit_live(
+                            drag.track,
+                            index,
                             |timeline| edits::set_segment_end(timeline, drag.track, index, clamped),
                             cx,
                         );
@@ -7748,6 +7824,8 @@ impl EditorWindow {
 
     fn edit_live(
         &mut self,
+        track: TrackKind,
+        index: usize,
         change: impl FnOnce(&mut TimelineConfiguration) -> bool,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -7759,7 +7837,17 @@ impl EditorWindow {
         }
         crate::library::release_fresh_blank(&self.project_path, cx);
         self.history.record(&self.project);
-        self.rebuild_edited_timeline(cx);
+        let patched = self
+            .project
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| self.timeline.patch_segment_times(timeline, track, index));
+        if patched {
+            self.dismiss_transient_menus();
+            self.refresh_blank_start(false);
+        } else {
+            self.rebuild_edited_timeline(cx);
+        }
         self.publish_project();
         cx.notify();
         true
@@ -17078,6 +17166,8 @@ mod tests {
                 two_zooms(editor);
                 press_zoom(editor, 1, true);
                 editor.edit_live(
+                    TrackKind::Zoom,
+                    1,
                     |timeline| edits::move_segment(timeline, TrackKind::Zoom, 1, 4.0, 5.0),
                     cx,
                 );

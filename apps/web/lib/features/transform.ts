@@ -60,6 +60,7 @@ export function transformFeaturePageToSeo(
 			title: content.cta.title,
 			buttonText: content.cta.primaryButton,
 			secondaryButtonText: content.cta.secondaryButton,
+			secondaryButtonHref: content.cta.secondaryButton ? "/pricing" : undefined,
 		},
 
 		migrationGuide: content.workflow
