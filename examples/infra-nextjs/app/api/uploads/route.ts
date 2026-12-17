@@ -11,10 +11,12 @@ export async function POST(request: Request) {
 		return Response.json({ error: "missing_origin" }, { status: 400 });
 	}
 
-	const body = (await request.json().catch(() => ({}))) as { name?: unknown };
+	const body: unknown = await request.json().catch(() => null);
+	const rawName =
+		body && typeof body === "object" && "name" in body ? body.name : undefined;
 	const name =
-		typeof body.name === "string" && body.name.trim()
-			? body.name.trim().slice(0, 255)
+		typeof rawName === "string" && rawName.trim()
+			? rawName.trim().slice(0, 255)
 			: "Untitled";
 
 	try {
