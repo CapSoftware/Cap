@@ -44,38 +44,71 @@ pub fn expand(
 
     let mut out: Vec<CalendarEvent> = Vec::new();
     let mut memory_left = EXPANDED_BYTES;
-    for master in masters {
-        let room = opts.max_events.saturating_sub(out.len());
-        if room == 0 {
-            break;
-        }
-        if !keep(master.status) {
-            continue;
-        }
-        let replaced: HashSet<i64> = overrides
-            .get(master.uid.as_str())
-            .map(|list| {
-                list.iter()
-                    .filter_map(|o| o.recurrence_id.map(|r| r.timestamp()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let recurring = master.is_recurring() || !replaced.is_empty();
-        let excluded = Excluded::new(master);
-        let skip = |wall: NaiveDateTime, start: DateTime<Utc>| {
-            replaced.contains(&start.timestamp()) || excluded.contains(wall, start)
-        };
-        let template = builder.template(master);
-        let weight = template.approx_bytes();
-        let cap = opts
-            .max_instances_per_series
-            .min(room)
-            .min(memory_left / weight);
-        for (wall, start) in occurrences(master, &window, cap, &skip, &mut budget) {
-            let end = master.end_for(wall, start);
-            let original = recurring.then_some(start);
-            out.push(builder.occurrence(&template, master, start, end, original));
-            memory_left -= weight;
+    if opts.max_instances_per_series > 0 {
+        for master in masters {
+            let room = opts.max_events.saturating_sub(out.len());
+            if room == 0 {
+                break;
+            }
+            if !keep(master.status) {
+                continue;
+            }
+            let master_overrides = overrides.get(master.uid.as_str()).map(Vec::as_slice);
+            let recurring = master.is_recurring() || master_overrides.is_some();
+
+            if !master.is_recurring() {
+                let start = master.start_utc();
+                let end = master.end_for(master.start_wall, start);
+                if !overlaps(start, end)
+                    || master_overrides.is_some_and(|list| {
+                        list.iter().any(|o| {
+                            o.recurrence_id
+                                .is_some_and(|r| r.timestamp() == start.timestamp())
+                        })
+                    })
+                    || exdate_matches(&master.exdates, master.start_wall, start)
+                {
+                    continue;
+                }
+                let template = builder.template(master);
+                let weight = template.approx_bytes();
+                if weight > memory_left {
+                    continue;
+                }
+                let original = recurring.then_some(start);
+                out.push(builder.occurrence(&template, master, start, end, original));
+                memory_left -= weight;
+                continue;
+            }
+
+            let replaced: HashSet<i64> = master_overrides
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|o| o.recurrence_id.map(|r| r.timestamp()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let excluded = Excluded::new(master);
+            let skip = |wall: NaiveDateTime, start: DateTime<Utc>| {
+                replaced.contains(&start.timestamp()) || excluded.contains(wall, start)
+            };
+            let max_cap = opts.max_instances_per_series.min(room);
+            let mut template: Option<(CalendarEvent, usize)> = None;
+            let hits = occurrences(master, &window, max_cap, &skip, &mut budget, || {
+                let tpl = builder.template(master);
+                let weight = tpl.approx_bytes();
+                let fit = max_cap.min(memory_left / weight);
+                template = Some((tpl, weight));
+                fit
+            });
+            if let Some((template, weight)) = template {
+                for (wall, start) in hits {
+                    let end = master.end_for(wall, start);
+                    let original = recurring.then_some(start);
+                    out.push(builder.occurrence(&template, master, start, end, original));
+                    memory_left -= weight;
+                }
+            }
         }
     }
     let cancelled_series: HashSet<&str> = cal
@@ -121,6 +154,13 @@ pub fn expand(
     out
 }
 
+fn exdate_matches(exdates: &[Exclusion], wall: NaiveDateTime, start: DateTime<Utc>) -> bool {
+    exdates.iter().any(|ex| match ex {
+        Exclusion::Instant(i) => *i == start,
+        Exclusion::Day(d) => *d == wall.date(),
+    })
+}
+
 struct Excluded {
     instants: HashSet<DateTime<Utc>>,
     days: HashSet<NaiveDate>,
@@ -144,23 +184,36 @@ impl Excluded {
     }
 
     fn contains(&self, wall: NaiveDateTime, start: DateTime<Utc>) -> bool {
-        self.instants.contains(&start) || self.days.contains(&wall.date())
+        (!self.instants.is_empty() && self.instants.contains(&start))
+            || (!self.days.is_empty() && self.days.contains(&wall.date()))
     }
 }
 
 fn occurrences(
     event: &RawEvent,
     window: &Range<DateTime<Utc>>,
-    cap: usize,
+    max_cap: usize,
     skip: &impl Fn(NaiveDateTime, DateTime<Utc>) -> bool,
     budget: &mut Budget,
+    on_first_hit: impl FnOnce() -> usize,
 ) -> Vec<(NaiveDateTime, DateTime<Utc>)> {
     let wanted = |wall: NaiveDateTime, utc: DateTime<Utc>| {
         !skip(wall, utc) && utc < window.end && event.end_for(wall, utc) > window.start
     };
     let start = event.start_utc();
     let mut found = Vec::new();
+    let mut cap = max_cap;
+    let mut init = Some(on_first_hit);
+    let mut ensure_cap = |cap: &mut usize| -> bool {
+        if let Some(f) = init.take() {
+            *cap = f();
+        }
+        *cap > 0
+    };
     if wanted(event.start_wall, start) {
+        if !ensure_cap(&mut cap) {
+            return found;
+        }
         found.push((event.start_wall, start));
     }
     if let Some(rule) = &event.rule {
@@ -170,34 +223,48 @@ fn occurrences(
             .from_utc(window.end)
             .checked_add_signed(margin)
             .unwrap_or(NaiveDateTime::MAX);
-        let anchor = event
+        let anchor_checked = event
             .zone
             .from_utc(window.start)
             .checked_sub_signed(event.span.upper_bound())
-            .and_then(|a| a.checked_sub_signed(margin))
-            .unwrap_or(event.start_wall);
-        let mut in_window = 0usize;
-        for wall in rule.walls(event.start_wall, anchor, budget) {
-            if wall > wall_end || in_window >= cap {
-                break;
+            .and_then(|a| a.checked_sub_signed(margin));
+        let ended_before_window =
+            anchor_checked.is_some_and(|a| rule.until().is_some_and(|until| until < a));
+        if !ended_before_window {
+            let anchor = anchor_checked.unwrap_or(event.start_wall);
+            let mut in_window = 0usize;
+            for wall in rule.walls(event.start_wall, anchor, budget) {
+                if wall > wall_end || in_window >= cap {
+                    break;
+                }
+                let utc = event.zone.to_utc(wall);
+                if utc == start || !wanted(wall, utc) {
+                    continue;
+                }
+                if !ensure_cap(&mut cap) {
+                    return Vec::new();
+                }
+                if in_window >= cap {
+                    break;
+                }
+                in_window += 1;
+                found.push((wall, utc));
             }
-            let utc = event.zone.to_utc(wall);
-            if utc == start || !wanted(wall, utc) {
-                continue;
-            }
-            in_window += 1;
-            found.push((wall, utc));
         }
     }
-    found.extend(
-        event
-            .rdates
-            .iter()
-            .map(|r| (event.zone.from_utc(*r), *r))
-            .filter(|(wall, utc)| wanted(*wall, *utc)),
-    );
-    found.sort_by_key(|(_, utc)| *utc);
-    found.dedup_by_key(|(_, utc)| *utc);
+    for &r in &event.rdates {
+        let wall = event.zone.from_utc(r);
+        if wanted(wall, r) {
+            if !ensure_cap(&mut cap) {
+                return Vec::new();
+            }
+            found.push((wall, r));
+        }
+    }
+    if found.len() > 1 {
+        found.sort_by_key(|(_, utc)| *utc);
+        found.dedup_by_key(|(_, utc)| *utc);
+    }
     found.truncate(cap);
     found
 }
