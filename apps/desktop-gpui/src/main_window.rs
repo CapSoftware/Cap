@@ -1624,9 +1624,9 @@ pub struct MainWindow {
     device_formats: Option<Result<Vec<DeviceFormat>, String>>,
     device_format_value: Option<DeviceFormat>,
     device_format_generation: u64,
-    /// Cameras whose formats were asked for in the background since launch.
-    /// Windows lists cameras without opening them, so their formats load
-    /// when the camera menu opens, once per camera.
+    /// Cameras whose formats were asked for in the background. Windows lists
+    /// cameras without opening them, so their formats load when the camera
+    /// menu opens.
     camera_format_loads: std::collections::HashSet<String>,
     device_format_pending: Option<PendingDeviceFormat>,
     device_format_notice: Option<String>,
@@ -8160,11 +8160,16 @@ impl MainWindow {
     /// Fills in the formats of listed cameras off the main thread, so each row
     /// can show what it offers. Discovery on Windows leaves them empty because
     /// opening an unused camera can block (#5369). The selected camera is left
-    /// alone while its preview may hold the device, and a camera is asked once.
+    /// alone while its preview may hold the device. A camera that answered, or
+    /// never answers, is not asked again while it stays connected.
     fn load_listed_camera_formats(&mut self, cx: &mut Context<Self>) {
         if !cfg!(windows) {
             return;
         }
+        let cameras = &self.devices.cameras;
+        // A camera unplugged since its read is asked again when it returns.
+        self.camera_format_loads
+            .retain(|id| cameras.iter().any(|camera| &camera.device_id == id));
         let selected = self.camera.as_ref().map(|camera| camera.device_id.clone());
         let pending: Vec<CameraOption> = self
             .devices
@@ -8185,13 +8190,13 @@ impl MainWindow {
                     .background_executor()
                     .spawn(async move { devices::camera_formats(&device_id) })
                     .await;
-                this.update(cx, |this, cx| match formats {
-                    Ok(formats) => {
-                        if this.devices.update_camera_formats(&camera, formats) {
-                            cx.notify();
-                        }
-                    }
-                    Err(_) => {
+                this.update(cx, |this, cx| {
+                    let filled = formats
+                        .is_ok_and(|formats| this.devices.update_camera_formats(&camera, formats));
+                    if filled {
+                        cx.notify();
+                    } else {
+                        // Gone or unreadable for now: the next menu open asks again.
                         this.camera_format_loads.remove(&camera.device_id);
                     }
                 })
