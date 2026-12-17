@@ -999,6 +999,7 @@ impl EditorWindow {
         if self.voiceover_open() {
             return;
         }
+        self.dismiss_watch_preview(cx);
         if self.playing {
             self.toggle_play_from_crop(cx);
         }
