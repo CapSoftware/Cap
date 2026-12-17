@@ -1118,9 +1118,8 @@ pub(crate) enum SharpPreview {
 
 pub(crate) type PreviewCanvasPx = Rc<std::cell::Cell<Option<[u32; 2]>>>;
 
-/// Records the device-pixel size the preview is drawn at, and asks for a
-/// sharper paused frame when it changes. The stage and the watch card share
-/// one cell: whichever is showing the picture owns it.
+/// The stage and the watch card share one cell: whichever is showing the
+/// picture owns it.
 pub(crate) fn track_canvas_px(
     canvas_px: &PreviewCanvasPx,
     editor: &WeakEntity<EditorWindow>,
@@ -1150,8 +1149,6 @@ pub(crate) struct PreviewPaints {
 }
 
 impl PreviewPaints {
-    /// Marks `frame_sequence` as on screen and releases the playback frame
-    /// waiting behind it. Called by whichever view painted the picture.
     pub(crate) fn acknowledge(
         &self,
         frame_sequence: u64,
@@ -1171,7 +1168,6 @@ impl PreviewPaints {
     }
 }
 
-/// What the watch card needs to account for a paint the way the stage does.
 pub(crate) struct WatchPaintCounters {
     pub(crate) stats: Option<Arc<PumpStats>>,
     pub(crate) frame_sequence: u64,
