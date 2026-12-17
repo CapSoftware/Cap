@@ -10,6 +10,7 @@ import {
 	McpAgentApiError,
 	type McpAgentCaller,
 } from "./mcp-agent-api";
+import { probeVideoViaMediaServer } from "./media-client";
 import { openPublicHttps } from "./public-https";
 
 export const maxImportBytes = 500 * 1024 * 1024;
@@ -84,6 +85,7 @@ export const importVideoFromUrl = async (
 		title?: string;
 		organizationId?: string;
 		folderId?: string;
+		idempotencyKey?: unknown;
 	},
 ) => {
 	const opened = await openPublicHttps(input.url, {
@@ -103,6 +105,11 @@ export const importVideoFromUrl = async (
 			throw invalid("Imports can be up to 500 MB. Use caps_upload_start.");
 		if (!isVideoType(response.headers["content-type"]))
 			throw invalid("The link must point to an MP4 video.");
+		const probe = await probeVideoViaMediaServer(input.url, {
+			maxRetries: 0,
+		}).catch(() => null);
+		if (!probe || !Number.isFinite(probe.duration) || probe.duration <= 0)
+			throw invalid("Cap could not read that video. Use an MP4 file.");
 		const created = await callAgentApi<{
 			id: string;
 			shareUrl: string;
@@ -113,6 +120,10 @@ export const importVideoFromUrl = async (
 				fileName: fileNameFor(input.url, input.fileName),
 				contentType: "video/mp4",
 				contentLength: length,
+				durationSeconds: probe.duration,
+				...(probe.width > 0 ? { width: probe.width } : {}),
+				...(probe.height > 0 ? { height: probe.height } : {}),
+				...(probe.fps > 0 ? { fps: probe.fps } : {}),
 				...(input.title ? { title: input.title } : {}),
 				...(input.organizationId
 					? { organizationId: input.organizationId }
@@ -120,6 +131,7 @@ export const importVideoFromUrl = async (
 				...(input.folderId ? { folderId: input.folderId } : {}),
 			},
 			confirmed: true,
+			idempotencyKey: input.idempotencyKey,
 		});
 		if (created.upload.type !== "put")
 			throw invalid("This organization's storage does not accept imports.");
@@ -132,7 +144,6 @@ export const importVideoFromUrl = async (
 			{
 				body: { rawFileKey: created.rawFileKey, contentLength: length },
 				confirmed: true,
-				replayable: true,
 			},
 		);
 		return {

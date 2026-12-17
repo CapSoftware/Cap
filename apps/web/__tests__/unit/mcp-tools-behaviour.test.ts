@@ -88,6 +88,23 @@ const caller = {
 	tokenId: "token",
 	expiresAt: new Date(Date.now() + 60_000),
 	headers: new Headers(),
+	scopes: [
+		"caps:read",
+		"library:read",
+		"organizations:read",
+		"profile:read",
+		"caps:comment",
+		"caps:write",
+		"caps:upload",
+		"library:write",
+		"caps:process",
+		"analytics:read",
+		"notifications:read",
+		"notifications:write",
+		"caps:delete",
+		"organizations:manage",
+		"organizations:members",
+	],
 };
 
 const run = async (name: string, input: Record<string, unknown>) => {

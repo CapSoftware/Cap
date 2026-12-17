@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Agent } from "@cap/web-domain";
+import { type Agent, PublicCollection } from "@cap/web-domain";
 import {
 	type AgentMethod,
 	callAgentApi,
@@ -9,7 +9,7 @@ import {
 } from "./mcp-agent-api";
 import { mcpIssuer } from "./mcp-auth";
 import { importVideoFromUrl } from "./mcp-import";
-import type { McpScope } from "./mcp-scopes";
+import { MCP_PERMISSIONS, type McpScope } from "./mcp-scopes";
 
 type Json = Record<string, unknown>;
 type Kind = "read" | "add" | "edit" | "remove";
@@ -45,6 +45,13 @@ const confirmedProperty = {
 	description: "True only after the user approved this exact change",
 };
 
+const idempotencyKeyProperty = {
+	type: "string",
+	pattern: "^[A-Za-z0-9._-]{8,128}$",
+	description:
+		"Optional. Reuse the same value only when retrying this same request after an error",
+};
+
 const define = (tool: {
 	name: string;
 	scope: McpScope;
@@ -69,7 +76,13 @@ const define = (tool: {
 		inputSchema: {
 			type: "object",
 			properties: write
-				? { ...tool.properties, confirmed: confirmedProperty }
+				? {
+						...tool.properties,
+						...(tool.kind === "add"
+							? { idempotencyKey: idempotencyKeyProperty }
+							: {}),
+						confirmed: confirmedProperty,
+					}
 				: (tool.properties ?? {}),
 			required: write
 				? [...(tool.required ?? []), "confirmed"]
@@ -88,6 +101,18 @@ const define = (tool: {
 			return (await tool.run(caller, input)) as Json;
 		},
 	};
+};
+
+const requirePermission = (caller: McpAgentCaller, scope: McpScope) => {
+	if (caller.scopes.includes(scope)) return;
+	const label =
+		MCP_PERMISSIONS.find((permission) => permission.scopes.includes(scope))
+			?.label ?? scope;
+	throw new McpAgentApiError(
+		403,
+		"MISSING_PERMISSION",
+		`This needs the "${label}" permission. Reconnect Cap and allow it.`,
+	);
 };
 
 const id = { type: "string", minLength: 5, maxLength: 128 };
@@ -125,12 +150,12 @@ const write = <T = Json>(
 	method: Exclude<AgentMethod, "GET">,
 	path: string,
 	body?: Json,
-	replayable = false,
+	idempotencyKey?: unknown,
 ) =>
 	callAgentApi<T>(caller, scopes, method, path, {
 		body,
 		confirmed: true,
-		replayable,
+		idempotencyKey,
 	});
 
 const strip = (value: unknown): unknown => {
@@ -623,7 +648,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/caps/${segment(input.id)}/comments`,
 				{ content: input.content, timestampMs: input.timestampMs ?? null },
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -645,7 +670,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/caps/${segment(input.id)}/comments/${segment(input.commentId)}/replies`,
 				{ content: input.content, timestampMs: null },
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -667,7 +692,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/caps/${segment(input.id)}/reactions`,
 				{ content: input.emoji, timestampMs: input.timestampMs ?? null },
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -853,7 +878,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/caps/${segment(input.id)}/duplicate`,
 				{},
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -894,7 +919,7 @@ export const mcpTools: McpToolDefinition[] = [
 					]),
 					contentType: "video/mp4",
 				},
-				true,
+				input.idempotencyKey,
 			);
 			return {
 				id: created.id,
@@ -925,7 +950,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/uploads/${segment(input.id)}/complete`,
 				pick(input, ["rawFileKey", "contentLength"]),
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -966,6 +991,7 @@ export const mcpTools: McpToolDefinition[] = [
 						: undefined,
 				folderId:
 					typeof input.folderId === "string" ? input.folderId : undefined,
+				idempotencyKey: input.idempotencyKey,
 			});
 		},
 	}),
@@ -974,7 +1000,7 @@ export const mcpTools: McpToolDefinition[] = [
 		scope: "caps:upload",
 		title: "Import a Loom video",
 		description:
-			"Copy a Loom video into an organization. Returns an operation to follow with operations_get.",
+			"Copy a Loom video into an organization. Also needs the edit permission, and spaceName needs the organize permission. Returns an operation to follow with operations_get.",
 		kind: "add",
 		properties: {
 			organizationId: id,
@@ -982,15 +1008,19 @@ export const mcpTools: McpToolDefinition[] = [
 			spaceName: text(255),
 		},
 		required: ["organizationId", "loomUrl"],
-		run: (caller, input) =>
-			write(
+		run: (caller, input) => {
+			requirePermission(caller, "caps:write");
+			if (input.spaceName !== undefined)
+				requirePermission(caller, "library:write");
+			return write(
 				caller,
-				["caps:read", "caps:write"],
+				["caps:read", "caps:upload", "caps:write", "library:write"],
 				"POST",
 				`/organizations/${segment(input.organizationId)}/imports/loom`,
 				pick(input, ["loomUrl", "spaceName"]),
-				true,
-			),
+				input.idempotencyKey,
+			);
+		},
 	}),
 	define({
 		name: "caps_move",
@@ -1070,7 +1100,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/organizations/${segment(input.organizationId)}/folders`,
 				pick(input, ["name", "spaceId", "parentId", "color"]),
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -1132,7 +1162,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/organizations/${segment(input.organizationId)}/spaces`,
 				pick(input, ["name", "description", "privacy"]),
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
@@ -1228,14 +1258,20 @@ export const mcpTools: McpToolDefinition[] = [
 			kind: { type: "string", enum: ["folder", "space"] },
 			id,
 			public: bool,
-			title: text(120),
-			subtitle: text(300),
+			title: text(PublicCollection.PUBLIC_PAGE_TITLE_MAX_LENGTH),
+			subtitle: text(PublicCollection.PUBLIC_PAGE_SUBTITLE_MAX_LENGTH),
 			hideTitle: bool,
 			hideCopyLink: bool,
-			ctaLabel: text(60),
-			ctaUrl: text(2_048),
-			layout: { type: "string", enum: ["grid", "list"] },
-			gridColumns: { type: "integer", minimum: 2, maximum: 6 },
+			ctaLabel: text(PublicCollection.PUBLIC_PAGE_CTA_LABEL_MAX_LENGTH),
+			ctaUrl: text(PublicCollection.PUBLIC_PAGE_CTA_URL_MAX_LENGTH),
+			layout: {
+				type: "string",
+				enum: [...PublicCollection.PublicCollectionLayout.literals],
+			},
+			gridColumns: {
+				type: "integer",
+				enum: [...PublicCollection.PublicCollectionGridColumns.literals],
+			},
 		},
 		required: ["kind", "id"],
 		run: (caller, input) =>
@@ -1351,11 +1387,7 @@ export const mcpTools: McpToolDefinition[] = [
 		description: "Get which Cap notifications you have paused.",
 		kind: "read",
 		run: (caller) =>
-			get(
-				caller,
-				["notifications:read", "analytics:read"],
-				"/me/notification-preferences",
-			),
+			get(caller, ["notifications:read"], "/me/notification-preferences"),
 	}),
 	define({
 		name: "notification_preferences_update",
@@ -1500,7 +1532,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/organizations/${segment(input.organizationId)}/invites`,
 				pick(input, ["email", "role", "sendEmail"]),
-				true,
+				input.idempotencyKey,
 			),
 	}),
 	define({
