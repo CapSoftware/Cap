@@ -103,6 +103,25 @@ impl Drop for Finalizing {
     }
 }
 
+/// A save running in another process (the macOS recording host), shown to
+/// this process's readers of [`studio_finalization_progress`] until dropped.
+pub struct MirroredFinalization(Finalizing);
+
+impl MirroredFinalization {
+    const SCALE: u64 = 1_000_000;
+
+    pub fn begin(project: &Path) -> Self {
+        let finalizing = Finalizing::begin(project, 1);
+        finalizing.observe_recording_bytes(Self::SCALE);
+        Self(finalizing)
+    }
+
+    pub fn report(&self, fraction: f32) {
+        let value = f64::from(fraction.clamp(0.0, 1.0)) * Self::SCALE as f64;
+        self.0.counter().store(value as u64, Ordering::Relaxed);
+    }
+}
+
 pub fn studio_finalization_progress(project: &Path) -> Option<f32> {
     let progress = match find_active(|path, _| path == project) {
         (true, _) => return None,
@@ -149,6 +168,21 @@ mod tests {
         finalizing.counter().fetch_add(1000, Ordering::Relaxed);
         assert_eq!(studio_finalization_progress(project), Some(0.99));
         drop(finalizing);
+        assert_eq!(studio_finalization_progress(project), None);
+    }
+
+    #[test]
+    fn a_mirrored_save_shows_the_other_process_fraction_and_ends_on_drop() {
+        let project = Path::new("/tmp/finalize-progress-mirror-test.cap");
+        let mirror = MirroredFinalization::begin(project);
+        assert_eq!(studio_finalization_progress(project), Some(0.0));
+        mirror.report(0.5);
+        assert_eq!(studio_finalization_progress(project), Some(0.5));
+        mirror.report(0.25);
+        assert_eq!(studio_finalization_progress(project), Some(0.5));
+        mirror.report(1.0);
+        assert_eq!(studio_finalization_progress(project), Some(0.99));
+        drop(mirror);
         assert_eq!(studio_finalization_progress(project), None);
     }
 }

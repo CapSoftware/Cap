@@ -35,7 +35,7 @@ mod retirement;
 #[cfg(any(windows, test))]
 mod windows_links;
 
-pub use finalize_progress::studio_finalization_progress;
+pub use finalize_progress::{MirroredFinalization, studio_finalization_progress};
 #[cfg(windows)]
 pub use windows_links::check_recording_folder;
 

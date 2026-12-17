@@ -88,6 +88,71 @@ struct Status {
     position: Position,
     ended: Option<Result<(), String>>,
     screen_stopped_at: Option<Duration>,
+    /// Sent while the host saves on Stop: how far the save has got. The final
+    /// reply to Stop never carries it.
+    #[serde(default)]
+    saving: Option<f32>,
+}
+
+/// While a host saves on Stop, sends how far the save has got every 250 ms,
+/// so the app can show it. Stopped before the final reply is written.
+struct SavingReporter {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SavingReporter {
+    fn start(peer: &Peer, project: &std::path::Path, position: Position) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = peer.stream.try_clone().ok().and_then(|mut stream| {
+            let stop = stop.clone();
+            let project = project.to_owned();
+            std::thread::Builder::new()
+                .name("studio-saving-progress".into())
+                .spawn(move || {
+                    let mut last = None;
+                    'report: loop {
+                        for _ in 0..5 {
+                            std::thread::sleep(Duration::from_millis(50));
+                            if stop.load(Ordering::Acquire) {
+                                break 'report;
+                            }
+                        }
+                        let saving = crate::recovery::studio_finalization_progress(&project);
+                        if saving.is_none() || saving == last {
+                            continue;
+                        }
+                        last = saving;
+                        let status: Reply = Ok(Status {
+                            position,
+                            ended: None,
+                            screen_stopped_at: None,
+                            saving,
+                        });
+                        if write_frame(&mut stream, &status).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok()
+        });
+        Self { stop, thread }
+    }
+
+    fn finish(mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn write_frame(stream: &mut UnixStream, value: &impl Serialize) -> Result<()> {
+    let data = serde_json::to_vec(value)?;
+    ensure!(data.len() <= MAX_MESSAGE, "Recording message too long");
+    stream.write_all(&(data.len() as u32).to_be_bytes())?;
+    stream.write_all(&data)?;
+    Ok(())
 }
 
 type Reply = Result<Status, String>;
@@ -166,11 +231,7 @@ impl Peer {
     }
 
     fn send(&mut self, value: &impl Serialize) -> Result<()> {
-        let data = serde_json::to_vec(value)?;
-        ensure!(data.len() <= MAX_MESSAGE, "Recording message too long");
-        self.stream.write_all(&(data.len() as u32).to_be_bytes())?;
-        self.stream.write_all(&data)?;
-        Ok(())
+        write_frame(&mut self.stream, value)
     }
 
     fn read<T: DeserializeOwned>(&mut self) -> Result<T> {
@@ -271,6 +332,7 @@ impl Session {
             position: self.position(),
             ended: capture.ended(),
             screen_stopped_at: None,
+            saving: None,
         })
     }
 }
@@ -306,13 +368,16 @@ pub fn serve<C: Capture>(
         }
         while let Ok(request) = peer.read::<Request>() {
             if let Request::Finish { discard } = request {
+                let reporter = SavingReporter::start(&peer, &take.project, session.position());
                 let result = capture.finish(discard);
+                reporter.finish();
                 let reply = result
                     .as_ref()
                     .map(|at| Status {
                         position: session.position(),
                         ended: None,
                         screen_stopped_at: *at,
+                        saving: None,
                     })
                     .map_err(|error| format!("{error:#}"));
                 let _ = peer.send(&reply);
@@ -429,7 +494,27 @@ impl Connection {
                 Duration::from_secs(15)
             }))?;
         self.peer.send(&request)?;
-        self.peer.read()
+        if !matches!(request, Request::Finish { .. }) {
+            return self.peer.read();
+        }
+        // A host saving on Stop reports progress before its final reply;
+        // show it to this process's Saving label until the reply arrives.
+        let mut mirror = None;
+        loop {
+            let reply: Reply = self.peer.read()?;
+            let Ok(Status {
+                saving: Some(fraction),
+                ..
+            }) = &reply
+            else {
+                return Ok(reply);
+            };
+            mirror
+                .get_or_insert_with(|| {
+                    crate::recovery::MirroredFinalization::begin(&self.take.project)
+                })
+                .report(*fraction);
+        }
     }
 
     fn can_continue(&self) -> bool {
@@ -873,6 +958,62 @@ mod tests {
             CONTINUATIONS
         ];
         assert!(connection.within_budget());
+    }
+
+    #[test]
+    fn save_progress_from_the_host_shows_in_this_process_until_the_reply() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().to_owned();
+        let (stream, other) = UnixStream::pair().unwrap();
+        let (_tx, requests) = flume::bounded(1);
+        let mut connection = Connection {
+            requests,
+            project: std::fs::File::open(&project).unwrap(),
+            peer: Peer::new(stream, 0).unwrap(),
+            take: Take {
+                project: project.clone(),
+                target: ScreenCaptureTarget::Display {
+                    id: "1".parse().unwrap(),
+                },
+                system_audio: false,
+                identity: Some([1, 2, 3, 4]),
+                excluded_windows: Vec::new(),
+            },
+            command: || panic!("no replacement in this test"),
+            armed: true,
+            position: Position::default(),
+            last_status: Instant::now(),
+            host_pid: Arc::default(),
+            stopping: Arc::default(),
+            pause_requested: Arc::default(),
+            continuations: Vec::new(),
+            closing: false,
+        };
+        let watched = project.clone();
+        let host = std::thread::spawn(move || {
+            let mut peer = Peer::new(other, 0).unwrap();
+            assert!(matches!(
+                peer.read::<Request>().unwrap(),
+                Request::Finish { discard: false }
+            ));
+            let status = |saving| Status {
+                position: Position::default(),
+                ended: None,
+                screen_stopped_at: None,
+                saving,
+            };
+            peer.send(&Reply::Ok(status(Some(0.4)))).unwrap();
+            let shown = (0..200).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                crate::recovery::studio_finalization_progress(&watched)
+            });
+            peer.send(&Reply::Ok(status(None))).unwrap();
+            shown
+        });
+        let reply = connection.send(Request::Finish { discard: false }).unwrap();
+        assert!(matches!(reply, Ok(Status { saving: None, .. })));
+        assert_eq!(host.join().unwrap(), Some(0.4));
+        assert_eq!(crate::recovery::studio_finalization_progress(&project), None);
     }
 
     #[tokio::test]
