@@ -2864,6 +2864,76 @@ fn buffer_damage(buffer: &RawPipewireBuffer) -> (Option<u64>, Option<Vec<DamageR
     }
 }
 
+/// Top row, bottom row (exclusive), and the x ranges covered in between.
+type DamageBand = (usize, usize, Vec<(usize, usize)>);
+
+/// Damage rectangles of several buffers merged into horizontal bands, each
+/// with its covered x ranges joined, so every changed pixel is copied once.
+struct DamageBands {
+    bands: Vec<DamageBand>,
+    /// Pixels covered.
+    area: usize,
+}
+
+impl DamageBands {
+    fn new(rects: &[DamageRect], width: usize, height: usize) -> Self {
+        let clip = |value: i64, limit: usize| value.clamp(0, limit as i64) as usize;
+        let clipped: Vec<(usize, usize, usize, usize)> = rects
+            .iter()
+            .map(|rect| {
+                (
+                    clip(rect.x, width),
+                    clip(rect.x + rect.width, width),
+                    clip(rect.y, height),
+                    clip(rect.y + rect.height, height),
+                )
+            })
+            .filter(|(left, right, top, bottom)| right > left && bottom > top)
+            .collect();
+        let mut edges: Vec<usize> = clipped
+            .iter()
+            .flat_map(|&(_, _, top, bottom)| [top, bottom])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut bands = Vec::new();
+        let mut area = 0;
+        for pair in edges.windows(2) {
+            let (top, bottom) = (pair[0], pair[1]);
+            let mut spans: Vec<(usize, usize)> = clipped
+                .iter()
+                .filter(|&&(_, _, rect_top, rect_bottom)| rect_top <= top && rect_bottom >= bottom)
+                .map(|&(left, right, _, _)| (left, right))
+                .collect();
+            if spans.is_empty() {
+                continue;
+            }
+            spans.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+            for (left, right) in spans {
+                match merged.last_mut() {
+                    Some(last) if left <= last.1 => last.1 = last.1.max(right),
+                    _ => merged.push((left, right)),
+                }
+            }
+            area += (bottom - top)
+                * merged
+                    .iter()
+                    .map(|(left, right)| right - left)
+                    .sum::<usize>();
+            match bands.last_mut() {
+                Some((_, last_bottom, last_spans))
+                    if *last_bottom == top && *last_spans == merged =>
+                {
+                    *last_bottom = bottom;
+                }
+                _ => bands.push((top, bottom, merged)),
+            }
+        }
+        Self { bands, area }
+    }
+}
+
 /// The sequence number and damage metadata a KWin capture helper asks for.
 fn damage_meta_params() -> anyhow::Result<Vec<Vec<u8>>> {
     let region = std::mem::size_of::<spa::sys::spa_meta_region>() as i32;
@@ -2962,44 +3032,29 @@ fn damaged_pipewire_frame(
     if target_stride < row_bytes {
         return Ok(None);
     }
-    let changed = damage.since(target.held);
-    let area: i64 = changed
-        .iter()
-        .flatten()
-        .map(|rect| rect.width * rect.height)
-        .sum();
+    let changed = damage
+        .since(target.held)
+        .map(|rects| DamageBands::new(&rects, width, height));
     let target_bytes = target.frame.data_mut(0);
     match changed {
-        Some(rects) if area * 2 < (width * height) as i64 => {
-            for rect in rects {
-                let x0 = rect.x.clamp(0, width as i64) as usize;
-                let x1 = (rect.x + rect.width).clamp(0, width as i64) as usize;
-                let y0 = rect.y.clamp(0, height as i64) as usize;
-                let y1 = (rect.y + rect.height).clamp(0, height as i64) as usize;
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
-                }
-                let (start, len) = (x0 * bytes_per_pixel, (x1 - x0) * bytes_per_pixel);
-                for y in y0..y1 {
-                    let from = offset + y * source_stride + start;
-                    let to = y * target_stride + start;
-                    target_bytes[to..to + len].copy_from_slice(&source[from..from + len]);
+        Some(bands) if bands.area * 2 < width * height => {
+            for (top, bottom, spans) in &bands.bands {
+                for y in *top..*bottom {
+                    for &(left, right) in spans {
+                        let (start, len) =
+                            (left * bytes_per_pixel, (right - left) * bytes_per_pixel);
+                        let from = offset + y * source_stride + start;
+                        let to = y * target_stride + start;
+                        target_bytes[to..to + len].copy_from_slice(&source[from..from + len]);
+                    }
                 }
             }
         }
         _ => {
-            // One copy for the whole frame when the rows line up: large
-            // copies use the cache-bypassing path rows of 8 KB do not.
-            if source_stride == target_stride {
-                let len = (height - 1) * source_stride + row_bytes;
-                target_bytes[..len].copy_from_slice(&source[offset..offset + len]);
-            } else {
-                for y in 0..height {
-                    let from = offset + y * source_stride;
-                    let to = y * target_stride;
-                    target_bytes[to..to + row_bytes]
-                        .copy_from_slice(&source[from..from + row_bytes]);
-                }
+            for y in 0..height {
+                let from = offset + y * source_stride;
+                let to = y * target_stride;
+                target_bytes[to..to + row_bytes].copy_from_slice(&source[from..from + row_bytes]);
             }
         }
     }
@@ -3037,6 +3092,36 @@ mod damage_journal_tests {
         assert_eq!(journal.since(15), None);
         journal.reset();
         assert_eq!(journal.since(13), None);
+    }
+
+    #[test]
+    fn bands_cover_each_changed_pixel_once() {
+        let rect = |x, y, width, height| DamageRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        // The same window damaged in three buffers, a tile inside it, and a
+        // rectangle reaching past the frame.
+        let rects = [
+            rect(100, 100, 400, 200),
+            rect(100, 100, 400, 200),
+            rect(150, 150, 50, 50),
+            rect(100, 100, 400, 200),
+            rect(900, 250, 200, 100),
+        ];
+        let bands = super::DamageBands::new(&rects, 1000, 1000);
+        assert_eq!(bands.area, 400 * 200 + 100 * 100);
+        assert_eq!(
+            bands.bands,
+            vec![
+                (100, 250, vec![(100, 500)]),
+                (250, 300, vec![(100, 500), (900, 1000)]),
+                (300, 350, vec![(900, 1000)]),
+            ]
+        );
+        assert_eq!(super::DamageBands::new(&[], 1000, 1000).area, 0);
     }
 }
 
