@@ -1270,6 +1270,7 @@ fn transcode_video_attempt(
         .map_err(|e| format!("Failed to write header: {e}"))?;
 
     let mut video_frame = ffmpeg::frame::Video::empty();
+    let mut copied_shape = None;
     let mut scaler: Option<ImportScaler> = None;
     let mut frames_processed = 0u64;
     let mut last_progress = 0.0;
@@ -1292,8 +1293,13 @@ fn transcode_video_attempt(
                             "Imported media contains a corrupt packet".to_string(),
                         ));
                     }
-                    validate_copied_video(&mut video_decoder, Some(&packet), &mut video_frame)
-                        .map_err(|error| copy_rejected(strict, error))?;
+                    validate_copied_video(
+                        &mut video_decoder,
+                        Some(&packet),
+                        &mut video_frame,
+                        &mut copied_shape,
+                    )
+                    .map_err(|error| copy_rejected(strict, error))?;
                     copy.write(&mut packet, &mut output)?;
                     frames_processed += 1;
                     report_import_progress(
@@ -1347,8 +1353,13 @@ fn transcode_video_attempt(
 
     check_editor_import_cancelled(project_path, cancelled)?;
     if matches!(video_output, ImportVideoOutput::Copy(_)) {
-        validate_copied_video(&mut video_decoder, None, &mut video_frame)
-            .map_err(|error| copy_rejected(strict, error))?;
+        validate_copied_video(
+            &mut video_decoder,
+            None,
+            &mut video_frame,
+            &mut copied_shape,
+        )
+        .map_err(|error| copy_rejected(strict, error))?;
     }
     if let ImportVideoOutput::Encode(video_encoder) = &mut video_output {
         video_decoder
@@ -2929,10 +2940,15 @@ fn copy_rejected(strict: bool, error: String) -> String {
 
 // Copying skips the encoder, so copied packets are still decoded to catch
 // damaged video the container doesn't flag.
+/// What a copied stream's first frame looked like; the copy is only valid
+/// while every later frame matches it.
+type CopiedFrameShape = (u32, u32, avformat::Pixel, ffmpeg::color::Range);
+
 fn validate_copied_video(
     decoder: &mut ffmpeg::codec::decoder::Video,
     packet: Option<&ffmpeg::Packet>,
     frame: &mut ffmpeg::frame::Video,
+    first_shape: &mut Option<CopiedFrameShape>,
 ) -> Result<(), String> {
     match packet {
         Some(packet) => decoder.send_packet(packet),
@@ -2950,6 +2966,19 @@ fn validate_copied_video(
         // to the re-encode.
         if unsafe { (*frame.as_ptr()).decode_error_flags } != 0 {
             tracing::debug!("copied video needed error concealment");
+            return Err(COPY_REJECTED.to_string());
+        }
+        // Eligibility only sees the stream's opening parameters. A stream
+        // whose size, pixel format or range changes part way through would be
+        // copied as is, where the re-encode scales every frame to one shape.
+        let shape = (
+            frame.width(),
+            frame.height(),
+            frame.format(),
+            frame.color_range(),
+        );
+        if *first_shape.get_or_insert(shape) != shape {
+            tracing::debug!(?shape, first = ?first_shape, "copied video changes shape mid-stream");
             return Err(COPY_REJECTED.to_string());
         }
     }
@@ -5538,6 +5567,148 @@ mod tests {
         for output in [&library, &add_clip] {
             assert_ne!(video_packet_data(output), video_packet_data(&damaged));
             assert_eq!(decoded_video_frames(output), 50);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A 50-frame H264 MP4 whose second half switches to `second` (size and
+    /// range), the way a stream that was spliced or reconfigured mid-recording
+    /// carries a new SPS in band. The first half matches `write_h264_source`.
+    fn write_changing_source(path: &Path, second: (u32, u32, ffmpeg::color::Range)) {
+        ffmpeg::init().unwrap();
+        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
+        // MPEG-TS keeps each segment's parameter sets in band.
+        let segments = path.with_extension("ts");
+        let mut output = avformat::output_as(&segments, "mpegts").unwrap();
+        let mut stream = output.add_stream(codec).unwrap();
+        stream.set_time_base((1, 25));
+        let index = stream.index();
+        let mut written = false;
+        for (segment, (width, height, range)) in [(64, 64, ffmpeg::color::Range::MPEG), second]
+            .into_iter()
+            .enumerate()
+        {
+            let mut context = avcodec::Context::new_with_codec(codec)
+                .encoder()
+                .video()
+                .unwrap();
+            context.set_width(width);
+            context.set_height(height);
+            context.set_format(avformat::Pixel::YUV420P);
+            context.set_time_base((1, 25));
+            context.set_frame_rate(Some((25, 1)));
+            context.set_colorspace(ffmpeg::color::Space::BT709);
+            context.set_color_range(range);
+            unsafe {
+                (*context.as_mut_ptr()).color_primaries =
+                    ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                (*context.as_mut_ptr()).color_trc =
+                    ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            }
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("preset", "ultrafast");
+            options.set("g", "25");
+            options.set("keyint_min", "25");
+            options.set("bf", "0");
+            let mut encoder = context.open_as_with(codec, options).unwrap();
+            if !written {
+                output.stream_mut(index).unwrap().set_parameters(&encoder);
+                output.write_header().unwrap();
+                written = true;
+            }
+            let stream_time_base = output.stream(index).unwrap().time_base();
+            let mut packet = ffmpeg::Packet::empty();
+            let mut drain = |encoder: &mut ffmpeg::codec::encoder::Video,
+                             output: &mut avformat::context::Output| {
+                while encoder.receive_packet(&mut packet).is_ok() {
+                    packet.set_stream(index);
+                    let pts = packet.pts().unwrap() + segment as i64 * 25;
+                    packet.set_pts(Some(pts));
+                    packet.set_dts(Some(pts));
+                    packet.set_duration(1);
+                    packet.rescale_ts((1, 25), stream_time_base);
+                    packet.write_interleaved(output).unwrap();
+                }
+            };
+            for index in 0..25i64 {
+                let mut frame = ffmpeg::frame::Video::new(avformat::Pixel::YUV420P, width, height);
+                let stride = frame.stride(0);
+                for (i, pixel) in frame.data_mut(0).iter_mut().enumerate() {
+                    *pixel =
+                        ((i % stride * 37 + i / stride * 11 + index as usize * 5) % 200 + 16) as u8;
+                }
+                frame.data_mut(1).fill(128);
+                frame.data_mut(2).fill(128);
+                frame.set_pts(Some(index));
+                encoder.send_frame(&frame).unwrap();
+                drain(&mut encoder, &mut output);
+            }
+            encoder.send_eof().unwrap();
+            drain(&mut encoder, &mut output);
+        }
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let mut input = avformat::input(&segments).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (in_index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != in_index {
+                continue;
+            }
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+        std::fs::remove_file(segments).unwrap();
+    }
+
+    #[test]
+    fn sources_that_change_shape_mid_stream_are_re_encoded_not_copied() {
+        let root = temp_dir("changing-shape");
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        for (name, second) in [
+            ("resized", (96, 64, ffmpeg::color::Range::MPEG)),
+            ("full-range", (64, 64, ffmpeg::color::Range::JPEG)),
+        ] {
+            let source = root.join(format!("{name}.mp4"));
+            write_changing_source(&source, second);
+            assert!(stream_copy_eligible(&source, 25), "{name}");
+
+            let copied = transcode_video_attempt(
+                &source,
+                &root.join(format!("{name}-copied.mp4")),
+                None,
+                &root,
+                &|_| {},
+                None,
+                false,
+                true,
+            );
+            assert_eq!(copied.unwrap_err(), COPY_REJECTED, "{name}");
+
+            let output = root.join(format!("{name}-imported.mp4"));
+            transcode_video(&source, &output, None, &root, &|_| {}, None).unwrap();
+            assert_ne!(
+                video_packet_data(&output),
+                video_packet_data(&source),
+                "{name}"
+            );
+            assert_eq!(decoded_video_frames(&output), 50, "{name}");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
