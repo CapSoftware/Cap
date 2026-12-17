@@ -1197,9 +1197,11 @@ pub fn concatenate_m4s_segments_with_init(
         let mut combined_file = std::fs::File::create(&combined_path)?;
         combined_file.write_all(&init_data)?;
 
+        let progress = crate::read_progress::counter_for(init_path);
         for segment in segments {
             let segment_data = std::fs::read(segment)?;
             combined_file.write_all(&segment_data)?;
+            crate::read_progress::add(progress.as_ref(), segment_data.len() as u64);
         }
         combined_file.sync_all()?;
     }
