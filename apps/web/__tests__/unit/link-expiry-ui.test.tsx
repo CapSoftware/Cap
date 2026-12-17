@@ -140,8 +140,8 @@ function findButtonByText(text: string) {
 
 function findRadioByLabel(text: string) {
 	return Array.from(
-		document.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
-	).find((radio) => radio.textContent?.includes(text));
+		document.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+	).find((radio) => radio.closest("label")?.textContent?.includes(text));
 }
 
 describe("SharingDialog auto-expire controls", () => {
@@ -197,7 +197,7 @@ describe("SharingDialog auto-expire controls", () => {
 		const makePrivateRadio = findRadioByLabel("Make private");
 		const archiveRadio = findRadioByLabel("Archive");
 		expect(makePrivateRadio?.disabled).toBe(true);
-		expect(archiveRadio?.getAttribute("aria-checked")).toBe("true");
+		expect(archiveRadio?.checked).toBe(true);
 	});
 
 	it("clears an existing saved expiration when toggled off and saved", async () => {
@@ -246,6 +246,45 @@ describe("SharingDialog auto-expire controls", () => {
 
 		expect(findButtonByText("Schedule deletion")).toBeTruthy();
 		expect(document.body.textContent).toContain("Cannot be undone");
+	});
+
+	it("reverts public sharing when saving link expiration fails on a newly shared Cap", async () => {
+		mocks.setExpiry.mockResolvedValueOnce({
+			success: false,
+			error: "Expiration time must be in the future",
+		});
+		await renderDialog({ isPublic: false });
+
+		const publicOption = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+		).find((el) => el.textContent?.includes("Anyone with the link"));
+		expect(publicOption).toBeTruthy();
+		await act(async () => {
+			publicOption?.click();
+		});
+		await flush();
+
+		const expirySwitch = findAutoExpireSwitch();
+		await act(async () => {
+			expirySwitch?.click();
+		});
+		await flush();
+
+		const saveButton = findButtonByText("Save");
+		await act(async () => {
+			saveButton?.click();
+		});
+		await flush();
+
+		expect(mocks.share).toHaveBeenCalledTimes(2);
+		expect(mocks.share.mock.calls[0]?.[0]).toMatchObject({
+			capId: "cap-exp-1",
+			public: true,
+		});
+		expect(mocks.share.mock.calls[1]?.[0]).toMatchObject({
+			capId: "cap-exp-1",
+			public: false,
+		});
 	});
 });
 

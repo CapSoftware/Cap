@@ -1115,7 +1115,7 @@ async function AuthorizedContent({
 		viewerIsOwner || (await memberCanDownloadPromise);
 	const viewerAffectedByExpiry =
 		!viewerIsOwner &&
-		video.linkExpiresAt !== null &&
+		video.linkExpiresAt instanceof Date &&
 		video.linkExpiresAt.getTime() > Date.now() &&
 		(video.linkExpiryAction === "delete" ||
 			(video.public && !viewerHasMemberAccess));

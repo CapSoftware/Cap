@@ -1,5 +1,4 @@
 import {
-	Button,
 	Dialog,
 	DialogContent,
 	DialogDescription,
@@ -13,7 +12,7 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { type ImageUpload, Space, type Video } from "@cap/web-domain";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Copy, Lock, Search, X } from "lucide-react";
+import { Check, Copy, LoaderCircle, Lock, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
 	forwardRef,
@@ -284,6 +283,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	// onSharingUpdated describe what was sent, not what is on screen now.
 	const updateSharing = useMutation({
 		mutationFn: async (vars: SharingSave) => {
+			let shareCommitted = false;
 			if (vars.shareChanged || !vars.expiryChanged) {
 				const result = await shareCap({
 					capId: vars.capId,
@@ -295,6 +295,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				if (!result.success) {
 					throw new Error(result.error || "Failed to update sharing settings");
 				}
+				shareCommitted = true;
 			}
 
 			if (vars.passwordEnabled && vars.passwordValue.trim()) {
@@ -315,15 +316,73 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			} | null = null;
 
 			if (vars.expiryChanged) {
-				const expiryResult = await setVideoLinkExpiry({
-					videoId: vars.capId,
-					expiresAt:
-						vars.expiryEnabled && vars.expiryExpiresAt
-							? vars.expiryExpiresAt.toISOString()
-							: null,
-					action: vars.expiryEnabled ? vars.expiryAction : null,
-				});
+				const revertPublicShareIfNeeded = async () => {
+					if (
+						!shareCommitted ||
+						!vars.shareChanged ||
+						!vars.public ||
+						initialPublicState
+					) {
+						return { reverted: false, revertFailed: false };
+					}
+					try {
+						const revertResult = await shareCap({
+							capId: vars.capId,
+							spaceIds: Array.from(initialSelectedSpaces).map((id) =>
+								Space.SpaceId.make(id),
+							),
+							public: initialPublicState,
+							...(vars.linkAccess
+								? {
+										linkAccess: linkOpenToAnyone ? "anyone" : "restricted",
+									}
+								: {}),
+						});
+						return {
+							reverted: revertResult.success,
+							revertFailed: !revertResult.success,
+						};
+					} catch {
+						return { reverted: false, revertFailed: true };
+					}
+				};
+
+				let expiryResult: Awaited<ReturnType<typeof setVideoLinkExpiry>>;
+				try {
+					expiryResult = await setVideoLinkExpiry({
+						videoId: vars.capId,
+						expiresAt:
+							vars.expiryEnabled && vars.expiryExpiresAt
+								? vars.expiryExpiresAt.toISOString()
+								: null,
+						action: vars.expiryEnabled ? vars.expiryAction : null,
+					});
+				} catch (error) {
+					const rollback = await revertPublicShareIfNeeded();
+					if (rollback.revertFailed) {
+						throw new Error(
+							"Failed to save link expiration and could not revert public sharing. Check sharing settings now.",
+						);
+					}
+					if (rollback.reverted) {
+						throw new Error(
+							"Failed to save link expiration. Link sharing was not enabled.",
+						);
+					}
+					throw error;
+				}
 				if (!expiryResult.success) {
+					const rollback = await revertPublicShareIfNeeded();
+					if (rollback.revertFailed) {
+						throw new Error(
+							`${expiryResult.error || "Failed to update link expiration"} Public sharing could not be reverted automatically.`,
+						);
+					}
+					if (rollback.reverted) {
+						throw new Error(
+							`${expiryResult.error || "Failed to update link expiration"} Link sharing was not enabled.`,
+						);
+					}
 					throw new Error(
 						expiryResult.error || "Failed to update link expiration",
 					);
@@ -992,12 +1051,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											disabled={inviteViewer.isPending}
 											onChange={(event) => setViewerEmail(event.target.value)}
 										/>
-										<Button
-											size="md"
-											variant="gray"
-											className="shrink-0"
-											spinner={inviteViewer.isPending}
-											spinnerColor="currentColor"
+										<AppButton
+											variant="secondary"
+											className="h-9 shrink-0"
 											disabled={
 												inviteViewer.isPending ||
 												!viewerEmail.trim() ||
@@ -1005,8 +1061,15 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											}
 											onClick={() => inviteViewer.mutate()}
 										>
+											{inviteViewer.isPending && (
+												<Icon
+													icon={LoaderCircle}
+													size={14}
+													className="animate-spin"
+												/>
+											)}
 											Invite
-										</Button>
+										</AppButton>
 									</div>
 									{publicToggle !== initialPublicState && (
 										<p className="mt-2 text-caption text-fg-2">
@@ -1165,49 +1228,70 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 						>
 							Discard changes?
 						</p>
-						<Button size="md" variant="gray" autoFocus onClick={keepEditing}>
+						<AppButton
+							variant="secondary"
+							className="h-9"
+							autoFocus
+							onClick={keepEditing}
+						>
 							Keep editing
-						</Button>
-						<Button size="md" variant="destructive" onClick={onClose}>
+						</AppButton>
+						<AppButton variant="danger" className="h-9" onClick={onClose}>
 							Discard
-						</Button>
+						</AppButton>
 					</DialogFooter>
 				) : (
 					<DialogFooter className="shrink-0">
 						{accessOnly || activeTab === "Share" ? (
 							<>
-								<Button size="md" variant="gray" onClick={onClose}>
+								<AppButton
+									variant="secondary"
+									className="h-9"
+									onClick={onClose}
+								>
 									Cancel
-								</Button>
-								<Button
+								</AppButton>
+								<AppButton
 									ref={saveButtonRef}
-									spinner={updateSharing.isPending}
-									spinnerColor="currentColor"
-									disabled={!isDirty}
+									disabled={!isDirty || updateSharing.isPending}
 									aria-busy={updateSharing.isPending || undefined}
-									size="md"
 									variant={
 										expiryDirty && expiryEnabled && expiryAction === "delete"
-											? "destructive"
-											: "dark"
+											? "danger"
+											: "primary"
 									}
-									className="aria-busy:pointer-events-none"
+									className="h-9 aria-busy:pointer-events-none"
 									onClick={handleSave}
 								>
+									{updateSharing.isPending && (
+										<Icon
+											icon={LoaderCircle}
+											size={14}
+											className="animate-spin"
+										/>
+									)}
 									{expiryDirty && expiryEnabled && expiryAction === "delete"
 										? "Schedule deletion"
 										: "Save"}
-								</Button>
+								</AppButton>
 							</>
 						) : (
 							<>
-								<Button size="md" variant="gray" onClick={onClose}>
+								<AppButton
+									variant="secondary"
+									className="h-9"
+									onClick={onClose}
+								>
 									Close
-								</Button>
-								<Button size="md" variant="dark" onClick={handleCopyEmbedCode}>
+								</AppButton>
+								<AppButton
+									variant="primary"
+									className="h-9"
+									onClick={handleCopyEmbedCode}
+								>
 									<Icon icon={Copy} size={14} />
 									Copy embed code
-								</Button>
+								</AppButton>
 							</>
 						)}
 					</DialogFooter>

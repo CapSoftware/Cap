@@ -10,7 +10,7 @@ import {
 	Lock,
 	Trash2,
 } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useId, useRef } from "react";
+import { type RefObject, useId } from "react";
 import { Icon } from "@/components/app-ui/icon";
 import {
 	formatExpiryBadge,
@@ -82,11 +82,6 @@ export function LinkExpirySection({
 	sectionRef,
 }: LinkExpirySectionProps) {
 	const id = useId();
-	const actionRefs = useRef(new Map<LinkExpiryAction, HTMLButtonElement>());
-	const availableActions = LINK_EXPIRY_ACTIONS.filter(
-		(candidate) => candidate !== "private" || isPublic,
-	);
-
 	const activeMeta = LINK_EXPIRY_ACTION_META[action];
 	const liveBadge =
 		enabled && expiresAt && !validationError
@@ -104,26 +99,6 @@ export function LinkExpirySection({
 	const minDateTimeLocal = toDateTimeLocalValue(
 		new Date(Date.now() + MIN_LINK_EXPIRY_LEAD_MS),
 	);
-
-	const handleActionGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-		const step =
-			event.key === "ArrowDown" || event.key === "ArrowRight"
-				? 1
-				: event.key === "ArrowUp" || event.key === "ArrowLeft"
-					? -1
-					: 0;
-		if (!step || availableActions.length === 0) return;
-		event.preventDefault();
-		const currentIndex = availableActions.indexOf(action);
-		const safeIndex = currentIndex >= 0 ? currentIndex : 0;
-		const next =
-			availableActions[
-				(safeIndex + step + availableActions.length) % availableActions.length
-			];
-		if (!next) return;
-		onActionChange(next);
-		actionRefs.current.get(next)?.focus();
-	};
 
 	return (
 		<section ref={sectionRef} className="py-5">
@@ -272,11 +247,9 @@ export function LinkExpirySection({
 						>
 							When it expires
 						</span>
-						<div
-							role="radiogroup"
+						<fieldset
 							aria-labelledby={`${id}-then`}
-							onKeyDown={handleActionGroupKeyDown}
-							className="flex flex-col gap-1.5"
+							className="flex flex-col gap-1.5 p-0 m-0 border-0"
 						>
 							{LINK_EXPIRY_ACTIONS.map((candidate) => {
 								const meta = LINK_EXPIRY_ACTION_META[candidate];
@@ -286,33 +259,30 @@ export function LinkExpirySection({
 								const isDanger = Boolean(meta.danger);
 
 								return (
-									// biome-ignore lint/a11y/useSemanticElements: full-card option acting as one radio of the group.
-									<button
+									<label
 										key={candidate}
-										ref={(node) => {
-											if (node) actionRefs.current.set(candidate, node);
-											else actionRefs.current.delete(candidate);
-										}}
-										type="button"
-										role="radio"
-										aria-checked={checked}
-										aria-disabled={disabled || undefined}
-										disabled={disabled}
-										tabIndex={checked ? 0 : -1}
-										onClick={() => {
-											if (!disabled) onActionChange(candidate);
-										}}
 										className={clsx(
-											"flex gap-2.5 items-center px-2.5 py-2 w-full text-left rounded-lg border transition-all duration-150 ease-snap focus-ring",
+											"relative flex gap-2.5 items-center px-2.5 py-2 w-full text-left rounded-lg border transition-all duration-150 ease-snap has-[:focus-visible]:shadow-app-ring",
 											disabled
 												? "border-transparent bg-transparent opacity-50 cursor-not-allowed"
 												: checked
 													? isDanger
-														? "border-app-danger-line bg-app-danger-soft shadow-app-xs"
-														: "border-app-accent/45 bg-app-raised shadow-app-xs"
-													: "border-transparent bg-app-surface/45 hover:bg-app-surface hover:border-app-line",
+														? "border-app-danger-line bg-app-danger-soft shadow-app-xs cursor-pointer"
+														: "border-app-accent/45 bg-app-raised shadow-app-xs cursor-pointer"
+													: "border-transparent bg-app-surface/45 hover:bg-app-surface hover:border-app-line cursor-pointer",
 										)}
 									>
+										<input
+											type="radio"
+											name={`${id}-action`}
+											value={candidate}
+											checked={checked}
+											disabled={disabled}
+											onChange={() => {
+												if (!disabled) onActionChange(candidate);
+											}}
+											className="sr-only"
+										/>
 										<span
 											aria-hidden
 											className={clsx(
@@ -363,10 +333,10 @@ export function LinkExpirySection({
 												<span className="bg-white rounded-full size-1.5" />
 											)}
 										</span>
-									</button>
+									</label>
 								);
 							})}
-						</div>
+						</fieldset>
 					</div>
 
 					{expiresAt && !validationError && (
