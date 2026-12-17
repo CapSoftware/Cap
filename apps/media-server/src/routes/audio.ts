@@ -17,7 +17,7 @@ import {
 	extractAudioStream,
 	getActiveAudioOperationCount as getActiveProcessCount,
 } from "../lib/media-audio";
-import { blockedUrlPayload } from "../lib/url-policy";
+import { blockedUrlPayload } from "../lib/media-request-urls";
 
 const audio = new Hono();
 const MEDIA_ENGINE_ERROR_CODE = ["FF", "MPEG_ERROR"].join("");

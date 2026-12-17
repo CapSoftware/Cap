@@ -4,25 +4,20 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import app from "../../app";
 import { extractAudioStream } from "../../lib/media-audio";
+import { MediaDownloads } from "../../lib/media-downloads";
 import { withMediaTransfers } from "../../lib/media-transfer";
 import { generateThumbnail } from "../../lib/media-video";
 import { verifyRecording } from "../../lib/recording-verification";
 import { ensureTempDir, getTempDir } from "../../lib/temp-files";
 
-const originalEnv = { ...process.env };
+const previousSecret = process.env.MEDIA_SERVER_WEBHOOK_SECRET;
 const servers: ReturnType<typeof Bun.serve>[] = [];
 
 afterEach(() => {
 	for (const server of servers.splice(0)) server.stop(true);
-	for (const key of [
-		"MEDIA_SERVER_WEBHOOK_SECRET",
-		"MEDIA_SERVER_ALLOW_PRIVATE_URLS",
-		"S3_INTERNAL_ENDPOINT",
-		"MEDIA_SERVER_MAX_PLAYLIST_BYTES",
-	]) {
-		if (originalEnv[key] === undefined) delete process.env[key];
-		else process.env[key] = originalEnv[key];
-	}
+	if (previousSecret === undefined)
+		delete process.env.MEDIA_SERVER_WEBHOOK_SECRET;
+	else process.env.MEDIA_SERVER_WEBHOOK_SECRET = previousSecret;
 });
 
 function startServer(
@@ -34,46 +29,56 @@ function startServer(
 }
 
 describe("media request budgets", () => {
-	test.each(["input limit", "transfer budget"])(
-		"bounds ordinary audio staging with the %s and removes partial files",
-		async (limit) => {
-			await ensureTempDir();
-			const before = await readdir(getTempDir());
-			let stagedPath = "";
-			const cancelled = Promise.withResolvers<void>();
-			const server = startServer(async () => {
-				stagedPath =
-					(await readdir(getTempDir())).find(
-						(name) => name.startsWith("audio-input-") && !before.includes(name),
-					) ?? "";
-				return new Response(
+	test("bounds unstated content lengths as bytes arrive", async () => {
+		const server = startServer(
+			() =>
+				new Response(
 					new ReadableStream({
 						start(controller) {
 							controller.enqueue(new Uint8Array(2048));
-						},
-						cancel() {
-							cancelled.resolve();
+							controller.close();
 						},
 					}),
-				);
+				),
+		);
+		await expect(
+			new MediaDownloads(undefined, undefined, 1024).run((downloads) =>
+				downloads.text(server.url.href),
+			),
+		).rejects.toThrow("download byte limit");
+	});
+	test("bounds ordinary audio staging with the transfer budget and removes partial files", async () => {
+		await ensureTempDir();
+		const before = await readdir(getTempDir());
+		let stagedPath = "";
+		const cancelled = Promise.withResolvers<void>();
+		const server = startServer(async () => {
+			stagedPath =
+				(await readdir(getTempDir())).find(
+					(name) => name.startsWith("audio-input-") && !before.includes(name),
+				) ?? "";
+			return new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new Uint8Array(2048));
+					},
+					cancel() {
+						cancelled.resolve();
+					},
+				}),
+			);
+		});
+		const run = () =>
+			extractAudioStream(new URL("audio.mp4", server.url).toString(), {
+				timeoutMs: 1000,
 			});
-			const run = () =>
-				extractAudioStream(new URL("audio.mp4", server.url).toString(), {
-					timeoutMs: 1000,
-				});
-			if (limit === "input limit") {
-				process.env.MEDIA_SERVER_MAX_PLAYLIST_BYTES = "1024";
-				await expect(run()).rejects.toThrow("download byte limit");
-			} else {
-				await expect(withMediaTransfers(1024, run)).rejects.toThrow(
-					"transfer budget",
-				);
-			}
-			expect(stagedPath).not.toBe("");
-			expect(await readdir(getTempDir())).not.toContain(stagedPath);
-			await cancelled.promise;
-		},
-	);
+		await expect(withMediaTransfers(1024, run)).rejects.toThrow(
+			"transfer budget",
+		);
+		expect(stagedPath).not.toBe("");
+		expect(await readdir(getTempDir())).not.toContain(stagedPath);
+		await cancelled.promise;
+	});
 
 	test("applies the thumbnail deadline while downloading", async () => {
 		const timer = spyOn(AbortSignal, "timeout");
@@ -107,7 +112,7 @@ describe("media request budgets", () => {
 
 	test("returns JSON URL_NOT_ALLOWED before an audio stream response is sent", async () => {
 		process.env.MEDIA_SERVER_WEBHOOK_SECRET = "test-secret";
-		process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS = "false";
+
 		let requested = false;
 		const server = startServer(() => {
 			requested = true;
@@ -116,7 +121,7 @@ describe("media request budgets", () => {
 				headers: { location: "http://169.254.169.254/private" },
 			});
 		});
-		process.env.S3_INTERNAL_ENDPOINT = server.url.toString();
+
 		const response = await app.fetch(
 			new Request("http://localhost/audio/convert", {
 				method: "POST",

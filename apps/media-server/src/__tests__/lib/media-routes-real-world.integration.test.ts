@@ -688,10 +688,6 @@ describe("media routes real-world integration tests", () => {
 	}, 30_000);
 
 	test("blocks a private redirect while loading cached verification runs and still completes the recording", async () => {
-		const previousPrivate = process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS;
-		const previousHosts = process.env.MEDIA_SERVER_ALLOWED_HOSTS;
-		process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS = "false";
-		process.env.MEDIA_SERVER_ALLOWED_HOSTS = "127.0.0.1";
 		let targetHits = 0;
 		let firstHits = 0;
 		const target = Bun.serve({
@@ -735,12 +731,6 @@ describe("media routes real-world integration tests", () => {
 			if (jobId) deleteJob(jobId);
 			redirect.stop(true);
 			target.stop(true);
-			if (previousPrivate === undefined)
-				delete process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS;
-			else process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS = previousPrivate;
-			if (previousHosts === undefined)
-				delete process.env.MEDIA_SERVER_ALLOWED_HOSTS;
-			else process.env.MEDIA_SERVER_ALLOWED_HOSTS = previousHosts;
 		}
 	});
 

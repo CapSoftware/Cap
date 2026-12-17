@@ -26,7 +26,6 @@ import {
 	looksLikeTextContainer,
 	MediaInputPolicyError,
 } from "./media-input-policy";
-import { BlockedUrlError } from "./url-policy";
 
 // What the parser reads out of a file. It runs in a probe worker, never in
 // the server process: see media-probe-pool.ts.
@@ -122,7 +121,6 @@ function asUnreadable(
 			error !== null &&
 			sourceReadErrors.has(error)) ||
 		isUnreadableMediaInput(error) ||
-		error instanceof BlockedUrlError ||
 		error instanceof MediaAddressError ||
 		isTimeout(error) ||
 		mediaInputTransportFailed(input)
@@ -169,7 +167,6 @@ async function readHttpHead(
 	} catch (error) {
 		if (
 			error instanceof MediaInputPolicyError ||
-			error instanceof BlockedUrlError ||
 			error instanceof MediaAddressError ||
 			error instanceof MediaInputNotAccessibleError
 		)

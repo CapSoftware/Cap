@@ -1,7 +1,6 @@
 import { mock } from "bun:test";
 import * as dns from "node:dns/promises";
 
-process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS ??= "true";
 process.env.MEDIA_SERVER_INTERNAL_MEDIA_HOSTS ??= "localhost,127.0.0.1";
 
 const FAKE_ADDRESS = "203.0.113.10";

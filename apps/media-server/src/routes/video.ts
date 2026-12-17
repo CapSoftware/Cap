@@ -74,6 +74,7 @@ import {
 	probeVideo,
 	probeVideoFile,
 } from "../lib/media-probe";
+import { blockedUrlPayload } from "../lib/media-request-urls";
 import {
 	fetchMedia,
 	MediaTransferBudgetError,
@@ -140,7 +141,6 @@ import {
 import { getRuntimeReport } from "../lib/runtime-report";
 import type { TempFileHandle } from "../lib/temp-files";
 import { cleanupStaleTempFiles } from "../lib/temp-files";
-import { blockedUrlPayload } from "../lib/url-policy";
 import {
 	getActiveDirectVideoProcessCount,
 	getMaxConcurrentDirectVideoProcesses,

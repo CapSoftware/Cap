@@ -6,13 +6,13 @@ import {
 } from "./container-cpu";
 import { getContainerMemoryMetrics } from "./container-memory";
 import type { HlsLadderResult } from "./hls-ladder-encode";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	INPUT_POLICY_VIOLATION,
 	isInputPolicyViolationMessage,
 } from "./media-input-policy";
 import type { MediaOperationHandle } from "./media-operations";
 import type { TempFileHandle } from "./temp-files";
-import { fetchAllowed } from "./url-policy";
 import { getActiveDirectVideoProcessCount } from "./video-capacity";
 
 export type JobPhase =
@@ -916,7 +916,7 @@ async function deliverWebhook(
 		const startedAt = Date.now();
 		job.webhookLastAttemptAt = startedAt;
 		try {
-			const resp = await fetchAllowed(job.webhookUrl, {
+			const resp = await fetchGuardedMedia(job.webhookUrl, {
 				redirect: "error",
 				method: "POST",
 				headers,

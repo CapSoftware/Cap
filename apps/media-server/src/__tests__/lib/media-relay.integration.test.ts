@@ -130,16 +130,12 @@ describe("relayRemoteInputs", () => {
 		expect((await fetch(url)).status).toBe(404);
 	});
 
-	test("reports a redirect outside the URL allowlist as a refusal", async () => {
-		const savedPrivate = process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS;
-		const savedAllowed = process.env.MEDIA_SERVER_ALLOWED_HOSTS;
-		process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS = "false";
-		process.env.MEDIA_SERVER_ALLOWED_HOSTS = "allowed.example";
+	test("reports a redirect to a private address as a refusal", async () => {
 		const origin = serve(
 			() =>
 				new Response(null, {
 					status: 302,
-					headers: { Location: "https://unlisted.example/video.mp4" },
+					headers: { Location: "http://127.0.0.2/video.mp4" },
 				}),
 		);
 		const relayed = relayRemoteInputs(["ffprobe", `${origin.url}/video.mp4`]);
@@ -149,12 +145,6 @@ describe("relayRemoteInputs", () => {
 			expect(origin.hits).toEqual(["/video.mp4"]);
 		} finally {
 			relayed.release();
-			if (savedPrivate === undefined)
-				delete process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS;
-			else process.env.MEDIA_SERVER_ALLOW_PRIVATE_URLS = savedPrivate;
-			if (savedAllowed === undefined)
-				delete process.env.MEDIA_SERVER_ALLOWED_HOSTS;
-			else process.env.MEDIA_SERVER_ALLOWED_HOSTS = savedAllowed;
 		}
 	});
 });

@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import app from "../../app";
 import * as mediaAudio from "../../lib/media-audio";
-import { BlockedUrlError } from "../../lib/url-policy";
 
 const MEDIA_SERVER_SECRET = "test-secret";
 const AUTH_HEADERS = {
@@ -17,25 +16,29 @@ describe("audio staging failures", () => {
 	test.each(["/audio/extract", "/audio/convert"])(
 		"returns URL_NOT_ALLOWED JSON before streaming from %s",
 		async (path) => {
-			mock.module("../../lib/media-audio", () => ({
-				...mediaAudio,
-				checkHasAudioTrack: async () => true,
-				extractAudioStream: async () => {
-					await Promise.resolve();
-					throw new BlockedUrlError(
-						"http://127.0.0.1/private",
-						"private address",
-					);
+			const server = Bun.serve({
+				port: 0,
+				fetch() {
+					return Response.redirect("http://169.254.169.254/private", 307);
 				},
-			}));
-			const response = await app.fetch(
-				audioPostRequest(path, {
-					videoUrl: "https://example.com/video.mp4",
-					audioUrl: "https://example.com/video.mp4",
-				}),
-			);
-			expect(response.status).toBe(400);
-			expect(await response.json()).toMatchObject({ code: "URL_NOT_ALLOWED" });
+			});
+			try {
+				const url = new URL("input.mp4", server.url).href;
+				const response = await app.fetch(
+					audioPostRequest(
+						path,
+						path === "/audio/extract"
+							? { videoUrl: url, stream: true }
+							: { audioUrl: url },
+					),
+				);
+				expect(response.status).toBe(400);
+				expect(await response.json()).toMatchObject({
+					code: "URL_NOT_ALLOWED",
+				});
+			} finally {
+				server.stop(true);
+			}
 		},
 	);
 });

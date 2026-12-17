@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { logger } from "hono/logger";
 import { hasMediaServerSecret } from "./lib/auth";
 import { beginRequest } from "./lib/lifecycle";
-import { urlPolicyMiddleware } from "./lib/url-policy";
+import { checkMediaRequestUrls } from "./lib/media-request-urls";
 import audio from "./routes/audio";
 import health from "./routes/health";
 import liveTranscribe from "./routes/live-transcribe";
@@ -20,8 +20,8 @@ app.use("*", async (c, next) => {
 		end();
 	}
 });
-app.use("/audio/*", urlPolicyMiddleware);
-app.use("/video/*", urlPolicyMiddleware);
+app.use("/audio/*", checkMediaRequestUrls);
+app.use("/video/*", checkMediaRequestUrls);
 
 app.route("/health", health);
 app.route("/audio", audio);

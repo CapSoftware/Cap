@@ -11,7 +11,6 @@ import {
 
 let directory: string;
 let server: ReturnType<typeof Bun.serve> | undefined;
-const savedEnv = { ...process.env };
 
 beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), "cap-download-policy-"));
@@ -21,13 +20,6 @@ afterEach(async () => {
 	server?.stop(true);
 	server = undefined;
 	await rm(directory, { recursive: true, force: true });
-	for (const key of [
-		"MEDIA_SERVER_MAX_PLAYLIST_RESOURCES",
-		"MEDIA_SERVER_MAX_PLAYLIST_BYTES",
-	]) {
-		if (savedEnv[key] === undefined) delete process.env[key];
-		else process.env[key] = savedEnv[key];
-	}
 });
 
 function serve(
@@ -185,7 +177,6 @@ describe("localized media resources", () => {
 		},
 	);
 	test("bounds resource counts before expanding a huge template", async () => {
-		process.env.MEDIA_SERVER_MAX_PLAYLIST_RESOURCES = "5";
 		const target = serve(
 			`<MPD mediaPresentationDuration="PT100000000S"><Period><AdaptationSet contentType="video"><Representation><SegmentTemplate media="seg-$Number$.m4s" initialization="init.mp4" duration="1"/></Representation></AdaptationSet></Period></MPD>`,
 		);

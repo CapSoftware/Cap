@@ -1,13 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { fetchGuardedMedia } from "./media-address-guard";
 import { DOWNLOAD_TIMEOUT_MS } from "./media-common";
 import { consumeMediaTransferBytes } from "./media-transfer";
-import { fetchAllowed } from "./url-policy";
-
-function positiveLimit(name: string, fallback: number): number {
-	const value = Number(process.env[name]);
-	return Number.isSafeInteger(value) && value > 0 ? value : fallback;
-}
 
 export class MediaDownloads {
 	private readonly controller = new AbortController();
@@ -18,21 +13,15 @@ export class MediaDownloads {
 	private active = 0;
 	private resources = 0;
 	private bytes = 0;
-	readonly maxResources = positiveLimit(
-		"MEDIA_SERVER_MAX_PLAYLIST_RESOURCES",
-		20_000,
-	);
-	private readonly maxBytes = positiveLimit(
-		"MEDIA_SERVER_MAX_PLAYLIST_BYTES",
-		32 * 1024 ** 3,
-	);
+	readonly maxResources: number = 20_000;
 
 	constructor(
 		signal?: AbortSignal,
 		private readonly fetcher: (
 			url: string,
 			init?: RequestInit,
-		) => Promise<Response> = fetchAllowed,
+		) => Promise<Response> = fetchGuardedMedia,
+		private readonly maxBytes = 32 * 1024 ** 3,
 	) {
 		this.signal = AbortSignal.any([
 			this.controller.signal,

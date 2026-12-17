@@ -1,6 +1,5 @@
 import { lookup } from "node:dns/promises";
 import { MediaInputPolicyError } from "./media-input-policy";
-import { assertUrlAllowed, getUrlPolicy, isUrlTrusted } from "./url-policy";
 
 const mediaFetch: typeof fetch = globalThis.fetch.bind(globalThis);
 
@@ -269,21 +268,11 @@ async function checkMediaUrl(
 		}
 	}
 	const privateHosts = privateMediaHosts(policy);
-	const urlPolicy = getUrlPolicy();
-	const namedPrivate = privateHosts.has("*") || privateHosts.has(host);
 	if (
 		addressClass === "public" ||
 		(addressClass === "private" &&
-			(namedPrivate ||
-				(policy.privateHosts === undefined && isUrlTrusted(url, urlPolicy))))
+			(privateHosts.has("*") || privateHosts.has(host)))
 	) {
-		await assertUrlAllowed(
-			url.href,
-			addressClass === "private" && namedPrivate
-				? { ...urlPolicy, allowedHosts: [...urlPolicy.allowedHosts, host] }
-				: urlPolicy,
-			async () => addresses ?? [host],
-		);
 		return { url, addresses };
 	}
 	throw new MediaAddressError(
@@ -300,6 +289,25 @@ export async function assertMediaUrlAllowed(
 	await checkMediaUrl(value, policy);
 }
 
+function canRetryConnection(
+	error: unknown,
+	body: RequestInit["body"],
+): boolean {
+	const repeatable =
+		body == null ||
+		typeof body === "string" ||
+		body instanceof Blob ||
+		body instanceof ArrayBuffer ||
+		ArrayBuffer.isView(body) ||
+		body instanceof URLSearchParams ||
+		body instanceof FormData;
+	if (!repeatable || !error || typeof error !== "object" || !("code" in error))
+		return false;
+	// These connect failures precede request transmission. Resets and timeouts
+	// can occur after a write, so they must never replay a callback or upload.
+	return error.code === "ConnectionRefused" || error.code === "ECONNREFUSED";
+}
+
 // A request to a name is sent to one of the addresses that were checked,
 // with the name kept for the Host header and the certificate. Left to resolve
 // the name again, the connection could go somewhere the check never saw.
@@ -308,7 +316,12 @@ async function fetchChecked(
 	init: Parameters<typeof fetch>[1],
 	fetchImpl: typeof fetch,
 ): Promise<Response> {
-	if (addresses === null) return fetchImpl(url, init);
+	init?.signal?.throwIfAborted();
+	const direct = { ...init, proxy: false as const };
+	if (addresses === null) return fetchImpl(url, direct);
+	const readOnly = ["GET", "HEAD"].includes(
+		(init?.method ?? "GET").toUpperCase(),
+	);
 	const given = init?.headers;
 	let headers: NonNullable<typeof given>;
 	if (given instanceof Headers || Array.isArray(given)) {
@@ -318,9 +331,8 @@ async function fetchChecked(
 		headers = { ...given, Host: url.host };
 	}
 	const pinnedInit = {
-		...init,
+		...direct,
 		headers,
-		proxy: false,
 		...(url.protocol === "https:" && {
 			tls: { serverName: normalizeHost(url.hostname) },
 		}),
@@ -334,14 +346,26 @@ async function fetchChecked(
 		const target = new URL(url);
 		target.hostname = address.includes(":") ? `[${address}]` : address;
 		try {
-			const response = await fetchImpl(target, pinnedInit);
+			const response = await fetchImpl(
+				target,
+				init?.body instanceof Blob
+					? {
+							...pinnedInit,
+							body: init.body.slice(0, init.body.size, init.body.type),
+						}
+					: pinnedInit,
+			);
 			Object.defineProperty(response, "url", {
 				value: url.href,
 				configurable: true,
 			});
 			return response;
 		} catch (error) {
-			if (init?.signal?.aborted) throw error;
+			if (
+				init?.signal?.aborted ||
+				(!readOnly && !canRetryConnection(error, init?.body))
+			)
+				throw error;
 			lastError = error;
 		}
 	}
@@ -356,7 +380,7 @@ export async function fetchCheckedMediaUrl(
 ): Promise<Response> {
 	return fetchChecked(
 		await untilAborted(checkMediaUrl(value, policy), init?.signal),
-		init,
+		{ ...init, redirect: init?.redirect === "error" ? "error" : "manual" },
 		policy.fetchImpl ?? mediaFetch,
 	);
 }
@@ -379,6 +403,12 @@ function untilAborted<T>(
 			.then(resolve, reject)
 			.finally(() => signal.removeEventListener("abort", onAbort));
 	});
+}
+
+export class MediaRedirectError extends MediaInputPolicyError {}
+
+export function fetchGuardedMedia(url: string, init?: RequestInit) {
+	return createGuardedMediaFetch(url, { fetchImpl: fetch })(url, init);
 }
 
 // A remote input is only ever given by the web app, but what it leads to is
@@ -417,7 +447,7 @@ export function createGuardedMediaFetch(
 				);
 			} catch (error) {
 				if (!(error instanceof MediaAddressError) || !elsewhere) throw error;
-				throw new MediaInputPolicyError(
+				throw new MediaRedirectError(
 					"the media location redirected to an address that is not allowed",
 				);
 			}
@@ -427,11 +457,34 @@ export function createGuardedMediaFetch(
 				policy.fetchImpl ?? mediaFetch,
 			);
 			const location = response.headers.get("location");
-			if (response.status < 300 || response.status >= 400 || !location) {
+			if (
+				![301, 302, 303, 307, 308].includes(response.status) ||
+				init?.redirect === "manual"
+			) {
 				return response;
 			}
+			if (
+				init?.redirect === "error" ||
+				!["GET", "HEAD"].includes((init?.method ?? "GET").toUpperCase())
+			) {
+				await response.body?.cancel().catch(() => {});
+				throw new TypeError("Redirects are not allowed for this request");
+			}
+			if (!location) return response;
 			await response.body?.cancel().catch(() => {});
-			url = new URL(location, url);
+			const next = new URL(location, url);
+			if (next.origin !== url.origin && init?.headers) {
+				const headers = new Headers(init.headers);
+				for (const key of [
+					"authorization",
+					"cookie",
+					"x-media-server-secret",
+					"host",
+				])
+					headers.delete(key);
+				init = { ...init, headers };
+			}
+			url = next;
 		}
 		throw new Error("Media input redirected too many times");
 	};

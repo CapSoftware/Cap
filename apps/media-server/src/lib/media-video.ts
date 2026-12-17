@@ -21,6 +21,7 @@ import {
 } from "./hdr";
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	capOutputSeconds,
 	createGuardedMediaFetch,
@@ -74,7 +75,6 @@ import {
 	getTempDir,
 	type TempFileHandle,
 } from "./temp-files";
-import { fetchAllowed } from "./url-policy";
 
 const PROCESS_TIMEOUT_PER_SECOND_MS = 20_000;
 const MAX_PROCESS_TIMEOUT_MS = 2 * 60 * 60 * 1000;
@@ -3229,7 +3229,7 @@ async function uploadWithRetry(
 			};
 			if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
 
-			response = await fetchAllowed(presignedUrl, {
+			response = await fetchGuardedMedia(presignedUrl, {
 				method: "PUT",
 				headers,
 				body: bodyFactory(),
@@ -3336,7 +3336,7 @@ async function postMultipartJson<TBody extends Record<string, unknown>>(
 		headers["x-media-server-secret"] = webhookSecret;
 	}
 
-	return await fetchAllowed(url, {
+	return await fetchGuardedMedia(url, {
 		method: "POST",
 		redirect: "error",
 		headers,
@@ -3394,7 +3394,7 @@ async function uploadMultipartPart(
 		abortSignal?.throwIfAborted();
 		let response: Response;
 		try {
-			response = await fetchAllowed(url, {
+			response = await fetchGuardedMedia(url, {
 				method: "PUT",
 				headers: {
 					"Content-Length": contentLength.toString(),

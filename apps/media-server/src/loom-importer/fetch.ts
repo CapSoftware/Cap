@@ -1,5 +1,5 @@
 import { open, rename, rm } from "node:fs/promises";
-import { fetchAllowed } from "../lib/url-policy";
+import { fetchGuardedMedia } from "../lib/media-address-guard";
 
 export class LoomSourceRejectedError extends Error {}
 
@@ -79,9 +79,9 @@ export function createAllowedFetch(allowedHosts: string[]): typeof fetch {
 					: input;
 		assertAllowedSourceUrl(url, allowedHosts);
 		if (!(input instanceof Request))
-			return fetchAllowed(url, { ...init, redirect: "error" });
+			return fetchGuardedMedia(url, { ...init, redirect: "error" });
 		const request = new Request(input, init);
-		return fetchAllowed(url, {
+		return fetchGuardedMedia(url, {
 			method: request.method,
 			headers: request.headers,
 			body: request.body,

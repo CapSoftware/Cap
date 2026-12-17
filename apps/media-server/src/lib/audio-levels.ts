@@ -2,6 +2,7 @@ import { file } from "bun";
 import { z } from "zod";
 import { createAudioQualityCandidate } from "./audio-quality";
 import { canAcceptNewVideoProcess } from "./job-manager";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	canAcceptNewAudioOperation,
 	withMediaOperation,
@@ -9,7 +10,6 @@ import {
 import { withMediaTransfers } from "./media-transfer";
 import { uploadFileToStorage } from "./media-video";
 import { verifyRemoteRecordingBytes } from "./recording-verification";
-import { fetchAllowed } from "./url-policy";
 import { tryAcquireDirectVideoProcessSlot } from "./video-capacity";
 
 const preparedSchema = z.object({
@@ -75,7 +75,7 @@ export async function enhanceLocalRecording(input: {
 				AbortSignal.timeout(120_000),
 			]);
 			const callback = async (body: Record<string, unknown>) => {
-				const response = await fetchAllowed(webhookUrl, {
+				const response = await fetchGuardedMedia(webhookUrl, {
 					redirect: "error",
 					method: "POST",
 					headers: {
