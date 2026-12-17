@@ -1710,8 +1710,11 @@ impl LibraryWindow {
                     return;
                 }
                 let active = crate::session::RecordingSession::active_project_dir_in(cx);
+                let importing =
+                    matches!(&key, items::ItemKey::Path(path) if this.imports.contains_key(path));
                 let entries = actions::entries(&target, active.as_deref())
                     .into_iter()
+                    .filter(|entry| !(importing && entry.action == Some(actions::Action::Edit)))
                     .map(|entry| Entry {
                         label: entry.label,
                         action: entry.action.map(Pick::Item),
@@ -1778,12 +1781,6 @@ impl LibraryWindow {
         match pick {
             Pick::Item(action) => {
                 if let Some(target) = target {
-                    if action == actions::Action::Edit
-                        && let actions::Target::Recording { item, .. } = &target
-                        && self.imports.contains_key(&item.path)
-                    {
-                        return;
-                    }
                     self.run_action(action, target, window, cx);
                 }
             }
@@ -5559,6 +5556,14 @@ mod import_progress_tests {
         let before = running(&[]);
         let after = running(&[("/r/a.cap", ImportStage::Converting, "Converting 10%")]);
         assert!(imports_need_rescan(&before, &after));
+    }
+
+    #[test]
+    fn an_import_that_fails_while_probing_or_finalizing_rescans() {
+        let probing = running(&[("/r/a.cap", ImportStage::Probing, "Analyzing")]);
+        let finalizing = running(&[("/r/a.cap", ImportStage::Finalizing, "Metadata")]);
+        assert!(imports_need_rescan(&probing, &running(&[])));
+        assert!(imports_need_rescan(&finalizing, &running(&[])));
     }
 
     #[test]
