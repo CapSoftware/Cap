@@ -646,9 +646,16 @@ async fn finalize_studio(
         let preparing = claim_progress
             .as_ref()
             .and_then(|progress| progress.claim_preparing(&completed));
+        let remux_progress = claim_progress
+            .as_ref()
+            .map(StudioFinalizationPublisher::progress_callback);
         let result = match preparing {
-            Some(job) => RecoveryManager::remux_stopped_with_preparing(&completed, job),
-            None => RecoveryManager::remux_if_needed(&project_path),
+            Some(job) => RecoveryManager::remux_stopped_with_preparing_and_progress(
+                &completed,
+                job,
+                remux_progress,
+            ),
+            None => RecoveryManager::remux_if_needed_with_progress(&project_path, remux_progress),
         };
         result.map_err(anyhow::Error::from)?;
         let camera_picture =
@@ -883,6 +890,7 @@ fn finish_studio_in_background(
 async fn finish_late_studio_stop(
     finishing: studio_recording::StudioFinishing,
     capture_target: ScreenCaptureTarget,
+    progress: Option<StudioFinalizationPublisher>,
     camera_snapshot: Option<StudioCameraSnapshot>,
     in_progress: Arc<crate::library::RecordingInProgress>,
 ) -> (bool, anyhow::Result<PathBuf>) {
@@ -899,7 +907,7 @@ async fn finish_late_studio_stop(
                     outcome.result.map_err(anyhow::Error::msg),
                 )
             },
-            |completed| finalize_studio(completed, capture_target, None, camera_snapshot),
+            |completed| finalize_studio(completed, capture_target, progress, camera_snapshot),
         )
         .await
     });
@@ -964,6 +972,7 @@ struct StudioFinalizationState {
     capture_stopped: bool,
     preparing_decided: bool,
     preparing: Option<PreparingStudioObserver>,
+    finalization_progress: Option<cap_recording::recovery::FinalizationProgress>,
     result: Option<Result<(), String>>,
 }
 
@@ -981,6 +990,7 @@ pub(crate) struct StudioFinalizationPublisher {
 struct StudioFinalizationTarget {
     project_path: PathBuf,
     generation: u64,
+    allow_preparing: bool,
 }
 
 impl StudioFinalization {
@@ -992,6 +1002,21 @@ impl StudioFinalization {
         project_path: PathBuf,
         generation: u64,
     ) -> (StudioFinalizationPublisher, Self) {
+        Self::channel_with_preparing(project_path, generation, true)
+    }
+
+    pub(crate) fn progress_only(
+        project_path: PathBuf,
+        generation: u64,
+    ) -> (StudioFinalizationPublisher, Self) {
+        Self::channel_with_preparing(project_path, generation, false)
+    }
+
+    fn channel_with_preparing(
+        project_path: PathBuf,
+        generation: u64,
+        allow_preparing: bool,
+    ) -> (StudioFinalizationPublisher, Self) {
         let (state, receiver) = tokio::sync::watch::channel(StudioFinalizationState::default());
         (
             StudioFinalizationPublisher {
@@ -999,6 +1024,7 @@ impl StudioFinalization {
                 target: Arc::new(StudioFinalizationTarget {
                     project_path,
                     generation,
+                    allow_preparing,
                 }),
             },
             Self { state: receiver },
@@ -1075,6 +1101,29 @@ impl StudioFinalization {
         }
     }
 
+    pub(crate) async fn wait_for_progress_change(
+        &self,
+        previous: Option<cap_recording::recovery::FinalizationProgress>,
+    ) -> Option<cap_recording::recovery::FinalizationProgress> {
+        let mut state = self.state.clone();
+        loop {
+            {
+                let current = state.borrow_and_update();
+                if let Some(progress) = current.finalization_progress
+                    && previous.is_none_or(|prev| prev.percent() != progress.percent())
+                {
+                    return Some(progress);
+                }
+                if current.result.is_some() {
+                    return None;
+                }
+            }
+            if state.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
+
     pub(crate) async fn wait(&self) -> Result<(), String> {
         let mut state = self.state.clone();
         loop {
@@ -1102,6 +1151,23 @@ impl StudioFinalizationPublisher {
         self.claim_preparing_with(completed, PreparingStudioJob::claim)
     }
 
+    pub(crate) fn progress_callback(
+        &self,
+    ) -> cap_recording::recovery::FinalizationProgressCallback {
+        let state = self.state.clone();
+        Arc::new(move |progress| {
+            state.send_if_modified(|current| {
+                let changed = current
+                    .finalization_progress
+                    .is_none_or(|prev| prev.percent() != progress.percent());
+                if changed {
+                    current.finalization_progress = Some(progress);
+                }
+                changed
+            });
+        })
+    }
+
     fn claim_preparing_with(
         &self,
         completed: &studio_recording::CompletedRecording,
@@ -1116,7 +1182,8 @@ impl StudioFinalizationPublisher {
                 return false;
             }
             state.preparing_decided = true;
-            if completed.project_path == self.target.project_path
+            if self.target.allow_preparing
+                && completed.project_path == self.target.project_path
                 && let Some((claimed, observer)) = claim(completed, self.target.generation)
             {
                 state.preparing = Some(observer);
@@ -1495,6 +1562,7 @@ impl ActiveRecording {
                 let result = finish_late_studio_stop(
                     finishing,
                     capture_target,
+                    progress.clone(),
                     camera_snapshot,
                     in_progress,
                 )

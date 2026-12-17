@@ -8770,6 +8770,7 @@ fn start_preparing_editor(
     let resolution = editor_window::preview_resolution(
         crate::store::GeneralSettings::load().editor_preview_quality,
     );
+    let progress_finalization = finalization.clone();
     let (consumer, joined, frames) = crate::editor_preparing::spawn(
         finalization,
         resolution,
@@ -8787,6 +8788,45 @@ fn start_preparing_editor(
             window.refresh();
         })
         .ok();
+    cx.spawn({
+        let path = path.clone();
+        async move |cx| {
+            let mut previous = None;
+            loop {
+                let watcher = progress_finalization.clone();
+                let next = cx
+                    .update(|cx| {
+                        gpui_tokio::Tokio::spawn(cx, async move {
+                            watcher.wait_for_progress_change(previous).await
+                        })
+                    })
+                    .await;
+                let Ok(Some(progress)) = next else {
+                    return;
+                };
+                previous = Some(progress);
+                let current_window = cx.update(|cx| {
+                    cx.global::<AppWindows>()
+                        .editors
+                        .iter()
+                        .any(|(key, current)| {
+                            key == &path && current.window_id() == handle.window_id()
+                        })
+                });
+                if !current_window
+                    || handle
+                        .update(cx, |view, window, cx| {
+                            view.set_finalization_progress(Some(progress), cx);
+                            window.refresh();
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .detach();
     cx.spawn({
         let path = path.clone();
         async move |cx| {

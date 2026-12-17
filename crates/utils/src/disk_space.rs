@@ -10,6 +10,7 @@ pub const RECORDING_DISK_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinalizationKind {
     Studio,
+    StudioRecovery,
     Instant,
 }
 
@@ -47,19 +48,35 @@ impl RecordingStorage {
     }
 }
 
-// Saving can write up to three recording-sized files beside the recording: a
-// staged copy, the joined output and, after a failed seek check, a repaired
-// output. A Studio save on APFS clones the staged copy for free.
-fn finalization_copies(kind: FinalizationKind, clones_files: bool) -> u64 {
-    if kind == FinalizationKind::Studio && clones_files {
-        2
-    } else {
-        3
+// Clean Studio finalization reads source fragments directly without a staging
+// copy (and APFS clones any fallback copy for free), so it writes at most two
+// recording-sized outputs. Non-APFS fallback paths that still copy staged
+// inputs can temporarily hold three copies.
+fn finalization_copies(kind: FinalizationKind, avoids_copy_overhead: bool) -> u64 {
+    match kind {
+        FinalizationKind::Studio | FinalizationKind::StudioRecovery if avoids_copy_overhead => 2,
+        FinalizationKind::Studio | FinalizationKind::StudioRecovery | FinalizationKind::Instant => {
+            3
+        }
     }
 }
 
-fn volume_clones_files(path: &Path, kind: FinalizationKind) -> bool {
-    kind == FinalizationKind::Studio && volume_is_apfs(path)
+fn is_pending_m4s_tmp(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("segment_") && name.ends_with(".m4s.tmp"))
+}
+
+fn pending_m4s_tmp_index(name: &std::ffi::OsStr) -> Option<u64> {
+    name.to_str()?
+        .strip_prefix("segment_")?
+        .strip_suffix(".m4s.tmp")?
+        .parse::<u64>()
+        .ok()
+}
+
+fn is_respawn_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("respawn-"))
 }
 
 #[cfg(target_os = "macos")]
@@ -84,23 +101,43 @@ fn volume_is_apfs(_path: &Path) -> bool {
 }
 
 pub fn recording_storage(path: &Path, kind: FinalizationKind) -> io::Result<RecordingStorage> {
+    recording_storage_with_cloning(path, kind, volume_is_apfs(path))
+}
+
+fn recording_storage_with_cloning(
+    path: &Path,
+    kind: FinalizationKind,
+    clones_files: bool,
+) -> io::Result<RecordingStorage> {
     let mut pending = vec![path.to_path_buf()];
     let mut recording_bytes = 0u64;
+    let mut has_copy_fallback = false;
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
             if file_type.is_dir() {
+                if is_respawn_dir(&entry.file_name()) {
+                    has_copy_fallback = true;
+                }
                 pending.push(entry.path());
             } else if file_type.is_file() {
+                if is_pending_m4s_tmp(&entry.file_name()) {
+                    has_copy_fallback = true;
+                }
                 recording_bytes = recording_bytes.saturating_add(entry.metadata()?.len());
             }
         }
     }
+    let avoids_copy_overhead = match kind {
+        FinalizationKind::Studio => clones_files || !has_copy_fallback,
+        FinalizationKind::StudioRecovery => clones_files,
+        FinalizationKind::Instant => false,
+    };
     Ok(RecordingStorage {
         available_bytes: free_bytes_for_path(path)?,
         recording_bytes,
-        finalization_copies: finalization_copies(kind, volume_clones_files(path, kind)),
+        finalization_copies: finalization_copies(kind, avoids_copy_overhead),
     })
 }
 
@@ -126,14 +163,29 @@ impl RecordingStorageMonitor {
     }
 
     pub fn sample(&mut self, path: &Path) -> io::Result<RecordingStorage> {
+        let clones = *self
+            .clones_files
+            .get_or_insert_with(|| volume_is_apfs(path));
+        self.sample_with_cloning(path, clones)
+    }
+
+    fn sample_with_cloning(
+        &mut self,
+        path: &Path,
+        clones_files: bool,
+    ) -> io::Result<RecordingStorage> {
         const MAX_CACHED_DIRECTORIES: usize = 256;
         let mut pending = vec![path.to_path_buf()];
         let mut recording_bytes = 0u64;
+        let mut has_copy_fallback = false;
         while let Some(directory) = pending.pop() {
             let cached = self.fragments.get(&directory).copied().unwrap_or_default();
             let mut new_fragment_bytes = 0u64;
             let mut newest_fragment = None;
             let mut other_bytes = 0u64;
+            let mut pending_tmp_count = 0usize;
+            let mut min_pending_tmp_index = None;
+            let mut has_unindexed_pending_tmp = false;
             for entry in std::fs::read_dir(&directory)? {
                 let entry = entry?;
                 let file_type = match entry.file_type() {
@@ -142,6 +194,9 @@ impl RecordingStorageMonitor {
                     Err(error) => return Err(error),
                 };
                 if file_type.is_dir() {
+                    if is_respawn_dir(&entry.file_name()) {
+                        has_copy_fallback = true;
+                    }
                     pending.push(entry.path());
                 } else if file_type.is_file() {
                     let name = entry.file_name();
@@ -165,6 +220,18 @@ impl RecordingStorageMonitor {
                             newest_fragment = Some((index, bytes));
                         }
                     } else {
+                        if is_pending_m4s_tmp(&name) {
+                            pending_tmp_count += 1;
+                            match pending_m4s_tmp_index(&name) {
+                                Some(index) => {
+                                    min_pending_tmp_index = Some(
+                                        min_pending_tmp_index
+                                            .map_or(index, |current: u64| current.min(index)),
+                                    );
+                                }
+                                None => has_unindexed_pending_tmp = true,
+                            }
+                        }
                         match entry.metadata() {
                             Ok(metadata) => {
                                 other_bytes = other_bytes.saturating_add(metadata.len());
@@ -174,6 +241,17 @@ impl RecordingStorageMonitor {
                         }
                     }
                 }
+            }
+            let highest_completed = newest_fragment
+                .map(|(index, _)| index)
+                .or(cached.last_index);
+            if pending_tmp_count > 1
+                || has_unindexed_pending_tmp
+                || min_pending_tmp_index
+                    .zip(highest_completed)
+                    .is_some_and(|(pending_idx, completed_idx)| pending_idx <= completed_idx)
+            {
+                has_copy_fallback = true;
             }
             recording_bytes = recording_bytes
                 .saturating_add(cached.bytes)
@@ -196,14 +274,15 @@ impl RecordingStorageMonitor {
                 );
             }
         }
-        let kind = self.kind;
-        let clones_files = *self
-            .clones_files
-            .get_or_insert_with(|| volume_clones_files(path, kind));
+        let avoids_copy_overhead = match self.kind {
+            FinalizationKind::Studio => clones_files || !has_copy_fallback,
+            FinalizationKind::StudioRecovery => clones_files,
+            FinalizationKind::Instant => false,
+        };
         Ok(RecordingStorage {
             available_bytes: free_bytes_for_path(path)?,
             recording_bytes,
-            finalization_copies: finalization_copies(self.kind, clones_files),
+            finalization_copies: finalization_copies(self.kind, avoids_copy_overhead),
         })
     }
 }
@@ -412,47 +491,117 @@ mod tests {
     }
 
     #[test]
-    fn only_a_studio_save_on_a_cloning_volume_reserves_two_copies() {
-        for (kind, clones_files, copies) in [
+    fn studio_saves_reserve_two_copies_when_direct_or_cloning_and_three_on_copied_fallback() {
+        for (kind, avoids_copy_overhead, copies) in [
             (FinalizationKind::Studio, true, 2),
             (FinalizationKind::Studio, false, 3),
+            (FinalizationKind::StudioRecovery, true, 2),
+            (FinalizationKind::StudioRecovery, false, 3),
             (FinalizationKind::Instant, true, 3),
             (FinalizationKind::Instant, false, 3),
         ] {
-            assert_eq!(finalization_copies(kind, clones_files), copies);
+            assert_eq!(finalization_copies(kind, avoids_copy_overhead), copies);
         }
         let directory = tempfile::tempdir().unwrap();
-        assert!(!volume_clones_files(
-            directory.path(),
-            FinalizationKind::Instant
-        ));
-        if cfg!(not(target_os = "macos")) {
-            assert!(!volume_clones_files(
-                directory.path(),
-                FinalizationKind::Studio
-            ));
-        }
+        let display = directory.path().join("content/segments/segment-0/display");
+        std::fs::create_dir_all(&display).unwrap();
+        std::fs::write(display.join("segment_000.m4s"), [0; 64]).unwrap();
+
         for kind in [FinalizationKind::Studio, FinalizationKind::Instant] {
             assert_eq!(
                 recording_storage(directory.path(), kind)
                     .unwrap()
                     .finalization_copies,
-                finalization_copies(kind, volume_clones_files(directory.path(), kind))
+                finalization_copies(kind, true)
             );
             assert_eq!(
                 RecordingStorageMonitor::new(kind)
                     .sample(directory.path())
                     .unwrap()
                     .finalization_copies,
-                finalization_copies(kind, volume_clones_files(directory.path(), kind))
+                finalization_copies(kind, true)
             );
         }
-    }
+        assert_eq!(
+            recording_storage_with_cloning(
+                directory.path(),
+                FinalizationKind::StudioRecovery,
+                false,
+            )
+            .unwrap()
+            .finalization_copies,
+            3
+        );
+        assert_eq!(
+            recording_storage_with_cloning(
+                directory.path(),
+                FinalizationKind::StudioRecovery,
+                true,
+            )
+            .unwrap()
+            .finalization_copies,
+            2
+        );
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_system_volume_clones_files() {
-        assert!(volume_is_apfs(Path::new("/")));
+        std::fs::write(display.join("segment_001.m4s.tmp"), [0; 32]).unwrap();
+        assert_eq!(
+            recording_storage_with_cloning(directory.path(), FinalizationKind::Studio, false)
+                .unwrap()
+                .finalization_copies,
+            3
+        );
+        assert_eq!(
+            recording_storage_with_cloning(directory.path(), FinalizationKind::Studio, true)
+                .unwrap()
+                .finalization_copies,
+            2
+        );
+        assert_eq!(
+            RecordingStorageMonitor::new(FinalizationKind::Studio)
+                .sample_with_cloning(directory.path(), false)
+                .unwrap()
+                .finalization_copies,
+            2
+        );
+
+        std::fs::write(display.join("segment_000.m4s.tmp"), [0; 32]).unwrap();
+        assert_eq!(
+            RecordingStorageMonitor::new(FinalizationKind::Studio)
+                .sample_with_cloning(directory.path(), false)
+                .unwrap()
+                .finalization_copies,
+            3
+        );
+        std::fs::remove_file(display.join("segment_000.m4s.tmp")).unwrap();
+        std::fs::remove_file(display.join("segment_001.m4s.tmp")).unwrap();
+
+        std::fs::create_dir_all(display.join("respawn-1")).unwrap();
+        assert_eq!(
+            recording_storage_with_cloning(directory.path(), FinalizationKind::Studio, false)
+                .unwrap()
+                .finalization_copies,
+            3
+        );
+        assert_eq!(
+            recording_storage_with_cloning(directory.path(), FinalizationKind::Studio, true)
+                .unwrap()
+                .finalization_copies,
+            2
+        );
+        assert_eq!(
+            RecordingStorageMonitor::new(FinalizationKind::Studio)
+                .sample_with_cloning(directory.path(), false)
+                .unwrap()
+                .finalization_copies,
+            3
+        );
+        assert_eq!(
+            RecordingStorageMonitor::new(FinalizationKind::Studio)
+                .sample_with_cloning(directory.path(), true)
+                .unwrap()
+                .finalization_copies,
+            2
+        );
     }
 
     #[test]

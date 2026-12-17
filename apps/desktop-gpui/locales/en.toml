@@ -1326,6 +1326,7 @@ personal = "Personal"
 cancel = "Cancel recording"
 paused_notice = "Recording paused. Cap will hide before resuming."
 resume = "Resume"
+saving = { text = "Saving... {percent}%", context = "{percent} is a whole number." }
 starting = "Starting..."
 starts_in = { text = "Recording starts in {remaining}", context = "{remaining} is a number of seconds." }
 stop = "Stop recording"

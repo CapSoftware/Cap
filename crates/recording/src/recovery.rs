@@ -8,7 +8,8 @@ use cap_enc_ffmpeg::RelocatableSource;
 use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
-    concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
+    concatenate_m4s_segments_with_init_and_progress,
+    concatenate_m4s_segments_with_init_validated_with_progress, concatenate_video_fragments,
     concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
     merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
     remux_file,
@@ -30,6 +31,7 @@ mod preparing_observer;
 mod preparing_projection;
 mod recording_lock;
 mod retirement;
+mod source_state;
 #[cfg(any(windows, test))]
 mod windows_links;
 
@@ -118,6 +120,83 @@ macro_rules! finalization_info {
     ($($arg:tt)*) => {
         tracing::info!(target: "cap_recording::recording_finalization", $($arg)*)
     };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinalizationProgress {
+    pub completed_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl FinalizationProgress {
+    pub fn fraction(self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.completed_bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    pub fn percent(self) -> u8 {
+        ((self.fraction() * 100.0).round() as u32).min(100) as u8
+    }
+}
+
+pub type FinalizationProgressCallback = Arc<dyn Fn(FinalizationProgress) + Send + Sync>;
+
+struct FinalizationProgressTracker {
+    total_bytes: u64,
+    completed_base: std::sync::atomic::AtomicU64,
+    callback: FinalizationProgressCallback,
+}
+
+impl FinalizationProgressTracker {
+    fn new(total_bytes: u64, callback: FinalizationProgressCallback) -> Arc<Self> {
+        callback(FinalizationProgress {
+            completed_bytes: 0,
+            total_bytes,
+        });
+        Arc::new(Self {
+            total_bytes,
+            completed_base: std::sync::atomic::AtomicU64::new(0),
+            callback,
+        })
+    }
+
+    fn track_callback(self: &Arc<Self>, track_bytes: u64) -> cap_enc_ffmpeg::ProgressCallback {
+        let tracker = Arc::clone(self);
+        let base = self
+            .completed_base
+            .load(std::sync::atomic::Ordering::Relaxed);
+        Arc::new(move |read_bytes, _| {
+            let completed = base
+                .saturating_add(read_bytes.min(track_bytes))
+                .min(tracker.total_bytes);
+            (tracker.callback)(FinalizationProgress {
+                completed_bytes: completed,
+                total_bytes: tracker.total_bytes,
+            });
+        })
+    }
+
+    fn complete_track(&self, track_bytes: u64) {
+        let updated = self
+            .completed_base
+            .fetch_add(track_bytes, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(track_bytes)
+            .min(self.total_bytes);
+        (self.callback)(FinalizationProgress {
+            completed_bytes: updated,
+            total_bytes: self.total_bytes,
+        });
+    }
+
+    fn finish(&self) {
+        (self.callback)(FinalizationProgress {
+            completed_bytes: self.total_bytes,
+            total_bytes: self.total_bytes,
+        });
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -380,7 +459,15 @@ impl RecoveryManager {
 
     pub fn remux_stopped_with_preparing(
         completed: &CompletedRecording,
+        job: PreparingStudioJob,
+    ) -> Result<bool, RecoveryError> {
+        Self::remux_stopped_with_preparing_and_progress(completed, job, None)
+    }
+
+    pub fn remux_stopped_with_preparing_and_progress(
+        completed: &CompletedRecording,
         mut job: PreparingStudioJob,
+        progress: Option<FinalizationProgressCallback>,
     ) -> Result<bool, RecoveryError> {
         let matches = job.claimed().is_some_and(|claim| {
             claim.metadata().project_path == completed.project_path
@@ -393,9 +480,9 @@ impl RecoveryManager {
             job.unavailable(
                 "The completed recording no longer matches its stopped snapshot".into(),
             );
-            return Self::remux_if_needed(&completed.project_path);
+            return Self::remux_if_needed_with_progress(&completed.project_path, progress);
         }
-        Self::remux_with_preparing(&completed.project_path, Some(job))
+        Self::remux_with_preparing(&completed.project_path, Some(job), progress)
     }
 
     pub fn audio_only_needs_recovery(project: &Path, meta: &RecordingMeta) -> bool {
@@ -464,12 +551,20 @@ impl RecoveryManager {
     }
 
     pub fn remux_if_needed(project_path: &Path) -> Result<bool, RecoveryError> {
-        Self::remux_with_preparing(project_path, None)
+        Self::remux_if_needed_with_progress(project_path, None)
+    }
+
+    pub fn remux_if_needed_with_progress(
+        project_path: &Path,
+        progress: Option<FinalizationProgressCallback>,
+    ) -> Result<bool, RecoveryError> {
+        Self::remux_with_preparing(project_path, None, progress)
     }
 
     fn remux_with_preparing(
         project_path: &Path,
         preparing: Option<PreparingStudioJob>,
+        progress: Option<FinalizationProgressCallback>,
     ) -> Result<bool, RecoveryError> {
         if !project_path.is_dir() {
             return Ok(false);
@@ -519,7 +614,7 @@ impl RecoveryManager {
                 .is_ok_and(|tracks| tracks.is_empty());
         let preparing_identity = preparing.as_ref().map(|job| job.identity().clone());
         let published_workspace = std::cell::RefCell::new(None);
-        Self::finalize_with_publication(
+        Self::finalize_with_options(
             &incomplete,
             RecoveryPurpose::Finalize,
             copy_recovery_input_with_durability,
@@ -531,6 +626,8 @@ impl RecoveryManager {
             },
             RecoveryLock::acquire,
             preparing,
+            true,
+            progress,
         )?;
         let unread = keeps_no_omitted_track
             && !preparing_identity.is_some_and(|identity| identity.publication_succeeded());
@@ -1077,12 +1174,12 @@ impl RecoveryManager {
                     .filter_map(|f| {
                         let path_str = f.get("path").and_then(|p| p.as_str())?;
                         let path = recovery_child_path(dir, path_str)?;
-                        if !path.exists() {
+                        let metadata = std::fs::symlink_metadata(&path).ok()?;
+                        if !metadata.is_file() {
                             return None;
                         }
 
                         if let Some(expected_size) = expected_file_size(f)
-                            && let Ok(metadata) = std::fs::metadata(&path)
                             && metadata.len() != expected_size
                         {
                             warn!(
@@ -1097,7 +1194,7 @@ impl RecoveryManager {
                         if path
                             .extension()
                             .is_some_and(|extension| extension.eq_ignore_ascii_case("m4s"))
-                            && !Self::is_m4s_complete(&path)
+                            && (metadata.len() < 100 || !tail_is_complete(&path).unwrap_or(false))
                         {
                             warn!("Fragment {} has an incomplete M4S tail", path.display());
                             return None;
@@ -1147,15 +1244,17 @@ impl RecoveryManager {
                         .filter_map(|entry| entry.get("path").and_then(|path| path.as_str()))
                         .filter_map(|path| recovery_child_path(dir, path))
                         .collect();
-                    result.extend(Self::probe_m4s_fragments_with_init(dir).into_iter().filter(
-                        |path| {
-                            !listed.contains(path)
-                                && Self::m4s_fragment_index(path).is_some()
-                                && path
-                                    .symlink_metadata()
-                                    .is_ok_and(|metadata| metadata.is_file())
-                        },
-                    ));
+                    if let Ok(read_dir) = std::fs::read_dir(dir) {
+                        result.extend(
+                            read_dir
+                                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                                .filter(|path| {
+                                    !listed.contains(path)
+                                        && Self::m4s_fragment_index(path).is_some()
+                                        && Self::is_m4s_complete(path)
+                                }),
+                        );
+                    }
                     result.sort_by(|a, b| {
                         Self::m4s_fragment_index(a)
                             .cmp(&Self::m4s_fragment_index(b))
@@ -1650,10 +1749,60 @@ impl RecoveryManager {
         }
     }
 
+    fn estimate_m4s_manifest_duration(dir: &Path, fragments: &[PathBuf]) -> Option<Duration> {
+        let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+        let manifest: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        if let Some(duration) = manifest
+            .get("total_duration")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|secs| *secs > 0.0)
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        {
+            return Some(duration);
+        }
+        let entries = manifest
+            .get("segments")
+            .or_else(|| manifest.get("fragments"))
+            .and_then(serde_json::Value::as_array)?;
+        let wanted: std::collections::HashSet<_> = fragments
+            .iter()
+            .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+            .collect();
+        let sum: f64 = entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| wanted.contains(name))
+            })
+            .filter_map(|entry| entry.get("duration").and_then(serde_json::Value::as_f64))
+            .filter(|secs| secs.is_finite() && *secs > 0.0)
+            .sum();
+        (sum > 0.0)
+            .then(|| Duration::try_from_secs_f64(sum).ok())
+            .flatten()
+    }
+
     fn estimate_fragments_duration(fragments: &[PathBuf]) -> Option<Duration> {
         let mut total = Duration::ZERO;
+        let mut m4s_dirs_checked: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
 
         for fragment in fragments {
+            if fragment
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("m4s"))
+                && let Some(dir) = fragment.parent()
+                && dir.join("init.mp4").is_file()
+            {
+                if m4s_dirs_checked.insert(dir.to_path_buf())
+                    && let Some(duration) = Self::estimate_m4s_manifest_duration(dir, fragments)
+                {
+                    total = total.saturating_add(duration);
+                }
+                continue;
+            }
             let prefix_duration = fragment
                 .extension()
                 .is_some_and(|extension| extension == "tmp")
@@ -1664,7 +1813,7 @@ impl RecoveryManager {
                 })
                 .flatten();
             if let Some(duration) = prefix_duration.or_else(|| get_media_duration(fragment)) {
-                total += duration;
+                total = total.saturating_add(duration);
             }
         }
 
@@ -1721,7 +1870,7 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         job: PreparingStudioJob,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_publication(
+        Self::finalize_with_options(
             recording,
             RecoveryPurpose::Finalize,
             copy_recovery_input_with_durability,
@@ -1729,6 +1878,8 @@ impl RecoveryManager {
             publish_recovery,
             RecoveryLock::acquire,
             Some(job),
+            true,
+            None,
         )
     }
 
@@ -1736,13 +1887,15 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         source: &RelocatableSource,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_publication(
+        Self::finalize_with_options(
             recording,
             RecoveryPurpose::Finalize,
             copy_recovery_input_with_durability,
             |_, _| Ok(()),
             |project, workspace| publish_recovery_with_source(project, workspace, source),
             RecoveryLock::acquire_for_preparing_preview,
+            None,
+            true,
             None,
         )
     }
@@ -1751,21 +1904,27 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_operations(
+        Self::finalize_with_options(
             recording,
             purpose,
             copy_recovery_input_with_durability,
             |_, _| Ok(()),
+            publish_recovery,
+            RecoveryLock::acquire,
+            None,
+            true,
+            None,
         )
     }
 
+    #[cfg(test)]
     fn finalize_with_operations(
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
         copy_input: impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
         before_source_check: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
     ) -> Result<RecoveredRecording, RecoveryError> {
-        Self::finalize_with_publication(
+        Self::finalize_with_options(
             recording,
             purpose,
             copy_input,
@@ -1773,10 +1932,290 @@ impl RecoveryManager {
             publish_recovery,
             RecoveryLock::acquire,
             None,
+            false,
+            None,
         )
     }
 
+    #[cfg(test)]
     fn finalize_with_publication(
+        recording: &IncompleteRecording,
+        purpose: RecoveryPurpose,
+        copy_input: impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
+        before_source_check: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
+        publish: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
+        acquire: impl FnOnce(&Path) -> Result<RecoveryLock, RecoveryError>,
+        preparing: Option<PreparingStudioJob>,
+    ) -> Result<RecoveredRecording, RecoveryError> {
+        Self::finalize_with_options(
+            recording,
+            purpose,
+            copy_input,
+            before_source_check,
+            publish,
+            acquire,
+            preparing,
+            true,
+            None,
+        )
+    }
+
+    fn direct_staging_skipped_dirs(
+        project: &Path,
+        recording: &IncompleteRecording,
+        before_state: &source_state::SourceState,
+        current: &RecordingMeta,
+        purpose: RecoveryPurpose,
+        video_validation: VideoValidation,
+    ) -> Result<Option<std::collections::HashSet<PathBuf>>, RecoveryError> {
+        if video_validation != VideoValidation::Bounded
+            || purpose.stands_in_for_missing_picture(recording)
+            || before_state.has_pending_tmp_fragments()
+            || !legacy_omitted_tracks(current, project)?.is_empty()
+            || recording.recoverable_segments.is_empty()
+        {
+            return Ok(None);
+        }
+
+        let mut skipped = std::collections::HashSet::new();
+        let mut expected_segments = std::collections::HashSet::new();
+        for segment in &recording.recoverable_segments {
+            if segment.has_sound_without_picture() {
+                return Ok(None);
+            }
+            let segment_rel = PathBuf::from(format!("content/segments/segment-{}", segment.index));
+            expected_segments.insert(segment_rel.clone());
+
+            for (track, init, fragments) in [
+                (
+                    "display",
+                    segment.display_init_segment.as_deref(),
+                    Some(segment.display_fragments.as_slice()),
+                ),
+                (
+                    "camera",
+                    segment.camera_init_segment.as_deref(),
+                    segment.camera_fragments.as_deref(),
+                ),
+            ] {
+                let (Some(init), Some(fragments)) = (init, fragments) else {
+                    continue;
+                };
+                if fragments.is_empty() {
+                    return Ok(None);
+                }
+                let track_rel = segment_rel.join(track);
+                let Ok(init_rel) = init.strip_prefix(project) else {
+                    return Ok(None);
+                };
+                if init_rel.parent() != Some(track_rel.as_path())
+                    || !before_state.contains_key(init_rel)
+                {
+                    return Ok(None);
+                }
+                let mut listed_m4s = std::collections::HashSet::with_capacity(fragments.len());
+                for fragment in fragments {
+                    if fragment.extension().is_some_and(|ext| ext == "tmp") {
+                        return Ok(None);
+                    }
+                    let Ok(rel) = fragment.strip_prefix(project) else {
+                        return Ok(None);
+                    };
+                    if rel.parent() != Some(track_rel.as_path()) || !before_state.contains_key(rel)
+                    {
+                        return Ok(None);
+                    }
+                    listed_m4s.insert(rel);
+                }
+                for disk_file in before_state.media_files_directly_in(&track_rel) {
+                    if disk_file
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("m4s"))
+                        && !listed_m4s.contains(disk_file)
+                    {
+                        return Ok(None);
+                    }
+                }
+                skipped.insert(track_rel);
+            }
+        }
+
+        if skipped.is_empty() {
+            return Ok(None);
+        }
+
+        let segments_dir = project.join("content/segments");
+        if let Ok(entries) = std::fs::read_dir(&segments_dir) {
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    let rel = PathBuf::from("content/segments").join(entry.file_name());
+                    if !expected_segments.contains(&rel) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+
+        Ok(Some(skipped))
+    }
+
+    fn rebase_direct_staged_recording(
+        project: &Path,
+        staged: &Path,
+        recording: &IncompleteRecording,
+        staged_meta: RecordingMeta,
+        skipped_dirs: &std::collections::HashSet<PathBuf>,
+    ) -> Result<IncompleteRecording, RecoveryError> {
+        let rebase = |path: &Path| -> Result<PathBuf, RecoveryError> {
+            let relative = path
+                .strip_prefix(project)
+                .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+            Ok(staged.join(relative))
+        };
+        let rebase_vec = |paths: &[PathBuf]| -> Result<Vec<PathBuf>, RecoveryError> {
+            paths.iter().map(|path| rebase(path)).collect()
+        };
+
+        let mut recoverable_segments = Vec::with_capacity(recording.recoverable_segments.len());
+        for segment in &recording.recoverable_segments {
+            let display_rel = PathBuf::from(format!(
+                "content/segments/segment-{}/display",
+                segment.index
+            ));
+            let camera_rel =
+                PathBuf::from(format!("content/segments/segment-{}/camera", segment.index));
+
+            let (display_fragments, display_init_segment) = if skipped_dirs.contains(&display_rel) {
+                (
+                    segment.display_fragments.clone(),
+                    segment.display_init_segment.clone(),
+                )
+            } else {
+                (
+                    rebase_vec(&segment.display_fragments)?,
+                    segment
+                        .display_init_segment
+                        .as_deref()
+                        .map(rebase)
+                        .transpose()?,
+                )
+            };
+
+            let (camera_fragments, camera_init_segment) = if skipped_dirs.contains(&camera_rel) {
+                (
+                    segment.camera_fragments.clone(),
+                    segment.camera_init_segment.clone(),
+                )
+            } else {
+                (
+                    segment
+                        .camera_fragments
+                        .as_deref()
+                        .map(rebase_vec)
+                        .transpose()?,
+                    segment
+                        .camera_init_segment
+                        .as_deref()
+                        .map(rebase)
+                        .transpose()?,
+                )
+            };
+
+            let mic_fragments = segment
+                .mic_fragments
+                .as_deref()
+                .map(rebase_vec)
+                .transpose()?;
+            let system_audio_fragments = segment
+                .system_audio_fragments
+                .as_deref()
+                .map(rebase_vec)
+                .transpose()?;
+            let cursor_path = segment.cursor_path.as_deref().map(rebase).transpose()?;
+
+            recoverable_segments.push(RecoverableSegment {
+                index: segment.index,
+                display_fragments,
+                display_init_segment,
+                camera_fragments,
+                camera_init_segment,
+                mic_fragments,
+                system_audio_fragments,
+                cursor_path,
+            });
+        }
+
+        Ok(IncompleteRecording {
+            project_path: staged.to_path_buf(),
+            meta: staged_meta,
+            recoverable_segments,
+            estimated_duration: recording.estimated_duration,
+        })
+    }
+
+    fn sum_track_bytes(
+        init: Option<&Path>,
+        fragments: &[PathBuf],
+        source_root: Option<&Path>,
+        source_state: Option<&source_state::SourceState>,
+    ) -> u64 {
+        init.into_iter()
+            .chain(fragments.iter().map(PathBuf::as_path))
+            .map(|path| {
+                source_root
+                    .zip(source_state)
+                    .and_then(|(root, state)| {
+                        path.strip_prefix(root)
+                            .ok()
+                            .and_then(|rel| state.file_size(rel))
+                    })
+                    .unwrap_or_else(|| {
+                        std::fs::symlink_metadata(path).map_or(0, |metadata| metadata.len())
+                    })
+            })
+            .sum()
+    }
+
+    fn total_video_bytes(
+        recording: &IncompleteRecording,
+        direct_source_project: Option<&Path>,
+        source_state: Option<&source_state::SourceState>,
+    ) -> u64 {
+        let mut total = 0u64;
+        for segment in &recording.recoverable_segments {
+            let source_segment = direct_source_project
+                .unwrap_or(&recording.project_path)
+                .join(format!("content/segments/segment-{}", segment.index));
+            let display_dir = source_segment.join("display");
+            total = total.saturating_add(Self::sum_track_bytes(
+                segment.display_init_segment.as_deref(),
+                &segment.display_fragments,
+                direct_source_project,
+                source_state,
+            ));
+            for (_, init, fragments) in Self::collect_respawn_groups(&display_dir, None, false) {
+                total = total.saturating_add(Self::sum_track_bytes(
+                    Some(init.as_path()),
+                    &fragments,
+                    direct_source_project,
+                    source_state,
+                ));
+            }
+            if let Some(camera_fragments) = &segment.camera_fragments {
+                total = total.saturating_add(Self::sum_track_bytes(
+                    segment.camera_init_segment.as_deref(),
+                    camera_fragments,
+                    direct_source_project,
+                    source_state,
+                ));
+            }
+        }
+        total
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_with_options(
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
         mut copy_input: impl FnMut(&Path, &Path, RecoveryCopyDurability) -> Result<(), RecoveryError>,
@@ -1784,6 +2223,8 @@ impl RecoveryManager {
         publish: impl FnOnce(&Path, &Path) -> Result<(), RecoveryError>,
         acquire: impl FnOnce(&Path) -> Result<RecoveryLock, RecoveryError>,
         preparing: Option<PreparingStudioJob>,
+        allow_direct_staging: bool,
+        progress: Option<FinalizationProgressCallback>,
     ) -> Result<RecoveredRecording, RecoveryError> {
         let started = Instant::now();
         #[cfg(windows)]
@@ -1801,11 +2242,6 @@ impl RecoveryManager {
             RetiredDiagnostics::retire(project)?
         };
         let mut preparing = preparing;
-        let before = recovery_snapshot(project)?;
-        debug!(
-            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-            "Studio finalization source snapshot ready"
-        );
         let current = RecordingMeta::load_for_project(project)
             .map_err(|error| RecoveryError::Validation(error.to_string()))?;
         if serde_json::to_value(&current)? != serde_json::to_value(&recording.meta)? {
@@ -1819,6 +2255,34 @@ impl RecoveryManager {
             VideoValidation::Full => RecoveryCopyDurability::Durable,
             VideoValidation::Bounded => RecoveryCopyDurability::Deferred,
         };
+
+        let (direct_source_state, skipped_fragment_dirs, full_before_snapshot) =
+            if allow_direct_staging && video_validation == VideoValidation::Bounded {
+                let state = source_state::SourceState::capture(project)?;
+                debug!(
+                    elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "Studio finalization fast source state ready"
+                );
+                match Self::direct_staging_skipped_dirs(
+                    project,
+                    recording,
+                    &state,
+                    &current,
+                    purpose,
+                    video_validation,
+                )? {
+                    Some(skipped) => (Some(state), Some(skipped), None),
+                    None => (None, None, Some(recovery_snapshot(project)?)),
+                }
+            } else {
+                let before = recovery_snapshot(project)?;
+                debug!(
+                    elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "Studio finalization source snapshot ready"
+                );
+                (None, None, Some(before))
+            };
+
         Self::require_recoverable_tracks_for(recording, purpose)?;
         let preparing_source = prepare_studio_source(recording, preparing.as_mut(), &lock);
         let workspace = project.join(format!(".recovery-{}", uuid::Uuid::new_v4()));
@@ -1826,67 +2290,168 @@ impl RecoveryManager {
         let staged = workspace.join("staged");
         create_private_recovery_dir(&staged)?;
         let prepared = (|| {
-            let copying = Instant::now();
-            for name in RECOVERY_INPUTS {
-                let source = project.join(name);
-                if source.try_exists()? {
-                    copy_input(&source, &staged.join(name), staging_durability)?;
-                }
-            }
-            debug!(
-                elapsed_ms = copying.elapsed().as_secs_f64() * 1000.0,
-                "Studio finalization staging copy ready"
-            );
-            let checking = Instant::now();
-            // Clean finalization mutates only staged bytes and rechecks originals before publication.
-            if recovery_snapshot(&staged)? != before
-                || (video_validation == VideoValidation::Full
-                    && recovery_snapshot(project)? != before)
-            {
-                return Err(RecoveryError::Validation(
-                    "Recording changed while copying".into(),
-                ));
-            }
-            debug!(
-                elapsed_ms = checking.elapsed().as_secs_f64() * 1000.0,
-                "Studio finalization staging snapshot ready"
-            );
-            let staged_meta = RecordingMeta::load_for_project(&staged)
-                .map_err(|error| RecoveryError::Validation(error.to_string()))?;
-            for (index, track) in legacy_omitted_tracks(&staged_meta, &staged)? {
-                let segment = staged.join(format!("content/segments/segment-{index}"));
-                for suffix in ["", ".mp4", ".m4a", ".ogg", ".mp3"] {
-                    let path = segment.join(format!("{track}{suffix}"));
-                    let metadata = match path.symlink_metadata() {
-                        Ok(metadata) => metadata,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(error) => return Err(error.into()),
-                    };
-                    reject_recovery_link(&metadata)?;
-                    if metadata.is_dir() {
-                        std::fs::remove_dir_all(&path)?;
-                    } else {
-                        std::fs::remove_file(&path)?;
-                    }
-                }
-            }
-            validate_recovery_manifests(&staged.join("content"), true)?;
-            let segments = staged.join("content/segments");
-            for entry in std::fs::read_dir(segments)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    for track in ["display", "camera"] {
-                        let directory = entry.path().join(track);
-                        Self::rescue_pending_tmp_fragments(&directory, None, true);
-                        for (_, respawn) in Self::respawn_directories(&directory) {
-                            Self::rescue_pending_tmp_fragments(&respawn, None, true);
+            let (mut staged_recording, mut stand_ins, direct_source_project) =
+                if let (Some(before_state), Some(skipped_dirs)) =
+                    (direct_source_state.as_ref(), skipped_fragment_dirs.as_ref())
+                {
+                    let copying = Instant::now();
+                    for name in RECOVERY_INPUTS {
+                        let source = project.join(name);
+                        if source.try_exists()? {
+                            copy_recovery_input_skipping(
+                                &source,
+                                &staged.join(name),
+                                Path::new(name),
+                                staging_durability,
+                                skipped_dirs,
+                            )?;
                         }
                     }
-                }
-            }
-            let analyzing = Instant::now();
-            let mut staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
-                .ok_or(RecoveryError::NoRecoverableSegments)?;
+                    debug!(
+                        elapsed_ms = copying.elapsed().as_secs_f64() * 1000.0,
+                        skipped_fragment_dirs = skipped_dirs.len(),
+                        "Studio finalization zero-copy staging ready"
+                    );
+                    validate_recovery_manifests(&project.join("content"), false)?;
+                    let staged_meta = RecordingMeta::load_for_project(&staged)
+                        .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+                    let staged_recording = Self::rebase_direct_staged_recording(
+                        project,
+                        &staged,
+                        recording,
+                        staged_meta,
+                        skipped_dirs,
+                    )?;
+                    Self::require_recoverable_tracks_for(&staged_recording, purpose)?;
+                    Self::require_local_fragments(
+                        &staged_recording,
+                        Some((project, before_state)),
+                    )?;
+                    (staged_recording, Vec::new(), Some(project.as_path()))
+                } else {
+                    let before = full_before_snapshot
+                        .as_ref()
+                        .expect("full snapshot present for copy staging");
+                    let copying = Instant::now();
+                    for name in RECOVERY_INPUTS {
+                        let source = project.join(name);
+                        if source.try_exists()? {
+                            copy_input(&source, &staged.join(name), staging_durability)?;
+                        }
+                    }
+                    debug!(
+                        elapsed_ms = copying.elapsed().as_secs_f64() * 1000.0,
+                        "Studio finalization staging copy ready"
+                    );
+                    let checking = Instant::now();
+                    // Clean finalization mutates only staged bytes and rechecks originals before publication.
+                    if recovery_snapshot(&staged)? != *before
+                        || (video_validation == VideoValidation::Full
+                            && recovery_snapshot(project)? != *before)
+                    {
+                        return Err(RecoveryError::Validation(
+                            "Recording changed while copying".into(),
+                        ));
+                    }
+                    debug!(
+                        elapsed_ms = checking.elapsed().as_secs_f64() * 1000.0,
+                        "Studio finalization staging snapshot ready"
+                    );
+                    let staged_meta = RecordingMeta::load_for_project(&staged)
+                        .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+                    for (index, track) in legacy_omitted_tracks(&staged_meta, &staged)? {
+                        let segment = staged.join(format!("content/segments/segment-{index}"));
+                        for suffix in ["", ".mp4", ".m4a", ".ogg", ".mp3"] {
+                            let path = segment.join(format!("{track}{suffix}"));
+                            let metadata = match path.symlink_metadata() {
+                                Ok(metadata) => metadata,
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    continue;
+                                }
+                                Err(error) => return Err(error.into()),
+                            };
+                            reject_recovery_link(&metadata)?;
+                            if metadata.is_dir() {
+                                std::fs::remove_dir_all(&path)?;
+                            } else {
+                                std::fs::remove_file(&path)?;
+                            }
+                        }
+                    }
+                    validate_recovery_manifests(&staged.join("content"), true)?;
+                    let segments = staged.join("content/segments");
+                    for entry in std::fs::read_dir(segments)? {
+                        let entry = entry?;
+                        if entry.file_type()?.is_dir() {
+                            for track in ["display", "camera"] {
+                                let directory = entry.path().join(track);
+                                Self::rescue_pending_tmp_fragments(&directory, None, true);
+                                for (_, respawn) in Self::respawn_directories(&directory) {
+                                    Self::rescue_pending_tmp_fragments(&respawn, None, true);
+                                }
+                            }
+                        }
+                    }
+                    let analyzing = Instant::now();
+                    let mut staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
+                        .ok_or(RecoveryError::NoRecoverableSegments)?;
+                    let mut restore_segment = |index: u32| -> Result<(), RecoveryError> {
+                        let segment = format!("content/segments/segment-{index}");
+                        std::fs::remove_dir_all(staged.join(&segment))?;
+                        copy_input(
+                            &project.join(&segment),
+                            &staged.join(&segment),
+                            staging_durability,
+                        )
+                    };
+                    let stand_ins = if purpose.stands_in_for_missing_picture(&staged_recording) {
+                        Self::stand_in_for_missing_pictures(
+                            &mut staged_recording,
+                            video_validation,
+                            &mut restore_segment,
+                        )?
+                    } else {
+                        staged_recording
+                            .recoverable_segments
+                            .retain(|segment| !segment.has_sound_without_picture());
+                        Vec::new()
+                    };
+                    if staged_recording.recoverable_segments.iter().any(|segment| {
+                        segment
+                            .display_fragments
+                            .iter()
+                            .chain(segment.camera_fragments.iter().flatten())
+                            .any(|path| {
+                                path.extension().is_some_and(|extension| extension == "tmp")
+                            })
+                    }) {
+                        return Err(RecoveryError::Validation(
+                            "Failed to stage a complete fragment prefix".into(),
+                        ));
+                    }
+                    debug!(
+                        elapsed_ms = analyzing.elapsed().as_secs_f64() * 1000.0,
+                        "Studio finalization staged analysis ready"
+                    );
+                    Self::require_recoverable_tracks_for(&staged_recording, purpose)?;
+                    Self::require_local_fragments(&staged_recording, None)?;
+                    (staged_recording, stand_ins, None)
+                };
+
+            let validating = Instant::now();
+            Self::validate_staged_inputs(&staged_recording, video_validation, &stand_ins)?;
+            debug!(
+                elapsed_ms = validating.elapsed().as_secs_f64() * 1000.0,
+                "Studio finalization staged inputs validated"
+            );
+            let progress_tracker = progress.and_then(|callback| {
+                let total = Self::total_video_bytes(
+                    &staged_recording,
+                    direct_source_project,
+                    direct_source_state.as_ref(),
+                );
+                (total > 0).then(|| FinalizationProgressTracker::new(total, callback))
+            });
             let mut restore_segment = |index: u32| -> Result<(), RecoveryError> {
                 let segment = format!("content/segments/segment-{index}");
                 std::fs::remove_dir_all(staged.join(&segment))?;
@@ -1896,41 +2461,6 @@ impl RecoveryManager {
                     staging_durability,
                 )
             };
-            let mut stand_ins = if purpose.stands_in_for_missing_picture(&staged_recording) {
-                Self::stand_in_for_missing_pictures(
-                    &mut staged_recording,
-                    video_validation,
-                    &mut restore_segment,
-                )?
-            } else {
-                staged_recording
-                    .recoverable_segments
-                    .retain(|segment| !segment.has_sound_without_picture());
-                Vec::new()
-            };
-            if staged_recording.recoverable_segments.iter().any(|segment| {
-                segment
-                    .display_fragments
-                    .iter()
-                    .chain(segment.camera_fragments.iter().flatten())
-                    .any(|path| path.extension().is_some_and(|extension| extension == "tmp"))
-            }) {
-                return Err(RecoveryError::Validation(
-                    "Failed to stage a complete fragment prefix".into(),
-                ));
-            }
-            debug!(
-                elapsed_ms = analyzing.elapsed().as_secs_f64() * 1000.0,
-                "Studio finalization staged analysis ready"
-            );
-            Self::require_recoverable_tracks_for(&staged_recording, purpose)?;
-            Self::require_local_fragments(&staged_recording)?;
-            let validating = Instant::now();
-            Self::validate_staged_inputs(&staged_recording, video_validation, &stand_ins)?;
-            debug!(
-                elapsed_ms = validating.elapsed().as_secs_f64() * 1000.0,
-                "Studio finalization staged inputs validated"
-            );
             let remuxing = Instant::now();
             let recovered = Self::finalize_staged(
                 &mut staged_recording,
@@ -1938,7 +2468,13 @@ impl RecoveryManager {
                 video_validation,
                 &mut stand_ins,
                 &mut restore_segment,
+                direct_source_project,
+                direct_source_state.as_ref(),
+                progress_tracker.as_ref(),
             )?;
+            if let Some(tracker) = &progress_tracker {
+                tracker.finish();
+            }
             debug!(
                 elapsed_ms = remuxing.elapsed().as_secs_f64() * 1000.0,
                 "Studio finalization media ready"
@@ -1965,7 +2501,15 @@ impl RecoveryManager {
                 Self::require_no_track_failure(project)?;
             }
             let rechecking = Instant::now();
-            if recovery_snapshot(project)? != before {
+            let source_changed = if let Some(before_state) = &direct_source_state {
+                source_state::SourceState::capture(project)? != *before_state
+            } else {
+                recovery_snapshot(project)?
+                    != *full_before_snapshot
+                        .as_ref()
+                        .expect("full snapshot present for copy staging")
+            };
+            if source_changed {
                 return Err(RecoveryError::Validation(
                     "Recording changed before publication".into(),
                 ));
@@ -2076,17 +2620,35 @@ impl RecoveryManager {
                 video_validation,
             )?;
         }
-        let audio = segment
-            .mic_fragments
-            .iter()
-            .flatten()
-            .chain(segment.system_audio_fragments.iter().flatten())
-            .collect::<Vec<_>>();
+        let segment_dir = project.join(format!("content/segments/segment-{}", segment.index));
+        let mut audio = Vec::new();
+        for (stem, fragments) in [
+            ("audio-input", segment.mic_fragments.as_deref()),
+            ("system_audio", segment.system_audio_fragments.as_deref()),
+        ] {
+            let Some(fragments) = fragments else {
+                continue;
+            };
+            let untouched_single_ogg = video_validation == VideoValidation::Bounded
+                && fragments.len() == 1
+                && fragments[0] == segment_dir.join(format!("{stem}.ogg"));
+            if !untouched_single_ogg {
+                audio.extend(fragments.iter());
+            }
+        }
         validate_recovered_audio_in_order(&audio)
     }
 
-    fn require_local_fragments(recording: &IncompleteRecording) -> Result<(), RecoveryError> {
-        let content = recording.project_path.join("content").canonicalize()?;
+    fn require_local_fragments(
+        recording: &IncompleteRecording,
+        direct_source: Option<(&Path, &source_state::SourceState)>,
+    ) -> Result<(), RecoveryError> {
+        let mut allowed_roots = vec![recording.project_path.join("content").canonicalize()?];
+        if let Some((source_project, _)) = direct_source {
+            allowed_roots.push(source_project.join("content").canonicalize()?);
+        }
+        let mut canonical_parents: std::collections::HashMap<PathBuf, PathBuf> =
+            std::collections::HashMap::new();
         for segment in &recording.recoverable_segments {
             for path in segment
                 .display_fragments
@@ -2097,10 +2659,57 @@ impl RecoveryManager {
                 .chain(segment.mic_fragments.iter().flatten())
                 .chain(segment.system_audio_fragments.iter().flatten())
             {
-                if !path.canonicalize()?.starts_with(&content) {
+                let Some(parent) = path.parent() else {
                     return Err(RecoveryError::Validation(
                         "Fragment escapes recording content".into(),
                     ));
+                };
+                let Some(file_name) = path.file_name() else {
+                    return Err(RecoveryError::Validation(
+                        "Fragment escapes recording content".into(),
+                    ));
+                };
+                if Path::new(file_name).components().count() != 1
+                    || !matches!(
+                        Path::new(file_name).components().next(),
+                        Some(std::path::Component::Normal(_))
+                    )
+                {
+                    return Err(RecoveryError::Validation(
+                        "Fragment escapes recording content".into(),
+                    ));
+                }
+                let canonical_parent = match canonical_parents.get(parent) {
+                    Some(canonical) => canonical,
+                    None => {
+                        let canonical = parent.canonicalize()?;
+                        canonical_parents.insert(parent.to_path_buf(), canonical);
+                        canonical_parents
+                            .get(parent)
+                            .expect("inserted canonical parent")
+                    }
+                };
+                if !allowed_roots
+                    .iter()
+                    .any(|root| canonical_parent.starts_with(root))
+                {
+                    return Err(RecoveryError::Validation(
+                        "Fragment escapes recording content".into(),
+                    ));
+                }
+                let verified_in_source = direct_source.is_some_and(|(source_project, state)| {
+                    path.strip_prefix(source_project)
+                        .ok()
+                        .is_some_and(|relative| state.contains_key(relative))
+                });
+                if !verified_in_source {
+                    let metadata = path.symlink_metadata()?;
+                    reject_recovery_link(&metadata)?;
+                    if !metadata.is_file() {
+                        return Err(RecoveryError::Validation(
+                            "Fragment escapes recording content".into(),
+                        ));
+                    }
                 }
             }
         }
@@ -2246,10 +2855,19 @@ impl RecoveryManager {
         segment: &RecoverableSegment,
         segment_dir: &Path,
         video_validation: VideoValidation,
+        direct_source_project: Option<&Path>,
+        source_state: Option<&source_state::SourceState>,
+        progress: Option<&Arc<FinalizationProgressTracker>>,
     ) -> Result<(), RecoveryError> {
         let video_started = Instant::now();
         let display_output = segment_dir.join("display.mp4");
-        let display_dir = segment_dir.join("display");
+        let staged_display_dir = segment_dir.join("display");
+        let source_display_dir = direct_source_project
+            .unwrap_or(&recording.project_path)
+            .join(format!(
+                "content/segments/segment-{}/display",
+                segment.index
+            ));
 
         if segment.display_fragments.len() == 1 && segment.display_init_segment.is_none() {
             let source = &segment.display_fragments[0];
@@ -2258,31 +2876,53 @@ impl RecoveryManager {
                 std::fs::rename(source, &display_output)?;
             }
             Self::validate_required_video(&display_output, "display", video_validation)?;
-            if display_dir.exists()
-                && let Err(e) = std::fs::remove_dir_all(&display_dir)
+            if staged_display_dir.exists()
+                && let Err(e) = std::fs::remove_dir_all(&staged_display_dir)
             {
-                debug!("Failed to clean up display dir {:?}: {e}", display_dir);
+                debug!(
+                    "Failed to clean up display dir {:?}: {e}",
+                    staged_display_dir
+                );
             }
         } else if !segment.display_fragments.is_empty() {
-            let finalize_result = if display_dir.exists() {
+            let has_respawns = source_display_dir.is_dir()
+                && !Self::respawn_directories(&source_display_dir).is_empty();
+            let finalize_result = if has_respawns {
                 Self::finalize_to_progressive_mp4_with_validation(
-                    &display_dir,
+                    &source_display_dir,
                     &display_output,
                     None,
                     video_validation,
-                    true,
+                    direct_source_project.is_none(),
                     None,
+                    progress,
                 )
                 .map(|_| ())
             } else {
-                Self::finalize_fragments_to_progressive_mp4(
+                let track_bytes = progress.map_or(0, |_| {
+                    Self::sum_track_bytes(
+                        segment.display_init_segment.as_deref(),
+                        &segment.display_fragments,
+                        direct_source_project,
+                        source_state,
+                    )
+                });
+                let track_progress = progress.map(|tracker| tracker.track_callback(track_bytes));
+                let result = Self::finalize_fragments_to_progressive_mp4(
                     &segment.display_fragments,
                     segment.display_init_segment.as_deref(),
                     &display_output,
                     "display",
                     video_validation,
                     None,
-                )
+                    track_progress,
+                );
+                if result.is_ok()
+                    && let Some(tracker) = progress
+                {
+                    tracker.complete_track(track_bytes);
+                }
+                result
             };
 
             match finalize_result {
@@ -2300,10 +2940,13 @@ impl RecoveryManager {
                 }
             }
 
-            if display_dir.exists()
-                && let Err(e) = std::fs::remove_dir_all(&display_dir)
+            if staged_display_dir.exists()
+                && let Err(e) = std::fs::remove_dir_all(&staged_display_dir)
             {
-                debug!("Failed to clean up display dir {:?}: {e}", display_dir);
+                debug!(
+                    "Failed to clean up display dir {:?}: {e}",
+                    staged_display_dir
+                );
             }
         }
 
@@ -2324,6 +2967,15 @@ impl RecoveryManager {
                 }
                 Self::validate_required_video(&camera_output, "camera", video_validation)?;
             } else {
+                let track_bytes = progress.map_or(0, |_| {
+                    Self::sum_track_bytes(
+                        segment.camera_init_segment.as_deref(),
+                        camera_frags,
+                        direct_source_project,
+                        source_state,
+                    )
+                });
+                let track_progress = progress.map(|tracker| tracker.track_callback(track_bytes));
                 Self::finalize_fragments_to_progressive_mp4(
                     camera_frags,
                     segment.camera_init_segment.as_deref(),
@@ -2331,7 +2983,11 @@ impl RecoveryManager {
                     "camera",
                     video_validation,
                     None,
+                    track_progress,
                 )?;
+                if let Some(tracker) = progress {
+                    tracker.complete_track(track_bytes);
+                }
             }
             let camera_dir = segment_dir.join("camera");
             if camera_dir.exists() {
@@ -2499,6 +3155,9 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         segment: &RecoverableSegment,
         video_validation: VideoValidation,
+        direct_source_project: Option<&Path>,
+        source_state: Option<&source_state::SourceState>,
+        progress: Option<&Arc<FinalizationProgressTracker>>,
     ) -> Result<[Option<Result<(), RecoveryError>>; 2], RecoveryError> {
         let segment_dir = recording
             .project_path
@@ -2515,8 +3174,15 @@ impl RecoveryManager {
                     })
                 })
                 .ok();
-            let video =
-                Self::finalize_segment_video(recording, segment, &segment_dir, video_validation);
+            let video = Self::finalize_segment_video(
+                recording,
+                segment,
+                &segment_dir,
+                video_validation,
+                direct_source_project,
+                source_state,
+                progress,
+            );
             (video, audio.map(|handle| handle.join()))
         });
         video?;
@@ -2589,12 +3255,16 @@ impl RecoveryManager {
     /// A stand-in segment that fails here is left out like one that could not
     /// be given its stand-in (see `stand_in_for_missing_pictures`), as long as
     /// another segment kept picture.
+    #[allow(clippy::too_many_arguments)]
     fn finalize_staged(
         recording: &mut IncompleteRecording,
         purpose: RecoveryPurpose,
         video_validation: VideoValidation,
         stand_ins: &mut Vec<u32>,
         restore: &mut dyn FnMut(u32) -> Result<(), RecoveryError>,
+        direct_source_project: Option<&Path>,
+        source_state: Option<&source_state::SourceState>,
+        progress: Option<&Arc<FinalizationProgressTracker>>,
     ) -> Result<RecoveredRecording, RecoveryError> {
         if purpose.keeps_failed_tracks_out() {
             Self::require_no_track_failure(&recording.project_path)?;
@@ -2613,7 +3283,14 @@ impl RecoveryManager {
 
         let mut audio_validations = Vec::with_capacity(recording.recoverable_segments.len());
         for segment in &recording.recoverable_segments {
-            match Self::finalize_segment(recording, segment, video_validation) {
+            match Self::finalize_segment(
+                recording,
+                segment,
+                video_validation,
+                direct_source_project,
+                source_state,
+                progress,
+            ) {
                 Ok(validations) => audio_validations.push(Some(validations)),
                 Err(error) if can_be_left_out(segment.index) => {
                     Self::leave_out_stand_in(segment.index, &error, restore)?;
@@ -2854,7 +3531,17 @@ impl RecoveryManager {
         } else {
             RecoveryLock::acquire(project)?
         };
-        let before = recovery_snapshot(project)?;
+        let (before_fast, before_full) =
+            if video_validation == VideoValidation::Bounded && salvage.is_none() {
+                let fast = source_state::SourceState::capture(project)?;
+                if fast.any_key(instant_scratch::is_pending) {
+                    (None, Some(recovery_snapshot(project)?))
+                } else {
+                    (Some(fast), None)
+                }
+            } else {
+                (None, Some(recovery_snapshot(project)?))
+            };
         let mut expected_audio = completed_audio || audio_dir.try_exists()?;
         if let Some(expected) = salvage {
             Self::require_local_salvage(project, content, output, expected)?;
@@ -2882,27 +3569,33 @@ impl RecoveryManager {
             }
         }
         let workspace = project.join(format!(".recovery-{}", uuid::Uuid::new_v4()));
-        let mut scratch = if before.keys().any(|path| instant_scratch::is_pending(path)) {
+        let mut scratch = if let Some(before) = &before_full
+            && before.keys().any(|path| instant_scratch::is_pending(path))
+        {
             Some(instant_scratch::ScratchDirectory::create(&workspace)?)
         } else {
             create_private_recovery_dir(&workspace)?;
             None
         };
+        let direct_instant = before_fast.is_some() && scratch.is_none();
         let staged = workspace.join("content");
         let result = (|| {
-            if let Some(directory) = &mut scratch {
+            if direct_instant {
+                std::fs::create_dir(&staged)?;
+            } else if let Some(directory) = &mut scratch {
                 directory.stage_content(content, staging_durability)?;
             } else {
                 copy_recovery_input_with_durability(content, &staged, staging_durability)?;
             }
+            let source_content = if direct_instant { content } else { &staged };
             let mut torn = Vec::new();
-            collect_torn_tails(&staged, false, &mut torn)?;
-            let display = staged.join(
+            collect_torn_tails(source_content, false, &mut torn)?;
+            let display = source_content.join(
                 display_dir
                     .file_name()
                     .ok_or_else(|| RecoveryError::Validation("Missing display name".into()))?,
             );
-            let audio = staged.join(
+            let audio = source_content.join(
                 audio_dir
                     .file_name()
                     .ok_or_else(|| RecoveryError::Validation("Missing audio name".into()))?,
@@ -2912,8 +3605,13 @@ impl RecoveryManager {
                     .file_name()
                     .ok_or_else(|| RecoveryError::Validation("Missing output name".into()))?,
             );
-            if final_output.is_file()
-                && let Ok(input) = ffmpeg::format::input(&final_output)
+            let existing_output = if direct_instant {
+                output
+            } else {
+                &final_output
+            };
+            if existing_output.is_file()
+                && let Ok(input) = ffmpeg::format::input(existing_output)
             {
                 expected_audio |= input.streams().best(ffmpeg::media::Type::Audio).is_some();
             }
@@ -2963,7 +3661,13 @@ impl RecoveryManager {
                 (false, false)
             };
             let partial_destination = if (missing_video || missing_audio) && salvage.is_none() {
-                if before.contains_key(Path::new("content/output.mp4")) {
+                let had_output = before_fast
+                    .as_ref()
+                    .is_some_and(|state| state.contains_key(Path::new("content/output.mp4")))
+                    || before_full
+                        .as_ref()
+                        .is_some_and(|map| map.contains_key(Path::new("content/output.mp4")));
+                if had_output {
                     return Err(RecoveryError::Validation(
                         "Recovery would omit part of the recording. The existing output.mp4 was kept.".into(),
                     ));
@@ -3011,7 +3715,15 @@ impl RecoveryManager {
                 record_omitted_tail(project, &final_output, "audio")?;
             }
             Self::require_no_track_failure(project)?;
-            if recovery_snapshot(project)? != before {
+            let source_changed = if let Some(before) = &before_fast {
+                source_state::SourceState::capture(project)? != *before
+            } else {
+                recovery_snapshot(project)?
+                    != *before_full
+                        .as_ref()
+                        .expect("full snapshot present when not direct instant")
+            };
+            if source_changed {
                 return Err(RecoveryError::Validation(
                     "Instant recording changed during finalization".into(),
                 ));
@@ -3038,7 +3750,9 @@ impl RecoveryManager {
         if result.is_err()
             && let Some(directory) = &mut scratch
         {
-            if !matches!(recovery_snapshot(project), Ok(current) if current == before) {
+            if let Some(before) = &before_full
+                && !matches!(recovery_snapshot(project), Ok(current) if current == *before)
+            {
                 warn!(path = %workspace.display(), "Retaining Instant recovery files because the original recording changed");
                 return result;
             }
@@ -3136,6 +3850,7 @@ impl RecoveryManager {
                 video_validation,
                 false,
                 scratch,
+                None,
             )?;
             return Ok(None);
         }
@@ -3188,6 +3903,7 @@ impl RecoveryManager {
                     video_validation,
                     false,
                     scratch.as_deref_mut(),
+                    None,
                 );
                 let audio = match audio {
                     Some(handle) => handle.join().unwrap_or_else(|_| {
@@ -3266,9 +3982,11 @@ impl RecoveryManager {
             VideoValidation::Full,
             true,
             None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finalize_to_progressive_mp4_with_validation(
         fragmented_dir: &Path,
         output: &Path,
@@ -3276,6 +3994,7 @@ impl RecoveryManager {
         video_validation: VideoValidation,
         recover_complete_prefixes: bool,
         mut scratch: Option<&mut instant_scratch::ScratchDirectory>,
+        progress: Option<&Arc<FinalizationProgressTracker>>,
     ) -> Result<PathBuf, RecoveryError> {
         if recover_complete_prefixes {
             Self::rescue_pending_tmp_fragments(fragmented_dir, health_tx, true);
@@ -3286,6 +4005,10 @@ impl RecoveryManager {
             Self::collect_respawn_groups(fragmented_dir, health_tx, recover_complete_prefixes);
 
         if respawn_groups.is_empty() {
+            let track_bytes = progress.map_or(0, |_| {
+                Self::sum_track_bytes(info.init_segment.as_deref(), &info.fragments, None, None)
+            });
+            let track_progress = progress.map(|tracker| tracker.track_callback(track_bytes));
             Self::finalize_fragments_to_progressive_mp4(
                 &info.fragments,
                 info.init_segment.as_deref(),
@@ -3293,7 +4016,11 @@ impl RecoveryManager {
                 "display",
                 video_validation,
                 scratch.as_deref_mut(),
+                track_progress,
             )?;
+            if let Some(tracker) = progress {
+                tracker.complete_track(track_bytes);
+            }
             return Ok(output.to_path_buf());
         }
 
@@ -3307,6 +4034,10 @@ impl RecoveryManager {
 
         if !info.fragments.is_empty() {
             let main_tmp = parent.join(format!("{stem}.main.mp4"));
+            let track_bytes = progress.map_or(0, |_| {
+                Self::sum_track_bytes(info.init_segment.as_deref(), &info.fragments, None, None)
+            });
+            let track_progress = progress.map(|tracker| tracker.track_callback(track_bytes));
             Self::finalize_fragments_to_progressive_mp4(
                 &info.fragments,
                 info.init_segment.as_deref(),
@@ -3314,13 +4045,21 @@ impl RecoveryManager {
                 "display",
                 video_validation,
                 scratch.as_deref_mut(),
+                track_progress,
             )?;
+            if let Some(tracker) = progress {
+                tracker.complete_track(track_bytes);
+            }
             temp_paths.push(main_tmp.clone());
             group_outputs.push(main_tmp);
         }
 
         for (n, init, fragments) in respawn_groups {
             let group_tmp = parent.join(format!("{stem}.respawn-{n}.mp4"));
+            let track_bytes = progress.map_or(0, |_| {
+                Self::sum_track_bytes(Some(init.as_path()), &fragments, None, None)
+            });
+            let track_progress = progress.map(|tracker| tracker.track_callback(track_bytes));
             Self::finalize_fragments_to_progressive_mp4(
                 &fragments,
                 Some(init.as_path()),
@@ -3328,7 +4067,11 @@ impl RecoveryManager {
                 &format!("display respawn-{n}"),
                 video_validation,
                 scratch.as_deref_mut(),
+                track_progress,
             )?;
+            if let Some(tracker) = progress {
+                tracker.complete_track(track_bytes);
+            }
             temp_paths.push(group_tmp.clone());
             group_outputs.push(group_tmp);
         }
@@ -3367,6 +4110,7 @@ impl RecoveryManager {
         label: &str,
         video_validation: VideoValidation,
         mut scratch: Option<&mut instant_scratch::ScratchDirectory>,
+        progress: Option<cap_enc_ffmpeg::ProgressCallback>,
     ) -> Result<(), RecoveryError> {
         if fragments.is_empty() {
             return Err(RecoveryError::NoRecoverableSegments);
@@ -3387,11 +4131,13 @@ impl RecoveryManager {
             );
             match video_validation {
                 VideoValidation::Bounded => {
-                    concatenate_m4s_segments_with_init_validated(init_path, fragments, output)
+                    concatenate_m4s_segments_with_init_validated_with_progress(
+                        init_path, fragments, output, progress,
+                    )
                 }
-                VideoValidation::Full => {
-                    concatenate_m4s_segments_with_init(init_path, fragments, output)
-                }
+                VideoValidation::Full => concatenate_m4s_segments_with_init_and_progress(
+                    init_path, fragments, output, progress,
+                ),
             }
             .map_err(RecoveryError::VideoConcat)?;
         } else {
@@ -3470,27 +4216,10 @@ impl RecoveryManager {
             Self::ensure_video_decodes(path, label)?;
         }
 
-        let (seek_result, track_result) = std::thread::scope(|scope| {
-            let track = (video_validation == VideoValidation::Bounded).then(|| {
-                scope.spawn(|| {
-                    validate_recovery_track(path, ffmpeg::media::Type::Video, video_validation)
-                })
-            });
-            let seek = probe_video_seek_points(path, EXPORT_SEEK_PROBE_SAMPLE_COUNT);
-            let track = track.map(|handle| {
-                handle.join().unwrap_or_else(|_| {
-                    Err(RecoveryError::Validation(format!(
-                        "{label} video track validation panicked"
-                    )))
-                })
-            });
-            (seek, track)
-        });
-
-        match seek_result {
+        match probe_video_seek_points(path, EXPORT_SEEK_PROBE_SAMPLE_COUNT) {
             Ok(()) => {
-                if let Some(track_result) = track_result {
-                    track_result?;
+                if video_validation == VideoValidation::Bounded {
+                    validate_recovery_track(path, ffmpeg::media::Type::Video, video_validation)?;
                 }
                 Ok(Ok(()))
             }
@@ -4376,7 +5105,7 @@ fn legacy_omitted_tracks(
 fn validate_recovery_track_inputs(
     fragments: &[PathBuf],
     init: Option<&Path>,
-    workspace: &Path,
+    _workspace: &Path,
     kind: ffmpeg::media::Type,
     video_validation: VideoValidation,
 ) -> Result<(), RecoveryError> {
@@ -4384,22 +5113,32 @@ fn validate_recovery_track_inputs(
         return Err(RecoveryError::NoRecoverableSegments);
     }
     if let Some(init) = init {
-        let path = workspace.join(format!(".validate-{}.mp4", uuid::Uuid::new_v4()));
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        for source in std::iter::once(init).chain(fragments.iter().map(PathBuf::as_path)) {
-            std::io::copy(&mut std::fs::File::open(source)?, &mut output)?;
+        let mut paths = Vec::with_capacity(fragments.len() + 1);
+        paths.push(init);
+        paths.extend(fragments.iter().map(PathBuf::as_path));
+        let mut segmented = cap_enc_ffmpeg::SegmentedInput::open_streaming_or_sequential(&paths)
+            .map_err(|error| RecoveryError::Validation(format!("{}: {error}", init.display())))?;
+        let (index, parameters) = {
+            let stream = segmented.input().streams().best(kind).ok_or_else(|| {
+                RecoveryError::Validation(format!("{}: Missing {kind:?} stream", init.display()))
+            })?;
+            (stream.index(), stream.parameters())
+        };
+        let validated = validate_recovery_stream(
+            index,
+            parameters,
+            |packet| segmented.read_packet(packet),
+            kind,
+            video_validation,
+        )
+        .map_err(|error| RecoveryError::Validation(format!("{}: {error}", init.display())));
+        if let Some(io_error) = segmented.io_error() {
+            return Err(RecoveryError::Validation(format!(
+                "{}: {io_error}",
+                init.display()
+            )));
         }
-        if video_validation == VideoValidation::Full {
-            output.sync_all()?;
-        }
-        drop(output);
-        let validated = validate_recovery_track(&path, kind, video_validation);
-        let removed = std::fs::remove_file(path);
         validated?;
-        removed?;
     } else {
         for path in fragments {
             validate_recovery_track(path, kind, video_validation)?;
@@ -5048,24 +5787,71 @@ fn copy_recovery_input(source: &Path, destination: &Path) -> Result<(), Recovery
     copy_recovery_input_with_durability(source, destination, RecoveryCopyDurability::Durable)
 }
 
+const RECOVERY_COPY_BUFFER_SIZE: usize = 1024 * 1024;
+
+fn copy_file_buffered(
+    input: &mut std::fs::File,
+    output: &mut std::fs::File,
+    size_hint: u64,
+) -> std::io::Result<u64> {
+    use std::io::{Read, Write};
+
+    let buffer_len = usize::try_from(size_hint)
+        .unwrap_or(RECOVERY_COPY_BUFFER_SIZE)
+        .clamp(64 * 1024, RECOVERY_COPY_BUFFER_SIZE);
+    let mut buffer = vec![0u8; buffer_len];
+    let mut copied = 0u64;
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        copied = copied.saturating_add(count as u64);
+    }
+    Ok(copied)
+}
+
 fn copy_recovery_input_with_durability(
     source: &Path,
     destination: &Path,
     durability: RecoveryCopyDurability,
 ) -> Result<(), RecoveryError> {
+    let empty = std::collections::HashSet::new();
+    copy_recovery_input_skipping(source, destination, Path::new(""), durability, &empty)
+}
+
+fn copy_recovery_input_skipping(
+    source: &Path,
+    destination: &Path,
+    relative: &Path,
+    durability: RecoveryCopyDurability,
+    skipped_dirs: &std::collections::HashSet<PathBuf>,
+) -> Result<(), RecoveryError> {
     let metadata = source.symlink_metadata()?;
     reject_recovery_link(&metadata)?;
     if metadata.is_dir() {
+        if !skipped_dirs.is_empty() && skipped_dirs.contains(relative) {
+            return Ok(());
+        }
         std::fs::create_dir(destination)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            if is_apple_double(&entry.file_name()) {
+            let name = entry.file_name();
+            if is_apple_double(&name) {
                 continue;
             }
-            copy_recovery_input_with_durability(
+            let child_relative = if skipped_dirs.is_empty() {
+                PathBuf::new()
+            } else {
+                relative.join(&name)
+            };
+            copy_recovery_input_skipping(
                 &entry.path(),
-                &destination.join(entry.file_name()),
+                &destination.join(&name),
+                &child_relative,
                 durability,
+                skipped_dirs,
             )?;
         }
     } else if metadata.is_file() {
@@ -5081,7 +5867,7 @@ fn copy_recovery_input_with_durability(
             .write(true)
             .create_new(true)
             .open(destination)?;
-        std::io::copy(&mut input, &mut output)?;
+        copy_file_buffered(&mut input, &mut output, metadata.len())?;
         if durability == RecoveryCopyDurability::Durable {
             output.sync_all()?;
         }
@@ -6329,6 +7115,75 @@ fn full_validation_decode_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
 }
 
+fn validate_recovery_stream(
+    index: usize,
+    parameters: ffmpeg::codec::Parameters,
+    mut read_packet: impl FnMut(&mut ffmpeg::Packet) -> Result<(), ffmpeg::Error>,
+    kind: ffmpeg::media::Type,
+    video_validation: VideoValidation,
+) -> Result<(), String> {
+    let mut context =
+        ffmpeg::codec::Context::from_parameters(parameters).map_err(|error| error.to_string())?;
+    if kind == ffmpeg::media::Type::Video && video_validation == VideoValidation::Full {
+        context.set_threading(ffmpeg::threading::Config {
+            kind: ffmpeg::threading::Type::Frame,
+            count: full_validation_decode_threads(),
+        });
+    }
+    let codec =
+        ffmpeg::decoder::find(context.id()).ok_or_else(|| "Decoder unavailable".to_string())?;
+    let mut decoder = context.decoder();
+    decoder.check(ffmpeg::codec::decoder::Check::EXPLODE | ffmpeg::codec::decoder::Check::CRC);
+    let mut decoder = decoder.open_as(codec).map_err(|error| error.to_string())?;
+    let mut frame = unsafe { ffmpeg::Frame::empty() };
+    let mut decoded = false;
+    loop {
+        let mut packet = ffmpeg::Packet::empty();
+        match read_packet(&mut packet) {
+            Ok(()) => {}
+            Err(ffmpeg::Error::Eof) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+        if packet.stream() != index {
+            continue;
+        }
+        if packet.is_corrupt() {
+            return Err("Corrupt packet".into());
+        }
+        decoder
+            .send_packet(&packet)
+            .map_err(|error| error.to_string())?;
+        loop {
+            match decoder.receive_frame(&mut frame) {
+                Ok(()) if !frame.is_corrupt() => {
+                    decoded = true;
+                    if kind == ffmpeg::media::Type::Video
+                        && video_validation == VideoValidation::Bounded
+                    {
+                        return Ok(());
+                    }
+                }
+                Ok(()) => return Err("Corrupt decoded frame".into()),
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    decoder.send_eof().map_err(|error| error.to_string())?;
+    loop {
+        match decoder.receive_frame(&mut frame) {
+            Ok(()) if !frame.is_corrupt() => decoded = true,
+            Ok(()) => return Err("Corrupt decoded frame".into()),
+            Err(ffmpeg::Error::Eof) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if !decoded {
+        return Err("Track contains no decoded frames".into());
+    }
+    Ok(())
+}
+
 fn validate_recovery_track(
     path: &Path,
     kind: ffmpeg::media::Type,
@@ -6337,70 +7192,20 @@ fn validate_recovery_track(
     let validate = || -> Result<(), String> {
         let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)
             .map_err(|error| error.to_string())?;
-        let stream = input
-            .streams()
-            .best(kind)
-            .ok_or_else(|| format!("Missing {kind:?} stream"))?;
-        let index = stream.index();
-        let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())
-            .map_err(|error| error.to_string())?;
-        if kind == ffmpeg::media::Type::Video && video_validation == VideoValidation::Full {
-            context.set_threading(ffmpeg::threading::Config {
-                kind: ffmpeg::threading::Type::Frame,
-                count: full_validation_decode_threads(),
-            });
-        }
-        let codec =
-            ffmpeg::decoder::find(context.id()).ok_or_else(|| "Decoder unavailable".to_string())?;
-        let mut decoder = context.decoder();
-        decoder.check(ffmpeg::codec::decoder::Check::EXPLODE | ffmpeg::codec::decoder::Check::CRC);
-        let mut decoder = decoder.open_as(codec).map_err(|error| error.to_string())?;
-        let mut frame = unsafe { ffmpeg::Frame::empty() };
-        let mut decoded = false;
-        loop {
-            let mut packet = ffmpeg::Packet::empty();
-            match packet.read(&mut input) {
-                Ok(()) => {}
-                Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(error.to_string()),
-            }
-            if packet.stream() != index {
-                continue;
-            }
-            if packet.is_corrupt() {
-                return Err("Corrupt packet".into());
-            }
-            if decoded
-                && kind == ffmpeg::media::Type::Video
-                && video_validation == VideoValidation::Bounded
-            {
-                continue;
-            }
-            decoder
-                .send_packet(&packet)
-                .map_err(|error| error.to_string())?;
-            loop {
-                match decoder.receive_frame(&mut frame) {
-                    Ok(()) if !frame.is_corrupt() => decoded = true,
-                    Ok(()) => return Err("Corrupt decoded frame".into()),
-                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-        }
-        decoder.send_eof().map_err(|error| error.to_string())?;
-        loop {
-            match decoder.receive_frame(&mut frame) {
-                Ok(()) if !frame.is_corrupt() => decoded = true,
-                Ok(()) => return Err("Corrupt decoded frame".into()),
-                Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        if !decoded {
-            return Err("Track contains no decoded frames".into());
-        }
-        Ok(())
+        let (index, parameters) = {
+            let stream = input
+                .streams()
+                .best(kind)
+                .ok_or_else(|| format!("Missing {kind:?} stream"))?;
+            (stream.index(), stream.parameters())
+        };
+        validate_recovery_stream(
+            index,
+            parameters,
+            |packet| packet.read(&mut input),
+            kind,
+            video_validation,
+        )
     };
     validate().map_err(|error| RecoveryError::Validation(format!("{}: {error}", path.display())))
 }
@@ -8965,6 +9770,120 @@ mod clean_studio_snapshot_tests {
             );
             assert_unpublished(project);
         }
+    }
+
+    #[test]
+    fn direct_staging_skips_fragment_copies_and_reports_progress() {
+        let directory = playable_studio_project(StudioRecordingStatus::NeedsRemux);
+        let project = directory.path();
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        let events = Arc::new(std::sync::Mutex::new(Vec::<FinalizationProgress>::new()));
+        let recorded_events = Arc::clone(&events);
+        let callback: FinalizationProgressCallback = Arc::new(move |progress| {
+            recorded_events.lock().unwrap().push(progress);
+        });
+        let checked_staged = Cell::new(false);
+
+        RecoveryManager::finalize_with_options(
+            &recording,
+            RecoveryPurpose::Finalize,
+            copy_recovery_input_with_durability,
+            |source, staged| {
+                assert!(
+                    !staged.join(DISPLAY).exists(),
+                    "direct staging must not copy display fragments into staged"
+                );
+                assert!(source.join(DISPLAY).is_dir());
+                assert_staged_output(staged);
+                checked_staged.set(true);
+                Ok(())
+            },
+            publish_recovery,
+            RecoveryLock::acquire,
+            None,
+            true,
+            Some(callback),
+        )
+        .unwrap();
+
+        assert!(checked_staged.get());
+        assert_staged_output(project);
+        let events = events.lock().unwrap();
+        assert!(!events.is_empty());
+        assert_eq!(events.first().unwrap().completed_bytes, 0);
+        let last = *events.last().unwrap();
+        assert!(last.total_bytes > 0);
+        assert_eq!(last.completed_bytes, last.total_bytes);
+        assert_eq!(last.percent(), 100);
+        assert!(
+            events
+                .windows(2)
+                .all(|pair| pair[0].completed_bytes <= pair[1].completed_bytes)
+        );
+    }
+
+    #[test]
+    fn direct_staging_rejects_source_changes_before_publication() {
+        for change in [SourceChange::AddedSegment, SourceChange::RemovedFragment] {
+            let directory = playable_studio_project(StudioRecordingStatus::NeedsRemux);
+            let project = directory.path();
+            let recording = RecoveryManager::inspect_recording(project).unwrap();
+            let expected = RefCell::new(None);
+            let error = RecoveryManager::finalize_with_options(
+                &recording,
+                RecoveryPurpose::Finalize,
+                copy_recovery_input_with_durability,
+                |source, staged| {
+                    assert!(!staged.join(DISPLAY).exists());
+                    assert_staged_output(staged);
+                    change.apply(source);
+                    *expected.borrow_mut() = Some(recovery_snapshot(source)?);
+                    Ok(())
+                },
+                publish_recovery,
+                RecoveryLock::acquire,
+                None,
+                true,
+                None,
+            )
+            .unwrap_err();
+            assert!(matches!(error, RecoveryError::Validation(message)
+                if message == "Recording changed before publication"));
+            assert_eq!(
+                recovery_snapshot(project).unwrap(),
+                expected.into_inner().unwrap()
+            );
+            assert_unpublished(project);
+        }
+    }
+
+    #[test]
+    fn direct_staging_source_state_detects_in_place_fragment_mutation() {
+        let directory = playable_studio_project(StudioRecordingStatus::NeedsRemux);
+        let project = directory.path();
+        let before = source_state::SourceState::capture(project).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        change_fragment_bytes(project);
+        let after = source_state::SourceState::capture(project).unwrap();
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn estimate_m4s_manifest_duration_ignores_overflowing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let fragment = dir.path().join("segment_0000.m4s");
+        fs::write(dir.path().join("init.mp4"), b"init").unwrap();
+        fs::write(&fragment, b"seg").unwrap();
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"total_duration": 1e300, "segments": [{"path": "segment_0000.m4s", "duration": 1e300}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            RecoveryManager::estimate_m4s_manifest_duration(dir.path(), &[fragment]),
+            None
+        );
     }
 }
 
