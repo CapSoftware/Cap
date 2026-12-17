@@ -699,7 +699,7 @@ impl RingView {
 
 /// Bytes held in frames copied out of the rings.
 #[derive(Default)]
-struct CopyBudget(AtomicUsize);
+struct CopyBudget(AtomicUsize, AtomicUsize);
 
 impl CopyBudget {
     fn take(self: &Arc<Self>, bytes: usize, limit: usize) -> Option<CopyTicket> {
@@ -708,6 +708,7 @@ impl CopyBudget {
                 held.checked_add(bytes).filter(|total| *total <= limit)
             })
             .ok()?;
+        self.1.fetch_add(1, Ordering::AcqRel);
         Some(CopyTicket {
             budget: self.clone(),
             bytes,
@@ -723,6 +724,47 @@ struct CopyTicket {
 impl Drop for CopyTicket {
     fn drop(&mut self) {
         self.budget.0.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.budget.1.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl CopyBudget {
+    /// Frames copied out of the rings and not yet freed.
+    fn frames(&self) -> usize {
+        self.1.load(Ordering::Acquire)
+    }
+}
+
+/// A standby's pace: while the pipeline paces it, it captures only every
+/// `every`th frame. The active helper is never paced.
+pub(crate) struct HelperPace {
+    active: Arc<AtomicBool>,
+    every: AtomicU32,
+    ticks: AtomicU64,
+}
+
+impl HelperPace {
+    fn new(active: Arc<AtomicBool>) -> Self {
+        Self {
+            active,
+            every: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+        }
+    }
+
+    fn set(&self, every: u32) {
+        self.every.store(every.max(1), Ordering::Release);
+    }
+
+    /// Whether capture skips this frame. Counts every frame it is asked
+    /// about, so the first frame after a change is always kept.
+    pub(crate) fn skip(&self) -> bool {
+        if self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let every = u64::from(self.every.load(Ordering::Acquire));
+        let tick = self.ticks.fetch_add(1, Ordering::AcqRel);
+        every > 1 && tick % every != 0
     }
 }
 
@@ -1136,6 +1178,7 @@ fn helper_main() -> anyhow::Result<()> {
 
     let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
     let slot_frames = Arc::new(SlotFrames::default());
+    let pace = Arc::new(HelperPace::new(active.clone()));
     let hold = matches!(spec.source, SourceSpec::Wayland { .. }).then(|| {
         let events_tx = std::sync::Mutex::new(events_tx.clone());
         Arc::new(screen_capture::HeldPipewireFrames::new(Box::new(
@@ -1179,6 +1222,7 @@ fn helper_main() -> anyhow::Result<()> {
             let stop = stop.clone();
             let liveness = liveness.clone();
             let slots = slot_frames.clone();
+            let pace = pace.clone();
             Box::new(move || {
                 screen_capture::capture_x11_for_helper(
                     video,
@@ -1190,6 +1234,7 @@ fn helper_main() -> anyhow::Result<()> {
                         liveness,
                         publish_slots: RING_DEPTH + 4,
                         ring: slots,
+                        pace,
                     },
                 )
             })
@@ -1221,6 +1266,7 @@ fn helper_main() -> anyhow::Result<()> {
             let liveness = liveness.clone();
             let slots = slot_frames.clone();
             let hold = hold.clone();
+            let pace = pace.clone();
             Box::new(move || {
                 screen_capture::capture_pipewire_for_helper(
                     video,
@@ -1235,6 +1281,7 @@ fn helper_main() -> anyhow::Result<()> {
                         liveness: Some(liveness),
                         slots: Some(slots),
                         hold,
+                        pace: Some(pace),
                     },
                     video_tx,
                     stop,
@@ -1283,6 +1330,7 @@ fn helper_main() -> anyhow::Result<()> {
         rings: HashMap::new(),
         slot_frames: slot_frames.clone(),
         hold,
+        pace: pace.clone(),
         current: None,
         kept: Ring::default(),
         active: false,
@@ -1318,6 +1366,8 @@ struct HelperLoop<'a> {
     slot_frames: Arc<SlotFrames>,
     /// A Wayland standby's frames, held in their PipeWire buffers.
     hold: Option<Arc<screen_capture::HeldPipewireFrames>>,
+    /// How often the standby's capture keeps a frame.
+    pace: Arc<HelperPace>,
     current: Option<u32>,
     kept: Ring<ffmpeg::frame::Video>,
     active: bool,
@@ -1371,7 +1421,7 @@ impl HelperLoop<'_> {
                     self.activate(after_ns)?
                 }
                 Ok(HelperEvent::Control(PipelineMessage::Release { slot })) => self.free(slot),
-                Ok(HelperEvent::Control(PipelineMessage::Pace { .. })) => {}
+                Ok(HelperEvent::Control(PipelineMessage::Pace { every })) => self.pace.set(every),
                 Ok(HelperEvent::Control(PipelineMessage::Stop))
                 | Ok(HelperEvent::ControlClosed) => {
                     stop.cancel();
@@ -1798,6 +1848,8 @@ struct Stats {
     copied: u64,
     /// Frames dropped because the copy budget was spent.
     dropped: u64,
+    /// Times the standby was paced.
+    paced: usize,
     late: u64,
     stall_switches: usize,
 }
@@ -2129,6 +2181,10 @@ pub(crate) fn run(
     // the Gate until the new active's first frame arrives, so a switch away
     // from a helper that was only slow loses nothing.
     let mut draining: Option<Helper> = None;
+    // The standby is paced while frames pile up for the encoder, so its
+    // capture stops competing with it; what it was last told, per helper.
+    let mut pacer = standby::PaceControl::default();
+    let mut pace_told: (u64, u32) = (0, 1);
     // Stall switches happen while the old active still runs (a busy machine
     // can delay a live helper past the rule): they are rate-limited instead
     // of spending the replacement budget.
@@ -2316,6 +2372,28 @@ pub(crate) fn run(
                 helper.dog.seen(ns_to_instant(arrived));
                 helper.spoke = true;
             }
+        }
+        // Frames waiting for the encoder: slots the recording holds plus
+        // frames copied out of the rings.
+        let backlog = active
+            .as_ref()
+            .map_or(0, |helper| helper.link.held.load(Ordering::Acquire))
+            + protected.copies.frames();
+        if let Some(every) = pacer.update(backlog) {
+            tracing::info!(every, backlog, "Capture helper standby pace");
+            protected.stats.paced += usize::from(every > 1);
+        }
+        if let Some(helper) = standby.as_ref() {
+            let want = pacer.current();
+            let told = if pace_told.0 == helper.link.id {
+                pace_told.1
+            } else {
+                1
+            };
+            if want != told {
+                helper.link.send(&PipelineMessage::Pace { every: want });
+            }
+            pace_told = (helper.link.id, want);
         }
         if (handover
             || drain_over
@@ -2561,7 +2639,7 @@ pub(crate) fn run(
         .collect::<Vec<_>>()
         .join(" ");
     tracing::info!(
-        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, dropped {}, late {}, switch gaps ms [{}], stall switches {}",
+        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, dropped {}, paced {}, late {}, switch gaps ms [{}], stall switches {}",
         stats.started,
         protected.supervisor.promotions(),
         protected.supervisor.cold_restarts(),
@@ -2569,6 +2647,7 @@ pub(crate) fn run(
         stats.forwarded,
         stats.copied,
         stats.dropped,
+        stats.paced,
         stats.late,
         gaps,
         stats.stall_switches
