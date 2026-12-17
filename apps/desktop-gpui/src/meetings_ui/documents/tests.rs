@@ -2342,10 +2342,14 @@ fn joining_by_name_leaves_out_only_the_name(cx: &mut TestAppContext) {
         })
     };
     meetings
+        .update(cx, |m, cx| m.reassign_lines(&doc, &["s1".to_string()], "Bob", cx))
+        .expect("the line moved to Bob");
+    cx.run_until_parked();
+    meetings
         .update(cx, |m, cx| {
-            m.leave_out_speaker(&doc, SpeakerRef::Source(Source::System), true, cx)
+            m.leave_out_speaker(&doc, SpeakerRef::Named("Bob".into()), true, cx)
         })
-        .expect("the call track was in the notes");
+        .expect("Bob was in the notes");
     cx.run_until_parked();
     assert_eq!((out("m1", cx), out("s1", cx)), (Some(false), Some(true)));
 
