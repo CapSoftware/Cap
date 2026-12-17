@@ -381,9 +381,6 @@ export const useWebRecorder = ({
 	const uploadProgressLookup = useEffectMutation({
 		mutationFn: (id: VideoId) => rpc.GetUploadProgress(id),
 	});
-	const downloadInfoLookup = useEffectMutation({
-		mutationFn: (id: VideoId) => rpc.VideoGetDownloadInfo(id),
-	});
 	const getRecoveredServerStateRef = useRef<
 		(id: VideoId) => Promise<RecoveredRecordingServerState>
 	>(async () => "unavailable");
@@ -397,14 +394,13 @@ export const useWebRecorder = ({
 			};
 			const exit = await uploadProgressLookup.mutateAsync(id);
 			if (Exit.isFailure(exit)) return missingOrUnavailable(exit.cause);
-			if (Option.isSome(exit.value)) {
-				return exit.value.value.phase === "uploading" ? "uploading" : "saved";
-			}
-			// An aborted upload deletes the progress row too, so a missing row
-			// only means "already saved" when the video has a stored file.
-			const download = await downloadInfoLookup.mutateAsync(id);
-			if (Exit.isFailure(download)) return missingOrUnavailable(download.cause);
-			return Option.isSome(download.value) ? "saved" : "uploading";
+			return Option.match(exit.value, {
+				onNone: () => "untracked" as const,
+				onSome: (progress) =>
+					progress.phase === "uploading"
+						? ("uploading" as const)
+						: ("saved" as const),
+			});
 		} catch (error) {
 			console.error("Failed to check a recovered recording's upload", error);
 			return "unavailable";
@@ -1484,6 +1480,7 @@ export const useWebRecorder = ({
 			recordingPipelineRef.current = null;
 			pendingInstantVideoIdRef.current = null;
 			stoppedRecordingRef.current = null;
+			await recordingSpoolRef.current?.markUploaded().catch(() => {});
 			await disposeRecordingSpool();
 			resetRecorder();
 			replaceErrorDownload(null);

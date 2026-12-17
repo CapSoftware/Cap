@@ -2,6 +2,7 @@ import {
 	deleteRecoveredRecordingSpool,
 	holdRecordingSpoolLock,
 	listHeldRecordingSpoolLocks,
+	markRecoveredRecordingSpoolUploaded,
 	RecordingSpool,
 	type RecordingSpoolBackend,
 	RecordingSpoolBackpressureError,
@@ -547,6 +548,32 @@ describe("RecordingSpool", () => {
 		const release = await holdRecordingSpoolLock("private");
 		expect(release).toBeTypeOf("function");
 		release?.();
+	});
+
+	it("remembers that a recording reached the server", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await RecordingSpool.create(
+			{ mimeType: "video/webm", sessionId: "sent" },
+			backend,
+		);
+		await spool.appendChunk(new Blob(["abc"], { type: "video/webm" }));
+		await spool.markUploaded();
+		const [afterStop] = await recoverOrphanedRecordingSpools(backend);
+		expect(afterStop?.uploaded).toBe(true);
+
+		await backend.createSession({
+			sessionId: "recovered",
+			mimeType: "video/webm",
+			totalBytes: 3,
+			chunkCount: 1,
+			createdAt: 1,
+			updatedAt: 1,
+		});
+		await markRecoveredRecordingSpoolUploaded("recovered", backend);
+		const sessions = await backend.listSessions();
+		expect(
+			sessions.find((session) => session.sessionId === "recovered")?.uploaded,
+		).toBe(true);
 	});
 
 	it("remembers a recording the browser cut short", async () => {

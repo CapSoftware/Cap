@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => ({
 	recovered: vi.fn(),
 	uploadRecovered: vi.fn(),
 	progress: vi.fn(),
-	downloadInfo: vi.fn(),
 	pipeline: {
 		mode: "streaming-webm",
 		mimeType: "video/webm",
@@ -77,7 +76,6 @@ vi.mock("@/lib/EffectRuntime", () => ({
 		VideoInstantCreate: mocks.create,
 		VideoDelete: mocks.delete,
 		GetUploadProgress: mocks.progress,
-		VideoGetDownloadInfo: mocks.downloadInfo,
 	}),
 	useEffectMutation: ({
 		mutationFn,
@@ -198,6 +196,7 @@ const makeSpool = () => {
 		setUploadTarget: vi.fn(async () => {}),
 		setDurationMs: vi.fn(),
 		markPartial: vi.fn(async () => {}),
+		markUploaded: vi.fn(async () => {}),
 		releaseLock: vi.fn(),
 	};
 };
@@ -330,7 +329,11 @@ describe("web recording upload recovery", () => {
 				await stopping;
 			});
 			expect(recorder.phase).toBe("completed");
+			expect(spool.markUploaded).toHaveBeenCalledOnce();
 			expect(spool.dispose).toHaveBeenCalledOnce();
+			expect(
+				spool.markUploaded.mock.invocationCallOrder[0] ?? 0,
+			).toBeLessThan(spool.dispose.mock.invocationCallOrder[0] ?? 0);
 			expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
 		},
 	);
@@ -415,12 +418,6 @@ describe("web recording upload recovery", () => {
 				);
 				states.push(await deps.getServerState("old-video"));
 				mocks.progress.mockResolvedValueOnce(Exit.succeed(Option.none()));
-				mocks.downloadInfo.mockResolvedValueOnce(
-					Exit.succeed(Option.some({ fileName: "a.mp4", downloadUrl: "u" })),
-				);
-				states.push(await deps.getServerState("old-video"));
-				mocks.progress.mockResolvedValueOnce(Exit.succeed(Option.none()));
-				mocks.downloadInfo.mockResolvedValueOnce(Exit.succeed(Option.none()));
 				states.push(await deps.getServerState("old-video"));
 				mocks.progress.mockResolvedValueOnce(
 					Exit.fail({ _tag: "VideoNotFoundError" }),
@@ -435,8 +432,7 @@ describe("web recording upload recovery", () => {
 		expect(states).toEqual([
 			"uploading",
 			"saved",
-			"saved",
-			"uploading",
+			"untracked",
 			"missing",
 			"unavailable",
 		]);

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	hold: vi.fn(),
 	locksAvailable: vi.fn(() => true),
 	deleteSpool: vi.fn(),
+	markUploaded: vi.fn(),
 	uploaderOptions: [] as Array<Record<string, unknown>>,
 }));
 
@@ -25,6 +26,7 @@ vi.mock("@cap/recorder-core/recording-spool", () => ({
 	canUseRecordingSpoolLocks: mocks.locksAvailable,
 	holdRecordingSpoolLock: mocks.hold,
 	deleteRecoveredRecordingSpool: mocks.deleteSpool,
+	markRecoveredRecordingSpoolUploaded: mocks.markUploaded,
 }));
 
 import { MultipartCompletionUncertainError } from "@cap/recorder-core/instant-mp4-uploader";
@@ -66,6 +68,7 @@ describe("uploading a recovered recording", () => {
 		mocks.finalize.mockResolvedValue(undefined);
 		mocks.cancel.mockResolvedValue(undefined);
 		mocks.deleteSpool.mockResolvedValue(undefined);
+		mocks.markUploaded.mockResolvedValue(undefined);
 	});
 
 	it("uploads the whole backup to the original video and then deletes it", async () => {
@@ -90,8 +93,29 @@ describe("uploading a recovered recording", () => {
 			fps: 30,
 			subpath: "raw-upload.mp4",
 		});
+		expect(mocks.markUploaded).toHaveBeenCalledWith("session");
 		expect(mocks.deleteSpool).toHaveBeenCalledWith("session");
+		expect(
+			mocks.markUploaded.mock.invocationCallOrder[0] ?? 0,
+		).toBeLessThan(mocks.deleteSpool.mock.invocationCallOrder[0] ?? 0);
 		expect(release).toHaveBeenCalledOnce();
+	});
+
+	it("uploads when the server has no upload row and the backup was never confirmed", async () => {
+		const result = await uploadRecoveredRecording(spool(), {
+			getServerState: async () => "untracked",
+		});
+		expect(result.status).toBe("uploaded");
+		expect(mocks.initiate).toHaveBeenCalledOnce();
+	});
+
+	it("deletes a backup that was confirmed uploaded once the server row is gone", async () => {
+		const result = await uploadRecoveredRecording(spool({ uploaded: true }), {
+			getServerState: async () => "untracked",
+		});
+		expect(result).toEqual({ status: "already-saved" });
+		expect(mocks.initiate).not.toHaveBeenCalled();
+		expect(mocks.deleteSpool).toHaveBeenCalledWith("session");
 	});
 
 	it("deletes the backup without uploading when the server already has the recording", async () => {

@@ -18,6 +18,7 @@ export type RecordingSpoolSessionRecord = {
 	durationMs?: number;
 	lockGuarded?: boolean;
 	partial?: boolean;
+	uploaded?: boolean;
 };
 
 type RecordingSpoolChunk = {
@@ -207,7 +208,11 @@ const createSessionId = () => {
 		return crypto.randomUUID();
 	}
 
-	return `recording-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	return `recording-${Array.from(bytes, (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("")}`;
 };
 
 export class RecordingSpoolBackpressureError extends Error {
@@ -435,6 +440,10 @@ export class RecordingSpool {
 		return this.writeSession({ partial: true });
 	}
 
+	markUploaded() {
+		return this.writeSession({ uploaded: true });
+	}
+
 	setDurationMs(durationMs: number) {
 		if (Number.isFinite(durationMs) && durationMs >= 0) {
 			this.durationMs = Math.round(durationMs);
@@ -508,7 +517,9 @@ export class RecordingSpool {
 	}
 
 	private writeSession(
-		fields: Partial<Pick<RecordingSpoolSessionRecord, "upload" | "partial">>,
+		fields: Partial<
+			Pick<RecordingSpoolSessionRecord, "upload" | "partial" | "uploaded">
+		>,
 	): Promise<void> {
 		if (this.disposed || this.writeError) {
 			return Promise.resolve();
@@ -706,6 +717,20 @@ export const recoverRecordingSpoolSession = async (
 		...session,
 		blob: new Blob(chunks, { type: session.mimeType }),
 	};
+};
+
+export const markRecoveredRecordingSpoolUploaded = async (
+	sessionId: string,
+	backend: RecordingSpoolBackend = new IndexedDbRecordingSpoolBackend(),
+) => {
+	await backend.initialize();
+	const session = backend.getSession
+		? await backend.getSession(sessionId)
+		: ((await backend.listSessions()).find(
+				(entry) => entry.sessionId === sessionId,
+			) ?? null);
+	if (!session) return;
+	await backend.createSession({ ...session, uploaded: true });
 };
 
 export const deleteRecoveredRecordingSpool = async (

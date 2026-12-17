@@ -8,12 +8,14 @@ import {
 	canUseRecordingSpoolLocks,
 	deleteRecoveredRecordingSpool,
 	holdRecordingSpoolLock,
+	markRecoveredRecordingSpoolUploaded,
 	type RecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 
 export type RecoveredRecordingServerState =
 	| "uploading"
 	| "saved"
+	| "untracked"
 	| "missing"
 	| "unavailable";
 
@@ -74,7 +76,10 @@ export const uploadRecoveredRecording = async (
 	let uploader: InstantRecordingUploader | null = null;
 	try {
 		const state = await getServerState(videoId);
-		if (state === "saved") {
+		// Aborting a multipart upload deletes the video's upload row as well as
+		// cleaning one up after processing, so only the spool's own record can
+		// say a missing row means the recording already reached the server.
+		if (state === "saved" || (state === "untracked" && spool.uploaded)) {
 			await deleteRecoveredRecordingSpool(spool.sessionId);
 			return { status: "already-saved" };
 		}
@@ -120,6 +125,7 @@ export const uploadRecoveredRecording = async (
 		});
 		uploader = null;
 		onProgress?.(1);
+		await markRecoveredRecordingSpoolUploaded(spool.sessionId).catch(() => {});
 		await deleteRecoveredRecordingSpool(spool.sessionId).catch((error) => {
 			console.error(
 				"Failed to delete a recovered recording after upload",
