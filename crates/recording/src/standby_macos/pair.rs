@@ -44,8 +44,18 @@ pub type Deliver = Arc<dyn Fn(arc::R<cm::SampleBuf>, u64) + Send + Sync>;
 /// take over when their first frame arrives. Frames pass one at a time and
 /// only forward in time, so the two sources never overlap or go back, and
 /// nothing passes once the take is closed.
+///
+/// Two locks: `delivery` is held while a frame goes to the pipeline, which
+/// can wait while the encoder is busy, and keeps frames in order; `state` is
+/// only held for the accept itself. The supervisor reads `last` without
+/// either, so a slow encoder never delays it.
 #[derive(Default)]
-pub struct VideoGate(Mutex<GateState>);
+pub struct VideoGate {
+    state: Mutex<GateState>,
+    delivery: Mutex<()>,
+    /// The last frame's time, 0 before the first.
+    last: AtomicU64,
+}
 
 #[derive(Default)]
 struct GateState {
@@ -59,34 +69,45 @@ impl VideoGate {
     /// the helpers have taken over, the take is closed or it is not newer
     /// than the last frame. `None` means the frame was left out.
     pub fn in_process<R>(&self, timestamp_ns: u64, send: impl FnOnce() -> R) -> Option<R> {
-        let mut state = self.lock();
-        if state.helpers || state.closed || !state.gate.accept(timestamp_ns) {
-            return None;
+        let _delivery = self.delivery();
+        {
+            let mut state = self.state();
+            if state.helpers || state.closed || !state.gate.accept(timestamp_ns) {
+                return None;
+            }
+            self.last.store(timestamp_ns, Ordering::SeqCst);
         }
-        let sent = send();
-        drop(state);
-        Some(sent)
+        Some(send())
     }
 
     /// Whether the helpers have taken the video over.
     pub fn helpers_live(&self) -> bool {
-        self.lock().helpers
+        self.state().helpers
     }
 
     /// The time of the last frame sent, from either source.
     pub fn last(&self) -> Option<u64> {
-        self.lock().gate.last()
+        Some(self.last.load(Ordering::SeqCst)).filter(|last| *last != 0)
     }
 
     /// Nothing passes after this. Waits for a frame being sent.
     pub fn close(&self) {
-        self.lock().closed = true;
+        let _delivery = self.delivery();
+        self.state().closed = true;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn delivery(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.delivery.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+
+/// A helper's message, or its exit (`None`), stamped when it arrived, so the
+/// supervisor judges silence by arrival even when it runs behind.
+type Event = (usize, Option<HelperMessage>, Instant);
 
 #[derive(Debug, Clone)]
 pub enum PairEvent {
@@ -161,7 +182,7 @@ struct Shared {
     next_id: Mutex<usize>,
     stats: Mutex<PairStats>,
     pending: Mutex<Option<PendingSwitch>>,
-    events: mpsc::Sender<(usize, Option<HelperMessage>)>,
+    events: mpsc::Sender<Event>,
 }
 
 #[derive(Clone)]
@@ -317,7 +338,7 @@ impl Drop for HelperPair {
 /// helper is killed and replaced, which works at once.
 fn launch_ready(
     shared: &Arc<Shared>,
-    events: &mpsc::Receiver<(usize, Option<HelperMessage>)>,
+    events: &mpsc::Receiver<Event>,
     role: u8,
 ) -> anyhow::Result<Arc<Link>> {
     let mut last = anyhow::anyhow!("capture helper did not start");
@@ -337,10 +358,7 @@ fn launch_ready(
 }
 
 /// Waits for a new helper's hello and first frame.
-fn await_ready(
-    events: &mpsc::Receiver<(usize, Option<HelperMessage>)>,
-    link: &Link,
-) -> anyhow::Result<()> {
+fn await_ready(events: &mpsc::Receiver<Event>, link: &Link) -> anyhow::Result<()> {
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut hello = false;
     loop {
@@ -349,18 +367,20 @@ fn await_ready(
             anyhow::bail!("capture helper did not start in time");
         }
         match events.recv_timeout(left) {
-            Ok((id, _)) if id != link.id => {}
-            Ok((_, Some(HelperMessage::Hello { .. }))) => hello = true,
-            Ok((_, Some(HelperMessage::Ready))) if hello => {
+            Ok((id, _, _)) if id != link.id => {}
+            Ok((_, Some(HelperMessage::Hello { .. }), _)) => hello = true,
+            Ok((_, Some(HelperMessage::Ready), _)) if hello => {
                 link.ready.store(true, Ordering::SeqCst);
                 return Ok(());
             }
-            Ok((_, Some(HelperMessage::Failed(why)))) => {
+            Ok((_, Some(HelperMessage::Failed(why)), _)) => {
                 anyhow::bail!("capture helper failed at start: {why}")
             }
-            Ok((_, Some(HelperMessage::Ended))) => anyhow::bail!("capture helper ended at start"),
-            Ok((_, Some(_))) => {}
-            Ok((_, None)) => anyhow::bail!("capture helper exited at start"),
+            Ok((_, Some(HelperMessage::Ended), _)) => {
+                anyhow::bail!("capture helper ended at start")
+            }
+            Ok((_, Some(_), _)) => {}
+            Ok((_, None, _)) => anyhow::bail!("capture helper exited at start"),
             Err(_) => anyhow::bail!("capture helper did not start in time"),
         }
     }
@@ -413,12 +433,12 @@ fn spawn(shared: &Arc<Shared>, role: u8) -> anyhow::Result<Arc<Link>> {
                     loop {
                         match read_message::<_, HelperMessage>(&mut reader) {
                             Ok(Some(message)) => {
-                                if events.send((id, Some(message))).is_err() {
+                                if events.send((id, Some(message), Instant::now())).is_err() {
                                     break;
                                 }
                             }
                             Ok(None) | Err(_) => {
-                                let _ = events.send((id, None));
+                                let _ = events.send((id, None, Instant::now()));
                                 break;
                             }
                         }
@@ -481,8 +501,10 @@ fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
         let token = ReleaseToken::new(link.control.clone(), slot);
         // One frame at a time through the gate to the pipeline, so frames
         // from two helpers around a switch can never arrive out of order,
-        // and `stop` can wait out a frame in flight.
-        let mut gate = shared.gate.lock();
+        // and `stop` can wait out a frame in flight. The state lock is only
+        // held for the accept; the delivery lock may wait on the encoder.
+        let delivery = shared.gate.delivery();
+        let mut gate = shared.gate.state();
         if gate.closed
             || shared.closed.load(Ordering::SeqCst)
             || link.role.load(Ordering::SeqCst) != ACTIVE
@@ -503,6 +525,8 @@ fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
         if !gate.gate.accept(timestamp_ns) {
             continue;
         }
+        shared.gate.last.store(timestamp_ns, Ordering::SeqCst);
+        drop(gate);
         let Some(sample) = formats.wrap(&surface, timestamp_ns, token) else {
             warn!("Could not wrap a capture helper frame");
             continue;
@@ -534,13 +558,13 @@ fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
             .unwrap_or_else(|e| e.into_inner())
             .frames += 1;
         (shared.deliver)(sample, timestamp_ns);
-        drop(gate);
+        drop(delivery);
     }
 }
 
 fn supervise(
     shared: Arc<Shared>,
-    events: mpsc::Receiver<(usize, Option<HelperMessage>)>,
+    events: mpsc::Receiver<Event>,
     pair_tx: tokio::sync::mpsc::UnboundedSender<PairEvent>,
     stop: Arc<AtomicBool>,
 ) {
@@ -568,10 +592,19 @@ fn supervise(
             dogs.entry(link.id).or_insert_with(|| Watchdog::new(now));
         }
         let mut lost: Vec<(usize, String)> = Vec::new();
+        // Every message waiting, not one per pass: the supervisor must not
+        // fall behind the helpers' heartbeats.
+        let mut batch = Vec::new();
         match events.recv_timeout(TICK) {
-            Ok((id, message)) => {
+            Ok(event) => batch.push(event),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        batch.extend(events.try_iter());
+        for (id, message, at) in batch {
+            {
                 if let Some(dog) = dogs.get_mut(&id) {
-                    dog.seen(Instant::now());
+                    dog.seen(at);
                 }
                 match message {
                     Some(HelperMessage::Ready) => {
@@ -598,8 +631,6 @@ fn supervise(
                     _ => {}
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let now = Instant::now();
         // Checked on every message and every tick, so a frozen active is
