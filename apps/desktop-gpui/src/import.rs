@@ -5674,6 +5674,8 @@ mod tests {
             packet.write_interleaved(&mut output).unwrap();
         }
         output.write_trailer().unwrap();
+        // Windows can't delete a file FFmpeg still has open.
+        drop(input);
         std::fs::remove_file(segments).unwrap();
     }
 
