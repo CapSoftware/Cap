@@ -787,6 +787,9 @@ pub(crate) enum VideoControl {
     /// Protected recording: the capture helpers hold a frame, so stop the
     /// in-app capture and let them carry on from its last frame.
     HandOver,
+    /// Protected recording: the capture device was lost after the handover
+    /// and the helpers stopped. Recreate the device and capture in the app.
+    TakeBack,
 }
 
 const MAX_CAPTURE_RESTARTS: u32 = 3;
@@ -1309,12 +1312,17 @@ impl output_pipeline::VideoSource for VideoSource {
                             let _ = reply.send(stopped);
                             break;
                         }
-                        Ok(VideoControl::RecreateDevice) => {
+                        Ok(
+                            control @ (VideoControl::RecreateDevice | VideoControl::TakeBack),
+                        ) => {
+                            let take_back = matches!(control, VideoControl::TakeBack);
                             if handed_over {
                                 // A device loss the in-app capture reported
                                 // before the handover: the helpers carry on
                                 // unless the device really is gone.
-                                if unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok() {
+                                if !take_back
+                                    && unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok()
+                                {
                                     info!("Capture helpers own the screen capture; device recreation skipped");
                                     continue;
                                 }
@@ -1322,6 +1330,8 @@ impl output_pipeline::VideoSource for VideoSource {
                                     helpers.stop();
                                 }
                                 handed_over = false;
+                            } else if take_back {
+                                continue;
                             }
                             warn!("Recreating D3D device after device-lost");
                             if let Some(mut old) = capturer.take() {

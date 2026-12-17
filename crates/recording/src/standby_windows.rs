@@ -64,6 +64,9 @@ const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
 const KEY: u64 = 0;
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const TARGET_LOST: &str = "target-lost: ";
+/// A helper whose capture device was removed (a GPU reset or driver update)
+/// or sits on another adapter than the pipeline's.
+const DEVICE_LOST: &str = "device-lost: ";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -380,7 +383,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
     let luid = adapter_luid(&device)?;
     if luid != config.adapter_luid {
         bail!(
-            "helper adapter {luid:?} differs from the pipeline's {:?}",
+            "{DEVICE_LOST}helper adapter {luid:?} differs from the pipeline's {:?}",
             config.adapter_luid
         );
     }
@@ -474,7 +477,9 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
             let device = device.clone();
             move || {
                 let reason = match unsafe { device.GetDeviceRemovedReason() } {
-                    Err(error) => format!("device removed (0x{:08x})", error.code().0),
+                    Err(error) => {
+                        format!("{DEVICE_LOST}device removed (0x{:08x})", error.code().0)
+                    }
                     Ok(()) => format!("{TARGET_LOST}capture target lost"),
                 };
                 let _ = events_tx.send(HelperEvent::Closed(reason));
@@ -738,6 +743,9 @@ struct Helpers {
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     max_in_flight: usize,
     stalls: usize,
+    /// The helpers stopped after a device loss and the in-app capture took
+    /// the recording back.
+    taken_back: bool,
 }
 
 unsafe impl Send for Helpers {}
@@ -885,10 +893,57 @@ impl Helpers {
         if self.stopping {
             return;
         }
+        if self.device_lost(why) {
+            self.take_back(why);
+            return;
+        }
         let now = Instant::now();
         warn!(helper = id, ?role, why, "Capture helper lost");
         self.lost_role(id, role, why, now);
         self.log_roles();
+    }
+
+    /// The pipeline's device was removed, or a helper lost its own device or
+    /// came up on another adapter: every helper shares the fate, and only a
+    /// new device on the pipeline side can carry on.
+    fn device_lost(&self, why: &str) -> bool {
+        why.starts_with(DEVICE_LOST) || unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// Stops the helpers and hands the screen capture back to the in-app
+    /// capture, which recreates its device the way it does without
+    /// protection. Before the handover the in-app capture never stopped, so
+    /// the helpers just step aside.
+    fn take_back(&mut self, why: &str) {
+        if !self.started {
+            self.fail(anyhow!("{why}"));
+            return;
+        }
+        warn!(
+            why,
+            "Capture device lost; the in-app capture takes the recording back"
+        );
+        output_pipeline::emit_health(
+            &self.health_tx,
+            PipelineHealthEvent::DeviceLost {
+                subsystem: "d3d11".to_string(),
+            },
+        );
+        self.stopping = true;
+        self.taken_back = true;
+        self.fatal = None;
+        for helper in std::mem::take(&mut self.helpers) {
+            let _ = helper.to_helper.send(PipelineMessage::Stop);
+            end_helper(helper);
+        }
+        if let Err(std_mpsc::TrySendError::Full(control)) =
+            self.pipeline_ctrl.try_send(VideoControl::TakeBack)
+        {
+            let ctrl = self.pipeline_ctrl.clone();
+            std::thread::spawn(move || {
+                let _ = ctrl.send(control);
+            });
+        }
     }
 
     fn lost_role(&mut self, id: usize, role: Role, why: &str, now: Instant) {
@@ -1128,6 +1183,13 @@ impl Helpers {
     }
 
     fn check(&mut self) {
+        if self.started
+            && !self.stopping
+            && unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+        {
+            self.take_back("pipeline capture device removed");
+            return;
+        }
         if let Some(standby) = self.role(Role::Standby) {
             self.check_stall(standby);
         }
@@ -1254,6 +1316,10 @@ impl Helpers {
                     self.stop();
                     return;
                 }
+            }
+            if self.taken_back {
+                self.stop();
+                return;
             }
             self.maybe_hand_over();
             if checked.elapsed() >= standby::HEARTBEAT_INTERVAL / 4 {
@@ -1397,6 +1463,7 @@ pub(crate) fn begin(
         in_flight: Default::default(),
         max_in_flight: 0,
         stalls: 0,
+        taken_back: false,
     };
     let capture_at_stop = ctx.screen_capture_at_stop();
     ctx.tasks().spawn_thread("capture-helpers", move || {
