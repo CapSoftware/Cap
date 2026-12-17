@@ -120,9 +120,9 @@ impl Key {
 }
 
 /// Registered while the pointer is over a card, through the app's one
-/// global shortcut manager (`crate::hotkeys::hold`).
-/// Each held key keeps the combo it was registered with, so a layout switch
-/// during the hover cannot change which key a press belongs to.
+/// global shortcut manager (`crate::hotkeys::hold`). Each held key keeps the
+/// combo it was registered with, so a layout switch during the hover cannot
+/// change which key a press belongs to.
 #[derive(Default)]
 pub struct HoverKeys {
     held: Vec<(Key, HotKey)>,
@@ -215,7 +215,6 @@ mod layout {
         (0x07, Code::KeyX),
         (0x08, Code::KeyC),
         (0x09, Code::KeyV),
-        (0x0A, Code::IntlBackslash),
         (0x0B, Code::KeyB),
         (0x0C, Code::KeyQ),
         (0x0D, Code::KeyW),
@@ -252,6 +251,7 @@ mod layout {
         (0x2D, Code::KeyN),
         (0x2E, Code::KeyM),
         (0x2F, Code::Period),
+        (0x32, Code::Backquote),
     ];
 
     const K_UC_KEY_ACTION_DOWN: u16 = 0;
