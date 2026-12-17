@@ -75,20 +75,6 @@ fn slots_in_use(ring_depth: usize) -> usize {
     ring_depth + MAX_HELD + 1
 }
 
-/// Over the copy budget a frame is still kept, from a small overdraft, when
-/// none was kept for this long. Capture in the app slows down when the
-/// encoder is behind instead of dropping, so its frames stay evenly spaced;
-/// without this a run of drops here could hide the screen for longer.
-const KEEP_EVERY: Duration = Duration::from_millis(50);
-/// Frames the recording may copy past the budget under `KEEP_EVERY`.
-const COPY_OVERDRAFT_FRAMES: usize = 6;
-
-/// Whether a frame over the copy budget is kept anyway.
-fn keep_over_budget(last_kept_ns: Option<u64>, timestamp_ns: u64) -> bool {
-    last_kept_ns
-        .is_none_or(|last| timestamp_ns.saturating_sub(last) >= KEEP_EVERY.as_nanos() as u64)
-}
-
 fn copy_budget_bytes(slot_size: u64, ring_depth: usize) -> usize {
     (slot_size as usize).saturating_mul(copy_budget_frames(ring_depth))
 }
@@ -2417,7 +2403,6 @@ pub(crate) fn run(
         refilling: Arc::new(AtomicBool::new(false)),
     };
     let copy_depth = standby::ring_depth(protected.source.fps());
-    let mut last_kept_ns: Option<u64> = None;
     if let HelperSource::Wayland { input, .. } = &protected.source {
         input.finish_close_on_timeout();
     }
@@ -2551,20 +2536,7 @@ pub(crate) fn run(
                         };
                         let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
                             let limit = copy_budget_bytes(view.header.slot_size, copy_depth);
-                            let overdraft = COPY_OVERDRAFT_FRAMES * view.header.slot_size as usize;
-                            let keep = keep_over_budget(last_kept_ns, timestamp_ns);
-                            let copy =
-                                view.copy_counted(index, &protected.copies, limit)
-                                    .or_else(|| {
-                                        keep.then(|| {
-                                            view.copy_counted(
-                                                index,
-                                                &protected.copies,
-                                                limit + overdraft,
-                                            )
-                                        })
-                                        .flatten()
-                                    });
+                            let copy = view.copy_counted(index, &protected.copies, limit);
                             link.release(slot);
                             let Some(frame) = copy else {
                                 protected.stats.dropped += 1;
@@ -2606,7 +2578,6 @@ pub(crate) fn run(
                             );
                         }
                         protected.stats.forwarded += 1;
-                        last_kept_ns = Some(timestamp_ns);
                         match send_with_stall_budget_futures(
                             &mut video_tx,
                             FFmpegVideoFrame {
@@ -3111,15 +3082,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(gone(), "the helper was reaped, not left a zombie");
-    }
-
-    #[test]
-    fn a_run_of_drops_over_the_budget_keeps_a_frame_every_50_ms() {
-        let ms = |ms: u64| ms * 1_000_000;
-        assert!(keep_over_budget(None, ms(5)), "nothing kept yet");
-        assert!(!keep_over_budget(Some(ms(100)), ms(140)));
-        assert!(keep_over_budget(Some(ms(100)), ms(150)));
-        assert!(!keep_over_budget(Some(ms(100)), ms(90)), "an older frame");
     }
 
     #[test]
