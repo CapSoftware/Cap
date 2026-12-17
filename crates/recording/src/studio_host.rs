@@ -487,12 +487,8 @@ impl Connection {
             take.project == self.take.project && position.continued,
             "Recording continuation rejected"
         );
-        ensure!(
-            parked
-                || !(self.stopping.load(Ordering::Acquire)
-                    || self.pause_requested.load(Ordering::Acquire)),
-            "Pause or Stop requested during host launch"
-        );
+        // Pause, Stop or a marker pressed while the new host started waits in
+        // the request queue and goes to it right after Arm.
         self.peer = next;
         let reply = self.send(Request::Arm)?;
         if over_budget {
