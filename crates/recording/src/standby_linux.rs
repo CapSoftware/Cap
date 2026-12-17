@@ -65,7 +65,7 @@ fn copy_budget_frames() -> usize {
     crate::output_pipeline::get_video_source_channel_capacity()
         .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
         .saturating_sub(2 * SLOTS)
-        .max(2 * RING_DEPTH)
+        .max(2 * standby::RING_MIN)
 }
 
 fn copy_budget_bytes(slot_size: u64) -> usize {
