@@ -9,7 +9,15 @@ vi.mock("@cap/env", () => ({
 vi.mock("@/lib/mcp-auth", () => ({
 	authenticateMcpBearer: async (authorization: string | null) =>
 		authorization === "Bearer valid"
-			? { userId: "owner", clientId: "client" }
+			? {
+					tokenId: "token",
+					userId: "owner",
+					clientId: "client",
+					email: "owner@example.com",
+					activeOrganizationId: "org",
+					scopes: ["caps:read"],
+					expiresAt: new Date(Date.now() + 60_000),
+				}
 			: null,
 	mcpIssuer: () => "https://cap.so",
 	mcpResource: () => "https://cap.so/api/mcp",
@@ -51,10 +59,10 @@ describe("regular Cap MCP is unchanged by the Infra MCP", () => {
 		const tools = JSON.stringify(JSON.parse(data?.slice(6) ?? "").result.tools);
 		const card = await (await GET()).text();
 		expect(sha256(tools)).toBe(
-			"3777d45b0877cb63f1899bc0fde71996aac5dee16bf295e09637e49e6ab6dca3",
+			"47528485b6e1c0a788a1d221f2d96973b6b518e3710c9b7eb80081d2a11c5184",
 		);
 		expect(sha256(card)).toBe(
-			"5fa2dde2ab13f218a289a3f0eabdb3596cd57114b314fcfcefba632fa139426d",
+			"4b83e08a7a95cb671a0cacae3c528d257299d7f4c901316d261930afad97980d",
 		);
 	});
 });

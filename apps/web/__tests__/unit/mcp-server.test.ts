@@ -3,9 +3,35 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/mcp-auth", () => ({
 	authenticateMcpBearer: async (authorization: string | null) =>
-		authorization === "Bearer valid"
-			? { userId: "owner", clientId: "client" }
-			: null,
+		authorization === "Bearer all"
+			? {
+					tokenId: "token",
+					userId: "owner",
+					clientId: "client",
+					email: "owner@example.com",
+					activeOrganizationId: "org",
+					scopes: [
+						"caps:read",
+						"caps:comment",
+						"caps:write",
+						"library:read",
+						"library:write",
+						"caps:process",
+						"analytics:read",
+					],
+					expiresAt: new Date(Date.now() + 60_000),
+				}
+			: authorization === "Bearer valid"
+				? {
+						tokenId: "token",
+						userId: "owner",
+						clientId: "client",
+						email: "owner@example.com",
+						activeOrganizationId: "org",
+						scopes: ["caps:read"],
+						expiresAt: new Date(Date.now() + 60_000),
+					}
+				: null,
 	mcpIssuer: () => "https://cap.so",
 	mcpResource: () => "https://cap.so/api/mcp",
 	mcpProtectedResourceMetadataUrl: () =>
@@ -188,6 +214,94 @@ describe("hosted MCP transport", () => {
 		);
 		expect(called.status).toBe(200);
 		expect(await called.text()).toContain("A recording");
+	});
+
+	const toolsOf = async (response: Response) => {
+		const data = (await response.text())
+			.split("\n")
+			.find((line) => line.startsWith("data: "));
+		return JSON.parse(data?.slice(6) ?? "").result.tools as {
+			name: string;
+			title?: string;
+			annotations?: Record<string, unknown>;
+		}[];
+	};
+
+	it("lists tools by granted scope and refuses calls outside it", async () => {
+		const list = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
+		const readTools = await toolsOf(await POST(request(list)));
+		expect(readTools.map((tool) => tool.name).sort()).toEqual([
+			"caps_comments",
+			"caps_context",
+			"caps_get",
+			"caps_list",
+			"fetch",
+			"search",
+		]);
+		const allTools = await toolsOf(await POST(request(list, "all")));
+		expect(allTools.map((tool) => tool.name).sort()).toEqual([
+			"analytics_get",
+			"caps_comment",
+			"caps_comments",
+			"caps_context",
+			"caps_get",
+			"caps_list",
+			"caps_move",
+			"caps_process",
+			"caps_reply",
+			"caps_set_visibility",
+			"caps_settings_update",
+			"caps_update_title",
+			"fetch",
+			"folders_list",
+			"organizations_list",
+			"search",
+			"spaces_list",
+		]);
+		for (const tool of allTools) {
+			expect(tool.name.length).toBeLessThan(64);
+			expect(tool.title).toBeTruthy();
+			for (const hint of [
+				"readOnlyHint",
+				"destructiveHint",
+				"idempotentHint",
+				"openWorldHint",
+			])
+				expect(typeof tool.annotations?.[hint]).toBe("boolean");
+			expect(tool.annotations?.openWorldHint).toBe(false);
+		}
+		const outside = await POST(
+			request({
+				jsonrpc: "2.0",
+				id: 2,
+				method: "tools/call",
+				params: {
+					name: "caps_comment",
+					arguments: { id: "video-1", content: "Hi" },
+				},
+			}),
+		);
+		expect(outside.status).toBe(403);
+		expect(outside.headers.get("www-authenticate")).toBe(
+			'Bearer error="insufficient_scope", scope="caps:read caps:comment", resource_metadata="https://cap.so/.well-known/oauth-protected-resource/api/mcp"',
+		);
+		const challenge = await POST(request(list, "invalid"));
+		expect(challenge.headers.get("www-authenticate")).toContain(
+			'scope="caps:read caps:comment caps:write library:read library:write caps:process analytics:read"',
+		);
+	});
+
+	it("accepts requests without an MCP-Protocol-Version header", async () => {
+		const plain = request({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/list",
+			params: {},
+		});
+		expect(plain.headers.has("mcp-protocol-version")).toBe(false);
+		const response = await POST(plain);
+		expect(response.status).toBe(200);
+		expect((await toolsOf(response)).length).toBeGreaterThan(0);
 	});
 
 	it("serves modern per-request tool and app resource calls", async () => {
