@@ -8952,9 +8952,11 @@ mod clean_studio_snapshot_tests {
         // copied the media.
         let after_copy = after_copy.get().unwrap();
         assert!((0.3..=0.4).contains(&after_copy), "{after_copy}");
-        // The snapshots, the copy and the join are done; the recheck is left.
+        // The snapshots and the copy are done (0.6), and the join counted the
+        // media it read; the recheck is left. Metadata is a large share of
+        // this tiny fixture, so the join covers only part of its pass.
         let before_recheck = before_recheck.get().unwrap();
-        assert!((0.75..=0.8).contains(&before_recheck), "{before_recheck}");
+        assert!((0.65..=0.8).contains(&before_recheck), "{before_recheck}");
         assert_eq!(studio_finalization_progress(project), None);
         assert_staged_output(project);
     }
