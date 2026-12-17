@@ -7,7 +7,8 @@ use super::budget::Budget;
 use super::{Exclusion, ParsedCalendar, RawEvent, RawPerson};
 use crate::link::{classify_url, event_meeting_link, find_meeting_link};
 use crate::model::{
-    CalendarEvent, EventStatus, Person, Response, SourceKind, derive_self_response, is_self_email,
+    CalendarEvent, EventStatus, MAX_ID_BYTES, MAX_PERSON_BYTES, MAX_TEXT_BYTES, MAX_TITLE_BYTES,
+    Person, Response, SourceKind, derive_self_response, is_self_email,
 };
 use crate::text::html_to_text;
 
@@ -19,6 +20,15 @@ pub fn expand(
     cal: &ParsedCalendar,
     window: Range<DateTime<Utc>>,
     self_emails: &[String],
+) -> Vec<CalendarEvent> {
+    expand_with_memory_limit(cal, window, self_emails, EXPANDED_BYTES)
+}
+
+fn expand_with_memory_limit(
+    cal: &ParsedCalendar,
+    window: Range<DateTime<Utc>>,
+    self_emails: &[String],
+    memory_limit: usize,
 ) -> Vec<CalendarEvent> {
     if window.start >= window.end {
         return Vec::new();
@@ -43,7 +53,7 @@ pub fn expand(
         |start: DateTime<Utc>, end: DateTime<Utc>| start < window.end && end > window.start;
 
     let mut out: Vec<CalendarEvent> = Vec::new();
-    let mut memory_left = EXPANDED_BYTES;
+    let mut memory_left = memory_limit;
     if opts.max_instances_per_series > 0 {
         for master in masters {
             let room = opts.max_events.saturating_sub(out.len());
@@ -81,6 +91,23 @@ pub fn expand(
                 continue;
             }
 
+            let max_bytes = builder.max_template_bytes(master);
+            let max_cap = opts.max_instances_per_series.min(room);
+            let mut template: Option<(CalendarEvent, usize)> = None;
+            let initial_cap = if max_bytes > memory_left {
+                let tpl = builder.template(master);
+                let weight = tpl.approx_bytes();
+                debug_assert!(weight <= max_bytes);
+                let fit = max_cap.min(memory_left / weight);
+                if fit == 0 {
+                    continue;
+                }
+                template = Some((tpl, weight));
+                fit
+            } else {
+                max_cap
+            };
+
             let replaced: HashSet<i64> = master_overrides
                 .map(|list| {
                     list.iter()
@@ -92,11 +119,13 @@ pub fn expand(
             let skip = |wall: NaiveDateTime, start: DateTime<Utc>| {
                 replaced.contains(&start.timestamp()) || excluded.contains(wall, start)
             };
-            let max_cap = opts.max_instances_per_series.min(room);
-            let mut template: Option<(CalendarEvent, usize)> = None;
-            let hits = occurrences(master, &window, max_cap, &skip, &mut budget, || {
+            let hits = occurrences(master, &window, initial_cap, &skip, &mut budget, || {
+                if let Some((_, weight)) = &template {
+                    return max_cap.min(memory_left / *weight);
+                }
                 let tpl = builder.template(master);
                 let weight = tpl.approx_bytes();
+                debug_assert!(weight <= max_bytes);
                 let fit = max_cap.min(memory_left / weight);
                 template = Some((tpl, weight));
                 fit
@@ -283,6 +312,41 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn max_template_bytes(&self, raw: &RawEvent) -> usize {
+        let opt_len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let link_source_max = raw
+            .conference
+            .iter()
+            .map(|c| c.uri.len())
+            .max()
+            .unwrap_or(0)
+            .max(opt_len(&raw.location))
+            .max(opt_len(&raw.description))
+            .max(opt_len(&raw.alt_description))
+            .max(opt_len(&raw.url));
+        let link_max = if link_source_max > 0 {
+            link_source_max.saturating_mul(2).saturating_add(64)
+        } else {
+            0
+        };
+        let person_max = MAX_PERSON_BYTES * 2 + 48;
+        let has_desc = raw.description.is_some() || raw.alt_description.is_some();
+        256usize
+            .saturating_add(raw.uid.len().min(MAX_ID_BYTES))
+            .saturating_add(self.calendar_id.len())
+            .saturating_add(raw.title.len().min(MAX_TITLE_BYTES))
+            .saturating_add(opt_len(&raw.location).min(MAX_TEXT_BYTES))
+            .saturating_add(if has_desc { MAX_TEXT_BYTES } else { 0 })
+            .saturating_add(opt_len(&raw.url).min(MAX_TEXT_BYTES))
+            .saturating_add(link_max)
+            .saturating_add(if raw.organizer.is_some() {
+                person_max
+            } else {
+                0
+            })
+            .saturating_add(raw.attendees.len().saturating_mul(person_max))
+    }
+
     fn person(&self, raw: &RawPerson) -> Person {
         Person {
             name: raw.name.clone(),
@@ -368,5 +432,51 @@ impl Builder<'_> {
             end,
             ..template.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::ics::{ParseOptions, parse_calendar};
+
+    #[test]
+    fn oversized_counted_series_stops_early_without_draining_budget_for_later_small_series() {
+        let large_desc = "x".repeat(MAX_TEXT_BYTES);
+        let filler_desc = "y".repeat(2_000);
+        let feed = format!(
+            concat!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
+                "BEGIN:VEVENT\r\nUID:filler\r\nSUMMARY:Filler\r\n",
+                "DTSTART:20260315T090000Z\r\nDTEND:20260315T093000Z\r\n",
+                "DESCRIPTION:{filler_desc}\r\nEND:VEVENT\r\n",
+                "BEGIN:VEVENT\r\nUID:huge-counted\r\nSUMMARY:Huge Counted\r\n",
+                "DTSTART:19800101T090000Z\r\nDTEND:19800101T093000Z\r\n",
+                "RRULE:FREQ=HOURLY;COUNT=1000000\r\n",
+                "DESCRIPTION:{large_desc}\r\nEND:VEVENT\r\n",
+                "BEGIN:VEVENT\r\nUID:small-series\r\nSUMMARY:Small Series\r\n",
+                "DTSTART:20260316T100000Z\r\nDTEND:20260316T103000Z\r\n",
+                "RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\n",
+                "END:VCALENDAR\r\n",
+            ),
+            filler_desc = filler_desc,
+            large_desc = large_desc,
+        );
+        let cal = parse_calendar(&feed, &ParseOptions::default());
+        let win_start = Utc.with_ymd_and_hms(2026, 3, 14, 0, 0, 0).unwrap();
+        let win_end = Utc.with_ymd_and_hms(2026, 3, 28, 0, 0, 0).unwrap();
+
+        let filler_weight = expand_with_memory_limit(&cal, win_start..win_end, &[], EXPANDED_BYTES)
+            .iter()
+            .find(|e| e.title == "Filler")
+            .unwrap()
+            .approx_bytes();
+        let tight_limit = filler_weight + 1_500;
+        let events = expand_with_memory_limit(&cal, win_start..win_end, &[], tight_limit);
+
+        let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["Filler", "Small Series", "Small Series"]);
     }
 }

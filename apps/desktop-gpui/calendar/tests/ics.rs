@@ -964,15 +964,10 @@ fn durations_follow_rfc_5545_across_dst() {
 fn ended_series_and_out_of_window_events_preserve_rdates_exdates_and_overrides() {
     let feed = concat!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
-        // Past one-off outside window.
         "BEGIN:VEVENT\r\nUID:old-oneoff\r\nSUMMARY:Old One-Off\r\nDTSTART:20220110T100000Z\r\nDTEND:20220110T110000Z\r\nEND:VEVENT\r\n",
-        // Ended series with UNTIL far before window, but with an RDATE inside the window.
         "BEGIN:VEVENT\r\nUID:ended-with-rdate\r\nSUMMARY:Ended With Rdate\r\nDTSTART:20220103T090000Z\r\nDTEND:20220103T093000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20220601T000000Z\r\nRDATE:20260318T090000Z\r\nEND:VEVENT\r\n",
-        // Series whose last occurrence spans across window.start (UNTIL just before window.start).
         "BEGIN:VEVENT\r\nUID:straddle-until\r\nSUMMARY:Straddle Until\r\nDTSTART:20260301T233000Z\r\nDTEND:20260302T010000Z\r\nRRULE:FREQ=DAILY;UNTIL=20260313T233000Z\r\nEND:VEVENT\r\n",
-        // Non-recurring event inside window excluded by EXDATE.
         "BEGIN:VEVENT\r\nUID:exdated-oneoff\r\nSUMMARY:Excluded One-Off\r\nDTSTART:20260316T100000Z\r\nDTEND:20260316T110000Z\r\nEXDATE:20260316T100000Z\r\nEND:VEVENT\r\n",
-        // Non-recurring event inside window replaced by an override.
         "BEGIN:VEVENT\r\nUID:overridden-oneoff\r\nSUMMARY:Original\r\nDTSTART:20260317T100000Z\r\nDTEND:20260317T110000Z\r\nEND:VEVENT\r\n",
         "BEGIN:VEVENT\r\nUID:overridden-oneoff\r\nRECURRENCE-ID:20260317T100000Z\r\nSUMMARY:Moved\r\nDTSTART:20260317T120000Z\r\nDTEND:20260317T130000Z\r\nEND:VEVENT\r\n",
         "END:VCALENDAR\r\n",
@@ -999,7 +994,6 @@ fn ended_series_and_out_of_window_events_preserve_rdates_exdates_and_overrides()
         window("2026-03-14T00:00:00Z", "2026-03-28T00:00:00Z"),
         &[],
     );
-    // Only the standalone override emits when master cap is 0.
     assert_eq!(expanded.len(), 1);
     assert_eq!(expanded[0].title, "Moved");
 }
