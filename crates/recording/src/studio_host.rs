@@ -25,19 +25,35 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{DoneFut, PipelineDoneError, screen_capture::ScreenCaptureTarget};
 
 mod continuation;
-pub use continuation::{Continuation, recover_continued};
+pub use continuation::{Continuation, recover_continued, recover_held};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(1);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MESSAGE: usize = 128 * 1024;
+/// A take continues after this many host deaths in [`CONTINUATION_WINDOW`];
+/// after that it stops and keeps what was recorded.
+const CONTINUATIONS: usize = 3;
+const CONTINUATION_WINDOW: Duration = Duration::from_secs(60);
+
+/// The take ended because its recording host died more often than the
+/// restart budget allows. Everything recorded is saved, so the app stops the
+/// take like a normal stop and shows this message.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Cap's recorder stopped too many times, so the recording was stopped. Everything recorded is kept."
+)]
+pub struct RestartsExhausted;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Take {
     pub project: PathBuf,
     pub target: ScreenCaptureTarget,
     pub system_audio: bool,
-    pub display_identity: Option<[u32; 4]>,
+    /// What the target was when the take started: the display for Display and
+    /// Area takes, the window and its owner for Window takes. A new host only
+    /// continues the take while it still finds the same one.
+    pub identity: Option<[u32; 4]>,
     pub excluded_windows: Vec<scap_targets::WindowId>,
 }
 
@@ -241,9 +257,12 @@ impl Session {
     fn apply(&mut self, capture: &mut impl Capture, request: Request) -> Result<Status> {
         match request {
             Request::Arm => {
-                ensure!(self.started.is_none() && !self.paused, "Already started");
+                ensure!(self.started.is_none(), "Already started");
                 capture.arm();
-                self.started = Some(Instant::now());
+                // A take that continues while paused starts its clock on resume.
+                if !self.paused {
+                    self.started = Some(Instant::now());
+                }
             }
             Request::Check => {}
             Request::Pause(paused) => {
@@ -286,6 +305,7 @@ pub fn serve<C: Capture>(
     if let Some(position) = resume {
         session.elapsed = position.elapsed;
         session.markers = position.markers;
+        session.paused = position.paused;
         session.continued = true;
     }
     peer.stream.set_read_timeout(Some(START_TIMEOUT))?;
@@ -363,6 +383,8 @@ struct Connection {
     host_pid: Arc<AtomicI32>,
     stopping: Arc<AtomicBool>,
     pause_requested: Arc<AtomicBool>,
+    continuations: Vec<Instant>,
+    closing: bool,
 }
 
 impl Connection {
@@ -413,7 +435,7 @@ impl Connection {
     fn exchange(&mut self, request: Request) -> Result<Reply> {
         let reply = match self.send(request) {
             Ok(reply) => reply,
-            Err(error) if matches!(request, Request::Check) && self.can_continue() => {
+            Err(error) if !matches!(request, Request::Arm) && self.can_continue() => {
                 let signaled = self.peer.signaled
                     || self.peer.exit.as_ref().is_some_and(|exit| {
                         exit.recv_timeout(Duration::from_millis(250))
@@ -423,7 +445,15 @@ impl Connection {
                     return Err(error);
                 }
                 tracing::warn!(%error, "Studio host exited. Continuing in a fresh segment");
-                self.replace()?
+                let reply = self.replace()?;
+                // The new host answers what the old one could not. Stop always
+                // goes to it, since only it can save the take.
+                match (&reply, request) {
+                    (_, Request::Check) | (Err(_), _) => reply,
+                    (Ok(_), Request::Finish { .. }) => self.send(request)?,
+                    (Ok(status), _) if status.ended.is_some() => reply,
+                    _ => self.send(request)?,
+                }
             }
             Err(error) => return Err(error),
         };
@@ -454,19 +484,31 @@ impl Connection {
 
     fn can_continue(&self) -> bool {
         self.armed
+            && !self.closing
             && !self.requests.is_disconnected()
-            && !self.position.paused
-            && !self.position.continued
-            && self.take.display_identity.is_some()
-            && !self.take.system_audio
-            && matches!(self.take.target, ScreenCaptureTarget::Display { .. })
-            && !self.stopping.load(Ordering::Acquire)
-            && !self.pause_requested.load(Ordering::Acquire)
+            && self.take.identity.is_some()
+            && matches!(
+                self.take.target,
+                ScreenCaptureTarget::Display { .. }
+                    | ScreenCaptureTarget::Area { .. }
+                    | ScreenCaptureTarget::Window { .. }
+            )
+    }
+
+    /// Whether this host death still fits the restart budget. A take over
+    /// budget gets one last host that records nothing and only saves the take.
+    fn within_budget(&mut self) -> bool {
+        self.continuations
+            .retain(|at| at.elapsed() < CONTINUATION_WINDOW);
+        self.continuations.push(Instant::now());
+        self.continuations.len() <= CONTINUATIONS
     }
 
     fn replace(&mut self) -> Result<Reply> {
         let pid = self.peer.pid;
-        self.position.elapsed += self.last_status.elapsed();
+        if !self.position.paused {
+            self.position.elapsed += self.last_status.elapsed();
+        }
         ensure!(pid > 1 && exited(pid), "Studio host shutdown unconfirmed");
         // The orphaned encoder and writer share the original host's process group.
         // Do not open a second segment until their emergency drain has finished.
@@ -480,22 +522,42 @@ impl Connection {
             current.is_dir() && (original.dev(), original.ino()) == (current.dev(), current.ino()),
             "Recording folder changed"
         );
-        ensure!(self.can_continue(), "Pause or Stop requested");
+        ensure!(self.can_continue(), "Recording can no longer continue");
+        let over_budget = !self.within_budget();
+        // A paused or stopping take, or one over budget, gets a host that only
+        // holds the take: it records again on resume and saves it on stop.
+        let parked = over_budget
+            || self.position.paused
+            || self.pause_requested.load(Ordering::Acquire)
+            || self.stopping.load(Ordering::Acquire);
+        self.closing = over_budget;
         let mut next = Peer::spawn((self.command)()?)?;
         next.stream.set_read_timeout(Some(START_TIMEOUT))?;
         self.host_pid.store(next.pid, Ordering::Release);
-        next.send(&(&self.take, Some(self.position)))?;
+        let position = Position {
+            paused: parked,
+            ..self.position
+        };
+        next.send(&(&self.take, Some(position)))?;
         let (take, position) = next.read::<Ready>()?.map_err(anyhow::Error::msg)?;
         ensure!(
             take.project == self.take.project && position.continued,
             "Recording continuation rejected"
         );
-        ensure!(
-            self.can_continue(),
-            "Pause or Stop requested during host launch"
-        );
+        // Pause, Stop or a marker pressed while the new host started waits in
+        // the request queue and goes to it right after Arm.
         self.peer = next;
-        self.send(Request::Arm)
+        let reply = self.send(Request::Arm)?;
+        if over_budget {
+            tracing::warn!(
+                "Studio host exited {CONTINUATIONS} times in {CONTINUATION_WINDOW:?}. Stopping the take"
+            );
+            return Ok(reply.map(|status| Status {
+                ended: Some(Err(RestartsExhausted.to_string())),
+                ..status
+            }));
+        }
+        Ok(reply)
     }
 }
 
@@ -555,6 +617,8 @@ impl Controller {
             host_pid: host_pid.clone(),
             stopping: stopping.clone(),
             pause_requested: pause_requested.clone(),
+            continuations: Vec::new(),
+            closing: false,
         };
         let (report, ended) = flume::bounded(1);
         std::thread::Builder::new()
@@ -593,7 +657,13 @@ impl Controller {
                 .recv_async()
                 .await
                 .unwrap_or_else(|_| Err("Recording connection closed".into()))
-                .map_err(PipelineDoneError::from_message)
+                .map_err(|message| {
+                    if message == RestartsExhausted.to_string() {
+                        PipelineDoneError::from_error(RestartsExhausted.into())
+                    } else {
+                        PipelineDoneError::from_message(message)
+                    }
+                })
         }
         .boxed()
         .shared();
@@ -785,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_live_unpaused_display_can_restart_once() {
+    fn every_target_with_an_identity_continues_within_the_budget() {
         let directory = tempfile::tempdir().unwrap();
         let (stream, _other) = UnixStream::pair().unwrap();
         let (_tx, requests) = flume::bounded(1);
@@ -798,8 +868,8 @@ mod tests {
                 target: ScreenCaptureTarget::Display {
                     id: "1".parse().unwrap(),
                 },
-                system_audio: false,
-                display_identity: Some([1, 2, 3, 4]),
+                system_audio: true,
+                identity: Some([1, 2, 3, 4]),
                 excluded_windows: Vec::new(),
             },
             command: || panic!("a refused replacement cannot launch capture"),
@@ -810,33 +880,59 @@ mod tests {
             host_pid: Arc::default(),
             stopping: Arc::default(),
             pause_requested: Arc::default(),
+            continuations: Vec::new(),
+            closing: false,
         };
         assert!(!connection.can_continue());
         connection.armed = true;
         assert!(connection.can_continue());
-        connection.pause_requested.store(true, Ordering::Release);
-        assert!(!connection.can_continue());
-        connection.pause_requested.store(false, Ordering::Release);
+        // Paused, pausing, stopping and continued takes still continue: the
+        // new host holds a paused or stopping take until resume or stop.
         connection.position.paused = true;
-        assert!(!connection.can_continue());
-        connection.position.paused = false;
-        connection.stopping.store(true, Ordering::Release);
-        assert!(!connection.can_continue());
-        connection.stopping.store(false, Ordering::Release);
         connection.position.continued = true;
+        connection.pause_requested.store(true, Ordering::Release);
+        connection.stopping.store(true, Ordering::Release);
+        assert!(connection.can_continue());
+        for target in [
+            ScreenCaptureTarget::Window {
+                id: "1".parse().unwrap(),
+            },
+            ScreenCaptureTarget::Area {
+                screen: "1".parse().unwrap(),
+                bounds: scap_targets::bounds::LogicalBounds::new(
+                    scap_targets::bounds::LogicalPosition::new(0.0, 0.0),
+                    scap_targets::bounds::LogicalSize::new(100.0, 100.0),
+                ),
+            },
+        ] {
+            connection.take.target = target;
+            assert!(connection.can_continue());
+        }
+        connection.take.identity = None;
         assert!(!connection.can_continue());
-        connection.position.continued = false;
-        connection.take.system_audio = true;
+        connection.take.identity = Some([1, 2, 3, 4]);
+        connection.take.target = ScreenCaptureTarget::AudioOnly;
         assert!(!connection.can_continue());
-        connection.take.system_audio = false;
-        connection.take.display_identity = None;
-        assert!(!connection.can_continue());
-        connection.take.display_identity = Some([1, 2, 3, 4]);
-        connection.take.target = ScreenCaptureTarget::Window {
+        connection.take.target = ScreenCaptureTarget::Display {
             id: "1".parse().unwrap(),
         };
+        connection.closing = true;
         assert!(!connection.can_continue());
+        connection.closing = false;
         assert!(connection.replace().is_err());
+
+        connection.continuations.clear();
+        for _ in 0..CONTINUATIONS {
+            assert!(connection.within_budget());
+        }
+        assert!(!connection.within_budget());
+        connection.continuations = vec![
+            Instant::now()
+                .checked_sub(CONTINUATION_WINDOW + Duration::from_secs(1))
+                .unwrap();
+            CONTINUATIONS
+        ];
+        assert!(connection.within_budget());
     }
 
     #[tokio::test]

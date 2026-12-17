@@ -33,31 +33,8 @@ impl Continuation {
         );
         let content = project.join("content");
         let segments = content.join("segments");
-        let mut indexes = Vec::new();
-        for entry in std::fs::read_dir(&segments)? {
-            let entry = entry?;
-            ensure!(
-                entry.file_type()?.is_dir(),
-                "Unexpected file among recording segments"
-            );
-            let name = entry.file_name();
-            let index = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("segment-"))
-                .context("Unknown recording segment")?
-                .parse::<u32>()?;
-            ensure!(
-                name == std::ffi::OsStr::new(&format!("segment-{index}")),
-                "Noncanonical recording segment"
-            );
-            indexes.push(index);
-        }
-        indexes.sort_unstable();
-        let index = u32::try_from(indexes.len())?;
-        ensure!(
-            index > 0 && indexes.into_iter().eq(0..index),
-            "Missing recording segment"
-        );
+        set_aside_unrecoverable_tail(project)?;
+        let index = segment_count(project)?;
         let mut cursor = 0;
         for entry in std::fs::read_dir(content.join("cursors"))? {
             let name = entry?.file_name();
@@ -88,6 +65,81 @@ impl Continuation {
         ensure!(project == self.project, "Recording project changed");
         Ok(self.index)
     }
+}
+
+/// The number of recorded segments, which must be `segment-0` up to it.
+fn segment_count(project: &Path) -> Result<u32> {
+    let mut indexes = Vec::new();
+    for entry in std::fs::read_dir(project.join("content/segments"))? {
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_dir(),
+            "Unexpected file among recording segments"
+        );
+        let name = entry.file_name();
+        let index = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("segment-"))
+            .context("Unknown recording segment")?
+            .parse::<u32>()?;
+        ensure!(
+            name == std::ffi::OsStr::new(&format!("segment-{index}")),
+            "Noncanonical recording segment"
+        );
+        indexes.push(index);
+    }
+    indexes.sort_unstable();
+    let count = u32::try_from(indexes.len())?;
+    ensure!(
+        count > 0 && indexes.into_iter().eq(0..count),
+        "Missing recording segment"
+    );
+    Ok(count)
+}
+
+/// A host that died while it opened a segment (on resume, or as a continued
+/// take began) can leave that last segment with nothing recovery can use. Move
+/// it aside the way an empty segment is, so the segments before it still save.
+/// Earlier segments are never touched.
+fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
+    let count = segment_count(project)?;
+    if count < 2 {
+        return Ok(());
+    }
+    let last = count - 1;
+    let Some(incomplete) = RecoveryManager::find_incomplete_single(project) else {
+        return Ok(());
+    };
+    if !incomplete
+        .recoverable_segments
+        .iter()
+        .map(|segment| segment.index)
+        .eq(0..last)
+    {
+        return Ok(());
+    }
+    let content = project.join("content");
+    let aside = content.join("empty-segments");
+    std::fs::create_dir_all(&aside)?;
+    let target = (0..)
+        .map(|n| aside.join(format!("segment-{last}-unfinished-{n}")))
+        .find(|path| !path.exists())
+        .context("No name for the unfinished segment")?;
+    std::fs::rename(content.join(format!("segments/segment-{last}")), &target)?;
+    tracing::warn!(
+        segment = last,
+        "A recording host stopped while it opened this segment; leaving it out and keeping the rest of the recording"
+    );
+    Ok(())
+}
+
+/// Saves a take whose current host recorded nothing (it took over while the
+/// take was paused or stopping): every segment came from earlier hosts.
+pub fn recover_held(project: &Path) -> Result<CompletedRecording> {
+    let _lock = RecordingLockHolder::exclusive(project)?;
+    validate_recovery_paths(project)?;
+    set_aside_unrecoverable_tail(project)?;
+    recover_continued(project, segment_count(project)?)
 }
 
 pub fn recover_continued(project: &Path, expected: u32) -> Result<CompletedRecording> {

@@ -5952,6 +5952,11 @@ impl PipelineDoneError {
         Self(Arc::new(anyhow!(message)))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_error(error: anyhow::Error) -> Self {
+        Self(Arc::new(error))
+    }
+
     pub fn is_caused_by<T>(&self) -> bool
     where
         T: std::error::Error + 'static,
