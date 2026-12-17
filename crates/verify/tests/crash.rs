@@ -1282,6 +1282,30 @@ fn finalize(display: &Path, out: &Path) -> anyhow::Result<Vec<(u32, f64)>> {
 /// Checks `frames` (decoded index, pts) against the truth: no duplicates,
 /// increasing indices, each frame at its capture time relative to the first
 /// recovered frame. Returns the recovered index set.
+/// The Windows separate writer paces to a constant frame rate: while its
+/// source is quiet it repeats the last frame. Those repeats carry the marker
+/// of the frame before them; drop them before the order and timing checks.
+fn without_pacer_repeats(case: &mut Case, arm: Arm, frames: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
+    if !cfg!(windows) || arm != Arm::Protected {
+        return frames;
+    }
+    let total = frames.len();
+    let mut kept: Vec<(u32, f64)> = Vec::with_capacity(total);
+    for frame in frames {
+        if kept.last().is_some_and(|last| last.0 == frame.0) {
+            continue;
+        }
+        kept.push(frame);
+    }
+    if kept.len() != total {
+        case.note(format!(
+            "dropped {} pacer repeats of the previous frame",
+            total - kept.len()
+        ));
+    }
+    kept
+}
+
 fn check_timeline(case: &mut Case, label: &str, frames: &[(u32, f64)], handed: &[Handed]) {
     let truth: BTreeMap<u32, f64> = handed.iter().map(|h| (h.index, h.secs)).collect();
     let Some(&(first_index, first_pts)) = frames.first() else {
@@ -1661,7 +1685,7 @@ fn recorder_kill(
     let physical = fragments.concat();
     let pending = pending_fragment_frames(&display, &scratch)?;
     let recovered = match finalize(&display, &scratch.join("recovered.mp4")) {
-        Ok(frames) => frames,
+        Ok(frames) => without_pacer_repeats(case, arm, frames),
         Err(e) if physical.is_empty() => {
             case.note(format!("nothing complete on disk; recovery: {e:#}"));
             Vec::new()
@@ -1801,7 +1825,11 @@ fn worker_failure(
         );
     }
     let physical = on_disk(&display, &scratch)?;
-    let recovered = finalize(&display, &scratch.join("recovered.mp4"))?;
+    let recovered = without_pacer_repeats(
+        case,
+        Arm::Protected,
+        finalize(&display, &scratch.join("recovered.mp4"))?,
+    );
     check_timeline(case, "recovered", &recovered, &run.handed);
     let recovered_set: std::collections::BTreeSet<u32> = recovered.iter().map(|f| f.0).collect();
     let dropped: Vec<u32> = physical
