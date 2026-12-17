@@ -103,10 +103,10 @@ pub struct HelperConfig {
     pub slots: u32,
     pub adapter_luid: (u32, i32),
     pub display_id: DisplayId,
-    /// The display's GDI device name and physical size when the recording
-    /// started. A display change hands out new monitor handles, so a helper
-    /// started later finds the display by name when the handle is gone.
-    pub display_device: Option<(String, u32, u32)>,
+    /// Which display was recorded. A display change hands out new monitor
+    /// handles, so a helper started later finds the display by this when the
+    /// handle is gone.
+    pub display_key: Option<DisplayKey>,
     pub window_id: Option<WindowId>,
     pub width: u32,
     pub height: u32,
@@ -376,9 +376,21 @@ fn capture_item(
     })
 }
 
-/// GDI device name and physical size of a display.
-pub(crate) fn display_device(display: &Display) -> Option<(String, u32, u32)> {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
+/// What identifies a display across display changes and GPU driver restarts:
+/// the monitor's device interface name, which stays the same, and the GDI
+/// device name and physical size, which Windows can hand out again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayKey {
+    monitor: Option<String>,
+    device: String,
+    size: (u32, u32),
+}
+
+pub(crate) fn display_key(display: &Display) -> Option<DisplayKey> {
+    use windows::Win32::Graphics::Gdi::{
+        DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, MONITORINFO, MONITORINFOEXW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     let found = unsafe {
@@ -395,28 +407,67 @@ pub(crate) fn display_device(display: &Display) -> Option<(String, u32, u32)> {
         .iter()
         .position(|c| *c == 0)
         .unwrap_or(info.szDevice.len());
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let monitor = unsafe {
+        EnumDisplayDevicesW(
+            PCWSTR(info.szDevice.as_ptr()),
+            0,
+            &mut monitor,
+            EDD_GET_DEVICE_INTERFACE_NAME,
+        )
+    }
+    .as_bool()
+    .then(|| {
+        let len = monitor
+            .DeviceID
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(monitor.DeviceID.len());
+        String::from_utf16_lossy(&monitor.DeviceID[..len])
+    })
+    .filter(|id| !id.is_empty());
     let rect = info.monitorInfo.rcMonitor;
-    Some((
-        String::from_utf16_lossy(&info.szDevice[..len]),
-        (rect.right - rect.left).max(0) as u32,
-        (rect.bottom - rect.top).max(0) as u32,
-    ))
+    Some(DisplayKey {
+        monitor,
+        device: String::from_utf16_lossy(&info.szDevice[..len]),
+        size: (
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        ),
+    })
 }
 
 /// The recorded display: by its handle, or after a display change gave it a
-/// new one, the display with the same device name and size.
+/// new one, by `find_display_by_key`.
 fn find_display(config: &HelperConfig) -> Option<Display> {
     if let Some(display) = Display::from_id(&config.display_id) {
         return Some(display);
     }
-    find_display_by_device(config.display_device.as_ref()?)
+    find_display_by_key(config.display_key.as_ref()?)
 }
 
-/// The attached display with this GDI device name and physical size.
-pub(crate) fn find_display_by_device(wanted: &(String, u32, u32)) -> Option<Display> {
-    Display::list()
-        .into_iter()
-        .find(|display| display_device(display).as_ref() == Some(wanted))
+/// The attached display on the same monitor, or with the same GDI device name
+/// and size. Never another display: when neither matches, the recorded one is
+/// gone.
+pub(crate) fn find_display_by_key(wanted: &DisplayKey) -> Option<Display> {
+    let displays = Display::list();
+    let keys = displays.iter().map(display_key).collect::<Vec<_>>();
+    let index = keys
+        .iter()
+        .position(|key| {
+            key.as_ref()
+                .is_some_and(|key| wanted.monitor.is_some() && key.monitor == wanted.monitor)
+        })
+        .or_else(|| {
+            keys.iter().position(|key| {
+                key.as_ref()
+                    .is_some_and(|key| key.device == wanted.device && key.size == wanted.size)
+            })
+        })?;
+    displays.into_iter().nth(index)
 }
 
 fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
@@ -1575,9 +1626,7 @@ pub(crate) fn begin(
         name_prefix: String::new(),
         slots: standby::ring_depth(video_info.fps()) as u32 + SPARE_SLOTS,
         adapter_luid: adapter_luid(&d3d_device)?,
-        display_device: Display::from_id(&display_id)
-            .as_ref()
-            .and_then(display_device),
+        display_key: Display::from_id(&display_id).as_ref().and_then(display_key),
         display_id,
         window_id,
         width: video_info.width,

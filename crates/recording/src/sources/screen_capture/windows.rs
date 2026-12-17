@@ -1236,21 +1236,20 @@ impl output_pipeline::VideoSource for VideoSource {
                 let mut error_tx = error_tx;
                 let mut d3d_device = d3d_device;
                 let mut display_id = display_id;
-                // Protected recording: the display's GDI device name and size.
-                // A GPU reset hands the display a new handle, and the in-app
-                // capture that takes the recording back has to find it again.
-                let display_device = capture_helpers
+                // Protected recording: which display is recorded. A GPU reset
+                // hands the display a new handle, and the in-app capture that
+                // takes the recording back has to find it again.
+                let display_key = capture_helpers
                     .then(|| Display::from_id(&display_id))
                     .flatten()
                     .as_ref()
-                    .and_then(crate::standby_windows::display_device);
+                    .and_then(crate::standby_windows::display_key);
 
                 macro_rules! refind_display {
                     () => {
-                        if let Some(wanted) = &display_device
+                        if let Some(wanted) = &display_key
                             && Display::from_id(&display_id).is_none()
-                            && let Some(found) =
-                                crate::standby_windows::find_display_by_device(wanted)
+                            && let Some(found) = crate::standby_windows::find_display_by_key(wanted)
                         {
                             info!("Found the recorded display again under a new handle");
                             display_id = found.id();
