@@ -48,3 +48,13 @@ export async function voidMarkedOpenInvoices(subscriptionId: string) {
 	}
 	return marked.length;
 }
+
+// True when any invoice of the subscription, in any status, carries the
+// marker, which means the cancel flow already ended this plan.
+export async function hasMarkedInvoice(subscriptionId: string) {
+	const { data } = await stripe().invoices.list({
+		subscription: subscriptionId,
+		limit: 100,
+	});
+	return data.some(markedForVoid);
+}

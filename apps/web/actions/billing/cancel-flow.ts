@@ -24,6 +24,7 @@ import { headers } from "next/headers";
 import type Stripe from "stripe";
 import {
 	endedByCancelRequest,
+	hasMarkedInvoice,
 	markOpenInvoicesForVoid,
 	voidMarkedOpenInvoices,
 } from "@/lib/billing/void-open-invoices";
@@ -670,6 +671,8 @@ export async function cancelSubscription(input: {
 		) {
 			const voided = await voidMarked();
 			if (voided !== 0) return endedNow(voided);
+			// Nothing left open: an earlier request or the webhook voided it.
+			if (await hasMarkedInvoice(subscription.id)) return endedNow(0);
 		}
 
 		if (subscription.cancel_at_period_end) return { ok: true, endedNow: false };

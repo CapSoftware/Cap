@@ -238,6 +238,68 @@ describe("cancelSubscription", () => {
 		);
 	});
 
+	it("succeeds on a retry after the renewal was already voided", async () => {
+		setup(
+			subscription({
+				status: "canceled",
+				cancellation_details: { reason: "cancellation_requested" },
+			}),
+		);
+		mockStripe.invoices.list
+			.mockReset()
+			.mockImplementation(async (params: { status?: string }) => ({
+				data:
+					params.status === "open"
+						? []
+						: [
+								{ ...MARKED, status: "void" },
+								{ id: "in_paid", metadata: {} },
+							],
+			}));
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+		expect(mockStripe.invoices.list).toHaveBeenCalledWith({
+			subscription: "sub_1",
+			limit: 100,
+		});
+		expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+		expect(revalidatePathMock).toHaveBeenCalledWith("/dashboard", "layout");
+	});
+
+	it("still refuses a canceled plan with no marked invoices", async () => {
+		setup(
+			subscription({
+				status: "canceled",
+				cancellation_details: { reason: "cancellation_requested" },
+			}),
+		);
+		mockStripe.invoices.list.mockReset().mockResolvedValue({
+			data: [{ id: "in_paid", status: "paid", metadata: {} }],
+		});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({
+			ok: false,
+			message: "This plan can't be canceled here. Use Manage billing instead.",
+		});
+		expect(mockStripe.invoices.list).toHaveBeenCalledTimes(2);
+		expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+		expect(revalidatePathMock).not.toHaveBeenCalled();
+		errorSpy.mockRestore();
+	});
+
 	it("does not mark an invoice again on a retry", async () => {
 		setup(subscription({ status: "past_due" }));
 		mockStripe.invoices.list.mockReset().mockResolvedValue({ data: [MARKED] });
