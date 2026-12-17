@@ -57,6 +57,8 @@ impl Capture for Synthetic {
         }
         let initial = self.continuation.is_none();
         let second = self.segment == 1;
+        // host-early dies on its first frame, before the writer has a fragment.
+        let kill_at = if scenario == "host-early" { 0 } else { 88 };
         let kill_workers = matches!(scenario.as_str(), "rejoin" | "unreaped-rejoin");
         let seconds = if scenario == "silent-controller" {
             15.0
@@ -68,7 +70,7 @@ impl Capture for Synthetic {
             let live = Live {
                 stop: Some(stop),
                 on_frame: Some(Box::new(move |index| {
-                    if kill_host && ((initial && index == 88) || (!initial && index == 0)) {
+                    if kill_host && ((initial && index == kill_at) || (!initial && index == 0)) {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap();
@@ -212,14 +214,23 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                     ensure!(
                         matches!(
                             scenario,
-                            "host-kill" | "host-stop" | "host-pause" | "host-twice" | "host-paused"
+                            "host-kill"
+                                | "host-stop"
+                                | "host-pause"
+                                | "host-twice"
+                                | "host-paused"
+                                | "host-early"
                         ),
                         "unexpected replacement host"
                     );
                     ensure!(position.paused == (scenario == "host-paused"));
                     let restart = studio_host::Continuation::reserve(path, position.markers)?;
                     let index = restart.next_segment(path)?;
-                    ensure!(index == 1 || (scenario == "host-twice" && index == 2));
+                    ensure!(
+                        index == 1
+                            || (scenario == "host-twice" && index == 2)
+                            || (scenario == "host-early" && index == 0)
+                    );
                     if matches!(scenario, "host-stop" | "host-pause") {
                         until(|| path.join("abort").is_file())?;
                     }
@@ -375,6 +386,25 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         ensure!(rt.block_on(controls.done_fut()).is_err());
         return Ok(());
     }
+    if scenario == "host-early" {
+        let started = Instant::now();
+        while !rt.block_on(controls.position())?.continued {
+            ensure!(
+                started.elapsed() < Duration::from_secs(15),
+                "no replacement host"
+            );
+            std::thread::sleep(studio_host::HEARTBEAT);
+        }
+        // The first host had no fragment, so its segment is set aside and
+        // the take continues at segment 0; with a fragment it continues at 1.
+        let resumed = u32::from(segment(path, 1).is_dir());
+        until(|| frames(&segment(path, resumed)) >= 30)?;
+        let (stopped, result) = rt.block_on(controls.finish(false));
+        result?;
+        ensure!(stopped);
+        std::fs::write(path.join("resumed-at"), resumed.to_string())?;
+        return Ok(());
+    }
     if scenario == "host-kill" {
         until(|| frames(&segment(path, 0)) >= 16)?;
         ensure!(rt.block_on(controls.add_marker(Instant::now()))? == 1);
@@ -462,6 +492,32 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
         ensure!(status.success(), "controller lost the take: {status}");
         if scenario == "host-kill" {
             return check_continuation(case, &path);
+        }
+        if scenario == "host-early" {
+            ensure!(path.join("saved").is_file(), "continued take not saved");
+            let resumed: u32 = std::fs::read_to_string(path.join("resumed-at"))?.parse()?;
+            if resumed == 0 {
+                ensure!(
+                    path.join("content/empty-segments/segment-0-unfinished-0")
+                        .is_dir(),
+                    "unrecoverable first segment not set aside"
+                );
+            }
+            let meta = cap_project::RecordingMeta::load_for_project(&path)
+                .map_err(|error| anyhow!("{error:?}"))?;
+            let Some(cap_project::StudioRecordingMeta::MultipleSegments { inner }) =
+                meta.studio_meta()
+            else {
+                bail!("no continued Studio project")
+            };
+            ensure!(inner.segments.len() == resumed as usize + 1);
+            case.note(format!(
+                "first host killed on frame 0; continued at segment {resumed} and saved"
+            ));
+            if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+                std::fs::remove_dir_all(path)?;
+            }
+            return Ok(());
         }
         ensure!(segment(&path, 0).join("boundary").is_file());
         ensure!(
