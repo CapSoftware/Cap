@@ -249,7 +249,7 @@ impl ExportAudioPreparation {
         })
     }
 
-    pub fn start_read_ahead(&mut self) {
+    fn start_read_ahead(&mut self) {
         if self.sources.tracks.iter().flatten().count() <= MAX_PARALLEL_AUDIO_SOURCES {
             for track in self.sources.tracks.iter_mut().flatten() {
                 track.source.start_read_ahead(None);
@@ -373,6 +373,24 @@ impl ExportAudioRenderer {
             return Err(ExportAudioError::InvalidWindow);
         }
         ExportAudioPreparation::open(recording, meta, cancellation, abort)?.finish(segments)
+    }
+
+    /// WAV and MP3 only need segment timing. Opening display and camera
+    /// decoders here can cost more than mixing a short recording.
+    pub fn open_for_audio_export(
+        recording: &RecordingMeta,
+        meta: &StudioRecordingMeta,
+        cancellation: Arc<AtomicBool>,
+        has_music: bool,
+    ) -> Result<Self, ExportAudioError> {
+        let mut preparation =
+            ExportAudioPreparation::open(recording, meta, cancellation, Default::default())?;
+        if has_music {
+            preparation.start_read_ahead();
+        }
+        let log = std::fs::read_to_string(recording.project_path.join("recording-logs.log")).ok();
+        let repairs = crate::segment_audio_timing_repairs(meta, log.as_deref());
+        preparation.finish_with_timing_repair(repairs.into_iter())
     }
 
     /// For forward cuts, the final recording block can be decoded before the
@@ -1089,6 +1107,31 @@ mod tests {
         )
         .unwrap();
         RecordingMeta::load_for_project(directory).unwrap()
+    }
+
+    #[test]
+    fn audio_export_applies_legacy_timing_without_opening_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let recording = preparation_recording(directory.path());
+        for (name, channels) in [("mic.wav", 1), ("system.wav", 2), ("incoming.wav", 2)] {
+            write_wav(&directory.path().join(name), 17_003, channels);
+        }
+        let log = "segment{index=0}:system-audio-out: Dropping overlapping audio frame frame_count=1 overlap_ms=50\n\
+                   segment{index=2}:mic-out: Dropping overlapping audio frame frame_count=1 overlap_ms=100\n";
+        std::fs::write(directory.path().join("recording-logs.log"), log.repeat(3)).unwrap();
+        let mut renderer = ExportAudioRenderer::open_for_audio_export(
+            &recording,
+            recording.studio_meta().unwrap(),
+            Default::default(),
+            true,
+        )
+        .unwrap();
+        let tracks = &renderer.sources.tracks;
+        assert_eq!(tracks[0][0].timing_offset_secs, 0.0);
+        assert_eq!(tracks[0][1].timing_offset_secs, -0.15);
+        assert!(tracks[1].is_empty());
+        assert_eq!(tracks[2][0].timing_offset_secs, -0.3);
+        renderer.validate_to_end().unwrap();
     }
 
     #[test]
