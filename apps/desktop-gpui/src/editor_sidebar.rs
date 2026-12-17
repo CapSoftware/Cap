@@ -881,7 +881,7 @@ pub struct SidebarState {
     pub menu: Option<crate::editor_tabs::OpenMenu>,
     /// `selectedModel` / `selectedLanguage` on the captions tab: local UI
     /// state in the source too, not project config.
-    pub caption_model: &'static str,
+    pub caption_model: Option<&'static str>,
     pub caption_language: &'static str,
     /// The text panel's Style chip row: 0 is "All", `n` is
     /// `TEXT_PRESET_GROUPS[n - 1]`. Local UI state, like the source's own
@@ -968,7 +968,7 @@ impl SidebarState {
             panel_sections: std::cell::RefCell::new(HashMap::new()),
             noise: std::cell::RefCell::default(),
             menu: None,
-            caption_model: "best",
+            caption_model: None,
             caption_language: "auto",
             text_style_group: 0,
             text_anim_edge: false,
@@ -1649,7 +1649,9 @@ impl EditorWindow {
             return;
         };
         let value = ui::snap_to_step(ui::value_from_fraction(fraction, min, max), min, max, step);
-        if (value - self.slider_value(slider)).abs() < f32::EPSILON {
+        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed(_), _))
+            && (value - self.slider_value(slider)).abs() < f32::EPSILON
+        {
             return;
         }
         self.apply_slider(slider, value, window, cx);
@@ -2244,7 +2246,7 @@ fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(),
 }
 
 /// `import_current_desktop_background` (`recording.rs:181-224`).
-fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
     let source = crate::platform::desktop_picture_path()
         .ok_or_else(|| "Current desktop background path not found".to_string())?;
     import_desktop_background_from_source(project_path, &source)
@@ -2704,6 +2706,7 @@ impl EditorWindow {
             return;
         }
         self.sidebar.importing_desktop = true;
+        crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
         let from_none = is_none_background(&self.style_control_project());
         let style_target = self.sidebar.style_target;
@@ -2859,6 +2862,9 @@ impl EditorWindow {
             SidebarTab::Captions => self.render_captions_tab(cx),
         };
 
+        let scroll = self.sidebar.scroll.clone();
+        let fade = self.panel_bg();
+
         // Block, not flex columns, for the scroll region and its padding: each
         // holds one child, which lays out the same, and a flex column sizes an
         // auto-height child in a pass of its own before laying it out, which
@@ -2875,11 +2881,17 @@ impl EditorWindow {
             .child(
                 div()
                     .block()
-                    .pt(px(18.))
+                    .pt(px(SIDEBAR_SCROLL_PADDING_TOP))
                     .px(px(SIDEBAR_INSET))
-                    .pb(px(20.))
+                    .pb(px(SIDEBAR_SCROLL_PADDING_BOTTOM))
                     .child(content),
             )
+            .child(scroll_edge_fade_layer(
+                scroll,
+                gpui::point(px(0.), px(0.)),
+                (SIDEBAR_SCROLL_PADDING_TOP, SIDEBAR_SCROLL_PADDING_BOTTOM),
+                fade,
+            ))
             .into_any_element()
     }
 
@@ -2919,7 +2931,7 @@ fn settle_caption_style_scroll(
             let offset = scroll.offset();
             let content_top = drawn_top - offset.y;
             // Leave the title the breathing room the tab's first section gets.
-            let target = (scroll.bounds().top() + px(18.) - content_top)
+            let target = (scroll.bounds().top() + px(SIDEBAR_SCROLL_PADDING_TOP) - content_top)
                 .max(-scroll.max_offset().y)
                 .min(px(0.));
             if (offset.y - target).abs() > px(0.5) {
@@ -2937,6 +2949,110 @@ fn settle_caption_style_scroll(
             settle_caption_style_scroll(top, scroll, last, still, frames_left - 1, window);
         }
     });
+}
+
+const SIDEBAR_SCROLL_PADDING_TOP: f32 = 18.;
+const SIDEBAR_SCROLL_PADDING_BOTTOM: f32 = 20.;
+
+pub(crate) const SCROLL_FADE_HEIGHT: f32 = 24.;
+
+/// How far content has to run past an edge before that edge fades: the
+/// scroll's own extent is rounded, so less than this is at the edge.
+const SCROLL_FADE_EPSILON: f32 = 0.5;
+
+/// How strongly the top and bottom edges of a scroll region fade, `scrolled`
+/// into content it can scroll `max` through: not at all at an edge with
+/// nothing past it, rising to full over the fade's own height, so a fade
+/// arrives with the content it covers and never all at once.
+fn scroll_edge_fades(scrolled: f32, max: f32) -> (f32, f32) {
+    let strength = |hidden: f32| {
+        if hidden > SCROLL_FADE_EPSILON {
+            (hidden / SCROLL_FADE_HEIGHT).min(1.)
+        } else {
+            0.
+        }
+    };
+    (strength(scrolled), strength(max - scrolled))
+}
+
+/// [`scroll_edge_fades`] for a scroll region that pads its content above and
+/// below by `padding`: scrolling through that padding hides none of the
+/// content, so an edge fades only once the content itself runs past it, and a
+/// heading or a last control resting at an edge keeps its full strength.
+pub(crate) fn padded_scroll_edge_fades(scrolled: f32, max: f32, padding: (f32, f32)) -> (f32, f32) {
+    let (above, below) = padding;
+    scroll_edge_fades(scrolled - above, max - above - below)
+}
+
+/// The fades of a scroll region of the sidebar card, as a child of that
+/// region. Painted, not built: the scroll's own repaint reads the handle
+/// after this frame's clamp, so the fades follow the offset with no rebuild
+/// of their own. It sits on the content's own corner (`content_origin`, the
+/// region's left and top padding) and is sized to nothing, so the scrolled
+/// extent is unchanged, and it has no hitbox, so clicks and the wheel pass
+/// through.
+pub(crate) fn scroll_edge_fade_layer(
+    scroll: gpui::ScrollHandle,
+    content_origin: gpui::Point<Pixels>,
+    padding: (f32, f32),
+    color: Hsla,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| paint_scroll_edge_fades(&scroll, padding, color, window),
+    )
+    .absolute()
+    .left(content_origin.x)
+    .top(content_origin.y)
+    .size_0()
+}
+
+/// The sidebar's scroll regions meet the card's bottom edge, so the bottom
+/// fade takes the card's inner corners; the top one sits under the tab rail.
+fn paint_scroll_edge_fades(
+    scroll: &gpui::ScrollHandle,
+    padding: (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
+    let bounds = scroll.bounds();
+    let (top, bottom) = padded_scroll_edge_fades(
+        f32::from(-scroll.offset().y),
+        f32::from(scroll.max_offset().y),
+        padding,
+    );
+    let size = gpui::size(bounds.size.width, px(SCROLL_FADE_HEIGHT));
+    if top > 0. {
+        window.paint_quad(gpui::fill(
+            Bounds::new(bounds.origin, size),
+            linear_gradient(
+                180.,
+                linear_color_stop(color.opacity(top), 0.),
+                linear_color_stop(color.opacity(0.), 1.),
+            ),
+        ));
+    }
+    if bottom > 0. {
+        let radius = px(crate::theme::EDITOR_CARD_RADIUS - 1.);
+        window.paint_quad(
+            gpui::fill(
+                Bounds::new(
+                    gpui::point(bounds.left(), bounds.bottom() - size.height),
+                    size,
+                ),
+                linear_gradient(
+                    180.,
+                    linear_color_stop(color.opacity(0.), 0.),
+                    linear_color_stop(color.opacity(bottom), 1.),
+                ),
+            )
+            .corner_radii(gpui::Corners {
+                bottom_left: radius,
+                bottom_right: radius,
+                ..Default::default()
+            }),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3645,56 +3761,33 @@ impl EditorWindow {
                         ColorTarget::GradientTo,
                         to,
                         cx,
-                    )),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(self.slider_field(
-                        tr::editor::sidebar::gradient::angle(),
-                        SliderKey::Bg(BgSlider::GradientAngle),
-                        "deg",
-                        cx,
                     ))
-                    .child(self.slider_field(
-                        tr::editor::sidebar::gradient::noise(),
-                        SliderKey::Bg(BgSlider::GradientNoise),
-                        "%",
-                        cx,
-                    ))
-                    // Grain Scale appears only while noise is on (`:204-221`).
-                    .children((noise > 0.).then(|| {
-                        self.slider_field(
-                            tr::editor::sidebar::gradient::grain_scale(),
-                            SliderKey::Bg(BgSlider::GradientGrain),
-                            "%",
-                            cx,
-                        )
-                        .into_any_element()
-                    })),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            // Randomize, then the 18 presets -- which rotate live with the
-            // angle, because each swatch draws the same gradient the preview
-            // does (`:255-282`).
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.))
                     .child(
                         div()
                             .id("gradient-randomize")
+                            .debug_selector(|| "gradient-randomize".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::editor::sidebar::animated_gradient::randomize())
+                            .tab_index(0)
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .size(px(32.))
                             .rounded(px(8.))
                             .bg(Hsla::from(theme.editor.ctl))
-                            .border_dashed_1(Hsla::from(theme.editor.line_strong))
+                            .border_1()
+                            .border_color(Hsla::from(theme.editor.line))
+                            .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
+                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(
+                                    &theme,
+                                    tr::editor::sidebar::animated_gradient::randomize(),
+                                )
+                                .view(cx)
+                            })
                             .text_color(Hsla::from(theme.editor.text_3))
                             .cursor_pointer()
                             .child(
@@ -3739,20 +3832,61 @@ impl EditorWindow {
                                     cx,
                                 );
                             })),
-                    )
-                    .children(GRADIENT_PRESETS.iter().enumerate().map(
-                        |(index, (preset_from, preset_to))| {
+                    ),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::angle(),
+                        SliderKey::Bg(BgSlider::GradientAngle),
+                        "deg",
+                        cx,
+                    ))
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::noise(),
+                        SliderKey::Bg(BgSlider::GradientNoise),
+                        "%",
+                        cx,
+                    ))
+                    // Grain Scale appears only while noise is on (`:204-221`).
+                    .children((noise > 0.).then(|| {
+                        self.slider_field(
+                            tr::editor::sidebar::gradient::grain_scale(),
+                            SliderKey::Bg(BgSlider::GradientGrain),
+                            "%",
+                            cx,
+                        )
+                        .into_any_element()
+                    })),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div().grid().grid_cols(9).w_full().gap(px(8.)).children(
+                    GRADIENT_PRESETS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (preset_from, preset_to))| {
                             let (preset_from, preset_to) = (*preset_from, *preset_to);
+                            let selected = preset == Some(index);
                             div()
                                 .id(SharedString::from(format!("gradient-preset-{index}")))
-                                .size(px(32.))
+                                .debug_selector(move || format!("gradient-preset-{index}"))
+                                .role(gpui::Role::Button)
+                                .aria_label(tr::screenshot_output::preset::gradient(index + 1))
+                                .tab_index(0)
+                                .h(px(32.))
+                                .w_full()
                                 .rounded(px(8.))
                                 .cursor_pointer()
-                                .selection_ring(
-                                    self.panel_bg(),
-                                    theme.editor.accent,
-                                    preset == Some(index),
-                                )
+                                .selection_ring(self.panel_bg(), theme.editor.accent, selected)
+                                .when(!selected, |tile| {
+                                    tile.hover(|style| {
+                                        style.border_color(Hsla::from(theme.editor.line_strong))
+                                    })
+                                })
                                 .child(div().size_full().rounded(px(6.)).bg(linear_gradient(
                                     angle,
                                     linear_color_stop(color_to_hsla(preset_from), 0.),
@@ -3775,8 +3909,8 @@ impl EditorWindow {
                                         cx,
                                     );
                                 }))
-                        },
-                    )),
+                        }),
+                ),
             )
     }
 
@@ -4254,6 +4388,7 @@ pub(crate) fn format_slider_value(value: f32, unit: &str) -> String {
         "pct" => format!("{}%", tenths(value * 100.)),
         // The ripple duration's `${v.toFixed(2)}s`.
         "secs" => format!("{value:.2}s"),
+        "zoom-speed" => crate::editor_panels::format_zoom_speed(value),
         "log2hz" => crate::editor_voice_eq::format_hz(value.exp2()),
         "sdb" => crate::editor_voice_eq::format_gain(value),
         "q" => crate::i18n::decimal(format!("{value:.2}")),
@@ -4576,6 +4711,51 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_edge_fades_only_while_content_runs_past_it() {
+        let shown = |scrolled, max| {
+            let (top, bottom) = scroll_edge_fades(scrolled, max);
+            (top > 0., bottom > 0.)
+        };
+        assert_eq!(shown(0., 0.), (false, false));
+        assert_eq!(shown(0., 400.), (false, true));
+        assert_eq!(shown(200., 400.), (true, true));
+        assert_eq!(shown(400., 400.), (true, false));
+        assert_eq!(shown(SCROLL_FADE_EPSILON, 400.), (false, true));
+        assert_eq!(shown(400. - SCROLL_FADE_EPSILON, 400.), (true, false));
+        assert_eq!(shown(0., SCROLL_FADE_EPSILON), (false, false));
+        assert_eq!(shown(-10., 400.), (false, true));
+        assert_eq!(shown(410., 400.), (true, false));
+    }
+
+    #[test]
+    fn a_scroll_edge_fade_grows_with_the_content_past_it() {
+        assert_eq!(scroll_edge_fades(200., 400.), (1., 1.));
+        assert_eq!(scroll_edge_fades(SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            scroll_edge_fades(400. - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
+
+    #[test]
+    fn the_sidebar_fades_an_edge_only_once_the_tab_runs_past_it() {
+        let top = SIDEBAR_SCROLL_PADDING_TOP;
+        let bottom = SIDEBAR_SCROLL_PADDING_BOTTOM;
+        let fades = |scrolled, max| padded_scroll_edge_fades(scrolled, max, (top, bottom));
+        assert_eq!(fades(0., 400.), (0., 1.));
+        assert_eq!(fades(top, 400.), (0., 1.));
+        assert_eq!(fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(fades(400., 400.), (1., 0.));
+        assert_eq!(fades(0., bottom), (0., 0.));
+        assert_eq!(fades(top, top + bottom), (0., 0.));
+        assert_eq!(fades(top + SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            fades(400. - bottom - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
+
+    #[test]
     fn a_new_grain_step_retires_the_old_texture_for_atlas_eviction() {
         let mut noise = NoiseCache::default();
         let first = noise.image(20.);
@@ -4637,6 +4817,10 @@ mod tests {
                 wallpapers_for_theme(theme).first().copied()
             );
         }
+        let macos_default = default_wallpaper("macOS").unwrap();
+        assert!(
+            wallpaper_id_for_path(&macos_default).is_some_and(|id| id.starts_with("macOS/tahoe-"))
+        );
     }
 
     #[test]
@@ -4841,6 +5025,49 @@ mod tests {
         config.background.padding = 10.;
         assert!(!is_none_background(&config));
         assert_eq!(initial_source_tab(&config), SourceTab::Color);
+    }
+
+    #[gpui::test]
+    fn gradient_presets_use_two_even_rows_at_both_sidebar_widths(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render};
+
+        struct GradientView(Entity<EditorWindow>);
+        impl Render for GradientView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |editor, cx| {
+                    editor.render_gradient_pane(cx).into_any_element()
+                })
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            GradientView(cx.new(|cx| EditorWindow::new(path, window, cx)))
+        });
+        for width in [374., 678.] {
+            cx.simulate_resize(gpui::size(px(width), px(690.)));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let shuffle = cx.debug_bounds("gradient-randomize").unwrap();
+            let first = cx.debug_bounds("gradient-preset-0").unwrap();
+            let last = cx.debug_bounds("gradient-preset-17").unwrap();
+            assert!(shuffle.bottom() < first.top());
+            assert!(first.bottom() < last.top());
+            for (top, bottom) in [
+                ("gradient-preset-0", "gradient-preset-9"),
+                ("gradient-preset-4", "gradient-preset-13"),
+                ("gradient-preset-8", "gradient-preset-17"),
+            ] {
+                let upper = cx.debug_bounds(top).unwrap();
+                let lower = cx.debug_bounds(bottom).unwrap();
+                assert_eq!(upper.left(), lower.left());
+                assert_eq!(upper.top(), first.top());
+                assert_eq!(lower.top(), last.top());
+                assert!(upper.size.width >= px(32.));
+                assert!(upper.right() <= px(width));
+            }
+        }
     }
 
     #[test]

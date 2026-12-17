@@ -54,6 +54,7 @@ import { AppButton, appButtonVariants } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatClock } from "@/lib/player-time";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import {
@@ -429,9 +430,10 @@ export const ShareHeader = ({
 			pendingTitleRef.current = null;
 			setTitleEverywhere(previous);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update title - please try again.",
+				getClientErrorMessage(
+					error,
+					"Failed to update title - please try again.",
+				),
 			);
 		}
 	};
@@ -691,9 +693,7 @@ export const ShareHeader = ({
 			toast.success("Cap logo hidden");
 			refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to hide Cap logo",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to hide Cap logo"));
 		} finally {
 			setIsHidingBranding(false);
 		}
@@ -712,9 +712,7 @@ export const ShareHeader = ({
 			push("/dashboard/settings/organization");
 		} catch (error) {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to open organization settings",
+				getClientErrorMessage(error, "Failed to open organization settings"),
 			);
 			setIsOpeningBrandingSettings(false);
 		}

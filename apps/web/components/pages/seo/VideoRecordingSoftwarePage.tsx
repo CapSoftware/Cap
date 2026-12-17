@@ -171,6 +171,7 @@ export const videoRecordingSoftwareContent: SeoPageContent = {
 		title: "Start Recording Video for Free with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

@@ -6,6 +6,7 @@ import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatDateTime } from "@/lib/date-format";
 import { formatShortAgo } from "../format-short-ago";
 import type { CapCardProps } from "./CapCard";
@@ -83,11 +84,9 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			}
 			router.refresh();
 		} catch (error) {
-			if (error instanceof Error) {
-				toast.error(error.message);
-			} else {
-				toast.error("Couldn't update the title. Try again.");
-			}
+			toast.error(
+				getClientErrorMessage(error, "Could not update the video title."),
+			);
 		}
 	};
 
@@ -160,11 +159,9 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			setIsDateEditing(false);
 			router.refresh();
 		} catch (error) {
-			if (error instanceof Error) {
-				toast.error(error.message);
-			} else {
-				toast.error("Couldn't update the date. Try again.");
-			}
+			toast.error(
+				getClientErrorMessage(error, "Could not update the video date."),
+			);
 		}
 	};
 

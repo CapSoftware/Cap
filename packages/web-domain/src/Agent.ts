@@ -54,7 +54,7 @@ export class AgentPrincipal extends Context.Tag("AgentPrincipal")<
 		activeOrganizationId: OrganisationId;
 		scopes: ReadonlySet<AgentScope>;
 		tokenId: string;
-		tokenKind: "agent" | "legacy";
+		tokenKind: "agent" | "legacy" | "mcp";
 		expiresAt: Date | null;
 	}
 >() {}
@@ -434,7 +434,7 @@ export const AgentTokenResponse = Schema.Struct({
 
 export const AgentAuthStatusResponse = Schema.Struct({
 	authenticated: Schema.Literal(true),
-	tokenKind: Schema.Literal("agent", "legacy"),
+	tokenKind: Schema.Literal("agent", "legacy", "mcp"),
 	expiresAt: Schema.NullOr(Schema.String),
 	scopes: Schema.Array(AgentScope),
 	requestId: Schema.String,

@@ -67,7 +67,9 @@ beforeEach(() => {
 		codeChallenge: oauthParams.code_challenge,
 		state: oauthParams.state,
 		resource: oauthParams.resource,
+		scopes: ["caps:read"],
 		clientName: "Test Agent",
+		clientHost: null,
 	});
 	mocks.createCode.mockReset();
 	mocks.createCode.mockResolvedValue("cap_mcp_code_test");

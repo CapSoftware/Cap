@@ -14,7 +14,7 @@ import type { CommentType } from "@/app/s/[videoId]/Share";
 
 vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Dialog")),
-	...(await import("../../../../packages/ui/src/components/Input/Input")),
+	...(await import("../../../../packages/ui/src/components/input/Input")),
 	Button: (await import("../../../../packages/ui/src/components/Button"))
 		.Button,
 	LogoBadge: () => null,

@@ -40,6 +40,7 @@ import {
 } from "@/actions/videos/save-edits";
 import { AppSurface } from "@/components/app-ui/app-surface";
 import { AppButton } from "@/components/app-ui/button";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatClock, formatClockWithHundredths } from "@/lib/player-time";
 import {
 	clearTimelineDraft,
@@ -1006,9 +1007,7 @@ export function EditVideoClient({
 			router.push(`/s/${video.id}`);
 			router.refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to start video edit",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to start video edit"));
 			setIsSaving(false);
 		}
 	}, [
@@ -1065,9 +1064,7 @@ export function EditVideoClient({
 			router.push(`/s/${video.id}`);
 			router.refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to restore video",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to restore video"));
 			setIsRestoring(false);
 		}
 	}, [

@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -247,6 +248,19 @@ describe("CapCardContent", () => {
 
 		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Launch demo");
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("keeps the draft and hides a masked title save error", async () => {
+		mocks.editTitle.mockRejectedValueOnce(
+			new Error("Minified React error #441"),
+		);
+		mount();
+		await editTo("Launch demo");
+
+		expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+			"Could not update the video title.",
+		);
+		expect(editor()?.value).toBe("Launch demo");
 	});
 
 	it("compares and restores against the last saved title", async () => {

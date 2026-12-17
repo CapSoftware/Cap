@@ -563,6 +563,7 @@ fn serialize_all_condition_and_action_shapes_roundtrip() {
                 method: "POST".to_string(),
                 headers: HashMap::new(),
                 body_template: Some("{share_link}".to_string()),
+                meeting_fields: Vec::new(),
             },
             Action::RecognizeTextToClipboard,
             Action::Notify {

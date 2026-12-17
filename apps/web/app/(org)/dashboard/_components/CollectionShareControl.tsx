@@ -12,6 +12,7 @@ import { setSpaceCollectionVisibility } from "@/actions/collections/visibility";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
 import { useDashboardContext } from "../Contexts";
@@ -60,7 +61,10 @@ export const CollectionShareControl = ({
 		setPub(isPublic);
 		setDraft(PublicCollection.resolvePublicPageSettings(settings));
 		toast.error(
-			error instanceof Error ? error.message : "Something went wrong",
+			getClientErrorMessage(
+				error,
+				"Could not save the collection sharing settings.",
+			),
 		);
 	};
 	const onSuccess = () => {
@@ -123,7 +127,7 @@ export const CollectionShareControl = ({
 		},
 		onError: (error) =>
 			toast.error(
-				error instanceof Error ? error.message : "Failed to update logo",
+				getClientErrorMessage(error, "Could not update the collection logo."),
 			),
 	});
 

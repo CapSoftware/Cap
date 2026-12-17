@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { sendOrganizationInvites } from "@/actions/organization/send-invites";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../Contexts";
 
 interface InviteDialogProps {
@@ -159,9 +160,10 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 		onError: (error) => {
 			console.error("Error sending invites:", error);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "An error occurred while sending invites",
+				getClientErrorMessage(
+					error,
+					"We couldn't send the invites. Check your members list before trying again.",
+				),
 			);
 		},
 	});

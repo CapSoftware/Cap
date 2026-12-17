@@ -768,4 +768,28 @@ mod distinct_tests {
             }
         }
     }
+
+    #[test]
+    fn macos_looks_use_tahoe_wallpapers_and_keep_the_recorded_cursor() {
+        for look in &LOOKS {
+            if let LookBackground::Wallpaper(id) = look.background
+                && id.starts_with("macOS/")
+            {
+                assert!(
+                    id.starts_with("macOS/tahoe-"),
+                    "{} should use a Tahoe wallpaper, got {id}",
+                    look.id
+                );
+            }
+            for cursor_type in [
+                cap_project::CursorType::Auto,
+                cap_project::CursorType::MacOSTahoe,
+            ] {
+                let mut project = ProjectConfiguration::for_new_project();
+                project.cursor.set_cursor_type(cursor_type.clone());
+                let applied = apply_look(look, &project);
+                assert_eq!(applied.cursor.cursor_type(), &cursor_type, "{}", look.id);
+            }
+        }
+    }
 }

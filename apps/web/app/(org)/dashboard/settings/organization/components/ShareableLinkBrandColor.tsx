@@ -11,6 +11,7 @@ import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { PlayButtonRim } from "@/components/app-ui/play-button-rim";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	playerBrandAttributes,
 	playerColorFromOrganizationMetadata,
@@ -70,9 +71,7 @@ export const ShareableLinkBrandColor = () => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Couldn't save brand color",
-			);
+			toast.error(getClientErrorMessage(error, "Couldn't save brand color"));
 		},
 	});
 

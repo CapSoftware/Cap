@@ -1,7 +1,9 @@
 import { getCurrentUser } from "@cap/database/auth/session";
+import { serverEnv } from "@cap/env";
 import { redirect } from "next/navigation";
 import { EntrySurface } from "../entry-surface";
 import { EntryHomeLink, entryPageClass } from "../entry-ui";
+import { getSafeNextPath } from "../safe-next";
 import { SignupForm } from "./form";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +41,7 @@ export default async function SignupPage(props: {
 			error === "signin_consent_denied",
 	);
 	if (session && !isSsoEntry) {
-		redirect("/dashboard");
+		redirect(getSafeNextPath(searchParams.next, serverEnv().WEB_URL));
 	}
 	return (
 		<div data-app-surface="" className={entryPageClass}>

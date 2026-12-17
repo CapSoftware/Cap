@@ -15,7 +15,9 @@ import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
 import { AppButton } from "@/components/app-ui/button";
 import { useDashboardContext } from "../../../Contexts";
+import { CameraFloatNotice } from "./CameraFloatNotice";
 import {
+	type CameraFloatState,
 	CameraPreviewWindow,
 	type CameraPreviewWindowHandle,
 } from "./CameraPreviewWindow";
@@ -105,6 +107,9 @@ export const WebRecorderDialog = ({
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
 	const cameraPreviewRef = useRef<CameraPreviewWindowHandle>(null);
+	const pendingFloatRef = useRef<Promise<boolean> | null>(null);
+	const [cameraFloatState, setCameraFloatState] =
+		useState<CameraFloatState>("starting");
 
 	useEffect(() => {
 		if (typeof window === "undefined") {
@@ -206,6 +211,7 @@ export const WebRecorderDialog = ({
 		isSettingUp,
 		isMicrophoneUnavailable,
 		respondToMicrophoneFailure,
+		liveCameraStream,
 		isRecording,
 		isBusy,
 		isRestarting,
@@ -237,6 +243,13 @@ export const WebRecorderDialog = ({
 		isProUser: user.isPro,
 		onRecordingSurfaceDetected: (mode) => {
 			setRecordingMode(mode);
+		},
+		onDisplayStreamReady: () => {
+			const pending = pendingFloatRef.current;
+			pendingFloatRef.current = null;
+			void pending?.then((floating) => {
+				if (!floating) void cameraPreviewRef.current?.float();
+			});
 		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
@@ -311,13 +324,23 @@ export const WebRecorderDialog = ({
 	};
 
 	const beginRecording = useCallback(async () => {
+		const floatingCamera =
+			recordingMode !== "camera" && selectedCameraId
+				? cameraPreviewRef.current
+				: null;
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
 		}
 
-		await startRecording();
-	}, [recordingMode, startRecording]);
+		// getDisplayMedia is requested before picture in picture because
+		// opening a floating camera consumes the click's activation. A browser
+		// whose picker consumes it instead gets a second try once sharing starts.
+		const starting = startRecording();
+		pendingFloatRef.current = floatingCamera?.float() ?? null;
+		await starting;
+		pendingFloatRef.current = null;
+	}, [recordingMode, selectedCameraId, startRecording]);
 
 	const handleStartClick = useCallback(async () => {
 		if (
@@ -376,7 +399,9 @@ export const WebRecorderDialog = ({
 	const showInProgressBar = isRecording || isBusy || phase === "error";
 	const showCameraPreview =
 		selectedCameraId &&
-		(recordingMode !== "camera" || (!isSettingUp && !isBusy));
+		(recordingMode !== "camera" ||
+			(!isSettingUp && !isBusy) ||
+			liveCameraStream !== null);
 	const recordingTimerDisplayMs = isFreePlan
 		? Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs)
 		: durationMs;
@@ -468,6 +493,15 @@ export const WebRecorderDialog = ({
 							onCameraChange={handleCameraChange}
 							onRefreshDevices={refreshCameras}
 						/>
+						{selectedCameraId && recordingMode !== "camera" && (
+							<CameraFloatNotice
+								state={cameraFloatState}
+								recordingMode={recordingMode}
+								disabled={isBusy}
+								onFloat={() => void cameraPreviewRef.current?.float()}
+								onUseFullScreen={() => setRecordingMode("fullscreen")}
+							/>
+						)}
 						<MicrophoneSelector
 							selectedMicId={selectedMicId}
 							availableMics={availableMics}
@@ -566,46 +600,67 @@ export const WebRecorderDialog = ({
 						)}
 						{phase === "idle" && recoveredDownloads.length > 0 && (
 							<section
-								aria-label="Recovered recordings"
+								aria-label="From your last session"
 								className="rounded-lg border border-app-line p-1"
 							>
 								<p className="px-2 pt-1.5 pb-1 text-caption font-medium text-fg-1">
-									Recovered recordings
+									From your last session
 								</p>
 								<ul className="flex flex-col">
-									{recoveredDownloads.map((download) => (
-										<li
-											key={download.id}
-											className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-caption"
-										>
-											<div className="min-w-0">
-												<p className="truncate font-medium text-fg-1">
-													{download.fileName}
-												</p>
-												<p className="text-fg-2 tabular-nums">
-													{recoveredRecordingTimeFormatter.format(
-														new Date(download.createdAt),
-													)}
-												</p>
-											</div>
-											<div className="flex shrink-0 items-center gap-3">
-												<a
-													href={download.url}
-													download={download.fileName}
-													className="hit rounded-sm font-medium text-app-accent-text transition-colors duration-150 hover:text-fg-1 focus-ring"
-												>
-													Download
-												</a>
-												<button
-													type="button"
-													className="hit rounded-sm text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
-													onClick={() => dismissRecoveredDownload(download.id)}
-												>
-													Dismiss
-												</button>
-											</div>
-										</li>
-									))}
+									{recoveredDownloads.map((download) => {
+										const saving = download.savingProgress !== undefined;
+										return (
+											<li
+												key={download.id}
+												className="flex flex-col gap-1.5 rounded-md px-2 py-1.5 text-caption"
+											>
+												<div className="flex items-center justify-between gap-3">
+													<div className="min-w-0">
+														<p className="truncate font-medium text-fg-1 tabular-nums">
+															{recoveredRecordingTimeFormatter.format(
+																new Date(download.createdAt),
+															)}
+														</p>
+														<p className="text-fg-2">
+															{saving
+																? `Uploading ${Math.round((download.savingProgress ?? 0) * 100)}%`
+																: "Saved on this device"}
+														</p>
+													</div>
+													<div className="flex shrink-0 items-center gap-3">
+														<a
+															href={download.url}
+															download={download.fileName}
+															className="hit rounded-sm font-medium text-app-accent-text transition-colors duration-150 hover:text-fg-1 focus-ring"
+														>
+															Download
+														</a>
+														{!saving && (
+															<button
+																type="button"
+																className="hit rounded-sm text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
+																onClick={() =>
+																	dismissRecoveredDownload(download.id)
+																}
+															>
+																Dismiss
+															</button>
+														)}
+													</div>
+												</div>
+												{saving && (
+													<div className="h-1 overflow-hidden rounded-full bg-app-hover">
+														<div
+															className="h-full rounded-full bg-app-accent-fill transition-[width] duration-300"
+															style={{
+																width: `${Math.max(4, Math.round((download.savingProgress ?? 0) * 100))}%`,
+															}}
+														/>
+													</div>
+												)}
+											</li>
+										);
+									})}
 								</ul>
 							</section>
 						)}
@@ -649,7 +704,10 @@ export const WebRecorderDialog = ({
 				<CameraPreviewWindow
 					ref={cameraPreviewRef}
 					cameraId={selectedCameraId}
+					stream={recordingMode === "camera" ? liveCameraStream : null}
 					onClose={() => handleCameraChange(null)}
+					floatEnabled={recordingMode !== "camera"}
+					onFloatStateChange={setCameraFloatState}
 				/>
 			)}
 		</>

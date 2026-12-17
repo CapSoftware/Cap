@@ -6,6 +6,7 @@ import type {
 } from "@cap/recorder-core/recorder-types";
 import clsx from "clsx";
 import {
+	Check,
 	Mic,
 	MicOff,
 	MoreVertical,
@@ -266,58 +267,65 @@ export const InProgressRecordingBar = ({
 			onMouseDown={handlePointerDown}
 			role="presentation"
 			tabIndex={-1}
-			aria-live="polite"
 		>
+			<span className="sr-only" aria-live="polite">
+				{isErrorState ? "Upload paused" : (phaseMessages[phase] ?? "")}
+			</span>
 			<div className="flex flex-row items-stretch rounded-xl bg-app-raised text-fg-1 shadow-app-pop min-w-[360px]">
 				{isErrorState ? (
 					<div
-						className="flex flex-1 items-center justify-between gap-3 p-3"
+						className="flex flex-1 items-center justify-between gap-4 py-2.5 pl-3.5 pr-2.5"
 						data-no-drag
 					>
-						<div className="flex flex-col text-left">
-							<span className="text-body font-medium text-app-danger-text">
-								Recording needs attention
+						<div className="flex flex-col text-left min-w-0">
+							<span className="text-body font-medium text-fg-1">
+								{onRetryUpload ? "Upload paused" : "Recording needs attention"}
 							</span>
-							{errorDownload ? (
+							<span className="text-caption text-fg-2">
+								{errorDownload
+									? "Your recording is safe on this device."
+									: "We couldn't keep a copy on this device."}
+							</span>
+						</div>
+						<div className="flex shrink-0 items-center gap-1.5">
+							{errorDownload && (
 								<a
 									href={errorDownload.url}
 									download={errorDownload.fileName}
-									className="w-fit rounded-sm text-ui font-medium text-app-accent-text underline underline-offset-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
+									className="h-8 inline-flex items-center rounded-lg px-2.5 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 								>
-									Download the recording
+									Download
 								</a>
-							) : (
-								<span className="text-ui text-fg-2">Download unavailable</span>
+							)}
+							{onNewRecording && (
+								<button
+									type="button"
+									onClick={() => void onNewRecording()}
+									className="h-8 rounded-lg px-2.5 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
+								>
+									New recording
+								</button>
+							)}
+							{onRetryUpload && (
+								<button
+									type="button"
+									onClick={() => void onRetryUpload()}
+									className="h-8 rounded-lg bg-app-accent-fill px-3 text-ui font-medium text-white transition-colors duration-150 hover:bg-app-accent-fill-hover focus-ring"
+								>
+									Retry upload
+								</button>
+							)}
+							{shareUrl && (
+								<a
+									href={shareUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="h-8 inline-flex items-center rounded-lg px-2.5 text-ui font-medium text-app-accent-text transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
+								>
+									Open video
+								</a>
 							)}
 						</div>
-						{onRetryUpload && (
-							<button
-								type="button"
-								onClick={() => void onRetryUpload()}
-								className="h-8 shrink-0 rounded-lg bg-app-accent-fill px-3 text-ui font-medium text-white transition-colors duration-150 hover:bg-app-accent-fill-hover focus-ring"
-							>
-								Retry upload
-							</button>
-						)}
-						{onNewRecording && (
-							<button
-								type="button"
-								onClick={() => void onNewRecording()}
-								className="h-8 shrink-0 rounded-lg px-3 text-ui font-medium text-fg-1 transition-colors duration-150 hover:bg-app-hover focus-ring"
-							>
-								New recording
-							</button>
-						)}
-						{shareUrl && (
-							<a
-								href={shareUrl}
-								target="_blank"
-								rel="noopener noreferrer"
-								className="rounded-sm text-ui text-app-accent-text underline underline-offset-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
-							>
-								Open video
-							</a>
-						)}
 					</div>
 				) : (
 					<div className="flex flex-row justify-between flex-1 gap-3 p-[0.25rem]">
@@ -464,11 +472,8 @@ const InlineChunkProgress = ({
 	const radius = 15.9155;
 	const circumference = 2 * Math.PI * radius;
 	const strokeDashoffset = circumference * (1 - progressRatio);
-	const colorClass = failed
-		? "text-red-9"
-		: completedCount === chunkUploads.length
-			? "text-green-9"
-			: "text-blue-9";
+	const allUploaded = !failed && completedCount === chunkUploads.length;
+	const colorClass = failed ? "text-red-300" : "text-blue-9";
 
 	const [isPopoverOpen, setIsPopoverOpen] = useState(false);
 	const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -495,8 +500,8 @@ const InlineChunkProgress = ({
 
 	const statusSummary = [
 		{ label: "Uploading", count: uploadingCount, color: "text-blue-11" },
-		{ label: "Pending", count: queuedCount, color: "text-amber-11" },
-		{ label: "Completed", count: completedCount, color: "text-green-11" },
+		{ label: "Pending", count: queuedCount, color: "text-gray-11" },
+		{ label: "Completed", count: completedCount, color: "text-gray-12" },
 		{
 			label: "Failed",
 			count: chunkUploads.filter((chunk) => chunk.status === "error").length,
@@ -513,8 +518,8 @@ const InlineChunkProgress = ({
 
 	const statusAccent: Record<ChunkUploadState["status"], string> = {
 		uploading: "text-blue-11",
-		queued: "text-amber-11",
-		complete: "text-green-11",
+		queued: "text-fg-2",
+		complete: "text-fg-1",
 		error: "text-app-danger-text",
 	};
 
@@ -541,45 +546,54 @@ const InlineChunkProgress = ({
 					type="button"
 					data-no-drag
 					className="inline-flex h-8 items-center gap-2 rounded-lg px-1.5 text-caption text-fg-1 transition-colors duration-150 hover:bg-app-hover focus-ring"
-					aria-label="Show upload segments"
+					aria-label="Upload status"
 					aria-expanded={isPopoverOpen}
 				>
-					<div
-						className="relative h-5 w-5"
-						role="img"
-						aria-label="Upload progress"
-					>
-						<svg className="h-5 w-5 -rotate-90" viewBox="0 0 36 36">
-							<title>Upload progress</title>
-							<circle
-								className="fill-none stroke-gray-4"
-								strokeWidth={4}
-								cx="18"
-								cy="18"
-								r="15.9155"
-							/>
-							<circle
-								className={clsx(
-									"fill-none stroke-current transition-[stroke-dashoffset] duration-300 ease-out",
-									colorClass,
-								)}
-								strokeWidth={4}
-								strokeLinecap="round"
-								strokeDasharray={circumference}
-								strokeDashoffset={strokeDashoffset}
-								cx="18"
-								cy="18"
-								r={radius}
-							/>
-						</svg>
-					</div>
+					{allUploaded ? (
+						<span
+							className="flex size-5 items-center justify-center rounded-full bg-blue-9 text-white"
+							aria-hidden
+						>
+							<Check className="size-3" strokeWidth={3} />
+						</span>
+					) : (
+						<div
+							className="relative h-5 w-5"
+							role="img"
+							aria-label="Upload progress"
+						>
+							<svg className="h-5 w-5 -rotate-90" viewBox="0 0 36 36">
+								<title>Upload progress</title>
+								<circle
+									className="fill-none stroke-gray-4"
+									strokeWidth={4}
+									cx="18"
+									cy="18"
+									r="15.9155"
+								/>
+								<circle
+									className={clsx(
+										"fill-none stroke-current transition-[stroke-dashoffset] duration-300 ease-out",
+										colorClass,
+									)}
+									strokeWidth={4}
+									strokeLinecap="round"
+									strokeDasharray={circumference}
+									strokeDashoffset={strokeDashoffset}
+									cx="18"
+									cy="18"
+									r={radius}
+								/>
+							</svg>
+						</div>
+					)}
 					<span
 						className={clsx(
-							"font-medium tabular-nums leading-none",
-							failed ? "text-app-danger-text" : "text-fg-1",
+							"font-medium leading-none",
+							failed ? "text-app-danger-text" : "text-fg-2",
 						)}
 					>
-						{completedCount}/{chunkUploads.length}
+						{failed ? "Retrying" : allUploaded ? "Saved" : "Uploading"}
 					</span>
 				</button>
 			</PopoverTrigger>

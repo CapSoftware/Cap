@@ -46,6 +46,7 @@ import {
 	embedTogglesToOptions,
 } from "@/components/embed/EmbedOptionsFields";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { buildEmbedCode } from "@/lib/embed-code";
 import { videoShareUrl } from "@/lib/video-share-url";
 import { usePublicEnv } from "@/utils/public-env";
@@ -185,9 +186,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			}
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to invite viewer",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to invite viewer"));
 		},
 	});
 	const revokeViewer = useMutation({

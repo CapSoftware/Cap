@@ -150,10 +150,11 @@ export function BillingSummaryCard({
 					: "Active";
 	const canCancelInApp =
 		cancelFlow &&
-		!pastDue &&
-		!subscription.cancelAtPeriodEnd &&
-		!subscription.collectionPaused &&
-		(subscription.status === "active" || subscription.status === "trialing");
+		(pastDue ||
+			(!subscription.cancelAtPeriodEnd &&
+				!subscription.collectionPaused &&
+				(subscription.status === "active" ||
+					subscription.status === "trialing")));
 	const { billingInterval, currentQuantity, currency } = subscription;
 	const seatAmount =
 		subscription.pricePerSeat * (billingInterval === "year" ? 12 : 1);
@@ -193,7 +194,8 @@ export function BillingSummaryCard({
 					{pastDue ? (
 						<span className="text-app-danger-text">
 							Your last payment failed. Update your payment method to keep Pro
-							active; we'll keep retrying in the meantime.
+							active; we'll keep retrying in the meantime. You can also cancel
+							without adding a card.
 						</span>
 					) : canceling ? (
 						<span className="text-amber-11">

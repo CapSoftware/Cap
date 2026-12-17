@@ -15,6 +15,7 @@ import {
 import { previewSeatChange } from "@/actions/organization/update-seat-quantity";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { AppButton } from "@/components/app-ui/button";
+import { SeatChangeNotice } from "@/components/SeatChangeNotice";
 import {
 	canManageOrganizationProSeats,
 	getEffectiveOrganizationRole,
@@ -53,7 +54,9 @@ export function SeatRequestsCard() {
 	});
 
 	const nextQuantity =
-		data?.available && data.canAddSeats ? data.seatQuantity + 1 : null;
+		data?.available && data.canAddSeats && data.spareSeats === 0
+			? data.seatQuantity + 1
+			: null;
 	const preview = useQuery({
 		queryKey: ["seat-preview", organizationId, nextQuantity],
 		queryFn: () =>
@@ -76,8 +79,14 @@ export function SeatRequestsCard() {
 				seatQuantity: input.seatQuantity,
 			}),
 		onSuccess: (result: ApproveSeatRequestResult, { request }) => {
-			setConfirming(null);
 			refresh();
+			if (!result.ok && result.reason === "billing" && result.paymentUrl) {
+				queryClient.invalidateQueries({
+					queryKey: ["seat-preview", organizationId],
+				});
+				return;
+			}
+			setConfirming(null);
 			if (result.ok) {
 				if (result.status === "approved") {
 					toast.success(`${request.name || request.email} is on Cap Pro now`);
@@ -115,6 +124,14 @@ export function SeatRequestsCard() {
 	if (!data?.available || data.requests.length === 0) return null;
 
 	const busy = approve.isPending || decline.isPending;
+	const billingIssue =
+		approve.data?.ok === false &&
+		approve.data.paymentUrl &&
+		approve.variables?.request.id === confirming
+			? approve.data
+			: preview.data && !preview.data.success
+				? preview.data
+				: null;
 	const summary =
 		data.spareSeats > 0
 			? `You have ${data.spareSeats} spare ${data.spareSeats === 1 ? "seat" : "seats"}. Approving gives one to this person straight away.`
@@ -134,7 +151,8 @@ export function SeatRequestsCard() {
 					description={summary}
 				/>
 				{data.requests.map((request) => {
-					const isConfirming = confirming === request.id;
+					const isConfirming =
+						confirming === request.id && nextQuantity !== null;
 					const who = request.name || request.email;
 					return (
 						<SettingsRow
@@ -162,7 +180,10 @@ export function SeatRequestsCard() {
 											}
 											onClick={() => {
 												if (data.spareSeats > 0) approve.mutate({ request });
-												else setConfirming(request.id);
+												else {
+													approve.reset();
+													setConfirming(request.id);
+												}
 											}}
 										>
 											Approve
@@ -174,15 +195,23 @@ export function SeatRequestsCard() {
 							{isConfirming && (
 								<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-lg bg-app-sunken">
 									<span className="text-ui text-fg-2">
-										{preview.isFetching
-											? "Calculating..."
-											: preview.isError || !preview.data
-												? "Unable to calculate the price"
-												: `Adds 1 seat. ${
-														preview.data.proratedAmount > 0
-															? `Due now: ${formatAmount(preview.data.proratedAmount / 100, preview.data.currency)}.`
-															: "Nothing due now."
-													} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.`}
+										{billingIssue ? (
+											<SeatChangeNotice
+												message={billingIssue.message ?? "Payment is pending."}
+												paymentUrl={billingIssue.paymentUrl}
+												afterPayment="After paying, refresh this page and approve the request to assign the seat."
+											/>
+										) : preview.isFetching ? (
+											"Calculating..."
+										) : preview.isError || !preview.data?.success ? (
+											"Unable to calculate the price"
+										) : (
+											`Adds 1 seat. ${
+												preview.data.proratedAmount > 0
+													? `Due now: ${formatAmount(preview.data.proratedAmount / 100, preview.data.currency)}.`
+													: "Nothing due now."
+											} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.`
+										)}
 									</span>
 									<div className="flex gap-2 items-center">
 										<AppButton
@@ -192,29 +221,33 @@ export function SeatRequestsCard() {
 											disabled={approve.isPending}
 											onClick={() => setConfirming(null)}
 										>
-											Cancel
+											{billingIssue ? "Dismiss" : "Cancel"}
 										</AppButton>
-										<Button
-											type="button"
-											size="xs"
-											variant="blue"
-											disabled={
-												approve.isPending ||
-												preview.isFetching ||
-												preview.isError ||
-												!preview.data
-											}
-											spinner={approve.isPending}
-											onClick={() =>
-												preview.data &&
-												approve.mutate({
-													request,
-													seatQuantity: preview.data.newQuantity,
-												})
-											}
-										>
-											{approve.isPending ? "Adding..." : "Add seat and approve"}
-										</Button>
+										{!billingIssue && (
+											<Button
+												type="button"
+												size="xs"
+												variant="blue"
+												disabled={
+													approve.isPending ||
+													preview.isFetching ||
+													preview.isError ||
+													!preview.data?.success
+												}
+												spinner={approve.isPending}
+												onClick={() =>
+													preview.data?.success &&
+													approve.mutate({
+														request,
+														seatQuantity: preview.data.newQuantity,
+													})
+												}
+											>
+												{approve.isPending
+													? "Adding..."
+													: "Add seat and approve"}
+											</Button>
+										)}
 									</div>
 								</div>
 							)}

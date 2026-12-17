@@ -159,6 +159,45 @@ actions!(
     ]
 );
 
+pub mod timeline {
+    gpui::actions!(
+        cap_timeline,
+        [
+            SplitAtPlayhead,
+            TrimStartToPlayhead,
+            TrimEndToPlayhead,
+            MarkIn,
+            MarkOut,
+            ClearInAndOut,
+            DeleteRange,
+            SelectRangeTool,
+            ZoomIn,
+            ZoomOut,
+            ZoomToFit,
+        ]
+    );
+}
+
+pub const EDITOR_KEY_CONTEXT: &str = "CapEditor";
+
+/// Only modified shortcuts are bound here. A bare letter bound as a key
+/// binding is matched before a text field ever sees it, so I, O, Q and W stay
+/// in the editor's own key handler.
+pub(crate) fn timeline_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(
+            "secondary-k",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-b",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+    ]
+}
+
 /// Bind the keys, register the handlers, install the menu bar. Called once from
 /// `main`, after [`crate::app_windows::init`] -- every handler reaches into the
 /// window registry.
@@ -168,6 +207,7 @@ pub fn init(cx: &mut App) {
     // text field's own `TextInput`-scoped bindings (and, for the editor, its
     // `on_key_down` project-undo). A global binding here would shadow both.
     cx.bind_keys(bindings());
+    cx.bind_keys(timeline_bindings());
 
     cx.on_action(|_: &About, cx: &mut App| {
         cx.spawn(async move |_| platform::show_about_panel(APP_NAME, app_version()))
@@ -411,6 +451,28 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             ],
         },
         Menu {
+            name: tr::menu::timeline::title().into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr::menu::timeline::split(), timeline::SplitAtPlayhead),
+                MenuItem::action(
+                    tr::menu::timeline::trim_start(),
+                    timeline::TrimStartToPlayhead,
+                ),
+                MenuItem::action(tr::menu::timeline::trim_end(), timeline::TrimEndToPlayhead),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::mark_in(), timeline::MarkIn),
+                MenuItem::action(tr::menu::timeline::mark_out(), timeline::MarkOut),
+                MenuItem::action(tr::menu::timeline::clear_range(), timeline::ClearInAndOut),
+                MenuItem::action(tr::menu::timeline::delete_range(), timeline::DeleteRange),
+                MenuItem::action(tr::menu::timeline::select_tool(), timeline::SelectRangeTool),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::zoom_in(), timeline::ZoomIn),
+                MenuItem::action(tr::menu::timeline::zoom_out(), timeline::ZoomOut),
+                MenuItem::action(tr::menu::timeline::zoom_to_fit(), timeline::ZoomToFit),
+            ],
+        },
+        Menu {
             name: tr::menu::view::title().into(),
             disabled: false,
             // muda's own string for this item is "Toggle Full Screen"; AppKit
@@ -503,6 +565,15 @@ fn with_key_native(cx: &mut App, action: fn(&platform::NativeWindow)) {
 /// `api.prevent_close()` and hides the window instead
 /// (`apps/desktop/src-tauri/src/lib.rs:5644-5697`).
 pub fn close_key_window(cx: &mut App) {
+    // A pin under the pointer takes ⌘W (a key pin handles it itself).
+    if crate::pinned_screenshots::close_hovered(cx) {
+        return;
+    }
+    // Recent is on top while it is open, so it closes first.
+    if crate::capture_history::is_open(cx) {
+        cx.defer(crate::capture_history::close);
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;
@@ -616,7 +687,11 @@ fn request_x11_close(window: &gpui::Window) -> bool {
     };
     let send = || -> anyhow::Result<bool> {
         let (connection, _) = x11rb::connect(None)?;
-        if connection.get_window_attributes(id)?.reply()?.override_redirect {
+        if connection
+            .get_window_attributes(id)?
+            .reply()?
+            .override_redirect
+        {
             return Ok(false);
         }
         let atom = |name: &[u8]| -> anyhow::Result<u32> {
@@ -658,6 +733,9 @@ pub enum QuitSource {
     NativeQuitHandlerUnavailable,
     #[cfg(target_os = "windows")]
     MainWindowClose,
+    /// SIGTERM or logind's PrepareForShutdown: logout, shutdown or `kill`.
+    #[cfg(target_os = "linux")]
+    SessionEnd,
     UpdateInstaller,
     UpdateRelaunchFailed,
     Relaunch,
@@ -757,6 +835,10 @@ struct QuitCoordinator {
     /// failure stays in `error` while the recording carries on; only an error
     /// raised after the request means the stop itself failed.
     error_at_request: Option<String>,
+    /// A logout, shutdown or SIGTERM is waiting: nobody can answer a dialog,
+    /// so a stop that fails or runs out of time quits with its files kept.
+    #[cfg(target_os = "linux")]
+    session_end: bool,
 }
 
 fn quit_stop_failed(error: Option<&str>, error_at_request: Option<&str>) -> bool {
@@ -865,13 +947,33 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         .gate
         .request(quit_phase(phase, finishing))
     else {
+        // A quit already under way becomes a session end too, so it cannot
+        // stop at a dialog nobody will answer.
+        #[cfg(target_os = "linux")]
+        if matches!(source, QuitSource::SessionEnd) {
+            cx.global_mut::<QuitCoordinator>().session_end = true;
+        }
         return;
     };
+    #[cfg(target_os = "linux")]
+    let session_end = matches!(source, QuitSource::SessionEnd);
+    #[cfg(target_os = "linux")]
+    {
+        cx.global_mut::<QuitCoordinator>().session_end = session_end;
+    }
     if action == QuitAction::Exit {
         apply_quit_action(action, cx);
         return;
     }
     cx.global_mut::<QuitCoordinator>().error_at_request = session.read(cx).error.clone();
+    #[cfg(target_os = "linux")]
+    let stop_timeout = if session_end {
+        crate::linux_session_end::SESSION_END_STOP_TIMEOUT
+    } else {
+        QUIT_STOP_TIMEOUT
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stop_timeout = QUIT_STOP_TIMEOUT;
 
     tracing::info!("quit requested during a recording; stopping it first");
     let observer = cx.observe(&session, move |_, cx| {
@@ -879,7 +981,7 @@ fn quit_now(source: QuitSource, cx: &mut App) {
     });
     cx.global_mut::<QuitCoordinator>().observer = Some(observer);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(QUIT_STOP_TIMEOUT).await;
+        cx.background_executor().timer(stop_timeout).await;
         cx.update(|cx| advance_pending_quit(generation, true, cx));
     })
     .detach();
@@ -926,6 +1028,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
                 if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                    #[cfg(target_os = "linux")]
+                    if cx.global::<QuitCoordinator>().session_end {
+                        tracing::error!(
+                            %error,
+                            "the session is ending; quitting although editor changes could not be saved"
+                        );
+                        cx.quit();
+                        return;
+                    }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
@@ -941,6 +1052,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         }
         QuitAction::Failed | QuitAction::TimedOut => {
             cx.global_mut::<QuitCoordinator>().observer = None;
+            #[cfg(target_os = "linux")]
+            if cx.global::<QuitCoordinator>().session_end {
+                tracing::warn!(
+                    ?action,
+                    "the session is ending; quitting with the recording files kept for recovery"
+                );
+                quit_with_unconfirmed_recording(cx);
+                return;
+            }
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
                 let message = match session.error.as_deref() {
                     Some(error) => {
@@ -1098,6 +1218,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -1113,6 +1234,7 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
 
     let meeting_panel = !crate::meetings_ui::MeetingWindows::panel_windows(cx).is_empty();
     let meeting_dock = !crate::meetings_ui::MeetingWindows::dock_windows(cx).is_empty();
+    let library_dock = crate::library_window::is_open(cx);
     let windows = cx.global::<AppWindows>();
     let panel = windows.camera.is_some()
         || windows.controls.is_some()
@@ -1124,7 +1246,9 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
-        || meeting_dock;
+        || meeting_dock
+        || library_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
@@ -1187,6 +1311,8 @@ mod tests {
         ] {
             assert!(!source_confirms_meeting(source), "{source:?}");
         }
+        #[cfg(target_os = "linux")]
+        assert!(!source_confirms_meeting(QuitSource::SessionEnd));
     }
 
     #[test]
@@ -1566,6 +1692,24 @@ mod tests {
                         "Copy".into(),
                         "Paste".into(),
                         "Select All".into(),
+                    ]
+                ),
+                (
+                    "Timeline".into(),
+                    vec![
+                        "Split at Playhead".into(),
+                        "Trim Start to Playhead".into(),
+                        "Trim End to Playhead".into(),
+                        "-".into(),
+                        "Mark In".into(),
+                        "Mark Out".into(),
+                        "Clear In and Out".into(),
+                        "Delete Range".into(),
+                        "Select Range Tool".into(),
+                        "-".into(),
+                        "Zoom In".into(),
+                        "Zoom Out".into(),
+                        "Zoom to Fit".into(),
                     ]
                 ),
                 ("View".into(), vec!["Enter Full Screen".into()]),

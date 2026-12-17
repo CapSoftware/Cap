@@ -44,6 +44,7 @@ import {
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { Icon } from "@/components/app-ui/icon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {
 	buildMoveFolderDestinationRows,
@@ -262,7 +263,9 @@ export function MoveItemsDialog({
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(error instanceof Error ? error.message : "Move failed");
+			toast.error(
+				getClientErrorMessage(error, "Could not move the selected items."),
+			);
 		},
 	});
 

@@ -10,6 +10,7 @@ import { disconnectOrganizationSlack } from "@/actions/organization/slack";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	SettingsCard,
 	SettingsRow,
@@ -94,9 +95,7 @@ export function SlackIntegration({
 				router.refresh();
 			} catch (error) {
 				toast.error(
-					error instanceof Error
-						? error.message
-						: "Couldn't disconnect Slack. Try again.",
+					getClientErrorMessage(error, "Couldn't disconnect Slack. Try again."),
 				);
 			}
 		});

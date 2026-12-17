@@ -1197,9 +1197,11 @@ pub fn concatenate_m4s_segments_with_init(
         let mut combined_file = std::fs::File::create(&combined_path)?;
         combined_file.write_all(&init_data)?;
 
+        let progress = crate::read_progress::counter_for(init_path);
         for segment in segments {
             let segment_data = std::fs::read(segment)?;
             combined_file.write_all(&segment_data)?;
+            crate::read_progress::add(progress.as_ref(), segment_data.len() as u64);
         }
         combined_file.sync_all()?;
     }
@@ -1215,6 +1217,23 @@ pub fn concatenate_m4s_segments_with_init(
     }
 
     result
+}
+
+pub fn concatenate_reserved_video(
+    init: &Path,
+    segments: &[PathBuf],
+    reserved: &Path,
+) -> Result<(), RemuxError> {
+    if segments.is_empty() {
+        return Err(RemuxError::NoFragments);
+    }
+    crate::segmented_input::with_input(
+        std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
+        |input| {
+            let mut output = avformat::output_as(reserved, "mp4")?;
+            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+        },
+    )
 }
 
 pub fn concatenate_m4s_segments_with_init_validated(

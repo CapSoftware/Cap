@@ -234,6 +234,15 @@ pub struct TeleprompterWindow {
     /// of keystrokes one write.
     save_task: Option<gpui::Task<()>>,
     playback: Option<gpui::Task<()>>,
+    /// Linux cannot keep a window out of a capture, so the header says
+    /// whether this one shows in the video. See [`linux_shows_in_recordings`].
+    #[cfg(target_os = "linux")]
+    shows_in_recordings: bool,
+    /// A Wayland surface has no window opacity, so the window draws its own
+    /// when gpui runs on Wayland. X11 keeps `_NET_WM_WINDOW_OPACITY`
+    /// ([`set_x11_opacity`]), so nothing fades twice.
+    #[cfg(target_os = "linux")]
+    draws_own_opacity: bool,
 }
 
 impl TeleprompterWindow {
@@ -291,8 +300,20 @@ impl TeleprompterWindow {
         let session = RecordingSession::global(cx);
         let mut playback_state = PlaybackState::default();
         playback_state.update_recording(session.read(cx).phase, session.read(cx).pause_uncertain());
+        #[cfg(target_os = "linux")]
+        let shows_in_recordings = linux_shows_in_recordings(
+            crate::app_windows::uses_wayland(),
+            live_capture_target(session.read(cx)),
+        );
         let recording_events = cx.observe_in(&session, window, |this, session, window, cx| {
             let session = session.read(cx);
+            #[cfg(target_os = "linux")]
+            {
+                this.shows_in_recordings = linux_shows_in_recordings(
+                    crate::app_windows::uses_wayland(),
+                    live_capture_target(session),
+                );
+            }
             let was_running = this.playback_state.running();
             this.playback_state
                 .update_recording(session.phase, session.pause_uncertain());
@@ -323,6 +344,10 @@ impl TeleprompterWindow {
             save,
             save_task: None,
             playback: None,
+            #[cfg(target_os = "linux")]
+            shows_in_recordings,
+            #[cfg(target_os = "linux")]
+            draws_own_opacity: cx.compositor_name() == "Wayland",
         }
     }
 
@@ -590,12 +615,14 @@ fn stepped(fraction: f32, minimum: f32, maximum: f32, step: f32) -> f32 {
 impl Render for TeleprompterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
+        let mirrored = self.state.mirror;
         self.script_input.update(cx, |input, _| {
-            input.set_placeholder(tr::dialog::teleprompter::placeholder())
+            input.set_placeholder(tr::dialog::teleprompter::placeholder());
+            input.set_mirrored(mirrored);
         });
         let theme = self.theme;
 
-        div()
+        let root = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             // `cap-window-shell relative flex h-screen w-screen flex-col
@@ -617,11 +644,18 @@ impl Render for TeleprompterWindow {
             .text_color(Hsla::from(theme.gray_12))
             .child(self.render_header(window))
             .child(self.render_body(window, cx))
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             // `z-30` on the popover, over a footer that makes no stacking
             // context of its own -- so it paints last.
             .children(self.render_settings_popover(cx))
-            .children(self.render_slider_drag_layer(cx))
+            .children(self.render_slider_drag_layer(cx));
+
+        #[cfg(target_os = "linux")]
+        let root = root.when(self.draws_own_opacity, |root| {
+            root.opacity(self.window_alpha() as f32)
+        });
+
+        root
     }
 }
 
@@ -641,6 +675,17 @@ impl TeleprompterWindow {
     /// to the trailing edge. The traffic lights are AppKit's, at (14, 14).
     fn render_header(&self, _window: &Window) -> impl IntoElement {
         let theme = self.theme;
+        #[cfg(not(target_os = "linux"))]
+        let (icon, note) = ("icons/eye-off.svg", tr::dialog::teleprompter::hidden());
+        #[cfg(target_os = "linux")]
+        let (icon, note) = if self.shows_in_recordings {
+            (
+                "icons/eye.svg",
+                tr::dialog::teleprompter::shows_in_recordings(),
+            )
+        } else {
+            ("icons/eye-off.svg", tr::dialog::teleprompter::hidden())
+        };
 
         let header = div()
             .flex()
@@ -673,7 +718,7 @@ impl TeleprompterWindow {
                     .text_color(Hsla::from(theme.gray_9))
                     .child(
                         svg()
-                            .path("icons/eye-off.svg")
+                            .path(icon)
                             .size(px(12.))
                             .flex_shrink_0()
                             .text_color(Hsla::from(theme.gray_9)),
@@ -681,7 +726,7 @@ impl TeleprompterWindow {
                     .child(if self.playback_state.recording_paused {
                         tr::dialog::teleprompter::paused()
                     } else {
-                        tr::dialog::teleprompter::hidden()
+                        note
                     }),
             );
 
@@ -813,7 +858,7 @@ impl TeleprompterWindow {
     }
 
     /// `flex h-11 shrink-0 items-center px-3 pb-2`.
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let playing = self.playback_state.requested;
         let enabled = self.has_script();
@@ -864,13 +909,15 @@ impl TeleprompterWindow {
                 //  border border-gray-12/6 bg-gray-12/5 px-2`.
                 self.pill()
                     .ml(px(6.))
-                    .child(
-                        svg()
-                            .path("icons/gauge.svg")
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(Hsla::from(theme.gray_9)),
-                    )
+                    .when(window.viewport_size().width >= px(460.), |pill| {
+                        pill.child(
+                            svg()
+                                .path("icons/gauge.svg")
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .text_color(Hsla::from(theme.gray_9)),
+                        )
+                    })
                     .child(self.render_range(
                         "speed",
                         Slider::Speed,
@@ -879,9 +926,10 @@ impl TeleprompterWindow {
                         cx,
                     ))
                     .child(
-                        // `w-12 text-right text-[10px] tabular-nums text-gray-9`
                         div()
-                            .w(px(48.))
+                            .min_w(px(48.))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_right()
                             .text_size(px(10.))
                             .text_color(Hsla::from(theme.gray_9))
@@ -1043,6 +1091,9 @@ impl TeleprompterWindow {
             ui::Popover::glass(&theme, px(192.))
                 .bottom(px(48.))
                 .right(px(8.))
+                // It sits over the script: a click on a row must not also
+                // reach the field below and start a selection there.
+                .occlude()
                 .child(self.render_setting_toggle(
                     "cue-markers",
                     "icons/chevron-right.svg",
@@ -1060,9 +1111,6 @@ impl TeleprompterWindow {
                     tr::dialog::teleprompter::mirror(),
                     self.state.mirror,
                     cx.listener(|this, _, window, cx| {
-                        // Persisted, but inert: this gpui rev has no flip
-                        // transform (the camera window's mirror button is
-                        // disabled for the same reason). README deviation.
                         this.state.mirror = !this.state.mirror;
                         this.touch(TeleprompterState::MIRROR, window, cx);
                         cx.notify();
@@ -1284,6 +1332,102 @@ mod tests {
         assert_eq!(stepped(0.51, WPM_MIN, WPM_MAX, WPM_STEP), 210.);
         assert_eq!(stepped(0., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 45.);
         assert_eq!(stepped(1., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 100.);
+    }
+}
+
+/// The header note only Linux shows. Named here so the other builds do not
+/// warn that it is never used.
+#[cfg(not(target_os = "linux"))]
+const _: fn() -> &'static str = tr::dialog::teleprompter::shows_in_recordings;
+
+/// Whether the teleprompter shows in the recording, for the header note on
+/// Linux, where no desktop can leave one window out of a capture. X11 keeps
+/// the teleprompter on screen during a Display or Area recording, so it is in
+/// that video, and in the next one while nothing records. Wayland hides every
+/// Cap window for those recordings, and when it cannot, the window is in the
+/// video. A Window recording, or one with no screen, never has it.
+#[cfg(target_os = "linux")]
+fn linux_shows_in_recordings(
+    wayland: bool,
+    recording: Option<&cap_recording::sources::screen_capture::ScreenCaptureTarget>,
+) -> bool {
+    use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    match recording {
+        None => !wayland,
+        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => true,
+        Some(
+            ScreenCaptureTarget::Window { .. }
+            | ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly,
+        ) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn live_capture_target(
+    session: &RecordingSession,
+) -> Option<&cap_recording::sources::screen_capture::ScreenCaptureTarget> {
+    (session.phase != Phase::Idle)
+        .then(|| session.capture_target())
+        .flatten()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_header_tests {
+    use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    use super::linux_shows_in_recordings;
+
+    fn display() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Display {
+            id: "1".parse().unwrap(),
+        }
+    }
+
+    fn area() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Area {
+            screen: "1".parse().unwrap(),
+            bounds: LogicalBounds::new(
+                LogicalPosition::new(10., 10.),
+                LogicalSize::new(640., 360.),
+            ),
+        }
+    }
+
+    fn window() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Window {
+            id: "1".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn x11_teleprompter_shows_in_screen_recordings() {
+        assert!(linux_shows_in_recordings(false, None));
+        assert!(linux_shows_in_recordings(false, Some(&display())));
+        assert!(linux_shows_in_recordings(false, Some(&area())));
+    }
+
+    #[test]
+    fn window_recordings_never_show_the_teleprompter() {
+        for wayland in [false, true] {
+            assert!(!linux_shows_in_recordings(wayland, Some(&window())));
+            assert!(!linux_shows_in_recordings(
+                wayland,
+                Some(&ScreenCaptureTarget::CameraOnly)
+            ));
+            assert!(!linux_shows_in_recordings(
+                wayland,
+                Some(&ScreenCaptureTarget::AudioOnly)
+            ));
+        }
+    }
+
+    #[test]
+    fn wayland_teleprompter_note_follows_the_recording() {
+        assert!(!linux_shows_in_recordings(true, None));
+        assert!(linux_shows_in_recordings(true, Some(&display())));
+        assert!(linux_shows_in_recordings(true, Some(&area())));
     }
 }
 

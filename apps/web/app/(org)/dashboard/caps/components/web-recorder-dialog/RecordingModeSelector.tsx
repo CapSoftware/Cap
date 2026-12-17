@@ -109,7 +109,7 @@ export const RecordingModeSelector = ({
 									</span>
 									{isFullscreen && (
 										<span className="pl-6 text-caption text-fg-2">
-											Keeps your camera bubble in the recording
+											Includes your floating camera
 										</span>
 									)}
 								</span>

@@ -2,7 +2,11 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
-import { CloudUploadIcon, LinkIcon, PictureInPictureIcon } from "lucide-react";
+import {
+	CloudUploadIcon,
+	PictureInPictureIcon,
+	ShieldCheckIcon,
+} from "lucide-react";
 import { Icon } from "@/components/app-ui/icon";
 import { RecorderPanelHeader } from "./RecorderPanelHeader";
 
@@ -10,19 +14,19 @@ const HOW_IT_WORKS_ITEMS = [
 	{
 		title: "Uploads while you record",
 		description:
-			"In supported browsers your recording uploads as you go. Otherwise it uploads right after you stop.",
+			"Your recording uploads in the background as you go, so your link is ready the moment you stop.",
 		glyph: CloudUploadIcon,
 	},
 	{
-		title: "Link ready when you stop",
+		title: "Saved on this device too",
 		description:
-			"Stopping finishes the upload, so your link is ready to copy straight away.",
-		glyph: LinkIcon,
+			"Every second is also kept on this device. If your browser closes or crashes, the recording uploads to the same link next time you open Cap.",
+		glyph: ShieldCheckIcon,
 	},
 	{
-		title: "Keep your camera in shot",
+		title: "Your camera floats on top",
 		description:
-			"Pick a camera to open a picture-in-picture bubble, then record full screen so it's captured. Without picture-in-picture, the camera only shows on this page.",
+			"Pick a camera and it pops out in picture in picture, so it stays above your other windows and shows up when you record your full screen.",
 		glyph: PictureInPictureIcon,
 	},
 ] as const satisfies Array<{

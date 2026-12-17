@@ -27,6 +27,7 @@ import type { ConfettiRef } from "@/app/(org)/dashboard/_components/Confetti";
 import { Confetti } from "@/app/(org)/dashboard/_components/Confetti";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { domainRevision } from "@/lib/domain-revision";
 import { useDashboardContext } from "../../../../Contexts";
 import DomainStep from "./DomainStep";
@@ -240,9 +241,7 @@ const CustomDomainDialog = ({
 			if (requestId !== verificationId.current) return;
 			replacingWith.current = null;
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update domain settings",
+				getClientErrorMessage(error, "Failed to update domain settings"),
 			);
 			router.refresh();
 		},

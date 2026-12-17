@@ -39,9 +39,20 @@ const announceChrome = async () => {
 
 let container: HTMLDivElement;
 let root: Root;
+let storage = new Map<string, string>();
 
 beforeEach(async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	storage = new Map();
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			storage.set(key, value);
+		},
+		removeItem: (key: string) => {
+			storage.delete(key);
+		},
+	});
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -60,6 +71,7 @@ afterEach(async () => {
 	container.remove();
 	window.removeEventListener(CAP_CHROME_EXTENSION_PROBE_EVENT, signalChrome);
 	localStorage.removeItem(DESKTOP_HANDOFF_KEY);
+	setDesktopPreference(false);
 	vi.clearAllMocks();
 	vi.unstubAllGlobals();
 });

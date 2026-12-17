@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	DESKTOP_HANDOFF_KEY,
 	desktopStatus,
@@ -8,10 +8,26 @@ import {
 	subscribeDesktopStatus,
 } from "@/lib/desktop-recorder";
 
+let storage = new Map<string, string>();
+
+beforeEach(() => {
+	storage = new Map();
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			storage.set(key, value);
+		},
+		removeItem: (key: string) => {
+			storage.delete(key);
+		},
+	});
+});
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 	setDesktopPreference(false);
+	vi.unstubAllGlobals();
 });
 
 it("only treats a recent, positive handoff time as a desktop preference", () => {
@@ -55,8 +71,16 @@ it("expires the hint on an open dashboard and cleans up subscriptions", () => {
 });
 
 it("still allows choosing the desktop app if storage is unavailable", () => {
-	vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-		throw new Error("blocked");
+	vi.stubGlobal("localStorage", {
+		getItem: () => {
+			throw new Error("blocked");
+		},
+		setItem: () => {
+			throw new Error("blocked");
+		},
+		removeItem: () => {
+			throw new Error("blocked");
+		},
 	});
 	vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
 		throw new Error("blocked");

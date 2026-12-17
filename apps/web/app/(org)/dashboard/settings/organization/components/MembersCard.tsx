@@ -25,6 +25,7 @@ import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/Confirmati
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	type AssignableOrganizationRole,
 	canChangeOrganizationMemberRole,
@@ -158,9 +159,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 		},
 		onError: (error) => {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Couldn't remove this member. Try again.",
+				getClientErrorMessage(error, "Couldn't remove this member. Try again."),
 			);
 		},
 	});
@@ -187,9 +186,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update role",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to update role"));
 		},
 	});
 
@@ -215,9 +212,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update Pro seat",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to update Pro seat"));
 		},
 	});
 
@@ -361,7 +356,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 				<SettingsCard>
 					{!buildEnv.NEXT_PUBLIC_IS_CAP ? null : canManageBilling &&
 						hasActiveProvider ? (
-						<SeatManagementCard />
+						<SeatManagementCard key={activeOrganization?.organization.id} />
 					) : seatsPaused ? (
 						<div className="px-4 py-3.5 sm:px-5">
 							<SettingsNotice>

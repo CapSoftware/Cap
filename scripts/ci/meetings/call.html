@@ -54,6 +54,9 @@ async function start() {
   // Wait for the harness to say when the meeting starts (or start now).
   const at = Number(new URLSearchParams(location.search).get("at") || 0);
   const wait = Math.max(0, at - Date.now());
+  audio.addEventListener("ended", () => {
+    fetch("/ended?epoch=" + Date.now(), { method: "POST" }).catch(() => {});
+  }, { once: true });
   setTimeout(async () => {
     try { await audio.play(); } catch (e) { state.textContent += " | audio blocked: " + e.name; }
     fetch("/started?epoch=" + Date.now(), { method: "POST" }).catch(() => {});
