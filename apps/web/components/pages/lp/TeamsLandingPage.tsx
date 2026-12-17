@@ -210,7 +210,7 @@ const TeamPricing = () => (
 						className={`${BODY_TEXT} mt-5 max-w-[480px] text-[17px] leading-[1.55] text-[rgba(17,17,17,0.68)]`}
 					>
 						Cap is free to try for personal use. Teams use Cap Pro, priced per
-						person who records, monthly or yearly. Viewers never need a seat.
+						person who records, monthly or yearly.
 					</p>
 					<div className="mt-8 flex flex-col items-stretch gap-4 sm:flex-row sm:items-center">
 						<StartFreeLink sourcePage={SOURCE_PAGE} location="pricing" />
