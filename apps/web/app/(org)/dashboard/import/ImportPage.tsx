@@ -98,7 +98,11 @@ export const ImportPage = ({
 					href={uploadFileHref(initialDestination)}
 					icon={<Icon icon={Upload} size={16} className="text-fg-3" />}
 					title="Upload a file"
-					description="A video or image from your device"
+					description={
+						initialDestination.spaceId
+							? "Save a video or image to My Caps, then share it with this space."
+							: "A video or image from your device"
+					}
 				/>
 				<ImportRow
 					href={loomImportPageHref(initialDestination, "loom")}

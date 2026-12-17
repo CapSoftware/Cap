@@ -142,13 +142,17 @@ export default async function InfraUsagePage({
 						month.chargedMicroCredits + firstMonths.chargedMicroCredits,
 					)}
 				/>
-				{transcription && (
-					<Figure
-						label={`Transcription in ${monthName}`}
-						hint={formatAudioLength(transcription.audioSeconds)}
-						value={formatCharge(transcription.chargedMicroCredits)}
-					/>
-				)}
+				<Figure
+					label={`Transcription in ${monthName}`}
+					hint={transcription && formatAudioLength(transcription.audioSeconds)}
+					value={
+						transcription ? (
+							formatCharge(transcription.chargedMicroCredits)
+						) : (
+							<span className="text-[14px] tracking-normal">Unavailable</span>
+						)
+					}
+				/>
 			</Figures>
 
 			{first && last && timeline.length > 1 && (

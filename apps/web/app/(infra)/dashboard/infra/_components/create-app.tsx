@@ -105,6 +105,7 @@ export function KeysReveal({
 				<CopyTextButton
 					value={`CAP_SECRET_KEY=${secretKey}\n`}
 					label="Copy as .env"
+					copyError="Could not copy. Show the key and copy it manually after CAP_SECRET_KEY= in your .env file."
 				/>
 				<p className="m-0 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.58)]">
 					Shown once. It belongs on your server, never in a browser.

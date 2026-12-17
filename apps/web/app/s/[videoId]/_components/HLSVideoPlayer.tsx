@@ -5,7 +5,7 @@ import type { Video } from "@cap/web-domain";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import Hls, { type Fragment } from "hls.js";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -55,7 +55,7 @@ import {
 	type UploadProgress,
 } from "./upload-progress";
 import { VideoPoster, VideoPreviewGif } from "./VideoPreviewGif";
-import { BigPlayButton } from "./video/big-play-button";
+import { PlaybackStartControls } from "./video/big-play-button";
 import {
 	MediaPlayer,
 	MediaPlayerCaptions,
@@ -144,6 +144,7 @@ interface Props {
 	 */
 	controlsPortalEl?: HTMLElement | null;
 	callToAction?: ShareCallToAction | null;
+	disablePreviewGif?: boolean;
 	posterUrl?: string | null;
 	/** Rendered inside the player root, under the controls, so it follows fullscreen. */
 	overlay?: ReactNode;
@@ -180,6 +181,7 @@ export function HLSVideoPlayer({
 	externalTimeline = false,
 	controlsPortalEl = null,
 	callToAction = null,
+	disablePreviewGif = false,
 	posterUrl = null,
 	overlay = null,
 	onPlaybackUnavailableChange,
@@ -187,6 +189,7 @@ export function HLSVideoPlayer({
 	const hlsInstance = useRef<Hls | null>(null);
 	const [currentCue, setCurrentCue] = useState<string>("");
 	const [previewArmed, setPreviewArmed] = useState(false);
+	const [posterReleased, setPosterReleased] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	const [showPlayButton, setShowPlayButton] = useState(false);
 	const [videoLoaded, setVideoLoaded] = useState(false);
@@ -789,7 +792,15 @@ export function HLSVideoPlayer({
 	return (
 		<MediaPlayer
 			onPointerEnter={(event) => {
-				if (event.pointerType === "mouse") setPreviewArmed(true);
+				if (
+					!disablePreviewGif &&
+					!previewArmed &&
+					!hasPlayedOnce &&
+					!posterUrl &&
+					event.pointerType === "mouse" &&
+					!window.matchMedia("(prefers-reduced-motion: reduce)").matches
+				)
+					setPreviewArmed(true);
 			}}
 			className={clsx(
 				mediaPlayerClassName,
@@ -865,9 +876,9 @@ export function HLSVideoPlayer({
 			{posterUrl && !isLiveSegments && !isBackgroundPreview ? (
 				<VideoPoster
 					src={posterUrl}
-					visible={!hasPlayedOnce && !hasFailedOrError && !hlsInitFailed}
+					visible={!posterReleased && !hasFailedOrError && !hlsInitFailed}
 				/>
-			) : (
+			) : disablePreviewGif ? null : (
 				<VideoPreviewGif
 					videoId={videoId}
 					hoverOnly
@@ -891,6 +902,8 @@ export function HLSVideoPlayer({
 				/>
 			)}
 			<MediaPlayerVideo
+				className="size-full min-h-0"
+				onPlaying={posterUrl ? () => setPosterReleased(true) : undefined}
 				src={undefined} // HLS source is handled by HLS.js
 				ref={videoRef}
 				onPlay={() => {
@@ -935,29 +948,18 @@ export function HLSVideoPlayer({
 					stalled={early.stalled}
 				/>
 			)}
-			<div className="flex absolute inset-0 z-20 flex-col gap-2 justify-center items-center pointer-events-none">
-				<AnimatePresence>
-					{showPlayButton &&
-						videoLoaded &&
-						!hasPlayedOnce &&
-						!hasActiveProgress &&
-						!isBackgroundPreview && (
-							// The ring positions itself absolutely; this box gives it a
-							// footprint in the column so the dial stacks beneath it.
-							<motion.div
-								key="play"
-								exit={{ opacity: 0 }}
-								transition={{ duration: 0.15, ease: "easeOut" }}
-								className="relative size-14 pointer-events-auto xs:size-16 md:size-20"
-							>
-								<BigPlayButton
-									onPlay={() => {
-										void videoRef.current?.play().catch(() => undefined);
-									}}
-								/>
-							</motion.div>
-						)}
-				</AnimatePresence>
+			<PlaybackStartControls
+				visible={
+					showPlayButton &&
+					videoLoaded &&
+					!hasPlayedOnce &&
+					!hasActiveProgress &&
+					!isBackgroundPreview
+				}
+				onPlay={() => {
+					void videoRef.current?.play().catch(() => undefined);
+				}}
+			>
 				{videoLoaded &&
 					!hasActiveProgress &&
 					!hasFailedOrError &&
@@ -970,7 +972,7 @@ export function HLSVideoPlayer({
 							show={showPlayButton && !hasPlayedOnce}
 						/>
 					)}
-			</div>
+			</PlaybackStartControls>
 			{currentCue && toggleCaptions && (
 				<div
 					className={clsx(

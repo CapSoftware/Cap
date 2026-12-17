@@ -64,6 +64,7 @@ import { union } from "drizzle-orm/mysql-core";
 import { Effect, Layer, Option, Schema } from "effect";
 import { revalidatePath } from "next/cache";
 import { start } from "workflow/api";
+import { domainState } from "@/actions/organization/domain-state";
 import { getOrgAnalyticsData } from "@/app/(org)/dashboard/analytics/data";
 import {
 	createAgentAccessGrant,
@@ -2383,7 +2384,11 @@ const queueAgentOrganizationDomain = Effect.fn("Agent.queueOrganizationDomain")(
 			execute: async (tx) => {
 				const [[organization], [membership], [account]] = await Promise.all([
 					tx
-						.select({ ownerId: Db.organizations.ownerId })
+						.select({
+							ownerId: Db.organizations.ownerId,
+							customDomain: Db.organizations.customDomain,
+							metadata: Db.organizations.metadata,
+						})
 						.from(Db.organizations)
 						.where(
 							and(
@@ -2446,6 +2451,7 @@ const queueAgentOrganizationDomain = Effect.fn("Agent.queueOrganizationDomain")(
 					payload: {
 						organizationId: input.organizationId,
 						domain: input.domain,
+						expectedDomain: domainState(organization),
 					},
 				});
 				return {

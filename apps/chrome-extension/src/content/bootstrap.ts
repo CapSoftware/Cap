@@ -29,6 +29,7 @@ const UI_PHASES = new Set(["creating", "recording", "paused"]);
 const BOOTSTRAP_FLAG = "__capExtensionContentBootstrap";
 const INSTALLED_ATTRIBUTE = "data-cap-chrome-extension-installed";
 const READY_EVENT = "cap-chrome-extension-ready";
+const PROBE_EVENT = "cap-chrome-extension-probe";
 const OPEN_EVENT = "cap-chrome-extension-open";
 
 const isCapWebOrigin = () => {
@@ -145,9 +146,11 @@ const bootstrap = () => {
 	chrome.storage.onChanged.addListener(handleStorageChange);
 
 	if (isCapWebOrigin()) {
-		document.documentElement.setAttribute(INSTALLED_ATTRIBUTE, "true");
-		window.dispatchEvent(new CustomEvent(READY_EVENT));
+		window.addEventListener(PROBE_EVENT, (event) => {
+			if (chrome.runtime?.id) event.preventDefault();
+		});
 		window.addEventListener(OPEN_EVENT, () => {
+			if (!chrome.runtime?.id) return;
 			chrome.runtime.sendMessage(
 				{ target: "service-worker", type: "open-recorder-panel" },
 				() => {
@@ -155,6 +158,8 @@ const bootstrap = () => {
 				},
 			);
 		});
+		document.documentElement.setAttribute(INSTALLED_ATTRIBUTE, "true");
+		window.dispatchEvent(new CustomEvent(READY_EVENT));
 	}
 
 	// One cheap session-storage read decides whether this page needs UI right

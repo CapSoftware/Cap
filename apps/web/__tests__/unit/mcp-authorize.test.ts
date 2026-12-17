@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
 	validate: vi.fn(),
 	createCode: vi.fn(),
 	isRateLimited: vi.fn(),
+	shouldRefuseTorExit: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -21,6 +22,9 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/rate-limit", () => ({
 	isRateLimited: mocks.isRateLimited,
 	RATE_LIMIT_IDS: { AGENT_AUTHORIZATION: "rl_agent_authorization" },
+}));
+vi.mock("@/lib/tor-exit-gate", () => ({
+	shouldRefuseTorExit: mocks.shouldRefuseTorExit,
 }));
 vi.mock("@/lib/mcp-auth", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/mcp-auth")>()),
@@ -69,9 +73,30 @@ beforeEach(() => {
 	mocks.createCode.mockResolvedValue("cap_mcp_code_test");
 	mocks.isRateLimited.mockReset();
 	mocks.isRateLimited.mockResolvedValue(false);
+	mocks.shouldRefuseTorExit.mockReset();
+	mocks.shouldRefuseTorExit.mockResolvedValue(false);
 });
 
 describe("MCP authorize page", () => {
+	it("shows the complete return host in a wrapping approval panel", async () => {
+		const host = `${"a".repeat(62)}.example.com:8443`;
+		const redirectUri = `https://${host}/callback`;
+		mocks.validate.mockResolvedValueOnce({
+			clientName: "Test Agent",
+			redirectUri,
+		});
+		const html = renderToStaticMarkup(
+			await McpAuthorizePage({
+				searchParams: Promise.resolve({
+					...oauthParams,
+					redirect_uri: redirectUri,
+				}),
+			}),
+		);
+		expect(html).toContain(`After approval, you will return to ${host}.`);
+		expect(html).toContain("[overflow-wrap:anywhere]");
+	});
+
 	it("only carries OAuth request parameters into the form", async () => {
 		const element = await McpAuthorizePage({
 			searchParams: Promise.resolve({
@@ -98,6 +123,19 @@ describe("MCP authorize page", () => {
 });
 
 describe("authorizeMcpClient", () => {
+	it("does not issue an authorization code when the Tor exit check blocks approval", async () => {
+		mocks.shouldRefuseTorExit.mockResolvedValueOnce(true);
+		const form = new FormData();
+		for (const [key, value] of Object.entries(oauthParams))
+			form.append(key, value);
+		form.append("decision", "approve");
+		await expect(authorizeMcpClient(form)).rejects.toThrow(
+			"REDIRECT:/login?error=SignupBlocked",
+		);
+		expect(mocks.shouldRefuseTorExit).toHaveBeenCalledWith("mcp-authorize");
+		expect(mocks.createCode).not.toHaveBeenCalled();
+	});
+
 	it("issues a code for a single approve decision", async () => {
 		const callback = await submit(["approve"]);
 

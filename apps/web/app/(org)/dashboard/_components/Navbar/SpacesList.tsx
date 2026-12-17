@@ -20,8 +20,7 @@ import {
 } from "@/lib/move-items";
 import { useDashboardContext } from "../../Contexts";
 import type { Spaces } from "../../dashboard-data";
-import { LayersIcon } from "../AnimatedIcons";
-import type { LayersIconHandle } from "../AnimatedIcons/Layers";
+import { SpacesIcon } from "../spaces-icon";
 import { sidebarRowFocus } from "./Items";
 import { NavPendingMark } from "./NavPendingMark";
 import SpaceDialog from "./SpaceDialog";
@@ -38,7 +37,6 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 	const router = useRouter();
 	const params = useParams();
 	const pathname = usePathname();
-	const layersIconRef = useRef<LayersIconHandle>(null);
 	const activeSpaceRef = useRef<HTMLLIElement>(null);
 	const reduceMotion = useReducedMotion();
 	const activeSpaceId =
@@ -186,8 +184,6 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 					passHref
 					onClick={() => toggleMobileNav?.()}
 					prefetch={true}
-					onMouseEnter={() => layersIconRef.current?.startAnimation()}
-					onMouseLeave={() => layersIconRef.current?.stopAnimation()}
 					href="/dashboard/spaces/browse"
 					aria-current={browseActive ? "page" : undefined}
 					className={clsx(
@@ -197,15 +193,16 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 							? "justify-center mx-auto size-8"
 							: "gap-2.5 px-2 w-full h-8",
 						browseActive
-							? "font-medium dashboard-nav-active text-fg-1"
+							? "font-medium dashboard-nav-active dashboard-nav-current"
 							: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
 					)}
 				>
 					<span className="flex justify-center items-center size-5 shrink-0">
-						<LayersIcon
-							ref={layersIconRef}
-							className={browseActive ? "text-fg-1" : "text-fg-3"}
-							size={sidebarCollapsed ? 17 : 15}
+						<SpacesIcon
+							aria-hidden
+							className={browseActive ? undefined : "text-fg-3"}
+							strokeWidth={1.75}
+							size={18}
 						/>
 					</span>
 					<span className={sidebarCollapsed ? "sr-only" : "truncate"}>
@@ -280,7 +277,7 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 											? "justify-center mx-auto size-8"
 											: "gap-2.5 px-2 w-full h-8",
 										isActive || isDropTarget
-											? "font-medium text-fg-1"
+											? "font-medium dashboard-nav-current"
 											: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
 										isActive && "cursor-default",
 									)}
@@ -298,7 +295,7 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 												sidebarCollapsed ? "text-caption" : "text-micro"
 											}
 											className={clsx(
-												"relative flex-shrink-0",
+												"relative flex-shrink-0 dashboard-space-icon",
 												sidebarCollapsed ? "size-6" : "size-[18px]",
 											)}
 										/>

@@ -184,6 +184,66 @@ it("stops polling the full page chat while the tab is hidden", async () => {
 	expect(await countPollsOver(10 * 60_000)).toBe(0);
 });
 
+it("restores the full support draft and resumes polling after an unconfirmed send", async () => {
+	await mount("page");
+	const input = container.querySelector<HTMLTextAreaElement>(
+		'textarea[aria-label="Message to Cap Support"]',
+	);
+	const setter = Object.getOwnPropertyDescriptor(
+		HTMLTextAreaElement.prototype,
+		"value",
+	)?.set;
+	if (!input || !setter) throw new Error("Missing support composer");
+	const draft = "  My upload stopped.\nCan I retry?\n";
+	await act(async () => {
+		setter.call(input, draft);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		input.dispatchEvent(
+			new KeyboardEvent("keydown", {
+				key: "Enter",
+				bubbles: true,
+				isComposing: true,
+			}),
+		);
+	});
+	expect(actions.sendMessengerUserMessage).not.toHaveBeenCalled();
+	actions.sendMessengerUserMessage.mockRejectedValueOnce(new Error("Offline"));
+	await act(async () => {
+		input.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+		);
+	});
+	expect(input.value).toBe(draft);
+	expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		"confirm delivery",
+	);
+	expect(actions.sendMessengerUserMessage).toHaveBeenCalledOnce();
+	await advance(3000);
+	expect(polls()).toBe(1);
+});
+
+it("reconciles a confirmed send once if the immediate refresh fails", async () => {
+	await mount("page");
+	const text = MESSENGER_SUGGESTED_PROMPTS[0];
+	const prompt = [...container.querySelectorAll("button")].find(
+		(button) => button.textContent === text,
+	);
+	if (!prompt || !text) throw new Error("Missing suggested prompt");
+	actions.fetchMessengerConversation
+		.mockRejectedValueOnce(new Error("Offline"))
+		.mockResolvedValue({
+			conversation,
+			messages: [{ id: "sent", role: "user", content: text }],
+		});
+	await act(async () => prompt.click());
+	expect(container.querySelector("textarea")?.value).toBe("");
+	expect(container.querySelector('[role="alert"]')).toBeNull();
+	await advance(3000);
+	expect(polls()).toBe(2);
+	expect(container.textContent?.split(text)).toHaveLength(2);
+	expect(actions.sendMessengerUserMessage).toHaveBeenCalledOnce();
+});
+
 it("keeps a once a minute poll in a hidden widget so new reply alerts still work", async () => {
 	await mount("widget");
 	await setHidden(true);

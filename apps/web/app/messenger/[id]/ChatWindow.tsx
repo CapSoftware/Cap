@@ -28,6 +28,11 @@ interface ChatWindowProps {
 	initialMessages: ChatMessage[];
 }
 
+function resizeComposer(input: HTMLTextAreaElement) {
+	input.style.height = "auto";
+	input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+}
+
 function AgentAvatar({
 	name,
 	size = "sm",
@@ -171,6 +176,13 @@ export function ChatWindow({
 		inputRef.current?.focus();
 	}, []);
 
+	useEffect(() => {
+		const composer = inputRef.current;
+		if (isPending || !sendError || !composer) return;
+		resizeComposer(composer);
+		if (document.activeElement === document.body) composer.focus();
+	}, [sendError, isPending]);
+
 	const handleScroll = useCallback(() => {
 		const container = scrollRef.current;
 		if (!container) return;
@@ -186,13 +198,14 @@ export function ChatWindow({
 		isSendingRef,
 		messageVersionRef,
 		onSnapshot: (data) => {
-			setMessages(data.messages);
+			setMessages(data.messages.filter((m) => !m.id.startsWith("optimistic-")));
 			setConversation(data.conversation);
 		},
 	});
 
-	const sendMessage = (text: string) => {
-		if (!text || isPending) return;
+	const sendMessage = (draft: string) => {
+		const text = draft.trim();
+		if (!text || isPending || isSendingRef.current) return;
 
 		setInput("");
 		if (inputRef.current) {
@@ -213,17 +226,23 @@ export function ChatWindow({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			});
+			}).catch(() => ({
+				error:
+					"We couldn’t confirm delivery. Check the conversation before sending again.",
+			}));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-				setInput(text);
+				setInput(draft);
 				setSendError(result.error);
-				isSendingRef.current = false;
-				return;
+			} else {
+				const data = await fetchMessengerConversation(conversation.id).catch(
+					() => null,
+				);
+				if (data) {
+					setMessages(data.messages);
+					setConversation(data.conversation);
+				}
 			}
-			const data = await fetchMessengerConversation(conversation.id);
-			setMessages(data.messages);
-			setConversation(data.conversation);
 			isSendingRef.current = false;
 			resetPollBackoff();
 		});
@@ -231,11 +250,11 @@ export function ChatWindow({
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
-		sendMessage(input.trim());
+		sendMessage(input);
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-		if (e.key === "Enter" && !e.shiftKey) {
+		if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 			e.preventDefault();
 			handleSubmit(e);
 		}
@@ -243,9 +262,7 @@ export function ChatWindow({
 
 	const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
 		setInput(e.target.value);
-		const el = e.target;
-		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+		resizeComposer(e.target);
 	};
 
 	const showTyping = isPending && conversation.mode === "agent";
@@ -372,6 +389,7 @@ export function ChatWindow({
 				<form onSubmit={handleSubmit} className="flex items-end gap-2.5">
 					<textarea
 						ref={inputRef}
+						aria-label="Message to Cap Support"
 						value={input}
 						onChange={handleInputChange}
 						onKeyDown={handleKeyDown}

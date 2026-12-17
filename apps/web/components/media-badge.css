@@ -1,0 +1,39 @@
+.cap-media-badge {
+	color: white;
+	background-color: rgba(15, 17, 21, 0.78);
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+@media (prefers-contrast: more) {
+	.cap-media-badge {
+		background-color: #0f1115;
+	}
+}
+
+@media (forced-colors: active) {
+	.cap-media-badge {
+		outline: 1px solid CanvasText;
+		outline-offset: -1px;
+	}
+}
+
+.cap-thumbnail-preview {
+	opacity: 0;
+	transition: opacity 150ms ease-out;
+}
+
+.cap-thumbnail-preview[data-visible] {
+	opacity: 1;
+}
+
+@starting-style {
+	.cap-thumbnail-preview[data-visible] {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cap-thumbnail-preview {
+		display: none;
+	}
+}

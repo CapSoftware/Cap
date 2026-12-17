@@ -34,6 +34,7 @@ import {
 } from "../../../_components/ui";
 import { useLocalUpload } from "../../../_components/uploads";
 import { VideoStatus } from "../../../_components/video-status";
+import { VideoDeleteDescription } from "../video-delete-description";
 import { EmbedOptions } from "./embed-options";
 
 const createdFormat = new Intl.DateTimeFormat("en-US", {
@@ -460,9 +461,10 @@ export function VideoClient({
 				open={confirmDelete}
 				title={state === "unfinished" ? "Remove upload" : "Delete video"}
 				description={
-					state === "unfinished"
-						? `Remove "${video.name}"? Its file has not arrived. An upload still running somewhere else will fail.`
-						: `Delete "${video.name}"? Its links stop playing within about a minute, its files are removed and it stops counting toward storage.`
+					<VideoDeleteDescription
+						video={video}
+						unfinished={state === "unfinished"}
+					/>
 				}
 				confirmLabel={state === "unfinished" ? "Remove" : "Delete"}
 				loading={remove.isPending}

@@ -20,6 +20,7 @@ const TEST_SECRET_KEY = "csk_test_secret_key_value";
 const mocks = vi.hoisted(() => ({
 	router: { refresh: vi.fn(), push: vi.fn(), replace: vi.fn() },
 	toast: { success: vi.fn(), error: vi.fn() },
+	removeDomain: vi.fn(),
 	createApp: vi.fn(),
 	regenerate: vi.fn(),
 	writeText: vi.fn(async (_value: string) => undefined),
@@ -46,6 +47,12 @@ vi.mock("next/font/google", () => ({
 }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("js-cookie", () => ({ default: { set: vi.fn(), remove: vi.fn() } }));
+vi.mock("@/actions/developers/remove-domain", () => ({
+	removeDeveloperDomain: mocks.removeDomain,
+}));
+vi.mock("@/actions/developers/add-domain", () => ({
+	addDeveloperDomain: vi.fn(),
+}));
 vi.mock("@/actions/developers/create-app", () => ({
 	createDeveloperApp: mocks.createApp,
 }));
@@ -84,6 +91,9 @@ vi.mock("@/app/(infra)/dashboard/infra/_components/pro-credit", () => ({
 	ProCredit: () => null,
 }));
 
+const { DomainsSection } = await import(
+	"@/app/(infra)/dashboard/infra/[appId]/settings/domains-section"
+);
 const { NewAppModal } = await import(
 	"@/app/(infra)/dashboard/infra/_components/create-app"
 );
@@ -341,5 +351,41 @@ describe("the API keys page", () => {
 			`CAP_SECRET_KEY=${TEST_SECRET_KEY}\n`,
 		);
 		expect(text()).toContain("csk_abcd1234");
+	});
+});
+
+describe("allowed sites", () => {
+	const site = { id: "site1", domain: "docs.example.com" };
+
+	beforeEach(() => {
+		mocks.removeDomain.mockReset().mockResolvedValue({ success: true });
+	});
+
+	it("explains the change in embed access before clearing the list", async () => {
+		await stage.render(
+			createElement(DomainsSection, { appId: "a1", domains: [site] }),
+		);
+		await click(button("Remove docs.example.com"));
+		expect(dialog()?.textContent).toContain(
+			"Removing docs.example.com will let any site embed your player.",
+		);
+		await click(button("Cancel"));
+		expect(mocks.removeDomain).not.toHaveBeenCalled();
+		await click(button("Remove docs.example.com"));
+		await click(button("Remove site"));
+		await until(() => !dialog(), "removal confirmation closing");
+		expect(mocks.removeDomain).toHaveBeenCalledExactlyOnceWith("a1", "site1");
+	});
+
+	it("removes one site directly when others remain", async () => {
+		await stage.render(
+			createElement(DomainsSection, {
+				appId: "a1",
+				domains: [site, { id: "site2", domain: "www.example.com" }],
+			}),
+		);
+		await click(button("Remove docs.example.com"));
+		expect(dialog()).toBeNull();
+		expect(mocks.removeDomain).toHaveBeenCalledExactlyOnceWith("a1", "site1");
 	});
 });

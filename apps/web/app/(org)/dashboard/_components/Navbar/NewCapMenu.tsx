@@ -3,21 +3,21 @@
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@cap/ui";
 import clsx from "clsx";
-import { useCapChromeExtension } from "hooks/useCapChromeExtension";
-import { Chrome, Download, Plus, Upload } from "lucide-react";
+import { ArrowUpRight, Plus, Upload } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/app-ui/icon";
+import { useLiquidGlass } from "@/components/app-ui/use-liquid-glass";
 import { Tooltip } from "@/components/Tooltip";
-import { CAP_CHROME_EXTENSION_URL } from "@/lib/chrome-extension";
 import { useDashboardContext } from "../../Contexts";
-import { loadWebRecorder, openWebRecorder } from "../web-recorder-host";
+import { useRecorderOptions } from "../use-recorder-options";
+import { loadWebRecorder } from "../web-recorder-host";
 
 type Props = {
 	collapsed: boolean;
@@ -33,36 +33,56 @@ export function NewCapMenu({
 	onNavigate,
 	variant = "sidebar",
 }: Props) {
-	const { isChromeBrowser, isInstalled, openRecorder } =
-		useCapChromeExtension();
-	const openingRecorder = useRef(false);
+	const { recorders, installs, app, refreshExtension } = useRecorderOptions();
+	const browserFirst = recorders[0]?.id === "browser";
+	const glass = useLiquidGlass();
 	const inTabBar = variant === "tabbar";
-	const pathname = usePathname();
+	const side = inTabBar ? "top" : collapsed ? "right" : "bottom";
+	const popup = useMemo(() => glass?.createMenuGlass(side), [glass, side]);
+	const [open, setOpen] = useState(false);
+	function handleOpenChange(next: boolean) {
+		setOpen(next);
+		if (next) {
+			const extensionAvailable = refreshExtension();
+			if (browserFirst && !extensionAvailable)
+				loadWebRecorder().catch(() => {});
+		}
+	}
+	const openingRecorder = useRef(false);
+	const triggerRef = useRef<HTMLButtonElement>(null);
 	const { user } = useDashboardContext();
-	const inLibrary =
-		pathname === "/dashboard/caps" || pathname.startsWith("/dashboard/folder/");
 
 	const trigger = (
 		<DropdownMenuTrigger asChild>
 			<button
+				ref={triggerRef}
+				data-glass-host=""
 				type="button"
 				aria-label="New Cap"
+				onPointerDown={(event) => {
+					if (event.button === 0 && !event.ctrlKey) event.preventDefault();
+				}}
+				onClick={(event) => {
+					if (!event.ctrlKey) handleOpenChange(!open);
+				}}
 				className={clsx(
-					"flex items-center shadow-app-xs transition-[background-color,opacity,transform] duration-150 ease-app active:scale-[0.98] motion-reduce:active:scale-100 focus-ring",
-					inLibrary || inTabBar
-						? "bg-gray-12 text-gray-1 hover:opacity-90 data-[state=open]:opacity-90"
-						: "border border-app-line-strong bg-app-surface text-fg-1 hover:bg-app-sunken data-[state=open]:bg-app-sunken",
+					"new-cap-trigger dashboard-create flex items-center justify-center transition-colors duration-150 ease-app focus-ring",
 					inTabBar
-						? "justify-center rounded-full size-10"
+						? "rounded-full size-11"
 						: collapsed
-							? "justify-center rounded-lg size-8 [@media(pointer:coarse)]:size-10"
-							: "gap-2 px-2.5 w-full h-9 rounded-lg [@media(pointer:coarse)]:h-10",
+							? "rounded-[10px] size-8 [@media(pointer:coarse)]:size-10"
+							: "gap-2 px-2.5 w-full h-9 rounded-[10px] [@media(pointer:coarse)]:h-10",
 				)}
 			>
-				<Icon icon={Plus} size={inTabBar ? 20 : 16} />
-				{!collapsed && !inTabBar && (
-					<span className="font-medium text-ui">New Cap</span>
-				)}
+				{glass && popup && <glass.GlassPopupAnchor popup={popup} />}
+				<span className="new-cap-content inline-flex items-center gap-2">
+					<span className="new-cap-plus inline-flex">
+						<Icon icon={Plus} size={inTabBar ? 20 : 16} />
+					</span>
+					{!collapsed && !inTabBar && (
+						<span className="font-medium text-ui">New Cap</span>
+					)}
+				</span>
 			</button>
 		</DropdownMenuTrigger>
 	);
@@ -74,12 +94,7 @@ export function NewCapMenu({
 				(collapsed || inTabBar) && "flex justify-center",
 			)}
 		>
-			<DropdownMenu
-				modal={false}
-				onOpenChange={(menuOpen) => {
-					if (menuOpen) loadWebRecorder().catch(() => {});
-				}}
-			>
+			<DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
 				{inTabBar ? (
 					trigger
 				) : (
@@ -88,69 +103,118 @@ export function NewCapMenu({
 					</Tooltip>
 				)}
 				<DropdownMenuContent
-					align={inTabBar ? "center" : "start"}
-					side={inTabBar ? "top" : collapsed ? "right" : "bottom"}
-					sideOffset={inTabBar ? 8 : 6}
-					collisionPadding={16}
-					className="w-60"
+					align={collapsed && !inTabBar ? "start" : "center"}
+					side={side}
+					sideOffset={inTabBar ? 18 : collapsed ? 11 : 6}
+					data-open={open ? "" : undefined}
+					data-ending-style={open ? undefined : ""}
+					data-glass-popup={popup ? "" : undefined}
+					data-glass-skip=""
+					collisionPadding={inTabBar ? 10 : 6}
+					className="new-cap-menu relative w-[228px] max-w-[calc(100vw-20px)] overflow-visible rounded-[18px] p-0 [@media(prefers-reduced-transparency:reduce)]:before:!bg-app-raised [@media(prefers-reduced-transparency:reduce)]:before:!backdrop-filter-none"
+					onPointerDownOutside={(event) => {
+						if (
+							event.target instanceof Node &&
+							triggerRef.current?.contains(event.target)
+						) {
+							event.preventDefault();
+						}
+					}}
 					onCloseAutoFocus={(event) => {
+						if (triggerRef.current?.getAttribute("aria-expanded") === "true") {
+							event.preventDefault();
+							return;
+						}
 						if (openingRecorder.current) {
 							openingRecorder.current = false;
 							event.preventDefault();
 						}
 					}}
 				>
-					<DropdownMenuItem
-						onSelect={() => {
-							onNavigate?.();
-							openingRecorder.current = true;
-							openWebRecorder();
-						}}
+					{glass && popup && <glass.GlassPopupSurface popup={popup} />}
+					<div
+						data-glass-list=""
+						className="new-cap-list custom-scroll relative max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-[inherit] p-1.5"
 					>
-						<span className="flex justify-center items-center size-4 shrink-0">
-							<span className="rounded-full size-2.5 bg-app-record shadow-[0_0_0_3px_rgba(229,72,77,0.2)]" />
-						</span>
-						<span className="flex-1">Record in browser</span>
-					</DropdownMenuItem>
-					{isInstalled ? (
-						<DropdownMenuItem onSelect={openRecorder}>
-							<Icon icon={Chrome} size={16} className="text-fg-3" />
-							<span className="flex-1">Record with Chrome</span>
-						</DropdownMenuItem>
-					) : isChromeBrowser ? (
-						<DropdownMenuItem asChild>
-							<a
-								href={CAP_CHROME_EXTENSION_URL}
-								target="_blank"
-								rel="noopener noreferrer"
+						<DropdownMenuGroup>
+							{recorders.map((recorder) => (
+								<DropdownMenuItem
+									key={recorder.id}
+									className="new-cap-choice"
+									textValue={recorder.label}
+									onSelect={() => {
+										openingRecorder.current = recorder.id === "browser";
+										onNavigate?.();
+										recorder.open();
+									}}
+								>
+									{recorder.id === "browser" && browserFirst ? (
+										<span aria-hidden className="new-cap-record" />
+									) : (
+										<Icon icon={recorder.icon} size={16} />
+									)}
+									<span>{recorder.label}</span>
+								</DropdownMenuItem>
+							))}
+							<DropdownMenuItem
+								asChild
+								className="new-cap-choice"
+								textValue="Import or upload"
 							>
-								<Icon icon={Chrome} size={16} className="text-fg-3" />
-								<span className="flex-1">Add to Chrome</span>
-							</a>
-						</DropdownMenuItem>
-					) : null}
-					<DropdownMenuItem asChild>
-						<Link href={importHref} onClick={onNavigate}>
-							<Icon icon={Upload} size={16} className="text-fg-3" />
-							<span className="flex-1">Upload or import</span>
-							{!user.isPro && (
-								<span className="font-medium text-caption text-app-accent-text">
-									Pro
-								</span>
-							)}
-						</Link>
-					</DropdownMenuItem>
-					<DropdownMenuSeparator />
-					<DropdownMenuItem asChild>
-						<a
-							href="https://cap.so/download"
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							<Icon icon={Download} size={16} className="text-fg-3" />
-							<span className="flex-1">Get the desktop app</span>
-						</a>
-					</DropdownMenuItem>
+								<Link href={importHref} onClick={onNavigate}>
+									<Icon icon={Upload} size={16} />
+									<span>Import or upload</span>
+									{!user.isPro &&
+										(glass ? (
+											<glass.GlassBadge className="new-cap-plan">
+												Pro
+											</glass.GlassBadge>
+										) : (
+											<span className="new-cap-plan">Pro</span>
+										))}
+								</Link>
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+						{installs.length > 0 && (
+							<DropdownMenuSeparator data-glass-item="" className="mx-3 my-1" />
+						)}
+						{installs.map((install) => (
+							<div
+								key={install.id}
+								className="new-cap-install flex items-center"
+							>
+								<DropdownMenuItem asChild>
+									<a
+										href={install.href}
+										className="flex-1"
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										<Icon icon={install.icon} size={14} />
+										<span className="flex-1">{install.label}</span>
+										<Icon
+											icon={ArrowUpRight}
+											size={12}
+											className="new-cap-external"
+										/>
+									</a>
+								</DropdownMenuItem>
+								{install.id === "desktop" && (
+									<DropdownMenuItem
+										aria-label={app.label}
+										textValue={app.label}
+										className="new-cap-open"
+										onSelect={() => {
+											onNavigate?.();
+											app.open();
+										}}
+									>
+										Open
+									</DropdownMenuItem>
+								)}
+							</div>
+						))}
+					</div>
 				</DropdownMenuContent>
 			</DropdownMenu>
 		</div>

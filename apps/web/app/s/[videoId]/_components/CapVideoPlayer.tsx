@@ -5,7 +5,7 @@ import type { ImageUpload, Video } from "@cap/web-domain";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { InfoIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -64,7 +64,7 @@ import {
 	type UploadProgress,
 } from "./upload-progress";
 import { VideoPoster, VideoPreviewGif } from "./VideoPreviewGif";
-import { BigPlayButton } from "./video/big-play-button";
+import { PlaybackStartControls } from "./video/big-play-button";
 import {
 	MediaPlayer,
 	MediaPlayerCaptions,
@@ -230,6 +230,7 @@ export function CapVideoPlayer({
 }: Props) {
 	const [currentCue, setCurrentCue] = useState<string>("");
 	const [previewArmed, setPreviewArmed] = useState(false);
+	const [posterReleased, setPosterReleased] = useState(false);
 	const [mainControlsVisible, setMainControlsVisible] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	const [showPlayButton, setShowPlayButton] = useState(false);
@@ -854,6 +855,12 @@ export function CapVideoPlayer({
 	useEffect(() => {
 		const video = videoRef.current;
 		if (!video || !isServerRenderedSource) return;
+		if (
+			!video.paused &&
+			video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+		) {
+			setPosterReleased(true);
+		}
 		return replayMissedMediaEvents(video);
 	}, [isServerRenderedSource, videoRef]);
 
@@ -1011,7 +1018,15 @@ export function CapVideoPlayer({
 	return (
 		<MediaPlayer
 			onPointerEnter={(event) => {
-				if (event.pointerType === "mouse") setPreviewArmed(true);
+				if (
+					!disablePreviewGif &&
+					!previewArmed &&
+					!hasPlayedOnce &&
+					!posterUrl &&
+					event.pointerType === "mouse" &&
+					!window.matchMedia("(prefers-reduced-motion: reduce)").matches
+				)
+					setPreviewArmed(true);
 			}}
 			className={clsx(
 				mediaPlayerClassName,
@@ -1093,17 +1108,16 @@ export function CapVideoPlayer({
 				<VideoPoster
 					src={posterUrl}
 					visible={
-						!hasPlayedOnce &&
+						!posterReleased &&
 						!showUploadFailureOverlay &&
 						!showPlaybackResolutionError
 					}
 				/>
-			) : (
+			) : disablePreviewGif ? null : (
 				<VideoPreviewGif
 					videoId={videoId}
 					hoverOnly
 					preload={
-						!disablePreviewGif &&
 						previewArmed &&
 						!hasActiveUpload &&
 						!hasPlayedOnce &&
@@ -1111,7 +1125,6 @@ export function CapVideoPlayer({
 						!showPlaybackResolutionError
 					}
 					visible={
-						!disablePreviewGif &&
 						previewArmed &&
 						videoLoaded &&
 						!hasPlayedOnce &&
@@ -1123,6 +1136,8 @@ export function CapVideoPlayer({
 			)}
 			{resolvedSrc.data && (
 				<MediaPlayerVideo
+					className="size-full min-h-0"
+					onPlaying={posterUrl ? () => setPosterReleased(true) : undefined}
 					src={iosLevelPatchedUrl ?? resolvedSrc.data.url}
 					ref={videoRef}
 					onLoadedData={() => {
@@ -1180,29 +1195,18 @@ export function CapVideoPlayer({
 					/>
 				)}
 			</AnimatePresence>
-			<div className="flex absolute inset-0 z-20 flex-col gap-2 justify-center items-center pointer-events-none">
-				<AnimatePresence>
-					{showPlayButton &&
-						videoLoaded &&
-						!hasPlayedOnce &&
-						!showUploadFailureOverlay &&
-						!showPlaybackResolutionError && (
-							// The ring positions itself absolutely; this box gives it a
-							// footprint in the column so the dial stacks beneath it.
-							<motion.div
-								key="play"
-								exit={{ opacity: 0 }}
-								transition={{ duration: 0.15, ease: "easeOut" }}
-								className="relative size-14 pointer-events-auto xs:size-16 md:size-20"
-							>
-								<BigPlayButton
-									onPlay={() => {
-										void videoRef.current?.play().catch(() => undefined);
-									}}
-								/>
-							</motion.div>
-						)}
-				</AnimatePresence>
+			<PlaybackStartControls
+				visible={
+					showPlayButton &&
+					videoLoaded &&
+					!hasPlayedOnce &&
+					!showUploadFailureOverlay &&
+					!showPlaybackResolutionError
+				}
+				onPlay={() => {
+					void videoRef.current?.play().catch(() => undefined);
+				}}
+			>
 				{resolvedSrc.data &&
 					videoLoaded &&
 					!hasActiveProgress &&
@@ -1216,7 +1220,7 @@ export function CapVideoPlayer({
 							show={showPlayButton && !hasPlayedOnce}
 						/>
 					)}
-			</div>
+			</PlaybackStartControls>
 			{currentCue && toggleCaptions && (
 				<div
 					className={clsx(

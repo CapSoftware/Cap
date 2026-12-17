@@ -88,7 +88,7 @@ export function UpNextOverlay({
 	const [autoplay, setAutoplay] = useState(true);
 	const [cancelled, setCancelled] = useState(false);
 	const [remaining, setRemaining] = useState(UP_NEXT_COUNTDOWN_SECONDS);
-	const [fullscreen, setFullscreen] = useState(false);
+	const [obscured, setObscured] = useState(false);
 	const [thumbnailLoaded, setThumbnailLoaded] = useState(false);
 	const navigatedRef = useRef(false);
 	const href = upNextHref(upNext);
@@ -113,13 +113,16 @@ export function UpNextOverlay({
 		);
 	}, [videoRef]);
 
-	// The player goes fullscreen on its own root, which this card is not part
-	// of, so the countdown waits until the viewer can see it.
 	useEffect(() => {
-		const update = () => setFullscreen(document.fullscreenElement !== null);
+		const update = () =>
+			setObscured(document.hidden || Boolean(document.fullscreenElement));
 		update();
 		document.addEventListener("fullscreenchange", update);
-		return () => document.removeEventListener("fullscreenchange", update);
+		document.addEventListener("visibilitychange", update);
+		return () => {
+			document.removeEventListener("fullscreenchange", update);
+			document.removeEventListener("visibilitychange", update);
+		};
 	}, []);
 
 	const playNext = useCallback(() => {
@@ -134,10 +137,10 @@ export function UpNextOverlay({
 	}, [href, router]);
 
 	const counting =
-		ended && autoplay && !cancelled && !holdAutoplay && !fullscreen;
+		ended && autoplay && !cancelled && !holdAutoplay && !obscured;
 
 	useEffect(() => {
-		if (!counting) return;
+		if (!counting || document.hidden) return;
 		if (remaining <= 0) {
 			playNext();
 			return;

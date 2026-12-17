@@ -38,23 +38,25 @@ export function UploadStatusOverlay({
 			<output className={styles.content} aria-live="polite">
 				<p className={styles.title}>{PHASE_TITLE[phase]}</p>
 				{percent !== null && (
-					<p className={styles.detail} aria-hidden>
-						{percent}%
-					</p>
+					<>
+						<p className={styles.detail} aria-hidden>
+							{percent}%
+						</p>
+						<div
+							className={styles.bar}
+							role="progressbar"
+							aria-label={`${PHASE_TITLE[phase]} progress`}
+							aria-valuemin={0}
+							aria-valuemax={100}
+							aria-valuenow={percent}
+						>
+							<div
+								className={styles.barFill}
+								style={{ transform: `scaleX(${percent / 100})` }}
+							/>
+						</div>
+					</>
 				)}
-				<div
-					className={styles.bar}
-					role="progressbar"
-					aria-label={`${PHASE_TITLE[phase]} progress`}
-					aria-valuemin={0}
-					aria-valuemax={100}
-					aria-valuenow={percent ?? undefined}
-				>
-					<div
-						className={styles.barFill}
-						style={{ transform: `scaleX(${(percent ?? 0) / 100})` }}
-					/>
-				</div>
 				<p className={styles.hint}>This page updates on its own.</p>
 			</output>
 		</motion.div>

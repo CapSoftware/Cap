@@ -10,7 +10,6 @@ import {
 import {
 	Ellipsis,
 	Globe,
-	Layers,
 	Lock,
 	Pencil,
 	Plus,
@@ -23,6 +22,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { deleteSpace } from "@/actions/organization/delete-space";
 import { getSpaceMemberIds } from "@/actions/organization/get-space-member-ids";
+import { SpacesIcon } from "@/app/(org)/dashboard/_components/spaces-icon";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -230,7 +230,7 @@ export default function BrowseSpacesPage() {
 											<SignedImageUrl
 												image={space.iconUrl}
 												name={space.name}
-												className="relative flex-shrink-0 size-7"
+												className="dashboard-space-icon relative flex-shrink-0 size-7"
 												letterClass="text-sm"
 											/>
 											<div className="flex flex-col gap-0.5 min-w-0">
@@ -332,7 +332,7 @@ export default function BrowseSpacesPage() {
 			/>
 			<ConfirmationDialog
 				open={confirmOpen}
-				icon={<Icon icon={Layers} size={16} />}
+				icon={<Icon icon={SpacesIcon} size={16} />}
 				title="Delete space"
 				description={`${pendingDeleteSpace?.name ?? "This space"} and its folders will be removed. The videos stay in their owners' libraries.`}
 				confirmLabel={removing ? "Deleting…" : "Delete space"}

@@ -1921,7 +1921,7 @@ export function EditVideoClient({
 					</div>
 				</div>
 
-				<div className="mt-4 flex items-center justify-between gap-3 px-1 sm:mt-5">
+				<div className="mt-3 flex items-center justify-between gap-1 px-1 sm:mt-5 sm:gap-3">
 					<button
 						type="button"
 						title="Split at the playhead (S)"
@@ -1932,7 +1932,7 @@ export function EditVideoClient({
 						<span>Split</span>
 					</button>
 
-					<div className="flex items-center gap-3">
+					<div className="flex flex-col items-center gap-1 sm:flex-row sm:gap-3">
 						<div className="inline-flex items-baseline gap-1.5 text-caption tabular-nums">
 							<span className="font-medium text-fg-1">
 								{formatClock(outputPlayhead)}
@@ -1951,14 +1951,14 @@ export function EditVideoClient({
 
 						<div className="hidden sm:block h-5 w-px bg-app-line" />
 
-						<div className="hidden sm:flex items-center gap-1.5">
+						<div className="flex items-center gap-1.5">
 							<button
 								type="button"
 								aria-label="Zoom out"
 								title="Zoom out (−)"
 								onClick={() => updateZoomAround(zoom / 1.25)}
 								disabled={zoom <= MIN_ZOOM + 0.01}
-								className="hit inline-flex size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
+								className="hit inline-flex size-10 sm:size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
 							>
 								<Minus className="size-3.5" />
 							</button>
@@ -1972,7 +1972,7 @@ export function EditVideoClient({
 								onChange={(event) =>
 									updateZoomAround(Number.parseFloat(event.target.value))
 								}
-								className="h-1 w-28 cursor-pointer appearance-none rounded-full bg-gray-5 accent-gray-12 [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-gray-12 [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-gray-12"
+								className="hidden h-1 w-28 sm:block cursor-pointer appearance-none rounded-full bg-gray-5 accent-gray-12 [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-gray-12 [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-gray-12"
 							/>
 							<button
 								type="button"
@@ -1980,7 +1980,7 @@ export function EditVideoClient({
 								title="Zoom in (+)"
 								onClick={() => updateZoomAround(zoom * 1.25)}
 								disabled={zoom >= MAX_ZOOM - 0.01}
-								className="hit inline-flex size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
+								className="hit inline-flex size-10 sm:size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
 							>
 								<Plus className="size-3.5" />
 							</button>

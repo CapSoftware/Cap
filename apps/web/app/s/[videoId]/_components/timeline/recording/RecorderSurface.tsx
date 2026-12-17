@@ -22,6 +22,7 @@ import { formatClock } from "../timeline-format";
 import { CameraRecorderPanel } from "./CameraRecorderPanel";
 import { normalizeCommentMedia } from "./convert-comment-media";
 import { MediaPreviewPanel } from "./MediaPreviewPanel";
+import { recordingRecovery } from "./recording-recovery";
 import { ScreenRecorderPanel } from "./ScreenRecorderPanel";
 import {
 	CommentMediaUploadError,
@@ -85,18 +86,22 @@ export default function RecorderSurface({
 	const [pendingVideo, setPendingVideo] = useState<PendingVideo | null>(null);
 
 	const send = useCallback(
-		(input: {
-			blob: Blob;
-			mime: string;
-			mediaKind: "video" | "audio";
-			durationSeconds: number;
-			width?: number;
-			height?: number;
-			waveform?: number[];
-			hasAudio: boolean;
-		}) => {
+		function sendRecording(
+			input: {
+				blob: Blob;
+				mime: string;
+				mediaKind: "video" | "audio";
+				durationSeconds: number;
+				width?: number;
+				height?: number;
+				waveform?: number[];
+				hasAudio: boolean;
+			},
+			retry = false,
+		): void {
 			if (!user) return;
 
+			const path = window.location.pathname;
 			const tempId = Comment.CommentId.make(`temp-${Date.now()}`);
 			setLocalMediaUrl(tempId, URL.createObjectURL(input.blob));
 			// An entry from the very start: the card reads 0% as "preparing" while
@@ -130,6 +135,7 @@ export default function RecorderSurface({
 			};
 			onOptimisticComment?.(optimistic);
 
+			let creatingComment = false;
 			const pipeline = (async () => {
 				const normalized = await normalizeCommentMedia({
 					blob: input.blob,
@@ -158,6 +164,9 @@ export default function RecorderSurface({
 					thumbnailBlob,
 					authorImage: user.imageUrl,
 					onProgress: (fraction) => setUploadProgress(tempId, fraction),
+					onBeforeCreate: () => {
+						creatingComment = true;
+					},
 				});
 				remapLocalMediaUrl(tempId, saved.id);
 				clearUploadProgress(tempId);
@@ -165,35 +174,59 @@ export default function RecorderSurface({
 				// key, so the settle swaps data inside the same mounted card instead
 				// of remounting it (which restarts playback and flashes the poster).
 				onCommentSuccess?.({ ...(saved as CommentType), clientKey: tempId });
-				return saved;
-			})().catch((error) => {
-				dropLocalMediaUrl(tempId);
-				clearUploadProgress(tempId);
-				throw error;
-			});
+			})();
 
-			toast.promise(pipeline, {
-				loading:
-					input.mediaKind === "video"
-						? "Sending video comment…"
-						: "Sending voice note…",
-				// 0 means "wasn't watching yet", not a chosen moment — no stamp.
-				success:
-					timestamp > 0
-						? `Comment added at ${formatClock(timestamp)}`
-						: "Comment added",
-				error: uploadErrorMessage,
-			});
+			const id = toast.loading(
+				input.mediaKind === "video"
+					? "Sending video comment…"
+					: "Sending voice note…",
+			);
 
 			// An async transition keeps the optimistic entry applied for the whole
 			// upload; a sync one settles immediately and the card would vanish
 			// until the real comment lands.
 			startTransition(async () => {
-				await pipeline.catch(() => {});
+				try {
+					await pipeline;
+					toast.success(
+						timestamp > 0
+							? `Comment added at ${formatClock(timestamp)}`
+							: "Comment added",
+						{ id },
+					);
+				} catch (error) {
+					dropLocalMediaUrl(tempId);
+					clearUploadProgress(tempId);
+					const blocked =
+						error instanceof CommentMediaUploadError &&
+						error.reason === "upgrade_required";
+					toast.error(
+						creatingComment
+							? "Couldn’t confirm your reply. Check the comments before sending again."
+							: uploadErrorMessage(error),
+						{
+							id,
+							description:
+								timestamp > 0
+									? `Reply at ${formatClock(timestamp)}`
+									: undefined,
+							...recordingRecovery({
+								path,
+								blob: input.blob,
+								mediaKind: input.mediaKind,
+								mime: input.mime,
+								retry:
+									creatingComment || blocked
+										? undefined
+										: () => sendRecording(input, true),
+							}),
+						},
+					);
+				}
 			});
 
 			// The surface unmounts now; the pipeline keeps running behind the toast.
-			onClose();
+			if (!retry) onClose();
 		},
 		[onClose, onCommentSuccess, onOptimisticComment, timestamp, user, videoId],
 	);

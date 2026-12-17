@@ -235,7 +235,7 @@ export default function Header({
 													<SignedImageUrl
 														image={space.iconUrl}
 														name={space.name}
-														className="size-5"
+														className="dashboard-space-icon size-5"
 													/>
 												</span>
 											</SelectItem>

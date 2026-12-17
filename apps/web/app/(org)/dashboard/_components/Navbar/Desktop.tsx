@@ -88,7 +88,7 @@ export const DesktopNav = () => {
 					</Tooltip>
 				)}
 				<div className="pt-3" />
-				<div className="flex overflow-hidden flex-col flex-grow min-h-0">
+				<div className="flex overflow-clip flex-col flex-grow min-h-0">
 					<div className="flex flex-col px-2.5 h-full min-h-0">
 						<DashboardContext.Provider value={railContext}>
 							<AdminNavItems />

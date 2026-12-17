@@ -144,7 +144,7 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 					{video.isScreenshot === true && (
 						<span
 							title="Screenshot"
-							className="absolute bottom-2 left-2 z-30 flex size-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm"
+							className="absolute bottom-2 left-2 z-30 flex size-6 items-center justify-center rounded-full cap-media-badge"
 						>
 							<FontAwesomeIcon icon={faImage} className="size-3" />
 							<span className="sr-only">Screenshot</span>

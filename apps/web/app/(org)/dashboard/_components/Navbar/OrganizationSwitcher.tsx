@@ -34,6 +34,8 @@ export function OrganizationSwitcherList({
 	const { organizationData: orgData, activeOrganization: activeOrg } =
 		useDashboardContext();
 	const router = useRouter();
+	const [switching, setSwitching] = useState(false);
+	const [switchError, setSwitchError] = useState<string | null>(null);
 	const organizationSearchText = useMemo(
 		() =>
 			new Map(
@@ -54,12 +56,24 @@ export function OrganizationSwitcherList({
 		>
 			<CommandInput
 				placeholder="Search organizations"
+				onValueChange={() => setSwitchError(null)}
 				className="text-ui placeholder:text-fg-3"
 			/>
+			{switchError && (
+				<p
+					role="alert"
+					className="px-3 py-2 break-words text-ui text-app-danger-text"
+				>
+					{switchError}
+				</p>
+			)}
 			<CommandEmpty className="py-6 text-center text-ui text-fg-2">
 				No organizations found
 			</CommandEmpty>
-			<CommandGroup className="overflow-y-auto overscroll-contain max-h-[min(60vh,440px)]">
+			<CommandGroup
+				aria-busy={switching}
+				className="overflow-y-auto overscroll-contain max-h-[min(60vh,440px)]"
+			>
 				{orgData?.map((organization) => {
 					const isSelected =
 						activeOrg?.organization.id === organization.organization.id;
@@ -72,11 +86,23 @@ export function OrganizationSwitcherList({
 							key={`${organization.organization.name}-organization-${organization.organization.id}`}
 							value={organization.organization.id}
 							onSelect={async () => {
+								if (switching) return;
 								if (isSelected) {
 									onDone();
 									return;
 								}
-								await updateActiveOrganization(organization.organization.id);
+								setSwitchError(null);
+								setSwitching(true);
+								try {
+									await updateActiveOrganization(organization.organization.id);
+								} catch {
+									setSwitchError(
+										`Couldn't switch to ${organization.organization.name}. Try again.`,
+									);
+									return;
+								} finally {
+									setSwitching(false);
+								}
 								onDone();
 								router.push("/dashboard/caps");
 							}}

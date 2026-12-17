@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useSyncExternalStore } from "react";
 
 // The recorder is heavy and most visits never open it, so it loads on first
-// use. Opening a New Cap menu starts the download so the dialog is ready.
+// use. Warm it on menu open only when the browser is the first choice.
 export const loadWebRecorder = () =>
 	import("../caps/components/web-recorder-dialog/web-recorder-dialog").then(
 		(mod) => mod.WebRecorderDialog,

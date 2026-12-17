@@ -1,21 +1,57 @@
 import { Play } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import type { ReactNode } from "react";
 import { Icon } from "@/components/app-ui/icon";
+import { PlayButtonRim } from "@/components/app-ui/play-button-rim";
 
-// `player-brand-play` lets an organization's brand colour replace the fill
-// (globals.css). The focus ring is white because the app ring is blue and
-// disappears against the blue disc.
-export function BigPlayButton({ onPlay }: { onPlay: () => void }) {
+export function PlaybackStartControls({
+	visible,
+	onPlay,
+	children,
+}: {
+	visible: boolean;
+	onPlay: () => void;
+	children: ReactNode;
+}) {
+	return (
+		<div
+			data-slot="media-player-start"
+			inert={!visible || undefined}
+			className="flex absolute inset-0 z-20 flex-col gap-4 justify-center items-center pointer-events-none"
+		>
+			<div className="relative size-11 shrink-0 xs:size-12 md:size-14">
+				<AnimatePresence>
+					{visible && (
+						<motion.div
+							key="play"
+							exit={{ opacity: 0 }}
+							transition={{ duration: 0.15, ease: "easeOut" }}
+							className="absolute inset-0 pointer-events-auto"
+						>
+							<BigPlayButton onPlay={onPlay} />
+						</motion.div>
+					)}
+				</AnimatePresence>
+			</div>
+			{children && <div className="h-8 shrink-0">{children}</div>}
+		</div>
+	);
+}
+
+function BigPlayButton({ onPlay }: { onPlay: () => void }) {
 	return (
 		<button
+			data-glass-host=""
 			type="button"
 			aria-label="Play video"
 			onClick={onPlay}
-			className="player-brand-play absolute inset-0 z-10 m-auto flex size-14 cursor-pointer items-center justify-center rounded-full bg-app-accent-fill text-white shadow-[0_12px_40px_rgba(0,0,0,0.35)] ring-[6px] ring-white/15 duration-150 ease-snap animate-in fade-in-0 transition-[background-color,box-shadow,transform] hover:bg-app-accent-fill-hover active:scale-[0.96] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-white motion-reduce:animate-none motion-reduce:active:scale-100 xs:size-16 md:size-20"
+			className="player-brand-play cap-play-disc absolute inset-0 z-10 m-auto flex size-full cursor-pointer items-center justify-center rounded-full bg-app-accent-fill text-white animate-in fade-in-0 duration-150 focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-white focus-visible:outline-offset-[6px] motion-reduce:animate-none"
 		>
+			<PlayButtonRim />
 			<Icon
 				icon={Play}
 				size={24}
-				className="size-5 translate-x-[2px] fill-current xs:size-6 md:size-7"
+				className="size-5 translate-x-[1.5px] fill-current md:size-6"
 			/>
 		</button>
 	);

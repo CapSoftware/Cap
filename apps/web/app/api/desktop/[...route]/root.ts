@@ -163,6 +163,17 @@ function mergeDesktopOrganizationRows(...rowSets: DesktopOrganizationRow[][]) {
 	return Array.from(rowsById.values());
 }
 
+function canMergeBranding(metadata: unknown) {
+	if (metadata === null || metadata === undefined) return true;
+	if (typeof metadata !== "object" || Array.isArray(metadata)) return false;
+	return (
+		!("branding" in metadata) ||
+		metadata.branding === null ||
+		metadata.branding === undefined ||
+		(typeof metadata.branding === "object" && !Array.isArray(metadata.branding))
+	);
+}
+
 async function applyOrganizationLogoUpdate(
 	row: DesktopOrganizationRow,
 	logo: ReturnType<typeof decodeOrganizationLogoUpdate>,
@@ -538,17 +549,42 @@ app.patch(
 			);
 		}
 
+		if (!canMergeBranding(row.metadata))
+			return c.json(
+				{ error: "Invalid organization branding metadata" },
+				{ status: 409 },
+			);
 		await applyOrganizationLogoUpdate(row, logoUpdate);
 
-		await db()
-			.update(organizations)
-			.set({
-				metadata: mergeOrganizationBrandingMetadata(
-					row.metadata,
-					body.brandColors,
-				),
-			})
-			.where(eq(organizations.id, organizationId));
+		const saved = await db().transaction(async (tx) => {
+			const [current] = await tx
+				.select({ metadata: organizations.metadata })
+				.from(organizations)
+				.where(
+					and(
+						eq(organizations.id, organizationId),
+						isNull(organizations.tombstoneAt),
+					),
+				)
+				.limit(1)
+				.for("update");
+			if (!current || !canMergeBranding(current.metadata)) return false;
+			await tx
+				.update(organizations)
+				.set({
+					metadata: mergeOrganizationBrandingMetadata(
+						current.metadata,
+						body.brandColors,
+					),
+				})
+				.where(eq(organizations.id, organizationId));
+			return true;
+		});
+		if (!saved)
+			return c.json(
+				{ error: "Organization changed. Refresh and try again." },
+				{ status: 409 },
+			);
 
 		const [updatedRow] = await db()
 			.select({

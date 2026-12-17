@@ -8,6 +8,7 @@ import { AnimalAvatar } from "@/components/AnimalAvatar";
 import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { formatFromNow } from "@/lib/date-format";
+import { showNotificationReadError } from "./read-error";
 
 // The API adds the Cap's title after contract parsing; null once the Cap is
 // deleted.
@@ -43,7 +44,7 @@ export const NotificationItem = ({
 		try {
 			await markAsRead(notification.id);
 		} catch (error) {
-			console.error("Error marking notification as read:", error);
+			showNotificationReadError(error);
 		}
 	};
 
@@ -64,7 +65,7 @@ export const NotificationItem = ({
 			className={clsx(
 				"flex shrink-0 gap-3 px-4 py-3 min-h-fit [@media(pointer:coarse)]:min-h-11 transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]",
 				isUnread &&
-					"bg-[color-mix(in_oklab,var(--app-accent-soft)_40%,transparent)]",
+					"bg-[color-mix(in_oklab,var(--app-accent-soft)_18%,transparent)]",
 				className,
 			)}
 		>
@@ -129,7 +130,7 @@ export const NotificationItem = ({
 				{(notification.type === "view" ||
 					notification.type === "anon_view") && <Icon icon={Eye} size={14} />}
 				{notification.type === "reaction" && (
-					<span className="text-lg leading-none font-emoji">
+					<span className="text-[16px] leading-none font-emoji">
 						{notification.comment.content}
 					</span>
 				)}

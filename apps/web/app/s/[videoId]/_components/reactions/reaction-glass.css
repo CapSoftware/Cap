@@ -1,0 +1,53 @@
+.reaction-tray {
+	position: relative;
+	isolation: isolate;
+	box-shadow:
+		0 0 0 1px var(--app-line),
+		var(--app-shadow-xs);
+}
+
+.reaction-bubble {
+	display: grid;
+	place-items: center;
+	width: 1.48em;
+	height: 1.48em;
+	border-radius: 50%;
+	background:
+		radial-gradient(ellipse 75% 46% at 50% -8%, #ffffff94, #ffffff00),
+		radial-gradient(ellipse 76% 40% at 55% 109%, #c2e9ffd6, #c2e9ff00),
+		#1e35542b;
+	box-shadow:
+		inset 0 0 0 1px #ffffff75,
+		inset 1px -2px 3px #101c3940,
+		inset 0 1px 0 #ffffffa6,
+		0 2px 7px #061a3b30;
+}
+
+.reaction-name {
+	background-color: #0e1523d9;
+	box-shadow: inset 0 0 0 1px #ffffff30;
+}
+
+@media (hover: hover) and (pointer: fine) and (
+		prefers-reduced-motion: no-preference
+	) {
+	.reaction-glyph {
+		transition: transform 125ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.reaction-option:enabled:is(:hover, :focus-visible) .reaction-glyph {
+		transform: translateY(-1px) scale(1.11);
+	}
+	.reaction-option:enabled:active .reaction-glyph {
+		transform: scale(1.03);
+	}
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+	.reaction-bubble {
+		background: var(--app-surface);
+		outline: 1px solid currentColor;
+	}
+	.reaction-name {
+		background: black;
+	}
+}

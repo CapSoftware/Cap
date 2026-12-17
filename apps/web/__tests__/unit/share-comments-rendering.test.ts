@@ -612,7 +612,10 @@ describe("share comments rendering", () => {
 		expect(seek).toHaveBeenCalledExactlyOnceWith(3605);
 		expect(row("long").querySelector("textarea")).toBeNull();
 		expect(
-			row("long").querySelector('[aria-label="Remove reaction"]'),
+			row("long").querySelector('[aria-label="Remove reaction at 1:00:05"]'),
+		).not.toBeNull();
+		expect(
+			row("second").querySelector('[aria-label="Remove reaction at 0:35"]'),
 		).not.toBeNull();
 		await reply("long");
 		expect(row("long").querySelector("textarea")).not.toBeNull();

@@ -2,17 +2,10 @@
 // effect runtime (~250 KB gz) into the share page's entry chunk. The branded
 // ids carry no constraints, so plain casts replace `.make()` losslessly.
 import type { Comment, Video } from "@cap/web-domain";
+import "./reactions/reaction-glass.css";
 import clsx from "clsx";
 import { MessageCircle } from "lucide-react";
-import {
-	AnimatePresence,
-	type MotionValue,
-	motion,
-	useMotionValue,
-	useReducedMotion,
-	useSpring,
-	useTransform,
-} from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
 import {
 	type ReactNode,
@@ -29,6 +22,7 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Kbd } from "@/components/app-ui/kbd";
+import { useLiquidGlass } from "@/components/app-ui/use-liquid-glass";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { CommentType } from "../Share";
 import type { VideoData } from "../types";
@@ -78,8 +72,6 @@ interface EmojiButtonProps {
 	emoji: string;
 	count: number;
 	mine: boolean;
-	pointerX: MotionValue<number>;
-	reduceMotion: boolean;
 	onClick: (origin: DOMRect) => void;
 }
 
@@ -87,8 +79,6 @@ type PendingAction =
 	| { kind: "react"; emoji: string; t: number | null }
 	| { kind: "comment" };
 
-const MAGNIFY_RADIUS = 80;
-const MAGNIFY_PEAK = 1.3;
 // Repeat taps on one emoji are part of the fun, but a burst should not fill
 // the comment list with identical rows.
 const REACTION_REPEAT_MS = 400;
@@ -280,157 +270,81 @@ function shortcutAllowed(event: KeyboardEvent) {
 	);
 }
 
-function burstFrom(button: HTMLElement, emoji: string) {
-	if (typeof button.animate !== "function") return;
-	const count = 8;
-	for (let i = 0; i < count; i++) {
-		const particle = document.createElement("span");
-		particle.textContent = emoji;
-		particle.setAttribute("aria-hidden", "true");
-		particle.className =
-			"pointer-events-none absolute left-1/2 top-1/2 z-10 text-base leading-none font-emoji";
-		button.appendChild(particle);
-		const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
-		const distance = 30 + Math.random() * 20;
-		const x = Math.cos(angle) * distance;
-		const y = Math.sin(angle) * distance - 12;
-		particle
-			.animate(
-				[
-					{ transform: "translate(-50%, -50%) scale(0.3)", opacity: 1 },
-					{
-						transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(1)`,
-						opacity: 1,
-						offset: 0.5,
-					},
-					{
-						transform: `translate(calc(-50% + ${x * 1.25}px), calc(-50% + ${y * 1.25 + 18}px)) scale(0.5)`,
-						opacity: 0,
-					},
-				],
-				{
-					duration: 640 + Math.random() * 200,
-					easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-				},
-			)
-			.finished.finally(() => particle.remove());
-	}
-}
-
-// Touch screens never move the pointer value, so they keep a still row.
 const EmojiButton = ({
 	label,
 	emoji,
 	count,
 	mine,
-	pointerX,
-	reduceMotion,
 	onClick,
 }: EmojiButtonProps) => {
 	const ref = useRef<HTMLButtonElement>(null);
-	const glyphRef = useRef<HTMLSpanElement>(null);
-	const distance = useTransform(pointerX, (x) => {
-		const box = ref.current?.getBoundingClientRect();
-		if (!box || !Number.isFinite(x)) return MAGNIFY_RADIUS;
-		return x - (box.left + box.width / 2);
-	});
-	const target = useTransform(
-		distance,
-		[-MAGNIFY_RADIUS, 0, MAGNIFY_RADIUS],
-		[1, reduceMotion ? 1 : MAGNIFY_PEAK, 1],
-	);
-	const scale = useSpring(target, { stiffness: 460, damping: 26, mass: 0.35 });
-
 	const handleClick = () => {
 		const box = ref.current?.getBoundingClientRect();
 		if (box) onClick(box);
-		if (reduceMotion) return;
-		const glyph = glyphRef.current;
-		if (glyph && typeof glyph.animate === "function") {
-			glyph.animate(
-				[
-					{ transform: "scale(1) rotate(0deg)" },
-					{ transform: "scale(1.15, 0.7) translateY(4px)", offset: 0.18 },
-					{
-						transform: "scale(0.85, 1.3) translateY(-10px) rotate(-8deg)",
-						offset: 0.42,
-					},
-					{ transform: "scale(1.08) rotate(6deg)", offset: 0.7 },
-					{ transform: "scale(1) rotate(0deg)" },
-				],
-				{ duration: 560, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" },
-			);
-		}
-		if (ref.current) burstFrom(ref.current, emoji);
 	};
 
 	return (
 		<button
 			ref={ref}
 			type="button"
-			className="group/emoji relative inline-flex size-10 min-w-0 sm:shrink-0 items-center justify-center rounded-full select-none [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 sm:size-11"
+			className="reaction-option group/emoji relative inline-flex size-10 min-w-0 max-[389px]:h-12 sm:shrink-0 items-center justify-center rounded-full select-none [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 sm:size-11"
 			aria-label={reactionAriaLabel(label, count, mine)}
 			onClick={handleClick}
 		>
 			<span
 				aria-hidden
 				className={clsx(
-					"absolute inset-1 rounded-full transition-[background-color,filter] duration-150",
+					"reaction-wash absolute inset-1 max-[389px]:inset-x-0 max-[389px]:top-3 max-[389px]:bottom-1 rounded-full transition-colors duration-150",
 					mine
-						? "bg-app-accent-soft group-active/emoji:brightness-95"
+						? "bg-app-accent-soft"
 						: "[@media(hover:hover)]:group-hover/emoji:bg-app-hover group-active/emoji:bg-app-press",
 				)}
 			/>
-			<motion.span
-				aria-hidden
-				style={{ scale }}
-				className={clsx(
-					"relative inline-block origin-bottom",
-					count > 9 ? "mt-1" : count > 0 && "max-[389px]:mt-1",
-				)}
-			>
-				<span
-					ref={glyphRef}
-					className="inline-block text-[22px] leading-none font-emoji transition-transform duration-100 ease-snap motion-safe:group-active/emoji:scale-90 sm:text-[24px]"
-				>
-					{emoji}
-				</span>
-			</motion.span>
 			<span
 				aria-hidden
-				className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-0.5 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-md bg-gray-12 px-1.5 py-0.5 text-micro font-medium text-gray-1 opacity-0 transition duration-150 ease-snap group-focus-visible/emoji:translate-y-0 group-focus-visible/emoji:opacity-100 [@media(hover:hover)]:group-hover/emoji:translate-y-0 [@media(hover:hover)]:group-hover/emoji:opacity-100 group-disabled/emoji:hidden max-sm:hidden"
+				className="reaction-glyph relative z-0 inline-flex max-[389px]:mt-2"
+			>
+				<span className="inline-block text-[20px] leading-none font-emoji">
+					{emoji}
+				</span>
+			</span>
+			<span
+				aria-hidden
+				className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-3.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-gray-12 px-1.5 py-0.5 text-micro font-medium text-gray-1 opacity-0 transition-opacity duration-150 ease-snap motion-reduce:transition-none group-focus-visible/emoji:opacity-100 [@media(hover:hover)]:group-hover/emoji:opacity-100 group-disabled/emoji:hidden max-sm:hidden"
 			>
 				{label}
 			</span>
-			<AnimatePresence initial={false}>
-				{count > 0 && (
-					<motion.span
-						key={count}
-						aria-hidden
-						initial={reduceMotion ? false : { scale: 1.6, opacity: 0 }}
-						animate={{ scale: 1, opacity: 1 }}
-						exit={{ opacity: 0, transition: { duration: 0.08 } }}
-						transition={{ type: "spring", stiffness: 600, damping: 22 }}
-						className={clsx(
-							"pointer-events-none absolute z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums max-sm:h-4 max-sm:min-w-4 max-sm:px-0.5 max-sm:text-[10px]",
-							count > 9
-								? "inset-x-0 -top-1.5 mx-auto w-fit"
-								: "left-[calc(50%+6px)] top-0 max-[389px]:inset-x-0 max-[389px]:-top-1.5 max-[389px]:mx-auto max-[389px]:w-fit",
-							mine
-								? "bg-app-accent-fill text-white ring-2 ring-app-surface"
-								: "bg-app-surface text-fg-2 ring-1 ring-app-line",
-						)}
-					>
-						{compactCount.format(count)}
-					</motion.span>
-				)}
-			</AnimatePresence>
+			{count > 0 && (
+				<span
+					aria-hidden
+					className={clsx(
+						"pointer-events-none absolute z-10 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold tabular-nums max-sm:px-0.5 max-[389px]:h-3.5 max-[389px]:min-w-3.5",
+						count > 9
+							? "inset-x-0 top-0.5 mx-auto w-fit"
+							: "left-[calc(50%+6px)] top-0.5 max-[389px]:inset-x-0 max-[389px]:mx-auto max-[389px]:w-fit",
+						mine
+							? "bg-app-accent-fill text-white ring-2 ring-app-surface"
+							: "bg-app-surface text-fg-2 ring-1 ring-app-line",
+					)}
+				>
+					{compactCount.format(count)}
+				</span>
+			)}
 		</button>
 	);
 };
 
 const PILL_CLASS =
 	"flex items-center p-1 m-0 min-w-0 rounded-full shadow-app-sm bg-app-surface max-[359px]:p-0 sm:p-1.5";
+
+const trayOptics = {
+	shadow: 0.46,
+	shadowOffset: 0.56,
+	bevel: 0.62,
+	mirror: 0.67,
+	inner: 0.33,
+	rimWidth: 0.87,
+};
 
 const ReactionBar = ({
 	reactionCounts,
@@ -443,9 +357,8 @@ const ReactionBar = ({
 	disabled: boolean;
 	children?: ReactNode;
 }) => {
-	const pointerX = useMotionValue(Number.POSITIVE_INFINITY);
-	const reduceMotion = useReducedMotion() ?? false;
 	const hintId = useId();
+	const glass = useLiquidGlass();
 
 	// Comment on its own is not a group of reactions; it is just a button.
 	if (!onReact) {
@@ -465,13 +378,19 @@ const ReactionBar = ({
 			aria-describedby={disabled ? hintId : undefined}
 			disabled={disabled}
 			title={disabled ? UNAVAILABLE_HINT : undefined}
-			onPointerMove={(event) => {
-				if (event.pointerType === "mouse" && !disabled)
-					pointerX.set(event.clientX);
-			}}
-			onPointerLeave={() => pointerX.set(Number.POSITIVE_INFINITY)}
-			className={PILL_CLASS}
+			className={clsx(PILL_CLASS, "reaction-tray")}
+			data-glass-host={glass ? "" : undefined}
 		>
+			{glass && (
+				<glass.GlassLayer
+					disabled={disabled}
+					backdrop="[data-share-toolbar]"
+					pull={false}
+					tint={0.52}
+					slack={{ fixedWidth: true }}
+					optics={trayOptics}
+				/>
+			)}
 			{disabled && (
 				<span id={hintId} className="sr-only">
 					{UNAVAILABLE_HINT}
@@ -486,8 +405,6 @@ const ReactionBar = ({
 						label={reaction.label}
 						count={tally?.count ?? 0}
 						mine={tally?.mine ?? false}
-						pointerX={pointerX}
-						reduceMotion={reduceMotion}
 						onClick={(origin) => onReact(reaction.emoji, origin)}
 					/>
 				);
@@ -544,7 +461,7 @@ export function CompactReactionBar({
 							)
 						}
 						className={clsx(
-							"group/react relative inline-flex size-8 shrink-0 items-center justify-center rounded-full select-none transition-colors duration-150 ease-snap [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:size-10",
+							"reaction-option group/react relative inline-flex size-8 shrink-0 items-center justify-center rounded-full select-none transition-colors duration-150 ease-snap [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:size-10",
 							mine
 								? "bg-app-accent-soft"
 								: "[@media(hover:hover)]:hover:bg-app-hover active:bg-app-press",
@@ -552,7 +469,7 @@ export function CompactReactionBar({
 					>
 						<span
 							aria-hidden
-							className="text-[18px] leading-none font-emoji transition-transform duration-100 ease-snap motion-safe:group-active/react:scale-90"
+							className="reaction-glyph relative z-0 inline-flex text-[18px] leading-none font-emoji"
 						>
 							{reaction.emoji}
 						</span>

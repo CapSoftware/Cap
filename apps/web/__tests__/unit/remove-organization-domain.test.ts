@@ -8,22 +8,37 @@ vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => ({ id: "owner" }),
 }));
 
-vi.mock("@cap/database", () => ({
-	db: () => ({
+vi.mock("@cap/database", () => {
+	const db = {
 		select: () => ({
 			from: () => ({
-				where: async () => [{ id: "org", customDomain: "video.example.com" }],
+				where: () => {
+					const rows = [{ id: "org", customDomain: "video.example.com" }];
+					return Object.assign(Promise.resolve(rows), {
+						limit: () =>
+							Object.assign(Promise.resolve(rows), {
+								for: () => Promise.resolve(rows),
+							}),
+					});
+				},
 			}),
 		}),
 		update: () => ({
 			set: (values: unknown) => ({
 				where: async () => {
 					mocks.updates.push(values);
+					return [{ affectedRows: 1 }];
 				},
 			}),
 		}),
-	}),
-}));
+	};
+	return {
+		db: () => ({
+			...db,
+			transaction: (run: (tx: typeof db) => Promise<unknown>) => run(db),
+		}),
+	};
+});
 
 vi.mock("@/actions/organization/authorization", () => ({
 	requireOrganizationSettingsManager: async () => ({}),
@@ -48,7 +63,9 @@ describe("removeOrganizationDomain", () => {
 			vi.fn().mockResolvedValue(new Response(null, { status: 403 })),
 		);
 
-		await expect(removeOrganizationDomain(organizationId)).rejects.toThrow();
+		await expect(
+			removeOrganizationDomain(organizationId, "video.example.com"),
+		).rejects.toThrow();
 		expect(mocks.updates).toEqual([]);
 	});
 
@@ -58,10 +75,12 @@ describe("removeOrganizationDomain", () => {
 			vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
 		);
 
-		await expect(removeOrganizationDomain(organizationId)).resolves.toEqual({
+		await expect(
+			removeOrganizationDomain(organizationId, "video.example.com"),
+		).resolves.toMatchObject({
 			success: true,
 		});
-		expect(mocks.updates).toEqual([
+		expect(mocks.updates).toMatchObject([
 			{ customDomain: null, domainVerified: null },
 		]);
 	});
@@ -72,7 +91,9 @@ describe("removeOrganizationDomain", () => {
 			vi.fn().mockResolvedValue(new Response(null, { status: 404 })),
 		);
 
-		await expect(removeOrganizationDomain(organizationId)).resolves.toEqual({
+		await expect(
+			removeOrganizationDomain(organizationId, "video.example.com"),
+		).resolves.toMatchObject({
 			success: true,
 		});
 		expect(mocks.updates).toHaveLength(1);

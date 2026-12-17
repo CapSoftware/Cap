@@ -1,4 +1,6 @@
 "use client";
+import "../dashboard-glass.css";
+
 import { LibraryDoodleFilters } from "./library-doodles";
 import Top from "./Navbar/Top";
 import { TopBarTitleProvider } from "./TopBarTitle";

@@ -86,6 +86,13 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 		spacesData: [{ id: "space", name: "Sales" }],
 	}),
 }));
+vi.mock("@tanstack/react-store", () => ({
+	useStore: (store: { state: unknown }, select: (state: unknown) => unknown) =>
+		select(store.state),
+}));
+vi.mock("@/app/(org)/dashboard/import/import-media", () => ({
+	importMediaFile: vi.fn(async () => true),
+}));
 vi.mock("@/components/UpgradeModal", () => ({ UpgradeModal: () => null }));
 vi.mock("next/navigation", () => ({
 	useSearchParams: () => new URLSearchParams(),
@@ -122,6 +129,8 @@ vi.mock("@cap/ui", async () => ({
 }));
 
 import { Folder, Space } from "@cap/web-domain";
+import { UploadingProvider } from "@/app/(org)/dashboard/caps/UploadingContext";
+import { ImportFilePage } from "@/app/(org)/dashboard/import/file/ImportFilePage";
 import { ImportPage } from "@/app/(org)/dashboard/import/ImportPage";
 import { ImportLoomPage } from "@/app/(org)/dashboard/import/loom/ImportLoomPage";
 import type { LoomImportDestination } from "@/lib/loom-import-destination";
@@ -278,6 +287,62 @@ describe("Loom importer component", () => {
 			]);
 		},
 	);
+
+	it("explains where uploads go when the chooser opens from a space folder", () => {
+		act(() =>
+			root.render(
+				React.createElement(ImportPage, {
+					initialDestination: {
+						spaceId: Space.SpaceId.make("space"),
+						folderId: Folder.FolderId.make("child"),
+					},
+				}),
+			),
+		);
+		const [file, loom] = container.querySelectorAll("a");
+		expect(file?.textContent).toContain("My Caps");
+		expect(file?.getAttribute("href")).toBe(
+			"/dashboard/import/file?folderId=child&spaceId=space",
+		);
+		expect(loom?.getAttribute("href")).toBe(
+			"/dashboard/import/loom?folderId=child&spaceId=space",
+		);
+	});
+
+	it("describes the actual file destination before choosing a file from a space", async () => {
+		await act(async () => {
+			root.render(
+				React.createElement(
+					UploadingProvider,
+					null,
+					React.createElement(ImportFilePage, {
+						destination: {
+							spaceId: Space.SpaceId.make("space"),
+							folderId: Folder.FolderId.make("child"),
+						},
+					}),
+				),
+			);
+		});
+		const descriptions = getByRole(container, "button")
+			.getAttribute("aria-describedby")
+			?.split(" ")
+			.map((id) => document.getElementById(id)?.textContent)
+			.join(" ");
+		expect(descriptions).toContain("My Caps");
+		expect(descriptions).toContain("MP4");
+
+		const input =
+			container.querySelector<HTMLInputElement>('input[type="file"]');
+		if (!input) throw new Error("Missing upload input");
+		Object.defineProperty(input, "files", {
+			value: [new File(["clip"], "clip.mp4", { type: "video/mp4" })],
+		});
+		await act(async () => {
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		expect(mocks.push).toHaveBeenCalledWith("/dashboard/caps");
+	});
 
 	it("offers an upgrade without asking free users for a link or CSV first", async () => {
 		mocks.isPro = false;

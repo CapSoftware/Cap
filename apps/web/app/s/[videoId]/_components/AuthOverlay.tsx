@@ -83,11 +83,13 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
 									(subtitle ?? "Your name shows next to it.")
 								) : (
 									<>
-										We sent a code to{" "}
+										Enter the code we sent to{" "}
 										<span className="font-medium text-fg-1 break-all">
 											{email}
-										</span>
-										.
+										</span>{" "}
+										{reason === "react"
+											? "to post your reaction."
+											: "to sign in and write a comment."}
 									</>
 								)}
 							</DialogDescription>

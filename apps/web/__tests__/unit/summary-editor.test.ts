@@ -6,6 +6,7 @@ import { act, type ComponentProps, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { editAiContent } from "@/actions/videos/edit-ai-content";
+import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Summary } from "@/app/s/[videoId]/_components/tabs/Summary";
 import { SummaryEditor } from "@/app/s/[videoId]/_components/tabs/SummaryEditor";
 
@@ -290,5 +291,37 @@ describe("summary permissions", () => {
 		);
 		await act(async () => chapter?.click());
 		expect(onSeek).toHaveBeenCalledWith(60);
+	});
+	it("moves the timestamp accent with the current chapter", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		const video = document.createElement("video");
+		document.body.append(video);
+		try {
+			const playback = {
+				videoRef: { current: video },
+				stageRef: { current: null },
+				children: createElement(Summary, props),
+			};
+			await render(createElement(PlaybackProvider, playback));
+			const activeTime = () =>
+				container.querySelector(
+					'button[aria-current="true"] .text-app-accent-text',
+				);
+			expect(activeTime()?.parentElement?.textContent).toContain(
+				"Introduction",
+			);
+			await act(async () => {
+				video.currentTime = 61;
+				video.dispatchEvent(new Event("seeked"));
+				await vi.advanceTimersByTimeAsync(250);
+			});
+			expect(activeTime()?.parentElement?.textContent).toContain("Next steps");
+			expect(
+				container.querySelectorAll("ol button .text-app-accent-text"),
+			).toHaveLength(1);
+		} finally {
+			video.remove();
+			vi.useRealTimers();
+		}
 	});
 });

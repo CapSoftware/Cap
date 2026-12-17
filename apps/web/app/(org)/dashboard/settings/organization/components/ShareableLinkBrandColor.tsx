@@ -1,15 +1,15 @@
 "use client";
 
-import { faPlay } from "@fortawesome/free-solid-svg-icons/faPlay";
 import { useMutation } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Pipette } from "lucide-react";
+import { Check, Pipette, Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { updateShareableLinkBrandColor } from "@/actions/organization/shareable-link-icon";
 import { AppButton } from "@/components/app-ui/button";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
+import { PlayButtonRim } from "@/components/app-ui/play-button-rim";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
 	playerBrandAttributes,
@@ -284,16 +284,28 @@ function Swatch({
 }
 
 function PlayerPreview({ color }: { color: string | null }) {
-	const attributes = playerBrandAttributes(resolvePlayerBrand(color));
+	const brand = resolvePlayerBrand(color);
+	const attributes = playerBrandAttributes(brand);
 	return (
 		<div
 			{...attributes}
+			data-brand-preview=""
 			aria-hidden
 			className="overflow-hidden relative w-full rounded-xl border shadow-sm aspect-video shrink-0 border-gray-4 bg-[linear-gradient(135deg,#2a2f3a_0%,#14161c_55%,#0b0c10_100%)] md:w-[280px]"
 		>
 			<div className="flex absolute inset-0 justify-center items-center">
-				<div className="flex justify-center items-center bg-app-accent-fill rounded-full transition-colors player-brand-play size-14">
-					<FontAwesomeIcon icon={faPlay} className="text-white size-5" />
+				<div className="relative size-14">
+					<div
+						data-glass-host=""
+						className="relative flex size-full items-center justify-center rounded-full bg-app-accent-fill text-white player-brand-play cap-play-disc"
+					>
+						<PlayButtonRim color={brand?.color} />
+						<Icon
+							icon={Play}
+							size={24}
+							className="size-6 translate-x-[1.5px] fill-current"
+						/>
+					</div>
 				</div>
 			</div>
 			<div className="absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t to-transparent from-black/70" />

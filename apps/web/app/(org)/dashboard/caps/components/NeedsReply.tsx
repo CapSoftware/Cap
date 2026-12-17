@@ -38,7 +38,22 @@ export function NeedsReply({
 	const reduceMotion = useReducedMotion() ?? false;
 	const titleId = useId();
 
-	const done = (id: string) => {
+	const done = (id: string, button: HTMLButtonElement) => {
+		if (button === document.activeElement) {
+			const row = button.closest("li");
+			for (const next of [
+				row?.nextElementSibling,
+				row?.previousElementSibling,
+			]) {
+				const link = next?.querySelector("a");
+				link?.focus();
+				if (link && document.activeElement === link) break;
+			}
+			if (button === document.activeElement)
+				document
+					.getElementById("dashboard-main")
+					?.focus({ preventScroll: true });
+		}
 		setDismissed((current) => new Set(current).add(id));
 		markAsRead(id).catch(() => {
 			setDismissed((current) => {
@@ -116,7 +131,7 @@ export function NeedsReply({
 									size="sm"
 									variant="ghost"
 									className="max-sm:h-10"
-									onClick={() => done(item.id)}
+									onClick={(event) => done(item.id, event.currentTarget)}
 									aria-label={`Mark ${item.authorName}'s comment as done`}
 								>
 									<Icon icon={Check} size={14} />

@@ -1,12 +1,6 @@
 "use client";
 
-import {
-	Button,
-	Dialog,
-	DialogContent,
-	DialogTitle,
-	DialogTrigger,
-} from "@cap/ui";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@cap/ui";
 import type { Folder } from "@cap/web-domain";
 import { MonitorIcon } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -403,10 +397,18 @@ export const WebRecorderDialog = ({
 				{trigger !== null && (
 					<DialogTrigger asChild>
 						{trigger ?? (
-							<Button variant="blue" size="sm" className="px-3 h-8">
+							<AppButton
+								variant={folderId ? "secondary" : "primary"}
+								size="sm"
+								title={
+									folderId
+										? "Record in your browser and save to this folder"
+										: undefined
+								}
+							>
 								<MonitorIcon className="size-3.5" />
-								Record in browser
-							</Button>
+								{folderId ? "Record to folder" : "Record in browser"}
+							</AppButton>
 						)}
 					</DialogTrigger>
 				)}

@@ -2,13 +2,14 @@ import { Organisation } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
 import { Globe, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 import { removeOrganizationDomain } from "@/actions/organization/remove-domain";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { domainRevision } from "@/lib/domain-revision";
 import { ConfirmationDialog } from "../../../_components/ConfirmationDialog";
 import { useDashboardContext } from "../../../Contexts";
 import { SettingsRow, StatusChip } from "../_components/settings-ui";
@@ -19,29 +20,42 @@ export function CustomDomain() {
 	const { activeOrganization, user } = useDashboardContext();
 	const [showUpgradeModal, setShowUpgradeModal] = useState(false);
 	const [showCustomDomainDialog, setShowCustomDomainDialog] = useState(false);
-	const [confirmOpen, setConfirmOpen] = useState(false);
-	const [isVerified, setIsVerified] = useState(
-		!!activeOrganization?.organization.domainVerified,
+	const [removal, setRemoval] = useState<{
+		host: string;
+		revision: string | null;
+	} | null>(null);
+	const [setupVerified, setSetupVerified] = useState(false);
+	const orgCustomDomain = activeOrganization?.organization.customDomain;
+	const revision = domainRevision(activeOrganization?.organization.metadata);
+	const removingHost = removal?.revision === revision ? removal.host : null;
+	const isVerified = Boolean(
+		orgCustomDomain && activeOrganization?.organization.domainVerified,
 	);
 
-	const orgCustomDomain = activeOrganization?.organization.customDomain;
-
 	const removeDomainMutation = useMutation({
-		mutationFn: (organizationId: string) =>
+		mutationFn: ({
+			organizationId,
+			host,
+			revision,
+		}: {
+			organizationId: string;
+			host: string;
+			revision: string | null;
+		}) =>
 			removeOrganizationDomain(
 				Organisation.OrganisationId.make(organizationId),
+				host,
+				revision,
 			),
-		onSuccess: () => {
-			setIsVerified(false);
-			toast.success("Custom domain removed");
-			router.refresh();
-			setConfirmOpen(false);
-		},
-		onError: () => {
-			toast.error("Failed to remove domain");
-			setConfirmOpen(false);
-		},
 	});
+
+	const resetRemoval = removeDomainMutation.reset;
+	useLayoutEffect(() => {
+		if (removal && removingHost !== orgCustomDomain) {
+			setRemoval(null);
+			resetRemoval();
+		}
+	}, [orgCustomDomain, removal, removingHost, resetRemoval]);
 
 	const handleRemoveDomain = () => {
 		if (!user.isPro) {
@@ -49,24 +63,49 @@ export function CustomDomain() {
 			return;
 		}
 
-		if (activeOrganization?.organization.id) {
-			removeDomainMutation.mutate(activeOrganization.organization.id);
-		}
+		if (
+			!activeOrganization?.organization.id ||
+			!removingHost ||
+			removingHost !== orgCustomDomain
+		)
+			return;
+		removeDomainMutation.mutate(
+			{
+				organizationId: activeOrganization.organization.id,
+				host: removingHost,
+				revision,
+			},
+			{
+				onSuccess: (result) => {
+					setRemoval(null);
+					if ("stale" in result)
+						toast.error(
+							"The domain changed. Review the current domain before removing it.",
+						);
+					else toast.success("Custom domain removed");
+					router.refresh();
+				},
+				onError: () => {
+					toast.error("Failed to remove domain");
+					setRemoval(null);
+				},
+			},
+		);
 	};
 
 	return (
 		<>
 			{showCustomDomainDialog && (
 				<CustomDomainDialog
-					isVerified={isVerified}
-					setIsVerified={setIsVerified}
+					isVerified={setupVerified}
+					setIsVerified={setSetupVerified}
 					open={showCustomDomainDialog}
 					setShowUpgradeModal={(arg) => setShowUpgradeModal(arg)}
 					onClose={() => setShowCustomDomainDialog(false)}
 				/>
 			)}
 			<ConfirmationDialog
-				open={confirmOpen}
+				open={!!removingHost && removingHost === orgCustomDomain}
 				title="Remove custom domain"
 				icon={<Icon icon={Globe} />}
 				description={`Share links will stop using ${orgCustomDomain}.`}
@@ -74,7 +113,7 @@ export function CustomDomain() {
 				confirmLabel={removeDomainMutation.isPending ? "Removing…" : "Remove"}
 				cancelLabel="Cancel"
 				loading={removeDomainMutation.isPending}
-				onCancel={() => setConfirmOpen(false)}
+				onCancel={() => setRemoval(null)}
 			/>
 			<SettingsRow
 				title="Custom domain"
@@ -99,7 +138,7 @@ export function CustomDomain() {
 										aria-label="Remove custom domain"
 										onClick={(e) => {
 											e.preventDefault();
-											setConfirmOpen(true);
+											setRemoval({ host: orgCustomDomain, revision });
 										}}
 										className="flex justify-center items-center rounded-md transition-colors duration-150 hit shrink-0 size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring"
 									>
@@ -117,6 +156,7 @@ export function CustomDomain() {
 								variant="primary"
 								onClick={(e) => {
 									e.preventDefault();
+									setSetupVerified(false);
 									setShowCustomDomainDialog(true);
 								}}
 							>

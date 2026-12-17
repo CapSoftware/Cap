@@ -1,0 +1,463 @@
+.dashboard-chrome {
+	--app-bg: #f4f6fa;
+	--app-fg: #1c1e24;
+	--app-fg-muted: #4c5059;
+	--app-fg-subtle: #656973;
+	--nav-accent: #1a6cd4;
+	--nav-selected: #fff;
+}
+
+.dark .dashboard-chrome {
+	--app-bg: #101114;
+	--app-surface: #16181d;
+	--app-raised: #1f2229;
+	--app-fg: #f1f2f4;
+	--app-fg-muted: #c3c6ce;
+	--app-fg-subtle: #9da2ae;
+	--nav-accent: #8db6ff;
+	--nav-selected: var(--app-raised);
+}
+
+.dashboard-create {
+	--glass-trigger-tint: #0666d6;
+	position: relative;
+	isolation: isolate;
+	color: white;
+	background: linear-gradient(175deg, #1077eb, #0561d2 83%);
+	box-shadow:
+		inset 0 0 0 1px #0755b338,
+		inset 0 2px 1px #fff3,
+		0 1px 2px #053c9140,
+		0 3px 6px #146cdf20;
+}
+
+.dashboard-create:not([data-glass-ready]):is(:hover, [data-state="open"]) {
+	background: linear-gradient(175deg, #0c6dde, #0657be 83%);
+}
+
+.dashboard-nav-current {
+	color: var(--app-fg);
+}
+
+.dashboard-nav-current > span:first-child > svg {
+	color: var(--nav-accent);
+}
+
+.dashboard-chrome .dashboard-nav-active {
+	background-color: var(--nav-selected);
+	box-shadow: var(--app-shadow-sm);
+}
+
+.dashboard-sheet .dashboard-nav-active,
+nav .dashboard-nav-active {
+	background-color: var(--app-hover);
+	box-shadow: none;
+}
+
+.dashboard-space-icon[data-avatar] {
+	border-radius: 28%;
+}
+
+div.dashboard-space-icon[data-avatar] {
+	background-color: color-mix(in srgb, currentColor 13%, var(--app-surface));
+}
+
+.dashboard-quick-action,
+.dashboard-selection-bar {
+	background-color: var(--app-raised);
+	box-shadow: var(--app-shadow-sm);
+}
+
+.dashboard-quick-action {
+	background-color: color-mix(in srgb, var(--app-raised) 95%, transparent);
+}
+
+.dashboard-quick-action:hover {
+	background-color: var(--app-raised);
+}
+
+.dashboard-selection-bar {
+	box-shadow: var(--app-shadow-pop);
+}
+
+@media (prefers-contrast: more) {
+	.dashboard-quick-action {
+		background-color: var(--app-raised);
+	}
+
+	.dashboard-create {
+		background-image: none;
+	}
+}
+
+@media (forced-colors: active) {
+	.dashboard-chrome .dashboard-nav-active,
+	.dashboard-create {
+		outline: 1px solid Highlight;
+		outline-offset: -1px;
+	}
+}
+
+.new-cap-menu[data-side] {
+	--from-x: 0px;
+	--from-y: -9px;
+	--fold-x: 0.94;
+	--fold-y: 0.76;
+	--menu-body: #fafbff;
+	--menu-opacity: 68%;
+	--menu-rim: #ffffffed;
+	--menu-line: #1d345017;
+	--menu-shadow: #10204529;
+	background: none;
+	box-shadow: none;
+	transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+}
+.dark .new-cap-menu[data-side] {
+	--menu-body: #1c212b;
+	--menu-opacity: 84%;
+	--menu-rim: #ffffff21;
+	--menu-line: #ffffff14;
+	--menu-shadow: #0007;
+}
+
+.new-cap-menu[data-side="top"] {
+	--from-y: 9px;
+	--fold-x: 0.86;
+}
+
+.new-cap-menu:is([data-side="left"], [data-side="right"]) {
+	--from-x: -9px;
+	--from-y: 0px;
+	--fold-x: 0.76;
+	--fold-y: 0.94;
+}
+
+.new-cap-menu[data-side="left"] {
+	--from-x: 9px;
+}
+
+.new-cap-menu::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	border-radius: inherit;
+	background-color: var(--menu-body);
+	box-shadow:
+		inset 0 1px 0 var(--menu-rim),
+		inset 0 0 0 1px var(--menu-line),
+		0 2px 4px #0e16280a,
+		0 12px 32px -6px var(--menu-shadow);
+}
+
+@media (prefers-contrast: no-preference) and (forced-colors: none) {
+	@supports (backdrop-filter: blur(1px)) {
+		.new-cap-menu::before {
+			background-color: color-mix(
+				in srgb,
+				var(--menu-body) var(--menu-opacity),
+				transparent
+			);
+			backdrop-filter: blur(11px) saturate(1.45);
+		}
+	}
+}
+
+.new-cap-menu[data-glass-popup][data-side][data-state="open"] {
+	animation: none;
+}
+
+.new-cap-menu[data-glass-popup]:not([data-glass-off])::before {
+	content: none;
+}
+
+.new-cap-menu[data-glass-popup] .new-cap-list > [role="group"] > :nth-child(2) {
+	--glass-i: 1;
+}
+
+.new-cap-menu[data-glass-popup] .new-cap-list > [role="group"] > :nth-child(3) {
+	--glass-i: 2;
+}
+
+.new-cap-menu[data-glass-popup] .new-cap-list > [role="group"] > :nth-child(4),
+.new-cap-menu[data-glass-popup] [role="separator"] {
+	--glass-i: 3;
+}
+
+.new-cap-menu[data-glass-popup] .new-cap-install [role="menuitem"] {
+	--glass-i: 4;
+}
+
+.new-cap-menu .new-cap-plan {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin-left: auto;
+	border-radius: 99px;
+	width: 40px;
+	height: 20px;
+	flex-shrink: 0;
+	background: #0867cc;
+	font-size: 11px;
+	line-height: 1;
+	font-weight: 600;
+	color: white;
+}
+
+.new-cap-menu [role="menuitem"] {
+	min-height: 32px;
+	padding-inline: 12px;
+	border-radius: 12px;
+	gap: 10px;
+	font-size: 13px;
+	font-weight: 400;
+	color: var(--app-fg-muted);
+	transition: background-color 110ms ease-out;
+}
+
+.new-cap-menu [role="menuitem"].new-cap-choice {
+	min-height: 38px;
+	font-size: 14px;
+	font-weight: 500;
+	color: var(--app-fg);
+}
+
+.dark .new-cap-menu [role="menuitem"] > svg {
+	color: #ced6e3;
+}
+
+.new-cap-menu [role="menuitem"]:not([data-highlighted]) .new-cap-external {
+	opacity: 0.6;
+}
+
+.new-cap-menu [role="menuitem"][data-highlighted] {
+	background-color: color-mix(in srgb, currentColor 8%, transparent);
+	color: var(--app-fg);
+}
+
+.new-cap-menu [role="menuitem"]:focus-visible:not(:hover) {
+	outline: 2px solid var(--app-accent);
+	outline-offset: -2px;
+}
+
+.new-cap-record {
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	border: 1.5px solid var(--red-10);
+	border-radius: 50%;
+	background: var(--red-10) content-box;
+	padding: 2px;
+}
+
+@media (pointer: coarse) {
+	.new-cap-menu [role="menuitem"],
+	.new-cap-menu [role="menuitem"].new-cap-choice {
+		min-height: 44px;
+		padding-inline: 10px;
+	}
+}
+
+.new-cap-menu .new-cap-install [role="menuitem"] {
+	padding-inline: 10px;
+	gap: 7px;
+}
+
+.new-cap-menu .new-cap-install .new-cap-open[role="menuitem"] {
+	margin-left: 2px;
+	background-color: var(--app-accent-soft);
+	color: var(--app-accent-text);
+	font-weight: 500;
+}
+
+.new-cap-menu .new-cap-install .new-cap-open[data-highlighted] {
+	background-color: color-mix(in srgb, var(--app-accent) 18%, transparent);
+}
+
+.new-cap-trigger[aria-expanded="true"] .new-cap-plus {
+	transform: rotate(45deg);
+}
+
+@keyframes new-cap-retract {
+	0%,
+	82% {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+
+@keyframes new-cap-pop {
+	from {
+		opacity: 0;
+		transform: translate(var(--from-x), var(--from-y))
+			scale(var(--fold-x), var(--fold-y));
+	}
+	65% {
+		opacity: 1;
+	}
+	to {
+		transform: none;
+	}
+}
+
+@keyframes new-cap-dismiss {
+	to {
+		opacity: 0;
+		transform: translate(calc(var(--from-x) * 0.55), calc(var(--from-y) * 0.55))
+			scale(0.97, 0.94);
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.new-cap-trigger:not([data-glass-host]):active {
+		scale: 0.985;
+	}
+	.new-cap-plus {
+		transition: transform 165ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.new-cap-menu[data-side][data-state="open"] {
+		animation: new-cap-pop 185ms cubic-bezier(0.2, 1.06, 0.32, 1);
+	}
+	.new-cap-menu[data-side][data-state="closed"] {
+		pointer-events: none;
+		animation: new-cap-dismiss 100ms ease-in forwards;
+	}
+}
+
+.new-cap-menu[data-glass-popup][data-side][data-state="closed"] {
+	pointer-events: none;
+	animation: new-cap-retract 340ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.new-cap-menu[data-side][data-state] {
+		animation: none;
+	}
+}
+
+@media (hover: none) {
+	.dashboard-card-actions .dashboard-quick-action {
+		border-radius: 50%;
+	}
+	.dashboard-card-actions .dashboard-quick-action::after {
+		width: 44px;
+		height: 44px;
+	}
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.dashboard-card-actions .hit::after {
+		width: 100%;
+	}
+
+	.dashboard-cap-card .dashboard-card-actions {
+		top: 10px;
+		right: 10px;
+		gap: 0;
+		padding: 3px;
+		border-radius: 99px;
+		background-color: #1b2029;
+		box-shadow:
+			inset 0 0 0 1px #ffffff2e,
+			inset 0 1px 0 #ffffff38,
+			0 3px 10px #07152a33;
+	}
+
+	.dashboard-card-actions .dashboard-quick-action {
+		width: 28px;
+		height: 28px;
+		background-color: transparent;
+		color: white;
+		border-radius: 99px;
+		box-shadow: none;
+	}
+
+	.dashboard-cap-card:hover
+		:is(.dashboard-card-actions:not([inert]), [data-cap-select]) {
+		opacity: 1;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.dashboard-cap-card:hover:not(:focus-within)
+			:is(
+				.dashboard-card-actions:not([data-open], :hover),
+				[data-cap-select][aria-pressed="false"]:not(:hover)
+			) {
+			transition-delay: 85ms;
+		}
+	}
+	.dashboard-card-actions::after {
+		content: "";
+		position: absolute;
+		pointer-events: none;
+		z-index: -1;
+		top: 5px;
+		left: 5px;
+		width: 24px;
+		height: 24px;
+		opacity: 0;
+		border-radius: 50%;
+		background: #ffffff24;
+		box-shadow:
+			inset 0 1px 0 #ffffff33,
+			inset 0 -1px 0 #ffffff12;
+		transition:
+			opacity 90ms ease-out,
+			transform 0s 90ms;
+	}
+	.dashboard-card-actions:has(
+			> button:is(:hover, :focus-visible, [data-state="open"])
+		)::after {
+		opacity: 1;
+	}
+	.dashboard-card-actions:has(
+			> button:nth-of-type(2):is(:hover, :focus-visible, [data-state="open"])
+		)::after {
+		transform: translateX(28px);
+	}
+	.dashboard-card-actions:has(
+			> button:nth-of-type(3):is(:hover, :focus-visible, [data-state="open"])
+		)::after {
+		transform: translateX(56px);
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.dashboard-card-actions:has(> button:hover)::after {
+			transition:
+				opacity 90ms ease-out,
+				transform 135ms cubic-bezier(0.22, 1, 0.36, 1);
+		}
+	}
+	.dashboard-quick-action:focus-visible {
+		outline: 2px solid white;
+		outline-offset: -2px;
+	}
+}
+
+@media (hover: hover) and (pointer: fine) and (
+		prefers-contrast: no-preference
+	) and (forced-colors: none) {
+	@supports (backdrop-filter: blur(1px)) {
+		.dashboard-cap-card:is(:hover, :focus-within)
+			.dashboard-card-actions:not([inert], [data-glass-ready]),
+		.dashboard-card-actions[data-open]:not([inert], [data-glass-ready]) {
+			background-color: rgba(8, 22, 41, 0.7);
+			backdrop-filter: blur(3px) saturate(1.2);
+			box-shadow:
+				inset 0 0 0 1px #ffffff35,
+				inset 0 1px 1px #ffffff30,
+				inset 0 2px 6px #ffffff1c,
+				0 3px 10px #07152a33;
+		}
+	}
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+	.new-cap-menu::before,
+	.new-cap-record,
+	.dashboard-card-actions .dashboard-quick-action {
+		outline: 1px solid currentColor;
+		outline-offset: -1px;
+	}
+}

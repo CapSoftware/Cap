@@ -94,7 +94,11 @@ app.get(
 
 		if (platform === "desktop" && localhostUrl) {
 			return new Response(
-				createDesktopRedirectPage(deepLinkUrl, localhostUrl),
+				createDesktopRedirectPage(
+					deepLinkUrl,
+					localhostUrl,
+					type === "api_key" && state !== undefined,
+				),
 				{
 					headers: {
 						"Content-Type": "text/html; charset=utf-8",

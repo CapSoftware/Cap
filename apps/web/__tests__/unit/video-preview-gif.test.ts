@@ -82,6 +82,35 @@ describe("share video preview startup", () => {
 		expect(container.querySelector("img")).toBeNull();
 	});
 
+	it("lets a loaded hover preview disappear before removing it", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await render({ hoverOnly: true, preload: false });
+			expect(container.querySelector("img")).toBeNull();
+			await render({ hoverOnly: true, visible: true });
+			const image = container.querySelector("img");
+			expect(image).not.toBeNull();
+			await act(async () => image?.dispatchEvent(new Event("load")));
+			expect(image?.className).toContain(":has(~video:hover)");
+			await render({ hoverOnly: true, preload: false });
+			expect(container.querySelector("img")).toBe(image);
+			expect(image?.className).not.toContain(":has(~video:hover)");
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(150);
+			});
+			expect(container.querySelector("img")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("removes a pending hover preview immediately when playback starts", async () => {
+		await render({ hoverOnly: true, visible: true });
+		expect(container.querySelector("img")).not.toBeNull();
+		await render({ hoverOnly: true, preload: false });
+		expect(container.querySelector("img")).toBeNull();
+	});
+
 	it("keeps a missing GIF out of the player and retries for a different video", async () => {
 		await render();
 		await act(async () =>

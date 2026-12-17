@@ -99,6 +99,7 @@ export function DomainsSection({
 							appId={appId}
 							domainId={d.id}
 							domain={d.domain}
+							isLast={domains.length === 1}
 						/>
 					))}
 				</ul>

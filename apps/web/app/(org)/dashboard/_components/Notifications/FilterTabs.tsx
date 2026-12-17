@@ -1,5 +1,4 @@
 import clsx from "clsx";
-import { motion, useReducedMotion } from "framer-motion";
 import { type KeyboardEvent, useEffect, useMemo, useRef } from "react";
 import { FilterLabels, Filters, type FilterType } from "./Filter";
 
@@ -20,7 +19,6 @@ export const FilterTabs = ({
 	loading,
 	count,
 }: FilterTabsProps) => {
-	const reduceMotion = useReducedMotion();
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
 	const tabRefs = useRef<Partial<Record<FilterType, HTMLButtonElement | null>>>(
 		{},
@@ -36,8 +34,6 @@ export const FilterTabs = ({
 		return byFilter;
 	}, [count]);
 
-	// The row fits at 400px once zero counts are hidden. Fade the trailing
-	// edge and take over the wheel only when it actually overflows.
 	useEffect(() => {
 		const container = scrollContainerRef.current;
 		if (!container) return;
@@ -53,8 +49,13 @@ export const FilterTabs = ({
 
 		const handleWheel = (e: WheelEvent) => {
 			if (container.scrollWidth <= container.clientWidth) return;
-			if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-			if (!e.ctrlKey) e.preventDefault();
+			if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+			const atStart = container.scrollLeft <= 0;
+			const atEnd =
+				container.scrollLeft + container.clientWidth >=
+				container.scrollWidth - 1;
+			if (e.deltaY < 0 ? atStart : atEnd) return;
+			e.preventDefault();
 			container.scrollLeft += e.deltaY;
 		};
 
@@ -102,56 +103,53 @@ export const FilterTabs = ({
 			ref={scrollContainerRef}
 			role="tablist"
 			aria-label="Filter notifications"
-			className="flex isolate overflow-x-auto relative gap-1 items-center px-3 border-b shrink-0 hide-scroll border-app-line scroll-pl-3 scroll-pr-[12%] [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
+			className="flex relative items-center overflow-x-auto px-3 max-[374px]:px-2 border-b shrink-0 hide-scroll border-app-line scroll-pl-2 scroll-pr-[12%] justify-between min-[480px]:max-lg:justify-start min-[480px]:max-lg:gap-3 [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
 		>
 			{Filters.map((filter) => {
 				const active = activeFilter === filter;
 				const value = loading ? 0 : (counts[filter] ?? 0);
 				return (
-					<div key={filter} className="relative shrink-0">
-						<button
-							ref={(node) => {
-								tabRefs.current[filter] = node;
-							}}
-							type="button"
-							role="tab"
-							id={notificationTabId(filter)}
-							aria-selected={active}
-							aria-controls={NOTIFICATIONS_PANEL_ID}
-							tabIndex={active ? 0 : -1}
-							onClick={() => selectFilter(filter)}
-							onKeyDown={handleKeyDown}
-							className={clsx(
-								"flex items-center px-2 h-10 font-medium whitespace-nowrap rounded-md transition-colors duration-150 cursor-pointer text-ui focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:[outline-offset:-2px] focus-visible:outline-[var(--app-accent)]",
-								active ? "text-fg-1" : "text-fg-2 hover:text-fg-1",
-							)}
-						>
-							{FilterLabels[filter]}
-							{value > 0 && (
-								<>
-									<span
-										aria-hidden
-										className="ml-1 tabular-nums text-micro text-app-accent-text"
-									>
-										{value}
-									</span>
-									<span className="sr-only">, {value} unread</span>
-								</>
-							)}
-						</button>
-
+					<button
+						key={filter}
+						ref={(node) => {
+							tabRefs.current[filter] = node;
+						}}
+						type="button"
+						role="tab"
+						id={notificationTabId(filter)}
+						aria-selected={active}
+						aria-controls={NOTIFICATIONS_PANEL_ID}
+						tabIndex={active ? 0 : -1}
+						onClick={() => selectFilter(filter)}
+						onKeyDown={handleKeyDown}
+						className={clsx(
+							"relative flex items-center justify-center gap-1 px-1.5 h-11 min-w-10 shrink-0 max-[374px]:px-1 font-medium whitespace-nowrap rounded-md transition-colors duration-150 cursor-pointer text-ui focus-visible:outline-none focus-visible:before:absolute focus-visible:before:inset-x-0 focus-visible:before:inset-y-1.5 focus-visible:before:rounded-md focus-visible:before:border-2 focus-visible:before:border-app-accent",
+							active ? "text-fg-1" : "text-fg-2 hover:text-fg-1",
+						)}
+					>
+						{FilterLabels[filter]}
+						{value > 0 && (
+							<>
+								<span
+									aria-hidden
+									className={clsx(
+										"tabular-nums text-micro",
+										active ? "text-app-accent-text" : "text-fg-3",
+										filter !== "all" && "max-[419px]:hidden",
+									)}
+								>
+									{value > 99 ? "99+" : value}
+								</span>
+								<span className="sr-only">, {value} unread</span>
+							</>
+						)}
 						{active && (
-							<motion.div
-								layoutId="notification-filter-indicator"
-								className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-fg-1"
-								transition={
-									reduceMotion
-										? { duration: 0 }
-										: { duration: 0.15, ease: [0.23, 1, 0.32, 1] }
-								}
+							<span
+								aria-hidden
+								className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-app-accent forced-colors:bg-[Highlight]"
 							/>
 						)}
-					</div>
+					</button>
 				);
 			})}
 		</div>

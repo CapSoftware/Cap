@@ -3081,7 +3081,10 @@ function MediaPlayerPlaybackSpeedDial(
 							damping: 38,
 							mass: 0.7,
 						}}
-						className="flex gap-1 items-center p-0.5 pr-3 h-8 text-white rounded-full ring-1 shadow-app-md backdrop-blur-md bg-black/60 ring-white/10"
+						className={cn(
+							"flex gap-1 items-center p-0.5 h-8 text-white rounded-full cap-speed-glass backdrop-blur-md",
+							effectiveDuration > 0 && !open && "pr-3 max-[359px]:pr-0.5",
+						)}
 					>
 						<div className="flex items-center">
 							<AnimatePresence mode="popLayout" initial={false}>

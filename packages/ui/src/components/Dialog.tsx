@@ -30,6 +30,7 @@ type DialogContentProps = React.ComponentPropsWithoutRef<
 	 * than floating above.
 	 */
 	hideCloseButton?: boolean;
+	overlayClassName?: string;
 };
 
 const DialogContent = React.forwardRef<
@@ -41,6 +42,7 @@ const DialogContent = React.forwardRef<
 			className,
 			children,
 			hideCloseButton = false,
+			overlayClassName,
 			onOpenAutoFocus,
 			onCloseAutoFocus,
 			...props
@@ -55,7 +57,12 @@ const DialogContent = React.forwardRef<
 
 		return (
 			<DialogPortal>
-				<DialogOverlay className="data-[state=open]:animate-fadeIn data-[state=closed]:animate-fadeOut motion-reduce:animate-none" />
+				<DialogOverlay
+					className={classNames(
+						"data-[state=open]:animate-fadeIn data-[state=closed]:animate-fadeOut motion-reduce:animate-none",
+						overlayClassName,
+					)}
+				/>
 				<div className="flex fixed inset-0 z-[501] justify-center items-center">
 					<DialogPrimitive.Content
 						ref={ref}

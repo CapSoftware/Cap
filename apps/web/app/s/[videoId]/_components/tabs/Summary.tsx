@@ -95,7 +95,11 @@ function ChapterRows({
 								active ? "bg-app-hover" : ""
 							}`}
 						>
-							<span className="w-10 tabular-nums shrink-0 pt-px text-caption text-fg-2">
+							<span
+								className={`w-10 tabular-nums shrink-0 pt-px text-caption ${
+									active ? "font-medium text-app-accent-text" : "text-fg-2"
+								}`}
+							>
 								{formatClock(chapter.start)}
 							</span>
 							<span

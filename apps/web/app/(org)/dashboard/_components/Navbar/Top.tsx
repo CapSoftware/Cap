@@ -111,8 +111,8 @@ const Top = () => {
 			? slotTitleWidth
 			: (titleMeasureRef.current?.offsetWidth ?? 0) + (activeSpace ? 28 : 0);
 		const fullSearchWidth = Math.min(
-			420,
-			Math.max(240, window.innerWidth * 0.28),
+			320,
+			Math.max(232, window.innerWidth * 0.23),
 		);
 		const roomWithFullSearch =
 			box.clientWidth + search.offsetWidth - fullSearchWidth;
@@ -194,7 +194,7 @@ const Top = () => {
 									image={activeSpace.iconUrl}
 									name={activeSpace.name}
 									letterClass="text-xs"
-									className="relative flex-shrink-0 self-start mt-0.5 mr-2 size-5 lg:self-auto lg:mt-0"
+									className="dashboard-space-icon relative flex-shrink-0 self-start mt-0.5 mr-2 size-5 lg:self-auto lg:mt-0"
 								/>
 								<span className="min-w-0 text-fg-1 [overflow-wrap:anywhere] max-lg:line-clamp-2 lg:truncate">
 									{activeSpace.name}
@@ -244,7 +244,7 @@ const Top = () => {
 				ref={searchRef}
 				className={clsx(
 					"flex justify-end shrink-0",
-					wide && !compactSearch && "lg:w-[clamp(240px,28vw,420px)]",
+					wide && !compactSearch && "lg:w-[clamp(232px,23vw,320px)]",
 				)}
 			>
 				<DashboardSearch compact={compactSearch || !wide} />

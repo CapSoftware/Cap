@@ -1,4 +1,5 @@
-import { Layers, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
+import { SpacesIcon } from "@/app/(org)/dashboard/_components/spaces-icon";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 
@@ -43,7 +44,7 @@ export const EmptySharedCapState: React.FC<EmptySharedCapStateProps> = ({
 
 	return (
 		<div className="flex flex-col gap-2 items-center px-6 py-16 text-center rounded-xl border border-dashed border-app-line">
-			<Icon icon={Layers} size={24} className="mb-2 text-fg-3" />
+			<Icon icon={SpacesIcon} size={24} className="mb-2 text-fg-3" />
 			<p className="font-medium text-title-sm text-fg-1 [overflow-wrap:anywhere]">
 				{title}
 			</p>

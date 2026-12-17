@@ -236,13 +236,41 @@ describe("organization settings ownership", () => {
 		expect(host.querySelector("[data-domain-setup]")).toBeNull();
 	});
 
+	it("closes confirmation and updates the badge when only the domain changes", async () => {
+		await render();
+		await openRemove();
+		mocks.domain = "beta.example";
+		mocks.verified = false;
+		await render();
+		expect(button("Confirm remove")).toBeUndefined();
+		expect(status("Verified")).toBeNull();
+		expect(status("Setup not complete")).not.toBeNull();
+		expect(mocks.removeDomain).not.toHaveBeenCalled();
+	});
+
+	it("keeps B's badge when A's delayed removal is stale", async () => {
+		const pending = Promise.withResolvers<{ stale: true }>();
+		mocks.removeDomain.mockReturnValueOnce(pending.promise);
+		await render();
+		await openRemove();
+		await click(button("Confirm remove"));
+		mocks.domain = "beta.example";
+		await render();
+		await act(async () => pending.resolve({ stale: true }));
+		expect(status("Verified")).not.toBeNull();
+		expect(button("Confirm remove")).toBeUndefined();
+	});
+
 	it("keeps new verification state when an old domain removal finishes", async () => {
 		const pending = Promise.withResolvers<void>();
 		mocks.removeDomain.mockReturnValueOnce(pending.promise);
 		await render();
 		await openRemove();
 		await click(button("Confirm remove"));
-		expect(mocks.removeDomain).toHaveBeenCalledWith("org-a");
+		expect(mocks.removeDomain.mock.calls[0]?.slice(0, 2)).toEqual([
+			"org-a",
+			"alpha.example",
+		]);
 		await switchOrganization();
 		await act(async () => {
 			pending.resolve();

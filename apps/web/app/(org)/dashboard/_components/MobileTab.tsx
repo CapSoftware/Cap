@@ -19,18 +19,19 @@ import {
 	getEffectiveOrganizationRole,
 } from "@/lib/permissions/roles";
 import { useDashboardContext } from "../Contexts";
-import { CapIcon, CodeIcon, CogIcon, LayersIcon } from "./AnimatedIcons";
+import { CapIcon, CodeIcon, SettingsGearIcon } from "./AnimatedIcons";
 import { NewCapMenu } from "./Navbar/NewCapMenu";
 import {
 	NewOrganizationDialog,
 	OrganizationSwitcherList,
 } from "./Navbar/OrganizationSwitcher";
+import { SpacesIcon } from "./spaces-icon";
 
 const TAB_ICON_SIZE = 20;
 
 const Tabs = [
 	{
-		icon: <LayersIcon size={TAB_ICON_SIZE} />,
+		icon: <SpacesIcon size={TAB_ICON_SIZE} strokeWidth={1.75} />,
 		href: "/dashboard/spaces/browse",
 		label: "Spaces",
 		match: ["/dashboard/spaces"],
@@ -42,7 +43,7 @@ const Tabs = [
 		match: ["/dashboard/caps", "/dashboard/folder"],
 	},
 	{
-		icon: <CogIcon size={TAB_ICON_SIZE} />,
+		icon: <SettingsGearIcon size={TAB_ICON_SIZE} />,
 		href: "/dashboard/settings/organization",
 		label: "Settings",
 		match: ["/dashboard/settings"],
@@ -147,7 +148,7 @@ const MobileTab = () => {
 								className={clsx(
 									"flex flex-col gap-0.5 justify-center items-center w-12 h-12 rounded-lg transition-colors duration-150 min-[360px]:w-14 focus-ring",
 									isActive
-										? "bg-app-press text-fg-1"
+										? "dashboard-nav-active dashboard-nav-current"
 										: "text-fg-2 hover:bg-app-hover hover:text-fg-1",
 								)}
 							>

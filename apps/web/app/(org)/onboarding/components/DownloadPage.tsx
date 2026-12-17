@@ -68,7 +68,8 @@ export function DownloadPage() {
 				<div>
 					<h1 className="font-medium text-title-lg text-fg-1">Download Cap</h1>
 					<p className="hidden mt-1 lg:block text-body-lg text-fg-2 text-pretty">
-						Start recording beautiful screen recordings today.
+						Download the app or choose New Cap in your dashboard to record in
+						the browser.
 					</p>
 					<p className="mt-1 max-w-[320px] lg:hidden text-body text-fg-2 text-pretty">
 						Cap records on Mac and Windows. Open cap.so/download on your
@@ -102,7 +103,7 @@ export function DownloadPage() {
 					{copied ? "Copied" : "Copy link"}
 				</AppButton>
 				<Button variant="primary" size="lg" onClick={goToDashboard}>
-					Continue
+					Continue in browser
 				</Button>
 				<span className="sr-only" aria-live="polite">
 					{copied ? "Link copied" : ""}
@@ -123,7 +124,7 @@ export function DownloadPage() {
 					variant="gray"
 					size="lg"
 				>
-					Continue
+					Continue in browser
 				</Button>
 			</div>
 		</div>

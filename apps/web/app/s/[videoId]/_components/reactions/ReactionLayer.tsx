@@ -1,5 +1,6 @@
 "use client";
 
+import "./reaction-glass.css";
 import clsx from "clsx";
 import { useReducedMotion } from "motion/react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -62,55 +63,36 @@ function FloatingReaction({
 				],
 				{ duration: 1400, easing: "linear" },
 			);
-		} else if (float.launched) {
+		} else {
 			const height = el.parentElement?.clientHeight ?? 320;
-			const rise = Math.min(440, height * 0.72);
-			const drift = (Math.random() - 0.5) * 70;
-			const tilt = (Math.random() - 0.5) * 30;
+			const rise = Math.min(
+				float.launched ? 235 : 165,
+				height * 0.48,
+				Math.max(0, height - el.offsetHeight - 8),
+			);
+			const drift = (Math.random() - 0.5) * 24;
 			animation = el.animate(
 				[
-					{ transform: "translate(-50%, 56px) scale(0.5)", opacity: 0 },
+					{ transform: "translate(-50%, 0) scale(0.86)", opacity: 0 },
 					{
-						transform: `translate(calc(-50% + ${drift * 0.2}px), ${-rise * 0.28}px) scale(1.3) rotate(${tilt}deg)`,
+						transform: `translate(-50%, ${-rise * 0.18}px) scale(1.05)`,
 						opacity: 1,
 						offset: 0.16,
 					},
 					{
-						transform: `translate(calc(-50% - ${drift * 0.4}px), ${-rise * 0.62}px) scale(1.05) rotate(${-tilt * 0.4}deg)`,
-						opacity: 1,
-						offset: 0.55,
-					},
-					{
-						transform: `translate(calc(-50% + ${drift}px), ${-rise}px) scale(0.85)`,
-						opacity: 0,
-					},
-				],
-				{ duration: 2400, easing: "cubic-bezier(0.2, 0.9, 0.3, 1)" },
-			);
-		} else {
-			const height = el.parentElement?.clientHeight ?? 320;
-			const rise = Math.min(280, height * 0.5);
-			const drift = (Math.random() - 0.5) * 48;
-			const tilt = (Math.random() - 0.5) * 24;
-			animation = el.animate(
-				[
-					{ transform: "translate(-50%, 0) scale(0.3)", opacity: 0 },
-					{
-						transform: `translate(calc(-50% + ${drift * 0.3}px), ${-rise * 0.14}px) scale(1.18) rotate(${tilt}deg)`,
-						opacity: 1,
-						offset: 0.14,
-					},
-					{
-						transform: `translate(calc(-50% - ${drift * 0.4}px), ${-rise * 0.55}px) scale(1) rotate(${-tilt * 0.5}deg)`,
+						transform: `translate(calc(-50% + ${drift * 0.42}px), ${-rise * 0.62}px)`,
 						opacity: 1,
 						offset: 0.6,
 					},
 					{
-						transform: `translate(calc(-50% + ${drift}px), ${-rise}px) scale(0.85) rotate(${tilt * 0.3}deg)`,
+						transform: `translate(calc(-50% + ${drift}px), ${-rise}px) scale(0.96)`,
 						opacity: 0,
 					},
 				],
-				{ duration: 2600, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+				{
+					duration: float.launched ? 1650 : 1950,
+					easing: "cubic-bezier(0.24, 0.48, 0.4, 1)",
+				},
 			);
 		}
 		animation.onfinish = () => onDone(float.key);
@@ -120,23 +102,25 @@ function FloatingReaction({
 	return (
 		<div
 			ref={ref}
-			className={clsx(
-				"flex absolute flex-col gap-1 items-center opacity-0 will-change-transform",
-				float.launched ? "bottom-0" : "bottom-[22%]",
-			)}
-			style={{ left: `${float.x}%` }}
+			className="flex absolute bottom-0 flex-col gap-0.5 items-center opacity-0 will-change-transform"
+			style={{
+				left: float.launched
+					? `clamp(min(50%, 48px), ${float.x}%, max(50%, 100% - 48px))`
+					: `calc(${float.x}% - max(0px, 64px - 8%))`,
+				transform: "translateX(-50%)",
+			}}
 		>
 			<span
 				className={clsx(
-					"leading-none font-emoji drop-shadow-[0_6px_14px_rgba(0,0,0,0.35)]",
+					"reaction-bubble leading-none font-emoji",
 					float.launched
-						? "text-[40px] sm:text-[56px]"
-						: "text-[32px] sm:text-[44px]",
+						? "text-[21px] sm:text-[27px]"
+						: "text-[18px] sm:text-[22px]",
 				)}
 			>
 				{float.emoji}
 			</span>
-			<span className="px-2 py-0.5 max-w-[8rem] text-white truncate rounded-full backdrop-blur-md text-micro bg-black/55">
+			<span className="reaction-name px-1.5 py-0.5 max-sm:py-px max-sm:text-[10px] max-w-[8rem] text-white truncate rounded-full text-micro">
 				{float.name}
 			</span>
 		</div>
@@ -290,8 +274,9 @@ export const ReactionLayer = memo(function ReactionLayer({
 	const layerRef = useRef<HTMLDivElement>(null);
 	const spawn = useRef<Spawn>((burst, laneX) => {
 		counter.current += 1;
-		const box = layerRef.current?.getBoundingClientRect();
 		const origin = burst.originX;
+		const box =
+			origin === undefined ? null : layerRef.current?.getBoundingClientRect();
 		const launchX =
 			origin !== undefined && box && box.width > 0
 				? Math.min(94, Math.max(6, ((origin - box.left) / box.width) * 100))
@@ -315,7 +300,10 @@ export const ReactionLayer = memo(function ReactionLayer({
 		<div
 			ref={layerRef}
 			aria-hidden
-			className="overflow-hidden absolute inset-0 rounded-[inherit] pointer-events-none z-[45]"
+			className={clsx(
+				"overflow-hidden absolute inset-x-0 top-0 rounded-[inherit] pointer-events-none z-[45]",
+				replay ? "bottom-[min(76px,48%)]" : "bottom-2",
+			)}
 		>
 			{replay && <ReplayDriver reactions={reactions} spawn={spawn} />}
 			{floats.map((float) => (

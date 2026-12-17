@@ -35,6 +35,7 @@ import { UploadDrop } from "../../_components/upload-drop";
 import { useLocalUpload } from "../../_components/uploads";
 import { useWatchVideos } from "../../_components/video-live";
 import { VideoStatus } from "../../_components/video-status";
+import { VideoDeleteDescription } from "./video-delete-description";
 
 type Video = InfraVideoListItem;
 
@@ -308,11 +309,12 @@ export function VideosClient({
 				open={pendingDelete !== null}
 				title={pendingDeleteUnfinished ? "Remove upload" : "Delete video"}
 				description={
-					pendingDelete
-						? pendingDeleteUnfinished
-							? `Remove "${pendingDelete.name}"? Its file has not arrived. An upload still running somewhere else will fail.`
-							: `Delete "${pendingDelete.name}"? Its links stop playing within about a minute, its files are removed and it stops counting toward storage.`
-						: undefined
+					pendingDelete && (
+						<VideoDeleteDescription
+							video={pendingDelete}
+							unfinished={pendingDeleteUnfinished}
+						/>
+					)
 				}
 				confirmLabel={pendingDeleteUnfinished ? "Remove" : "Delete"}
 				loading={deleteMutation.isPending}

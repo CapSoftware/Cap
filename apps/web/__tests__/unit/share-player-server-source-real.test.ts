@@ -29,6 +29,8 @@ vi.mock("@/app/s/[videoId]/_components/CommentStamp", () => ({
 }));
 vi.mock("@/app/s/[videoId]/_components/VideoPreviewGif", () => ({
 	VideoPreviewGif: () => null,
+	VideoPoster: ({ visible }: { visible: boolean }) =>
+		visible ? createElement("span", { "data-custom-poster": "" }) : null,
 }));
 vi.mock("@/app/s/[videoId]/_components/caption-tracks", () => ({
 	bindCaptionTrackCueText: () => () => undefined,
@@ -72,7 +74,6 @@ async function settleFetch(
 
 const SERVER_URL = "https://v.cap.so/owner/video/result.mp4?Signature=fixture";
 const PLAYLIST_PROBE = /^\/api\/playlist\?videoType=mp4&_t=\d+$/;
-const RAW_PROBE = /^\/api\/playlist\?videoType=raw-preview&_t=\d+$/;
 
 function playerProps(
 	overrides: Partial<ComponentProps<typeof CapVideoPlayer>> = {},
@@ -225,6 +226,70 @@ describe("share MP4 source rendered on the server, with the real player", () => 
 			expect(loadingOverlay(player.container)?.className).toContain(
 				"opacity-0",
 			);
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+
+	it("keeps the cover until playing and holds both controls in place through exit", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		vi.stubGlobal("ResizeObserver", NoopResizeObserver);
+		const { props } = playerProps({ posterUrl: "/custom-art.jpg" });
+		const player = await hydratePlayer(props, (video) => {
+			setMediaState(video, { readyState: 3 });
+			Object.defineProperty(video, "duration", {
+				configurable: true,
+				get: () => 95,
+			});
+		});
+		try {
+			const start = player.container.querySelector(
+				'[data-slot="media-player-start"]',
+			);
+			const video = player.serverVideo;
+			expect(start?.children).toHaveLength(2);
+			const playSlot = start?.firstElementChild;
+			const speedSlot = start?.lastElementChild;
+			expect(
+				playSlot?.querySelector('button[aria-label="Play video"]'),
+			).not.toBeNull();
+			await act(async () => video?.dispatchEvent(new Event("play")));
+			expect(
+				player.container.querySelector("[data-custom-poster]"),
+			).not.toBeNull();
+			expect(start?.hasAttribute("inert")).toBe(true);
+			await act(async () => video?.dispatchEvent(new Event("playing")));
+			expect(player.container.querySelector("[data-custom-poster]")).toBeNull();
+			expect(player.container.querySelector("video")).toBe(video);
+			expect(start?.isConnected).toBe(true);
+			expect(start?.firstElementChild).toBe(playSlot);
+			expect(start?.lastElementChild).toBe(speedSlot);
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+
+	it("releases custom art when autoplay started before hydration", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		vi.stubGlobal("ResizeObserver", NoopResizeObserver);
+		const { props } = playerProps({
+			posterUrl: "/custom-art.jpg",
+			autoplay: true,
+			muted: true,
+		});
+		const player = await hydratePlayer(props, (video) => {
+			setMediaState(video, { readyState: 3 });
+			Object.defineProperty(video, "paused", {
+				configurable: true,
+				get: () => false,
+			});
+		});
+		try {
+			expect(player.html).toContain("data-custom-poster");
+			expect(player.container.querySelector("[data-custom-poster]")).toBeNull();
+			expect(player.container.querySelector("video")).toBe(player.serverVideo);
 		} finally {
 			await act(async () => player.root?.unmount());
 			player.client.clear();

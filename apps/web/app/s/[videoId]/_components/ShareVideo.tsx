@@ -672,6 +672,7 @@ export const ShareVideo = forwardRef<
 							}
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
+							disablePreviewGif
 							posterUrl={posterUrl}
 							overlay={overlay}
 							onPlaybackUnavailableChange={setPlayerUnavailable}
@@ -712,6 +713,7 @@ export const ShareVideo = forwardRef<
 							}
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
+							disablePreviewGif
 							posterUrl={posterUrl}
 							overlay={overlay}
 							onPlaybackUnavailableChange={setPlayerUnavailable}

@@ -158,6 +158,7 @@ export function AnalyticsDashboard() {
 
 	const showOverlay = buildEnv.NEXT_PUBLIC_IS_CAP === "true" && !user?.isPro;
 	const upgradeTitleId = useId();
+	const upgradeDescriptionId = useId();
 	const annualBillingId = useId();
 	const upgradeButtonRef = useRef<HTMLButtonElement>(null);
 	const sample = useMemo(
@@ -400,21 +401,25 @@ export function AnalyticsDashboard() {
 							role="dialog"
 							aria-modal="true"
 							aria-labelledby={upgradeTitleId}
+							aria-describedby={upgradeDescriptionId}
 							initial={{ scale: 0.97, y: -8 }}
 							animate={{ scale: 1, y: -16 }}
 							exit={{ scale: 0.97, y: -8 }}
 							transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
-							className="flex overflow-hidden relative flex-col mx-auto w-full max-w-[560px] rounded-2xl border border-app-line bg-app-raised shadow-app-pop"
+							className="flex overflow-y-auto relative flex-col mx-auto w-full max-w-[560px] max-h-full rounded-2xl border border-app-line bg-app-raised shadow-app-pop"
 						>
-							<div className="overflow-hidden w-full border-b h-[150px] border-app-line">
+							<div className="overflow-hidden w-full border-b h-[150px] shrink-0 border-app-line">
 								<ProRiveArt />
 							</div>
 							<div className="flex flex-col items-center px-6 pt-6 pb-7 w-full text-center">
 								<h2 id={upgradeTitleId} className="text-title-lg text-fg-1">
 									Upgrade to unlock Cap Analytics
 								</h2>
-								<p className="mt-1 text-body text-fg-2">
-									You can cancel anytime.
+								<p
+									id={upgradeDescriptionId}
+									className="mt-1 text-body text-fg-2"
+								>
+									The charts show sample data. You can cancel anytime.
 								</p>
 
 								<div className="flex flex-col gap-1 items-center mt-5 sm:flex-row sm:items-baseline sm:gap-2">

@@ -105,6 +105,19 @@ describe("needs your reply", () => {
 		expect(shown()).toEqual(["Comment b"]);
 	});
 
+	it("moves focus to the next reply and then back to the library", async () => {
+		mocks.markAsRead.mockResolvedValue(undefined);
+		container.id = "dashboard-main";
+		container.tabIndex = -1;
+		await render([item("a"), item("b")]);
+		container.querySelector<HTMLButtonElement>("button")?.focus();
+		await done("a");
+		expect(document.activeElement?.getAttribute("href")).toBe(item("b").href);
+		container.querySelector<HTMLButtonElement>("button")?.focus();
+		await done("b");
+		expect(document.activeElement).toBe(container);
+	});
+
 	it("brings the card back when marking it done fails", async () => {
 		mocks.markAsRead.mockRejectedValue(new Error("offline"));
 		await render([item("a")]);

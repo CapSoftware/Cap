@@ -1021,7 +1021,7 @@ const SpaceRow = ({
 				image={space.iconUrl}
 				name={space.name}
 				letterClass="text-[11px]"
-				className="flex-shrink-0 size-5"
+				className="dashboard-space-icon flex-shrink-0 size-5"
 			/>
 		</span>
 		<span className="flex-1 min-w-0 truncate text-ui text-fg-1">

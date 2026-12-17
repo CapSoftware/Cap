@@ -1,6 +1,5 @@
 import clsx from "clsx";
 import { Check } from "lucide-react";
-import { motion } from "motion/react";
 import { Fragment } from "react";
 import { Icon } from "@/components/app-ui/icon";
 import { StepStatus } from "./types";
@@ -15,80 +14,77 @@ interface StepperProps {
 	onStepClick?: (index: number) => void;
 }
 
-export const Stepper = ({ steps, onStepClick }: StepperProps) => {
-	return (
-		<div className="flex items-center px-5 pt-5 w-full">
-			{steps.map((step, index) => (
-				<Fragment key={step.id}>
-					<div
+export const Stepper = ({ steps, onStepClick }: StepperProps) => (
+	<div className="flex items-center px-5 pt-5 w-full">
+		{steps.map((step, index) => {
+			const completed = step.status === StepStatus.COMPLETED;
+			const current = step.status === StepStatus.CURRENT;
+			const last = index === steps.length - 1;
+			const content = (
+				<>
+					<span
+						aria-hidden="true"
 						className={clsx(
-							"flex gap-2 items-center",
-							onStepClick &&
-								step.status === StepStatus.COMPLETED &&
-								"cursor-pointer hover:opacity-80 transition-opacity",
+							"flex justify-center items-center rounded-full border size-5 shrink-0 font-medium tabular-nums text-micro transition-colors duration-200",
+							step.hasError
+								? "border-transparent bg-app-danger text-white"
+								: completed || current
+									? "border-transparent bg-app-accent-fill text-white"
+									: "bg-transparent border-app-line-strong text-fg-3",
 						)}
-						onClick={() =>
-							onStepClick &&
-							step.status === StepStatus.COMPLETED &&
-							onStepClick(index)
-						}
 					>
-						<div
-							className={clsx(
-								"flex justify-center items-center rounded-full border size-5 shrink-0 transition-colors duration-200",
-								step.hasError
-									? "border-transparent bg-app-danger"
-									: step.status !== StepStatus.PENDING
-										? "border-transparent bg-app-accent-fill"
-										: "bg-transparent border-app-line-strong",
-							)}
+						{step.hasError ? (
+							"!"
+						) : completed || (current && last) ? (
+							<Icon icon={Check} size={12} />
+						) : (
+							index + 1
+						)}
+					</span>
+					<span
+						className={clsx(
+							"whitespace-nowrap text-ui",
+							step.hasError
+								? "text-app-danger-text"
+								: completed || current
+									? "text-fg-1"
+									: "text-fg-3",
+						)}
+					>
+						{step.name}
+					</span>
+				</>
+			);
+			return (
+				<Fragment key={step.id}>
+					{completed && onStepClick ? (
+						<button
+							type="button"
+							className="flex gap-1.5 items-center rounded-md hit focus-ring hover:opacity-80 sm:gap-2"
+							onClick={() => onStepClick(index)}
 						>
-							{step.hasError ? (
-								<span className="font-medium text-white text-micro">!</span>
-							) : step.status === StepStatus.COMPLETED ? (
-								<Icon icon={Check} size={12} className="text-white" />
-							) : (
-								<p
-									className={clsx(
-										"font-medium text-micro tabular-nums",
-										step.status !== StepStatus.PENDING
-											? "text-white"
-											: "text-fg-3",
-									)}
-								>
-									{index + 1}
-								</p>
-							)}
-						</div>
-						<p
-							className={clsx(
-								"whitespace-nowrap transition-colors duration-200 text-ui",
-								step.hasError
-									? "text-app-danger-text"
-									: step.status !== StepStatus.PENDING
-										? "text-fg-1"
-										: "text-fg-3",
-							)}
+							{content}
+						</button>
+					) : (
+						<span
+							aria-current={current ? "step" : undefined}
+							className="flex gap-1.5 items-center sm:gap-2"
 						>
-							{step.name}
-						</p>
-					</div>
-					{index !== steps.length - 1 && (
-						<div className="overflow-hidden relative flex-1 mx-3 h-px bg-app-line">
-							<motion.div
-								initial={{
-									width: step.status === StepStatus.COMPLETED ? "100%" : 0,
-								}}
-								animate={{
-									width: step.status === StepStatus.COMPLETED ? "100%" : 0,
-								}}
-								transition={{ duration: 0.3 }}
-								className="absolute inset-y-0 left-0 bg-app-accent-fill"
+							{content}
+						</span>
+					)}
+					{!last && (
+						<span className="flex-1 mx-1.5 h-px bg-app-line sm:mx-3">
+							<span
+								className={clsx(
+									"block h-full origin-left bg-app-accent-fill motion-safe:transition-transform",
+									completed ? "scale-x-100" : "scale-x-0",
+								)}
 							/>
-						</div>
+						</span>
 					)}
 				</Fragment>
-			))}
-		</div>
-	);
-};
+			);
+		})}
+	</div>
+);

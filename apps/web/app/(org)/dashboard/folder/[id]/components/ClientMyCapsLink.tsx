@@ -148,7 +148,7 @@ export function ClientMyCapsLink({
 					image={activeSpace.iconUrl}
 					name={activeSpace.name}
 					letterClass="text-xs"
-					className="relative flex-shrink-0 size-5"
+					className="dashboard-space-icon relative flex-shrink-0 size-5"
 				/>
 			)}
 			<span

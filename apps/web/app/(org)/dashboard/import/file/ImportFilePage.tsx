@@ -24,6 +24,7 @@ export const ImportFilePage = ({
 	const { user, activeOrganization } = useDashboardContext();
 	const router = useRouter();
 	const formatsId = useId();
+	const destinationId = useId();
 	const inputRef = useRef<HTMLInputElement>(null);
 	const { uploadingStore, setUploadStatus } = useUploadingContext();
 	const isUploading = useStore(uploadingStore, (s) => !!s.uploadStatus);
@@ -131,16 +132,23 @@ export const ImportFilePage = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 		>
-			<p className="mb-6 text-ui text-fg-2">
-				{user.isPro
-					? "Upload a video or image from your device."
-					: "Uploading a video or image requires Cap Pro."}
+			<p id={destinationId} className="mb-6 text-ui text-fg-2">
+				{!user.isPro && "Uploading a video or image requires Cap Pro. "}
+				{destination.spaceId
+					? "Your file will go to My Caps. You can share it with this space after uploading."
+					: user.isPro && "Upload a video or image from your device."}
 			</p>
 
 			<button
 				type="button"
 				aria-disabled={isUploading || undefined}
-				aria-describedby={formatsId}
+				aria-describedby={
+					isUploading
+						? undefined
+						: destination.spaceId
+							? `${destinationId} ${formatsId}`
+							: formatsId
+				}
 				onClick={handleBrowseClick}
 				className={clsx(
 					"flex relative flex-col justify-center items-center px-6 py-14 w-full rounded-xl border-2 border-dashed transition-colors duration-150 ease-snap focus-ring sm:px-8 sm:py-16",

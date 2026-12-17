@@ -29,6 +29,7 @@ import {
 	NotificationItem,
 	type NotificationWithVideo,
 } from "./NotificationItem";
+import { showNotificationReadError } from "./read-error";
 import { NotificationsSkeleton } from "./Skeleton";
 
 type NotificationsData = {
@@ -119,11 +120,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 			() => () => {
 				if (unreadRef.current.size === 0) return;
 				const apply = applyAllReadRef.current;
-				markAsRead()
-					.then(apply)
-					.catch((error) =>
-						console.error("Error marking notifications as read:", error),
-					);
+				markAsRead().then(apply, showNotificationReadError);
 			},
 			[],
 		);
@@ -133,6 +130,10 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 		const openerRef = useRef<HTMLElement | null>(null);
 		const panelRef = useRef<HTMLDivElement | null>(null);
 		const listRef = useRef<HTMLDivElement | null>(null);
+		const dismiss = useCallback(() => {
+			openerRef.current?.focus({ preventScroll: true });
+			callbacks.current.onClose?.();
+		}, []);
 		useEffect(() => {
 			const panel = panelRef.current;
 			const active = document.activeElement;
@@ -172,12 +173,11 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				}
 				if (e.key !== "Escape") return;
 				e.preventDefault();
-				openerRef.current?.focus({ preventScroll: true });
-				callbacks.current.onClose?.();
+				dismiss();
 			};
 			document.addEventListener("keydown", onKeyDown);
 			return () => document.removeEventListener("keydown", onKeyDown);
-		}, []);
+		}, [dismiss]);
 
 		const setRefs = useCallback(
 			(node: HTMLDivElement | null) => {
@@ -261,6 +261,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				>
 					<NotificationHeader
 						unreadCount={unread.size}
+						onClose={onClose && dismiss}
 						onMarkedRead={() => {
 							setUnread(new Set());
 							applyAllRead();

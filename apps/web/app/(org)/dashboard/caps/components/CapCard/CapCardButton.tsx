@@ -35,7 +35,12 @@ export const CapCardButton = React.forwardRef<
 		ref,
 	) => {
 		return (
-			<Tooltip key={tooltipContent} content={tooltipContent} position="bottom">
+			<Tooltip
+				content={tooltipContent}
+				position="bottom"
+				delayDuration={440}
+				className="mt-1.5"
+			>
 				<button
 					ref={ref}
 					type="button"
@@ -43,7 +48,7 @@ export const CapCardButton = React.forwardRef<
 					disabled={disabled}
 					aria-label={tooltipContent}
 					className={clsx(
-						"inline-flex justify-center items-center rounded-lg transition-[box-shadow,color] duration-150 ease-snap size-8 bg-app-raised text-fg-2 shadow-app-sm hover:text-fg-1 hover:shadow-app-md focus-ring disabled:opacity-50",
+						"inline-flex justify-center items-center rounded-lg transition-colors duration-150 ease-snap size-8 dashboard-quick-action text-fg-2 hover:text-fg-1 focus-ring disabled:opacity-50",
 						className,
 					)}
 					{...rest}

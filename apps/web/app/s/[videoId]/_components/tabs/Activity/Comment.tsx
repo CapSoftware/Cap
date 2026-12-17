@@ -183,7 +183,11 @@ const CommentComponent: React.FC<{
 								<Tooltip content="Remove reaction">
 									<button
 										type="button"
-										aria-label="Remove reaction"
+										aria-label={
+											showJump && comment.timestamp !== null
+												? `Remove reaction at ${formatCommentTime(comment.timestamp)}`
+												: "Remove reaction"
+										}
 										// Reacting again is one click, so this skips the confirm.
 										onClick={() =>
 											onDelete(comment.id, comment.parentCommentId)

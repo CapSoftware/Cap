@@ -19,6 +19,13 @@ import { and, eq, ne } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { FatalError } from "workflow";
 import {
+	canRegisterDomain,
+	type DomainState,
+	domainState,
+	ownsDomain,
+	saveDomain,
+} from "@/actions/organization/domain-state";
+import {
 	addDomain,
 	checkDomainStatus,
 	getDomainResponse,
@@ -63,6 +70,7 @@ type OperationPayload = {
 type OrganizationOperationPayload = {
 	organizationId: string;
 	domain?: string;
+	expectedDomain?: DomainState;
 };
 
 const storageVideo = (snapshot: CapSnapshot) =>
@@ -381,6 +389,7 @@ async function getOrganizationDomainContext(
 			ownerId: Db.organizations.ownerId,
 			memberRole: Db.organizationMembers.role,
 			customDomain: Db.organizations.customDomain,
+			metadata: Db.organizations.metadata,
 			stripeSubscriptionStatus: Db.users.stripeSubscriptionStatus,
 			thirdPartyStripeSubscriptionId: Db.users.thirdPartyStripeSubscriptionId,
 		})
@@ -412,25 +421,48 @@ async function getOrganizationDomainContext(
 	) {
 		throw new FatalError("Organization domain access was revoked");
 	}
-	return row;
+	const { metadata, ...context } = row;
+	return {
+		...context,
+		revision: domainState({ customDomain: row.customDomain, metadata })
+			.revision,
+	};
 }
 
-async function addOrganizationDomain(domain: string) {
+async function addOrganizationDomain(
+	domain: string,
+	id: string,
+	expected: DomainState,
+) {
 	"use step";
 
+	const organizationId = Organisation.OrganisationId.make(id);
+	const canAdd = () => canRegisterDomain(organizationId, expected, domain);
+	if (!(await canAdd())) throw new FatalError("Organization domain changed");
 	const response = await addDomain(domain);
 	if (response.error) {
+		if (response.error.status !== 409)
+			throw new FatalError(response.error.message);
 		const existing = await getDomainResponse(domain);
-		if (existing?.error) {
-			throw new FatalError(response.error.message ?? "Could not add domain");
+		if (existing.name !== domain || typeof existing.verified !== "boolean") {
+			throw new FatalError(response.error.message);
 		}
 	}
-	return checkDomainStatus(domain);
+	const status = await checkDomainStatus(domain, canAdd);
+	if (status.error) throw new Error(status.error);
+	return status;
 }
 
-async function removeOrganizationDomainFromVercel(domain: string) {
+async function removeOrganizationDomainFromVercel(
+	domain: string,
+	id: string,
+	expected: DomainState,
+) {
 	"use step";
 
+	if (!(await ownsDomain(Organisation.OrganisationId.make(id), expected))) {
+		throw new FatalError("Organization domain changed during removal");
+	}
 	const response = await fetch(
 		`https://api.vercel.com/v9/projects/${process.env.VERCEL_PROJECT_ID}/domains/${domain.toLowerCase()}?teamId=${process.env.VERCEL_TEAM_ID}`,
 		{
@@ -445,16 +477,27 @@ async function removeOrganizationDomainFromVercel(domain: string) {
 	}
 }
 
-async function verifyOrganizationDomainStatus(domain: string) {
+async function verifyOrganizationDomainStatus(
+	domain: string,
+	id: string,
+	expected: DomainState,
+) {
 	"use step";
 
-	return checkDomainStatus(domain);
+	const current = () =>
+		ownsDomain(Organisation.OrganisationId.make(id), expected);
+	if (!(await current()))
+		throw new FatalError("Organization domain changed before verification");
+	const status = await checkDomainStatus(domain, current);
+	if (status.error) throw new Error(status.error);
+	return status;
 }
 
 async function finishOrganizationDomain(
 	operationId: string,
 	payload: OrganizationOperationPayload,
 	result: { domain: string | null; verified: boolean },
+	expected: DomainState,
 ) {
 	"use step";
 	const organizationId = Organisation.OrganisationId.make(
@@ -462,41 +505,25 @@ async function finishOrganizationDomain(
 	);
 
 	await db().transaction(async (tx) => {
-		const [organization] = await tx
-			.select({ customDomain: Db.organizations.customDomain })
-			.from(Db.organizations)
-			.where(eq(Db.organizations.id, organizationId))
+		const [operation] = await tx
+			.select({ state: Db.agentApiOperations.state })
+			.from(Db.agentApiOperations)
+			.where(eq(Db.agentApiOperations.id, operationId))
 			.limit(1)
 			.for("update");
-		if (!organization) throw new FatalError("Organization not found");
-		if (result.domain) {
-			const [conflict] = await tx
-				.select({ id: Db.organizations.id })
-				.from(Db.organizations)
-				.where(
-					and(
-						eq(Db.organizations.customDomain, result.domain),
-						ne(Db.organizations.id, organizationId),
-					),
-				)
-				.limit(1);
-			if (conflict) throw new FatalError("Domain is already in use");
-		} else if (
-			payload.domain &&
-			organization.customDomain &&
-			organization.customDomain !== payload.domain
-		) {
-			throw new FatalError("Organization domain changed during removal");
-		}
+		if (operation?.state === "succeeded") return;
+		if (operation?.state !== "running" || !expected)
+			throw new FatalError("Organization domain operation changed");
+		const saved = await saveDomain(
+			tx,
+			organizationId,
+			expected,
+			result.domain,
+			result.verified,
+		);
+		if (!saved)
+			throw new FatalError("Organization domain changed during operation");
 		const now = new Date();
-		await tx
-			.update(Db.organizations)
-			.set({
-				customDomain: result.domain,
-				domainVerified: result.verified ? now : null,
-				updatedAt: now,
-			})
-			.where(eq(Db.organizations.id, organizationId));
 		await tx
 			.update(Db.agentApiOperations)
 			.set({
@@ -517,41 +544,87 @@ async function updateOrganizationDomain(
 		| "verify_organization_domain",
 	payload: OrganizationOperationPayload,
 ) {
+	const expected = payload.expectedDomain;
+	if (
+		!expected ||
+		expected.host === undefined ||
+		expected.revision === undefined
+	) {
+		throw new FatalError(
+			"Missing queued domain snapshot. Confirm the current domain and submit a new request.",
+		);
+	}
 	const context = await getOrganizationDomainContext(operationId, payload);
+	if (
+		context.customDomain !== expected.host ||
+		context.revision !== expected.revision
+	) {
+		throw new FatalError(
+			"Organization domain changed since the request was queued",
+		);
+	}
 	if (kind === "set_organization_domain") {
 		if (!payload.domain) throw new FatalError("Organization domain is missing");
 		if (!isAiGenerationEnabledForUser(context)) {
 			throw new FatalError("Cap Pro is required for custom domains");
 		}
-		const status = await addOrganizationDomain(payload.domain);
-		await finishOrganizationDomain(operationId, payload, {
-			domain: payload.domain,
-			verified: status.verified,
-		});
+		const status = await addOrganizationDomain(
+			payload.domain,
+			payload.organizationId,
+			expected,
+		);
+		await finishOrganizationDomain(
+			operationId,
+			payload,
+			{
+				domain: payload.domain,
+				verified: status.verified,
+			},
+			expected,
+		);
 		return;
 	}
 	const domain = context.customDomain;
 	if (!domain) {
-		await finishOrganizationDomain(operationId, payload, {
-			domain: null,
-			verified: false,
-		});
+		await finishOrganizationDomain(
+			operationId,
+			payload,
+			{
+				domain: null,
+				verified: false,
+			},
+			expected,
+		);
 		return;
 	}
 	if (kind === "remove_organization_domain") {
-		await removeOrganizationDomainFromVercel(domain);
+		await removeOrganizationDomainFromVercel(
+			domain,
+			payload.organizationId,
+			expected,
+		);
 		await finishOrganizationDomain(
 			operationId,
 			{ ...payload, domain },
 			{ domain: null, verified: false },
+			expected,
 		);
 		return;
 	}
-	const status = await verifyOrganizationDomainStatus(domain);
-	await finishOrganizationDomain(operationId, payload, {
+	const status = await verifyOrganizationDomainStatus(
 		domain,
-		verified: status.verified,
-	});
+		payload.organizationId,
+		expected,
+	);
+	await finishOrganizationDomain(
+		operationId,
+		payload,
+		{
+			domain,
+			verified: status.verified,
+		},
+		expected,
+	);
 }
 
 async function failOperation(operationId: string, error: unknown) {
@@ -569,7 +642,12 @@ async function failOperation(operationId: string, error: unknown) {
 			updatedAt: now,
 			completedAt: now,
 		})
-		.where(eq(Db.agentApiOperations.id, operationId));
+		.where(
+			and(
+				eq(Db.agentApiOperations.id, operationId),
+				ne(Db.agentApiOperations.state, "succeeded"),
+			),
+		);
 }
 
 export async function agentCapOperationWorkflow(input: {

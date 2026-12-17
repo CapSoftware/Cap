@@ -61,6 +61,7 @@ import {
 } from "@/app/s/[videoId]/_components/upload-progress";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
+import { useLiquidGlass } from "@/components/app-ui/use-liquid-glass";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
 	formatDuration,
@@ -164,7 +165,7 @@ export interface CapCardProps extends PropsWithChildren {
 	};
 	analytics: number;
 	isLoadingAnalytics: boolean;
-	onDelete?: () => Promise<unknown> | void;
+	onDelete?: (() => Promise<unknown>) | (() => void);
 	userId?: string;
 	sharedCapCard?: boolean;
 	isSelected?: boolean;
@@ -218,6 +219,34 @@ export const CapCard = ({
 
 	const [isSharingDialogOpen, setIsSharingDialogOpen] = useState(false);
 	const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
+	const [showLens, setShowLens] = useState(false);
+	const lensTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
+	const prefetchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
+	useEffect(
+		() => () => {
+			clearTimeout(lensTimer.current);
+			clearTimeout(prefetchTimer.current);
+		},
+		[],
+	);
+	const revealLens = () => {
+		clearTimeout(lensTimer.current);
+		setShowLens(true);
+	};
+	const hideLens = (card: HTMLElement) => {
+		clearTimeout(lensTimer.current);
+		lensTimer.current = setTimeout(() => {
+			if (
+				!card.matches(":hover") &&
+				!card.querySelector(".dashboard-card-actions:focus-within")
+			)
+				setShowLens(false);
+		}, 165);
+	};
 	const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 	const [passwordProtected, setPasswordProtected] = useState(
 		cap.hasPassword || false,
@@ -424,6 +453,7 @@ export const CapCard = ({
 		router.push(`/s/${cap.id}/edit`);
 	};
 
+	const inSharedLibrary = moveLocation && moveLocation.type !== "personal";
 	const menuGroups: { id: string; items: ReactNode[] }[] = [];
 	const addGroup = (
 		id: string,
@@ -473,6 +503,18 @@ export const CapCard = ({
 			<Icon icon={LinkIcon} size={14} className={iconClass} />
 			Copy link
 		</DropdownMenuItem>,
+		isOwner && (
+			<DropdownMenuItem
+				key="manage-sharing"
+				onClick={(event) => {
+					event.stopPropagation();
+					setIsSharingDialogOpen(true);
+				}}
+			>
+				<Icon icon={Share} size={14} className={iconClass} />
+				Manage sharing
+			</DropdownMenuItem>
+		),
 		<DropdownMenuItem
 			key="download"
 			onClick={(e) => {
@@ -638,7 +680,7 @@ export const CapCard = ({
 				}}
 			>
 				<Icon icon={Trash2} size={14} />
-				Delete
+				{inSharedLibrary ? "Delete everywhere" : "Delete"}
 			</DropdownMenuItem>
 		),
 	]);
@@ -759,9 +801,12 @@ export const CapCard = ({
 				aria-label={cap.name}
 				draggable={dragEnabled}
 				onDragStart={handleDragStart}
+				onPointerEnter={() => clearTimeout(lensTimer.current)}
+				onPointerLeave={(event) => hideLens(event.currentTarget)}
+				onPointerCancel={() => setShowLens(false)}
 				onDragEnd={handleDragEnd}
 				className={clsx(
-					"flex relative flex-col w-full h-full min-w-0 rounded-xl cursor-default group z-10",
+					"dashboard-cap-card flex relative flex-col w-full h-full min-w-0 rounded-xl cursor-default group z-10",
 					isDragging && "opacity-50",
 					dragEnabled && "cursor-grab active:cursor-grabbing",
 				)}
@@ -777,6 +822,18 @@ export const CapCard = ({
 				)}
 
 				<div
+					data-thumbnail-hover=""
+					onPointerEnter={(event) => {
+						if (event.pointerType !== "mouse" || anyCapSelected) return;
+						const thumbnail = event.currentTarget;
+						clearTimeout(prefetchTimer.current);
+						prefetchTimer.current = setTimeout(() => {
+							if (thumbnail.querySelector(":scope > a:hover"))
+								router.prefetch(href ?? `/s/${cap.id}`);
+						}, 150);
+					}}
+					onPointerLeave={() => clearTimeout(prefetchTimer.current)}
+					onPointerCancel={() => clearTimeout(prefetchTimer.current)}
 					className={clsx(
 						"overflow-hidden relative w-full rounded-xl aspect-video bg-app-sunken transition-[box-shadow] duration-200 ease-app",
 						"has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-app-accent has-[>a:focus-visible]:ring-offset-2 has-[>a:focus-visible]:ring-offset-app-surface",
@@ -784,7 +841,7 @@ export const CapCard = ({
 							? "ring-2 ring-app-accent ring-offset-2 ring-offset-app-surface"
 							: anyCapSelected
 								? "ring-1 ring-app-line group-hover:ring-2 group-hover:ring-blue-8"
-								: "ring-1 ring-app-line group-hover:shadow-app-md",
+								: "ring-1 ring-app-line group-hover:ring-app-line-strong group-hover:shadow-app-md",
 					)}
 				>
 					<Link
@@ -799,7 +856,6 @@ export const CapCard = ({
 						}}
 						href={href ?? `/s/${cap.id}`}
 						prefetch={false}
-						onPointerEnter={() => router.prefetch(href ?? `/s/${cap.id}`)}
 						onFocus={() => router.prefetch(href ?? `/s/${cap.id}`)}
 					>
 						{linkDescription && (
@@ -913,14 +969,14 @@ export const CapCard = ({
 							}
 							imageClass={clsx(
 								anyCapSelected && !isSelected && "opacity-60",
-								"transition-[opacity,transform] duration-300 ease-out group-hover:scale-[1.015] motion-reduce:transition-none motion-reduce:group-hover:scale-100",
+								"transition-opacity duration-150 motion-reduce:transition-none",
 							)}
 							containerClass="absolute inset-0"
 							videoId={cap.id}
 							alt=""
 							imageStatus={imageStatus}
 							setImageStatus={setImageStatus}
-							showPreview={cap.isScreenshot !== true}
+							showPreview={!anyCapSelected && cap.isScreenshot !== true}
 							isScreenshot={cap.isScreenshot === true}
 							hasActiveUpload={hasVisibleUploadProgress && !uploadFailed}
 							showUploadSpinner={false}
@@ -930,22 +986,11 @@ export const CapCard = ({
 									: undefined
 							}
 						/>
-						<div
-							aria-hidden
-							className={clsx(
-								"absolute inset-x-0 top-0 z-[11] h-16 bg-gradient-to-b to-transparent transition-opacity duration-200 pointer-events-none from-black/30",
-								anyCapSelected
-									? "opacity-0"
-									: isDropdownOpen
-										? "opacity-100"
-										: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
-							)}
-						/>
 						{cap.isScreenshot === true && !hasVisibleUploadProgress && (
 							<span
 								aria-hidden
 								title="Screenshot"
-								className="flex absolute bottom-3 left-3 z-30 justify-center items-center text-white rounded-full backdrop-blur-sm size-6 bg-black/60"
+								className="flex absolute bottom-2 left-2 z-30 justify-center items-center rounded-full size-6 cap-media-badge"
 							>
 								<Icon icon={ImageIcon} size={14} />
 							</span>
@@ -953,7 +998,7 @@ export const CapCard = ({
 						{effectivePasswordProtected && (
 							<div
 								aria-hidden
-								className="flex absolute right-2.5 bottom-2.5 z-10 justify-center items-center text-white rounded-full backdrop-blur-sm size-6 bg-black/60"
+								className="flex absolute right-2 bottom-2 z-10 justify-center items-center rounded-full size-6 cap-media-badge"
 								title={
 									cap.hasInheritedPassword
 										? "Password required by space"
@@ -997,107 +1042,121 @@ export const CapCard = ({
 							)}
 						</div>
 					)}
-				</div>
 
-				{!sharedCapCard && onSelectToggle && (
-					<button
-						type="button"
-						aria-pressed={isSelected}
-						aria-label={`Select ${cap.name}`}
-						data-cap-select={cap.id}
-						title="Shift-click to select a range"
-						className={clsx(
-							"group/select flex absolute top-[5px] left-[5px] z-[49] justify-center items-center rounded-lg transition-opacity duration-150 size-8 focus-visible:outline-none [&:focus-visible>span]:outline [&:focus-visible>span]:outline-2 [&:focus-visible>span]:outline-offset-2 [&:focus-visible>span]:outline-app-accent [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:top-px [@media(pointer:coarse)]:left-px",
-							isSelected || anyCapSelected || isDropdownOpen
-								? "opacity-100"
-								: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-none",
-						)}
-						onClick={(e) => {
-							e.stopPropagation();
-							handleSelectClick(e);
-						}}
-					>
-						<span
+					{!sharedCapCard && onSelectToggle && (
+						<button
+							type="button"
+							aria-pressed={isSelected}
+							aria-label={`Select ${cap.name}`}
+							data-cap-select={cap.id}
+							title="Shift-click to select a range"
 							className={clsx(
-								"flex justify-center items-center rounded-md border transition-[background-color,border-color] duration-150 size-[22px]",
-								isSelected
-									? "bg-app-accent-fill border-app-accent-fill"
-									: "backdrop-blur-sm bg-black/30 border-white/70 group-hover/select:border-white",
+								"group/select flex absolute top-[5px] left-[5px] z-[49] justify-center items-center rounded-lg transition-opacity duration-150 motion-reduce:transition-none size-8 focus-visible:outline-none [&:focus-visible>span]:outline [&:focus-visible>span]:outline-2 [&:focus-visible>span]:outline-offset-2 [&:focus-visible>span]:outline-app-accent [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:top-px [@media(pointer:coarse)]:left-px",
+								isSelected || anyCapSelected || isDropdownOpen
+									? "opacity-100"
+									: "opacity-0 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-none",
 							)}
-						>
-							<Icon
-								icon={Check}
-								size={14}
-								className={clsx(
-									"text-white transition-opacity duration-150",
-									isSelected ? "opacity-100" : "opacity-0",
-								)}
-							/>
-						</span>
-					</button>
-				)}
-
-				<div
-					inert={anyCapSelected || undefined}
-					className={clsx(
-						"flex absolute top-2.5 right-2.5 z-[51] flex-row gap-1.5 transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
-						anyCapSelected
-							? "invisible opacity-0 pointer-events-none"
-							: isDropdownOpen
-								? "opacity-100"
-								: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
-					)}
-				>
-					<button
-						type="button"
-						onClick={(e) => {
-							e.stopPropagation();
-							copyLinkHandler();
-						}}
-						className="hit inline-flex gap-1.5 justify-center items-center px-2.5 h-8 font-medium rounded-lg transition-shadow duration-150 min-w-[96px] text-ui bg-app-raised text-fg-1 shadow-app-sm hover:shadow-app-md focus-ring [@media(hover:none)]:hidden"
-					>
-						{copyPressed ? (
-							<Icon icon={Check} size={14} className="text-green-11" />
-						) : (
-							<Icon icon={LinkIcon} size={14} className="text-fg-3" />
-						)}
-						{copyPressed ? "Copied" : "Copy link"}
-					</button>
-					{isOwner && (
-						<CapCardButton
-							tooltipContent="Share"
 							onClick={(e) => {
 								e.stopPropagation();
-								setIsSharingDialogOpen(true);
+								handleSelectClick(e);
 							}}
-							className="hit [@media(hover:none)]:hidden"
-							icon={<Icon icon={Share} size={16} />}
-						/>
+						>
+							<span
+								className={clsx(
+									"flex justify-center items-center rounded-md border transition-[background-color,border-color] duration-150 size-[22px]",
+									isSelected
+										? "bg-app-accent-fill border-app-accent-fill"
+										: "bg-[#081629]/60 border-white/60 group-hover/select:border-white/90",
+								)}
+							>
+								<Icon
+									icon={Check}
+									size={14}
+									className={clsx(
+										"text-white transition-opacity duration-150",
+										isSelected ? "opacity-100" : "opacity-0",
+									)}
+								/>
+							</span>
+						</button>
 					)}
 
-					<DropdownMenu modal={false} onOpenChange={setIsDropdownOpen}>
-						<DropdownMenuTrigger asChild suppressHydrationWarning>
+					<fieldset
+						aria-label="Cap actions"
+						inert={anyCapSelected || undefined}
+						data-open={isDropdownOpen || undefined}
+						data-glass-host=""
+						onPointerEnter={(event) => {
+							if (event.pointerType === "mouse" && !anyCapSelected)
+								revealLens();
+						}}
+						onFocus={(event) => {
+							if (event.target.matches(":focus-visible")) revealLens();
+						}}
+						onBlur={(event) => {
+							if (!event.currentTarget.contains(event.relatedTarget)) {
+								const card = event.currentTarget.closest<HTMLElement>(
+									".dashboard-cap-card",
+								);
+								if (card) hideLens(card);
+							}
+						}}
+						className={clsx(
+							"[@media(prefers-reduced-transparency:reduce)_and_(hover:hover)_and_(pointer:fine)]:!bg-[#1b2029] [@media(prefers-reduced-transparency:reduce)]:!backdrop-filter-none",
+							"dashboard-card-actions flex absolute m-0 min-w-0 border-0 top-2 right-2 z-[51] flex-row gap-1.5 transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
+							anyCapSelected
+								? "invisible opacity-0 pointer-events-none"
+								: isDropdownOpen
+									? "opacity-100"
+									: "opacity-0 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+						)}
+					>
+						{(showLens || isDropdownOpen) && !anyCapSelected && <ActionLens />}
+						<CapCardButton
+							tooltipContent={copyPressed ? "Copied" : "Copy link"}
+							onClick={(e) => {
+								e.stopPropagation();
+								copyLinkHandler();
+							}}
+							className="hit [@media(hover:none)]:hidden"
+							icon={<Icon icon={copyPressed ? Check : LinkIcon} size={16} />}
+						/>
+						{isOwner && (
 							<CapCardButton
-								tooltipContent="More options"
-								className="hit"
-								icon={<Icon icon={Ellipsis} size={16} />}
+								tooltipContent="Share"
+								onClick={(e) => {
+									e.stopPropagation();
+									setIsSharingDialogOpen(true);
+								}}
+								className="hit [@media(hover:none)]:hidden"
+								icon={<Icon icon={Share} size={16} />}
 							/>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent
-							align="end"
-							sideOffset={5}
-							collisionPadding={{ top: 72, bottom: 88, left: 16, right: 16 }}
-							className="min-w-48 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto custom-scroll"
-							suppressHydrationWarning
-						>
-							{menuGroups.map((group, index) => (
-								<Fragment key={group.id}>
-									{index > 0 && <DropdownMenuSeparator />}
-									{group.items}
-								</Fragment>
-							))}
-						</DropdownMenuContent>
-					</DropdownMenu>
+						)}
+
+						<DropdownMenu modal={false} onOpenChange={setIsDropdownOpen}>
+							<DropdownMenuTrigger asChild suppressHydrationWarning>
+								<CapCardButton
+									tooltipContent="More options"
+									className="hit"
+									icon={<Icon icon={Ellipsis} size={16} />}
+								/>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent
+								align="end"
+								sideOffset={5}
+								collisionPadding={{ top: 72, bottom: 88, left: 16, right: 16 }}
+								className="min-w-48 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto custom-scroll"
+								suppressHydrationWarning
+							>
+								{menuGroups.map((group, index) => (
+									<Fragment key={group.id}>
+										{index > 0 && <DropdownMenuSeparator />}
+										{group.items}
+									</Fragment>
+								))}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					</fieldset>
 				</div>
 
 				<div
@@ -1132,3 +1191,31 @@ export const CapCard = ({
 		</>
 	);
 };
+
+const actionOptics = {
+	tintColor: "#081629",
+	shadow: 0.43,
+	mirror: 0.62,
+	bevel: 0.61,
+	rim: 1.18,
+	reflection: 0.62,
+	inner: 0.44,
+	bendDepth: 0.82,
+	bendCurve: 2.35,
+};
+
+function ActionLens() {
+	const glass = useLiquidGlass();
+	if (!glass || !window.matchMedia("(hover:hover) and (pointer:fine)").matches)
+		return null;
+	return (
+		<glass.GlassLayer
+			backdrop="[data-thumbnail-hover]"
+			except=".dashboard-card-actions"
+			tint={0.69}
+			blur={2}
+			pull={false}
+			optics={actionOptics}
+		/>
+	);
+}

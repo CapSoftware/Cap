@@ -7,6 +7,8 @@ import AdminNavItems from "@/app/(org)/dashboard/_components/Navbar/Items";
 
 const mocks = vi.hoisted(() => ({
 	push: vi.fn(),
+	pathname: "/dashboard/caps",
+	collapsed: false,
 	updateActiveOrganization: vi.fn(async (_organizationId: string) => {}),
 	organizations: [] as Array<{ id: string; name: string }>,
 }));
@@ -21,7 +23,7 @@ vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Popover")),
 }));
 vi.mock("next/navigation", () => ({
-	usePathname: () => "/dashboard/caps",
+	usePathname: () => mocks.pathname,
 	useRouter: () => ({ push: mocks.push }),
 }));
 vi.mock("@/components/forms/NewOrganization", () => ({
@@ -38,7 +40,7 @@ vi.mock("@/app/(org)/dashboard/_components/AnimatedIcons", () => ({
 	CapIcon: () => null,
 	ChartLineIcon: () => null,
 	CodeIcon: () => null,
-	CogIcon: () => null,
+	SettingsGearIcon: () => null,
 	ImportIcon: () => null,
 	RecordIcon: () => null,
 }));
@@ -58,11 +60,13 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 				customDomain: null,
 				domainVerified: null,
 			},
-			members: [{ userId: "user", role: "owner" }],
+			members: [
+				{ id: `member-${organization.id}`, userId: "user", role: "owner" },
+			],
 		}));
 		return {
 			user: { id: "user", email: "user@example.com" },
-			sidebarCollapsed: false,
+			sidebarCollapsed: mocks.collapsed,
 			userCapsCount: 1,
 			organizationData,
 			activeOrganization: organizationData[0],
@@ -81,6 +85,8 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+	mocks.pathname = "/dashboard/caps";
+	mocks.collapsed = false;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -177,6 +183,30 @@ describe("organization switcher", () => {
 		},
 	);
 
+	it("keeps the filtered list available to retry a failed switch", async () => {
+		mocks.organizations = [
+			{ id: "org-1", name: "Acme" },
+			{ id: "org-2", name: "Globex" },
+		];
+		mocks.updateActiveOrganization.mockRejectedValueOnce(new Error("Offline"));
+		await openSwitcher();
+		await type("glob");
+		const row = visibleItems()[0];
+		if (!row) throw new Error("Organization row not found");
+		await act(async () => row.click());
+
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+			"Couldn't switch to Globex",
+		);
+		expect(input().value).toBe("glob");
+		expect(mocks.push).not.toHaveBeenCalled();
+
+		await act(async () => row.click());
+		expect(mocks.updateActiveOrganization).toHaveBeenCalledTimes(2);
+		expect(mocks.push).toHaveBeenCalledWith("/dashboard/caps");
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+	});
+
 	it("still filters organizations by name", async () => {
 		mocks.organizations = [
 			{ id: "org-1", name: "Acme" },
@@ -209,4 +239,45 @@ describe("organization switcher", () => {
 
 		expect(selectedItems()).toHaveLength(1);
 	});
+});
+
+describe("sidebar import navigation", () => {
+	it.each([
+		["/dashboard/caps", "/dashboard/import", false],
+		[
+			"/dashboard/spaces/space/folder/nested",
+			"/dashboard/import?folderId=nested&spaceId=space",
+			false,
+		],
+		["/dashboard/import", "/dashboard/import", true],
+		["/dashboard/import/file", "/dashboard/import", true],
+		["/dashboard/import/loom", "/dashboard/import", true],
+		["/dashboard/imported", "/dashboard/import", false],
+	] as const)(
+		"links to the import picker from %s",
+		async (pathname, href, active) => {
+			mocks.pathname = pathname;
+			mocks.collapsed = pathname === "/dashboard/import/file";
+			mocks.organizations = [];
+			const closeDrawer = vi.fn();
+			await act(async () => {
+				root.render(
+					createElement(AdminNavItems, { toggleMobileNav: closeDrawer }),
+				);
+			});
+			const links = container.querySelectorAll<HTMLAnchorElement>(
+				'nav[aria-label="Sidebar"] a[href^="/dashboard/import"]',
+			);
+			expect(links).toHaveLength(1);
+			const link = links.item(0);
+			expect(link.textContent).toBe("Import");
+			expect(link.getAttribute("href")).toBe(href);
+			expect(link.getAttribute("aria-current")).toBe(active ? "page" : null);
+			link.addEventListener("click", (event) => event.preventDefault(), {
+				once: true,
+			});
+			await act(async () => link.click());
+			expect(closeDrawer).toHaveBeenCalledTimes(1);
+		},
+	);
 });

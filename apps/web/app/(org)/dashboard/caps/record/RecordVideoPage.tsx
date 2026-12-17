@@ -1,103 +1,28 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import clsx from "clsx";
-import { ChevronDown, Download, MonitorIcon } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { AppButton } from "@/components/app-ui/button";
-import { Icon } from "@/components/app-ui/icon";
-import { ChromeRecorderButton } from "@/components/ChromeRecorderButton";
+import { useId, useState } from "react";
+import { RecorderActions } from "../../_components/recorder-actions";
 import { FREE_PLAN_MAX_RECORDING_MS } from "../components/web-recorder-dialog/web-recorder-constants";
-import { WebRecorderDialog } from "../components/web-recorder-dialog/web-recorder-dialog";
 
-export const RecordVideoPage = () => {
-	const checkingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	const openDesktop = useCallback(() => {
-		let handled = false;
-		const onChange = () => {
-			handled = true;
-			document.removeEventListener("visibilitychange", onChange);
-			window.removeEventListener("pagehide", onChange);
-			window.removeEventListener("blur", onChange);
-		};
-		document.addEventListener("visibilitychange", onChange, { once: true });
-		window.addEventListener("pagehide", onChange, { once: true });
-		window.addEventListener("blur", onChange, { once: true });
-
-		window.location.href = "cap-desktop://";
-
-		if (checkingRef.current) clearTimeout(checkingRef.current);
-		checkingRef.current = setTimeout(() => {
-			if (!handled && document.visibilityState === "visible") {
-				document.removeEventListener("visibilitychange", onChange);
-				window.removeEventListener("pagehide", onChange);
-				window.removeEventListener("blur", onChange);
-				window.location.assign("/download");
-			}
-		}, 1500);
-	}, []);
-
-	// Desktop app and extension can't run on phones and tablets. Start with
-	// them shown so desktop never flashes without them.
-	const [coarsePointer, setCoarsePointer] = useState(false);
-	useEffect(() => {
-		const query = window.matchMedia("(pointer: coarse)");
-		const update = () => setCoarsePointer(query.matches);
-		update();
-		query.addEventListener("change", update);
-		return () => query.removeEventListener("change", update);
-	}, []);
-
-	return (
-		<div
-			className="flex flex-col flex-1 items-center w-full"
-			style={{ scrollbarGutter: "stable" }}
-		>
-			<div className="px-5 pt-12 pb-10 w-full text-center sm:pt-20">
-				<div className="mx-auto w-full max-w-[560px] min-w-0">
-					<p className="mx-auto max-w-md text-body text-fg-2">
-						Record your screen, camera or both. Your link is ready when you
-						stop.
-					</p>
-					<div className="flex flex-col gap-2 items-stretch mt-5 w-full sm:flex-row sm:flex-wrap sm:justify-center sm:items-center">
-						<WebRecorderDialog
-							trigger={
-								<AppButton
-									variant="primary"
-									className="w-full h-10 sm:w-auto sm:h-8"
-								>
-									<Icon icon={MonitorIcon} size={16} />
-									Record in browser
-								</AppButton>
-							}
-						/>
-						{!coarsePointer && (
-							<>
-								<Button
-									onClick={openDesktop}
-									variant="gray"
-									size="md"
-									className="w-full sm:w-auto"
-								>
-									<Icon icon={Download} size={16} className="text-fg-3" />
-									Open Cap Desktop
-								</Button>
-								<ChromeRecorderButton
-									size="md"
-									variant="gray"
-									className="w-full sm:w-auto"
-								/>
-							</>
-						)}
-					</div>
-					<FaqAccordion />
-				</div>
+export const RecordVideoPage = () => (
+	<div
+		className="flex flex-col flex-1 items-center w-full"
+		style={{ scrollbarGutter: "stable" }}
+	>
+		<div className="px-5 pt-12 pb-10 w-full text-center sm:pt-20">
+			<div className="mx-auto w-full max-w-[560px] min-w-0">
+				<p className="mx-auto max-w-md text-body text-fg-2">
+					Record your screen, camera or both. Your link is ready when you stop.
+				</p>
+				<RecorderActions />
+				<FaqAccordion />
 			</div>
 		</div>
-	);
-};
+	</div>
+);
 
 const FaqAccordion = () => {
 	const freeMinutes = Math.floor(FREE_PLAN_MAX_RECORDING_MS / 60000);

@@ -35,10 +35,10 @@ import {
 	CapIcon,
 	ChartLineIcon,
 	CodeIcon,
-	CogIcon,
 	ImportIcon,
+	SettingsGearIcon,
 } from "../AnimatedIcons";
-import type { CogIconHandle } from "../AnimatedIcons/Cog";
+import type { NavIconHandle } from "../AnimatedIcons/use-nav-icon";
 import { InviteCard } from "./InviteCard";
 import { NavPendingMark } from "./NavPendingMark";
 import { NewCapMenu } from "./NewCapMenu";
@@ -68,12 +68,22 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 		buildEnv.NEXT_PUBLIC_IS_CAP &&
 		user.email.toLowerCase() === MESSENGER_ADMIN_EMAIL;
 
+	const importHref = loomImportPageHref(
+		loomImportDestinationFromPathname(pathname),
+	);
 	const manageNavigation = [
 		{
 			name: "My Caps",
 			href: `/dashboard/caps`,
 			extraText: userCapsCount,
 			icon: <CapIcon />,
+			subNav: [],
+		},
+		{
+			name: "Import",
+			href: importHref,
+			matchChildren: true,
+			icon: <ImportIcon />,
 			subNav: [],
 		},
 		{
@@ -88,7 +98,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 			href: `/dashboard/settings/organization`,
 			adminOnly: true,
 			matchChildren: true,
-			icon: <CogIcon />,
+			icon: <SettingsGearIcon />,
 			subNav: [],
 		},
 		...(showDeveloperDashboard
@@ -109,7 +119,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 					{
 						name: "Migration Queue",
 						href: "/dashboard/admin/loom-migrations",
-						icon: <ImportIcon />,
+						icon: <ImportIcon variant="queue" />,
 						subNav: [],
 					},
 				]
@@ -247,9 +257,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 					</Popover>
 					<NewCapMenu
 						collapsed={sidebarCollapsed}
-						importHref={loomImportPageHref(
-							loomImportDestinationFromPathname(pathname),
-						)}
+						importHref={importHref}
 						onNavigate={toggleMobileNav}
 					/>
 				</div>
@@ -352,7 +360,7 @@ const NavItem = ({
 	name: string;
 	href: string;
 	icon: React.ReactElement<{
-		ref: RefObject<CogIconHandle | null>;
+		ref: RefObject<NavIconHandle | null>;
 		className: string;
 		size: number;
 	}>;
@@ -364,7 +372,7 @@ const NavItem = ({
 	/** Marks a link that leaves for the separate console. */
 	opensConsole?: boolean;
 }) => {
-	const iconRef = useRef<CogIconHandle>(null);
+	const iconRef = useRef<NavIconHandle>(null);
 	const active = isPathActive(href, matchChildren);
 	const showCount =
 		extraText !== null && extraText !== undefined && !sidebarCollapsed;
@@ -388,15 +396,15 @@ const NavItem = ({
 						? "justify-center size-8"
 						: "gap-2.5 px-2 w-full h-8",
 					active
-						? "font-medium text-fg-1"
+						? "font-medium dashboard-nav-current"
 						: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
 				)}
 			>
 				<span className="flex justify-center items-center size-5 shrink-0">
 					{cloneElement(icon, {
 						ref: iconRef,
-						className: active ? "text-fg-1" : "text-fg-3",
-						size: sidebarCollapsed ? 17 : 15,
+						className: active ? "text-current" : "text-fg-3",
+						size: 18,
 					})}
 				</span>
 				<span className={sidebarCollapsed ? "sr-only" : "truncate"}>
@@ -406,7 +414,12 @@ const NavItem = ({
 					spinner={!sidebarCollapsed}
 					trailing={
 						showCount ? (
-							<span className="font-normal tabular-nums text-caption text-fg-3">
+							<span
+								className={clsx(
+									"font-normal tabular-nums text-caption",
+									!active && "text-fg-3",
+								)}
+							>
 								{extraText.toLocaleString("en-US")}
 							</span>
 						) : opensConsole && !sidebarCollapsed ? (

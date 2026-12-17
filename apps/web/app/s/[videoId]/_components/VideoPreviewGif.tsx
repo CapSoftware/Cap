@@ -3,7 +3,7 @@
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface VideoPreviewGifProps {
 	videoId: Video.VideoId;
@@ -28,13 +28,14 @@ export function VideoPreviewGif({
 	hoverOnly = false,
 	className,
 }: VideoPreviewGifProps) {
-	if (!preload && !visible) return null;
+	if (!hoverOnly && !preload && !visible) return null;
 
 	return (
 		<PreviewGifImage
 			key={videoId}
 			videoId={videoId}
 			visible={visible}
+			preload={preload}
 			hoverOnly={hoverOnly}
 			className={className}
 		/>
@@ -43,6 +44,7 @@ export function VideoPreviewGif({
 
 function PreviewGifImage({
 	videoId,
+	preload,
 	visible,
 	hoverOnly,
 	className,
@@ -51,10 +53,17 @@ function PreviewGifImage({
 		"loading",
 	);
 
-	if (status === "error") return null;
+	const retiring = !visible && !preload;
+	useEffect(() => {
+		if (!retiring || status !== "loaded") return;
+		const timer = setTimeout(() => setStatus("loading"), 150);
+		return () => clearTimeout(timer);
+	}, [retiring, status]);
+	if (status === "error" || (retiring && status !== "loaded")) return null;
 
 	return (
 		<Image
+			data-slot="media-player-preview"
 			src={getPreviewGifSrc(videoId)}
 			alt=""
 			aria-hidden="true"
@@ -65,13 +74,13 @@ function PreviewGifImage({
 			fetchPriority={hoverOnly ? "low" : "high"}
 			draggable={false}
 			className={clsx(
-				"object-contain absolute inset-0 z-[5] w-full h-full pointer-events-none",
+				"object-contain absolute inset-0 z-[5] w-full h-full rounded-[inherit] [[data-state=fullscreen]_&]:rounded-none pointer-events-none",
 				hoverOnly
 					? clsx(
-							"opacity-0 transition-opacity duration-150 ease-snap",
+							"opacity-0 transition-opacity duration-150 ease-snap motion-reduce:transition-none",
 							visible &&
 								status === "loaded" &&
-								"[@media(hover:hover)]:[[data-slot=media-player]:hover_&]:opacity-60",
+								"[@media(hover:hover)_and_(prefers-reduced-motion:no-preference)]:[&:has(~video:hover)]:opacity-60",
 						)
 					: clsx(
 							"transition-opacity duration-200",
@@ -94,6 +103,7 @@ export function VideoPoster({
 }) {
 	return (
 		<Image
+			data-slot="media-player-poster"
 			src={src}
 			alt=""
 			aria-hidden="true"
@@ -104,7 +114,7 @@ export function VideoPoster({
 			fetchPriority="high"
 			draggable={false}
 			className={clsx(
-				"object-contain absolute inset-0 z-[5] w-full h-full bg-black pointer-events-none transition-opacity duration-200",
+				"object-contain absolute inset-0 z-[5] w-full h-full rounded-[inherit] [[data-state=fullscreen]_&]:rounded-none bg-black pointer-events-none transition-opacity duration-200 motion-reduce:transition-none",
 				visible ? "opacity-100" : "opacity-0",
 			)}
 		/>
