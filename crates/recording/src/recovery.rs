@@ -5040,7 +5040,7 @@ fn reject_recovery_link(metadata: &std::fs::Metadata) -> Result<(), RecoveryErro
 /// every time: https://github.com/CapSoftware/Cap/issues/2386. Cap never
 /// writes `._` names, so these entries are filesystem bookkeeping, not
 /// recording data.
-pub(crate) fn is_apple_double(name: &std::ffi::OsStr) -> bool {
+pub fn is_apple_double(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b"._")
 }
 
