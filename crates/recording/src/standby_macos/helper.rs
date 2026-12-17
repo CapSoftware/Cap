@@ -30,7 +30,8 @@ fn say(out: &Out, message: &HelperMessage) -> bool {
     write_message(&mut *out, message).is_ok() && out.flush().is_ok()
 }
 
-fn timestamp_ns(sample: &cm::SampleBuf) -> Option<u64> {
+/// A frame's time on the host clock, in nanoseconds.
+pub(crate) fn timestamp_ns(sample: &cm::SampleBuf) -> Option<u64> {
     let pts = sample.pts();
     if pts.scale <= 0 || pts.value < 0 {
         return None;

@@ -608,105 +608,80 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
         debug!("SCK content filter: {:?}", content_filter);
 
+        let settings = stream_settings(
+            &self.config,
+            &self.video_info,
+            self.system_audio,
+            captures_window,
+            self.config.crop_bounds,
+        );
         cap_fail::fail_err!(
             "macos::ScreenCaptureActor::new",
             ns::Error::with_domain(ns::ErrorDomain::os_status(), 69420, None)
         );
 
         let video_frame_counter: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
-        let (stall_health_tx, stall_health_rx) =
-            tokio::sync::mpsc::channel::<output_pipeline::PipelineHealthEvent>(32);
 
-        let helpers = if self.protected {
-            self.start_helpers(
-                &video_tx,
-                &video_frame_counter,
-                &drop_counter,
-                &stall_health_tx,
-            )
-            .await
-        } else {
-            None
-        };
-        // With helpers this process keeps only a token stream, for system
-        // audio and for the target's health. Its video frames go nowhere.
-        let (stream_config, stream_info) = if helpers.is_some() {
-            token_stream(&self.config, &self.video_info)
-        } else {
-            (self.config.clone(), self.video_info)
-        };
-        let (stream_video_tx, stream_frame_counter, stream_drop_counter) = if helpers.is_some() {
-            (
-                flume::bounded(1).0,
-                Arc::new(AtomicU32::new(0)),
-                Arc::new(AtomicU64::new(0)),
-            )
-        } else {
-            (
-                video_tx.clone(),
-                video_frame_counter.clone(),
-                drop_counter.clone(),
-            )
-        };
-
-        let settings = stream_settings(
-            &stream_config,
-            &stream_info,
-            self.system_audio,
-            captures_window,
-            stream_config.crop_bounds,
-        );
-
-        let expected_width = stream_info.width as usize;
-        let expected_height = stream_info.height as usize;
+        let expected_width = self.video_info.width as usize;
+        let expected_height = self.video_info.height as usize;
         let frame_scaler: Arc<Mutex<Option<FrameScaler>>> = Arc::new(Mutex::new(None));
         let scaling_logged = Arc::new(AtomicBool::new(false));
         let scaled_frame_count = Arc::new(AtomicU64::new(0));
 
+        let (stall_health_tx, stall_health_rx) =
+            tokio::sync::mpsc::channel::<output_pipeline::PipelineHealthEvent>(32);
         let frame_accounting = Arc::new(ScreenFrameAccounting::with_capture_buffers(
             settings.queue_depth().max(0) as u64,
         ));
-        let stream_accounting = if helpers.is_some() {
-            Arc::new(ScreenFrameAccounting::with_capture_buffers(
-                settings.queue_depth().max(0) as u64,
-            ))
+        // A protected take starts on this stream, as an unprotected take does,
+        // and the capture helpers take the video over once it records.
+        let protected = if self.protected {
+            self.helper_plan(
+                &video_tx,
+                &video_frame_counter,
+                &drop_counter,
+                &stall_health_tx,
+                captures_window,
+            )
         } else {
-            frame_accounting.clone()
+            None
         };
+        let video_gate = protected.as_ref().map(|plan| plan.gate.clone());
 
         let rebuild_params = Arc::new(CapturerRebuildParams {
             display_id: self.config.display.clone(),
-            config: stream_config.clone(),
+            config: self.config.clone(),
             system_audio: self.system_audio,
             leave_out_hidden_sinks: self.leave_out_hidden_sinks,
             excluded_windows: self.excluded_windows.clone(),
             hide_desktop_icons: self.hide_desktop_icons,
-            video_info: stream_info,
-            video_tx: stream_video_tx.clone(),
+            video_info: self.video_info,
+            video_tx: video_tx.clone(),
             audio_tx: audio_tx.clone(),
             error_tx: error_tx.clone(),
-            video_frame_counter: stream_frame_counter.clone(),
-            drop_counter: stream_drop_counter.clone(),
+            video_frame_counter: video_frame_counter.clone(),
+            drop_counter: drop_counter.clone(),
             system_audio_frame_counter: system_audio_frame_counter.clone(),
             system_audio_drop_counter: system_audio_drop_counter.clone(),
             frame_scaler: frame_scaler.clone(),
             scaling_logged: scaling_logged.clone(),
             scaled_frame_count: scaled_frame_count.clone(),
             stall_health_tx: stall_health_tx.clone(),
-            frame_accounting: stream_accounting.clone(),
+            frame_accounting: frame_accounting.clone(),
+            video_gate: video_gate.clone(),
         });
 
         let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
             .with_screen_status_samples()
             .with_output_sample_buf_cb({
-                let video_frame_count = stream_frame_counter.clone();
-                let drop_counter = stream_drop_counter.clone();
+                let video_frame_count = video_frame_counter.clone();
+                let drop_counter = drop_counter.clone();
                 let sys_audio_drop_counter = system_audio_drop_counter.clone();
                 let sys_audio_frame_counter = system_audio_frame_counter.clone();
                 let stall_health_tx = stall_health_tx.clone();
-                let video_tx = stream_video_tx;
                 let mut loss =
-                    CaptureLossTracker::new(stream_config.fps, display, stream_accounting.clone());
+                    CaptureLossTracker::new(self.config.fps, display, frame_accounting.clone());
+                let video_gate = video_gate.clone();
                 move |frame| {
                     let sample_buffer = frame.sample_buf();
 
@@ -717,10 +692,10 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                     );
 
                     match &frame {
-                        scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                        scap_screencapturekit::Frame::ScreenStatus(frame) if !helpers_live(&video_gate) => {
                             loss.status(frame);
                         }
-                        scap_screencapturekit::Frame::Screen(frame) => {
+                        scap_screencapturekit::Frame::Screen(frame) if !helpers_live(&video_gate) => {
                             let receipt = loss.frame(frame, mach_timestamp);
                             let carry = receipt.loss;
                             let Some(image_buf) = frame.image_buf() else {
@@ -804,16 +779,20 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
                             video_frame_count.fetch_add(1, atomic::Ordering::Relaxed);
 
-                            match output_pipeline::send_with_stall_budget_flume(
+                            let Some(outcome) = send_screen_frame(
+                                video_gate.as_deref(),
+                                sample_buffer,
                                 &video_tx,
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
                                     timestamp,
                                     capture: Some(receipt),
                                 },
-                                "screen-video",
                                 &stall_health_tx,
-                            ) {
+                            ) else {
+                                return;
+                            };
+                            match outcome {
                                 output_pipeline::StallSendOutcome::Sent => {}
                                 output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
@@ -915,7 +894,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                 stall_health_rx: Some(stall_health_rx),
                 frame_accounting,
                 hidden_sink,
-                helpers,
+                protected,
             },
             audio_rx.map(|rx| {
                 SystemAudioSourceConfig(
@@ -932,7 +911,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
     }
 }
 
-/// The pipeline's own stream when capture helpers take the video: kept for
+/// This process's stream once the capture helpers have the video: kept for
 /// system audio and for the target's health, at a token size and rate.
 const TOKEN_STREAM_SIZE: u32 = 64;
 
@@ -950,6 +929,41 @@ fn token_stream(config: &Config, video_info: &VideoInfo) -> (Config, VideoInfo) 
             1,
         ),
     )
+}
+
+fn token_settings(params: &CapturerRebuildParams, captures_window: bool) -> arc::R<sc::StreamCfg> {
+    let (config, info) = token_stream(&params.config, &params.video_info);
+    stream_settings(&config, &info, params.system_audio, captures_window, None)
+}
+
+/// Whether the capture helpers have taken the video from this process's
+/// stream. Its video frames go nowhere after that.
+fn helpers_live(gate: &Option<Arc<crate::standby_macos::VideoGate>>) -> bool {
+    gate.as_ref().is_some_and(|gate| gate.helpers_live())
+}
+
+/// Sends a frame from this process's stream. In a protected take it passes
+/// the take's video gate; `None` means it was left out because the capture
+/// helpers have the video now, or it was not newer than the last frame.
+fn send_screen_frame(
+    gate: Option<&crate::standby_macos::VideoGate>,
+    sample: &cm::SampleBuf,
+    video_tx: &flume::Sender<VideoFrame>,
+    frame: VideoFrame,
+    stall_health_tx: &output_pipeline::HealthSender,
+) -> Option<output_pipeline::StallSendOutcome> {
+    let send = move || {
+        output_pipeline::send_with_stall_budget_flume(
+            video_tx,
+            frame,
+            "screen-video",
+            stall_health_tx,
+        )
+    };
+    match gate {
+        None => Some(send()),
+        Some(gate) => gate.in_process(crate::standby_macos::timestamp_ns(sample)?, send),
+    }
 }
 
 /// What a capture helper records: exactly what this process would.
@@ -1141,15 +1155,16 @@ impl HelperStreamErrors {
 }
 
 impl ScreenCaptureConfig<CMSampleBufferCapture> {
-    /// Starts the capture helpers for a protected recording. `None` keeps
-    /// capture in this process, with a warning, as it was before.
-    async fn start_helpers(
+    /// How a protected take's capture helpers start once it records. `None`
+    /// keeps capture in this process, with a warning, as it was before.
+    fn helper_plan(
         &self,
         video_tx: &flume::Sender<VideoFrame>,
         frames: &Arc<AtomicU32>,
         drops: &Arc<AtomicU64>,
         stall_health_tx: &output_pipeline::HealthSender,
-    ) -> Option<crate::standby_macos::HelperPair> {
+        captures_window: bool,
+    ) -> Option<HelperPlan> {
         let spec = match serde_json::to_string(&HelperSpec::new(self)) {
             Ok(spec) => spec,
             Err(error) => {
@@ -1189,30 +1204,43 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                 }
             }
         });
-        let started = Instant::now();
-        match tokio::task::spawn_blocking(move || {
-            crate::standby_macos::HelperPair::start(launch, deliver)
+        Some(HelperPlan {
+            launch,
+            deliver,
+            gate: Default::default(),
+            captures_window,
         })
-        .await
-        {
-            Ok(Ok(pair)) => {
-                info!(
-                    startup_ms = started.elapsed().as_millis() as u64,
-                    "Protected capture: video from capture helpers"
-                );
-                Some(pair)
-            }
-            Ok(Err(error)) => {
-                warn!(error = %format!("{error:#}"), "Protected capture: helpers unavailable; capturing in this process");
-                None
-            }
-            Err(error) => {
-                warn!(%error, "Protected capture: helper startup task failed; capturing in this process");
-                None
-            }
-        }
     }
 }
+
+/// A protected take's capture helpers, before they start.
+struct HelperPlan {
+    launch: crate::standby_macos::Launch,
+    deliver: crate::standby_macos::Deliver,
+    gate: Arc<crate::standby_macos::VideoGate>,
+    captures_window: bool,
+}
+
+/// The running helpers, kept apart from `VideoSource` because they start
+/// after the take does. Once closed, helpers that come up are stopped.
+#[derive(Default)]
+struct HelperSlot {
+    pair: Option<crate::standby_macos::HelperPair>,
+    closed: bool,
+}
+
+fn slot_closed(slot: &Mutex<HelperSlot>) -> bool {
+    slot.lock().map_or(true, |slot| slot.closed)
+}
+
+/// From the take's start, waits this long at most for the helpers to take
+/// over before this process's stream stays full-size for good. The first
+/// helper normally sends 0.2 to 0.4 s after the take starts.
+const HANDOVER_WAIT: Duration = Duration::from_secs(10);
+/// The first helper starts capture only after this process's stream has a
+/// frame: ScreenCaptureKit stalls a stream started within about 100 ms of
+/// another one of the app's (see `standby_macos::pair`).
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 
 // Public
 
@@ -1313,7 +1341,7 @@ pub struct VideoSourceConfig {
     stall_health_rx: Option<tokio::sync::mpsc::Receiver<output_pipeline::PipelineHealthEvent>>,
     frame_accounting: Arc<ScreenFrameAccounting>,
     hidden_sink: HiddenSinkExclusion,
-    helpers: Option<crate::standby_macos::HelperPair>,
+    protected: Option<HelperPlan>,
 }
 
 impl VideoSourceConfig {
@@ -1331,7 +1359,136 @@ pub struct VideoSource {
     _drop_guard: DropGuard,
     health_tx: output_pipeline::HealthSender,
     active_capturer: Arc<Mutex<Option<Capturer>>>,
-    helpers: Option<crate::standby_macos::HelperPair>,
+    protected: Option<Protected>,
+}
+
+/// A protected take's capture helpers: started once the take records,
+/// stopped before anything else at Stop.
+struct Protected {
+    plan: Option<HelperPlan>,
+    gate: Arc<crate::standby_macos::VideoGate>,
+    slot: Arc<Mutex<HelperSlot>>,
+    events: Option<
+        tokio::sync::oneshot::Sender<
+            tokio::sync::mpsc::UnboundedReceiver<crate::standby_macos::PairEvent>,
+        >,
+    >,
+    params: Arc<CapturerRebuildParams>,
+    /// Ends this process's window follow once the helpers have the video.
+    follow: CancellationToken,
+}
+
+impl Protected {
+    /// Starts the helpers next to the running take. The first helper starts
+    /// once this process's stream has a frame and takes over with its first
+    /// newer frame; then this stream drops to the token size it keeps for
+    /// system audio. A take whose helpers never come up stays on this stream.
+    fn start(&mut self, active_capturer: Arc<Mutex<Option<Capturer>>>, original: Capturer) {
+        let Some(HelperPlan {
+            launch,
+            deliver,
+            gate,
+            captures_window,
+        }) = self.plan.take()
+        else {
+            return;
+        };
+        let slot = self.slot.clone();
+        let events = self.events.take();
+        let params = self.params.clone();
+        let follow = self.follow.clone();
+        let start_ns = crate::standby_macos::host_now_ns();
+        tokio::spawn(
+            async move {
+                let started = Instant::now();
+                while gate.last().is_none() && started.elapsed() < FIRST_FRAME_WAIT {
+                    if slot_closed(&slot) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let pair = tokio::task::spawn_blocking({
+                    let gate = gate.clone();
+                    move || crate::standby_macos::HelperPair::start(launch, deliver, gate, start_ns)
+                })
+                .await;
+                let mut pair = match pair {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(error)) => {
+                        warn!(error = %format!("{error:#}"), "Protected capture: helpers unavailable; capturing in this process");
+                        return;
+                    }
+                    Err(error) => {
+                        warn!(%error, "Protected capture: helper startup task failed; capturing in this process");
+                        return;
+                    }
+                };
+                if let (Some(events), Some(receiver)) = (events, pair.take_events()) {
+                    let _ = events.send(receiver);
+                }
+                let late = match slot.lock() {
+                    Ok(mut slot) if !slot.closed => {
+                        slot.pair = Some(pair);
+                        None
+                    }
+                    _ => Some(pair),
+                };
+                if let Some(mut pair) = late {
+                    let _ = tokio::task::spawn_blocking(move || pair.stop()).await;
+                    return;
+                }
+                info!(
+                    helper_ms = started.elapsed().as_millis() as u64,
+                    "Protected capture: active helper sending"
+                );
+                while !gate.helpers_live() {
+                    if slot_closed(&slot) {
+                        return;
+                    }
+                    if started.elapsed() > HANDOVER_WAIT {
+                        warn!("Protected capture: helpers did not take over; capturing in this process");
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                info!(
+                    handover_ms = started.elapsed().as_millis() as u64,
+                    "Protected capture: helpers have the video"
+                );
+                follow.cancel();
+                let capturer = active_capturer
+                    .lock()
+                    .ok()
+                    .and_then(|active| active.clone())
+                    .unwrap_or(original);
+                let update = capturer
+                    .capturer
+                    .update_cfg(&token_settings(&params, captures_window));
+                match update.await {
+                    Ok(()) => debug!("Protected capture: this process's stream is token-size"),
+                    Err(error) => {
+                        warn!(%error, "Protected capture: could not shrink this process's stream")
+                    }
+                }
+            }
+            .in_current_span(),
+        );
+    }
+
+    /// Closes the video, then stops the helpers.
+    async fn stop(&self) {
+        self.gate.close();
+        let pair = match self.slot.lock() {
+            Ok(mut slot) => {
+                slot.closed = true;
+                slot.pair.take()
+            }
+            Err(_) => None,
+        };
+        if let Some(mut pair) = pair {
+            let _ = tokio::task::spawn_blocking(move || pair.stop()).await;
+        }
+    }
 }
 
 impl output_pipeline::VideoSource for VideoSource {
@@ -1358,7 +1515,7 @@ impl output_pipeline::VideoSource for VideoSource {
             stall_health_rx,
             frame_accounting: _,
             hidden_sink,
-            mut helpers,
+            protected,
         } = config;
 
         let monitor_cancel = cancel_token.clone();
@@ -1386,17 +1543,30 @@ impl output_pipeline::VideoSource for VideoSource {
         let active_capturer_for_stop = active_capturer.clone();
         let original_capturer = capturer.clone();
 
-        if let Some(mut events) = helpers.as_mut().and_then(|helpers| helpers.take_events()) {
+        let follow_cancel = cancel_token.child_token();
+        let protected = protected.map(|plan| {
+            let (events_tx, events_rx) = tokio::sync::oneshot::channel::<
+                tokio::sync::mpsc::UnboundedReceiver<crate::standby_macos::PairEvent>,
+            >();
             let health_tx = health_tx.clone();
             let stop_signal = stop_signal.clone();
             let pipeline_cancel = pipeline_cancel.clone();
             let events_cancel = cancel_token.clone();
+            let gate = plan.gate.clone();
             let target = if rebuild_params.config.window.is_some() {
                 "window"
             } else {
                 "display"
             };
             ctx.tasks().spawn("capture-helper-events", async move {
+                // The helpers hand their events over once they are up.
+                let mut events = select! {
+                    _ = events_cancel.cancelled() => return Ok(()),
+                    events = events_rx => match events {
+                        Ok(events) => events,
+                        Err(_) => return Ok(()),
+                    },
+                };
                 // The first event decides: target lost ends the take the
                 // usual way, too many failures fail it.
                 let event = select! {
@@ -1417,21 +1587,32 @@ impl output_pipeline::VideoSource for VideoSource {
                         pipeline_cancel.cancel();
                         Ok(())
                     }
+                    Some(crate::standby_macos::PairEvent::Failed(why)) if !gate.helpers_live() => {
+                        warn!(%why, "Protected capture: helpers failed before taking over; capturing in this process");
+                        Ok(())
+                    }
                     Some(crate::standby_macos::PairEvent::Failed(why)) => {
                         error!(%why, "Protected capture failed");
                         Err(anyhow!("Screen capture failed: {why}"))
                     }
                 }
             });
-        }
+            Protected {
+                gate: plan.gate.clone(),
+                plan: Some(plan),
+                slot: Default::default(),
+                events: Some(events_tx),
+                params: rebuild_params.clone(),
+                follow: follow_cancel.clone(),
+            }
+        });
 
-        if helpers.is_none()
-            && let Some(window) = capturable_window(
-                &rebuild_params.config,
-                &rebuild_params.excluded_windows,
-                "follow",
-            )
-            .cloned()
+        if let Some(window) = capturable_window(
+            &rebuild_params.config,
+            &rebuild_params.excluded_windows,
+            "follow",
+        )
+        .cloned()
         {
             ctx.tasks().spawn(
                 "screen-capture-window-follow",
@@ -1440,7 +1621,7 @@ impl output_pipeline::VideoSource for VideoSource {
                     rebuild_params.clone(),
                     active_capturer.clone(),
                     capturer.clone(),
-                    cancel_token.clone(),
+                    follow_cancel,
                 ),
             );
         }
@@ -1666,19 +1847,15 @@ impl output_pipeline::VideoSource for VideoSource {
                 drop_counter,
                 health_tx: stats_health_tx,
                 active_capturer: active_capturer_for_stop,
-                helpers,
+                protected,
             })
     }
 
     fn start(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
         async move {
-            if self.helpers.is_some() {
-                debug!("Protected capture: starting the token stream");
-            }
             self.capturer.start().await?;
-            if let Some(helpers) = &self.helpers {
-                info!("Protected capture: activating the first helper");
-                helpers.activate(crate::standby_macos::host_now_ns());
+            if let Some(protected) = &mut self.protected {
+                protected.start(self.active_capturer.clone(), self.capturer.clone());
             }
 
             tokio::spawn({
@@ -1748,10 +1925,10 @@ impl output_pipeline::VideoSource for VideoSource {
 
             self.cancel_token.cancel();
 
-            // Close the helpers' video first: nothing captured after Stop
-            // reaches the pipeline.
-            if let Some(mut helpers) = self.helpers.take() {
-                let _ = tokio::task::spawn_blocking(move || helpers.stop()).await;
+            // Close the video and stop the helpers first: nothing captured
+            // after Stop reaches the pipeline.
+            if let Some(protected) = self.protected.take() {
+                protected.stop().await;
             }
 
             let capturer_to_stop = self
@@ -1882,6 +2059,8 @@ struct CapturerRebuildParams {
     scaled_frame_count: Arc<AtomicU64>,
     stall_health_tx: output_pipeline::HealthSender,
     frame_accounting: Arc<ScreenFrameAccounting>,
+    /// Set in a protected take; see `VideoGate`.
+    video_gate: Option<Arc<crate::standby_macos::VideoGate>>,
 }
 
 unsafe impl Send for CapturerRebuildParams {}
@@ -2103,13 +2282,17 @@ async fn rebuild_capturer(
         }
     };
 
-    let settings = stream_settings(
-        &params.config,
-        &params.video_info,
-        params.system_audio,
-        captures_window,
-        crop_bounds,
-    );
+    let settings = if helpers_live(&params.video_gate) {
+        token_settings(params, captures_window)
+    } else {
+        stream_settings(
+            &params.config,
+            &params.video_info,
+            params.system_audio,
+            captures_window,
+            crop_bounds,
+        )
+    };
 
     let expected_width = params.video_info.width as usize;
     let expected_height = params.video_info.height as usize;
@@ -2131,6 +2314,7 @@ async fn rebuild_capturer(
             let stall_health_tx = params.stall_health_tx.clone();
             let mut loss =
                 CaptureLossTracker::new(params.config.fps, display, params.frame_accounting.clone());
+            let video_gate = params.video_gate.clone();
             move |frame| {
                 let sample_buffer = frame.sample_buf();
 
@@ -2141,10 +2325,10 @@ async fn rebuild_capturer(
                 );
 
                 match &frame {
-                    scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                    scap_screencapturekit::Frame::ScreenStatus(frame) if !helpers_live(&video_gate) => {
                         loss.status(frame);
                     }
-                    scap_screencapturekit::Frame::Screen(frame) => {
+                    scap_screencapturekit::Frame::Screen(frame) if !helpers_live(&video_gate) => {
                         let receipt = loss.frame(frame, mach_timestamp);
                         let carry = receipt.loss;
                         let Some(image_buf) = frame.image_buf() else {
@@ -2226,16 +2410,20 @@ async fn rebuild_capturer(
 
                         video_frame_count.fetch_add(1, atomic::Ordering::Relaxed);
 
-                        match output_pipeline::send_with_stall_budget_flume(
+                        let Some(outcome) = send_screen_frame(
+                            video_gate.as_deref(),
+                            sample_buffer,
                             &video_tx,
                             VideoFrame {
                                 sample_buf: final_sample_buf,
                                 timestamp,
                                 capture: Some(receipt),
                             },
-                            "screen-video",
                             &stall_health_tx,
-                        ) {
+                        ) else {
+                            return;
+                        };
+                        match outcome {
                             output_pipeline::StallSendOutcome::Sent => {}
                             output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
                                 drop_counter.fetch_add(1, atomic::Ordering::Relaxed);

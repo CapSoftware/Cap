@@ -1,8 +1,11 @@
 //! Protected recording on macOS: screen capture runs in two helper processes
 //! (the app binary started with `--capture-helper`), one active and one live
-//! standby, and frames reach the pipeline as IOSurfaces over Mach. System
-//! audio stays in the pipeline process on its own stream, so a helper switch
-//! never touches it. `standby` owns the protocol and failover rules.
+//! standby, and frames reach the pipeline as IOSurfaces over Mach. A take
+//! starts on the pipeline's own stream, as an unprotected take does, so it
+//! starts as quickly; the helpers start once it records and take the video
+//! over with the first helper frame (`VideoGate`). System audio stays in the
+//! pipeline process on its own stream, so a helper switch never touches it.
+//! `standby` owns the protocol and failover rules.
 
 mod frame;
 mod helper;
@@ -11,7 +14,10 @@ mod process;
 mod transport;
 
 pub use helper::run_if_requested;
-pub use pair::{Deliver, HelperPair, Launch, PairEvent, PairStats, ROLE_ARG, SwitchRecord};
+pub(crate) use helper::timestamp_ns;
+pub use pair::{
+    Deliver, HelperPair, Launch, PairEvent, PairStats, ROLE_ARG, SwitchRecord, VideoGate,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

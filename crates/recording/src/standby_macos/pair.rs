@@ -39,6 +39,55 @@ pub const TERMINAL: [&str; 3] = ["user-stopped", "source-gone", "permission"];
 
 pub type Deliver = Arc<dyn Fn(arc::R<cm::SampleBuf>, u64) + Send + Sync>;
 
+/// The one way video reaches the pipeline in a protected take. A take starts
+/// on this process's own stream, as an unprotected take does, and the helpers
+/// take over when their first frame arrives. Frames pass one at a time and
+/// only forward in time, so the two sources never overlap or go back, and
+/// nothing passes once the take is closed.
+#[derive(Default)]
+pub struct VideoGate(Mutex<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    gate: Gate,
+    helpers: bool,
+    closed: bool,
+}
+
+impl VideoGate {
+    /// Sends a frame from this process's own stream through `send`, unless
+    /// the helpers have taken over, the take is closed or it is not newer
+    /// than the last frame. `None` means the frame was left out.
+    pub fn in_process<R>(&self, timestamp_ns: u64, send: impl FnOnce() -> R) -> Option<R> {
+        let mut state = self.lock();
+        if state.helpers || state.closed || !state.gate.accept(timestamp_ns) {
+            return None;
+        }
+        let sent = send();
+        drop(state);
+        Some(sent)
+    }
+
+    /// Whether the helpers have taken the video over.
+    pub fn helpers_live(&self) -> bool {
+        self.lock().helpers
+    }
+
+    /// The time of the last frame sent, from either source.
+    pub fn last(&self) -> Option<u64> {
+        self.lock().gate.last()
+    }
+
+    /// Nothing passes after this. Waits for a frame being sent.
+    pub fn close(&self) {
+        self.lock().closed = true;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PairEvent {
     /// The target went away or the user stopped sharing.
@@ -104,7 +153,7 @@ struct PendingSwitch {
 struct Shared {
     launch: Launch,
     deliver: Deliver,
-    gate: Mutex<Gate>,
+    gate: Arc<VideoGate>,
     closed: AtomicBool,
     started: AtomicBool,
     start_ns: AtomicU64,
@@ -129,18 +178,24 @@ pub struct HelperPair {
 }
 
 impl HelperPair {
-    /// Starts the helper that becomes active at `activate`, then a standby,
-    /// one at a time, and returns once both have a frame, so a helper that
-    /// cannot capture is found before the take relies on it.
-    pub fn start(launch: Launch, deliver: Deliver) -> anyhow::Result<Self> {
+    /// Starts the active helper during a take that is already recording
+    /// through `gate`, and returns once it has a frame and is sending; its
+    /// first frame takes the video over. The standby starts after it, one at
+    /// a time, from the supervisor.
+    pub fn start(
+        launch: Launch,
+        deliver: Deliver,
+        gate: Arc<VideoGate>,
+        start_ns: u64,
+    ) -> anyhow::Result<Self> {
         let (events_tx, events_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             launch,
             deliver,
-            gate: Mutex::new(Gate::default()),
+            gate,
             closed: AtomicBool::new(false),
             started: AtomicBool::new(false),
-            start_ns: AtomicU64::new(0),
+            start_ns: AtomicU64::new(start_ns),
             links: Mutex::new(Vec::new()),
             next_id: Mutex::new(0),
             stats: Mutex::new(PairStats::default()),
@@ -148,13 +203,12 @@ impl HelperPair {
             events: events_tx,
         });
         let active = launch_ready(&shared, &events_rx, ACTIVE)?;
-        let standby = match launch_ready(&shared, &events_rx, STANDBY) {
-            Ok(link) => link,
-            Err(error) => {
-                active.kill();
-                return Err(error);
-            }
-        };
+        shared.started.store(true, Ordering::SeqCst);
+        // Only frames newer than what the take already has.
+        let after = shared.gate.last().unwrap_or(start_ns);
+        active.send(PipelineMessage::Activate {
+            after_ns: Some(after),
+        });
 
         let (pair_tx, pair_rx) = tokio::sync::mpsc::unbounded_channel();
         let stop_supervisor = Arc::new(AtomicBool::new(false));
@@ -164,11 +218,11 @@ impl HelperPair {
                 let shared = shared.clone();
                 let stop = stop_supervisor.clone();
                 move || supervise(shared, events_rx, pair_tx, stop)
-            })?;
+            })
+            .inspect_err(|_| active.kill())?;
         info!(
             active = active.pid,
-            standby = standby.pid,
-            "Protected capture: helpers ready"
+            "Protected capture: active helper sending"
         );
         Ok(Self {
             shared,
@@ -180,21 +234,6 @@ impl HelperPair {
 
     pub fn take_events(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<PairEvent>> {
         self.events.take()
-    }
-
-    /// Starts forwarding frames. The active helper first sends the frames
-    /// it kept, so a still screen still has its first picture; all of them
-    /// were captured after the segment started, and the start gate holds
-    /// back anything before the take is armed, as it does for any stream.
-    pub fn activate(&self, start_ns: u64) {
-        self.shared.start_ns.store(start_ns, Ordering::SeqCst);
-        self.shared.started.store(true, Ordering::SeqCst);
-        let links = self.shared.links.lock().unwrap_or_else(|e| e.into_inner());
-        for link in links.iter() {
-            if link.role.load(Ordering::SeqCst) == ACTIVE {
-                link.send(PipelineMessage::Activate { after_ns: None });
-            }
-        }
     }
 
     pub fn stats(&self) -> PairStats {
@@ -212,7 +251,7 @@ impl HelperPair {
             return;
         }
         // Waits for a frame being delivered; none passes the gate after this.
-        drop(self.shared.gate.lock());
+        self.shared.gate.close();
         self.stop_supervisor.store(true, Ordering::SeqCst);
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
@@ -443,11 +482,25 @@ fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
         // One frame at a time through the gate to the pipeline, so frames
         // from two helpers around a switch can never arrive out of order,
         // and `stop` can wait out a frame in flight.
-        let mut gate = shared.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if shared.closed.load(Ordering::SeqCst) || link.role.load(Ordering::SeqCst) != ACTIVE {
+        let mut gate = shared.gate.lock();
+        if gate.closed
+            || shared.closed.load(Ordering::SeqCst)
+            || link.role.load(Ordering::SeqCst) != ACTIVE
+        {
             continue;
         }
-        if !gate.accept(timestamp_ns) {
+        // The first helper frame to arrive ends this process's video, even
+        // one no newer than its last frame: the helper's frames come later
+        // than its own stream's, so waiting for a newer one first could wait
+        // forever. From here only helper frames newer than the last pass.
+        if !gate.helpers {
+            gate.helpers = true;
+            info!(
+                pid = link.pid,
+                "Protected capture: helpers took over the video"
+            );
+        }
+        if !gate.gate.accept(timestamp_ns) {
             continue;
         }
         let Some(sample) = formats.wrap(&surface, timestamp_ns, token) else {
@@ -496,7 +549,8 @@ fn supervise(
     let mut terminal = false;
     let mut gave_up = false;
     // Launches wait their turn: one helper starts capture at a time.
-    let mut queue: std::collections::VecDeque<u8> = Default::default();
+    // The standby starts once the active is sending.
+    let mut queue = std::collections::VecDeque::from([STANDBY]);
     let mut starting: Option<usize> = None;
     // The newest frame each standby reports holding.
     let mut standby_latest: HashMap<usize, u64> = HashMap::new();
@@ -561,7 +615,7 @@ fn supervise(
                 .filter(|l| l.role.load(Ordering::SeqCst) == STANDBY)
                 .filter_map(|l| standby_latest.get(&l.id).copied())
                 .max();
-            let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+            let last = shared.gate.last();
             if active_frozen(last, latest, silent) {
                 warn!(
                     pid = active.pid,
@@ -617,7 +671,7 @@ fn supervise(
                 match decision {
                     Decision::Promote => {
                         let standby = standby.expect("ready standby");
-                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        let last = shared.gate.last();
                         *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(PendingSwitch {
                                 cause: format!("promote after {cause}"),
@@ -637,7 +691,7 @@ fn supervise(
                         queue.push_back(STANDBY);
                     }
                     Decision::ColdRestart => {
-                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        let last = shared.gate.last();
                         *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(PendingSwitch {
                                 cause: format!("cold restart after {cause}"),
@@ -681,7 +735,7 @@ fn supervise(
                 Ok(link) => {
                     starting = Some(link.id);
                     if role == ACTIVE && shared.started.load(Ordering::SeqCst) {
-                        let last = shared.gate.lock().unwrap_or_else(|e| e.into_inner()).last();
+                        let last = shared.gate.last();
                         let after = last.or(Some(shared.start_ns.load(Ordering::SeqCst)));
                         link.send(PipelineMessage::Activate { after_ns: after });
                     }
