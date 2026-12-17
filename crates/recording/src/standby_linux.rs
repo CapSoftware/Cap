@@ -2063,10 +2063,13 @@ const EXIT_GRACE: Duration = Duration::from_millis(200);
 /// apply, so two helpers that really froze still get replaced.
 const SHARED_STALL_LIMIT: Duration = Duration::from_secs(20);
 
-/// Whether the helpers stalled together: the active is past its watchdog and
-/// the standby has also been quiet past `SILENT_AFTER`.
-fn shared_stall(active_expired: bool, standby_silent_for: Option<Duration>) -> bool {
-    active_expired && standby_silent_for.is_some_and(|silent| silent >= standby::SILENT_AFTER)
+/// Whether the helpers stalled together: one of them, either one, is past its
+/// watchdog and the other has also been quiet past `SILENT_AFTER`.
+fn shared_stall(active_silent_for: Option<Duration>, standby_silent_for: Option<Duration>) -> bool {
+    let (Some(first), Some(second)) = (active_silent_for, standby_silent_for) else {
+        return false;
+    };
+    first.max(second) >= standby::HEARTBEAT_TIMEOUT && first.min(second) >= standby::SILENT_AFTER
 }
 
 /// A draining helper that sends nothing for this long is stopped.
@@ -2633,7 +2636,8 @@ pub(crate) fn run(
         let quiet_together = shared_stall(
             active
                 .as_ref()
-                .is_some_and(|helper| helper.spoke && helper.dog.expired(now)),
+                .filter(|helper| helper.spoke)
+                .map(|helper| helper.dog.silent_for(now)),
             standby
                 .as_ref()
                 .filter(|helper| helper.spoke)
@@ -2650,6 +2654,13 @@ pub(crate) fn run(
                     now.duration_since(since).as_millis()
                 );
                 stalled_together = None;
+                // Both waited on the same source. The one that has not spoken
+                // yet gets a fresh watchdog window instead of being lost now,
+                // and neither counts as stalled behind the other just yet.
+                for helper in active.iter_mut().chain(standby.iter_mut()) {
+                    helper.dog.seen(now);
+                }
+                last_stall_switch = Some(now);
             }
             _ => {}
         }
@@ -2954,14 +2965,18 @@ mod tests {
 
     #[test]
     fn helpers_quiet_together_are_one_shared_stall() {
+        let expired = Some(standby::HEARTBEAT_TIMEOUT);
         let quiet = Some(standby::SILENT_AFTER);
-        assert!(shared_stall(true, quiet));
+        let talking = Some(Duration::from_millis(10));
+        assert!(shared_stall(expired, quiet));
         assert!(
-            !shared_stall(true, Some(Duration::from_millis(10))),
-            "standby still talking"
+            shared_stall(quiet, expired),
+            "the standby can run out first"
         );
-        assert!(!shared_stall(true, None), "no standby to compare with");
-        assert!(!shared_stall(false, quiet), "active not past its watchdog");
+        assert!(!shared_stall(expired, talking), "standby still talking");
+        assert!(!shared_stall(talking, expired), "active still talking");
+        assert!(!shared_stall(expired, None), "no standby to compare with");
+        assert!(!shared_stall(quiet, quiet), "neither past its watchdog");
     }
 
     #[test]
