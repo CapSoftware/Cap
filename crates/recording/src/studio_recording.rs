@@ -207,6 +207,21 @@ fn persist_segment_input_events(
     (response.cursors, response.next_cursor_id)
 }
 
+/// Protected takes cut system audio into short fragments: system audio is
+/// written by the process that records, so when a macOS recording host dies
+/// it loses only the fragment it was filling, about as much as the picture.
+/// Every other take keeps the default fragment.
+#[cfg(target_os = "macos")]
+const PROTECTED_SYSTEM_AUDIO_FRAGMENT: Duration = Duration::from_millis(100);
+
+fn protected_system_audio_fragment() -> Option<Duration> {
+    #[cfg(target_os = "macos")]
+    if crate::standby_macos::protected() {
+        return Some(PROTECTED_SYSTEM_AUDIO_FRAGMENT);
+    }
+    None
+}
+
 fn minimum_segment_stop_deadline(
     discard: bool,
     segment_start: Instant,
@@ -4803,6 +4818,7 @@ async fn create_segment_pipeline(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
                         write_behind: cfg!(target_os = "macos"),
+                        fragment: None,
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
@@ -4842,6 +4858,7 @@ async fn create_segment_pipeline(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
                         write_behind: cfg!(target_os = "macos"),
+                        fragment: protected_system_audio_fragment(),
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
