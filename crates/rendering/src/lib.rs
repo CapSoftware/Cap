@@ -7918,22 +7918,27 @@ mod style_image_tests {
         let cursor = CursorEvents::default();
         let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
         let screen = DecodedFrame::new([0, 0, 255, 255].repeat(160 * 90), 160, 90);
-        let first_camera = DecodedFrame::new([200, 160, 120, 255].repeat(160 * 90), 160, 90);
-        let second_camera = DecodedFrame::new([120, 160, 200, 255].repeat(160 * 90), 160, 90);
+        let warm = [200, 160, 120, 255];
+        let cool = [120, 160, 200, 255];
+        let held_at = 1.0;
+        let next_at = 1.0 + 1.0 / 30.0;
         for through_encoder in [false, true] {
             let mut layers = RendererLayers::new(&constants.device, &constants.queue);
             let mut blurred = Vec::new();
-            for (frame_number, camera_frame) in [
-                (60, &first_camera),
-                (61, &first_camera),
-                (62, &second_camera),
+            for (frame_number, color, presented_at, segment_offset) in [
+                (60, warm, held_at, 0.0),
+                (61, warm, held_at, 0.0),
+                (62, cool, next_at, 0.0),
+                (63, warm, next_at, 0.5),
             ] {
                 let time = frame_number as f32 / 60.0;
+                let camera_frame = DecodedFrame::new(color.repeat(160 * 90), 160, 90)
+                    .with_presentation_secs(presented_at);
                 let frames = DecodedSegmentFrames {
                     screen_size: size,
                     screen_frame: Some(screen.clone()),
-                    camera_frame: Some(camera_frame.clone()),
-                    segment_time: time,
+                    camera_frame: Some(camera_frame),
+                    segment_time: time - segment_offset,
                     recording_time: time,
                     segment_has_camera: true,
                     display_placeholder: false,
@@ -7985,6 +7990,10 @@ mod style_image_tests {
             assert_eq!(blurred[0], blurred[1], "held picture blurred again");
             assert!(blurred[2].0 > blurred[1].0, "new picture kept the old blur");
             assert!(blurred[2].1 > blurred[1].1, "new picture kept the old mask");
+            assert!(
+                blurred[3].0 > blurred[2].0,
+                "another segment's picture kept the old blur"
+            );
         }
     }
 
@@ -10222,6 +10231,7 @@ pub struct RendererLayers {
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
     exact_camera_blur_source: Option<CameraBlurSource>,
+    camera_segment_offset: Option<f32>,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10279,6 +10289,19 @@ impl RendererLayers {
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
+        self.exact_camera_blur_source = None;
+        self.camera_segment_offset = None;
+    }
+
+    fn follow_camera_segment(&mut self, segment_frames: &DecodedSegmentFrames) {
+        let offset = segment_frames.recording_time - segment_frames.segment_time;
+        if self
+            .camera_segment_offset
+            .is_some_and(|shown| (shown - offset).abs() > 0.001)
+        {
+            self.exact_camera_blur_source = None;
+        }
+        self.camera_segment_offset = Some(offset);
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
@@ -10539,6 +10562,7 @@ impl RendererLayers {
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
                 exact_camera_blur_source: None,
+                camera_segment_offset: None,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10653,7 +10677,7 @@ impl RendererLayers {
         };
         CameraBlurSource {
             from_camera_only,
-            frame_generation: layer.frame_generation(),
+            picture: layer.shown_picture(),
             mode,
         }
     }
@@ -10901,6 +10925,7 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.follow_camera_segment(segment_frames);
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -11123,6 +11148,7 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.follow_camera_segment(segment_frames);
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -11981,7 +12007,7 @@ async fn produce_transition_texture(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CameraBlurSource {
     from_camera_only: bool,
-    frame_generation: u64,
+    picture: layers::CameraPicture,
     mode: cap_camera_effects::BlurMode,
 }
 

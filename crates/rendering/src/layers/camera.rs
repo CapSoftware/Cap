@@ -11,6 +11,12 @@ use crate::{
 #[cfg(target_os = "macos")]
 use crate::yuv_converter::RetainedImageBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CameraPicture {
+    Presented(u64),
+    Uploaded(u64),
+}
+
 pub struct CameraLayer {
     frame_textures: [wgpu::Texture; 2],
     frame_texture_views: [wgpu::TextureView; 2],
@@ -21,7 +27,8 @@ pub struct CameraLayer {
     hidden: bool,
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
-    frame_generation: u64,
+    uploads: u64,
+    shown_picture: CameraPicture,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -91,7 +98,8 @@ impl CameraLayer {
             hidden: false,
             last_recording_time: None,
             last_frame_storage: None,
-            frame_generation: 0,
+            uploads: 0,
+            shown_picture: CameraPicture::Uploaded(0),
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -209,6 +217,7 @@ impl CameraLayer {
                                             next_texture,
                                             recording_time,
                                             frame_storage,
+                                            camera_frame.presentation_secs(),
                                         );
                                         return;
                                     }
@@ -298,7 +307,12 @@ impl CameraLayer {
                 }
             }
 
-            self.show_uploaded_frame(next_texture, recording_time, frame_storage);
+            self.show_uploaded_frame(
+                next_texture,
+                recording_time,
+                frame_storage,
+                camera_frame.presentation_secs(),
+            );
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -544,7 +558,12 @@ impl CameraLayer {
 
             #[cfg(target_os = "macos")]
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
-            self.show_uploaded_frame(next_texture, recording_time, frame_storage);
+            self.show_uploaded_frame(
+                next_texture,
+                recording_time,
+                frame_storage,
+                camera_frame.presentation_secs(),
+            );
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -559,15 +578,20 @@ impl CameraLayer {
         texture: usize,
         recording_time: f32,
         frame_storage: DecodedFrameStorageIdentity,
+        presented_secs: Option<f64>,
     ) {
         self.last_recording_time = Some(recording_time);
         self.last_frame_storage = Some(frame_storage);
         self.current_texture = texture;
-        self.frame_generation += 1;
+        self.uploads += 1;
+        self.shown_picture = match presented_secs {
+            Some(secs) => CameraPicture::Presented(secs.to_bits()),
+            None => CameraPicture::Uploaded(self.uploads),
+        };
     }
 
-    pub fn frame_generation(&self) -> u64 {
-        self.frame_generation
+    pub fn shown_picture(&self) -> CameraPicture {
+        self.shown_picture
     }
 
     pub fn source_texture_for_blur(&self) -> Option<&wgpu::Texture> {
