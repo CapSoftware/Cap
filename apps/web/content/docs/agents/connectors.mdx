@@ -1,10 +1,10 @@
 ---
 title: "Connect Cap to ChatGPT, Claude, or another agent"
-summary: "Use Cap's hosted MCP connector to read recordings in a chat app"
+summary: "Use Cap's hosted MCP connector to work with your recordings in a chat app"
 tags: "Agents"
 ---
 
-Cap's hosted connector lets an agent find recordings you own, read a recording's summary, and open timestamped transcript moments. It uses the remote Model Context Protocol (MCP), so it works without installing the Cap CLI on the agent host.
+Cap's hosted connector lets an agent search the recordings you can see, read summaries, transcripts and comments, and, with your permission, comment, rename, share, organize and process them. It uses the remote Model Context Protocol (MCP), so it works without installing the Cap CLI on the agent host.
 
 The connector URL is:
 
@@ -12,18 +12,37 @@ The connector URL is:
 https://cap.so/api/mcp
 ```
 
-Add that URL as a custom remote MCP connector in ChatGPT, Claude, or another host that supports remote MCP. Complete Cap's browser authorization when prompted. The connection requests only `caps:read` access. Hosts that support OAuth token revocation can revoke the connection's credentials when you disconnect it.
+Add that URL as a custom remote MCP connector in ChatGPT, Claude, Grok, Cursor, VS Code, or another host that supports remote MCP. Complete Cap's browser authorization when prompted. The authorization page lists what the app asks for, and you can turn off anything except reading. The app only sees the tools you approved. Hosts that support OAuth token revocation can revoke the connection's credentials when you disconnect it.
 
-The hosted connector currently provides three read-only tools:
+| Permission | Tools |
+| --- | --- |
+| Read recordings (always on) | `caps_list`, `caps_get`, `caps_context`, `search`, `fetch`, `caps_comments` |
+| Comment | `caps_comment`, `caps_reply` |
+| Edit recordings | `caps_update_title`, `caps_set_visibility`, `caps_settings_update` |
+| See your library | `organizations_list`, `spaces_list`, `folders_list` |
+| Organize your library | `caps_move` |
+| Process recordings | `caps_process` |
+| Read analytics | `analytics_get` |
 
 | Tool | What it does |
 | --- | --- |
 | `caps_list` | Finds recordings you own by title, 20 at a time |
 | `caps_get` | Reads a recording's title, status, duration, and URL |
-| `caps_context` | Reads a summary and up to 30 timestamped transcript cues from one recording; optionally finds matching cues |
+| `caps_context` | Reads a summary and up to 30 timestamped transcript cues from one recording you own; optionally finds matching cues |
+| `search` | Searches recordings you own or that are shared with you, by title |
+| `fetch` | Reads one recording's title, summary, chapters, and full transcript |
+| `caps_comments` | Reads the comments and replies on a recording |
+| `caps_comment`, `caps_reply` | Posts a comment or a reply as you |
+| `caps_update_title` | Renames a recording |
+| `caps_set_visibility` | Makes a recording's link public or private |
+| `caps_settings_update` | Turns viewer features such as comments, reactions, or the transcript on or off for one recording |
+| `organizations_list`, `spaces_list`, `folders_list` | Lists your organizations, spaces, and folders |
+| `caps_move` | Moves a recording you own into a folder or space |
+| `caps_process` | Starts transcript or AI processing after you confirm |
+| `analytics_get` | Reads view analytics for an organization, a space, or one recording |
 
-Hosts that support MCP Apps can display a Cap recording card for `caps_context`. Other hosts receive the same text and structured data. Transcript search is within a selected recording; the connector does not search every transcript in your library.
+The connector cannot delete recordings, manage members, change billing, or read developer keys. Hosts that support MCP Apps can display a Cap recording card for `caps_context`. `search` and `fetch` follow the format ChatGPT uses for deep research and company knowledge.
 
-For uploads, edits, comments, organization administration, local files, and the full tool set, continue using the [Cap CLI and local MCP setup](/docs/agents/setup). Its authentication and `cap mcp serve` behavior are separate from the hosted connector.
+For uploads, deletes, organization administration, local files, and the full tool set, continue using the [Cap CLI and local MCP setup](/docs/agents/setup). Its authentication and `cap mcp serve` behavior are separate from the hosted connector.
 
-Muse and other host directories may require their own review before they list Cap. The remote MCP endpoint is the integration surface for hosts that accept a custom connector URL.
+Host directories may require their own review before they list Cap. The remote MCP endpoint is the integration surface for hosts that accept a custom connector URL.
