@@ -517,10 +517,13 @@ impl Mp4ExportSettings {
                 || !music.is_empty()
                 || input_sounds.is_some();
 
-            // Only VideoToolbox needs the first frame to decide between
-            // IOSurface and CPU input. Other encoders can open during render setup.
-            #[cfg(target_os = "macos")]
-            let first_frame = frame_rx.recv().ok();
+            // VideoToolbox needs the first frame to choose its input mode.
+            // Without music, opening early only increases peak memory.
+            let open_early = !cfg!(target_os = "macos") && !music.is_empty();
+            let mut first_frame = None;
+            if !open_early {
+                first_frame = frame_rx.recv().ok();
+            }
             if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
@@ -614,8 +617,9 @@ impl Mp4ExportSettings {
                 "Created MP4File encoder (NV12, export settings)"
             );
 
-            #[cfg(not(target_os = "macos"))]
-            let first_frame = frame_rx.recv().ok();
+            if open_early {
+                first_frame = frame_rx.recv().ok();
+            }
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
                     let source = match streaming_audio.take() {
