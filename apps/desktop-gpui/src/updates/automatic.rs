@@ -154,16 +154,18 @@ fn install(
         crate::menus::quit(crate::menus::QuitSource::UpdateInstaller, cx);
         return;
     };
-    if let Err(error) = crate::permissions::relaunch_executable(&executable, true, cx) {
-        tracing::error!(%version, %error, "could not relaunch Cap in the background");
-        cx.global_mut::<UpdateScheduler>().upload_pause = None;
-        set_status(
-            UpdateStatus::Installed {
-                version,
-                executable,
-            },
-            cx,
-        );
+    // The new version is on disk now. Like the manual path, Cap never keeps
+    // running the old version with the new one's helpers beside it: if it
+    // can't start the new version, it quits and opens as the new version next
+    // time.
+    let relaunched =
+        crate::permissions::relaunch_executable(&executable, true, cx).or_else(|error| {
+            tracing::warn!(%version, %error, "background relaunch failed; trying again");
+            crate::permissions::relaunch_executable(&executable, true, cx)
+        });
+    if let Err(error) = relaunched {
+        tracing::error!(%version, %error, "could not relaunch Cap after updating");
+        crate::menus::quit(crate::menus::QuitSource::UpdateRelaunchFailed, cx);
     }
 }
 
