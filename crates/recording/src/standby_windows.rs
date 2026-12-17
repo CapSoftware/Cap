@@ -622,12 +622,28 @@ unsafe impl Sync for FrameReader {}
 
 /// A frame a capture helper wrote into one of its shared textures, opened on
 /// the pipeline's device. Dropping it hands the texture back to the helper.
+///
+/// When the encoder holds nearly every shared texture, the frame is copied
+/// into memory instead and its texture goes back to the helper at once, so
+/// the active helper always has one to write to.
 pub struct SharedFrame {
     slot: Arc<OpenedSlot>,
     reader: Arc<FrameReader>,
-    _release: SlotRelease,
+    _release: Option<SlotRelease>,
+    copied: Option<CopiedFrame>,
     width: u32,
     height: u32,
+}
+
+struct CopiedFrame {
+    frame: ffmpeg::frame::Video,
+    copies: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for CopiedFrame {
+    fn drop(&mut self) {
+        self.copies.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 unsafe impl Send for SharedFrame {}
@@ -648,6 +664,8 @@ impl Drop for SlotRelease {
 }
 
 impl SharedFrame {
+    /// The shared texture the frame arrived in. A copied frame's texture may
+    /// hold a newer picture since; read its pixels with `as_ffmpeg`.
     pub fn texture(&self) -> &ID3D11Texture2D {
         &self.slot.texture
     }
@@ -661,6 +679,30 @@ impl SharedFrame {
     }
 
     pub fn as_ffmpeg(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
+        if let Some(copied) = &self.copied {
+            return Ok(copied.frame.clone());
+        }
+        self.read_slot()
+    }
+
+    /// Copies the frame into memory and hands its shared texture back to the
+    /// helper. Unchanged when the read fails.
+    fn copy_out(&mut self, copies: &Arc<std::sync::atomic::AtomicUsize>) -> bool {
+        match self.read_slot() {
+            Ok(frame) => {
+                copies.fetch_add(1, Ordering::Relaxed);
+                self.copied = Some(CopiedFrame {
+                    frame,
+                    copies: copies.clone(),
+                });
+                self._release = None;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn read_slot(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
         let timeout = || windows::core::Error::from(windows::core::HRESULT(0x8000_000Au32 as i32));
         let mut guard = self
             .reader
@@ -794,6 +836,9 @@ struct Helpers {
     gaps_ms: Vec<f64>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     max_in_flight: usize,
+    /// Frames copied out of a shared texture and still queued for the encoder.
+    copies: Arc<std::sync::atomic::AtomicUsize>,
+    copied: u64,
     stalls: usize,
     /// When a standby that could not find the target tries again, and the
     /// wait after that.
@@ -1232,19 +1277,31 @@ impl Helpers {
             self.release(index, slot);
             return;
         }
-        let frame = SharedFrame {
+        let mut frame = SharedFrame {
             slot: helper.slots[slot as usize].clone(),
             reader: self.reader.clone(),
-            _release: SlotRelease {
+            _release: Some(SlotRelease {
                 to_helper: helper.to_helper.clone(),
                 slot,
                 in_flight: self.in_flight.clone(),
-            },
+            }),
+            copied: None,
             width: self.template.width,
             height: self.template.height,
         };
         let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
         self.max_in_flight = self.max_in_flight.max(in_flight);
+        // An encoder that has stopped draining (a frozen writer) would
+        // otherwise hold every shared texture and leave the active helper
+        // nowhere to write. Past this point frames wait in memory, as many as
+        // the in-app capture may queue.
+        if in_flight + 1 >= self.template.slots as usize
+            && self.copies.load(Ordering::Relaxed)
+                < output_pipeline::get_video_source_channel_capacity()
+            && frame.copy_out(&self.copies)
+        {
+            self.copied += 1;
+        }
         let timestamp = Timestamp::PerformanceCounter(PerformanceCounterTimestamp::from_100ns(
             (timestamp_ns / 100) as i64,
         ));
@@ -1379,6 +1436,7 @@ impl Helpers {
             gaps_ms = ?self.gaps_ms,
             stalls = self.stalls,
             max_in_flight = self.max_in_flight,
+            copied = self.copied,
             "Capture helper summary"
         );
     }
@@ -1567,6 +1625,8 @@ pub(crate) fn begin(
         gaps_ms: Vec::new(),
         in_flight: Default::default(),
         max_in_flight: 0,
+        copies: Default::default(),
+        copied: 0,
         stalls: 0,
         standby_retry: None,
         taken_back: false,
