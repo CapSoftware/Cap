@@ -4419,6 +4419,7 @@ replace = "Reemplazar"
 [documents.toast]
 moved_line = "Movida a {name}"
 renamed = "Renombrado a {name}"
+merged = "Combinado con {name}"
 copied = "Copiado"
 nothing_to_copy = "Aún no hay nada que copiar"
 exported = "Exportado"

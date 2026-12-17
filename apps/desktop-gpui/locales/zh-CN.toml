@@ -4419,6 +4419,7 @@ replace = "替换"
 [documents.toast]
 moved_line = "已移到 {name}"
 renamed = "已重命名为 {name}"
+merged = "已合并到 {name}"
 copied = "已复制"
 nothing_to_copy = "还没有可复制的内容"
 exported = "已导出"

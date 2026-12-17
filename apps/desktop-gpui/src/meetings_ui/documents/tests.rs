@@ -2220,6 +2220,127 @@ fn the_not_me_toast_names_the_voice_once_the_choice_is_saved(cx: &mut TestAppCon
     );
 }
 
+/// "Same person as" on a finished meeting moves every line of the voice to
+/// the picked speaker, voice and all: a later rename of that speaker names
+/// them too. Before, the voice only took the speaker's label as a name, so
+/// it split off again as soon as the speaker was renamed.
+#[gpui::test]
+fn same_person_as_joins_a_split_voice_for_good(cx: &mut TestAppContext) {
+    use crate::meetings::SpeakerRef;
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let meta = cx
+        .update(|cx| super::store::library(cx))
+        .and_then(|library| library.load(&doc).ok())
+        .expect("the meeting is saved");
+    let palette = Palette::new(&Theme::light());
+    let cx = cx.add_empty_window();
+    let view = cx.update(|_, cx| {
+        cx.new(|cx| {
+            super::transcript::TranscriptView::new(gpui::WeakEntity::new_invalid(), palette, cx)
+        })
+    });
+    view.update(cx, |t, cx| t.set_doc(Some(meta), cx));
+    cx.run_until_parked();
+    let label = |id: &str, cx: &mut VisualTestContext| {
+        view.read_with(cx, |t, _| {
+            t.labels_shown()
+                .into_iter()
+                .find(|(line, _)| line == id)
+                .map(|(_, label)| label)
+        })
+        .expect("the line is shown")
+    };
+    let you = label("m1", cx);
+    let other = label("m2", cx);
+    assert_ne!(you, other);
+
+    let offered = view.update_in(cx, |t, window, cx| {
+        t.pick_same_person(&other, &you, window, cx)
+    });
+    assert!(offered.contains(&you), "{offered:?}");
+    cx.run_until_parked();
+    assert_eq!(label("m2", cx), you, "one person now");
+
+    meetings.update(cx, |m, cx| {
+        m.rename_speaker(&doc, SpeakerRef::Id(1), "Ana", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(label("m1", cx), "Ana");
+    assert_eq!(
+        label("m2", cx),
+        "Ana",
+        "the joined voice follows the rename"
+    );
+}
+
+/// Undo after "Same person as" gives the lines back their own voice.
+#[gpui::test]
+fn undoing_same_person_as_splits_the_voices_again(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let voice = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .and_then(|t| t.get("m2").map(|u| (u.speaker.clone(), u.speaker_id)))
+        })
+    };
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: Some(1),
+        label: "You".into(),
+    };
+    let undo = meetings
+        .update(cx, |m, cx| {
+            m.merge_lines(&doc, &SpeakerRef::Id(2), &["m2".to_string()], &into, cx)
+        })
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(voice(cx), Some((None, Some(1))));
+    assert!(
+        meetings
+            .update(cx, |m, cx| {
+                m.merge_lines(&doc, &SpeakerRef::Id(1), &["m2".to_string()], &into, cx)
+            })
+            .is_none(),
+        "nothing left to move"
+    );
+
+    meetings.update(cx, |m, cx| m.restore_lines(&doc, undo, cx));
+    cx.run_until_parked();
+    assert_eq!(voice(cx), Some((None, Some(2))));
+}
+
+/// A line from the other track has no voice id to share, so it takes the
+/// speaker's name.
+#[test]
+fn a_line_from_the_other_track_takes_the_speakers_name() {
+    use crate::meetings::MergeTarget;
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: None,
+        label: "Ana".into(),
+    };
+    let line = Utterance {
+        id: "s1".into(),
+        source: Source::System,
+        speaker_id: Some(4),
+        ..Utterance::default()
+    };
+    let moved = into.take(&line);
+    assert_eq!(
+        (moved.speaker.as_deref(), moved.speaker_id),
+        (Some("Ana"), None)
+    );
+    let same_track = Utterance {
+        source: Source::Mic,
+        ..line
+    };
+    let moved = into.take(&same_track);
+    assert_eq!((moved.speaker.as_deref(), moved.speaker_id), (None, None));
+}
+
 struct PageHost {
     transcript: Entity<super::transcript::TranscriptView>,
 }

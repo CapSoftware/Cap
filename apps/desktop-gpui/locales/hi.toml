@@ -4419,6 +4419,7 @@ replace = "बदलें"
 [documents.toast]
 moved_line = "{name} को दी गई"
 renamed = "नाम बदलकर {name} किया गया"
+merged = "{name} के साथ मिलाया गया"
 copied = "कॉपी हो गया"
 nothing_to_copy = "अभी कॉपी करने को कुछ नहीं है"
 exported = "एक्सपोर्ट हो गया"

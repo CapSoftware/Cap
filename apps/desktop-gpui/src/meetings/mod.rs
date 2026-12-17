@@ -440,6 +440,44 @@ pub enum SpeakerRef {
     Id(u32),
 }
 
+impl SpeakerRef {
+    pub fn of(source: Source, speaker: Option<&str>, speaker_id: Option<u32>) -> Self {
+        match (speaker, speaker_id) {
+            (Some(named), _) => Self::Named(named.to_string()),
+            (None, Some(id)) => Self::Id(id),
+            (None, None) => Self::Source(source),
+        }
+    }
+}
+
+/// The speaker "Same person as" moves lines to, as one of its lines says
+/// who it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeTarget {
+    pub source: Source,
+    pub speaker: Option<String>,
+    pub speaker_id: Option<u32>,
+    /// The speaker's label, for a line from the other track: a track has no
+    /// id to share, so that line carries the name instead.
+    pub label: String,
+}
+
+impl MergeTarget {
+    pub(crate) fn take(&self, utterance: &Utterance) -> Utterance {
+        let mut moved = utterance.clone();
+        moved.speaker = self.speaker.clone();
+        moved.speaker_id = self.speaker_id;
+        if moved.speaker.is_none() && moved.speaker_id.is_none() && moved.source != self.source {
+            moved.speaker = Some(self.label.clone());
+        }
+        moved
+    }
+
+    pub fn speaker_ref(&self) -> SpeakerRef {
+        SpeakerRef::of(self.source, self.speaker.as_deref(), self.speaker_id)
+    }
+}
+
 /// A choice the person makes on a voice in the speaker popover.
 #[derive(Clone, Debug)]
 enum VoiceChoice {
@@ -6052,11 +6090,71 @@ impl Meetings {
         )
     }
 
-    /// Puts back lines [`Self::reassign_lines`] moved.
+    /// Puts back lines [`Self::reassign_lines`] or [`Self::merge_lines`]
+    /// moved.
     pub fn restore_lines(&mut self, doc_id: &str, lines: Vec<LogLine>, cx: &mut Context<Self>) {
         for line in lines {
             self.edit_transcript(doc_id, line, cx);
         }
+    }
+
+    /// Whether the meeting's voices can still change under an edit: it is
+    /// recording, or its end-of-meeting pass has not landed yet.
+    pub fn voices_settling(&self, doc_id: &str) -> bool {
+        self.live_transcript(doc_id).is_some()
+    }
+
+    /// "Same person as" on a finished meeting: the lines in `ids` become
+    /// `into`'s, voice and all, so a later rename, colour or choice on that
+    /// voice covers them too. Returns the lines as they were, for undo.
+    pub fn merge_lines(
+        &mut self,
+        doc_id: &str,
+        from: &SpeakerRef,
+        ids: &[String],
+        into: &MergeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<LogLine>> {
+        let from_label = self.speaker_label(doc_id, from);
+        let into_label = self.speaker_label(doc_id, &into.speaker_ref());
+        let before: Vec<Utterance> = {
+            let transcript = self.transcript(doc_id)?;
+            ids.iter()
+                .filter_map(|id| transcript.get(id).cloned())
+                .filter(|u| u.is_final)
+                .collect()
+        };
+        let moved: Vec<Utterance> = before
+            .iter()
+            .map(|utterance| into.take(utterance))
+            .collect();
+        let (before, moved): (Vec<Utterance>, Vec<Utterance>) = before
+            .into_iter()
+            .zip(moved)
+            .filter(|(was, now)| was != now)
+            .unzip();
+        if moved.is_empty() {
+            return None;
+        }
+        for utterance in moved {
+            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        }
+        if let (Some(from), Some(to)) = (from_label, into_label)
+            && !from.is_empty()
+            && from != to
+        {
+            cx.emit(MeetingEvent::SpeakerRenamed {
+                doc_id: doc_id.to_string(),
+                from,
+                to,
+            });
+        }
+        Some(
+            before
+                .into_iter()
+                .map(|utterance| LogLine::Upsert { utterance })
+                .collect(),
+        )
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
