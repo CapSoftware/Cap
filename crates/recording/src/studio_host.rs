@@ -711,6 +711,14 @@ impl Controller {
                     let deadline = Instant::now() + Duration::from_secs(4);
                     while !exited(pid) {
                         if Instant::now() >= deadline {
+                            // A host that hangs instead of exiting keeps its
+                            // capture helpers recording; end it, so they see
+                            // their pipe close and stop too.
+                            if pid > 1 {
+                                tracing::warn!(pid, "Recording host did not stop; ending it");
+                                unsafe { libc::kill(pid, libc::SIGKILL) };
+                                return exited(pid);
+                            }
                             return false;
                         }
                     }
