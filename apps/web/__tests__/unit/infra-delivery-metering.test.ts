@@ -800,9 +800,9 @@ describe("meterDeliveryLog", () => {
 
 	it("keeps memory bounded on a large log", async () => {
 		const LINES = 400_000;
-		// Yield 1000 lines per chunk. One gzip write per line spends most of
+		// Yield 100 lines per chunk. One gzip write per line spends most of
 		// the test on thread pool round trips, which crawl on a busy runner.
-		const CHUNK = 1000;
+		const CHUNK = 100;
 		function* source() {
 			let chunk = "";
 			for (let i = 0; i < LINES; i++) {
