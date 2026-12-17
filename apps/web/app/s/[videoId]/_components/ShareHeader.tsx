@@ -11,6 +11,7 @@ import {
 	Logo,
 } from "@cap/ui";
 import type { ViewerSettingKey } from "@cap/web-backend";
+import { getCustomThumbnailMetadata } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import { faChartSimple } from "@fortawesome/free-solid-svg-icons/faChartSimple";
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import { faEllipsis } from "@fortawesome/free-solid-svg-icons/faEllipsis";
@@ -28,6 +29,7 @@ import {
 	Download,
 	FolderInput,
 	Globe2,
+	ImageIcon,
 	Lock,
 	MousePointer2,
 	Pencil,
@@ -52,6 +54,7 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import {
 	copyRichVideoLink,
@@ -122,6 +125,10 @@ const CallToActionDialog = dynamic(
 		),
 	{ ssr: false },
 );
+const CustomThumbnailDialog = dynamic(
+	() => import("@/components/custom-thumbnail/CustomThumbnailDialog"),
+	{ ssr: false },
+);
 const DuplicateCapMenuItem = dynamic(() => import("./DuplicateCapMenuItem"), {
 	ssr: false,
 });
@@ -163,6 +170,7 @@ export const ShareHeader = ({
 	spacesData = null,
 	branding,
 	canManageSharePageBranding = false,
+	brandColor = null,
 	canDownload = false,
 	canMoveToFolder = false,
 	hasEdits = false,
@@ -177,7 +185,6 @@ export const ShareHeader = ({
 	linkOpenToAnyone?: boolean;
 	sharedOrganizations?: { id: string; name: string }[];
 	viewerCount?: number;
-	userOrganizations?: { id: string; name: string }[];
 	sharedSpaces?: {
 		id: string;
 		name: string;
@@ -197,6 +204,7 @@ export const ShareHeader = ({
 	spacesData?: Spaces[] | null;
 	branding?: SharePageBranding | null;
 	canManageSharePageBranding?: boolean;
+	brandColor?: string | null;
 	canDownload?: boolean;
 	canMoveToFolder?: boolean;
 	hasEdits?: boolean;
@@ -234,6 +242,8 @@ export const ShareHeader = ({
 	const [deleteDialogMounted, setDeleteDialogMounted] = useState(false);
 	const [ctaDialogMounted, setCtaDialogMounted] = useState(false);
 	const [isCtaDialogOpen, setIsCtaDialogOpenRaw] = useState(false);
+	const [thumbnailDialogMounted, setThumbnailDialogMounted] = useState(false);
+	const [isThumbnailDialogOpen, setIsThumbnailDialogOpenRaw] = useState(false);
 	const [isSettingsDialogOpen, setIsSettingsDialogOpenRaw] = useState(false);
 	const [isPasswordDialogOpen, setIsPasswordDialogOpenRaw] = useState(false);
 	const [isDeleteDialogOpen, setIsDeleteDialogOpenRaw] = useState(false);
@@ -260,6 +270,10 @@ export const ShareHeader = ({
 	const setIsCtaDialogOpen = (open: boolean) => {
 		if (open) setCtaDialogMounted(true);
 		setIsCtaDialogOpenRaw(open);
+	};
+	const setIsThumbnailDialogOpen = (open: boolean) => {
+		if (open) setThumbnailDialogMounted(true);
+		setIsThumbnailDialogOpenRaw(open);
 	};
 	const [passwordProtected, setPasswordProtected] = useState(
 		Boolean(data.hasPassword),
@@ -309,6 +323,16 @@ export const ShareHeader = ({
 	const effectiveSharedSpaces = contextSharedSpaces || sharedSpaces;
 
 	const isOwner = user && user.id === data.owner.id;
+
+	useEffect(() => {
+		if (!isOwner) return;
+		const url = new URL(window.location.href);
+		if (url.searchParams.get("share") !== "1") return;
+		url.searchParams.delete("share");
+		window.history.replaceState(window.history.state, "", url);
+		setSharingDialogMounted(true);
+		setIsSharingDialogOpenRaw(true);
+	}, [isOwner]);
 
 	const { webUrl } = usePublicEnv();
 	const { download, isDownloading } = useVideoDownload(data.id);
@@ -415,9 +439,10 @@ export const ShareHeader = ({
 			pendingTitleRef.current = null;
 			setTitleEverywhere(previous);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update title - please try again.",
+				getClientErrorMessage(
+					error,
+					"Failed to update title - please try again.",
+				),
 			);
 		}
 	};
@@ -672,6 +697,10 @@ export const ShareHeader = ({
 		!data.isScreenshot &&
 		!data.hasActiveUpload &&
 		(data.source.type === "desktopMP4" || data.source.type === "webMP4");
+	const customThumbnail = getCustomThumbnailMetadata(data.metadata);
+	const canPickThumbnailFrame =
+		!data.hasActiveUpload &&
+		(data.source.type === "desktopMP4" || data.source.type === "webMP4");
 	const handleEditVideo = () => {
 		if (userIsOwnerAndNotPro) {
 			setUpgradeModalOpen(true);
@@ -694,9 +723,7 @@ export const ShareHeader = ({
 			toast.success("Cap logo hidden");
 			refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to hide Cap logo",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to hide Cap logo"));
 		} finally {
 			setIsHidingBranding(false);
 		}
@@ -715,9 +742,7 @@ export const ShareHeader = ({
 			push("/dashboard/settings/organization");
 		} catch (error) {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to open organization settings",
+				getClientErrorMessage(error, "Failed to open organization settings"),
 			);
 			setIsOpeningBrandingSettings(false);
 		}
@@ -882,6 +907,7 @@ export const ShareHeader = ({
 						setIsShareLinkDialogOpen(false);
 						setIsSharingDialogOpen(true);
 					}}
+					ownerIsPro={data.owner.isPro}
 				/>
 			)}
 			{isOwner && (
@@ -925,10 +951,26 @@ export const ShareHeader = ({
 						<CallToActionDialog
 							open={isCtaDialogOpen}
 							onOpenChange={setIsCtaDialogOpen}
-							videoId={data.id}
+							target={{
+								kind: "video",
+								videoId: data.id,
+								source: data.callToActionSource ?? null,
+								workspaceCallToAction: data.workspaceCallToAction ?? null,
+							}}
 							callToAction={data.callToAction ?? null}
 							onSaved={refresh}
 							onUpgradeRequest={() => setUpgradeModalOpen(true)}
+							brandColor={brandColor}
+						/>
+					)}
+					{thumbnailDialogMounted && (
+						<CustomThumbnailDialog
+							open={isThumbnailDialogOpen}
+							onOpenChange={setIsThumbnailDialogOpen}
+							videoId={data.id}
+							hasCustomThumbnail={customThumbnail !== null}
+							canPickFrame={canPickThumbnailFrame}
+							initialFrameTime={customThumbnail?.time ?? null}
 						/>
 					)}
 					{deleteDialogMounted && (
@@ -1281,12 +1323,35 @@ export const ShareHeader = ({
 															<span className="ml-auto pl-3 text-xs text-gray-10">
 																Pro
 															</span>
+														) : data.callToActionSource === "workspace" ? (
+															<span className="ml-auto pl-3 text-xs text-gray-10">
+																Default
+															</span>
 														) : data.callToAction ? (
 															<span className="ml-auto pl-3 text-xs text-gray-10">
 																On
 															</span>
+														) : data.callToActionSource === "off" &&
+															data.workspaceCallToAction ? (
+															<span className="ml-auto pl-3 text-xs text-gray-10">
+																Off
+															</span>
 														) : null}
 													</DropdownMenuItem>
+													{!data.isScreenshot && (
+														<DropdownMenuItem
+															onClick={() => setIsThumbnailDialogOpen(true)}
+															className="flex items-center gap-2 rounded-lg"
+														>
+															<ImageIcon className="size-3.5" />
+															<p className="text-sm text-gray-12">Thumbnail</p>
+															{customThumbnail && (
+																<span className="ml-auto pl-3 text-xs text-gray-10">
+																	Custom
+																</span>
+															)}
+														</DropdownMenuItem>
+													)}
 													<DropdownMenuItem
 														onClick={() => {
 															if (!user.isPro) setUpgradeModalOpen(true);
@@ -1400,6 +1465,7 @@ export const ShareHeader = ({
 				<UpgradeModal
 					open={upgradeModalOpen}
 					onOpenChange={setUpgradeModalOpen}
+					organizationId={data.orgId ?? undefined}
 				/>
 			)}
 		</>

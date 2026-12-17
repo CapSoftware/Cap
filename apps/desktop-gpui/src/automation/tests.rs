@@ -396,6 +396,76 @@ fn rules_choose_the_screenshot_editor_and_skip_wins() {
 }
 
 #[tokio::test]
+async fn waiting_on_an_event_returns_once_its_rules_finish() {
+    let events: &'static RunningEvents = Box::leak(Box::new(RunningEvents::new()));
+    let project = event_key(Path::new("/recordings/a.cap"));
+    let wait = |trigger, key: String| {
+        tokio::time::timeout(Duration::from_millis(50), async move {
+            events.finished(trigger, &key).await
+        })
+    };
+
+    assert!(
+        wait(Trigger::StudioRecordingFinished, project.clone())
+            .await
+            .is_ok()
+    );
+    let running = events
+        .claim(Trigger::StudioRecordingFinished, project.clone())
+        .unwrap();
+    assert!(
+        wait(Trigger::StudioRecordingFinished, project.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        wait(Trigger::UploadCompleted, project.clone())
+            .await
+            .is_ok()
+    );
+    assert!(
+        wait(
+            Trigger::StudioRecordingFinished,
+            event_key(Path::new("/recordings/b.cap"))
+        )
+        .await
+        .is_ok()
+    );
+
+    let waiter = tokio::spawn(wait(Trigger::StudioRecordingFinished, project.clone()));
+    tokio::task::yield_now().await;
+    drop(running);
+    assert!(waiter.await.unwrap().is_ok());
+}
+
+#[test]
+fn only_a_screenshot_rule_that_can_delete_drops_the_overlay_card() {
+    let ctx = TriggerContext::new().with_capture_target(CaptureTargetKind::Window);
+    let deletes =
+        |rules: Vec<AutomationRule>| rules_delete(&store(rules), Trigger::ScreenshotTaken, &ctx);
+    let shot = |id: &str, enabled: bool, actions: Vec<Action>| {
+        rule(id, Trigger::ScreenshotTaken, enabled, actions)
+    };
+    let save_then_delete = vec![save_action(Path::new("/shots")), Action::DeleteLocalFiles];
+
+    assert!(!deletes(vec![]));
+    assert!(deletes(vec![shot("save", true, save_then_delete.clone())]));
+    assert!(!deletes(vec![shot("off", false, save_then_delete.clone())]));
+    assert!(!deletes(vec![shot(
+        "lone",
+        true,
+        vec![Action::DeleteLocalFiles]
+    )]));
+    assert!(!deletes(vec![shot("open", true, vec![Action::OpenEditor])]));
+    assert!(!deletes(vec![rule(
+        "studio",
+        Trigger::StudioRecordingFinished,
+        true,
+        save_then_delete,
+    )]));
+}
+
+#[tokio::test]
 async fn open_editor_leaves_an_editor_choice_already_made_alone() {
     for trigger in [Trigger::StudioRecordingFinished, Trigger::ScreenshotTaken] {
         let host = GpuiAutomationHost::for_trigger(trigger);
@@ -605,8 +675,18 @@ async fn delete_outside_the_recordings_library_is_refused() {
     assert!(project.join("recording-meta.json").is_file());
 }
 
-#[tokio::test]
-async fn a_failed_export_keeps_the_recording() {
+/// Automations run on the app runtime, whose 16 MiB workers hold the
+/// export's debug-build future; libtest's 2 MiB thread does not.
+#[test]
+fn a_failed_export_keeps_the_recording() {
+    let runtime = crate::app_runtime();
+    runtime
+        .block_on(runtime.spawn(failed_export_keeps_the_recording()))
+        .unwrap();
+    runtime.shutdown_background();
+}
+
+async fn failed_export_keeps_the_recording() {
     let root = tempfile::tempdir().unwrap();
     let project = recording_project(root.path());
     let rules = store(vec![rule(
@@ -700,6 +780,164 @@ async fn save_to_location_copies_the_capture_and_is_what_delete_checks() {
             .is_err()
     );
     assert_eq!(no_source.last_output(), None);
+}
+
+#[tokio::test]
+async fn hdr_screenshot_saves_reserve_and_verify_both_files_together() {
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("shot.cap");
+    let saved = root.path().join("saved");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::create_dir(&saved).unwrap();
+    let image = bundle.join("original.png");
+    std::fs::write(&image, b"standard").unwrap();
+    std::fs::write(bundle.join("original.heic"), b"hdr").unwrap();
+    std::fs::write(saved.join("Notes.heic"), b"earlier hdr").unwrap();
+    std::fs::write(saved.join("Notes (1).png"), b"earlier png").unwrap();
+
+    let ctx = TriggerContext::new()
+        .with_project_path(bundle)
+        .with_image_path(image.clone())
+        .with_window_title("Notes".into());
+    let host = GpuiAutomationHost::default();
+    host.save_to_location(&ctx, &saved.to_string_lossy(), Some("{window}.png"))
+        .await
+        .unwrap();
+    let png = saved.join("Notes (2).png");
+    let hdr = saved.join("Notes (2).heic");
+    assert_eq!(host.last_output().as_ref(), Some(&png));
+    assert_eq!(clipboard_image(&ctx, ClipboardSource::Raw).unwrap(), image);
+    assert_eq!(std::fs::read(&png).unwrap(), b"standard");
+    assert_eq!(std::fs::read(&hdr).unwrap(), b"hdr");
+    assert_eq!(
+        std::fs::read(saved.join("Notes.heic")).unwrap(),
+        b"earlier hdr"
+    );
+    assert_eq!(
+        std::fs::read(saved.join("Notes (1).png")).unwrap(),
+        b"earlier png"
+    );
+    assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 4);
+
+    let save = save_action(&saved);
+    host.verify_before_delete(&ctx, succeeded(&save))
+        .await
+        .unwrap();
+    let replacement = saved.join("replacement.heic");
+    std::fs::write(&replacement, b"new").unwrap();
+    std::fs::rename(&replacement, &hdr).unwrap();
+    assert!(
+        host.verify_before_delete(&ctx, succeeded(&save))
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(&hdr).unwrap();
+    assert!(
+        host.verify_before_delete(&ctx, succeeded(&save))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn hdr_saves_skip_an_existing_alias_of_the_png() {
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("shot.cap");
+    let saved = root.path().join("saved");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::create_dir(&saved).unwrap();
+    let image = bundle.join("original.png");
+    std::fs::write(&image, b"standard").unwrap();
+    std::fs::write(bundle.join("original.heic"), b"hdr").unwrap();
+    std::fs::hard_link(&image, saved.join("original.png")).unwrap();
+    let ctx = TriggerContext::new()
+        .with_project_path(bundle)
+        .with_image_path(image.clone());
+    let host = GpuiAutomationHost::default();
+    host.save_to_location(&ctx, &saved.to_string_lossy(), None)
+        .await
+        .unwrap();
+    let png = saved.join("original (1).png");
+    assert_eq!(host.last_output().as_ref(), Some(&png));
+    assert!(is_same_file(&image, &saved.join("original.png")).unwrap());
+    assert!(!saved.join("original.heic").exists());
+    assert_eq!(std::fs::read(png).unwrap(), b"standard");
+    assert_eq!(
+        std::fs::read(saved.join("original (1).heic")).unwrap(),
+        b"hdr"
+    );
+    host.verify_before_delete(&ctx, succeeded(&save_action(&saved)))
+        .await
+        .unwrap();
+}
+
+#[test]
+fn hdr_pairs_fit_both_extensions_and_numbering_at_the_filename_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("original.png");
+    let heic = png.with_extension("heic");
+    std::fs::write(&png, b"standard").unwrap();
+    std::fs::write(&heic, b"hdr").unwrap();
+    let wanted = dir.path().join(format!("{}é.png", "x".repeat(249)));
+    let first = save_hdr_pair(&png, &heic, wanted.clone()).unwrap();
+    let second = save_hdr_pair(&png, &heic, wanted).unwrap();
+    assert_ne!(first.path, second.path);
+    for output in [first, second] {
+        assert_eq!(output.path.parent(), Some(dir.path()));
+        assert_eq!(std::fs::read(&output.path).unwrap(), b"standard");
+        let companion = output.path.with_extension("heic");
+        assert!(companion.file_name().unwrap().len() <= 255);
+        assert_eq!(std::fs::read(companion).unwrap(), b"hdr");
+    }
+}
+
+#[test]
+fn late_hdr_name_conflicts_do_not_overwrite_or_remove_either_file() {
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let png = root.path().join("shot.png");
+    let heic = png.with_extension("heic");
+    std::fs::write(&png, b"standard").unwrap();
+    let written = file_fingerprint(&png).unwrap();
+    let mut staged = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+    staged.write_all(b"hdr").unwrap();
+    std::fs::remove_file(&png).unwrap();
+    std::fs::write(&png, b"unrelated png").unwrap();
+    std::fs::write(&heic, b"unrelated hdr").unwrap();
+    assert!(finish_hdr_pair(png.clone(), written, staged.into_temp_path()).is_err());
+    assert_eq!(std::fs::read(png).unwrap(), b"unrelated png");
+    assert_eq!(std::fs::read(heic).unwrap(), b"unrelated hdr");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_png_only_save_cannot_authorize_deleting_an_hdr_original() {
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("shot.cap");
+    let saved = root.path().join("saved");
+    std::fs::create_dir(&bundle).unwrap();
+    let image = bundle.join("original.png");
+    std::fs::write(&image, b"standard").unwrap();
+    let ctx = TriggerContext::new()
+        .with_project_path(bundle.clone())
+        .with_image_path(image);
+    let host = GpuiAutomationHost::default();
+    host.save_to_location(&ctx, &saved.to_string_lossy(), None)
+        .await
+        .unwrap();
+    let save = save_action(&saved);
+    host.verify_before_delete(&ctx, succeeded(&save))
+        .await
+        .unwrap();
+
+    std::fs::write(bundle.join("original.heic"), b"hdr").unwrap();
+    std::fs::write(saved.join("original.heic"), b"old").unwrap();
+    assert!(
+        host.verify_before_delete(&ctx, succeeded(&save))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -827,6 +1065,15 @@ async fn delete_is_refused_when_the_saved_copy_is_not_the_one_this_run_wrote() {
     let copy = replaced.last_output().unwrap();
     let other = root.path().join("other.png");
     std::fs::write(&other, b"png bytes").unwrap();
+    // Same length and modified time as the copy, so only file identity
+    // (inode, or the NTFS file index on Windows) can tell them apart.
+    let copy_modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(copy_modified)
+        .unwrap();
     std::fs::rename(&other, &copy).unwrap();
     let error = check(&replaced).unwrap_err();
     assert!(
@@ -1149,7 +1396,7 @@ async fn run_command_passes_the_event_and_reports_failure() {
     assert!(error.starts_with("Command exited"), "{error}");
 }
 
-async fn one_http_response(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+pub(super) async fn one_http_response(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/hook", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -1274,10 +1521,40 @@ fn notifications_fill_the_event_into_both_templates() {
     );
 }
 
+#[test]
+fn text_recognition_runs_where_cap_can_read_text() {
+    assert_eq!(
+        GpuiAutomationHost::default()
+            .capabilities()
+            .contains(&Capability::RecognizeText),
+        crate::text_capture::SUPPORTED
+    );
+}
+
 #[tokio::test]
-async fn text_recognition_is_not_run_yet() {
+async fn text_recognition_needs_an_image() {
+    let host = GpuiAutomationHost::default();
+    let video = TriggerContext::new().with_output_path(PathBuf::from("export.mp4"));
+    assert!(host.recognize_text_to_clipboard(&video).await.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn text_recognition_of_a_blank_capture_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blank.png");
+    image::RgbaImage::from_pixel(320, 120, image::Rgba([255, 255, 255, 255]))
+        .save(&path)
+        .unwrap();
+    let host = GpuiAutomationHost::default();
+    let ctx = TriggerContext::new().with_image_path(path);
+    assert_eq!(host.recognize_text_to_clipboard(&ctx).await, Ok(()));
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+#[tokio::test]
+async fn text_recognition_reports_that_it_is_unavailable() {
     let host = GpuiAutomationHost::default();
     let ctx = TriggerContext::new().with_image_path(PathBuf::from("shot.png"));
     assert!(host.recognize_text_to_clipboard(&ctx).await.is_err());
-    assert!(!host.capabilities().contains(&Capability::RecognizeText));
 }

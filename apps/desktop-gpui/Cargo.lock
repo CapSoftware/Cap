@@ -79,8 +79,6 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b016ca8db0ea0ea2ceff29a9d6240391492d960716aa471967c00e8cc8cb197c"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -1387,7 +1385,7 @@ dependencies = [
  "cap-enc-ffmpeg",
  "cap-rnnoise",
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "serde",
  "serde_json",
@@ -1410,6 +1408,21 @@ dependencies = [
  "tracing",
  "uuid",
  "workspace-hack",
+]
+
+[[package]]
+name = "cap-calendar"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "rrule",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "url",
 ]
 
 [[package]]
@@ -1473,6 +1486,7 @@ dependencies = [
  "cap-camera",
  "cap-camera-avfoundation",
  "cap-camera-windows",
+ "cap-media-info",
  "cidre",
  "ffmpeg-next",
  "thiserror 1.0.69",
@@ -1514,7 +1528,12 @@ name = "cap-cli-install"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "libc",
  "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit 0.23.10+spec-1.0.0",
+ "windows-sys 0.59.0",
  "workspace-hack",
 ]
 
@@ -1551,8 +1570,10 @@ dependencies = [
 
 [[package]]
 name = "cap-desktop-gpui"
-version = "0.6.3"
+version = "0.7.1"
 dependencies = [
+ "accesskit",
+ "accesskit_unix",
  "anyhow",
  "ashpd 0.11.1",
  "base64 0.22.1",
@@ -1560,10 +1581,12 @@ dependencies = [
  "bytes",
  "cap-audio",
  "cap-automation",
+ "cap-calendar",
  "cap-camera",
  "cap-camera-effects",
  "cap-cli-install",
  "cap-cursor-info",
+ "cap-diarize",
  "cap-editor",
  "cap-enc-ffmpeg",
  "cap-export",
@@ -1571,6 +1594,11 @@ dependencies = [
  "cap-gpui-kernels",
  "cap-i18n-build",
  "cap-media-info",
+ "cap-meeting-platform",
+ "cap-meetings",
+ "cap-nano-metal",
+ "cap-notes",
+ "cap-notes-ui",
  "cap-project",
  "cap-recording",
  "cap-rendering",
@@ -1584,38 +1612,48 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-video",
  "cosmic-text 0.14.2",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "dirs 6.0.0",
  "dunce",
  "ffmpeg-next",
  "flume 0.11.1",
  "futures-util",
+ "getrandom 0.2.17",
  "global-hotkey",
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "hound",
+ "iana-time-zone",
  "image 0.25.10",
  "jpeg-decoder",
  "jxl-oxide",
  "kameo",
  "libc",
  "lyon_tessellation",
+ "memmap2",
  "minisign-verify",
+ "moxcms",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-user-notifications",
  "ort",
  "parakeet-rs",
+ "pipewire",
+ "qrcode",
  "raw-window-handle",
  "reqwest 0.12.28",
  "resvg 0.45.1",
  "rfd",
  "rodio",
+ "rqrr",
  "same-file",
  "sanitize-filename",
+ "scap-cpal",
  "scap-targets",
  "semver",
  "serde",
@@ -1623,6 +1661,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "sys-locale",
+ "sysinfo 0.35.2",
  "tauri-winres",
  "tempfile",
  "tiny-skia",
@@ -1630,13 +1669,31 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "trash",
  "tray-icon",
  "unicode-segmentation",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "wgpu 25.0.2",
  "whisper-rs",
+ "windows 0.60.0",
  "windows-sys 0.59.0",
  "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "cap-diarize"
+version = "0.1.0"
+dependencies = [
+ "cap-meetings",
+ "ort",
+ "realfft",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -1650,7 +1707,7 @@ dependencies = [
  "cap-project",
  "cap-rendering",
  "cap-utils",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "flume 0.11.1",
  "futures",
@@ -1688,6 +1745,7 @@ dependencies = [
 name = "cap-enc-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "cap-enc-mediafoundation",
  "cap-frame-converter",
  "cap-media-info",
  "ffmpeg-next",
@@ -1750,6 +1808,7 @@ dependencies = [
  "libc",
  "mp4",
  "rgb",
+ "same-file",
  "serde",
  "serde_json",
  "specta",
@@ -1757,7 +1816,9 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "windows-sys 0.59.0",
  "workspace-hack",
+ "xattr",
 ]
 
 [[package]]
@@ -1812,6 +1873,7 @@ dependencies = [
  "flate2",
  "image 0.25.10",
  "md-5",
+ "moxcms",
  "simd-adler32",
  "tracing",
 ]
@@ -1837,7 +1899,7 @@ dependencies = [
 name = "cap-media-info"
 version = "0.1.0"
 dependencies = [
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "thiserror 1.0.69",
  "workspace-hack",
@@ -1868,12 +1930,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-meeting-platform"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "cidre",
+ "flume 0.11.1",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-event-kit",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+ "windows-sys 0.59.0",
+ "zbus",
+]
+
+[[package]]
+name = "cap-meetings"
+version = "0.1.0"
+dependencies = [
+ "cap-diarize",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "cap-muxer-protocol"
 version = "0.1.0"
 dependencies = [
  "byteorder",
  "crc32fast",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "cap-nano-metal"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cap-notes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "cap-notes-ui"
+version = "0.1.0"
+dependencies = [
+ "cap-notes",
+ "gpui",
+ "gpui_platform",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1929,7 +2052,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "coreaudio-rs",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "device_query",
  "either",
  "ffmpeg-next",
@@ -2035,7 +2158,7 @@ name = "cap-timestamp"
 version = "0.1.0"
 dependencies = [
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "windows 0.60.0",
  "workspace-hack",
 ]
@@ -2271,6 +2394,16 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf 0.12.1",
 ]
 
 [[package]]
@@ -2920,7 +3053,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.15.3"
-source = "git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3#6013cb5f8bd34ddfbf7b215b9540fd211ce829fc"
+source = "git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b#a8c4b41d719bf82c2a93d72f38de7f03cbb12f06"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -3645,7 +3778,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4181,6 +4314,34 @@ checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
 ]
+
+[[package]]
+name = "g2gen"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5a7e0eb46f83a20260b850117d204366674e85d3a908d90865c78df9a6b1dfc"
+dependencies = [
+ "g2poly",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "g2p"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539e2644c030d3bf4cd208cb842d2ce2f80e82e6e8472390bcef83ceba0d80ad"
+dependencies = [
+ "g2gen",
+ "g2poly",
+]
+
+[[package]]
+name = "g2poly"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
 
 [[package]]
 name = "gdk"
@@ -7502,6 +7663,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
 
 [[package]]
+name = "objc2-event-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51bc9ad7325642172110196bacd6af64027ec5549ded7fc6589ea03e0f792bf8"
+dependencies = [
+ "bitflags 2.13.1",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-core-location",
+ "objc2-foundation 0.3.2",
+ "objc2-map-kit",
+]
+
+[[package]]
 name = "objc2-exception-helper"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7565,6 +7742,16 @@ dependencies = [
  "bitflags 2.13.1",
  "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-map-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579edede1c244621cd8229b70ea6e20e6ec3bab5a74afdfd494b446b681e1e64"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -8137,6 +8324,15 @@ dependencies = [
 
 [[package]]
 name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared 0.12.1",
+]
+
+[[package]]
+name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
@@ -8256,6 +8452,15 @@ name = "phf_shared"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
+dependencies = [
+ "siphasher 1.0.3",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
 dependencies = [
  "siphasher 1.0.3",
 ]
@@ -8707,6 +8912,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8780,7 +8991,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9492,6 +9703,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rqrr"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2260da7f69877ba68c49a0c2d9946829848236c708dd40d2a6baf8c868ee887"
+dependencies = [
+ "g2p",
+ "lru",
+]
+
+[[package]]
+name = "rrule"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "720acfb4980b9d8a6a430f6d7a11933e701ebbeba5eee39cc9d8c5f932aaff74"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "log",
+ "regex",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9555,7 +9789,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9674,7 +9908,7 @@ dependencies = [
 name = "scap-cpal"
 version = "0.1.0"
 dependencies = [
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "thiserror 1.0.69",
  "tracing",
  "workspace-hack",
@@ -9695,8 +9929,9 @@ dependencies = [
 name = "scap-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "cap-media-info",
  "cidre",
- "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=6013cb5f8bd3)",
+ "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",
  "scap-direct3d",
  "scap-screencapturekit",
@@ -11153,10 +11388,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11717,6 +11952,24 @@ checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
 dependencies = [
  "num-integer",
  "strength_reduce",
+]
+
+[[package]]
+name = "trash"
+version = "5.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be89b3fe156965d29ac4f8522f3a640c655affdd9f21cb4f36857f0c92c00317"
+dependencies = [
+ "chrono",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "once_cell",
+ "percent-encoding",
+ "scopeguard",
+ "urlencoding",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -12925,7 +13178,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13930,6 +14183,16 @@ name = "x11rb-protocol"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+
+[[package]]
+name = "xattr"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af3a19837351dc82ba89f8a125e22a3c475f05aba604acc023d62b2739ae2909"
+dependencies = [
+ "libc",
+ "rustix 1.1.4",
+]
 
 [[package]]
 name = "xcb"

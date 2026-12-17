@@ -39,6 +39,7 @@ import {
 	probeOutput,
 	runCommand,
 } from "./media";
+import { isMissingHlsPlaylist, rebuildLoomHlsFromSegments } from "./rebuild";
 import { prefetchMaterializedHls, UnsupportedStreamError } from "./streaming";
 
 const storageUploadSchema = z.discriminatedUnion("type", [
@@ -229,19 +230,31 @@ async function prepareSource(
 	const segmentDir = join(workDir, "segments");
 	await mkdir(manifestDir);
 	await mkdir(segmentDir);
-	const master = await new LoomManifestDownloads(
-		signal,
-		settings.allowedHosts,
-	).run((downloads) =>
-		materializeStreamingInput(
-			request.videoUrl,
-			manifestDir,
-			downloads.signal,
-			settings.allowedHosts,
-			{ allowAudioOnly: true },
-			downloads,
-		),
-	);
+	let master: string;
+	try {
+		master = await new LoomManifestDownloads(signal, settings.allowedHosts).run(
+			(downloads) =>
+				materializeStreamingInput(
+					request.videoUrl,
+					manifestDir,
+					downloads.signal,
+					settings.allowedHosts,
+					{ allowAudioOnly: true },
+					downloads,
+				),
+		);
+	} catch (error) {
+		const rebuilt = isMissingHlsPlaylist(error)
+			? await rebuildLoomHlsFromSegments(
+					request.videoUrl,
+					manifestDir,
+					allowedFetch,
+					signal,
+				)
+			: null;
+		if (!rebuilt) throw error;
+		master = rebuilt;
+	}
 	if (!master.endsWith(".m3u8"))
 		throw new UnsupportedStreamError("This Loom DASH layout is not supported");
 	const prefetched = await prefetchMaterializedHls(master, segmentDir, {
@@ -414,6 +427,7 @@ export async function runLoomImport(
 								container === "webm" ? "webm" : "mp4",
 								audioCodec !== null,
 								audio,
+								codecs.h264Level,
 							),
 					settings.remuxTimeoutMs,
 					signal,

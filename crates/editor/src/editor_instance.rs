@@ -7,9 +7,9 @@ use cap_project::{
     TimelineFrameMapping, TimelineSegment, XY,
 };
 use cap_rendering::{
-    CursorEventOrder, PrecomputedCursorTimeline, ProjectRecordingsMeta, ProjectUniforms,
-    RecordingSegmentDecoders, RenderVideoConstants, RendererLayers, SegmentVideoPaths,
-    SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
+    CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
+    ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
+    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
     spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
@@ -29,6 +29,10 @@ pub(super) const PREVIEW_RENDER_MAX_ATTEMPTS: u32 = 3;
 pub(super) const PREVIEW_RENDER_RETRY_DELAY_MS: u64 = 120;
 const PREVIEW_CURSOR_CACHE_CAPACITY: usize = 2;
 const PREVIEW_SCRUB_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// How long the playhead has to rest before a segment with a kept source
+/// video is shown again from that file. Playback and scrubbing stay on
+/// `display.mp4`, so they decode exactly what they always did.
+const PREVIEW_STILL_SETTLE: Duration = Duration::from_millis(150);
 
 type PreviewRequest = Option<PreviewFrameInstruction>;
 
@@ -55,7 +59,31 @@ async fn preview_superseded_while_fresh(
     }
 }
 
-pub(super) fn cursor_timeline_settings(cursor: &cap_project::CursorConfiguration) -> [u32; 7] {
+async fn preview_changed(mut probe: watch::Receiver<PreviewRequest>) {
+    if probe.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn playback_started(mut playing: watch::Receiver<bool>) {
+    while !*playing.borrow_and_update() {
+        if playing.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn still_interrupted(
+    preview: watch::Receiver<PreviewRequest>,
+    playing: watch::Receiver<bool>,
+) {
+    tokio::select! {
+        _ = preview_changed(preview) => {}
+        _ = playback_started(playing) => {}
+    }
+}
+
+pub(super) fn cursor_timeline_settings(cursor: &cap_project::CursorConfiguration) -> [u32; 10] {
     let click_spring = cursor.click_spring_config();
     [
         u32::from(cursor.raw),
@@ -65,7 +93,101 @@ pub(super) fn cursor_timeline_settings(cursor: &cap_project::CursorConfiguration
         click_spring.tension.to_bits(),
         click_spring.mass.to_bits(),
         click_spring.friction.to_bits(),
+        u32::from(cursor.interaction_anchors),
+        u32::from(cursor.hover_anchors),
+        u32::from(cursor.follow == cap_project::CursorFollow::Trailing),
     ]
+}
+
+/// Timelines a [`CursorTimelineMemo`] keeps: the current settings and the
+/// ones before the last change.
+const CURSOR_TIMELINE_MEMO_CAPACITY: usize = 2;
+
+/// One recording segment's smoothed cursor timeline, shared by the paused
+/// preview and playback. Building a timeline walks the whole recording, so it
+/// is built once per cursor settings and set of hover changes and then handed
+/// out again, instead of being rebuilt each time playback starts.
+#[derive(Default)]
+pub struct CursorTimelineMemo {
+    entries: std::sync::Mutex<Vec<CursorTimelineMemoEntry>>,
+}
+
+struct CursorTimelineMemoEntry {
+    settings: [u32; 10],
+    hover_generation: u64,
+    timeline: Arc<PrecomputedCursorTimeline>,
+}
+
+impl CursorTimelineMemo {
+    /// The timeline for these settings, built on the first request. A second
+    /// caller asking while it is being built waits for that build.
+    pub fn get(
+        &self,
+        cursor: &CursorEvents,
+        hover_changes: &HoverChanges,
+        config: &cap_project::CursorConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        let settings = cursor_timeline_settings(config);
+        let (hover_generation, hover_times_ms) = hover_changes.snapshot();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = entries.iter().position(|entry| {
+            entry.settings == settings && entry.hover_generation == hover_generation
+        }) {
+            let entry = entries.remove(index);
+            let timeline = Arc::clone(&entry.timeline);
+            entries.push(entry);
+            return timeline;
+        }
+        if entries.len() == CURSOR_TIMELINE_MEMO_CAPACITY {
+            entries.remove(0);
+        }
+        let timeline = Self::build(cursor, &hover_times_ms, config);
+        entries.push(CursorTimelineMemoEntry {
+            settings,
+            hover_generation,
+            timeline: Arc::clone(&timeline),
+        });
+        timeline
+    }
+
+    /// Holds the memo as a build in progress does.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) -> impl Drop + '_ {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A timeline built from scratch, as every caller built it before.
+    pub fn fresh(
+        cursor: &CursorEvents,
+        hover_changes: &HoverChanges,
+        config: &cap_project::CursorConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        Self::build(cursor, &hover_changes.times_ms(), config)
+    }
+
+    fn build(
+        cursor: &CursorEvents,
+        hover_times_ms: &[f64],
+        config: &cap_project::CursorConfiguration,
+    ) -> Arc<PrecomputedCursorTimeline> {
+        let smoothing = SpringMassDamperSimulationConfig {
+            tension: config.tension,
+            mass: config.mass,
+            friction: config.friction,
+        };
+        Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+            cursor,
+            (!config.raw).then_some(smoothing),
+            Some(config.click_spring_config()),
+            cap_rendering::CursorAnchors::from_config(config),
+            hover_times_ms,
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -82,7 +204,8 @@ struct PreviewCursorOrderEntry {
 struct PreviewCursorCacheEntry {
     recording_clip: u32,
     cursor: Arc<CursorEvents>,
-    settings: [u32; 7],
+    hover_generation: u64,
+    settings: [u32; 10],
     timeline: Arc<PrecomputedCursorTimeline>,
 }
 
@@ -110,11 +233,27 @@ impl PreviewCursorCache {
         order
     }
 
+    #[cfg(test)]
     pub(super) fn get(
         &mut self,
         recording_clip: u32,
         cursor: &Arc<CursorEvents>,
+        hover_changes: &HoverChanges,
         project: &ProjectConfiguration,
+    ) -> Option<Arc<PrecomputedCursorTimeline>> {
+        self.get_from(recording_clip, cursor, hover_changes, project, None)
+    }
+
+    /// As `get`, taking a timeline this cache does not hold from the
+    /// segment's shared memo, so the preview and playback build it once
+    /// between them.
+    pub(super) fn get_from(
+        &mut self,
+        recording_clip: u32,
+        cursor: &Arc<CursorEvents>,
+        hover_changes: &HoverChanges,
+        project: &ProjectConfiguration,
+        shared: Option<&CursorTimelineMemo>,
     ) -> Option<Arc<PrecomputedCursorTimeline>> {
         if project.cursor.raw
             && !project.timeline.as_ref().is_some_and(|timeline| {
@@ -137,17 +276,13 @@ impl PreviewCursorCache {
             return None;
         }
 
-        let smoothing = SpringMassDamperSimulationConfig {
-            tension: project.cursor.tension,
-            mass: project.cursor.mass,
-            friction: project.cursor.friction,
-        };
-        let click_spring = project.cursor.click_spring_config();
         let settings = cursor_timeline_settings(&project.cursor);
+        let (hover_generation, hover_times_ms) = hover_changes.snapshot();
 
         if let Some(index) = self.entries.iter().position(|entry| {
             entry.recording_clip == recording_clip
                 && Arc::ptr_eq(&entry.cursor, cursor)
+                && entry.hover_generation == hover_generation
                 && entry.settings == settings
         }) {
             let entry = self.entries.remove(index);
@@ -162,14 +297,14 @@ impl PreviewCursorCache {
             self.entries.remove(0);
         }
 
-        let timeline = Arc::new(PrecomputedCursorTimeline::new(
-            cursor,
-            (!project.cursor.raw).then_some(smoothing),
-            Some(click_spring),
-        ));
+        let timeline = match shared {
+            Some(shared) => shared.get(cursor, hover_changes, &project.cursor),
+            None => CursorTimelineMemo::build(cursor, &hover_times_ms, &project.cursor),
+        };
         self.entries.push(PreviewCursorCacheEntry {
             recording_clip,
             cursor: Arc::clone(cursor),
+            hover_generation,
             settings,
             timeline: Arc::clone(&timeline),
         });
@@ -276,12 +411,41 @@ pub struct EditorInstance {
     pub segment_medias: Arc<Vec<SegmentMedia>>,
     music_cache: Arc<std::sync::Mutex<crate::MusicTracks>>,
     meta: RecordingMeta,
-    pub export_preview_active: AtomicBool,
+    pub export_preview_active: Arc<AtomicBool>,
     pub export_active: AtomicBool,
     pub preview_layers: std::sync::Mutex<Option<RendererLayers>>,
     runtime_handle: tokio::runtime::Handle,
     audio_output: Arc<crate::AudioOutput>,
     preview_speed: crate::PreviewSpeedHandle,
+    hover_analysis_cancel: Arc<AtomicBool>,
+    hover_analysis_started: AtomicBool,
+    preview_activity_ms: Arc<AtomicU64>,
+}
+
+/// Background hover analysis waits this long after the last preview request,
+/// so it never competes with scrubbing, dragging or settings changes.
+const HOVER_ANALYSIS_IDLE_MS: u64 = 1000;
+
+/// Hover anchors can be chosen on the base cursor or on any cursor style.
+fn wants_hover_analysis(project: &ProjectConfiguration) -> bool {
+    let wants = |cursor: &cap_project::CursorConfiguration| {
+        cap_rendering::CursorAnchors::from_config(cursor).hover
+    };
+    wants(&project.cursor)
+        || project.timeline.as_ref().is_some_and(|timeline| {
+            timeline
+                .style_segments
+                .iter()
+                .filter(|style| style.is_active_at(style.start))
+                .filter_map(|style| style.overrides.cursor.as_ref())
+                .any(wants)
+        })
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 impl EditorInstance {
@@ -524,12 +688,27 @@ impl EditorInstance {
             }
         }
 
+        // Before any offsets are filled in below: those are already on the
+        // current segment clock.
+        let migrated = cap_project::migrate_late_audio_alignment(&mut project, meta, || {
+            match &preloaded_recordings {
+                Some(recordings) => recordings
+                    .segments
+                    .iter()
+                    .map(|segment| segment.display.duration)
+                    .collect(),
+                None => display_durations(&recording_meta, meta),
+            }
+        });
+
         if project.clips.is_empty() {
             project.clips = initial_clip_configuration(&recording_meta.project_path, meta);
 
             if let Err(e) = project.write(&recording_meta.project_path) {
                 warn!("Failed to save auto-generated clip offsets: {}", e);
             }
+        } else if migrated && let Err(e) = project.write(&recording_meta.project_path) {
+            warn!("Failed to save late audio alignment: {}", e);
         }
 
         // Segment setup (decoder init + kicking off audio decodes) is
@@ -615,11 +794,14 @@ impl EditorInstance {
 
         cap_project::clamp_timeline_to_sources(
             &mut project,
-            &recordings
-                .segments
-                .iter()
-                .map(|segment| segment.display.duration)
-                .collect::<Vec<_>>(),
+            &cap_project::late_audio_trim_limits(
+                meta,
+                &recordings
+                    .segments
+                    .iter()
+                    .map(|segment| segment.display.duration)
+                    .collect::<Vec<_>>(),
+            ),
         );
         cap_project::synchronize_legacy_keyboard(&recording_meta, &mut project);
         cap_project::synchronize_captions(
@@ -656,7 +838,8 @@ impl EditorInstance {
         let segments = segments_task
             .await
             .map_err(|e| format!("Segment setup task failed: {e}"))??;
-        let layers_rx = editor::finish_renderer_layers_creation(layers_rx).await;
+        let (render_constants, layers_rx) =
+            editor::finish_editor_layers(render_constants, layers_rx, &project).await?;
 
         let renderer = Arc::new(editor::Renderer::spawn_with_format(
             render_constants.clone(),
@@ -688,19 +871,140 @@ impl EditorInstance {
             meta: recording_meta,
             playback_active: playback_active_tx,
             playback_active_rx,
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             playback_epoch: AtomicU64::new(0),
             runtime_handle: tokio::runtime::Handle::current(),
             audio_output,
             preview_speed: crate::PreviewSpeedHandle::default(),
+            hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
+            hover_analysis_started: AtomicBool::new(false),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
 
         this.state.lock().await.preview_task =
             Some(this.clone().spawn_preview_renderer(preview_rx));
+        this.ensure_hover_analysis();
 
         Ok(this)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hover_analysis_started(&self) -> bool {
+        self.hover_analysis_started.load(Ordering::Acquire)
+    }
+
+    fn ensure_hover_analysis(&self) {
+        if !wants_hover_analysis(&self.project_config.1.borrow())
+            || self.hover_analysis_started.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let Some(studio) = self.meta.studio_meta() else {
+            return;
+        };
+        let displays: Vec<(PathBuf, f64)> = match studio {
+            StudioRecordingMeta::SingleSegment { segment } => {
+                vec![(self.meta.path(&segment.display.path), 0.0)]
+            }
+            StudioRecordingMeta::MultipleSegments { inner } => inner
+                .segments
+                .iter()
+                .map(|segment| {
+                    // Rendering skips the display video forward to the
+                    // latest track start and reads the cursor at that same
+                    // later time, so a display frame's cursor time is its
+                    // timestamp plus the display's own start.
+                    let display_start = segment
+                        .latest_start_time()
+                        .and(segment.display.start_time)
+                        .unwrap_or(0.0);
+                    (
+                        self.meta.path(&segment.display.path),
+                        display_start * 1000.0,
+                    )
+                })
+                .collect(),
+        };
+        let jobs: Vec<_> = displays
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (display, _))| crate::hover_analysis::needs_analysis(display))
+            .filter_map(|(index, (display, offset_ms))| {
+                let segment = self.segment_medias.get(index)?;
+                Some((
+                    index,
+                    display,
+                    offset_ms,
+                    Arc::clone(&segment.cursor),
+                    Arc::clone(&segment.hover_changes),
+                ))
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+
+        let cancel = Arc::clone(&self.hover_analysis_cancel);
+        let playback = self.playback_active_rx.clone();
+        let export_preview = Arc::clone(&self.export_preview_active);
+        let preview_activity = Arc::clone(&self.preview_activity_ms);
+        let project = self.project_config.1.clone();
+        let should_pause = move || {
+            cap_rendering::ExportActivity::any_running()
+                || *playback.borrow()
+                || export_preview.load(Ordering::Acquire)
+                || now_ms().saturating_sub(preview_activity.load(Ordering::Acquire))
+                    < HOVER_ANALYSIS_IDLE_MS
+                || !wants_hover_analysis(&project.borrow())
+        };
+        let spawned = std::thread::Builder::new()
+            .name("cursor-hover-analysis".into())
+            .spawn(move || {
+                crate::hover_analysis::lower_thread_priority();
+                for (index, display, offset_ms, cursor, hover_changes) in jobs {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let started = std::time::Instant::now();
+                    let mut reported = 0;
+                    let mut progress = |fraction: f32| {
+                        let quarter = (fraction * 4.0) as i32;
+                        if quarter > reported {
+                            reported = quarter;
+                            tracing::debug!(segment = index, progress = fraction, "hover analysis");
+                        }
+                    };
+                    match crate::hover_analysis::analyze(
+                        &display,
+                        &cursor,
+                        offset_ms,
+                        &cancel,
+                        &should_pause,
+                        &mut progress,
+                    ) {
+                        Ok(Some(changes)) => {
+                            tracing::info!(
+                                segment = index,
+                                changes = changes.len(),
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "hover analysis finished"
+                            );
+                            if !changes.is_empty() {
+                                hover_changes.replace(changes);
+                            }
+                        }
+                        Ok(None) => return,
+                        Err(error) => {
+                            tracing::warn!(segment = index, %error, "hover analysis failed");
+                        }
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not start hover analysis");
+        }
     }
 
     pub async fn install_preparing_handoff(
@@ -765,7 +1069,7 @@ impl EditorInstance {
             return Ok(false);
         }
         let frame = crate::preparing_handoff::presentation_frame(&snapshot, fps);
-        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption))
+        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption), true)
             .await?;
         Ok(true)
     }
@@ -786,9 +1090,10 @@ impl EditorInstance {
         let adoption = adoption.retry().await?;
         let project = self.project_config.1.borrow().clone();
         let layers = editor::start_renderer_layers_creation(&self.render_constants, &project);
-        let layers = editor::finish_renderer_layers_creation(layers).await;
+        let (render_constants, layers) =
+            editor::finish_editor_layers(self.render_constants.clone(), layers, &project).await?;
         let renderer = Arc::new(editor::Renderer::spawn_with_format(
-            self.render_constants.clone(),
+            render_constants.clone(),
             frame_cb,
             layers,
             frame_format,
@@ -801,7 +1106,7 @@ impl EditorInstance {
             project_path: self.project_path.clone(),
             recordings: self.recordings.clone(),
             renderer,
-            render_constants: self.render_constants.clone(),
+            render_constants,
             playback_active,
             playback_active_rx,
             playback_epoch: AtomicU64::new(0),
@@ -816,15 +1121,19 @@ impl EditorInstance {
             segment_medias: self.segment_medias.clone(),
             music_cache: self.music_cache.clone(),
             meta: self.meta.clone(),
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             runtime_handle: self.runtime_handle.clone(),
             audio_output: self.audio_output.clone(),
             preview_speed: self.preview_speed.clone(),
+            hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
+            hover_analysis_started: AtomicBool::new(false),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
         next.state.lock().await.preview_task =
             Some(next.clone().spawn_preview_renderer(preview_rx));
+        next.ensure_hover_analysis();
         Ok(next)
     }
 
@@ -841,6 +1150,7 @@ impl EditorInstance {
     }
 
     async fn dispose_inner(&self, refresh_thumbnail: bool) -> bool {
+        self.hover_analysis_cancel.store(true, Ordering::Relaxed);
         self.playback_epoch.fetch_add(1, Ordering::SeqCst);
         let mut state = self.state.lock().await;
 
@@ -938,6 +1248,17 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
+        self.start_playback_with_audio(fps, resolution_base, start_frame_number, true)
+            .await
+    }
+
+    pub async fn start_playback_with_audio(
+        self: &Arc<Self>,
+        fps: u32,
+        resolution_base: XY<u32>,
+        start_frame_number: Option<u32>,
+        audio_enabled: bool,
+    ) -> Result<PlaybackHandle, PlaybackStartError> {
         let adoption = self.preparing_adoption();
         if let Some(adoption) = adoption {
             if !adoption.is_owner() {
@@ -957,8 +1278,14 @@ impl EditorInstance {
                     .take(),
             );
         }
-        self.start_playback_internal(fps, resolution_base, start_frame_number, None)
-            .await
+        self.start_playback_internal(
+            fps,
+            resolution_base,
+            start_frame_number,
+            None,
+            audio_enabled,
+        )
+        .await
     }
 
     async fn start_playback_internal(
@@ -967,8 +1294,13 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
         adoption: Option<crate::PreparingPlaybackAdoption>,
+        audio_enabled: bool,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        let music = self.load_music_tracks().await;
+        let music = if audio_enabled {
+            self.load_music_tracks().await
+        } else {
+            crate::MusicTracks::default()
+        };
 
         let (mut handle, prev, epoch) = {
             let mut state = self.state.lock().await;
@@ -995,12 +1327,14 @@ impl EditorInstance {
                     .await?
             } else {
                 playback
-                    .start_with_diagnostics(
+                    .start_inner(
                         fps,
                         resolution_base,
                         Some(cap_utils::operation_diagnostics::resource_id(
                             &self.project_path,
                         )),
+                        None,
+                        audio_enabled,
                     )
                     .await?
             };
@@ -1100,12 +1434,58 @@ impl EditorInstance {
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
             let mut zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
             let mut outgoing_zoom_timelines = HashMap::<u32, ZoomTransformTimeline>::new();
+            let has_source_video = self
+                .segment_medias
+                .iter()
+                .any(|media| media.decoders.has_source_video());
+            let mut playback_rx = self.playback_active_rx.clone();
+            let mut still_due: Option<(tokio::time::Instant, PreviewFrameInstruction)> = None;
+            let mut render_still = false;
 
             loop {
-                preview_rx.changed().await.unwrap();
+                let still_deadline = still_due.map(|(at, _)| at);
+                tokio::select! {
+                    changed = preview_rx.changed() => {
+                        changed.unwrap();
+                        self.preview_activity_ms.store(now_ms(), Ordering::Release);
+                        self.ensure_hover_analysis();
+                    }
+                    _ = tokio::time::sleep_until(still_deadline.unwrap_or_else(tokio::time::Instant::now)),
+                        if still_deadline.is_some() =>
+                    {
+                        let Some((_, request)) = still_due.take() else {
+                            continue;
+                        };
+                        if *preview_rx.borrow() != Some(request) {
+                            continue;
+                        }
+                        render_still = true;
+                    }
+                    changed = playback_rx.changed(), if has_source_video => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let playing = *playback_rx.borrow_and_update();
+                        still_due = None;
+                        let request = *preview_rx.borrow();
+                        if !playing && let Some((_, fps, resolution_base)) = request {
+                            let frame = self.state.lock().await.playhead_position;
+                            let request = (frame, fps, resolution_base);
+                            self.preview_tx.send_if_modified(|value| {
+                                *value = Some(request);
+                                false
+                            });
+                            still_due =
+                                Some((tokio::time::Instant::now() + PREVIEW_STILL_SETTLE, request));
+                        }
+                        continue;
+                    }
+                }
+                still_due = None;
 
                 loop {
-                    let Some((frame_number, fps, resolution_base)) =
+                    let still_now = std::mem::take(&mut render_still);
+                    let Some(request @ (frame_number, fps, resolution_base)) =
                         *preview_rx.borrow_and_update()
                     else {
                         break;
@@ -1129,6 +1509,7 @@ impl EditorInstance {
                             &previous,
                             &project,
                             self.render_constants.options.screen_size,
+                            self.render_constants.options.camera_size,
                         )
                     {
                         zoom_timelines.clear();
@@ -1161,7 +1542,9 @@ impl EditorInstance {
                         }
                     });
 
-                    let Some((segment_time, segment)) = project.get_segment_time(frame_time) else {
+                    let Some((segment_time, clip_index)) =
+                        cap_rendering::timeline_frame_source(&project, frame_time)
+                    else {
                         warn!(
                             "Preview renderer: no segment found for frame {}",
                             frame_number
@@ -1169,21 +1552,32 @@ impl EditorInstance {
                         break;
                     };
 
-                    let Some(segment_medias) =
-                        self.segment_medias.get(segment.recording_clip as usize)
-                    else {
+                    let recording_clip = clip_index as u32;
+                    let Some(segment_medias) = self.segment_medias.get(clip_index) else {
                         warn!(
-                            recording_segment = segment.recording_clip,
+                            recording_segment = recording_clip,
                             available = self.segment_medias.len(),
                             "Preview renderer: timeline uses a recording segment that does not exist"
                         );
                         break;
                     };
-                    let clip_config = project
-                        .clips
-                        .iter()
-                        .find(|v| v.index == segment.recording_clip);
+                    let sharpens = segment_time.is_some()
+                        && segment_medias.decoders.has_source_video()
+                        || transition_mapping.as_ref().is_some_and(|(outgoing, _, _)| {
+                            self.segment_medias
+                                .get(outgoing.segment.recording_clip as usize)
+                                .is_some_and(|media| media.decoders.has_source_video())
+                        });
+                    if still_now && !sharpens {
+                        break;
+                    }
+                    let clip_config = project.clips.iter().find(|v| v.index == recording_clip);
                     let clip_offsets = clip_config.map(|v| v.offsets).unwrap_or_default();
+                    let tail_frame = || {
+                        cap_rendering::DecodedSegmentFrames::timeline_tail(
+                            self.render_constants.options.screen_size,
+                        )
+                    };
 
                     let new_cancel_token = CancellationToken::new();
                     prefetch_cancel_token = Some(new_cancel_token.clone());
@@ -1191,18 +1585,48 @@ impl EditorInstance {
                     tokio::select! {
                         biased;
 
-                        _ = preview_superseded_while_fresh(preview_rx.clone(), last_presented) => {
+                        _ = async {
+                            if still_now {
+                                still_interrupted(
+                                    preview_rx.clone(),
+                                    self.playback_active_rx.clone(),
+                                )
+                                .await;
+                            } else {
+                                preview_superseded_while_fresh(preview_rx.clone(), last_presented)
+                                    .await;
+                            }
+                        } => {
                             continue;
                         }
 
-                        segment_frames_opt = segment_medias.decoders.get_frames_initial(
-                            segment_time as f32,
-                            project.requires_camera(),
-                            true,
-                            clip_offsets,
-                        ) => {
-                            if preview_superseded(&preview_rx, last_presented) {
+                        segment_frames_opt = async {
+                            let Some(segment_time) = segment_time else {
+                                return Some(tail_frame());
+                            };
+                            if still_now {
+                                segment_medias.decoders.get_frames_still(
+                                    segment_time as f32,
+                                    project.requires_camera(),
+                                    true,
+                                    clip_offsets,
+                                ).await
+                            } else {
+                                segment_medias.decoders.get_frames_initial(
+                                    segment_time as f32,
+                                    project.requires_camera(),
+                                    true,
+                                    clip_offsets,
+                                ).await
+                            }
+                        } => {
+                            if preview_superseded(&preview_rx, last_presented)
+                                || (still_now && preview_rx.has_changed().unwrap_or(false))
+                            {
                                 continue;
+                            }
+                            if still_now && *self.playback_active_rx.borrow() {
+                                break;
                             }
 
                             if segment_frames_opt.is_none() {
@@ -1218,14 +1642,18 @@ impl EditorInstance {
                             // precomputes from t=0, so rebuilding it per frame
                             // made each scrub frame cost O(playhead).
                             let zoom_timeline = zoom_timelines
-                                .entry(segment.recording_clip)
+                                .entry(recording_clip)
                                 .or_insert_with(|| {
                                     ZoomTransformTimeline::from_project_for_clip(
                                         &project,
                                         &segment_medias.cursor,
                                         total_duration,
                                         self.render_constants.options.screen_size,
-                                        segment.recording_clip,
+                                        self.render_constants
+                                            .options
+                                            .camera_size
+                                            .filter(|_| segment_medias.decoders.has_camera()),
+                                        recording_clip,
                                     )
                                 });
                             zoom_timeline
@@ -1245,30 +1673,58 @@ impl EditorInstance {
                                     .unwrap_or_default();
                                 let outgoing_frames = tokio::select! {
                                     biased;
-                                    _ = preview_superseded_while_fresh(
-                                        preview_rx.clone(),
-                                        last_presented,
-                                    ) => {
+                                    _ = async {
+                                        if still_now {
+                                            still_interrupted(
+                                                preview_rx.clone(),
+                                                self.playback_active_rx.clone(),
+                                            )
+                                            .await;
+                                        } else {
+                                            preview_superseded_while_fresh(
+                                                preview_rx.clone(),
+                                                last_presented,
+                                            )
+                                            .await;
+                                        }
+                                    } => {
                                         continue;
                                     }
                                     frames = async {
                                         let decoders = if outgoing.segment.recording_clip
-                                            == segment.recording_clip
+                                            == recording_clip
                                         {
                                             outgoing_media.decoders.transition_side().await
                                         } else {
                                             &outgoing_media.decoders
                                         };
-                                        decoders
-                                            .get_frames_initial(
-                                                outgoing.source_time as f32,
-                                                project.requires_camera(),
-                                                true,
-                                                outgoing_offsets,
-                                            )
-                                            .await
+                                        if still_now {
+                                            decoders
+                                                .get_frames_still(
+                                                    outgoing.source_time as f32,
+                                                    project.requires_camera(),
+                                                    true,
+                                                    outgoing_offsets,
+                                                )
+                                                .await
+                                        } else {
+                                            decoders
+                                                .get_frames_initial(
+                                                    outgoing.source_time as f32,
+                                                    project.requires_camera(),
+                                                    true,
+                                                    outgoing_offsets,
+                                                )
+                                                .await
+                                        }
                                     } => frames,
                                 };
+                                if still_now
+                                    && (preview_rx.has_changed().unwrap_or(false)
+                                        || *self.playback_active_rx.borrow())
+                                {
+                                    continue;
+                                }
                                 if let Some(outgoing_frames) = outgoing_frames {
                                     let outgoing_zoom = outgoing_zoom_timelines
                                         .entry(outgoing.segment.recording_clip)
@@ -1278,16 +1734,22 @@ impl EditorInstance {
                                                 &outgoing_media.cursor,
                                                 total_duration,
                                                 self.render_constants.options.screen_size,
+                                                self.render_constants
+                                                    .options
+                                                    .camera_size
+                                                    .filter(|_| outgoing_media.decoders.has_camera()),
                                                 outgoing.segment.recording_clip,
                                             )
                                         });
                                     outgoing_zoom.ensure_precomputed_until(
                                         (frame_number as f32 + 1.0) / fps as f32,
                                     );
-                                    let outgoing_cursor_timeline = cursor_cache.get(
+                                    let outgoing_cursor_timeline = cursor_cache.get_from(
                                         outgoing.segment.recording_clip,
                                         &outgoing_media.cursor,
+                                        &outgoing_media.hover_changes,
                                         &project,
+                                        Some(&outgoing_media.cursor_timelines),
                                     );
                                     if preview_superseded(&preview_rx, last_presented) {
                                         continue;
@@ -1320,7 +1782,8 @@ impl EditorInstance {
                                             outgoing_zoom,
                                             cursor_cache.event_order(&outgoing_media.cursor),
                                         )
-                                    };
+                                    }
+                                    .with_quality(RenderQuality::PausedPreview);
                                     Some((
                                         outgoing_frames,
                                         outgoing_uniforms,
@@ -1339,10 +1802,12 @@ impl EditorInstance {
                                 continue;
                             }
 
-                            let cursor_timeline = cursor_cache.get(
-                                segment.recording_clip,
+                            let cursor_timeline = cursor_cache.get_from(
+                                recording_clip,
                                 &segment_medias.cursor,
+                                &segment_medias.hover_changes,
                                 &project,
+                                Some(&segment_medias.cursor_timelines),
                             );
                             if preview_superseded(&preview_rx, last_presented) {
                                 continue;
@@ -1382,8 +1847,12 @@ impl EditorInstance {
                                         zoom_timeline,
                                         cursor_cache.event_order(&segment_medias.cursor),
                                     )
-                                };
+                                }
+                                .with_quality(RenderQuality::PausedPreview);
 
+                                if still_now {
+                                    self.renderer.forget_last_frame().await;
+                                }
                                 let render_confirmed = if let Some((
                                     outgoing_frames,
                                     outgoing_uniforms,
@@ -1432,16 +1901,31 @@ impl EditorInstance {
                                         PREVIEW_RENDER_RETRY_DELAY_MS,
                                     ))
                                     .await;
-                                    next_segment_frames = segment_medias
-                                        .decoders
-                                        .get_frames(
-                                            segment_time as f32,
-                                            project.requires_camera(),
-                                            true,
-                                            clip_offsets,
-                                        )
-                                        .await;
+                                    next_segment_frames = if let Some(segment_time) = segment_time {
+                                        segment_medias
+                                            .decoders
+                                            .get_frames(
+                                                segment_time as f32,
+                                                project.requires_camera(),
+                                                true,
+                                                clip_offsets,
+                                            )
+                                            .await
+                                    } else {
+                                        Some(tail_frame())
+                                    };
                                 }
+                            }
+
+                            if rendered
+                                && !still_now
+                                && sharpens
+                                && !*self.playback_active_rx.borrow()
+                            {
+                                still_due = Some((
+                                    tokio::time::Instant::now() + PREVIEW_STILL_SETTLE,
+                                    request,
+                                ));
                             }
 
                             if !rendered && !preview_rx.has_changed().unwrap_or(false) {
@@ -1453,6 +1937,7 @@ impl EditorInstance {
                             }
 
                             if rendered
+                                && segment_time.is_some()
                                 && !preview_rx.has_changed().unwrap_or(true)
                                 && !*self.playback_active_rx.borrow()
                                 && !self.export_preview_active.load(Ordering::Acquire)
@@ -1542,6 +2027,7 @@ impl EditorInstance {
 
 impl Drop for EditorInstance {
     fn drop(&mut self) {
+        self.hover_analysis_cancel.store(true, Ordering::Relaxed);
         let renderer = self.renderer.clone();
         let state = self.state.clone();
         let handle = self.runtime_handle.clone();
@@ -1579,7 +2065,12 @@ pub struct SegmentMedia {
     pub system_audio: AudioLoader,
     pub audio_timing_repair: SegmentAudioTimingRepair,
     pub cursor: Arc<CursorEvents>,
+    pub hover_changes: Arc<HoverChanges>,
+    /// `cursor` smoothed for the current cursor settings, built once and
+    /// shared by the preview and playback.
+    pub cursor_timelines: Arc<CursorTimelineMemo>,
     pub keyboard: Arc<cap_project::KeyboardEvents>,
+    pub keyboard_offset_secs: f64,
     pub decoders: RecordingSegmentDecoders,
 }
 
@@ -1878,12 +2369,20 @@ async fn create_segments_with_audio(
             .await
             .map_err(|e| format!("SingleSegment / {e}"))?;
 
+            let hover_changes = Arc::new(HoverChanges::new(
+                crate::hover_analysis::cached_changes(&recording_meta.path(&s.display.path))
+                    .unwrap_or_default(),
+            ));
+
             Ok(vec![SegmentMedia {
                 audio,
                 system_audio: AudioLoader::none(),
                 audio_timing_repair: segment_audio_timing_repair(meta, 0, legacy_log),
                 cursor,
+                hover_changes,
+                cursor_timelines: Arc::default(),
                 keyboard: Arc::new(Default::default()),
+                keyboard_offset_secs: 0.0,
                 decoders,
             }])
         }
@@ -1937,13 +2436,20 @@ async fn create_segments_with_audio(
                 .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
 
                 let keyboard = Arc::new(s.keyboard_events(recording_meta));
+                let hover_changes = Arc::new(HoverChanges::new(
+                    crate::hover_analysis::cached_changes(&recording_meta.path(&s.display.path))
+                        .unwrap_or_default(),
+                ));
 
                 Ok::<SegmentMedia, String>(SegmentMedia {
                     audio,
                     system_audio,
                     audio_timing_repair: segment_audio_timing_repair(meta, i, legacy_log),
                     cursor,
+                    hover_changes,
+                    cursor_timelines: Arc::default(),
                     keyboard,
+                    keyboard_offset_secs: s.latest_start_time().unwrap_or(0.0),
                     decoders,
                 })
             });
@@ -1984,6 +2490,22 @@ pub fn initial_clip_configuration(
     }
 }
 
+/// Each clip's display duration, the source clock captions are timed on.
+fn display_durations(recording_meta: &RecordingMeta, meta: &StudioRecordingMeta) -> Vec<f64> {
+    match meta {
+        StudioRecordingMeta::SingleSegment { segment } => {
+            vec![display_video_duration(&recording_meta.path(&segment.display.path)).unwrap_or(0.0)]
+        }
+        StudioRecordingMeta::MultipleSegments { inner } => inner
+            .segments
+            .iter()
+            .map(|segment| {
+                display_video_duration(&recording_meta.path(&segment.display.path)).unwrap_or(0.0)
+            })
+            .collect(),
+    }
+}
+
 fn load_calibration_store(project_path: &std::path::Path) -> cap_audio::CalibrationStore {
     let calibration_dir = project_path
         .parent()
@@ -2008,6 +2530,14 @@ fn get_calibration_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_how_the_cursor_follows_rebuilds_its_timeline() {
+        let mut cursor = cap_project::CursorConfiguration::default();
+        let on_pointer = cursor_timeline_settings(&cursor);
+        cursor.follow = cap_project::CursorFollow::Trailing;
+        assert_ne!(cursor_timeline_settings(&cursor), on_pointer);
+    }
     use cap_project::{AudioGapSummary, CursorClickEvent, CursorConfiguration, CursorMoveEvent};
 
     fn scrub_request(frame: u32) -> PreviewRequest {
@@ -2152,11 +2682,164 @@ mod tests {
     }
 
     #[test]
+    fn hover_analysis_runs_for_the_base_cursor_or_any_cursor_style() {
+        let mut project = ProjectConfiguration::default();
+        assert!(wants_hover_analysis(&project));
+        project.cursor.hover_anchors = false;
+        assert!(!wants_hover_analysis(&project));
+        project.cursor.hover_anchors = true;
+        project.cursor.interaction_anchors = false;
+        assert!(!wants_hover_analysis(&project));
+
+        let styled: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "cursor": { "interactionAnchors": true },
+            "timeline": { "segments": [], "zoomSegments": [], "styleSegments": [{
+                "start": 1.0, "end": 2.0,
+                "overrides": { "cursor": { "interactionAnchors": true, "hoverAnchors": true } }
+            }] }
+        }))
+        .unwrap();
+        assert!(!styled.cursor.hover_anchors);
+        assert!(wants_hover_analysis(&styled));
+
+        let mut disabled = styled.clone();
+        disabled.timeline.as_mut().unwrap().style_segments[0].enabled = false;
+        assert!(!wants_hover_analysis(&disabled));
+        let mut empty = styled;
+        empty.timeline.as_mut().unwrap().style_segments[0].end = 1.0;
+        assert!(!wants_hover_analysis(&empty));
+    }
+
+    #[test]
+    fn cursor_timeline_memo_builds_once_per_settings_and_hover_changes() {
+        let cursor = preview_cursor_events();
+        let hover_changes = HoverChanges::default();
+        let mut project = ProjectConfiguration::default();
+        let memo = CursorTimelineMemo::default();
+        let first = memo.get(&cursor, &hover_changes, &project.cursor);
+
+        // The same settings hand the same timeline back, with no rebuild.
+        assert!(Arc::ptr_eq(
+            &first,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+        // Settings the timeline does not depend on leave it alone.
+        project.cursor.hide = !project.cursor.hide;
+        project.cursor.size += 1;
+        project.cursor.motion_blur += 0.1;
+        assert!(Arc::ptr_eq(
+            &first,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+
+        // A spring change is another timeline, and going back finds the
+        // first one still kept.
+        project.cursor.tension += 10.0;
+        let stiffer = memo.get(&cursor, &hover_changes, &project.cursor);
+        assert!(!Arc::ptr_eq(&first, &stiffer));
+        project.cursor.tension -= 10.0;
+        assert!(Arc::ptr_eq(
+            &first,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+
+        // So is the trailing follow.
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        let trailing = memo.get(&cursor, &hover_changes, &project.cursor);
+        assert!(!Arc::ptr_eq(&first, &trailing));
+        assert!(Arc::ptr_eq(
+            &trailing,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+
+        // New hover changes rebuild it once.
+        hover_changes.replace(vec![250.0]);
+        let rehovered = memo.get(&cursor, &hover_changes, &project.cursor);
+        assert!(!Arc::ptr_eq(&trailing, &rehovered));
+        assert!(Arc::ptr_eq(
+            &rehovered,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+    }
+
+    #[test]
+    fn cursor_timeline_memo_matches_a_fresh_build() {
+        let cursor = preview_cursor_events();
+        let hover_changes = HoverChanges::new(vec![120.0, 900.0]);
+        let mut project = ProjectConfiguration::default();
+        for follow in [
+            cap_project::CursorFollow::default(),
+            cap_project::CursorFollow::Trailing,
+        ] {
+            for (interaction_anchors, hover_anchors) in
+                [(false, false), (true, false), (true, true)]
+            {
+                project.cursor.follow = follow;
+                project.cursor.interaction_anchors = interaction_anchors;
+                project.cursor.hover_anchors = hover_anchors;
+                let memo = CursorTimelineMemo::default();
+                // Asked twice, so the second answer is the kept one.
+                memo.get(&cursor, &hover_changes, &project.cursor);
+                let kept = memo.get(&cursor, &hover_changes, &project.cursor);
+                let fresh = CursorTimelineMemo::fresh(&cursor, &hover_changes, &project.cursor);
+
+                for step in -20..=400 {
+                    let time = step as f32 * 0.005;
+                    match (kept.interpolate(time), fresh.interpolate(time)) {
+                        (Some(actual), Some(expected)) => {
+                            assert_eq!(
+                                actual.position.coord.x.to_bits(),
+                                expected.position.coord.x.to_bits()
+                            );
+                            assert_eq!(
+                                actual.position.coord.y.to_bits(),
+                                expected.position.coord.y.to_bits()
+                            );
+                            assert_eq!(actual.velocity.x.to_bits(), expected.velocity.x.to_bits());
+                            assert_eq!(actual.velocity.y.to_bits(), expected.velocity.y.to_bits());
+                            assert_eq!(actual.cursor_id, expected.cursor_id);
+                        }
+                        (None, None) => {}
+                        _ => panic!("kept cursor presence differed at {time} ({follow:?})"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_preview_takes_its_timeline_from_the_shared_memo() {
+        let cursor = preview_cursor_events();
+        let hover_changes = HoverChanges::default();
+        let project = ProjectConfiguration::default();
+        let memo = CursorTimelineMemo::default();
+        let mut cache = PreviewCursorCache::default();
+        let previewed = cache
+            .get_from(0, &cursor, &hover_changes, &project, Some(&memo))
+            .unwrap();
+        // What playback asks the memo for is the timeline the preview built.
+        assert!(Arc::ptr_eq(
+            &previewed,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+        // A preview cache that lost its entry finds it there too.
+        let mut emptied = PreviewCursorCache::default();
+        assert!(Arc::ptr_eq(
+            &previewed,
+            &emptied
+                .get_from(0, &cursor, &hover_changes, &project, Some(&memo))
+                .unwrap()
+        ));
+    }
+
+    #[test]
     fn preview_cursor_cache_reuses_effective_settings() {
         let cursor = preview_cursor_events();
         let mut project = ProjectConfiguration::default();
         let mut cache = PreviewCursorCache::default();
-        let first = cache.get(0, &cursor, &project).unwrap();
+        let first = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
 
         project.cursor.hide = !project.cursor.hide;
         project.cursor.size += 1;
@@ -2166,7 +2849,9 @@ mod tests {
         project.background.padding += 1.0;
         project.audio.mic_volume_db += 1.0;
         project.cursor.motion_blur += 0.1;
-        let repeated = cache.get(0, &Arc::clone(&cursor), &project).unwrap();
+        let repeated = cache
+            .get(0, &Arc::clone(&cursor), &HoverChanges::default(), &project)
+            .unwrap();
 
         assert!(Arc::ptr_eq(&first, &repeated));
         assert_eq!(cache.entries.len(), 1);
@@ -2202,15 +2887,21 @@ mod tests {
 
         for change in changes {
             let mut cache = PreviewCursorCache::default();
-            let first = cache.get(0, &cursor, &project).unwrap();
+            let first = cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .unwrap();
             let mut changed = project.clone();
             change(&mut changed.cursor);
-            let updated = cache.get(0, &cursor, &changed).unwrap();
+            let updated = cache
+                .get(0, &cursor, &HoverChanges::default(), &changed)
+                .unwrap();
 
             assert!(!Arc::ptr_eq(&first, &updated));
             assert!(Arc::ptr_eq(
                 &updated,
-                &cache.get(0, &cursor, &changed).unwrap()
+                &cache
+                    .get(0, &cursor, &HoverChanges::default(), &changed)
+                    .unwrap()
             ));
             assert_eq!(cache.entries.len(), 1);
         }
@@ -2221,13 +2912,23 @@ mod tests {
         let cursor = preview_cursor_events();
         let mut project = ProjectConfiguration::default();
         let mut cache = PreviewCursorCache::default();
-        let smoothed = cache.get(0, &cursor, &project).unwrap();
+        let smoothed = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
         let smoothed_weak = Arc::downgrade(&smoothed);
         drop(smoothed);
-        drop(cache.get(1, &cursor, &project).unwrap());
+        drop(
+            cache
+                .get(1, &cursor, &HoverChanges::default(), &project)
+                .unwrap(),
+        );
         project.cursor.raw = true;
 
-        assert!(cache.get(0, &cursor, &project).is_none());
+        assert!(
+            cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .is_none()
+        );
         assert!(cache.entries.is_empty());
         assert!(smoothed_weak.upgrade().is_none());
         assert_eq!(Arc::strong_count(&cursor), 1);
@@ -2252,12 +2953,20 @@ mod tests {
             mass: 2.0,
             friction: 60.0,
         });
-        assert!(cache.get(0, &cursor, &project).is_none());
+        assert!(
+            cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .is_none()
+        );
         assert!(cache.entries.is_empty());
         assert_eq!(Arc::strong_count(&cursor), 1);
 
         project.cursor.raw = false;
-        assert!(cache.get(0, &cursor, &project).is_some());
+        assert!(
+            cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .is_some()
+        );
         assert_eq!(cache.entries.len(), 1);
     }
 
@@ -2277,8 +2986,12 @@ mod tests {
             .unwrap(),
         );
         let mut cache = PreviewCursorCache::default();
-        let first = cache.get(0, &cursor, &project).unwrap();
-        let second = cache.get(0, &cursor, &project).unwrap();
+        let first = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
+        let second = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         let raw = PrecomputedCursorTimeline::new(&cursor, None, None);
         for time in [0.0, 0.5, 1.0, 1.5, 2.5] {
@@ -2297,11 +3010,17 @@ mod tests {
             assert_eq!(actual.cursor_id, expected.cursor_id);
         }
         project.cursor.raw = false;
-        let smoothed = cache.get(0, &cursor, &project).unwrap();
+        let smoothed = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
         assert!(!Arc::ptr_eq(&first, &smoothed));
         project.cursor.raw = true;
         project.timeline.as_mut().unwrap().style_segments[0].enabled = false;
-        assert!(cache.get(0, &cursor, &project).is_none());
+        assert!(
+            cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .is_none()
+        );
         assert!(cache.entries.is_empty());
     }
 
@@ -2329,7 +3048,11 @@ mod tests {
             style.enabled = enabled;
             style.overrides.cursor.as_mut().unwrap().raw = raw;
             let mut cache = PreviewCursorCache::default();
-            assert!(cache.get(0, &cursor, &project).is_none());
+            assert!(
+                cache
+                    .get(0, &cursor, &HoverChanges::default(), &project)
+                    .is_none()
+            );
             assert!(cache.entries.is_empty());
         }
     }
@@ -2343,15 +3066,27 @@ mod tests {
         });
         let project = ProjectConfiguration::default();
         let mut cache = PreviewCursorCache::default();
-        drop(cache.get(0, &cursor, &project).unwrap());
-        let other_segment = cache.get(1, &cursor, &project).unwrap();
+        drop(
+            cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .unwrap(),
+        );
+        let other_segment = cache
+            .get(1, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
 
-        assert!(cache.get(0, &empty, &project).is_none());
+        assert!(
+            cache
+                .get(0, &empty, &HoverChanges::default(), &project)
+                .is_none()
+        );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(Arc::strong_count(&empty), 1);
         assert!(Arc::ptr_eq(
             &other_segment,
-            &cache.get(1, &cursor, &project).unwrap()
+            &cache
+                .get(1, &cursor, &HoverChanges::default(), &project)
+                .unwrap()
         ));
     }
 
@@ -2360,17 +3095,25 @@ mod tests {
         let cursor = preview_cursor_events();
         let project = ProjectConfiguration::default();
         let mut cache = PreviewCursorCache::default();
-        let first = cache.get(0, &cursor, &project).unwrap();
+        let first = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
         let replacement = Arc::new((*cursor).clone());
-        let replaced = cache.get(0, &replacement, &project).unwrap();
+        let replaced = cache
+            .get(0, &replacement, &HoverChanges::default(), &project)
+            .unwrap();
         assert!(!Arc::ptr_eq(&first, &replaced));
         assert_eq!(cache.entries.len(), 1);
 
-        let second_segment = cache.get(1, &replacement, &project).unwrap();
+        let second_segment = cache
+            .get(1, &replacement, &HoverChanges::default(), &project)
+            .unwrap();
         assert!(!Arc::ptr_eq(&replaced, &second_segment));
         assert!(Arc::ptr_eq(
             &replaced,
-            &cache.get(0, &replacement, &project).unwrap()
+            &cache
+                .get(0, &replacement, &HoverChanges::default(), &project)
+                .unwrap()
         ));
         assert_eq!(cache.entries.len(), 2);
     }
@@ -2380,22 +3123,34 @@ mod tests {
         let cursor = preview_cursor_events();
         let project = ProjectConfiguration::default();
         let mut cache = PreviewCursorCache::default();
-        let first = cache.get(0, &cursor, &project).unwrap();
-        let second = cache.get(1, &cursor, &project).unwrap();
+        let first = cache
+            .get(0, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
+        let second = cache
+            .get(1, &cursor, &HoverChanges::default(), &project)
+            .unwrap();
         let second_weak = Arc::downgrade(&second);
         drop(second);
 
         assert!(Arc::ptr_eq(
             &first,
-            &cache.get(0, &cursor, &project).unwrap()
+            &cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .unwrap()
         ));
-        drop(cache.get(2, &cursor, &project).unwrap());
+        drop(
+            cache
+                .get(2, &cursor, &HoverChanges::default(), &project)
+                .unwrap(),
+        );
 
         assert!(second_weak.upgrade().is_none());
         assert_eq!(cache.entries.len(), PREVIEW_CURSOR_CACHE_CAPACITY);
         assert!(Arc::ptr_eq(
             &first,
-            &cache.get(0, &cursor, &project).unwrap()
+            &cache
+                .get(0, &cursor, &HoverChanges::default(), &project)
+                .unwrap()
         ));
     }
 
@@ -2418,13 +3173,13 @@ mod tests {
             ] {
                 project.cursor.raw = raw;
                 project.cursor.click_spring = click_spring;
-                let cached = cache.get(0, &cursor, &project);
+                let cached = cache.get(0, &cursor, &HoverChanges::default(), &project);
                 if raw || cursor.moves.is_empty() {
                     assert!(cached.is_none());
                     continue;
                 }
                 let cached = cached.unwrap();
-                let fresh = PrecomputedCursorTimeline::new(
+                let fresh = PrecomputedCursorTimeline::new_with_anchors(
                     &cursor,
                     (!raw).then_some(SpringMassDamperSimulationConfig {
                         tension: project.cursor.tension,
@@ -2432,6 +3187,8 @@ mod tests {
                         friction: project.cursor.friction,
                     }),
                     Some(project.cursor.click_spring_config()),
+                    cap_rendering::CursorAnchors::from_config(&project.cursor),
+                    &[],
                 );
 
                 for time in [1.5, 0.0, 0.08, 0.1, 0.23, 0.24, 0.3, 1.0, 1.6, 2.5, -1.0] {

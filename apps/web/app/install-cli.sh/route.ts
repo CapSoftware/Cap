@@ -9,7 +9,33 @@ const capNoModifyPathParameter = "$" + "{CAP_NO_MODIFY_PATH:-}";
 const shellParameter = "$" + "{SHELL:-/bin/sh}";
 const tmpDirParameter = "$" + "{TMPDIR:-/tmp}";
 
-const script = String.raw`#!/usr/bin/env sh
+const macosSignatureCheck = String.raw`
+
+CAP_DESKTOP_TEAM_ID="47B7FCLL43"
+
+verify_cap_desktop_macos() {
+	if ! codesign --verify --deep --strict "$1" >/dev/null 2>&1; then
+		echo "The downloaded Cap Desktop failed its code signature check. Nothing was installed." >&2
+		exit 1
+	fi
+
+	TEAM_ID="$(codesign -dv --verbose=2 "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+	if [ "$TEAM_ID" != "$CAP_DESKTOP_TEAM_ID" ]; then
+		echo "The downloaded Cap Desktop is not signed by Cap. Nothing was installed." >&2
+		exit 1
+	fi
+
+	if ! spctl --assess --type execute "$1" >/dev/null 2>&1; then
+		echo "The downloaded Cap Desktop was rejected by Gatekeeper. Nothing was installed." >&2
+		exit 1
+	fi
+}`;
+
+const macosSignatureCheckCall = String.raw`
+
+	verify_cap_desktop_macos "$SOURCE_APP"`;
+
+const buildScript = (verifySignature: boolean) => String.raw`#!/usr/bin/env sh
 set -eu
 
 APP_PATH="${capAppPathParameter}"
@@ -50,7 +76,7 @@ cleanup_desktop_install() {
 	if [ -n "$APP_TMP" ]; then
 		rm -rf "$APP_TMP"
 	fi
-}
+}${verifySignature ? macosSignatureCheck : ""}
 
 linux_require_supported_arch() {
 	case "$(uname -m)" in
@@ -189,7 +215,7 @@ install_cap_desktop_macos() {
 	if [ -z "$SOURCE_APP" ]; then
 		echo "Downloaded Cap Desktop image did not contain Cap.app." >&2
 		exit 1
-	fi
+	fi${verifySignature ? macosSignatureCheckCall : ""}
 
 	echo "Installing Cap Desktop to $APP_PATH..."
 	rm -rf "$APP_TMP"
@@ -380,8 +406,13 @@ case ":$PATH:" in
 esac
 `;
 
+const script = buildScript(false);
+const verifiedScript = buildScript(true);
+
 export async function GET() {
-	return new Response(script, {
+	const verifySignature =
+		process.env.CAP_INSTALL_CLI_VERIFY_SIGNATURE?.trim() === "1";
+	return new Response(verifySignature ? verifiedScript : script, {
 		headers: {
 			"Content-Type": "text/x-shellscript; charset=utf-8",
 			"Cache-Control": "public, max-age=3600",

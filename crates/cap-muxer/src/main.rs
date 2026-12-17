@@ -437,27 +437,30 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
 
     unsafe {
         let opts = output.as_mut_ptr();
-        let set_opt = |key: &str, value: &str| {
-            let k = CString::new(key).unwrap();
-            let v = CString::new(value).unwrap();
+        let set_opt = |key: &str, value: &str| -> Result<(), MuxerError> {
+            let k = CString::new(key)
+                .map_err(|e| MuxerError::Init(anyhow!("invalid ffmpeg option key {key:?}: {e}")))?;
+            let v = CString::new(value)
+                .map_err(|e| MuxerError::Init(anyhow!("invalid ffmpeg option {key}: {e}")))?;
             ffmpeg::ffi::av_opt_set((*opts).priv_data, k.as_ptr(), v.as_ptr(), 0);
+            Ok(())
         };
-        set_opt("init_seg_name", &params.init_segment_name);
-        set_opt("media_seg_name", &params.media_segment_pattern);
+        set_opt("init_seg_name", &params.init_segment_name)?;
+        set_opt("media_seg_name", &params.media_segment_pattern)?;
         let segment_duration_secs = state
             .init_video
             .as_ref()
             .map(|v| v.segment_duration_ms as f64 / 1000.0)
             .unwrap_or(2.0);
-        set_opt("seg_duration", &segment_duration_secs.to_string());
-        set_opt("use_timeline", "1");
-        set_opt("use_template", "1");
-        set_opt("single_file", "0");
-        set_opt("hls_playlist", "1");
+        set_opt("seg_duration", &segment_duration_secs.to_string())?;
+        set_opt("use_timeline", "1")?;
+        set_opt("use_template", "1")?;
+        set_opt("single_file", "0")?;
+        set_opt("hls_playlist", "1")?;
         set_opt(
             "format_options",
             "movflags=+negative_cts_offsets+skip_trailer",
-        );
+        )?;
     }
 
     let mut video_stream_index = None;
@@ -484,9 +487,10 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
             (*cp).bit_rate = 0;
 
             if !init.extradata.is_empty() {
-                let size = init.extradata.len() as i32;
+                let size = i32::try_from(init.extradata.len())
+                    .map_err(|_| MuxerError::Init(anyhow!("video extradata exceeds i32::MAX")))?;
                 let ptr = ffmpeg::ffi::av_mallocz(
-                    size as usize + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
+                    init.extradata.len() + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
                 ) as *mut u8;
                 if ptr.is_null() {
                     return Err(MuxerError::Init(anyhow!(
@@ -519,18 +523,15 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
             (*cp).codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_AUDIO;
             (*cp).codec_id = codec.id().into();
             (*cp).sample_rate = init.sample_rate as i32;
-            (*cp).ch_layout.nb_channels = init.channels as i32;
-            (*cp).ch_layout.order = ffmpeg::ffi::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE;
-            (*cp).ch_layout.u.mask = match init.channels {
-                1 => ffmpeg::ffi::AV_CH_LAYOUT_MONO,
-                2 => ffmpeg::ffi::AV_CH_LAYOUT_STEREO,
-                _ => ffmpeg::ffi::AV_CH_LAYOUT_STEREO,
-            };
+            let channels = i32::from(init.channels.max(1));
+            ffmpeg::ffi::av_channel_layout_uninit(&mut (*cp).ch_layout);
+            ffmpeg::ffi::av_channel_layout_default(&mut (*cp).ch_layout, channels);
 
             if !init.extradata.is_empty() {
-                let size = init.extradata.len() as i32;
+                let size = i32::try_from(init.extradata.len())
+                    .map_err(|_| MuxerError::Init(anyhow!("audio extradata exceeds i32::MAX")))?;
                 let ptr = ffmpeg::ffi::av_mallocz(
-                    size as usize + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
+                    init.extradata.len() + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
                 ) as *mut u8;
                 if ptr.is_null() {
                     return Err(MuxerError::Init(anyhow!(

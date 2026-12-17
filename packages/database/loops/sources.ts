@@ -1,11 +1,19 @@
 import type { Connection, RowDataPacket } from "mysql2/promise";
+import { isWorkEmail } from "../public-email-domains";
 import {
 	activationQuery,
 	batchActivationQuery,
 	batchLegacyActivationQuery,
+	batchTeamQuery,
+	latestVideoId,
 	legacyActivationQuery,
 } from "./activation";
-import { activationSignalsAfter, inFreeExperiment } from "./experiment";
+import {
+	activationSignalsAfter,
+	behaviourWindow,
+	inFreeExperiment,
+} from "./experiment";
+import { type PayerCache, type PayerState, readPayerStates } from "./payer";
 import {
 	type CapUser,
 	isoDate,
@@ -18,6 +26,7 @@ import { placeholders } from "./sql";
 type RuntimeUser = CapUser & {
 	emailVerified: string | null;
 	stripeCustomerId: string | null;
+	stripeSubscriptionId: string | null;
 };
 
 type UserSignals = {
@@ -29,7 +38,7 @@ type UserSignals = {
 
 const profileUserColumns = `
 	SELECT u.id,u.email,u.name,u.lastName,u.emailVerified,u.stripeCustomerId,
-		u.stripeSubscriptionStatus,u.thirdPartyStripeSubscriptionId,u.inviteQuota,u.created_at,
+		u.stripeSubscriptionId,u.stripeSubscriptionStatus,u.thirdPartyStripeSubscriptionId,u.inviteQuota,u.created_at,
 		u.defaultOrgId,u.marketingOrigin,
 		EXISTS(SELECT 1 FROM accounts a WHERE a.userId = u.id LIMIT 1) AS hasAccount,
 		EXISTS(SELECT 1 FROM accounts a WHERE a.userId = u.id AND BINARY a.provider = 'workos' LIMIT 1) AS hasWorkosAccount,
@@ -62,6 +71,7 @@ export type LoopsProfileSource = {
 	signedUp: boolean;
 	pendingInvite: boolean;
 	stripeCustomerId: string | null;
+	payer?: PayerState;
 };
 
 async function rows<T>(database: Connection, query: string, values: string[]) {
@@ -74,6 +84,9 @@ type Activation = {
 	hasSharedVideo: number | boolean | null;
 	hasPendingUpload?: number | null;
 	lastActivationNotificationAt?: string | null;
+	firstVideoAt?: string | null;
+	latestVideoKey?: string | null;
+	hasOutsideView?: number | null;
 };
 
 const noActivation: Activation = {
@@ -83,15 +96,39 @@ const noActivation: Activation = {
 	lastActivationNotificationAt: null,
 };
 
+export type BehaviourReadOptions = {
+	behaviourAfter?: Date;
+	now?: Date;
+	payerJobs?: PayerCache[];
+};
+
+const needsTeamRead = (
+	record: Pick<RuntimeUser, "email" | "created_at">,
+	activation: Activation | undefined,
+	{ behaviourAfter, now = new Date() }: BehaviourReadOptions,
+) =>
+	Boolean(activation?.hasVideo) &&
+	inFreeExperiment(isoDate(record.created_at), behaviourAfter) &&
+	now.getTime() - Date.parse(isoDate(record.created_at)) < behaviourWindow &&
+	isWorkEmail(record.email);
+
 function profileSource(
 	record: RuntimeUser & UserSignals,
 	memberships: Membership[],
 	activation: Activation | undefined,
 	licenses: License[],
+	hasTeammate: boolean | null,
 	now: Date,
+	payer?: PayerState,
 ): LoopsProfileSource {
-	const { hasAccount, hasWorkosAccount, hasInvite, hasPendingInvite, ...user } =
-		record;
+	const {
+		hasAccount,
+		hasWorkosAccount,
+		hasInvite,
+		hasPendingInvite,
+		stripeSubscriptionId: _subscription,
+		...user
+	} = record;
 	return {
 		input: {
 			source: { email: user.email },
@@ -104,18 +141,35 @@ function profileSource(
 			hasSharedVideo: Boolean(activation?.hasSharedVideo),
 			lastActivationNotificationAt: activation?.lastActivationNotificationAt,
 			hasPendingUpload: Boolean(activation?.hasPendingUpload),
+			firstVideoAt: activation?.firstVideoAt ?? null,
+			latestVideoId: latestVideoId(activation?.latestVideoKey),
+			hasOutsideView: Boolean(activation?.hasOutsideView),
+			hasTeammate,
 			now,
 		},
 		signedUp: Boolean(user.emailVerified || hasAccount),
 		pendingInvite: Boolean(hasPendingInvite),
 		stripeCustomerId: user.stripeCustomerId,
+		...(payer ? { payer } : {}),
 	};
+}
+
+function payerStates(
+	database: Connection,
+	records: RuntimeUser[],
+	jobs: PayerCache[] | undefined,
+	now: Date,
+) {
+	return jobs
+		? readPayerStates(database, records, jobs, now)
+		: Promise.resolve(new Map<string, PayerState>());
 }
 
 export async function readLoopsProfile(
 	cap: Connection,
 	licenses: Connection,
 	userId: string,
+	behaviour: BehaviourReadOptions = {},
 ): Promise<LoopsProfileSource | null> {
 	const [record] = await rows<RuntimeUser & UserSignals>(
 		cap,
@@ -139,12 +193,25 @@ export async function readLoopsProfile(
 		"SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'desktop' AS kind FROM commercialLicenses l JOIN user u ON u.id=l.userId WHERE u.email=? UNION ALL SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'selfhosted' AS kind FROM selfHostedLicenses l JOIN user u ON u.id=l.userId WHERE u.email=?",
 		[record.email, record.email],
 	);
+	const hasTeammate = needsTeamRead(record, activation, behaviour)
+		? (await rows<{ userId: string }>(cap, batchTeamQuery(1), [record.id]))
+				.length > 0
+		: null;
+	const now = new Date();
+	const payer = await payerStates(
+		cap,
+		[record],
+		behaviour.payerJobs,
+		behaviour.now ?? now,
+	);
 	return profileSource(
 		record,
 		memberships,
 		activation,
 		entitlement,
-		new Date(),
+		hasTeammate,
+		now,
+		payer.get(idKey(record.id)),
 	);
 }
 
@@ -166,6 +233,7 @@ export async function readLoopsProfiles(
 	cap: Connection,
 	licenses: Connection,
 	userIds: string[],
+	behaviour: BehaviourReadOptions = {},
 ): Promise<Map<string, LoopsProfileSource>> {
 	const profiles = new Map<string, LoopsProfileSource>();
 	if (!userIds.length) return profiles;
@@ -188,7 +256,8 @@ export async function readLoopsProfiles(
 		)
 		.map((record) => record.id);
 	const emails = records.map((record) => record.email);
-	const [memberships, recentActivation, legacyActivation, entitlements] =
+	const now = new Date();
+	const [memberships, recentActivation, legacyActivation, entitlements, payer] =
 		await Promise.all([
 			rows<Membership>(cap, batchMembershipQuery(ids.length), ids),
 			recent.length
@@ -210,6 +279,7 @@ export async function readLoopsProfiles(
 				batchLicenseQuery(emails.length),
 				[...emails, ...emails, ...emails, ...emails],
 			),
+			payerStates(cap, records, behaviour.payerJobs, behaviour.now ?? now),
 		]);
 	const membershipsByUser = groupBy(memberships, (row) => idKey(row.userId));
 	const activationByUser = new Map(
@@ -221,10 +291,26 @@ export async function readLoopsProfiles(
 		entitlements,
 		(row) => emails[row.requestIndex - 1] ?? "",
 	);
+	const teamCandidates = records
+		.filter((record) =>
+			needsTeamRead(record, activationByUser.get(idKey(record.id)), behaviour),
+		)
+		.map((record) => record.id);
+	const withTeammates = new Set(
+		teamCandidates.length
+			? (
+					await rows<{ userId: string }>(
+						cap,
+						batchTeamQuery(teamCandidates.length),
+						teamCandidates,
+					)
+				).map((row) => idKey(row.userId))
+			: [],
+	);
+	const teamRead = new Set(teamCandidates.map(idKey));
 	const recordsById = new Map(
 		records.map((record) => [idKey(record.id), record]),
 	);
-	const now = new Date();
 	for (const userId of userIds) {
 		const record = recordsById.get(idKey(userId));
 		if (!record) continue;
@@ -237,7 +323,11 @@ export async function readLoopsProfiles(
 				(licensesByEmail.get(record.email) ?? []).map(
 					({ requestIndex: _, ...license }) => license,
 				),
+				teamRead.has(idKey(record.id))
+					? withTeammates.has(idKey(record.id))
+					: null,
 				now,
+				payer.get(idKey(record.id)),
 			),
 		);
 	}
