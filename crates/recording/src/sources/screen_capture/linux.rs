@@ -1355,9 +1355,14 @@ impl HeldPipewireFrames {
     }
 
     /// Frames to hold: the standby's ring depth, leaving the producer two
-    /// buffers to fill.
+    /// buffers to fill. A stream with fewer buffers holds none: the standby
+    /// copies its frames instead, so a promotion still has the whole ring.
     fn depth(&self) -> usize {
-        crate::standby::RING_DEPTH.min(self.list().buffers.saturating_sub(2))
+        if self.list().buffers >= crate::standby::RING_DEPTH + 2 {
+            crate::standby::RING_DEPTH
+        } else {
+            0
+        }
     }
 
     /// Holds a frame; returns the buffers it replaced, to give back.
@@ -1792,13 +1797,14 @@ fn capture_pipewire_node(
                     state.set_fatal_error("Display capture switched to a shared GPU buffer");
                 }
                 Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
-                    if state.video_crop_meta || state.cursor.is_some() =>
+                    if state.video_crop_meta || state.cursor.is_some() || state.hold.is_some() =>
                 {
                     if let Err(error) = request_buffer_meta(
                         stream,
                         state.video_crop_meta,
                         state.cursor.is_some(),
                         change == PipewireFormatChange::DmaBuf,
+                        state.hold.is_some(),
                     ) {
                         state.set_fatal_error(error.to_string());
                     }
@@ -1998,6 +2004,7 @@ fn request_buffer_meta(
     crop: bool,
     cursor: bool,
     dmabuf: bool,
+    hold: bool,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
     if crop {
@@ -2018,8 +2025,8 @@ fn request_buffer_meta(
     if cursor {
         params.push(cursor_meta_param()?);
     }
-    if dmabuf {
-        params.push(dmabuf_buffers_param()?);
+    if dmabuf || hold {
+        params.push(buffers_param(dmabuf, hold)?);
     }
     let mut pods = params
         .iter()
@@ -2261,11 +2268,21 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
 }
 
 fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
-    let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
-    let object = spa::pod::object!(
-        spa::utils::SpaTypes::ObjectParamBuffers,
-        spa::param::ParamType::Buffers,
-        spa::pod::Property::new(
+    buffers_param(true, false)
+}
+
+/// Buffers a capture helper asks for, so a standby can hold its newest
+/// frames and leave the producer two to fill. The range starts at 2 so the
+/// request never fails a negotiation that works without it.
+const HELPER_PIPEWIRE_BUFFERS: i32 = crate::standby::RING_DEPTH as i32 + 2;
+
+/// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
+/// (`hold`), more buffers.
+fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
+    let mut properties = Vec::new();
+    if dmabuf {
+        let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
+        properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_dataType,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
                 spa::utils::ChoiceFlags::empty(),
@@ -2274,8 +2291,26 @@ fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
                     flags: vec![dmabuf],
                 },
             ))),
-        )
-    );
+        ));
+    }
+    if hold {
+        properties.push(spa::pod::Property::new(
+            spa::sys::SPA_PARAM_BUFFERS_buffers,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: HELPER_PIPEWIRE_BUFFERS,
+                    min: 2,
+                    max: 16,
+                },
+            ))),
+        ));
+    }
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+        id: spa::param::ParamType::Buffers.as_raw(),
+        properties,
+    };
     serialize_pod(object, "PipeWire buffers parameter")
 }
 
