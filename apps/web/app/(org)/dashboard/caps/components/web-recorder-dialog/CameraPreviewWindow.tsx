@@ -6,7 +6,7 @@ import {
 	Circle,
 	FlipHorizontal,
 	Maximize2,
-	PictureInPicture,
+	PictureInPicture2,
 	RectangleHorizontal,
 	Square,
 	X,
@@ -35,8 +35,16 @@ type AutoPictureInPictureVideo = HTMLVideoElement & {
 	autoPictureInPicture?: boolean;
 };
 
+export type CameraFloatState =
+	| "unsupported"
+	| "starting"
+	| "ready"
+	| "floating";
+
 const WINDOW_PADDING = 20;
 const BAR_HEIGHT = 52;
+const FLOATING_CHIP_WIDTH = 248;
+const FLOATING_CHIP_HEIGHT = 48;
 
 const getPreviewMetrics = (
 	previewSize: CameraPreviewSize,
@@ -82,19 +90,76 @@ const getPreviewMetrics = (
 	};
 };
 
+type DocumentPictureInPicture = {
+	requestWindow(options?: { width?: number; height?: number }): Promise<Window>;
+};
+
+// Chrome draws the site's address over the top of a video picture-in-picture
+// window and pages cannot hide it. A document picture-in-picture window puts
+// the address in its own title bar instead, so it never covers the camera.
+const getDocumentPictureInPicture = () =>
+	typeof window === "undefined"
+		? null
+		: ((
+				window as Window & {
+					documentPictureInPicture?: DocumentPictureInPicture;
+				}
+			).documentPictureInPicture ?? null);
+
+const isVideoPictureInPictureAvailable = () =>
+	typeof document !== "undefined" &&
+	document.pictureInPictureEnabled === true &&
+	typeof HTMLVideoElement !== "undefined" &&
+	typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
+
+export const isPictureInPictureAvailable = () =>
+	getDocumentPictureInPicture() !== null || isVideoPictureInPictureAvailable();
+
+const FLOATING_WINDOW_SIZE = 300;
+
+const floatingWindowSize = (
+	shape: CameraPreviewShape,
+	dimensions: VideoDimensions | null,
+) => {
+	if (shape !== "full" || !dimensions || dimensions.height === 0) {
+		return { width: FLOATING_WINDOW_SIZE, height: FLOATING_WINDOW_SIZE };
+	}
+	const aspectRatio = dimensions.width / dimensions.height;
+	return aspectRatio >= 1
+		? {
+				width: Math.round(FLOATING_WINDOW_SIZE * aspectRatio),
+				height: FLOATING_WINDOW_SIZE,
+			}
+		: {
+				width: FLOATING_WINDOW_SIZE,
+				height: Math.round(FLOATING_WINDOW_SIZE / aspectRatio),
+			};
+};
+
 export interface CameraPreviewWindowHandle {
 	stopStream: () => void;
+	float: () => Promise<boolean>;
 }
 
 interface CameraPreviewWindowProps {
 	cameraId: string;
 	onClose: () => void;
+	stream?: MediaStream | null;
+	floatEnabled?: boolean;
+	onFloatStateChange?: (state: CameraFloatState) => void;
 }
 
 export const CameraPreviewWindow = forwardRef<
 	CameraPreviewWindowHandle,
 	CameraPreviewWindowProps
->(({ cameraId, onClose }, ref) => {
+>((props, ref) => {
+	const {
+		cameraId,
+		onClose,
+		stream = null,
+		floatEnabled = false,
+		onFloatStateChange,
+	} = props;
 	const [size, setSize] = useState<CameraPreviewSize>("sm");
 	const [shape, setShape] = useState<CameraPreviewShape>("round");
 	const [mirrored, setMirrored] = useState(false);
@@ -110,9 +175,16 @@ export const CameraPreviewWindow = forwardRef<
 		useState<VideoDimensions | null>(null);
 	const [mounted, setMounted] = useState(false);
 	const [isInPictureInPicture, setIsInPictureInPicture] = useState(false);
-	const autoPictureInPictureRef = useRef(false);
-	const isPictureInPictureSupported =
-		typeof document !== "undefined" && document.pictureInPictureEnabled;
+	const floatDeclinedRef = useRef(false);
+	const pipWindowRef = useRef<Window | null>(null);
+	const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+	const shapeRef = useRef(shape);
+	shapeRef.current = shape;
+	const mirroredRef = useRef(mirrored);
+	mirroredRef.current = mirrored;
+	const videoDimensionsRef = useRef(videoDimensions);
+	videoDimensionsRef.current = videoDimensions;
+	const pictureInPictureSupported = useMemo(isPictureInPictureAvailable, []);
 	const canUseAutoPiPAttribute = useMemo(() => {
 		if (
 			typeof document === "undefined" ||
@@ -138,25 +210,167 @@ export const CameraPreviewWindow = forwardRef<
 		return "autoPictureInPicture" in proto;
 	}, []);
 
-	const stopStream = useCallback(() => {
-		if (streamRef.current) {
+	const ownsStreamRef = useRef(false);
+	const expectedExitRef = useRef(false);
+	const releaseStream = useCallback(() => {
+		if (streamRef.current && ownsStreamRef.current) {
 			streamRef.current.getTracks().forEach((track) => {
 				track.stop();
 			});
-			streamRef.current = null;
 		}
-
+		streamRef.current = null;
+		ownsStreamRef.current = false;
+	}, []);
+	const stopStream = useCallback(() => {
+		releaseStream();
 		if (videoRef.current) {
 			videoRef.current.srcObject = null;
 		}
+	}, [releaseStream]);
+	const detachVideoRef = useRef<(() => void) | null>(null);
+	const attachVideo = useCallback((element: HTMLVideoElement | null) => {
+		detachVideoRef.current?.();
+		detachVideoRef.current = null;
+		videoRef.current = element;
+		if (!element) return;
+		if (streamRef.current && element.srcObject !== streamRef.current) {
+			element.srcObject = streamRef.current;
+		}
+
+		const handlePipEnter = () => {
+			setIsInPictureInPicture(true);
+		};
+		const handlePipLeave = () => {
+			if (!expectedExitRef.current) floatDeclinedRef.current = true;
+			expectedExitRef.current = false;
+			setIsInPictureInPicture(false);
+			if (element.paused && element.srcObject) {
+				element.play().catch(() => {});
+			}
+		};
+		const handlePause = () => {
+			if (document.pictureInPictureElement === element && element.srcObject) {
+				element.play().catch(() => {});
+			}
+		};
+		element.addEventListener("enterpictureinpicture", handlePipEnter);
+		element.addEventListener("leavepictureinpicture", handlePipLeave);
+		element.addEventListener("pause", handlePause);
+		detachVideoRef.current = () => {
+			element.removeEventListener("enterpictureinpicture", handlePipEnter);
+			element.removeEventListener("leavepictureinpicture", handlePipLeave);
+			element.removeEventListener("pause", handlePause);
+		};
 	}, []);
+
+	const showInFloatingWindow = useCallback((pipWindow: Window) => {
+		const doc = pipWindow.document;
+		doc.title = "Camera";
+		doc.documentElement.style.background = "#000";
+		doc.body.style.margin = "0";
+		doc.body.style.overflow = "hidden";
+		doc.body.style.background = "#000";
+		const video = doc.createElement("video");
+		video.muted = true;
+		video.autoplay = true;
+		video.playsInline = true;
+		video.disablePictureInPicture = true;
+		Object.assign(video.style, {
+			position: "fixed",
+			inset: "0",
+			width: "100%",
+			height: "100%",
+			objectFit: "cover",
+			transform: mirroredRef.current ? "scaleX(-1)" : "none",
+		});
+		video.srcObject = streamRef.current;
+		doc.body.append(video);
+		video.play().catch(() => {});
+		pipVideoRef.current = video;
+		pipWindowRef.current = pipWindow;
+		setIsInPictureInPicture(true);
+		pipWindow.addEventListener(
+			"pagehide",
+			() => {
+				if (pipWindowRef.current !== pipWindow) return;
+				pipWindowRef.current = null;
+				pipVideoRef.current = null;
+				if (!expectedExitRef.current) floatDeclinedRef.current = true;
+				expectedExitRef.current = false;
+				setIsInPictureInPicture(false);
+			},
+			{ once: true },
+		);
+	}, []);
+
+	const requestFloat = useCallback((): Promise<boolean> => {
+		const video = videoRef.current;
+		if (!video || !pictureInPictureSupported) return Promise.resolve(false);
+		if (pipWindowRef.current || document.pictureInPictureElement === video) {
+			return Promise.resolve(true);
+		}
+		if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+			return Promise.resolve(false);
+		}
+
+		const reportFailure = (error: unknown) => {
+			if (
+				!(error instanceof DOMException && error.name === "NotAllowedError")
+			) {
+				console.error("Failed to float the camera", error);
+			}
+			return false;
+		};
+
+		const documentPictureInPicture = getDocumentPictureInPicture();
+		if (documentPictureInPicture) {
+			return documentPictureInPicture
+				.requestWindow(
+					floatingWindowSize(shapeRef.current, videoDimensionsRef.current),
+				)
+				.then((pipWindow) => {
+					if (!videoRef.current) {
+						pipWindow.close();
+						return false;
+					}
+					showInFloatingWindow(pipWindow);
+					return true;
+				}, reportFailure);
+		}
+
+		return video.requestPictureInPicture().then(() => true, reportFailure);
+	}, [pictureInPictureSupported, showInFloatingWindow]);
+
+	const stopFloating = useCallback((expected: boolean) => {
+		const pipWindow = pipWindowRef.current;
+		if (pipWindow) {
+			expectedExitRef.current = expected;
+			pipWindow.close();
+			return;
+		}
+		if (
+			videoRef.current &&
+			document.pictureInPictureElement === videoRef.current
+		) {
+			expectedExitRef.current = expected;
+			document.exitPictureInPicture().catch(() => {
+				expectedExitRef.current = false;
+			});
+		}
+	}, []);
+
+	const float = useCallback(() => {
+		floatDeclinedRef.current = false;
+		return requestFloat();
+	}, [requestFloat]);
 
 	useImperativeHandle(
 		ref,
 		() => ({
 			stopStream,
+			float,
 		}),
-		[stopStream],
+		[stopStream, float],
 	);
 
 	useEffect(() => {
@@ -203,22 +417,35 @@ export const CameraPreviewWindow = forwardRef<
 
 	useEffect(() => {
 		let cancelled = false;
+		floatDeclinedRef.current = false;
+		setVideoDimensions(null);
+		if (stream) {
+			streamRef.current = stream;
+			ownsStreamRef.current = false;
+			if (videoRef.current) videoRef.current.srcObject = stream;
+			if (pipVideoRef.current) pipVideoRef.current.srcObject = stream;
+			return releaseStream;
+		}
 		const startCamera = async () => {
 			try {
-				const stream = await navigator.mediaDevices.getUserMedia({
+				const acquired = await navigator.mediaDevices.getUserMedia({
 					video: {
 						deviceId: { exact: cameraId },
 					},
 				});
 				if (cancelled) {
-					for (const track of stream.getTracks()) track.stop();
+					for (const track of acquired.getTracks()) track.stop();
 					return;
 				}
 
-				streamRef.current = stream;
+				streamRef.current = acquired;
+				ownsStreamRef.current = true;
 
 				if (videoRef.current) {
-					videoRef.current.srcObject = stream;
+					videoRef.current.srcObject = acquired;
+				}
+				if (pipVideoRef.current) {
+					pipVideoRef.current.srcObject = acquired;
 				}
 			} catch (err) {
 				console.error("Failed to start camera", err);
@@ -229,9 +456,59 @@ export const CameraPreviewWindow = forwardRef<
 
 		return () => {
 			cancelled = true;
-			stopStream();
+			releaseStream();
 		};
-	}, [cameraId, stopStream]);
+	}, [cameraId, stream, releaseStream]);
+
+	const floatState: CameraFloatState = !pictureInPictureSupported
+		? "unsupported"
+		: isInPictureInPicture
+			? "floating"
+			: videoDimensions
+				? "ready"
+				: "starting";
+
+	useEffect(() => {
+		onFloatStateChange?.(floatState);
+	}, [floatState, onFloatStateChange]);
+
+	useEffect(() => {
+		if (!floatEnabled || !videoDimensions || floatDeclinedRef.current) return;
+		const userActivation =
+			typeof navigator === "undefined" ? undefined : navigator.userActivation;
+		if (userActivation && !userActivation.isActive) return;
+		void requestFloat();
+	}, [floatEnabled, videoDimensions, requestFloat]);
+
+	useEffect(() => {
+		if (floatEnabled || !isInPictureInPicture) return;
+		stopFloating(true);
+	}, [floatEnabled, isInPictureInPicture, stopFloating]);
+
+	useEffect(() => {
+		if (!pipVideoRef.current) return;
+		pipVideoRef.current.style.transform = mirrored ? "scaleX(-1)" : "none";
+	}, [mirrored]);
+
+	useEffect(() => {
+		if (!floatEnabled || !pictureInPictureSupported) return;
+		const mediaSession =
+			typeof navigator === "undefined" ? undefined : navigator.mediaSession;
+		if (!mediaSession) return;
+		const action = "enterpictureinpicture" as MediaSessionAction;
+		try {
+			mediaSession.setActionHandler(action, () => {
+				if (!floatDeclinedRef.current) void requestFloat();
+			});
+		} catch {
+			return;
+		}
+		return () => {
+			try {
+				mediaSession.setActionHandler(action, null);
+			} catch {}
+		};
+	}, [floatEnabled, pictureInPictureSupported, requestFloat]);
 
 	useEffect(() => {
 		const metrics = getPreviewMetrics(size, shape, videoDimensions);
@@ -240,12 +517,15 @@ export const CameraPreviewWindow = forwardRef<
 			return;
 		}
 
-		const totalHeight = metrics.height + BAR_HEIGHT;
-		const maxX = Math.max(0, window.innerWidth - metrics.width);
+		const width = isInPictureInPicture ? FLOATING_CHIP_WIDTH : metrics.width;
+		const totalHeight = isInPictureInPicture
+			? FLOATING_CHIP_HEIGHT
+			: metrics.height + BAR_HEIGHT;
+		const maxX = Math.max(0, window.innerWidth - width);
 		const maxY = Math.max(0, window.innerHeight - totalHeight);
 
 		setPosition((prev) => {
-			const defaultX = window.innerWidth - metrics.width - WINDOW_PADDING;
+			const defaultX = window.innerWidth - width - WINDOW_PADDING;
 			const defaultY = window.innerHeight - totalHeight - WINDOW_PADDING;
 			const nextX = prev?.x ?? defaultX;
 			const nextY = prev?.y ?? defaultY;
@@ -255,7 +535,7 @@ export const CameraPreviewWindow = forwardRef<
 				y: Math.max(0, Math.min(nextY, maxY)),
 			};
 		});
-	}, [size, shape, videoDimensions]);
+	}, [size, shape, videoDimensions, isInPictureInPicture]);
 
 	const handleMouseDown = useCallback(
 		(e: React.MouseEvent) => {
@@ -281,8 +561,11 @@ export const CameraPreviewWindow = forwardRef<
 			const newY = e.clientY - dragStart.y;
 
 			const metrics = getPreviewMetrics(size, shape, videoDimensions);
-			const totalHeight = metrics.height + BAR_HEIGHT;
-			const maxX = Math.max(0, window.innerWidth - metrics.width);
+			const width = isInPictureInPicture ? FLOATING_CHIP_WIDTH : metrics.width;
+			const totalHeight = isInPictureInPicture
+				? FLOATING_CHIP_HEIGHT
+				: metrics.height + BAR_HEIGHT;
+			const maxX = Math.max(0, window.innerWidth - width);
 			const maxY = Math.max(0, window.innerHeight - totalHeight);
 
 			setPosition({
@@ -290,7 +573,7 @@ export const CameraPreviewWindow = forwardRef<
 				y: Math.max(0, Math.min(newY, maxY)),
 			});
 		},
-		[isDragging, dragStart, size, shape, videoDimensions],
+		[isDragging, dragStart, size, shape, videoDimensions, isInPictureInPicture],
 	);
 
 	const handleMouseUp = useCallback(() => {
@@ -308,150 +591,27 @@ export const CameraPreviewWindow = forwardRef<
 		}
 	}, [isDragging, handleMouseMove, handleMouseUp]);
 
-	const handleClose = useCallback(async () => {
-		if (
-			videoRef.current &&
-			document.pictureInPictureElement === videoRef.current
-		) {
-			try {
-				autoPictureInPictureRef.current = false;
-				await document.exitPictureInPicture();
-			} catch (err) {
-				console.error("Failed to exit Picture-in-Picture", err);
-			}
-		}
+	const handleClose = useCallback(() => {
+		stopFloating(true);
 		onClose();
-	}, [onClose]);
+	}, [onClose, stopFloating]);
 
-	const handleTogglePictureInPicture = useCallback(async () => {
+	const handleTogglePictureInPicture = useCallback(() => {
 		const video = videoRef.current;
-		if (!video || !isPictureInPictureSupported) return;
+		if (!video || !pictureInPictureSupported) return;
 
-		try {
-			autoPictureInPictureRef.current = false;
-			if (document.pictureInPictureElement === video) {
-				await document.exitPictureInPicture();
-			} else {
-				await video.requestPictureInPicture();
-			}
-		} catch (err) {
-			console.error("Failed to toggle Picture-in-Picture", err);
-		}
-	}, [isPictureInPictureSupported]);
-
-	useEffect(() => {
-		if (!videoRef.current || !videoDimensions || !isPictureInPictureSupported)
-			return;
-
-		const video = videoRef.current;
-
-		const handlePipEnter = () => {
-			setIsInPictureInPicture(true);
-		};
-
-		const handlePipLeave = () => {
-			autoPictureInPictureRef.current = false;
-			setIsInPictureInPicture(false);
-		};
-
-		video.addEventListener("enterpictureinpicture", handlePipEnter);
-		video.addEventListener("leavepictureinpicture", handlePipLeave);
-
-		if (document.pictureInPictureElement === video) {
-			setIsInPictureInPicture(true);
-		}
-
-		return () => {
-			video.removeEventListener("enterpictureinpicture", handlePipEnter);
-			video.removeEventListener("leavepictureinpicture", handlePipLeave);
-		};
-	}, [videoDimensions, isPictureInPictureSupported]);
-
-	useEffect(() => {
-		if (typeof document === "undefined") {
+		if (pipWindowRef.current || document.pictureInPictureElement === video) {
+			floatDeclinedRef.current = true;
+			stopFloating(true);
 			return;
 		}
 
-		if (!isPictureInPictureSupported || canUseAutoPiPAttribute) {
-			return;
-		}
-
-		const handleVisibilityChange = () => {
-			const video = videoRef.current;
-
-			if (!video || !videoDimensions) {
-				return;
-			}
-
-			const currentElement = document.pictureInPictureElement;
-			const hasActiveUserGesture =
-				typeof navigator !== "undefined" && navigator.userActivation?.isActive;
-
-			if (
-				currentElement &&
-				currentElement !== video &&
-				document.visibilityState === "hidden"
-			) {
-				return;
-			}
-
-			if (document.visibilityState === "hidden") {
-				if (currentElement === video) {
-					return;
-				}
-
-				if (!hasActiveUserGesture) {
-					// Browsers reject PiP requests without a direct user gesture, so skip instead of spamming errors.
-					return;
-				}
-
-				video
-					.requestPictureInPicture()
-					.then(() => {
-						autoPictureInPictureRef.current = true;
-					})
-					.catch((err) => {
-						autoPictureInPictureRef.current = false;
-						console.error(
-							"Failed to enter Picture-in-Picture on tab change",
-							err,
-						);
-					});
-
-				return;
-			}
-
-			if (
-				autoPictureInPictureRef.current &&
-				currentElement === video &&
-				document.visibilityState === "visible"
-			) {
-				document
-					.exitPictureInPicture()
-					.catch((err) => {
-						console.error(
-							"Failed to exit Picture-in-Picture after returning",
-							err,
-						);
-					})
-					.finally(() => {
-						autoPictureInPictureRef.current = false;
-					});
-				return;
-			}
-
-			autoPictureInPictureRef.current = false;
-		};
-
-		document.addEventListener("visibilitychange", handleVisibilityChange);
-
-		return () => {
-			document.removeEventListener("visibilitychange", handleVisibilityChange);
-		};
-	}, [videoDimensions, isPictureInPictureSupported, canUseAutoPiPAttribute]);
+		void float();
+	}, [pictureInPictureSupported, float, stopFloating]);
 
 	useEffect(() => {
 		return () => {
+			pipWindowRef.current?.close();
 			if (
 				typeof document !== "undefined" &&
 				videoRef.current &&
@@ -468,30 +628,39 @@ export const CameraPreviewWindow = forwardRef<
 		return null;
 	}
 
+	const floating = isInPictureInPicture;
 	const metrics = getPreviewMetrics(size, shape, videoDimensions);
-	const totalHeight = metrics.height + BAR_HEIGHT;
+	const containerWidth = floating ? FLOATING_CHIP_WIDTH : metrics.width;
+	const containerHeight = floating
+		? FLOATING_CHIP_HEIGHT
+		: metrics.height + BAR_HEIGHT;
 	const videoStyle = videoDimensions
 		? {
 				transform: mirrored ? "scaleX(-1)" : "scaleX(1)",
-				opacity: isInPictureInPicture ? 0 : 1,
+				opacity: floating ? 0 : 1,
 			}
 		: { opacity: 0 };
-	// Keep the video node rendered even in PiP mode so the track keeps producing frames.
 
-	const borderRadius =
-		shape === "round" ? "9999px" : size === "sm" ? "3rem" : "4rem";
+	const borderRadius = floating
+		? "9999px"
+		: shape === "round"
+			? "9999px"
+			: size === "sm"
+				? "3rem"
+				: "4rem";
 
 	return createPortal(
 		<div
 			ref={containerRef}
 			data-camera-preview
-			className="fixed z-[600] group cursor-move pointer-events-auto"
+			className="fixed z-[600] group cursor-move pointer-events-auto select-none"
 			role="dialog"
+			aria-label="Camera"
 			style={{
 				left: `${position.x}px`,
 				top: `${position.y}px`,
-				width: `${metrics.width}px`,
-				height: `${totalHeight}px`,
+				width: `${containerWidth}px`,
+				height: `${containerHeight}px`,
 				borderRadius,
 			}}
 			onMouseDown={(e) => {
@@ -501,115 +670,152 @@ export const CameraPreviewWindow = forwardRef<
 			}}
 		>
 			<div
-				className="flex relative flex-col w-full h-full cursor-move"
+				className={clsx(
+					"flex relative w-full h-full cursor-move",
+					floating
+						? "flex-row items-center gap-2.5 pl-2 pr-1.5 rounded-full border border-gray-4 bg-gray-1 text-gray-12 shadow-[0_8px_30px_rgba(0,0,0,0.18)]"
+						: "flex-col",
+				)}
 				style={{ borderRadius }}
 			>
-				<div className="h-13">
-					<div className="flex flex-row justify-center items-center">
-						<div
+				{floating ? (
+					<div className="order-2 flex flex-1 items-center gap-2 min-w-0">
+						<span className="flex-1 truncate text-[0.8125rem] font-medium">
+							Camera floating
+						</span>
+						<button
+							type="button"
 							data-controls
-							className="flex flex-row gap-[0.25rem] p-[0.25rem] opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 rounded-xl transition-[opacity,transform] bg-gray-1 border border-white-transparent-20 text-gray-10 pointer-events-auto"
-							role="toolbar"
-							aria-label="Camera preview controls"
 							onMouseDown={(e) => e.stopPropagation()}
-							onClick={(e) => e.stopPropagation()}
-							onKeyDown={(e) => {
-								if (e.key === "Escape") {
-									e.stopPropagation();
-									handleClose();
-								}
+							onClick={(e) => {
+								e.stopPropagation();
+								handleTogglePictureInPicture();
 							}}
+							className="h-8 px-3 rounded-full text-[0.8125rem] font-medium text-gray-11 hover:text-gray-12 hover:bg-gray-3 transition-colors"
 						>
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									handleClose();
+							Bring back
+						</button>
+					</div>
+				) : (
+					<div className="h-13">
+						<div className="flex flex-row justify-center items-center">
+							<div
+								data-controls
+								className="flex flex-row gap-[0.25rem] p-[0.25rem] opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 rounded-xl transition-[opacity,transform] bg-gray-1 border border-white-transparent-20 text-gray-10 pointer-events-auto"
+								role="toolbar"
+								aria-label="Camera preview controls"
+								onMouseDown={(e) => e.stopPropagation()}
+								onClick={(e) => e.stopPropagation()}
+								onKeyDown={(e) => {
+									if (e.key === "Escape") {
+										e.stopPropagation();
+										handleClose();
+									}
 								}}
-								className="p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12"
 							>
-								<X className="size-5.5" />
-							</button>
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									setSize((s) => (s === "sm" ? "lg" : "sm"));
-								}}
-								className={clsx(
-									"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-									size === "lg" && "bg-gray-3 text-gray-12",
+								{!stream && (
+									<button
+										type="button"
+										aria-label="Turn off camera"
+										onClick={(e) => {
+											e.stopPropagation();
+											handleClose();
+										}}
+										className="p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12"
+									>
+										<X className="size-5.5" />
+									</button>
 								)}
-							>
-								<Maximize2 className="size-5.5" />
-							</button>
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									setShape((s) =>
-										s === "round"
-											? "square"
-											: s === "square"
-												? "full"
-												: "round",
-									);
-								}}
-								className={clsx(
-									"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-									shape !== "round" && "bg-gray-3 text-gray-12",
-								)}
-							>
-								{shape === "round" && <Circle className="size-5.5" />}
-								{shape === "square" && <Square className="size-5.5" />}
-								{shape === "full" && (
-									<RectangleHorizontal className="size-5.5" />
-								)}
-							</button>
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									setMirrored((m) => !m);
-								}}
-								className={clsx(
-									"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-									mirrored && "bg-gray-3 text-gray-12",
-								)}
-							>
-								<FlipHorizontal className="size-5.5" />
-							</button>
-							{isPictureInPictureSupported && (
 								<button
 									type="button"
+									aria-label="Change size"
 									onClick={(e) => {
 										e.stopPropagation();
-										handleTogglePictureInPicture();
+										setSize((s) => (s === "sm" ? "lg" : "sm"));
 									}}
 									className={clsx(
 										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-										isInPictureInPicture && "bg-gray-3 text-gray-12",
+										size === "lg" && "bg-gray-3 text-gray-12",
 									)}
 								>
-									<PictureInPicture className="size-5.5" />
+									<Maximize2 className="size-5.5" />
 								</button>
-							)}
+								<button
+									type="button"
+									aria-label="Change shape"
+									onClick={(e) => {
+										e.stopPropagation();
+										setShape((s) =>
+											s === "round"
+												? "square"
+												: s === "square"
+													? "full"
+													: "round",
+										);
+									}}
+									className={clsx(
+										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
+										shape !== "round" && "bg-gray-3 text-gray-12",
+									)}
+								>
+									{shape === "round" && <Circle className="size-5.5" />}
+									{shape === "square" && <Square className="size-5.5" />}
+									{shape === "full" && (
+										<RectangleHorizontal className="size-5.5" />
+									)}
+								</button>
+								<button
+									type="button"
+									aria-label="Mirror camera"
+									onClick={(e) => {
+										e.stopPropagation();
+										setMirrored((m) => !m);
+									}}
+									className={clsx(
+										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
+										mirrored && "bg-gray-3 text-gray-12",
+									)}
+								>
+									<FlipHorizontal className="size-5.5" />
+								</button>
+								{pictureInPictureSupported && floatEnabled && !stream && (
+									<button
+										type="button"
+										aria-label="Float camera over other windows"
+										onClick={(e) => {
+											e.stopPropagation();
+											handleTogglePictureInPicture();
+										}}
+										className="p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12"
+									>
+										<PictureInPicture2 className="size-5.5" />
+									</button>
+								)}
+							</div>
 						</div>
 					</div>
-				</div>
+				)}
 
 				<div
 					className={clsx(
-						"relative overflow-hidden border-none shadow-lg bg-black text-gray-12",
-						shape === "round" ? "rounded-full" : "rounded-3xl",
+						"relative overflow-hidden border-none bg-black text-gray-12",
+						floating
+							? "order-1 shrink-0 rounded-full"
+							: shape === "round"
+								? "rounded-full shadow-lg"
+								: "rounded-3xl shadow-lg",
 					)}
-					style={{
-						width: `${metrics.width}px`,
-						height: `${metrics.height}px`,
-					}}
+					style={
+						floating
+							? { width: "32px", height: "32px" }
+							: {
+									width: `${metrics.width}px`,
+									height: `${metrics.height}px`,
+								}
+					}
 				>
 					<video
-						ref={videoRef}
+						ref={attachVideo}
 						autoPlay
 						playsInline
 						muted
@@ -617,7 +823,7 @@ export const CameraPreviewWindow = forwardRef<
 						controlsList="nodownload nofullscreen noremoteplayback"
 						className={clsx(
 							"absolute inset-0 w-full h-full object-cover pointer-events-none",
-							shape === "round" ? "rounded-full" : "rounded-3xl",
+							floating || shape === "round" ? "rounded-full" : "rounded-3xl",
 						)}
 						style={videoStyle}
 						onLoadedMetadata={() => {
@@ -634,28 +840,16 @@ export const CameraPreviewWindow = forwardRef<
 							}
 						}}
 					/>
-					{!videoDimensions && (
-						<div className="absolute inset-0 flex items-center justify-center">
-							<LoadingSpinner size={32} themeColors />
+					{floating ? (
+						<div className="absolute inset-0 flex items-center justify-center bg-blue-9 text-white">
+							<PictureInPicture2 className="size-4" aria-hidden />
 						</div>
-					)}
-					{isPictureInPictureSupported && isInPictureInPicture && (
-						<div className="absolute inset-0 flex items-center justify-center z-10">
-							<div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-3 py-2 text-xs font-medium text-white/90 shadow-sm backdrop-blur-md whitespace-nowrap transition-all duration-300 ease-out">
-								<span>Picture in Picture active</span>
-								<button
-									type="button"
-									onClick={(e) => {
-										e.stopPropagation();
-										handleTogglePictureInPicture();
-									}}
-									className="flex items-center justify-center size-4 rounded-full hover:bg-white/20 transition-colors"
-									aria-label="Exit Picture in Picture"
-								>
-									<X className="size-3" />
-								</button>
+					) : (
+						!videoDimensions && (
+							<div className="absolute inset-0 flex items-center justify-center">
+								<LoadingSpinner size={32} themeColors />
 							</div>
-						</div>
+						)
 					)}
 				</div>
 			</div>

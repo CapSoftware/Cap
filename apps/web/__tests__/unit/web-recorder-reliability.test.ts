@@ -14,10 +14,13 @@ const mocks = vi.hoisted(() => ({
 	initiate: vi.fn(),
 	finalize: vi.fn(),
 	open: vi.fn(),
+	navigate: vi.fn(),
 	refresh: vi.fn(),
 	status: vi.fn(),
 	spoolCreate: vi.fn(),
 	recovered: vi.fn(),
+	uploadRecovered: vi.fn(),
+	progress: vi.fn(),
 	pipeline: {
 		mode: "streaming-webm",
 		mimeType: "video/webm",
@@ -49,6 +52,7 @@ vi.mock("@cap/recorder-core/recorder-utils", async (original) => ({
 	}),
 	selectRecordingPipeline: () => mocks.pipeline,
 	openShareUrlInNewTab: mocks.open,
+	openShareUrlInThisTab: mocks.navigate,
 }));
 vi.mock("@cap/recorder-core/recording-spool", async (original) => ({
 	...(await original<object>()),
@@ -73,6 +77,7 @@ vi.mock("@/lib/EffectRuntime", () => ({
 	useRpcClient: () => ({
 		VideoInstantCreate: mocks.create,
 		VideoDelete: mocks.delete,
+		GetUploadProgress: mocks.progress,
 	}),
 	useEffectMutation: ({
 		mutationFn,
@@ -89,6 +94,7 @@ vi.mock("sonner", () => ({
 		error: vi.fn(),
 		warning: vi.fn(),
 		success: vi.fn(),
+		loading: vi.fn(),
 		dismiss: vi.fn(),
 	},
 }));
@@ -106,8 +112,16 @@ vi.mock(
 		resetRecoveredRecordingSpoolsCache: vi.fn(),
 	}),
 );
+vi.mock(
+	"@/app/(org)/dashboard/caps/components/web-recorder-dialog/recovered-recording-upload",
+	() => ({
+		isRecoveredRecordingUploading: () => false,
+		uploadRecoveredRecording: mocks.uploadRecovered,
+	}),
+);
 
 import { MultipartCompletionUncertainError } from "@cap/recorder-core/instant-mp4-uploader";
+import { toast } from "sonner";
 import { MicrophoneUnavailablePrompt } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/MicrophoneUnavailablePrompt";
 import type { RecordingMode } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/RecordingModeSelector";
 import { useWebRecorder } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/useWebRecorder";
@@ -181,6 +195,12 @@ const makeSpool = () => {
 		),
 		touch: vi.fn(async () => {}),
 		dispose: vi.fn(async () => {}),
+		setUploadTarget: vi.fn(async () => {}),
+		setDurationMs: vi.fn(),
+		markPartial: vi.fn(async () => {}),
+		markUploaded: vi.fn(async () => {}),
+		setCompletionUncertain: vi.fn(async () => {}),
+		releaseLock: vi.fn(),
 	};
 };
 
@@ -193,6 +213,7 @@ describe("web recording upload recovery", () => {
 	let micEnabled: boolean;
 	let recordingMode: RecordingMode;
 	let systemAudioEnabled: boolean;
+	let isProUser: boolean;
 	let rerender: () => Promise<void>;
 
 	beforeEach(async () => {
@@ -201,6 +222,7 @@ describe("web recording upload recovery", () => {
 		micEnabled = false;
 		recordingMode = "camera";
 		systemAudioEnabled = false;
+		isProUser = true;
 		mocks.mic.mockReset();
 		mocks.uploaders.length = 0;
 		Recorder.instances = [];
@@ -216,6 +238,8 @@ describe("web recording upload recovery", () => {
 		let objectUrl = 0;
 		URL.createObjectURL = vi.fn(() => `blob:recording-${++objectUrl}`);
 		mocks.recovered.mockResolvedValue([]);
+		mocks.uploadRecovered.mockReset();
+		mocks.navigate.mockReset();
 		URL.revokeObjectURL = vi.fn();
 		track = new Track();
 		mocks.acquire.mockResolvedValue(new Stream([track]));
@@ -242,7 +266,7 @@ describe("web recording upload recovery", () => {
 				systemAudioEnabled,
 				recordingMode,
 				selectedCameraId: "camera",
-				isProUser: true,
+				isProUser,
 			});
 			return recorder.isMicrophoneUnavailable
 				? createElement(MicrophoneUnavailablePrompt, {
@@ -270,7 +294,7 @@ describe("web recording upload recovery", () => {
 	};
 
 	it.each(["webm", "mp4"])(
-		"uploads buffered %s with its final chunk and only deletes backup after acknowledgement",
+		"uploads buffered %s while recording and only deletes backup after acknowledgement",
 		async (extension) => {
 			mocks.pipeline = {
 				mode: "buffered-raw",
@@ -279,7 +303,14 @@ describe("web recording upload recovery", () => {
 			};
 			await start();
 			expect(mocks.create).toHaveBeenCalledOnce();
-			expect(mocks.initiate).not.toHaveBeenCalled();
+			expect(mocks.initiate).toHaveBeenCalledOnce();
+			expect(mocks.initiate).toHaveBeenCalledWith({
+				videoId: "video",
+				contentType: `video/${extension}`,
+				subpath: `raw-upload.${extension}`,
+			});
+			const uploader = mocks.uploaders[0];
+			expect(uploader).toBeDefined();
 			const uploaded = deferred<void>();
 			mocks.finalize.mockReturnValue(uploaded.promise);
 			let stopping: Promise<void>;
@@ -289,27 +320,175 @@ describe("web recording upload recovery", () => {
 			expect(recorder.phase).toBe("uploading");
 			expect(recorder.completedShareUrl).toBe("https://cap.so/s/video");
 			expect(spool.dispose).not.toHaveBeenCalled();
+			const streamed = await Promise.all(
+				(uploader?.handleChunk.mock.calls ?? []).map(([chunk]) =>
+					(chunk as Blob).text(),
+				),
+			);
+			expect(streamed.join("")).toBe("firsttail");
 			const options = mocks.finalize.mock.calls[0]?.[0] as {
-				finalBlob: Blob;
 				subpath: string;
 			};
-			expect(await options.finalBlob.text()).toBe("firsttail");
 			expect(options.subpath).toBe(`raw-upload.${extension}`);
 			await act(async () => {
 				uploaded.resolve();
 				await stopping;
 			});
 			expect(recorder.phase).toBe("completed");
+			expect(spool.setCompletionUncertain).toHaveBeenCalledWith(true);
+			expect(
+				spool.setCompletionUncertain.mock.invocationCallOrder[0] ?? 0,
+			).toBeLessThan(mocks.finalize.mock.invocationCallOrder[0] ?? 0);
+			expect(spool.markUploaded).toHaveBeenCalledOnce();
 			expect(spool.dispose).toHaveBeenCalledOnce();
-			expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
+			expect(spool.markUploaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+				spool.dispose.mock.invocationCallOrder[0] ?? 0,
+			);
+			expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+			expect(mocks.open).not.toHaveBeenCalled();
 		},
 	);
+
+	it("saves the upload target and length with the backup so recovery can finish the same video", async () => {
+		await start();
+		expect(spool.setUploadTarget).toHaveBeenCalledWith({
+			videoId: "video",
+			shareUrl: "https://cap.so/s/video",
+			subpath: "raw-upload.webm",
+			width: 1920,
+			height: 1080,
+			fps: 30,
+		});
+		expect(spool.setDurationMs).toHaveBeenCalled();
+		expect(mocks.spoolCreate).toHaveBeenCalledWith({
+			mimeType: "video/webm",
+			lock: true,
+		});
+	});
+
+	it("releases the backup's lock when the page keeps an unsent recording", async () => {
+		await start();
+		await act(async () => {
+			root?.unmount();
+			root = null;
+		});
+		expect(spool.releaseLock).toHaveBeenCalledOnce();
+		expect(spool.dispose).not.toHaveBeenCalled();
+	});
+
+	const recoveredWithTarget = (sessionId = "crashed") => ({
+		sessionId,
+		createdAt: 0,
+		updatedAt: 0,
+		totalBytes: 5,
+		chunkCount: 1,
+		mimeType: "video/webm",
+		durationMs: 4_000,
+		upload: {
+			videoId: "old-video",
+			shareUrl: "https://cap.so/s/old-video",
+			subpath: "raw-upload.webm",
+		},
+		blob: new Blob(["saved"], { type: "video/webm" }),
+	});
+
+	it("uploads a recording left by a closed tab to its original link", async () => {
+		mocks.recovered.mockResolvedValue([recoveredWithTarget()]);
+		mocks.uploadRecovered.mockResolvedValue({
+			status: "uploaded",
+			shareUrl: "https://cap.so/s/old-video",
+		});
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(mocks.uploadRecovered).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: "crashed" }),
+			expect.objectContaining({ getServerState: expect.any(Function) }),
+		);
+		expect(recorder.recoveredDownloads).toHaveLength(0);
+		expect(toast.success).toHaveBeenCalledWith(
+			"Your unfinished recording is saved",
+			expect.objectContaining({ id: "recovered-crashed" }),
+		);
+		expect(mocks.refresh).toHaveBeenCalled();
+	});
+
+	it("checks the server before uploading a recovered recording", async () => {
+		const { Option } = await import("effect");
+		mocks.recovered.mockResolvedValue([recoveredWithTarget()]);
+		const states: string[] = [];
+		mocks.uploadRecovered.mockImplementation(
+			async (
+				_spool: unknown,
+				deps: { getServerState: (id: string) => Promise<string> },
+			) => {
+				mocks.progress.mockResolvedValueOnce(
+					Exit.succeed(Option.some({ phase: "uploading" })),
+				);
+				states.push(await deps.getServerState("old-video"));
+				mocks.progress.mockResolvedValueOnce(
+					Exit.succeed(Option.some({ phase: "processing" })),
+				);
+				states.push(await deps.getServerState("old-video"));
+				mocks.progress.mockResolvedValueOnce(Exit.succeed(Option.none()));
+				states.push(await deps.getServerState("old-video"));
+				mocks.progress.mockResolvedValueOnce(
+					Exit.fail({ _tag: "VideoNotFoundError" }),
+				);
+				states.push(await deps.getServerState("old-video"));
+				mocks.progress.mockRejectedValueOnce(new Error("offline"));
+				states.push(await deps.getServerState("old-video"));
+				return { status: "keep-local" };
+			},
+		);
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(states).toEqual([
+			"uploading",
+			"saved",
+			"untracked",
+			"missing",
+			"unavailable",
+		]);
+		expect(recorder.recoveredDownloads.map((item) => item.id)).toEqual([
+			"crashed",
+		]);
+	});
+
+	it("keeps a recovered recording to download when it can't upload, then retries", async () => {
+		mocks.recovered.mockResolvedValue([recoveredWithTarget()]);
+		mocks.uploadRecovered.mockResolvedValueOnce({
+			status: "failed",
+			error: new Error("offline"),
+		});
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(recorder.recoveredDownloads.map((item) => item.id)).toEqual([
+			"crashed",
+		]);
+		expect(recorder.recoveredDownloads[0]?.savingProgress).toBeUndefined();
+		mocks.uploadRecovered.mockResolvedValueOnce({
+			status: "uploaded",
+			shareUrl: "https://cap.so/s/old-video",
+		});
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(mocks.uploadRecovered).toHaveBeenCalledTimes(2);
+		expect(recorder.recoveredDownloads).toHaveLength(0);
+	});
+
+	it("does not retry a recovered recording whose video is gone", async () => {
+		mocks.recovered.mockResolvedValue([recoveredWithTarget()]);
+		mocks.uploadRecovered.mockResolvedValue({ status: "keep-local" });
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(mocks.uploadRecovered).toHaveBeenCalledOnce();
+		expect(recorder.recoveredDownloads.map((item) => item.id)).toEqual([
+			"crashed",
+		]);
+	});
 
 	it("keeps the recording and same video after failure, including closing the dialog, then retries on reconnect", async () => {
 		await start();
 		mocks.finalize.mockRejectedValueOnce(new Error("Network failed"));
 		await act(async () => recorder.stopRecording());
 		expect(recorder.phase).toBe("error");
+		expect(spool.setCompletionUncertain).toHaveBeenLastCalledWith(false);
 		expect(recorder.canRetryUpload).toBe(true);
 		expect(spool.dispose).not.toHaveBeenCalled();
 		expect(mocks.delete).not.toHaveBeenCalled();
@@ -349,6 +528,7 @@ describe("web recording upload recovery", () => {
 			expect(mocks.delete).not.toHaveBeenCalled();
 			expect(mocks.uploaders[0]?.cancel).not.toHaveBeenCalled();
 			expect(mocks.uploaders[0]?.suspend).toHaveBeenCalledOnce();
+			if (disk) expect(spool.releaseLock).toHaveBeenCalledOnce();
 			const backup = recorder.recoveredDownloads[0];
 			expect(backup).toBeDefined();
 			expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(backup?.url);
@@ -447,6 +627,8 @@ describe("web recording upload recovery", () => {
 		);
 		await act(async () => recorder.stopRecording());
 		expect(recorder.phase).toBe("error");
+		expect(spool.setCompletionUncertain).toHaveBeenCalledWith(true);
+		expect(spool.setCompletionUncertain).not.toHaveBeenCalledWith(false);
 		await act(async () => {
 			window.dispatchEvent(new Event("online"));
 		});
@@ -505,6 +687,7 @@ describe("web recording upload recovery", () => {
 		});
 		expect(spool.dispose).not.toHaveBeenCalled();
 		expect(mocks.open).not.toHaveBeenCalled();
+		expect(mocks.navigate).not.toHaveBeenCalled();
 	});
 
 	it("preserves the final chunk when unmounted during an in-flight stop", async () => {
@@ -536,6 +719,7 @@ describe("web recording upload recovery", () => {
 		expect(mocks.uploaders[0]?.suspend).toHaveBeenCalledOnce();
 		expect(mocks.finalize).not.toHaveBeenCalled();
 		expect(mocks.open).not.toHaveBeenCalled();
+		expect(mocks.navigate).not.toHaveBeenCalled();
 		expect(mocks.delete).not.toHaveBeenCalled();
 	});
 
@@ -767,6 +951,9 @@ describe("web recording upload recovery", () => {
 	it("retains an unreadable disk backup and refuses to publish only its in-memory tail", async () => {
 		mocks.pipeline.mode = "buffered-raw";
 		await start();
+		await act(async () => {
+			mocks.uploaders[0]?.options.onFatalError?.();
+		});
 		spool.appendChunk.mockRejectedValueOnce(new Error("Storage failure"));
 		spool.recoverBlob.mockRejectedValue(new Error("Read failure"));
 		await act(async () => {
@@ -775,6 +962,25 @@ describe("web recording upload recovery", () => {
 		expect(recorder.phase).toBe("error");
 		expect(spool.dispose).not.toHaveBeenCalled();
 		expect(mocks.finalize).not.toHaveBeenCalled();
+		expect(mocks.delete).not.toHaveBeenCalled();
+	});
+
+	it("finishes from the live upload when the disk backup becomes unreadable", async () => {
+		mocks.pipeline.mode = "buffered-raw";
+		await start();
+		spool.appendChunk.mockRejectedValueOnce(new Error("Storage failure"));
+		spool.recoverBlob.mockRejectedValue(new Error("Read failure"));
+		await act(async () => {
+			Recorder.instances[0]?.chunk("failed-write");
+		});
+		expect(recorder.phase).toBe("completed");
+		expect(mocks.finalize).toHaveBeenCalledOnce();
+		const streamed = await Promise.all(
+			(mocks.uploaders[0]?.handleChunk.mock.calls ?? []).map(([chunk]) =>
+				(chunk as Blob).text(),
+			),
+		);
+		expect(streamed.join("")).toBe("firstfailed-writetail");
 		expect(mocks.delete).not.toHaveBeenCalled();
 	});
 
@@ -799,5 +1005,101 @@ describe("web recording upload recovery", () => {
 		const done = new Event("beforeunload", { cancelable: true });
 		window.dispatchEvent(done);
 		expect(done.defaultPrevented).toBe(false);
+	});
+
+	it("stops retrying a recovered recording after repeated failures", async () => {
+		mocks.recovered.mockResolvedValue([recoveredWithTarget()]);
+		mocks.uploadRecovered.mockResolvedValue({
+			status: "failed",
+			error: new Error("offline"),
+		});
+		for (let sweep = 0; sweep < 7; sweep += 1) {
+			await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		}
+		expect(mocks.uploadRecovered).toHaveBeenCalledTimes(5);
+		expect(recorder.recoveredDownloads.map((item) => item.id)).toEqual([
+			"crashed",
+		]);
+	});
+
+	it("keeps recording from memory when the live upload fails without a disk backup", async () => {
+		mocks.spoolCreate.mockRejectedValueOnce(new Error("Storage unavailable"));
+		await start();
+		await act(async () => {
+			mocks.uploaders[0]?.options.onFatalError?.();
+		});
+		expect(recorder.phase).toBe("recording");
+		expect(track.stop).not.toHaveBeenCalled();
+		expect(mocks.uploaders[0]?.cancel).toHaveBeenCalledOnce();
+		Recorder.instances[0]?.chunk("offline");
+		await act(async () => recorder.stopRecording());
+		const options = mocks.finalize.mock.calls[0]?.[0] as { finalBlob: Blob };
+		expect(await options.finalBlob.text()).toBe("firstofflinetail");
+		expect(recorder.phase).toBe("completed");
+	});
+
+	it("marks a recording the browser cut short so recovery keeps it local", async () => {
+		await start();
+		const nativeRecorder = Recorder.instances[0];
+		if (!nativeRecorder) throw new Error("Missing recorder");
+		nativeRecorder.stop = () => {
+			nativeRecorder.state = "inactive";
+			queueMicrotask(() => {
+				const failure = new Event("error");
+				Object.defineProperty(failure, "target", { value: nativeRecorder });
+				nativeRecorder.onerror?.(failure);
+				const event = new Event("stop");
+				Object.defineProperty(event, "target", { value: nativeRecorder });
+				nativeRecorder.onstop?.(event);
+			});
+		};
+		await act(async () => recorder.stopRecording());
+		expect(recorder.phase).toBe("error");
+		expect(spool.markPartial).toHaveBeenCalledOnce();
+		expect(mocks.finalize).not.toHaveBeenCalled();
+	});
+
+	it("goes to the share page when sharing ends, without a leave prompt", async () => {
+		recordingMode = "tab";
+		await rerender();
+		const prompts: boolean[] = [];
+		mocks.navigate.mockImplementation(() => {
+			const leaving = new Event("beforeunload", { cancelable: true });
+			window.dispatchEvent(leaving);
+			prompts.push(leaving.defaultPrevented);
+		});
+		await start();
+		await act(async () => {
+			track.readyState = "ended";
+			track.dispatchEvent(new Event("ended"));
+		});
+		expect(recorder.phase).toBe("completed");
+		expect(mocks.navigate).toHaveBeenCalledOnce();
+		expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(prompts).toEqual([false]);
+	});
+
+	it("keeps the dashboard open when the free plan limit stops the recording, then goes to the next take's page", async () => {
+		isProUser = false;
+		await rerender();
+		await start();
+		await act(async () => vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000));
+		expect(recorder.phase).toBe("completed");
+		expect(recorder.stoppedAtFreeLimit).toBe(true);
+		expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(mocks.navigate).not.toHaveBeenCalled();
+		expect(mocks.refresh).toHaveBeenCalled();
+
+		mocks.open.mockClear();
+		mocks.acquire.mockResolvedValue(new Stream([new Track()]));
+		mocks.spoolCreate.mockResolvedValue(makeSpool());
+		await act(async () => recorder.startRecording());
+		expect(recorder.phase).toBe("recording");
+		expect(recorder.stoppedAtFreeLimit).toBe(false);
+		await act(async () => recorder.stopRecording());
+		expect(recorder.phase).toBe("completed");
+		expect(mocks.navigate).toHaveBeenCalledOnce();
+		expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(mocks.open).not.toHaveBeenCalled();
 	});
 });
