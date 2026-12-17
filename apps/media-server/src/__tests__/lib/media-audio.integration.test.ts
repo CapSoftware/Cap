@@ -107,7 +107,7 @@ function probeAudioStream(data: Uint8Array) {
 			"-select_streams",
 			"a:0",
 			"-show_entries",
-			"stream=channels",
+			"stream=channels,sample_rate,bit_rate",
 			"-of",
 			"json",
 			"-i",
@@ -117,7 +117,7 @@ function probeAudioStream(data: Uint8Array) {
 	);
 	return (
 		JSON.parse(output.toString()) as {
-			streams: { channels: number }[];
+			streams: { channels: number; sample_rate: string; bit_rate: string }[];
 		}
 	).streams[0];
 }
@@ -253,6 +253,7 @@ describe("mediaAudio integration tests", () => {
 		});
 
 		test("extracts smaller mono audio with the speech options", async () => {
+			const SOURCE_SAMPLE_RATE = 48_000;
 			const dirPath = await mkdtemp(join(tmpdir(), "cap-audio-stereo-"));
 			try {
 				const stereoPath = join(dirPath, "stereo.m4a");
@@ -262,7 +263,7 @@ describe("mediaAudio integration tests", () => {
 					"-f",
 					"lavfi",
 					"-i",
-					"sine=frequency=440:duration=2",
+					`sine=frequency=440:duration=2:sample_rate=${SOURCE_SAMPLE_RATE}`,
 					"-ac",
 					"2",
 					"-c:a",
@@ -275,9 +276,17 @@ describe("mediaAudio integration tests", () => {
 					SPEECH_AUDIO_OPTIONS,
 				);
 
-				expect(probeAudioStream(defaultAudio)).toEqual({ channels: 2 });
+				expect(probeAudioStream(defaultAudio)).toEqual({
+					channels: 2,
+					sample_rate: String(SOURCE_SAMPLE_RATE),
+					bit_rate: "128000",
+				});
 				expectMp3(speechAudio);
-				expect(probeAudioStream(speechAudio)).toEqual({ channels: 1 });
+				expect(probeAudioStream(speechAudio)).toEqual({
+					channels: 1,
+					sample_rate: String(SOURCE_SAMPLE_RATE),
+					bit_rate: "64000",
+				});
 				expect(speechAudio.length).toBeLessThan(defaultAudio.length);
 			} finally {
 				await rm(dirPath, { recursive: true, force: true });
