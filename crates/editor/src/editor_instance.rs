@@ -2088,23 +2088,14 @@ pub struct SegmentAudioTimingRepair {
     pub system_audio_offset_secs: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum LegacyAudioLogTrack {
     Mic,
     SystemAudio,
 }
 
-impl LegacyAudioLogTrack {
-    fn span(self) -> &'static str {
-        match self {
-            Self::Mic => "mic-out",
-            Self::SystemAudio => "system-audio-out",
-        }
-    }
-}
-
 struct LegacyAudioTimingRepair<'a> {
-    log: Option<&'a str>,
+    log: Option<&'a LegacyAudioLogIndex>,
 }
 
 impl LegacyAudioTimingRepair<'_> {
@@ -2140,7 +2131,7 @@ impl LegacyAudioTimingRepair<'_> {
         segment_index: usize,
         track: LegacyAudioLogTrack,
     ) -> Option<cap_project::AudioGapSummary> {
-        legacy_audio_gap_summary_from_log(self.log?, segment_index, track)
+        self.log?.summary(segment_index, track)
     }
 }
 
@@ -2158,56 +2149,94 @@ fn parse_u32_log_field(line: &str, field: &str) -> Option<u32> {
     value.parse().ok()
 }
 
+struct LegacyAudioLogIndex {
+    summaries: HashMap<(usize, LegacyAudioLogTrack), cap_project::AudioGapSummary>,
+}
+
+impl LegacyAudioLogIndex {
+    fn parse(log: &str) -> Self {
+        let mut summaries: HashMap<(usize, LegacyAudioLogTrack), cap_project::AudioGapSummary> =
+            HashMap::new();
+
+        for line in log.lines() {
+            let dropped = line.contains("Dropping overlapping audio frame");
+            let trimmed = line.contains("Trimmed overlapping audio frame");
+            if !(dropped || trimmed) {
+                continue;
+            }
+
+            let Some(segment_index) = line
+                .split_once("segment{index=")
+                .and_then(|(_, rest)| rest.split_once('}'))
+                .and_then(|(index, _)| index.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let tracks = [
+                (LegacyAudioLogTrack::Mic, ":mic-out:"),
+                (LegacyAudioLogTrack::SystemAudio, ":system-audio-out:"),
+            ];
+            let Some(overlap_ms) = parse_u32_log_field(line, "overlap_ms=") else {
+                continue;
+            };
+            let Some(frame_count) = parse_u32_log_field(line, "frame_count=") else {
+                continue;
+            };
+
+            for (track, marker) in tracks {
+                if !line.contains(marker) {
+                    continue;
+                }
+                let summary = summaries.entry((segment_index, track)).or_insert(
+                    cap_project::AudioGapSummary {
+                        total_overlap_trimmed_ms: 0,
+                        startup_overlap_trimmed_ms: 0,
+                        overlap_dropped_frames: 0,
+                        startup_overlap_drops: 0,
+                    },
+                );
+                summary.total_overlap_trimmed_ms =
+                    summary.total_overlap_trimmed_ms.saturating_add(overlap_ms);
+
+                if frame_count < STARTUP_OVERLAP_DROP_FRAME_COUNT {
+                    summary.startup_overlap_trimmed_ms = summary
+                        .startup_overlap_trimmed_ms
+                        .saturating_add(overlap_ms);
+                }
+
+                if dropped {
+                    summary.overlap_dropped_frames =
+                        summary.overlap_dropped_frames.saturating_add(1);
+                    if frame_count < STARTUP_OVERLAP_DROP_FRAME_COUNT {
+                        summary.startup_overlap_drops =
+                            summary.startup_overlap_drops.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        Self { summaries }
+    }
+
+    fn summary(
+        &self,
+        segment_index: usize,
+        track: LegacyAudioLogTrack,
+    ) -> Option<cap_project::AudioGapSummary> {
+        self.summaries
+            .get(&(segment_index, track))
+            .copied()
+            .filter(|summary| summary.total_overlap_trimmed_ms > 0)
+    }
+}
+
+#[cfg(test)]
 fn legacy_audio_gap_summary_from_log(
     log: &str,
     segment_index: usize,
     track: LegacyAudioLogTrack,
 ) -> Option<cap_project::AudioGapSummary> {
-    let segment_marker = format!("segment{{index={segment_index}}}");
-    let track_marker = format!(":{}:", track.span());
-    let mut summary = cap_project::AudioGapSummary {
-        total_overlap_trimmed_ms: 0,
-        startup_overlap_trimmed_ms: 0,
-        overlap_dropped_frames: 0,
-        startup_overlap_drops: 0,
-    };
-
-    for line in log.lines() {
-        if !line.contains(&segment_marker) || !line.contains(&track_marker) {
-            continue;
-        }
-
-        let dropped = line.contains("Dropping overlapping audio frame");
-        let trimmed = line.contains("Trimmed overlapping audio frame");
-        if !(dropped || trimmed) {
-            continue;
-        }
-
-        let Some(overlap_ms) = parse_u32_log_field(line, "overlap_ms=") else {
-            continue;
-        };
-        let Some(frame_count) = parse_u32_log_field(line, "frame_count=") else {
-            continue;
-        };
-
-        summary.total_overlap_trimmed_ms =
-            summary.total_overlap_trimmed_ms.saturating_add(overlap_ms);
-
-        if frame_count < STARTUP_OVERLAP_DROP_FRAME_COUNT {
-            summary.startup_overlap_trimmed_ms = summary
-                .startup_overlap_trimmed_ms
-                .saturating_add(overlap_ms);
-        }
-
-        if dropped {
-            summary.overlap_dropped_frames = summary.overlap_dropped_frames.saturating_add(1);
-            if frame_count < STARTUP_OVERLAP_DROP_FRAME_COUNT {
-                summary.startup_overlap_drops = summary.startup_overlap_drops.saturating_add(1);
-            }
-        }
-    }
-
-    (summary.total_overlap_trimmed_ms > 0).then_some(summary)
+    LegacyAudioLogIndex::parse(log).summary(segment_index, track)
 }
 
 fn audio_timing_repair_offset(summary: Option<&cap_project::AudioGapSummary>) -> f32 {
@@ -2234,15 +2263,16 @@ pub fn segment_audio_timing_repairs(
         StudioRecordingMeta::SingleSegment { .. } => 1,
         StudioRecordingMeta::MultipleSegments { inner } => inner.segments.len(),
     };
+    let legacy_log = legacy_log.map(LegacyAudioLogIndex::parse);
     (0..count)
-        .map(|index| segment_audio_timing_repair(meta, index, legacy_log))
+        .map(|index| segment_audio_timing_repair(meta, index, legacy_log.as_ref()))
         .collect()
 }
 
 fn segment_audio_timing_repair(
     meta: &StudioRecordingMeta,
     index: usize,
-    legacy_log: Option<&str>,
+    legacy_log: Option<&LegacyAudioLogIndex>,
 ) -> SegmentAudioTimingRepair {
     let legacy = LegacyAudioTimingRepair { log: legacy_log };
     match meta {
@@ -2317,7 +2347,7 @@ async fn create_segments_with_audio(
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
-    let legacy_log = legacy_log.as_deref();
+    let legacy_log = legacy_log.as_deref().map(LegacyAudioLogIndex::parse);
 
     match &meta {
         cap_project::StudioRecordingMeta::SingleSegment { segment: s } => {
@@ -2377,7 +2407,7 @@ async fn create_segments_with_audio(
             Ok(vec![SegmentMedia {
                 audio,
                 system_audio: AudioLoader::none(),
-                audio_timing_repair: segment_audio_timing_repair(meta, 0, legacy_log),
+                audio_timing_repair: segment_audio_timing_repair(meta, 0, legacy_log.as_ref()),
                 cursor,
                 hover_changes,
                 cursor_timelines: Arc::default(),
@@ -2390,6 +2420,7 @@ async fn create_segments_with_audio(
             // Segments initialize concurrently: decoder setup dominates and is
             // independent per segment, while audio decodes lazily in the
             // background via AudioLoader.
+            let legacy_log = legacy_log.as_ref();
             let segment_futures = inner.segments.iter().enumerate().map(|(i, s)| async move {
                 let audio = s
                     .mic

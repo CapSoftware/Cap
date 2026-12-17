@@ -1,13 +1,11 @@
 use std::{
     borrow::Cow,
-    future::Future,
     num::{NonZero, NonZeroI32},
     path::PathBuf,
     sync::LazyLock,
 };
 
 use aho_corasick::{AhoCorasickBuilder, MatchKind};
-use tracing::Instrument;
 
 pub mod diagnostic_writer;
 pub mod disk_space;
@@ -28,16 +26,6 @@ pub mod log_upload;
 pub mod macos_qos;
 pub mod operation_diagnostics;
 pub mod process;
-
-/// Wrapper around tokio::spawn that inherits the current tracing subscriber and span.
-pub fn spawn_actor<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    use tracing::instrument::WithSubscriber;
-    tokio::spawn(future.with_current_subscriber().in_current_span())
-}
 
 /// Runs blocking native work on a new thread outside every Tokio runtime context.
 /// Some blocking APIs, such as zbus on Linux, start their own runtime and panic when

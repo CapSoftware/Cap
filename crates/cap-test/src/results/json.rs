@@ -3,7 +3,6 @@ use std::path::Path;
 
 use super::types::TestResults;
 
-#[allow(dead_code)]
 impl TestResults {
     pub fn save_json(&self, path: &Path) -> Result<()> {
         let json =
@@ -21,9 +20,5 @@ impl TestResults {
 
         serde_json::from_str(&content)
             .with_context(|| format!("Failed to parse results from {}", path.display()))
-    }
-
-    pub fn to_json(&self) -> Result<String> {
-        serde_json::to_string_pretty(self).context("Failed to serialize results")
     }
 }

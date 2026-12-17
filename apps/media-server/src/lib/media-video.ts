@@ -292,7 +292,7 @@ function getFetchSignal(timeoutMs: number, abortSignal?: AbortSignal) {
 		: timeoutSignal;
 }
 
-function redactUrl(value: string): string {
+export function redactUrl(value: string): string {
 	try {
 		const url = new URL(value);
 		if (url.protocol === "file:") {
@@ -1016,7 +1016,7 @@ export async function materializeStreamingInput(
 	return inputPath;
 }
 
-async function drainStream(
+export async function drainStream(
 	stream: ReadableStream<Uint8Array> | null,
 ): Promise<void> {
 	if (!stream) return;
@@ -1030,7 +1030,7 @@ async function drainStream(
 	} catch {}
 }
 
-async function readStreamWithLimit(
+export async function readStreamWithLimit(
 	stream: ReadableStream<Uint8Array>,
 	maxBytes: number,
 ): Promise<string> {

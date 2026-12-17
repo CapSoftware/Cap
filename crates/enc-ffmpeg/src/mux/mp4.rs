@@ -1,4 +1,3 @@
-use cap_media_info::RawVideoFormat;
 use ffmpeg::{format, frame};
 use std::{path::PathBuf, time::Duration};
 use tracing::*;
@@ -107,10 +106,6 @@ impl MP4File {
         })
     }
 
-    pub fn video_format() -> RawVideoFormat {
-        RawVideoFormat::Yuv420p
-    }
-
     pub fn video_encoder(&self) -> &H264Encoder {
         &self.video
     }
@@ -151,18 +146,6 @@ impl MP4File {
         };
 
         audio.send_frame(frame, &mut self.output);
-    }
-
-    pub fn try_queue_audio_frame(&mut self, frame: frame::Audio) -> Result<(), ffmpeg::Error> {
-        if self.is_finished {
-            return Err(ffmpeg::Error::Eof);
-        }
-
-        let Some(audio) = &mut self.audio else {
-            return Err(ffmpeg::Error::StreamNotFound);
-        };
-
-        audio.try_send_frame(frame, &mut self.output)
     }
 
     pub fn stream_time_base(&self, stream_index: usize) -> ffmpeg::Rational {
@@ -238,11 +221,6 @@ impl Drop for MP4File {
     fn drop(&mut self) {
         let _ = self.finish();
     }
-}
-
-pub struct MP4Input {
-    pub video: frame::Video,
-    pub audio: Option<frame::Audio>,
 }
 
 unsafe impl Send for H264Encoder {}

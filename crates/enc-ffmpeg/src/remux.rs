@@ -544,10 +544,6 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
     Ok(())
 }
 
-pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
-    concatenate_video_fragments(fragments, output)
-}
-
 pub fn probe_media_valid(path: &Path) -> bool {
     suppress_ffmpeg_logs();
     let result = avformat::input(path).is_ok();

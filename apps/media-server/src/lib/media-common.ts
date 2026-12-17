@@ -3,23 +3,9 @@ import { readFile, stat } from "node:fs/promises";
 import {
 	ALL_FORMATS,
 	BufferSource,
-	type Conversion,
-	type ConversionAudioOptions,
-	type ConversionOptions,
-	type ConversionVideoOptions,
 	CustomPathedSource,
 	FilePathSource,
-	FilePathTarget,
 	Input,
-	Mp4OutputFormat,
-	Output,
-	type OutputFormat,
-	QUALITY_HIGH,
-	QUALITY_LOW,
-	QUALITY_MEDIUM,
-	QUALITY_VERY_HIGH,
-	QUALITY_VERY_LOW,
-	type Quality,
 	type Source,
 	UrlSource,
 } from "mediabunny";
@@ -150,6 +136,17 @@ export function decodeThreadsFromEnv(
 		return String(fallback);
 	}
 	return String(value);
+}
+
+export function parseBoundedInt(
+	raw: string | undefined,
+	min: number,
+	max: number,
+): number | undefined {
+	if (raw === undefined || raw.trim() === "") return undefined;
+	const value = Number(raw);
+	if (!Number.isInteger(value) || value < min || value > max) return undefined;
+	return value;
 }
 
 export async function withTimeout<T>(
@@ -346,50 +343,6 @@ export function createMediaInput(path: string): Input<Source> {
 	);
 }
 
-export function parseBitrate(value: string | number | undefined): number {
-	if (typeof value === "number") {
-		return Number.isFinite(value) ? Math.max(1, Math.round(value)) : 0;
-	}
-
-	if (!value) return 0;
-	const match = value.trim().match(/^(\d+(?:\.\d+)?)([kKmM])?$/);
-	if (!match) return 0;
-
-	const amount = Number.parseFloat(match[1] ?? "0");
-	const suffix = match[2]?.toLowerCase();
-	if (suffix === "m") return Math.round(amount * 1_000_000);
-	if (suffix === "k") return Math.round(amount * 1_000);
-	return Math.round(amount);
-}
-
-export function bitrateQualityFromCrf(crf: number): Quality {
-	if (crf <= 18) return QUALITY_VERY_HIGH;
-	if (crf <= 22) return QUALITY_HIGH;
-	if (crf <= 28) return QUALITY_MEDIUM;
-	if (crf <= 35) return QUALITY_LOW;
-	return QUALITY_VERY_LOW;
-}
-
-export function scaleToFitEven(
-	width: number,
-	height: number,
-	maxWidth: number,
-	maxHeight: number,
-): { width: number; height: number } {
-	if (width <= 0 || height <= 0) {
-		return {
-			width: Math.max(2, Math.floor(maxWidth / 2) * 2),
-			height: Math.max(2, Math.floor(maxHeight / 2) * 2),
-		};
-	}
-
-	const ratio = Math.min(1, maxWidth / width, maxHeight / height);
-	return {
-		width: Math.max(2, Math.floor((width * ratio) / 2) * 2),
-		height: Math.max(2, Math.floor((height * ratio) / 2) * 2),
-	};
-}
-
 export function normalizeLocalPath(path: string): string {
 	try {
 		const url = new URL(path);
@@ -429,78 +382,5 @@ export async function getSourceSize(path: string): Promise<number> {
 		return (await stat(normalizeLocalPath(path))).size;
 	} catch {
 		return 0;
-	}
-}
-
-export async function runConversion(options: {
-	inputPath: string;
-	outputPath: string;
-	format?: OutputFormat;
-	video?: ConversionVideoOptions | ConversionOptions["video"];
-	audio?: ConversionAudioOptions | ConversionOptions["audio"];
-	tracks?: ConversionOptions["tracks"];
-	trim?: ConversionOptions["trim"];
-	timeoutMs: number;
-	progressMessage: string;
-	onProgress?: ProgressCallback;
-	abortSignal?: AbortSignal;
-}): Promise<void> {
-	const input = createMediaInput(options.inputPath);
-	const output = new Output({
-		format: options.format ?? new Mp4OutputFormat({ fastStart: "in-memory" }),
-		target: new FilePathTarget(options.outputPath),
-	});
-	let conversion: Conversion | undefined;
-	let abortCleanup: (() => void) | undefined;
-
-	try {
-		if (options.abortSignal?.aborted) {
-			throw new Error("Media operation aborted");
-		}
-
-		const initializedConversion = await import("mediabunny").then(
-			({ Conversion }) =>
-				Conversion.init({
-					input,
-					output,
-					video: options.video,
-					audio: options.audio,
-					tracks: options.tracks,
-					trim: options.trim,
-					showWarnings: false,
-				}),
-		);
-		conversion = initializedConversion;
-
-		if (!initializedConversion.isValid) {
-			throw new Error(
-				`Media conversion is not valid: ${initializedConversion.discardedTracks.map((track) => track.reason).join(", ")}`,
-			);
-		}
-
-		initializedConversion.onProgress = (progress) => {
-			options.onProgress?.(
-				Math.round(progress * 100),
-				`${options.progressMessage}: ${Math.round(progress * 100)}%`,
-			);
-		};
-
-		if (options.abortSignal) {
-			abortCleanup = () => {
-				void conversion?.cancel();
-			};
-			options.abortSignal.addEventListener("abort", abortCleanup, {
-				once: true,
-			});
-		}
-
-		await withTimeout(initializedConversion.execute(), options.timeoutMs, () =>
-			initializedConversion.cancel(),
-		);
-	} finally {
-		if (abortCleanup) {
-			options.abortSignal?.removeEventListener("abort", abortCleanup);
-		}
-		input.dispose();
 	}
 }

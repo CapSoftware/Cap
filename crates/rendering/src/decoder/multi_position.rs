@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use tokio::runtime::Handle as TokioHandle;
 
@@ -64,8 +64,6 @@ pub struct MultiPositionDecoderConfig {
 pub struct DecoderPoolManager {
     config: MultiPositionDecoderConfig,
     positions: Vec<DecoderPosition>,
-    access_history: BTreeMap<u32, u64>,
-    total_accesses: u64,
     reposition_threshold: f32,
     optimal_pool_size: usize,
 }
@@ -92,8 +90,6 @@ impl DecoderPoolManager {
         Self {
             config,
             positions,
-            access_history: BTreeMap::new(),
-            total_accesses: 0,
             reposition_threshold,
             optimal_pool_size,
         }
@@ -129,8 +125,6 @@ impl DecoderPoolManager {
         self.reposition_threshold
     }
 
-    const MAX_ACCESS_HISTORY_ENTRIES: usize = 10_000;
-
     pub fn find_best_decoder_for_time(
         &mut self,
         requested_time: f32,
@@ -149,17 +143,6 @@ impl DecoderPoolManager {
         decoder_count: usize,
         reuse_threshold: f32,
     ) -> (usize, f32, bool) {
-        self.total_accesses += 1;
-
-        let frame = super::request_frame(requested_time, self.config.fps);
-        *self.access_history.entry(frame).or_insert(0) += 1;
-
-        if self.access_history.len() > Self::MAX_ACCESS_HISTORY_ENTRIES {
-            let threshold = self.access_history.values().copied().sum::<u64>()
-                / self.access_history.len() as u64;
-            self.access_history.retain(|_, count| *count > threshold);
-        }
-
         let mut best_decoder_id = 0;
         let mut best_distance = f32::MAX;
         let mut needs_reset = true;
@@ -220,42 +203,6 @@ impl DecoderPoolManager {
     pub fn update_decoder_position(&mut self, decoder_id: usize, new_position: f32) {
         if let Some(pos) = self.positions.iter_mut().find(|p| p.id == decoder_id) {
             pos.position_secs = new_position;
-        }
-    }
-
-    pub fn should_rebalance(&self) -> bool {
-        self.total_accesses > 0 && self.total_accesses.is_multiple_of(100)
-    }
-
-    pub fn get_rebalance_positions(&self) -> Vec<f32> {
-        if self.access_history.is_empty() {
-            return self.positions.iter().map(|p| p.position_secs).collect();
-        }
-
-        let mut hotspots: Vec<(u32, u64)> = self
-            .access_history
-            .iter()
-            .map(|(&frame, &count)| (frame, count))
-            .collect();
-        hotspots.sort_by_key(|b| std::cmp::Reverse(b.1));
-
-        let top_hotspots: Vec<f32> = hotspots
-            .into_iter()
-            .take(self.optimal_pool_size)
-            .map(|(frame, _)| frame as f32 / self.config.fps as f32)
-            .collect();
-
-        if top_hotspots.len() < self.optimal_pool_size {
-            let mut result = top_hotspots;
-            let remaining = self.optimal_pool_size - result.len();
-            let duration = self.config.duration_secs as f32;
-            for i in 0..remaining {
-                let frac = (i + 1) as f32 / (remaining + 1) as f32;
-                result.push(duration * frac);
-            }
-            result
-        } else {
-            top_hotspots
         }
     }
 
@@ -337,10 +284,6 @@ impl ScrubDetector {
 
     pub fn last_frame_delta(&self) -> u32 {
         self.last_frame_delta
-    }
-
-    pub fn scrub_duration(&self) -> Option<std::time::Duration> {
-        self.scrub_start_time.map(|start| start.elapsed())
     }
 }
 

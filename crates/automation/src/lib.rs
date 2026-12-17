@@ -75,11 +75,6 @@ impl TriggerContext {
         self
     }
 
-    pub fn with_organization_id(mut self, id: String) -> Self {
-        self.organization_id = Some(id);
-        self
-    }
-
     pub fn with_window_title(mut self, title: String) -> Self {
         self.window_title = Some(title);
         self
@@ -305,13 +300,6 @@ pub fn has_skip_editor(store: &AutomationsStore, trigger: &Trigger, ctx: &Trigge
     matched
         .iter()
         .any(|(_, actions)| actions.iter().any(|a| matches!(a, Action::SkipEditor)))
-}
-
-pub fn has_open_editor(store: &AutomationsStore, trigger: &Trigger, ctx: &TriggerContext) -> bool {
-    let matched = evaluate(store, trigger, ctx);
-    matched
-        .iter()
-        .any(|(_, actions)| actions.iter().any(|a| matches!(a, Action::OpenEditor)))
 }
 
 pub async fn run<H: AutomationHost>(

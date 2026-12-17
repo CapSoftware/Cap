@@ -11,14 +11,9 @@ use ffmpeg::{
 };
 use tracing::{debug, error, trace, warn};
 
+pub use super::ConversionRequirements;
+use super::is_420;
 use crate::base::EncoderBase;
-
-fn is_420(format: ffmpeg::format::Pixel) -> bool {
-    format
-        .descriptor()
-        .map(|desc| desc.log2_chroma_w() == 1 && desc.log2_chroma_h() == 1)
-        .unwrap_or(false)
-}
 
 pub struct HevcEncoderBuilder {
     bpp: f32,
@@ -305,16 +300,6 @@ pub struct HevcEncoder {
     input_format: format::Pixel,
     input_width: u32,
     input_height: u32,
-}
-
-pub struct ConversionRequirements {
-    pub input_format: format::Pixel,
-    pub input_width: u32,
-    pub input_height: u32,
-    pub output_format: format::Pixel,
-    pub output_width: u32,
-    pub output_height: u32,
-    pub needs_conversion: bool,
 }
 
 #[derive(thiserror::Error, Debug)]

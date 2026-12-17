@@ -39,10 +39,6 @@ impl SyncAnalyzer {
         self.audio_buffer.extend_from_slice(samples);
     }
 
-    pub fn add_video_frame_motion(&mut self, time_secs: f64, motion_score: f64) {
-        self.video_motion_scores.push((time_secs, motion_score));
-    }
-
     pub fn detect_audio_transients(&self) -> Vec<(f64, f64)> {
         let mut transients = Vec::new();
 

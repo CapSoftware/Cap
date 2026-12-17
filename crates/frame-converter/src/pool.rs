@@ -62,7 +62,6 @@ pub struct AsyncConverterPool {
     workers: Vec<JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
     stats: Arc<PoolStats>,
-    frame_pool: Option<Arc<VideoFramePool>>,
 }
 
 struct PoolStats {
@@ -194,7 +193,6 @@ impl AsyncConverterPool {
             workers,
             shutdown,
             stats,
-            frame_pool: frame_pool.clone(),
         })
     }
 
@@ -231,18 +229,8 @@ impl AsyncConverterPool {
         self.output_rx.try_recv().ok()
     }
 
-    pub fn recv(&self) -> Result<ConvertedFrame, ConvertError> {
-        self.output_rx
-            .recv()
-            .map_err(|_| ConvertError::PoolShutdown)
-    }
-
     pub fn recv_timeout(&self, timeout: Duration) -> Option<ConvertedFrame> {
         self.output_rx.recv_timeout(timeout).ok()
-    }
-
-    pub fn output_receiver(&self) -> flume::Receiver<ConvertedFrame> {
-        self.output_rx.clone()
     }
 
     pub fn stats(&self) -> ConverterPoolStats {
@@ -252,16 +240,6 @@ impl AsyncConverterPool {
             frames_dropped: self.stats.frames_dropped.load(Ordering::Relaxed),
             current_queue_depth: self.input_tx.as_ref().map(|tx| tx.len()).unwrap_or(0),
         }
-    }
-
-    pub fn return_frame(&self, frame: frame::Video) {
-        if let Some(pool) = &self.frame_pool {
-            pool.put(frame);
-        }
-    }
-
-    pub fn frame_pool(&self) -> Option<&Arc<VideoFramePool>> {
-        self.frame_pool.as_ref()
     }
 
     pub fn drain_with_timeout(

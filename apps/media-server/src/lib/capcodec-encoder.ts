@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { file, type Subprocess } from "bun";
-import { outputLengthCapArgs } from "./media-common";
+import { outputLengthCapArgs, parseBoundedInt } from "./media-common";
 import { spawn } from "./media-spawn";
 import { registerSubprocess, terminateProcess } from "./subprocess";
 
@@ -59,17 +59,6 @@ function parseCrf(raw: string | undefined): number | undefined {
 	if (raw === undefined || raw.trim() === "") return undefined;
 	const value = Number(raw);
 	if (!Number.isFinite(value) || value < 0 || value > 51) return undefined;
-	return value;
-}
-
-function parseBoundedInt(
-	raw: string | undefined,
-	min: number,
-	max: number,
-): number | undefined {
-	if (raw === undefined || raw.trim() === "") return undefined;
-	const value = Number(raw);
-	if (!Number.isInteger(value) || value < min || value > max) return undefined;
 	return value;
 }
 

@@ -1,6 +1,8 @@
 use ffmpeg::format::Pixel;
 use ffmpeg::frame;
 
+use super::{covers, positive_linesize};
+
 // 16.16 BT.709, full range RGB to limited YUV. The luma row sums to 56284
 // (219/255) and each chroma row sums to 0, so a grey pixel stays on the
 // limited-range axis (black 16/128/128, white 235/128/128).
@@ -265,27 +267,6 @@ fn execute(job: &Job) {
     }
     #[cfg(not(target_arch = "x86_64"))]
     let _ = job;
-}
-
-fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
-    if plane >= frame.planes() {
-        return None;
-    }
-    let raw = unsafe { (*frame.as_ptr()).linesize[plane] };
-    if raw <= 0 { None } else { Some(raw as usize) }
-}
-
-fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
-    if row_bytes == 0 || height == 0 {
-        return true;
-    }
-    if stride < row_bytes {
-        return false;
-    }
-    stride
-        .checked_mul(height - 1)
-        .and_then(|last| last.checked_add(row_bytes))
-        .is_some_and(|need| need <= len)
 }
 
 pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {

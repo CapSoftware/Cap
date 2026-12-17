@@ -47,14 +47,6 @@ impl FragmentManifest {
     pub fn complete_fragments(&self) -> Vec<&FragmentInfo> {
         self.fragments.iter().filter(|f| f.is_complete).collect()
     }
-
-    pub fn recoverable_duration(&self) -> Option<Duration> {
-        let mut total = Duration::ZERO;
-        for fragment in self.complete_fragments() {
-            total += fragment.duration?;
-        }
-        Some(total)
-    }
 }
 
 mod duration_serde {

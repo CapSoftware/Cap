@@ -17,7 +17,6 @@ cap-fail = { path = "../fail" }
 cap-project = { path = "../project" }
 cap-media = { path = "../media" }
 cap-rendering = { path = "../rendering" }
-cap-flags = { path = "../flags" }
 cap-utils = { path = "../utils" }
 scap-targets = { path = "../scap-targets" }
 cap-cursor-capture = { path = "../cursor-capture" }
@@ -54,7 +53,6 @@ tokio-util = "0.7.15"
 blake3 = "1.8.2"
 sha2 = "0.10.9"
 hex = "0.4.3"
-ringbuf = "0.4.8"
 cpal.workspace = true
 indexmap = "2.10.0"
 kameo = "0.17.2"
@@ -68,8 +66,6 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cidre = { workspace = true }
-screencapturekit = "0.3.5"
-cocoa = "0.26.0"
 objc = "0.2.7"
 objc2 = "0.6"
 objc2-app-kit = "0.3.1"

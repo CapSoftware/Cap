@@ -1,4 +1,4 @@
-use cidre::{arc, cg, cm, sc};
+use cidre::{arc, cm, sc};
 
 pub struct StreamCfgBuilder(arc::R<sc::StreamCfg>);
 
@@ -11,11 +11,6 @@ impl StreamCfgBuilder {
     /// Logical height of the capture area
     pub fn set_height(&mut self, height: usize) {
         self.0.set_height(height);
-    }
-
-    /// Logical source rect within the capture area
-    pub fn set_src_rect(&mut self, rect: cg::Rect) {
-        self.0.set_src_rect(rect);
     }
 
     pub fn set_shows_cursor(&mut self, shows_cursor: bool) {
@@ -56,12 +51,6 @@ impl StreamCfgBuilder {
     /// Logical height of the capture area
     pub fn with_height(mut self, height: usize) -> Self {
         self.set_height(height);
-        self
-    }
-
-    /// Logical source rect within the capture area
-    pub fn with_src_rect(mut self, rect: cg::Rect) -> Self {
-        self.set_src_rect(rect);
         self
     }
 

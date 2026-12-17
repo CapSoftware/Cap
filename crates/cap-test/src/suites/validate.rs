@@ -30,8 +30,6 @@ struct FfprobeStream {
 #[derive(Debug, Deserialize)]
 struct FfprobeFormat {
     duration: Option<String>,
-    #[allow(dead_code)]
-    format_name: Option<String>,
 }
 
 fn parse_frame_rate(rate: &str) -> f64 {

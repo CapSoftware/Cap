@@ -125,8 +125,6 @@ pub async fn run_suite(hardware: &DiscoveredHardware, duration: u64) -> Result<T
 struct SyncTestMetrics {
     duration_secs: f64,
     video_frames: u64,
-    #[allow(dead_code)]
-    audio_samples: u64,
     sync_offset_ms: f64,
     avg_drift_ms: f64,
     max_drift_ms: f64,
@@ -169,12 +167,9 @@ async fn run_sync_test(fps: u32, duration_secs: u64) -> Result<SyncTestMetrics> 
         }
     }
 
-    let audio_samples = (duration_secs as f64 * 48000.0) as u64;
-
     Ok(SyncTestMetrics {
         duration_secs: start.elapsed().as_secs_f64(),
         video_frames,
-        audio_samples,
         sync_offset_ms: initial_offset,
         avg_drift_ms: drifts.iter().sum::<f64>() / drifts.len() as f64,
         max_drift_ms: drifts.iter().map(|d| d.abs()).fold(0.0, f64::max),

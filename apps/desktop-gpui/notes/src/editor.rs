@@ -407,11 +407,6 @@ impl Editor {
         self.move_to(target, extend);
     }
 
-    pub fn move_to_block_start(&mut self, extend: bool) {
-        let head = self.clamp_pos(self.selection.head);
-        self.move_to(Pos::new(head.block, 0), extend);
-    }
-
     pub fn move_to_block_end(&mut self, extend: bool) {
         let head = self.clamp_pos(self.selection.head);
         self.move_to(Pos::new(head.block, self.block(head.block).len()), extend);
