@@ -654,7 +654,13 @@ export async function cancelSubscription(input: {
 					prorate: false,
 				});
 			}
-			await voidOpenInvoices(subscription.id);
+			await voidOpenInvoices(subscription.id).catch((error) => {
+				console.error("[cancel-flow] Could not void open invoices", {
+					userId: owned.user.id,
+					subscriptionId: subscription.id,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			});
 			revalidatePath("/dashboard", "layout");
 			return { ok: true, endedNow: true };
 		}

@@ -138,6 +138,21 @@ describe("cancelSubscription", () => {
 		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
 	});
 
+	it("still reports the cancel when voiding the invoice fails", async () => {
+		setup(subscription({ status: "past_due" }));
+		mockStripe.invoices.voidInvoice.mockRejectedValueOnce(new Error("down"));
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+		errorSpy.mockRestore();
+	});
+
 	it("finishes voiding on a retry after the plan already ended", async () => {
 		setup(subscription({ status: "canceled" }));
 		const { cancelSubscription } = await import(
