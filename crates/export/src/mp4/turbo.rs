@@ -846,10 +846,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let output_path = base.output_path.clone();
     let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
-    let mut streaming_audio = base
-        .streaming_audio
-        .take()
-        .map(|audio| audio.with_input_sounds(input_sounds.clone()));
+    let mut streaming_audio = base.take_mp4_audio(input_sounds.clone());
     let audio_control = base.audio_cancellation.take();
     let temporary_output = base.staged_output.clone();
     let user_cancellation = base.user_cancellation.clone();

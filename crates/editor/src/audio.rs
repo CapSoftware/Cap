@@ -316,6 +316,7 @@ impl AudioRenderer {
     pub(crate) fn render_export_chunks(
         &mut self,
         sources: &mut ExportAudioSources,
+        output: &mut [f32],
         samples: usize,
         project: &ProjectConfiguration,
         mut emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
@@ -323,9 +324,6 @@ impl AudioRenderer {
         if samples == 0 {
             return Ok(None);
         }
-        let mut output = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
-        let mut outgoing_buffer = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
-        let mut incoming_buffer = [0.0; EXPORT_AUDIO_BLOCK_SAMPLES * 2];
         let mut written = 0;
         let Some(timeline) = &project.timeline else {
             while written < samples {
@@ -416,16 +414,22 @@ impl AudioRenderer {
                         duration,
                         ..
                     } => {
-                        let outgoing_buffer = &mut outgoing_buffer[..count * 2];
-                        let incoming_buffer = &mut incoming_buffer[..count * 2];
-                        outgoing_buffer.fill(0.0);
-                        incoming_buffer.fill(0.0);
+                        let outgoing_start =
+                            self.playhead_to_samples(outgoing.source_time) + span_offset;
+                        let incoming_start =
+                            self.playhead_to_samples(incoming.source_time) + span_offset;
+                        let outgoing_buffer = &mut self.transition_outgoing;
+                        let incoming_buffer = &mut self.transition_incoming;
+                        outgoing_buffer.clear();
+                        outgoing_buffer.resize(count * 2, 0.0);
+                        incoming_buffer.clear();
+                        incoming_buffer.resize(count * 2, 0.0);
                         if outgoing.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
                             sources.render(
                                 project,
                                 outgoing.segment.recording_clip,
                                 segment_voice_tone(outgoing.segment),
-                                self.playhead_to_samples(outgoing.source_time) + span_offset,
+                                outgoing_start,
                                 count,
                                 outgoing_buffer,
                             )?;
@@ -436,7 +440,7 @@ impl AudioRenderer {
                                 project,
                                 incoming.segment.recording_clip,
                                 segment_voice_tone(incoming.segment),
-                                self.playhead_to_samples(incoming.source_time) + span_offset,
+                                incoming_start,
                                 count,
                                 incoming_buffer,
                             )?;

@@ -167,8 +167,17 @@ pub async fn export_audio(
         let studio = studio_meta.clone();
         let user_cancel = cancel.clone();
         let source_abort = abort.clone();
+        let has_music = project
+            .timeline
+            .as_ref()
+            .is_some_and(|t| !t.audio_segments.is_empty());
         let preparation = tokio::task::spawn_blocking(move || {
-            ExportAudioPreparation::open(&recording, &studio, user_cancel, source_abort)
+            let mut preparation =
+                ExportAudioPreparation::open(&recording, &studio, user_cancel, source_abort)?;
+            if has_music {
+                preparation.start_read_ahead();
+            }
+            Ok::<_, ExportAudioError>(preparation)
         });
         let segments = cap_editor::create_segments_without_audio(
             &recording_meta,
