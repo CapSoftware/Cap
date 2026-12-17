@@ -381,9 +381,16 @@ async fn ordinary_composed_frames(
     let mut result = Vec::new();
     let mut cursor_positions = Vec::new();
     let mut zoom_amounts = Vec::new();
+    let mut last_clip_identity = None;
     for &frame_number in frame_numbers {
         let time = f64::from(frame_number) / 30.0;
         let (segment_time, segment) = fixture.project.get_segment_time(time).unwrap();
+        let clip_identity =
+            crate::clip_identity_at(&fixture.project, time, segment.recording_clip as usize);
+        if last_clip_identity != Some(clip_identity) {
+            last_clip_identity = Some(clip_identity);
+            layers.reset_frame_state();
+        }
         let frames = decoders[segment.recording_clip as usize]
             .get_frames_initial(
                 segment_time as f32,
@@ -1278,6 +1285,7 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
         output,
         crate::EditorStartupInputs {
             recordings: None,
+            project_config: None,
             completed_audio: Some(cache),
         },
     )
@@ -1480,6 +1488,7 @@ async fn native_silent_handoff_opens_and_renders_through_an_equivalent_editor_pa
             output,
             crate::EditorStartupInputs {
                 recordings: None,
+                project_config: None,
                 completed_audio: Some(completed_audio),
             },
         )
@@ -1567,6 +1576,7 @@ async fn failed_handoff_installation_retires_native_candidate(cancelled: bool) {
         output,
         crate::EditorStartupInputs {
             recordings: None,
+            project_config: None,
             completed_audio: if cancelled { Some(cache) } else { None },
         },
     )
@@ -1684,6 +1694,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             output,
             crate::EditorStartupInputs {
                 recordings: None,
+                project_config: None,
                 completed_audio: Some(cache),
             },
         )
@@ -1854,6 +1865,7 @@ async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
         output,
         crate::EditorStartupInputs {
             recordings: None,
+            project_config: None,
             completed_audio: Some(cache),
         },
     )

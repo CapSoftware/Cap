@@ -22,6 +22,34 @@ struct ShapeKey {
     colors: Option<Vec<Color>>,
 }
 
+impl ShapeKey {
+    fn matches(
+        &self,
+        content: &str,
+        attrs: &Attrs<'_>,
+        align: Align,
+        metrics: Metrics,
+        wrap_width: f32,
+        colors: Option<&[Color]>,
+    ) -> bool {
+        self.content == content
+            && self.align == align
+            && self.metrics == metrics
+            && self.wrap_width == wrap_width.to_bits()
+            && self.colors.as_deref() == colors
+            && self.attrs.color_opt == attrs.color_opt
+            && self.attrs.family_owned.as_family() == attrs.family
+            && self.attrs.stretch == attrs.stretch
+            && self.attrs.style == attrs.style
+            && self.attrs.weight == attrs.weight
+            && self.attrs.metadata == attrs.metadata
+            && self.attrs.cache_key_flags == attrs.cache_key_flags
+            && self.attrs.metrics_opt == attrs.metrics_opt
+            && self.attrs.letter_spacing_opt == attrs.letter_spacing_opt
+            && self.attrs.font_features == attrs.font_features
+    }
+}
+
 pub struct TextLayer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -424,6 +452,14 @@ impl TextLayer {
         wrap_width: f32,
         colors: Option<&[Color]>,
     ) -> usize {
+        if let Some(index) = self.previous_buffers.iter().position(|(previous, _)| {
+            previous.matches(content, attrs, align, metrics, wrap_width, colors)
+        }) {
+            let (key, buffer) = self.previous_buffers.swap_remove(index);
+            self.buffers.push(buffer);
+            self.buffer_keys.push(key);
+            return self.buffers.len() - 1;
+        }
         let key = ShapeKey {
             content: content.to_owned(),
             attrs: AttrsOwned::new(attrs),
@@ -432,16 +468,6 @@ impl TextLayer {
             wrap_width: wrap_width.to_bits(),
             colors: colors.map(<[Color]>::to_vec),
         };
-        if let Some(index) = self
-            .previous_buffers
-            .iter()
-            .position(|(previous, _)| *previous == key)
-        {
-            let (key, buffer) = self.previous_buffers.swap_remove(index);
-            self.buffers.push(buffer);
-            self.buffer_keys.push(key);
-            return self.buffers.len() - 1;
-        }
 
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         // The box only constrains wrapping; height is unbounded so every
@@ -571,11 +597,14 @@ impl TextLayer {
 
             let staggered = text.stagger_in.is_some_and(|edge| edge.progress < 1.0)
                 || text.stagger_out.is_some_and(|edge| edge.progress < 1.0);
-            let mut unit_alpha = vec![1.0f32; content.len()];
-            if staggered {
-                stagger_alpha_by_byte(content, text.stagger_in, &mut unit_alpha);
-                stagger_alpha_by_byte(content, text.stagger_out, &mut unit_alpha);
-            }
+            let unit_alpha = if staggered {
+                let mut alpha = vec![1.0f32; content.len()];
+                stagger_alpha_by_byte(content, text.stagger_in, &mut alpha);
+                stagger_alpha_by_byte(content, text.stagger_out, &mut alpha);
+                alpha
+            } else {
+                Vec::new()
+            };
             let gradient = text
                 .gradient_color
                 .map(|to| gradient_by_byte(&self.buffers[plain], content, text.color, to));
@@ -598,7 +627,8 @@ impl TextLayer {
                 let colors: Vec<Color> = (0..content.len())
                     .map(|byte| {
                         let rgb = gradient.map_or(rgb, |colors| colors[byte]);
-                        to_color(rgb, pass_alpha * unit_alpha[byte])
+                        let alpha = if staggered { unit_alpha[byte] } else { 1.0 };
+                        to_color(rgb, pass_alpha * alpha)
                     })
                     .collect();
                 Pass {

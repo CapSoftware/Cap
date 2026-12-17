@@ -1708,6 +1708,7 @@ impl Playback {
             let mut preparing_audio_outgrown = adopted.is_some()
                 && (input_sounds.is_some()
                     || outgrows_preparing_audio(&sounds_project, &cached_project));
+            let mut last_clip_identity: Option<(usize, Option<usize>)> = None;
             'playback: loop {
                 if *stop_rx.borrow() {
                     break;
@@ -2323,6 +2324,15 @@ impl Playback {
                     let uniforms_duration = uniforms_start.elapsed();
                     let submit_start = Instant::now();
                     let submitted_frame_number = frame_number;
+                    let clip_identity = crate::clip_identity_at(
+                        &cached_project,
+                        submitted_frame_number as f64 / fps_f64,
+                        segment_index as usize,
+                    );
+                    if last_clip_identity != Some(clip_identity) {
+                        last_clip_identity = Some(clip_identity);
+                        runtime.block_on(self.renderer.forget_last_frame());
+                    }
                     if let Some((
                         (outgoing_frames, outgoing_index, kind, progress),
                         outgoing_zoom,

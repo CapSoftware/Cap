@@ -31,9 +31,9 @@ const HOLD_GAP_MS: f64 = 40.0;
 /// A group that cannot be met is planned together with the previous one
 /// when it starts within this long of it.
 const MERGE_GAP_MS: f64 = 400.0;
-const MAX_LEAD_MS: f64 = 600.0;
+pub(super) const MAX_LEAD_MS: f64 = 600.0;
 /// How far before a group the target may start running ahead.
-const APPROACH_WINDOW_MS: f64 = 1500.0;
+pub(super) const APPROACH_WINDOW_MS: f64 = 1500.0;
 /// Without a rest to hide it in, a lead ramps in over at most this long.
 const COMPRESSION_WINDOW_MS: f64 = 400.0;
 /// While a lead ramps in or out, the target moves through recording time at
@@ -748,6 +748,14 @@ impl<'a> GroupPlan<'a> {
     }
 }
 
+pub(super) fn plan_cutoff_ms(until_ms: f64) -> f64 {
+    until_ms
+        + APPROACH_WINDOW_MS
+        + MAX_LEAD_MS / super::ANCHOR_LEAD_DECAY_PER_MS
+        + SIMULATION_STEP_MS
+        + 1.0
+}
+
 /// `build_smoothed_timeline` for the trailing follow.
 pub(super) fn build_trailing_timeline(
     cursor: &CursorEvents,
@@ -755,6 +763,7 @@ pub(super) fn build_trailing_timeline(
     smoothing_config: SpringMassDamperSimulationConfig,
     interaction: bool,
     hover_changes_ms: &[f64],
+    until_ms: Option<f64>,
 ) -> SmoothedTimeline {
     if moves.is_empty() {
         return SmoothedTimeline {
@@ -814,7 +823,29 @@ pub(super) fn build_trailing_timeline(
         mass: f64::from(smoothing_config.mass),
     };
     let origin = path.start_ms().floor().min(0.0);
-    let (lead, speed) = plan(&spring, group_points(points), origin);
+    let sim_until_ms = until_ms.map(|until_ms| {
+        let mut needed_until_ms = until_ms;
+        let mut chain_start = 0;
+        while chain_start < landings.len() {
+            let mut chain_end = chain_start;
+            while chain_end + 1 < landings.len()
+                && landings[chain_end + 1].time - landings[chain_end].time <= 2.0 * LANDING_EASE_MS
+            {
+                chain_end += 1;
+            }
+            if landings[chain_start].time - LANDING_EASE_MS > until_ms {
+                break;
+            }
+            let through_horizon = landings[chain_start..=chain_end]
+                .partition_point(|landing| landing.time <= until_ms);
+            let needed_index = chain_end.min(chain_start + through_horizon + 1);
+            needed_until_ms = needed_until_ms.max(landings[needed_index].time);
+            chain_start = chain_end + 1;
+        }
+        let extended = needed_until_ms + SIMULATION_STEP_MS + 1.0;
+        extended.max(until_ms)
+    });
+    let (lead, speed) = plan(&spring, group_points(points), origin, sim_until_ms);
 
     let lead_view = Lead::new(&lead, &[]);
     let speed_view = Speed::new(&speed, None);
@@ -824,7 +855,8 @@ pub(super) fn build_trailing_timeline(
     let settle_after = landings.last().map_or(end_time_ms, |last| {
         end_time_ms.max(last.time + LANDING_EASE_MS)
     });
-    let capacity = ((settle_deadline / SIMULATION_STEP_MS).ceil().max(0.0) as usize) + 2;
+    let sim_deadline = sim_until_ms.map_or(settle_deadline, |until| settle_deadline.min(until));
+    let capacity = ((sim_deadline / SIMULATION_STEP_MS).ceil().max(0.0) as usize) + 2;
     let mut events = Vec::with_capacity(capacity);
     let mut cursor_ids = CursorIdIndex::new();
     let mut cid_hint = 0;
@@ -845,8 +877,8 @@ pub(super) fn build_trailing_timeline(
     let mut state = initial;
     let mut t = origin;
     let chunk_ms = 250.0;
-    while t < settle_deadline {
-        let to = (t + chunk_ms).min(settle_deadline);
+    while t < sim_deadline {
+        let to = (t + chunk_ms).min(sim_deadline);
         let mut settled_at = None;
         state = spring.run(lead_view, speed_view, t, to, state, |time, current| {
             let step_time = |step: usize| step as f64 * SIMULATION_STEP_MS;
@@ -985,7 +1017,7 @@ fn ease_onto_landings(events: &mut [SmoothedCursorEvent], path: &Path, landings:
     let Some(last) = events.last() else {
         return;
     };
-    let last_ms = f64::from(last.time);
+    let last_ms = f64::from(last.time) + LANDING_EASE_MS;
     let landings = &landings[..landings.partition_point(|landing| landing.time <= last_ms)];
     if landings.is_empty() {
         return;
@@ -1086,7 +1118,12 @@ fn ease_onto_landings(events: &mut [SmoothedCursorEvent], path: &Path, landings:
 
 /// One forward pass over the groups. A group that cannot be met and starts
 /// soon after the previous one is planned together with it instead.
-fn plan(spring: &Spring, mut groups: Vec<Group>, origin: f64) -> (Vec<Knot>, Vec<SpeedBump>) {
+fn plan(
+    spring: &Spring,
+    mut groups: Vec<Group>,
+    origin: f64,
+    until_ms: Option<f64>,
+) -> (Vec<Knot>, Vec<SpeedBump>) {
     struct Committed {
         group: Group,
         choice: Choice,
@@ -1100,8 +1137,48 @@ fn plan(spring: &Spring, mut groups: Vec<Group>, origin: f64) -> (Vec<Knot>, Vec
     let mut lead: Vec<Knot> = Vec::new();
     let mut speed: Vec<SpeedBump> = Vec::new();
     let mut committed: Vec<Committed> = Vec::new();
+    let direct_cutoff = until_ms.map(|until| until + APPROACH_WINDOW_MS);
     let mut index = 0;
     while index < groups.len() {
+        if let (Some(direct_cutoff), Some(until_ms)) = (direct_cutoff, until_ms) {
+            let group = &groups[index];
+            let required_cutoff = match committed.last() {
+                None => direct_cutoff,
+                Some(last) => {
+                    let mut cutoff = direct_cutoff;
+                    if last.group.end <= until_ms {
+                        let decay =
+                            last.choice.end_lead_ms().max(0.0) / super::ANCHOR_LEAD_DECAY_PER_MS;
+                        if last.group.end + decay > until_ms {
+                            cutoff += decay;
+                        }
+                    }
+                    cutoff
+                }
+            };
+            if group.start > required_cutoff {
+                let safe = match committed.last() {
+                    None => true,
+                    Some(last) => {
+                        if group.start - last.group.end > MERGE_GAP_MS {
+                            true
+                        } else if last.group.start > direct_cutoff {
+                            committed.len() < 2
+                                || last.group.start - committed[committed.len() - 2].group.end
+                                    > MERGE_GAP_MS
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if safe {
+                    if let Some(last) = committed.last() {
+                        lead.extend(lead_decay(path, last.group.end, last.choice.end_lead_ms()));
+                    }
+                    return (lead, speed);
+                }
+            }
+        }
         let group = groups[index].clone();
         let previous = committed.last();
         let anchor_ms = previous.map_or(origin, |previous| previous.group.end);
@@ -1304,7 +1381,7 @@ mod tests {
             moves: moves.clone(),
             clicks: vec![],
         };
-        let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[]);
+        let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[], None);
         let speed_uv_per_ms = 0.8 / 3000.0;
         for time_ms in [1500.0, 2000.0, 2500.0] {
             let (x, _) = position(&timeline, time_ms);
@@ -1330,7 +1407,7 @@ mod tests {
             clicks: vec![click(900.0, true), click(980.0, false)],
         };
         let target = (0.6, 0.7);
-        let anchored = build_trailing_timeline(&cursor, &moves, SPRING, true, &[]);
+        let anchored = build_trailing_timeline(&cursor, &moves, SPRING, true, &[], None);
         for time_ms in [900.0, 980.0] {
             let error = distance_pt(position(&anchored, time_ms), target);
             assert!(
@@ -1338,7 +1415,7 @@ mod tests {
                 "{error} pt at {time_ms}"
             );
         }
-        let free = build_trailing_timeline(&cursor, &moves, SPRING, false, &[]);
+        let free = build_trailing_timeline(&cursor, &moves, SPRING, false, &[], None);
         assert!(distance_pt(position(&free, 900.0), target) > 2.0);
         // To get there in time the cursor runs ahead of the pointer through
         // the move, setting off a little before it.
@@ -1359,7 +1436,7 @@ mod tests {
                 moves: moves.clone(),
                 clicks: vec![click(1300.0, true), click(1380.0, false)],
             };
-            let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[]);
+            let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[], None);
             for time_ms in [1300.0, 1380.0] {
                 let error = distance_pt(position(&timeline, time_ms), to);
                 assert!(error < 0.05, "{error} pt at {time_ms} going to {to:?}");
@@ -1386,7 +1463,7 @@ mod tests {
             moves: moves.clone(),
             clicks: vec![click(1000.0, true), click(2100.0, false)],
         };
-        let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[]);
+        let timeline = build_trailing_timeline(&cursor, &moves, SPRING, true, &[], None);
         assert!(distance_pt(position(&timeline, 1000.0), (0.2, 0.5)) < 0.05);
         assert!(distance_pt(position(&timeline, 2100.0), (0.7, 0.6)) < 0.05);
         let pointer = |t: f64| {

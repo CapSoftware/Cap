@@ -350,7 +350,9 @@ pub fn prepare_texts(
                 && !(frame_time < segment.start || frame_time > segment.end)
         })
         .collect::<Vec<_>>();
-    ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+    if ordered.len() > 1 {
+        ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+    }
     for (_, segment) in ordered {
         let center = XY::new(
             segment.center.x.clamp(0.0, 1.0),
@@ -395,11 +397,15 @@ pub fn prepare_texts(
 
         let reveal = enter.reveal.min(exit.reveal);
         let cased = if segment.uppercase {
-            segment.content.to_uppercase()
+            std::borrow::Cow::Owned(segment.content.to_uppercase())
         } else {
-            segment.content.clone()
+            std::borrow::Cow::Borrowed(segment.content.as_str())
         };
-        let content = reveal_content(&cased, reveal);
+        let content = if reveal >= 1.0 {
+            cased
+        } else {
+            std::borrow::Cow::Owned(reveal_content(&cased, reveal))
+        };
         if content.is_empty() {
             continue;
         }
@@ -412,7 +418,7 @@ pub fn prepare_texts(
 
         prepared.push(PreparedText {
             track: segment.track,
-            content,
+            content: content.into_owned(),
             bounds: [left, top, right, bottom],
             color: parse_color(&segment.color),
             background_color: segment

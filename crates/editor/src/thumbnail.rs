@@ -3,11 +3,176 @@ use cap_project::{ProjectConfiguration, XY};
 use cap_rendering::{
     PrecomputedCursorTimeline, ProjectUniforms, RenderedFrame, ZoomTransformTimeline,
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 const THUMBNAIL_SIZE: XY<u32> = XY { x: 640, y: 640 };
 const THUMBNAIL_FPS: u32 = 30;
 static THUMBNAIL_RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static THUMBNAIL_SIGNATURE_CACHE: LazyLock<Mutex<Vec<CachedThumbnailSignature>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+const THUMBNAIL_SIGNATURE_CACHE_CAPACITY: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConfigFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed_seconds: i64,
+    #[cfg(unix)]
+    changed_nanoseconds: i64,
+}
+
+fn config_file_stamp(metadata: &std::fs::Metadata) -> ConfigFileStamp {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    ConfigFileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+        #[cfg(unix)]
+        changed_seconds: metadata.ctime(),
+        #[cfg(unix)]
+        changed_nanoseconds: metadata.ctime_nsec(),
+    }
+}
+
+struct CachedThumbnailSignature {
+    config_path: PathBuf,
+    stamp: ConfigFileStamp,
+    fingerprint: u128,
+    signature: Arc<[u8]>,
+}
+
+fn config_fingerprint(bytes: &[u8]) -> u128 {
+    let mut first = DefaultHasher::new();
+    let mut second = DefaultHasher::new();
+    0x9e37_79b9_7f4a_7c15_u64.hash(&mut second);
+    bytes.len().hash(&mut first);
+    bytes.len().hash(&mut second);
+    for chunk in bytes.chunks(64 * 1024) {
+        first.write(chunk);
+        second.write(chunk);
+    }
+    (u128::from(first.finish()) << 64) | u128::from(second.finish())
+}
+
+fn cached_signature_by_stamp(config_path: &Path, stamp: ConfigFileStamp) -> Option<Arc<[u8]>> {
+    let cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .iter()
+        .find(|entry| entry.config_path == config_path && entry.stamp == stamp)
+        .map(|entry| Arc::clone(&entry.signature))
+}
+
+fn cached_signature_by_fingerprint(config_path: &Path, fingerprint: u128) -> Option<Arc<[u8]>> {
+    let cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .iter()
+        .find(|entry| entry.config_path == config_path && entry.fingerprint == fingerprint)
+        .map(|entry| Arc::clone(&entry.signature))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_signature_cache() {
+    THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn store_signature(
+    config_path: PathBuf,
+    stamp: ConfigFileStamp,
+    fingerprint: u128,
+    signature: Arc<[u8]>,
+) {
+    let mut cache = THUMBNAIL_SIGNATURE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|entry| entry.config_path != config_path);
+    if cache.len() >= THUMBNAIL_SIGNATURE_CACHE_CAPACITY {
+        cache.remove(0);
+    }
+    cache.push(CachedThumbnailSignature {
+        config_path,
+        stamp,
+        fingerprint,
+        signature,
+    });
+}
+
+struct RawConfigRead {
+    bytes: Vec<u8>,
+    fingerprint: u128,
+    stable_stamp: Option<ConfigFileStamp>,
+}
+
+fn read_config_with_stamp(
+    config_path: &Path,
+    stamp_before: ConfigFileStamp,
+) -> Result<RawConfigRead, String> {
+    let bytes = std::fs::read(config_path).map_err(|e| e.to_string())?;
+    let metadata_after = std::fs::metadata(config_path).map_err(|e| e.to_string())?;
+    let stamp_after = config_file_stamp(&metadata_after);
+    Ok(RawConfigRead {
+        fingerprint: config_fingerprint(&bytes),
+        stable_stamp: (stamp_after == stamp_before).then_some(stamp_before),
+        bytes,
+    })
+}
+
+fn read_thumbnail_signature(project_path: &Path) -> Result<Arc<[u8]>, String> {
+    let config_path = project_path.join("project-config.json");
+    let metadata = std::fs::metadata(&config_path).map_err(|e| e.to_string())?;
+    let stamp = config_file_stamp(&metadata);
+    if let Some(signature) = cached_signature_by_stamp(&config_path, stamp) {
+        return Ok(signature);
+    }
+    let raw = read_config_with_stamp(&config_path, stamp)?;
+    if let Some(signature) = cached_signature_by_fingerprint(&config_path, raw.fingerprint) {
+        if let Some(stable_stamp) = raw.stable_stamp {
+            store_signature(
+                config_path,
+                stable_stamp,
+                raw.fingerprint,
+                Arc::clone(&signature),
+            );
+        }
+        return Ok(signature);
+    }
+    let mut project = ProjectConfiguration::load_from_bytes(project_path, &raw.bytes)
+        .map_err(|e| e.to_string())?;
+    let signature: Arc<[u8]> = thumbnail_signature(&mut project)
+        .map_err(|e| e.to_string())?
+        .into();
+    if let Some(stable_stamp) = raw.stable_stamp {
+        store_signature(
+            config_path,
+            stable_stamp,
+            raw.fingerprint,
+            Arc::clone(&signature),
+        );
+    }
+    Ok(signature)
+}
 
 impl EditorInstance {
     pub(super) async fn refresh_thumbnail(&self) -> Result<bool, String> {
@@ -24,35 +189,95 @@ impl EditorInstance {
         )
         .await
         .map_err(|_| "Recording thumbnail render timed out".to_string())??;
-        let Some((signature, frame)) = pending else {
+        let Some((signature, source, frame)) = pending else {
             return Ok(false);
         };
         let project_path = self.project_path.clone();
-        tokio::task::spawn_blocking(move || save_thumbnail(&project_path, &signature, &frame))
-            .await
-            .map_err(|e| e.to_string())?
-    }
-
-    async fn render_pending_thumbnail(&self) -> Result<Option<(Vec<u8>, RenderedFrame)>, String> {
-        let project_path = self.project_path.clone();
-        let pending = tokio::task::spawn_blocking(move || {
-            let mut project = ProjectConfiguration::load(&project_path)?;
-            let signature = thumbnail_signature(&mut project)?;
-            let screenshots = project_path.join("screenshots");
-            if screenshots.join("preview.jpg").is_file()
-                && std::fs::read(screenshots.join("preview-config.json"))
-                    .ok()
-                    .as_ref()
-                    == Some(&signature)
-            {
-                return Ok::<_, std::io::Error>(None);
-            }
-            Ok(Some((project, signature)))
+        tokio::task::spawn_blocking(move || {
+            save_thumbnail_with_source(&project_path, &signature, &source, &frame)
         })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        let Some((project, signature)) = pending else {
+    }
+
+    async fn render_pending_thumbnail(
+        &self,
+    ) -> Result<Option<(Arc<[u8]>, Vec<u8>, RenderedFrame)>, String> {
+        let project_path = self.project_path.clone();
+        let pending = tokio::task::spawn_blocking(move || {
+            let config_path = project_path.join("project-config.json");
+            let metadata = std::fs::metadata(&config_path).map_err(|e| e.to_string())?;
+            let stamp = config_file_stamp(&metadata);
+            let mut cached = cached_signature_by_stamp(&config_path, stamp);
+            let mut cached_by_content = false;
+            let mut raw = None;
+            if cached.is_none() {
+                let read = read_config_with_stamp(&config_path, stamp)?;
+                if let Some(signature) =
+                    cached_signature_by_fingerprint(&config_path, read.fingerprint)
+                {
+                    if let Some(stable_stamp) = read.stable_stamp {
+                        store_signature(
+                            config_path.clone(),
+                            stable_stamp,
+                            read.fingerprint,
+                            Arc::clone(&signature),
+                        );
+                    }
+                    cached = Some(signature);
+                    cached_by_content = true;
+                }
+                raw = Some(read);
+            }
+            let screenshots = project_path.join("screenshots");
+            let thumbnail_current = |signature: &[u8]| {
+                screenshots.join("preview.jpg").is_file()
+                    && std::fs::read(screenshots.join("preview-config.json"))
+                        .ok()
+                        .as_ref()
+                        .is_some_and(|saved| saved.as_slice() == signature)
+            };
+            if let Some(signature) = &cached
+                && thumbnail_current(signature)
+            {
+                return Ok::<_, String>(None);
+            }
+            let raw = match raw {
+                Some(raw) => raw,
+                None => read_config_with_stamp(&config_path, stamp)?,
+            };
+            let RawConfigRead {
+                bytes,
+                fingerprint,
+                stable_stamp,
+            } = raw;
+            let (mut project, source) =
+                ProjectConfiguration::load_from_bytes_with_source(&project_path, bytes)
+                    .map_err(|e| e.to_string())?;
+            let signature = if cached_by_content && let Some(signature) = cached {
+                signature
+            } else {
+                let signature: Arc<[u8]> = thumbnail_signature(&mut project)
+                    .map_err(|e| e.to_string())?
+                    .into();
+                if let Some(stable_stamp) = stable_stamp {
+                    store_signature(
+                        config_path,
+                        stable_stamp,
+                        fingerprint,
+                        Arc::clone(&signature),
+                    );
+                }
+                signature
+            };
+            if thumbnail_current(&signature) {
+                return Ok(None);
+            }
+            Ok(Some((project, signature, source)))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let Some((project, signature, source)) = pending else {
             return Ok(None);
         };
         let project = Arc::new(project);
@@ -91,11 +316,27 @@ impl EditorInstance {
             segment.recording_clip,
         );
         zoom.ensure_precomputed_until(1.0 / THUMBNAIL_FPS as f32);
-        let cursor_timeline = PrecomputedCursorTimeline::from_project(
-            &media.cursor,
-            &media.hover_changes.times_ms(),
-            &project,
-        );
+        let cursor_timeline = media
+            .cursor_timelines
+            .cached(&media.hover_changes, &project.cursor)
+            .unwrap_or_else(|| {
+                Arc::new(
+                    if thumbnail_uses_windowed_cursor(&project, frames.recording_time) {
+                        PrecomputedCursorTimeline::from_project_until(
+                            &media.cursor,
+                            &media.hover_changes.times_ms(),
+                            &project,
+                            frames.recording_time.max(0.0),
+                        )
+                    } else {
+                        PrecomputedCursorTimeline::from_project(
+                            &media.cursor,
+                            &media.hover_changes.times_ms(),
+                            &project,
+                        )
+                    },
+                )
+            });
         let uniforms = ProjectUniforms::new_with_precomputed_cursor(
             &self.render_constants,
             &project,
@@ -116,7 +357,7 @@ impl EditorInstance {
                 cursor: media.cursor.clone(),
             })
             .await?;
-        Ok(Some((signature, frame)))
+        Ok(Some((signature, source, frame)))
     }
 }
 
@@ -124,20 +365,46 @@ impl EditorInstance {
 /// they are left out and editing them keeps the saved thumbnail. A project
 /// without markers serializes exactly as it did before markers existed, so
 /// saved signatures stay valid.
-fn thumbnail_signature(project: &mut ProjectConfiguration) -> serde_json::Result<Vec<u8>> {
+pub fn thumbnail_signature(project: &mut ProjectConfiguration) -> serde_json::Result<Vec<u8>> {
     let markers = std::mem::take(&mut project.markers);
     let signature = serde_json::to_vec(project);
     project.markers = markers;
     signature
 }
 
+fn project_matches(project_path: &Path, signature: &[u8], source: &[u8]) -> Result<bool, String> {
+    let config_path = project_path.join("project-config.json");
+    if std::fs::read(&config_path).ok().as_deref() == Some(source) {
+        return Ok(true);
+    }
+    Ok(&*read_thumbnail_signature(project_path)? == signature)
+}
+
+pub fn thumbnail_signature_for_project(project_path: &Path) -> Result<Arc<[u8]>, String> {
+    read_thumbnail_signature(project_path)
+}
+
+#[cfg(test)]
 fn save_thumbnail(
     project_path: &Path,
     signature: &[u8],
     frame: &RenderedFrame,
 ) -> Result<bool, String> {
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
+    let (mut current, source) =
+        ProjectConfiguration::load_with_source(project_path).map_err(|e| e.to_string())?;
     if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+        return Ok(false);
+    }
+    save_thumbnail_with_source(project_path, signature, &source, frame)
+}
+
+fn save_thumbnail_with_source(
+    project_path: &Path,
+    signature: &[u8],
+    source: &[u8],
+    frame: &RenderedFrame,
+) -> Result<bool, String> {
+    if !project_matches(project_path, signature, source)? {
         return Ok(false);
     }
     let width = frame.width as usize;
@@ -154,7 +421,7 @@ fn save_thumbnail(
     }
     let mut rgb = Vec::with_capacity(width * height * 3);
     for row in frame.data.chunks_exact(stride).take(height) {
-        for pixel in row[..width * 4].chunks_exact(4) {
+        for pixel in row[..width * 4].chunks(4) {
             rgb.extend_from_slice(&pixel[..3]);
         }
     }
@@ -173,8 +440,7 @@ fn save_thumbnail(
         .map_err(|e| e.to_string())?;
     let mut config = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
     config.write_all(signature).map_err(|e| e.to_string())?;
-    let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
-    if thumbnail_signature(&mut current).map_err(|e| e.to_string())? != signature {
+    if !project_matches(project_path, signature, source)? {
         return Ok(false);
     }
     image
@@ -184,6 +450,12 @@ fn save_thumbnail(
         .persist(screenshots.join("preview-config.json"))
         .map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+fn thumbnail_uses_windowed_cursor(project: &ProjectConfiguration, recording_time: f32) -> bool {
+    // Trailing follow plans against upcoming anchors, so a non-zero recording
+    // time (trimmed or offset first frame) needs the full timeline horizon.
+    project.cursor.follow != cap_project::CursorFollow::Trailing || recording_time <= 0.0
 }
 
 #[cfg(test)]
@@ -283,6 +555,84 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_validation_skips_reparse_until_the_project_changes() {
+        let (root, signature) = project();
+        let (mut loaded, source) = ProjectConfiguration::load_with_source(root.path()).unwrap();
+        assert_eq!(thumbnail_signature(&mut loaded).unwrap(), signature);
+        assert!(project_matches(root.path(), &signature, &source).unwrap());
+        assert!(save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+        assert_eq!(
+            std::fs::read(root.path().join("screenshots/preview-config.json")).unwrap(),
+            signature
+        );
+
+        let mut changed = ProjectConfiguration::load(root.path()).unwrap();
+        changed.background.padding = 42.0;
+        changed.write(root.path()).unwrap();
+        assert!(!project_matches(root.path(), &signature, &source).unwrap());
+        assert!(!save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+    }
+
+    #[test]
+    fn marker_only_edits_after_the_snapshot_still_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = ProjectConfiguration {
+            markers: vec![cap_project::TimelineMarker::new(0, 1.5)],
+            ..ProjectConfiguration::default()
+        };
+        project.write(root.path()).unwrap();
+        let (mut loaded, source) = ProjectConfiguration::load_with_source(root.path()).unwrap();
+        let signature = thumbnail_signature(&mut loaded).unwrap();
+        project
+            .markers
+            .push(cap_project::TimelineMarker::new(0, 3.0));
+        project.write(root.path()).unwrap();
+        assert!(save_thumbnail_with_source(root.path(), &signature, &source, &frame()).unwrap());
+        assert_eq!(
+            std::fs::read(root.path().join("screenshots/preview-config.json")).unwrap(),
+            signature
+        );
+    }
+
+    #[test]
+    fn snapshot_validation_does_not_recreate_deleted_projects() {
+        let (root, signature) = project();
+        let missing = root.path().join("deleted.cap");
+        assert!(project_matches(&missing, &signature, &signature).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn cached_signatures_match_direct_serialization_and_track_external_edits() {
+        let (root, _) = project();
+        let direct = |mut loaded: ProjectConfiguration| thumbnail_signature(&mut loaded).unwrap();
+        let first = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_eq!(
+            first.as_ref(),
+            direct(ProjectConfiguration::load(root.path()).unwrap()).as_slice()
+        );
+
+        let mut edited = ProjectConfiguration::load(root.path()).unwrap();
+        edited.background.padding = 42.0;
+        std::fs::write(
+            root.path().join("project-config.json"),
+            serde_json::to_vec(&edited).unwrap(),
+        )
+        .unwrap();
+        let second = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            second.as_ref(),
+            direct(ProjectConfiguration::load(root.path()).unwrap()).as_slice()
+        );
+
+        edited.markers = vec![cap_project::TimelineMarker::new(0, 3.0)];
+        edited.write(root.path()).unwrap();
+        let with_markers = thumbnail_signature_for_project(root.path()).unwrap();
+        assert_eq!(second, with_markers);
+    }
+
+    #[test]
     fn deleted_projects_are_not_recreated() {
         let (root, signature) = project();
         let missing = root.path().join("deleted.cap");
@@ -378,5 +728,14 @@ mod tests {
                 std::fs::metadata(image_path).unwrap().len()
             );
         }
+    }
+    #[test]
+    fn trailing_follow_with_a_trimmed_first_clip_uses_full_cursor_timeline() {
+        let mut project = ProjectConfiguration::default();
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        assert!(thumbnail_uses_windowed_cursor(&project, 0.0));
+        assert!(!thumbnail_uses_windowed_cursor(&project, 1.2));
+        project.cursor.follow = cap_project::CursorFollow::OnPointer;
+        assert!(thumbnail_uses_windowed_cursor(&project, 1.2));
     }
 }

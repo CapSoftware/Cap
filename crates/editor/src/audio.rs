@@ -8,9 +8,9 @@ use cap_audio::{
 use cap_media::MediaError;
 use cap_media_info::AudioInfo;
 use cap_project::{
-    AudioConfiguration, ClipOffsets, ClipSpeedAudioMode, ClipTransitionType, ProjectConfiguration,
-    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick,
-    VoiceIsolation,
+    AudioConfiguration, AudioTrackSegment, ClipConfiguration, ClipOffsets, ClipSpeedAudioMode,
+    ClipTransition, ClipTransitionType, ProjectConfiguration, TimelineConfiguration,
+    TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick, VoiceIsolation,
 };
 use ffmpeg::{
     ChannelLayout, filter, format as avformat, frame::Audio as FFAudio, software::resampling,
@@ -22,7 +22,7 @@ use ringbuf::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
+        Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -48,6 +48,7 @@ pub struct AudioRenderer {
     speed_audio_use_counter: u64,
     voice_enhancement: VoiceEnhancementCache,
     input_sounds: Option<Arc<InputSounds>>,
+    scratch: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +223,7 @@ impl AudioRenderer {
             speed_audio_use_counter: 0,
             voice_enhancement: VoiceEnhancementCache::default(),
             input_sounds: None,
+            scratch: Vec::new(),
         }
     }
 
@@ -284,25 +286,64 @@ impl AudioRenderer {
         samples: usize,
         project: &ProjectConfiguration,
     ) -> Option<(usize, Vec<f32>)> {
+        let mut out = Vec::new();
+        let written = self.render_frame_raw_into(samples, project, &mut out)?;
+        Some((written, out))
+    }
+
+    pub(crate) fn render_frame_raw_into(
+        &mut self,
+        samples: usize,
+        project: &ProjectConfiguration,
+        out: &mut Vec<f32>,
+    ) -> Option<usize> {
+        out.clear();
         if let Some(timeline) = &project.timeline {
             // Capture the output-time playhead before the recording mix advances
             // it, so timeline-positioned music is aligned to the same grid.
             let frame_start = self.elapsed_samples;
-            let (written, mut buf) = self.render_timeline_frame_raw(samples, project, timeline)?;
+            let written = self.render_timeline_frame_raw_into(samples, project, timeline, out)?;
             let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
-            crate::join_fade::apply_join_fades(&mut buf, frame_start, &joins);
+            crate::join_fade::apply_join_fades(out, frame_start, &joins);
 
             if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
-                mix_music(&self.music, timeline, frame_start, written, &mut buf);
+                mix_music(&self.music, timeline, frame_start, written, out);
             }
             if let Some(input_sounds) = &self.input_sounds {
-                input_sounds.mix(&mut buf, frame_start);
+                input_sounds.mix(out, frame_start);
             }
 
-            return Some((written, buf));
+            return Some(written);
         }
 
-        self.render_linear_frame_raw(samples, project)
+        self.render_linear_frame_raw_into(samples, project, out)
+    }
+
+    pub(crate) fn render_frame_into(
+        &mut self,
+        requested_samples: usize,
+        project: &ProjectConfiguration,
+        frame: &mut FFAudio,
+    ) -> usize {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let written = self
+            .render_frame_raw_into(requested_samples, project, &mut scratch)
+            .unwrap_or(0);
+        frame.set_rate(Self::SAMPLE_RATE);
+        let bytes_per_frame = usize::from(Self::CHANNELS) * std::mem::size_of::<f32>();
+        if written == 0 {
+            frame.set_samples(requested_samples);
+            let data = frame.data_mut(0);
+            data[..requested_samples * bytes_per_frame].fill(0);
+        } else {
+            frame.set_samples(written);
+            let data = frame.data_mut(0);
+            let end = written * bytes_per_frame;
+            data[..end]
+                .copy_from_slice(unsafe { cast_f32_slice_to_bytes(&scratch[..written * 2]) });
+        }
+        self.scratch = scratch;
+        written
     }
 
     pub(crate) fn render_export_chunks(
@@ -503,13 +544,13 @@ impl AudioRenderer {
         &mut self,
         timeline: &TimelineConfiguration,
         written: usize,
-        mut output: Vec<f32>,
-    ) -> Option<(usize, Vec<f32>)> {
+        output: &mut Vec<f32>,
+    ) -> Option<usize> {
         let tail = self.timeline_tail_samples(timeline, output.len() / 2 - written);
         self.elapsed_samples += tail;
         let total = written + tail;
         output.truncate(total * 2);
-        (total > 0).then_some((total, output))
+        (total > 0).then_some(total)
     }
 
     fn next_transition_mapping<'a>(
@@ -535,23 +576,25 @@ impl AudioRenderer {
         }
     }
 
-    fn render_timeline_frame_raw(
+    fn render_timeline_frame_raw_into(
         &mut self,
         samples: usize,
         project: &ProjectConfiguration,
         timeline: &TimelineConfiguration,
-    ) -> Option<(usize, Vec<f32>)> {
+        out: &mut Vec<f32>,
+    ) -> Option<usize> {
         // Transitions and fullscreen-text holds both need the mapping-driven
         // path; the accumulation fast path below knows nothing about either.
         if !timeline.transitions.is_empty() || !timeline.hold_windows().is_empty() {
-            return self.render_timeline_transition_frame_raw(samples, project, timeline);
+            return self.render_timeline_transition_frame_raw_into(samples, project, timeline, out);
         }
 
         if samples == 0 {
             return None;
         }
 
-        let mut ret = vec![0.0; samples * 2];
+        out.clear();
+        out.resize(samples * 2, 0.0);
         let mut written = 0usize;
 
         while written < samples {
@@ -580,7 +623,7 @@ impl AudioRenderer {
                 },
                 chunk_samples,
                 written * 2,
-                &mut ret,
+                out,
             );
             if cursor.segment.timescale == 1.0 {
                 self.cursor.samples += chunk_samples;
@@ -590,20 +633,22 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        self.finish_timeline_frame(timeline, written, ret)
+        self.finish_timeline_frame(timeline, written, out)
     }
 
-    fn render_timeline_transition_frame_raw(
+    fn render_timeline_transition_frame_raw_into(
         &mut self,
         samples: usize,
         project: &ProjectConfiguration,
         timeline: &TimelineConfiguration,
-    ) -> Option<(usize, Vec<f32>)> {
+        out: &mut Vec<f32>,
+    ) -> Option<usize> {
         if samples == 0 {
             return None;
         }
 
-        let mut output = vec![0.0; samples * 2];
+        out.clear();
+        out.resize(samples * 2, 0.0);
         let mut written = 0usize;
         while written < samples {
             let Some((mapping, output_end_samples)) = self.next_transition_mapping(timeline) else {
@@ -616,13 +661,7 @@ impl AudioRenderer {
             match mapping {
                 TimelineFrameMapping::Single { source, .. } => {
                     let source_samples = self.playhead_to_samples(source.source_time);
-                    self.render_segment_chunk(
-                        project,
-                        source,
-                        chunk_samples,
-                        written * 2,
-                        &mut output,
-                    );
+                    self.render_segment_chunk(project, source, chunk_samples, written * 2, out);
                     self.cursor = source_cursor(source, source_samples + chunk_samples);
                 }
                 TimelineFrameMapping::Hold { source, .. } => {
@@ -664,7 +703,7 @@ impl AudioRenderer {
                     mix_transition_audio(
                         &outgoing_buffer,
                         &incoming_buffer,
-                        &mut output[written * 2..(written + chunk_samples) * 2],
+                        &mut out[written * 2..(written + chunk_samples) * 2],
                         kind,
                         progress,
                         duration,
@@ -682,36 +721,40 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        self.finish_timeline_frame(timeline, written, output)
+        self.finish_timeline_frame(timeline, written, out)
     }
 
-    fn render_linear_frame_raw(
+    fn render_linear_frame_raw_into(
         &mut self,
         samples: usize,
         project: &ProjectConfiguration,
-    ) -> Option<(usize, Vec<f32>)> {
+        out: &mut Vec<f32>,
+    ) -> Option<usize> {
         if samples == 0 {
             return None;
         }
 
         if self.cursor.timescale != 1.0 {
             self.elapsed_samples += samples;
+            out.clear();
             return None;
         }
 
-        let mut ret = vec![0.0; samples * 2];
-        let rendered = self.render_current_chunk(project, samples, 0, &mut ret);
+        out.clear();
+        out.resize(samples * 2, 0.0);
+        let rendered = self.render_current_chunk(project, samples, 0, out);
 
         if rendered == 0 {
             self.elapsed_samples += samples;
+            out.clear();
             return None;
         }
 
         self.elapsed_samples += rendered;
         self.cursor.samples += rendered;
-        ret.truncate(rendered * 2);
+        out.truncate(rendered * 2);
 
-        Some((rendered, ret))
+        Some(rendered)
     }
 
     fn timeline_cursor<'a>(
@@ -983,6 +1026,28 @@ pub(crate) fn segment_voice_tone(segment: &TimelineSegment) -> Option<VoiceToneS
     settings.is_active().then_some(settings)
 }
 
+fn renderer_track_for<'a>(
+    track: &'a AudioSegmentTrack,
+    project: &ProjectConfiguration,
+    offsets: ClipOffsets,
+) -> AudioRendererTrack<'a, DecodedAudio> {
+    AudioRendererTrack {
+        data: track.data().as_ref(),
+        gain: if project.audio.mute {
+            f32::NEG_INFINITY
+        } else {
+            let gain = track.gain(&project.audio);
+            if gain < -30.0 {
+                f32::NEG_INFINITY
+            } else {
+                gain
+            }
+        },
+        stereo_mode: track.stereo_mode(&project.audio),
+        offset: (track.offset(&offsets) * AudioRenderer::SAMPLE_RATE as f32).round() as isize,
+    }
+}
+
 fn render_audio_data_chunk(
     clip: ClipAudio<'_>,
     project: &ProjectConfiguration,
@@ -1024,31 +1089,35 @@ fn render_audio_data_chunk(
     }
 
     let samples = samples.min(max_samples - cursor.samples);
-    let track_datas = tracks
-        .iter()
-        .map(|track| AudioRendererTrack {
-            data: track.data().as_ref(),
-            gain: if project.audio.mute {
-                f32::NEG_INFINITY
-            } else {
-                let gain = track.gain(&project.audio);
-                if gain < -30.0 {
-                    f32::NEG_INFINITY
-                } else {
-                    gain
-                }
-            },
-            stereo_mode: track.stereo_mode(&project.audio),
-            offset: (track.offset(&offsets) * AudioRenderer::SAMPLE_RATE as f32).round() as isize,
-        })
-        .collect::<Vec<_>>();
-
     let isolation =
         (project.audio.improve && !project.audio.mute).then_some(project.audio.isolation);
     let voice_tone = voice_tone.filter(|_| !project.audio.mute);
     if isolation.is_none() && voice_tone.is_none() {
-        return cap_audio::render_audio(&track_datas, cursor.samples, samples, out_offset, out);
+        return match tracks.as_slice() {
+            [one] => {
+                let one = [renderer_track_for(one, project, offsets)];
+                cap_audio::render_audio(&one, cursor.samples, samples, out_offset, out)
+            }
+            [first, second] => {
+                let pair = [
+                    renderer_track_for(first, project, offsets),
+                    renderer_track_for(second, project, offsets),
+                ];
+                cap_audio::render_audio(&pair, cursor.samples, samples, out_offset, out)
+            }
+            _ => {
+                let track_datas = tracks
+                    .iter()
+                    .map(|track| renderer_track_for(track, project, offsets))
+                    .collect::<Vec<_>>();
+                cap_audio::render_audio(&track_datas, cursor.samples, samples, out_offset, out)
+            }
+        };
     }
+    let track_datas = tracks
+        .iter()
+        .map(|track| renderer_track_for(track, project, offsets))
+        .collect::<Vec<_>>();
     let clip_key = cursor.clip_index as usize;
     for offset in (0..samples).step_by(EXPORT_AUDIO_BLOCK_SAMPLES) {
         let count = (samples - offset).min(EXPORT_AUDIO_BLOCK_SAMPLES);
@@ -1602,13 +1671,24 @@ impl AudioResampler {
             "Audio resampler created with high-quality settings (filter_size=128)"
         );
 
-        Ok(Self {
+        let mut resampler = Self {
             output: output_info,
             context,
             output_frame: FFAudio::empty(),
             delay: None,
             capacity: 0,
-        })
+        };
+        if resampler.is_identity_layout() {
+            resampler.prepare(1024 + 16);
+        }
+        Ok(resampler)
+    }
+
+    fn is_identity_layout(&self) -> bool {
+        self.output.sample_rate == AudioData::SAMPLE_RATE
+            && self.output.channels == usize::from(AudioRenderer::CHANNELS)
+            && self.output.sample_format == AudioData::SAMPLE_FORMAT
+            && self.output.channel_layout() == ChannelLayout::STEREO
     }
 
     fn prepare(&mut self, capacity: usize) {
@@ -1623,6 +1703,12 @@ impl AudioResampler {
     fn current_frame_data(&self) -> &[u8] {
         let end = self.output_frame.samples() * self.output.channels * self.output.sample_size();
         &self.output_frame.data(0)[0..end]
+    }
+
+    pub(crate) fn is_identity(&self) -> bool {
+        self.is_identity_layout()
+            && self.output_frame.channel_layout() == ChannelLayout::STEREO
+            && self.output_frame.samples() == 1024 + 16
     }
 
     pub fn queue_and_process_frame(&mut self, frame: &FFAudio) -> Result<&[u8], ffmpeg::Error> {
@@ -1672,6 +1758,7 @@ fn resample_capacity(resampler: &resampling::Context, input_samples: usize) -> u
         .min(i32::MAX as u64) as usize
 }
 
+#[cfg(test)]
 fn silent_audio_frame(samples: usize) -> FFAudio {
     let mut frame = FFAudio::new(AudioData::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
     frame.set_rate(AudioData::SAMPLE_RATE);
@@ -2121,7 +2208,7 @@ struct ProgressiveRenderKey {
     segments: Vec<AudioSegment>,
     music: Vec<(String, Arc<AudioData>)>,
     input_sounds: Option<u64>,
-    project: Vec<u8>,
+    project: Arc<[u8]>,
     duration_bits: u64,
     sample_rate: u32,
     channels: usize,
@@ -2177,12 +2264,91 @@ impl PartialEq for ProgressiveRenderKey {
     }
 }
 
+struct AudioProjectKeySource {
+    audio: AudioConfiguration,
+    clips: Vec<ClipConfiguration>,
+    timeline: Option<AudioProjectKeyTimeline>,
+}
+
+struct AudioProjectKeyTimeline {
+    segments: Vec<TimelineSegment>,
+    transitions: Vec<ClipTransition>,
+    audio_segments: Vec<AudioTrackSegment>,
+    holds: Vec<(f64, f64)>,
+}
+
+struct CachedAudioProjectKey {
+    source: AudioProjectKeySource,
+    key: Arc<[u8]>,
+}
+
+static AUDIO_PROJECT_KEY_CACHE: LazyLock<Mutex<Option<CachedAudioProjectKey>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+impl AudioProjectKeySource {
+    fn matches(&self, project: &ProjectConfiguration, holds: Option<&[(f64, f64)]>) -> bool {
+        if self.audio != project.audio || self.clips != project.clips {
+            return false;
+        }
+        match (&self.timeline, project.timeline.as_ref()) {
+            (None, None) => true,
+            (Some(cached), Some(timeline)) => {
+                cached.segments == timeline.segments
+                    && cached.transitions == timeline.transitions
+                    && cached.audio_segments == timeline.audio_segments
+                    && holds.is_some_and(|holds| cached.holds == holds)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Serializes everything the audio renderer reads from a project. Both
 /// structs are destructured without `..`, so a new field fails to compile
 /// here until someone decides whether it changes playback audio. Fields
 /// below `segments`, `clips` and `audio` are kept whole, so new nested
 /// fields change the key on their own.
-fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
+pub fn audio_project_key(project: &ProjectConfiguration) -> Option<Arc<[u8]>> {
+    let holds = project
+        .timeline
+        .as_ref()
+        .map(TimelineConfiguration::hold_windows);
+    {
+        let cache = AUDIO_PROJECT_KEY_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache
+            .as_ref()
+            .filter(|cached| cached.source.matches(project, holds.as_deref()))
+        {
+            return Some(Arc::clone(&cached.key));
+        }
+    }
+    let key: Arc<[u8]> = audio_project_key_uncached(project)?.into();
+    let source = AudioProjectKeySource {
+        audio: project.audio.clone(),
+        clips: project.clips.clone(),
+        timeline: project
+            .timeline
+            .as_ref()
+            .map(|timeline| AudioProjectKeyTimeline {
+                segments: timeline.segments.clone(),
+                transitions: timeline.transitions.clone(),
+                audio_segments: timeline.audio_segments.clone(),
+                holds: timeline.hold_windows(),
+            }),
+    };
+    let mut cache = AUDIO_PROJECT_KEY_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *cache = Some(CachedAudioProjectKey {
+        source,
+        key: Arc::clone(&key),
+    });
+    Some(key)
+}
+
+fn audio_project_key_uncached(project: &ProjectConfiguration) -> Option<Vec<u8>> {
     let ProjectConfiguration {
         aspect_ratio: _,
         background: _,
@@ -3529,6 +3695,9 @@ struct StreamingAudioProducer<T: FromSampleBytes> {
     sample_rate: u32,
     channels: usize,
     read_position: usize,
+    scratch_frame: FFAudio,
+    f32_scratch: Vec<f32>,
+    typed_scratch: Vec<T>,
 }
 
 impl<T: FromSampleBytes> StreamingAudioProducer<T> {
@@ -3550,6 +3719,12 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             .saturating_mul(Self::BUFFER_SECS)
             .max(Self::PROCESSING_SAMPLES_COUNT * output_info.channels * 4);
 
+        let mut scratch_frame = FFAudio::new(
+            AudioData::SAMPLE_FORMAT,
+            Self::PROCESSING_SAMPLES_COUNT,
+            ChannelLayout::STEREO,
+        );
+        scratch_frame.set_rate(AudioData::SAMPLE_RATE);
         let mut buffer = Self {
             renderer: AudioRenderer::new(segments)
                 .with_music(music)
@@ -3560,6 +3735,9 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             sample_rate: output_info.sample_rate,
             channels: output_info.channels,
             read_position: 0,
+            scratch_frame,
+            f32_scratch: Vec::new(),
+            typed_scratch: Vec::new(),
         };
         buffer.set_playhead(start_playhead_secs)?;
         Ok(buffer)
@@ -3618,21 +3796,51 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
         }
 
         let bytes_per_sample = self.resampler.output.sample_size();
-        let frame = self
-            .renderer
-            .render_frame(Self::PROCESSING_SAMPLES_COUNT, &self.project)
-            .unwrap_or_else(|| silent_audio_frame(Self::PROCESSING_SAMPLES_COUNT));
-        let rendered = self.resampler.queue_and_process_frame(&frame)?;
-
-        if rendered.is_empty() {
+        self.typed_scratch.clear();
+        if self.resampler.is_identity() {
+            let written = self
+                .renderer
+                .render_frame_raw_into(
+                    Self::PROCESSING_SAMPLES_COUNT,
+                    &self.project,
+                    &mut self.f32_scratch,
+                )
+                .unwrap_or(0);
+            let frames = if written == 0 {
+                self.f32_scratch.clear();
+                self.f32_scratch
+                    .resize(Self::PROCESSING_SAMPLES_COUNT * 2, 0.0);
+                Self::PROCESSING_SAMPLES_COUNT
+            } else {
+                written
+            };
+            let bytes = unsafe { cast_f32_slice_to_bytes(&self.f32_scratch[..frames * 2]) };
+            self.typed_scratch.reserve(frames * 2);
+            for src in bytes.chunks_exact(f32::BYTE_SIZE) {
+                self.typed_scratch.push(T::from_bytes(src));
+            }
+        } else {
+            self.renderer.render_frame_into(
+                Self::PROCESSING_SAMPLES_COUNT,
+                &self.project,
+                &mut self.scratch_frame,
+            );
+            let rendered = self
+                .resampler
+                .queue_and_process_frame(&self.scratch_frame)?;
+            if rendered.is_empty() {
+                return Ok(false);
+            }
+            self.typed_scratch
+                .reserve(rendered.len() / bytes_per_sample);
+            for src in rendered.chunks(bytes_per_sample) {
+                self.typed_scratch.push(T::from_bytes(src));
+            }
+        }
+        if self.typed_scratch.is_empty() {
             return Ok(false);
         }
-
-        let mut typed_data = vec![T::EQUILIBRIUM; rendered.len() / bytes_per_sample];
-        for (src, dest) in std::iter::zip(rendered.chunks(bytes_per_sample), &mut typed_data) {
-            *dest = T::from_bytes(src);
-        }
-        self.resampled_buffer.push_slice(&typed_data);
+        self.resampled_buffer.push_slice(&self.typed_scratch);
         Ok(true)
     }
 
@@ -3672,6 +3880,22 @@ fn store_progressive_samples(
             break;
         }
         timeline.samples[out_idx].store(f32::from_bytes(chunk).to_bits(), Ordering::Relaxed);
+        out_idx += 1;
+    }
+    out_idx
+}
+
+fn store_progressive_f32(
+    timeline: &ProgressiveTimeline,
+    samples: &[f32],
+    mut out_idx: usize,
+    limit: usize,
+) -> usize {
+    for sample in samples {
+        if out_idx >= limit {
+            break;
+        }
+        timeline.samples[out_idx].store(sample.to_bits(), Ordering::Relaxed);
         out_idx += 1;
     }
     out_idx
@@ -3734,6 +3958,10 @@ fn spawn_progressive_render(
              -> Result<bool, MediaError> {
                 let mut resampler = AudioResampler::new(render_info)?;
                 renderer.set_playhead(start_secs, &project);
+                let mut frame =
+                    FFAudio::new(AudioData::SAMPLE_FORMAT, chunk_size, ChannelLayout::STEREO);
+                frame.set_rate(AudioData::SAMPLE_RATE);
+                let mut samples_scratch: Vec<f32> = Vec::new();
 
                 let mut rendered_source = from_source;
 
@@ -3742,11 +3970,29 @@ fn spawn_progressive_render(
                         return Ok(false);
                     }
 
-                    let frame = renderer
-                        .render_frame(chunk_size, &project)
-                        .unwrap_or_else(|| silent_audio_frame(chunk_size));
-                    let resampled = resampler.queue_and_process_frame(&frame)?;
-                    out_idx = store_progressive_samples(&timeline, resampled, out_idx, out_limit);
+                    if resampler.is_identity() {
+                        let written = renderer
+                            .render_frame_raw_into(chunk_size, &project, &mut samples_scratch)
+                            .unwrap_or(0);
+                        let frames = if written == 0 {
+                            samples_scratch.clear();
+                            samples_scratch.resize(chunk_size * 2, 0.0);
+                            chunk_size
+                        } else {
+                            written
+                        };
+                        out_idx = store_progressive_f32(
+                            &timeline,
+                            &samples_scratch[..frames * 2],
+                            out_idx,
+                            out_limit,
+                        );
+                    } else {
+                        renderer.render_frame_into(chunk_size, &project, &mut frame);
+                        let resampled = resampler.queue_and_process_frame(&frame)?;
+                        out_idx =
+                            store_progressive_samples(&timeline, resampled, out_idx, out_limit);
+                    }
 
                     rendered_source += chunk_size;
                     watermark.store(out_idx, Ordering::Release);
@@ -6848,6 +7094,42 @@ mod tests {
     }
 
     #[test]
+    fn cached_audio_project_key_matches_uncached_and_reuses_equal_configs() {
+        let fixture = ProgressiveFixture::new();
+        let first = audio_project_key(&fixture.project).unwrap();
+        let fresh = audio_project_key_uncached(&fixture.project).unwrap();
+        assert_eq!(first.as_ref(), fresh.as_slice());
+        let repeated = audio_project_key(&fixture.project).unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let cloned = fixture.project.clone();
+        let cloned_key = audio_project_key(&cloned).unwrap();
+        assert!(Arc::ptr_eq(&first, &cloned_key));
+
+        let mut edited = fixture.project.clone();
+        edited.audio.mic_volume_db = -6.0;
+        let changed = audio_project_key(&edited).unwrap();
+        assert_ne!(first, changed);
+        let changed_fresh = audio_project_key_uncached(&edited).unwrap();
+        assert_eq!(changed.as_ref(), changed_fresh.as_slice());
+
+        let mut quiet_visual = fixture.project.clone();
+        quiet_visual
+            .timeline
+            .as_mut()
+            .unwrap()
+            .zoom_segments
+            .clear();
+        let ignored = audio_project_key(&quiet_visual).unwrap();
+        assert_eq!(first, ignored);
+        assert_eq!(
+            ignored.as_ref(),
+            audio_project_key_uncached(&quiet_visual)
+                .unwrap()
+                .as_slice()
+        );
+    }
+
+    #[test]
     fn cache_key_changes_with_every_audio_input_and_ignores_visual_fields() {
         let fixture = ProgressiveFixture::new();
         let original = audio_project_key(&fixture.project).unwrap();
@@ -7098,6 +7380,26 @@ mod tests {
     }
 
     #[test]
+    fn audio_resampler_identity_output_matches_the_input_frame() {
+        ffmpeg::init().unwrap();
+        let mut resampler = AudioResampler::new(AudioRenderer::info()).unwrap();
+        assert!(resampler.is_identity());
+        for frame_index in 0..8 {
+            let frame = stereo_frame(frame_index, 1024, 0.5, 0.25);
+            let input = resampled(frame.data(0));
+            let output = resampled(resampler.queue_and_process_frame(&frame).unwrap());
+            assert_eq!(output.len(), input.len(), "frame {frame_index}");
+            for (output, input) in output.iter().zip(&input) {
+                assert_eq!(
+                    output.to_bits(),
+                    input.to_bits(),
+                    "frame {frame_index} sample {output} != {input}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn audio_resampler_propagates_a_flush_error_without_exposing_stale_samples() {
         ffmpeg::init().unwrap();
         let mut resampler =
@@ -7240,5 +7542,266 @@ mod tests {
             total.abs_diff(expected) <= 2,
             "{rate} Hz: resampled {total} frames, expected {expected}"
         );
+    }
+
+    fn bench_audio_data(freq: f32, seconds: f64, channels: u16) -> Arc<AudioData> {
+        let frames = (seconds * f64::from(AudioData::SAMPLE_RATE)) as usize;
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
+        for frame in 0..frames {
+            let t = frame as f32 / AudioData::SAMPLE_RATE as f32;
+            let value = (2.0 * std::f32::consts::PI * freq * t).sin() * 0.45;
+            for channel in 0..channels {
+                samples.push(if channel == 0 { value } else { value * 0.8 });
+            }
+        }
+        Arc::new(AudioData::from_raw_f32(samples, channels))
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_progressive_audio_render() {
+        let _ = ffmpeg::init();
+        let seconds = 60.0;
+        let segments = vec![AudioSegment {
+            tracks: vec![
+                AudioSegmentTrack::new(
+                    bench_audio_data(220.0, seconds, 1),
+                    |config| config.mic_volume_db,
+                    |_| StereoMode::Stereo,
+                    |offset| offset.mic,
+                ),
+                AudioSegmentTrack::new(
+                    bench_audio_data(330.0, seconds, 2),
+                    |config| config.system_volume_db,
+                    |_| StereoMode::Stereo,
+                    |offset| offset.system_audio,
+                ),
+            ],
+        }];
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    {"recordingClip": 0, "start": 0.0, "end": seconds / 2.0, "timescale": 1.0},
+                    {"recordingClip": 0, "start": seconds / 2.0, "end": seconds, "timescale": 1.0},
+                ],
+                "zoomSegments": [],
+                "audioSegments": [],
+            }
+        }))
+        .unwrap();
+        let started = std::time::Instant::now();
+        let mut buffer = PrerenderedAudioBuffer::<f32>::new(
+            segments,
+            MusicTracks::new(),
+            None,
+            &project,
+            AudioRenderer::info(),
+            seconds,
+            0.0,
+        );
+        buffer.wait_until_fully_rendered();
+        let prerender_ms = started.elapsed().as_secs_f64() * 1e3;
+        buffer.set_playhead(0.0);
+        let mut block = [0.0f32; 1024];
+        let mut fill_us = Vec::new();
+        let mut digest = 0xcbf2_9ce4_8422_2325u64;
+        for _ in 0..(seconds * 48_000.0 / 512.0) as usize {
+            let started = std::time::Instant::now();
+            buffer.fill(&mut block);
+            fill_us.push(started.elapsed().as_secs_f64() * 1e6);
+            for sample in &block {
+                digest ^= u64::from(sample.to_bits());
+                digest = digest.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        fill_us.sort_by(f64::total_cmp);
+        let at = |q: f64| fill_us[((fill_us.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "progressive prerender_ms={prerender_ms:.1} fill_p50_us={:.2} fill_p99_us={:.2} digest={digest:016x}",
+            at(0.5),
+            at(0.99)
+        );
+    }
+
+    fn project_io_bench_process_cpu_time() -> Option<f64> {
+        #[cfg(target_os = "macos")]
+        {
+            #[repr(C)]
+            struct Timespec {
+                seconds: i64,
+                nanoseconds: i64,
+            }
+            unsafe extern "C" {
+                fn clock_gettime(clock_id: i32, time: *mut Timespec) -> i32;
+            }
+            let mut time = Timespec {
+                seconds: 0,
+                nanoseconds: 0,
+            };
+            let result = unsafe { clock_gettime(12, &mut time) };
+            (result == 0).then(|| time.seconds as f64 + time.nanoseconds as f64 / 1e9)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn project_io_bench(name: &str, mut run: impl FnMut()) {
+        for _ in 0..2 {
+            run();
+        }
+        let mut walls = Vec::new();
+        let mut cpus = Vec::new();
+        for _ in 0..5 {
+            let cpu_start = project_io_bench_process_cpu_time();
+            let start = std::time::Instant::now();
+            run();
+            let wall = start.elapsed();
+            let cpu = cpu_start
+                .zip(project_io_bench_process_cpu_time())
+                .map(|(a, b)| std::time::Duration::from_secs_f64((b - a).max(0.0)));
+            walls.push(wall);
+            if let Some(cpu) = cpu {
+                cpus.push(cpu);
+            }
+        }
+        walls.sort();
+        cpus.sort();
+        let wall_ms = walls[walls.len() / 2].as_secs_f64() * 1000.0;
+        let cpu_ms = (!cpus.is_empty()).then(|| cpus[cpus.len() / 2].as_secs_f64() * 1000.0);
+        println!(
+            "EDITOR_BENCH {}",
+            serde_json::json!({
+                "name": name,
+                "wall_median_ms": wall_ms,
+                "wall_min_ms": walls[0].as_secs_f64() * 1000.0,
+                "cpu_median_ms": cpu_ms,
+            })
+        );
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark on a synthetic 10k-caption project"]
+    fn project_io_cache_benchmark() {
+        use cap_project::{
+            CaptionSegment, CaptionWord, CaptionsData, ProjectConfiguration, TimelineConfiguration,
+            derive_caption_track_segments,
+        };
+
+        let captions = CaptionsData {
+            source_timed: true,
+            segments: (0..10_000)
+                .map(|index| {
+                    let start = index as f32 * 0.12;
+                    CaptionSegment {
+                        id: format!("caption-{index}"),
+                        start,
+                        end: start + 0.12,
+                        text: format!("Caption {index} with café and 字"),
+                        words: (0..8)
+                            .map(|word| CaptionWord {
+                                text: format!("word{word}"),
+                                start: start + word as f32 * 0.015,
+                                end: start + (word + 1) as f32 * 0.015,
+                            })
+                            .collect(),
+                        recording_clip: None,
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{"recordingSegment": 0, "start": 0.0, "end": 1200.0, "timescale": 1.0}],
+            "zoomSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "amount": 1.5, "mode": "auto"
+            })).collect::<Vec<_>>(),
+            "textSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "content": format!("Overlay text number {i}"),
+                "fontSize": 42.0
+            })).collect::<Vec<_>>(),
+            "shapeSegments": (0..10_000).map(|i| serde_json::json!({
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "kind": "arrow", "number": (i % 10) as u32
+            })).collect::<Vec<_>>(),
+            "keyboardSegments": (0..10_000).map(|i| serde_json::json!({
+                "id": format!("key-{i}"),
+                "start": i as f64 * 0.1, "end": i as f64 * 0.1 + 0.08,
+                "displayText": format!("K{i}"),
+                "keys": [{"key": "K", "timeOffset": 0.0}]
+            })).collect::<Vec<_>>(),
+            "sceneSegments": [], "maskSegments": [], "audioSegments": []
+        }))
+        .unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(&captions.segments, &timeline, &[1200.0]);
+        let mut project = ProjectConfiguration {
+            captions: Some(captions),
+            timeline: Some(timeline),
+            ..Default::default()
+        };
+        project.clips = vec![cap_project::ClipConfiguration {
+            index: 0,
+            ..Default::default()
+        }];
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .audio_segments
+            .push(cap_project::AudioTrackSegment {
+                start: 0.0,
+                end: 10.0,
+                track: 0,
+                path: "content/music.wav".into(),
+                name: None,
+                enabled: true,
+                trim_start: 0.0,
+                volume_db: 0.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                duration: None,
+            });
+        let directory = tempfile::tempdir().unwrap();
+        project.write(directory.path()).unwrap();
+        let file_bytes = std::fs::metadata(directory.path().join("project-config.json"))
+            .unwrap()
+            .len();
+        println!(
+            "EDITOR_FIXTURE {}",
+            serde_json::json!({"file_bytes": file_bytes})
+        );
+
+        let mut signature_project = project.clone();
+        project_io_bench("thumbnail_signature_serialize_only", || {
+            let markers = std::mem::take(&mut signature_project.markers);
+            let signature = crate::thumbnail::thumbnail_signature(&mut signature_project).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+            signature_project.markers = markers;
+        });
+        let path = directory.path().to_path_buf();
+        crate::thumbnail::clear_signature_cache();
+        project_io_bench("thumbnail_cached_signature_miss", || {
+            crate::thumbnail::clear_signature_cache();
+            let signature = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+        });
+        let _ = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+        project_io_bench("thumbnail_cached_signature_hit", || {
+            let signature = crate::thumbnail::thumbnail_signature_for_project(&path).unwrap();
+            assert!(std::hint::black_box(signature.len()) > 0);
+        });
+        let _ = audio_project_key(&project).unwrap();
+        project_io_bench("audio_project_key_cached_hit", || {
+            let key = audio_project_key(&project).unwrap();
+            assert!(std::hint::black_box(key.len()) > 0);
+        });
+        project_io_bench("audio_project_key_uncached_serialize", || {
+            let key = audio_project_key_uncached(&project).unwrap();
+            assert!(std::hint::black_box(key.len()) > 0);
+        });
     }
 }

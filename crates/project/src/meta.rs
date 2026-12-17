@@ -189,7 +189,8 @@ impl RecordingMeta {
 
     pub fn load_for_project(project_path: &Path) -> Result<Self, Box<dyn Error>> {
         let meta_path = project_path.join("recording-meta.json");
-        let mut meta: Self = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+        let bytes = std::fs::read(&meta_path)?;
+        let mut meta: Self = serde_json::from_slice(&bytes)?;
         meta.project_path = project_path.to_path_buf();
         meta.normalize_paths();
 
@@ -240,7 +241,9 @@ impl RecordingMeta {
     fn saved_json(&self, meta_path: &Path) -> Result<String, serde_json::Error> {
         let kept = std::fs::read(meta_path)
             .ok()
+            .filter(|bytes| bytes.windows(7).any(|window| window == b"\"shape\""))
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(has_unknown_cursor_shape)
             .and_then(|on_disk| {
                 let mut saved = serde_json::to_value(self).ok()?;
                 keep_unknown_cursor_shapes(&mut saved, &on_disk).then_some(saved)
@@ -853,6 +856,25 @@ fn loaded_image_path(path: Option<&serde_json::Value>) -> Option<RelativePathBuf
     let mut path = RelativePathBuf::from(path?.as_str()?);
     normalize_relative_path(&mut path);
     Some(path)
+}
+
+fn has_unknown_cursor_shape(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            object
+                .get("shape")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|shape| {
+                    serde_json::from_value::<cap_cursor_info::CursorShape>(
+                        serde_json::Value::String(shape.to_string()),
+                    )
+                    .is_err()
+                })
+                || object.values().any(has_unknown_cursor_shape)
+        }
+        serde_json::Value::Array(array) => array.iter().any(has_unknown_cursor_shape),
+        _ => false,
+    }
 }
 
 /// Puts back, in `saved`, each cursor shape that `on_disk` holds for the same
