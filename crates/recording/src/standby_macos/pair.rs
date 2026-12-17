@@ -32,6 +32,9 @@ const LAUNCH_ATTEMPTS: usize = 4;
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(10);
+/// The first standby starts this long after the active is sending, clear of
+/// the pipeline's own stream shrinking at the handover.
+const FIRST_STANDBY_DELAY: Duration = Duration::from_millis(300);
 
 /// Failures a replacement helper cannot fix. The pipeline's own stream sees
 /// the same thing and ends the take the usual way.
@@ -575,7 +578,13 @@ fn supervise(
     // Launches wait their turn: one helper starts capture at a time.
     // The standby starts once the active is sending.
     let mut queue = std::collections::VecDeque::from([STANDBY]);
-    let mut starting: Option<usize> = None;
+    // The helper starting now and when it was launched: one that has no
+    // frame within `READY_TIMEOUT` is lost, so it can't hold the queue.
+    let mut starting: Option<(usize, Instant)> = None;
+    // Launches wait until then: the first standby gives the pipeline's own
+    // stream time to shrink (two of the app's streams starting within about
+    // 100 ms stall), and replacements back off after repeated failures.
+    let mut launch_after = Some(Instant::now() + FIRST_STANDBY_DELAY);
     // The newest frame each standby reports holding.
     let mut standby_latest: HashMap<usize, u64> = HashMap::new();
     loop {
@@ -611,7 +620,7 @@ fn supervise(
                         if let Some(link) = links.iter().find(|l| l.id == id) {
                             link.ready.store(true, Ordering::SeqCst);
                         }
-                        if starting == Some(id) {
+                        if starting.is_some_and(|(starting, _)| starting == id) {
                             starting = None;
                         }
                     }
@@ -633,6 +642,12 @@ fn supervise(
             }
         }
         let now = Instant::now();
+        if let Some((id, launched)) = starting
+            && now.duration_since(launched) > READY_TIMEOUT
+        {
+            warn!(id, "Capture helper did not start in time");
+            lost.push((id, "did not start in time".into()));
+        }
         // Checked on every message and every tick, so a frozen active is
         // switched away from as soon as its silence passes `SILENT_AFTER`.
         if shared.started.load(Ordering::SeqCst)
@@ -684,7 +699,7 @@ fn supervise(
             }
             link.kill();
             dogs.remove(&id);
-            if starting == Some(id) {
+            if starting.is_some_and(|(starting, _)| starting == id) {
                 starting = None;
             }
             if terminal || gave_up || shared.closed.load(Ordering::SeqCst) {
@@ -760,11 +775,12 @@ fn supervise(
             && !terminal
             && !gave_up
             && !shared.closed.load(Ordering::SeqCst)
+            && launch_after.is_none_or(|at| Instant::now() >= at)
             && let Some(role) = queue.pop_front()
         {
             match spawn(&shared, role) {
                 Ok(link) => {
-                    starting = Some(link.id);
+                    starting = Some((link.id, Instant::now()));
                     if role == ACTIVE && shared.started.load(Ordering::SeqCst) {
                         let last = shared.gate.last();
                         let after = last.or(Some(shared.start_ns.load(Ordering::SeqCst)));
