@@ -81,7 +81,7 @@ pub(super) fn schedule(cx: &mut App) {
             let update = match prepared {
                 Ok(update) => update,
                 Err(error) => {
-                    tracing::warn!(%version, %error, "automatic install unavailable; keeping the manual restart option");
+                    cx.update(|cx| ask_instead(&version, epoch, &error, cx));
                     return;
                 }
             };
@@ -99,7 +99,7 @@ pub(super) fn schedule(cx: &mut App) {
                     tracing::warn!(%version, %error, "automatic update deferred; unsaved edits");
                     return true;
                 }
-                install(update, version.clone(), pause, cx);
+                install(update, version.clone(), epoch, pause, cx);
                 true
             });
             if finished {
@@ -111,16 +111,34 @@ pub(super) fn schedule(cx: &mut App) {
     cx.global_mut::<UpdateScheduler>().automatic_install = Some(task);
 }
 
+/// When Cap can't install by itself (an app folder it can't write to, a
+/// signing mismatch, an installer that won't start), it falls back to the
+/// restart prompt the other policies use. Accepting it takes the regular
+/// install path, which asks for an administrator when it needs one.
+fn ask_instead(version: &Version, epoch: u64, error: &str, cx: &mut App) {
+    tracing::warn!(%version, %error, "automatic install unavailable; asking to restart instead");
+    let scheduler = cx.global_mut::<UpdateScheduler>();
+    // Called from inside the install task: let it run to its end.
+    if let Some(task) = scheduler.automatic_install.take() {
+        task.detach();
+    }
+    if eligible(scheduler, version, epoch) {
+        super::prompt_restart(false, cx);
+    }
+}
+
 fn install(
     update: PreparedUpdate,
     version: Version,
+    epoch: u64,
     pause: tokio::sync::OwnedRwLockWriteGuard<()>,
     cx: &mut App,
 ) {
     let executable = match update.install() {
         Ok(executable) => executable,
         Err(error) => {
-            tracing::warn!(%version, %error, "automatic install failed; keeping the manual restart option");
+            drop(pause);
+            ask_instead(&version, epoch, &error, cx);
             return;
         }
     };
