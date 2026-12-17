@@ -55,11 +55,19 @@ const SLOTS: usize = 12;
 /// its slot at once, so the helper never runs out of slots.
 const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
 /// Frames the recording may hold copied out of the rings while the encoder is
-/// behind: as many as the in-app capture may queue (the pipeline's video
-/// source channel). Past it a frame is dropped, so a protected recording
-/// buffers and drops as one without protection does.
+/// behind. In all a protected recording holds no more frames than one without
+/// protection (the pipeline's video source channel): the copies also wait in
+/// the separate writer's own queue, and both helpers' rings hold frames, so
+/// those come off. Past it a frame is dropped.
+fn copy_budget_frames() -> usize {
+    crate::output_pipeline::get_video_source_channel_capacity()
+        .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
+        .saturating_sub(2 * SLOTS)
+        .max(2 * RING_DEPTH)
+}
+
 fn copy_budget_bytes(slot_size: u64) -> usize {
-    (slot_size as usize).saturating_mul(crate::output_pipeline::get_video_source_channel_capacity())
+    (slot_size as usize).saturating_mul(copy_budget_frames())
 }
 const _: () = assert!(
     SLOTS > RING_DEPTH + 2,
@@ -3163,7 +3171,12 @@ mod tests {
         );
         assert_eq!(
             copy_budget_bytes(header.slot_size),
-            per_copy * crate::output_pipeline::get_video_source_channel_capacity()
+            per_copy * copy_budget_frames()
+        );
+        assert!(
+            copy_budget_frames() + crate::output_pipeline::get_muxer_buffer_size() + 2 * SLOTS
+                <= crate::output_pipeline::get_video_source_channel_capacity()
+                    .max(copy_budget_frames())
         );
         drop(copies);
         assert!(budget.0.load(Ordering::Acquire) <= per_copy);
