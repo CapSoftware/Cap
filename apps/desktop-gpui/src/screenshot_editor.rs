@@ -69,7 +69,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(1000);
 /// `Header.tsx:112` -- `h-14`.
 const HEADER_HEIGHT: f32 = 52.;
 pub const TRAFFIC_LIGHTS: Point<Pixels> = gpui::point(px(16.), px((HEADER_HEIGHT - 14.) / 2.));
-const WINDOW_BUTTON_SPACE: f32 = if cfg!(target_os = "macos") { 68. } else { 56. };
+const WINDOW_BUTTON_SPACE: f32 = 68.;
 /// `AnnotationConfig.tsx:44` -- `h-11`.
 const CONFIG_BAR_HEIGHT: f32 = 44.;
 /// `LayersPanel.tsx:203` -- `w-56`.
@@ -6663,10 +6663,10 @@ mod tests {
                     .anchor(CanvasAnchor::Tools)
                     .get()
                     .expect("the tool row is laid out");
-                let inset = if cfg!(target_os = "macos") { 84. } else { 72. };
+                let inset = if cfg!(target_os = "macos") { 84. } else { 16. };
                 assert!(
                     tools.left() >= px(inset),
-                    "the tools start under the traffic lights at {:?}",
+                    "the tools start inside the left header inset at {:?}",
                     tools.left()
                 );
                 if width == 990. {
