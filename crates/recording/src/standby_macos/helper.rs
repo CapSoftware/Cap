@@ -14,7 +14,7 @@ use crate::{
         HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, Ring, read_message, write_message,
     },
 };
-use cidre::{arc, cm};
+use cidre::cm;
 use std::{
     collections::BTreeMap,
     io::{BufReader, BufWriter, Stdout, Write},

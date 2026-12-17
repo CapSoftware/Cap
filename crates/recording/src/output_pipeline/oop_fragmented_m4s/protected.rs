@@ -4,7 +4,7 @@
 //! `OutOfProcessFragmentedM4SMuxer`, unchanged.
 
 use super::super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
+    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, SharedHealthSender,
     frame_timing_log_threshold_ms, resolve_oop_thread_finish, wait_for_blocking_thread_finish,
 };
 use super::super::macos_frame_convert::fill_frame_from_sample_buf;
