@@ -35,13 +35,15 @@ const TICK: Duration = Duration::from_millis(10);
 /// The first standby starts this long after the active is sending, clear of
 /// the pipeline's own stream shrinking at the handover.
 const FIRST_STANDBY_DELAY: Duration = Duration::from_millis(300);
-/// Replacement launches after failures that keep coming, as the pipeline's
-/// own stream restarts after an interruption.
-const FAILURE_BACKOFF: [Duration; 3] = [
-    Duration::ZERO,
-    Duration::from_millis(250),
-    Duration::from_millis(1750),
-];
+/// While helpers keep failing (an interrupted capture service), a
+/// replacement is launched at once, then every `FAST_RETRY_STEP` for
+/// `FAST_RETRIES_FOR`, so a short interruption costs about one step more
+/// than itself; then every `FREE_RETRY_STEP` while the retries are free, and
+/// every `CHARGED_RETRY_STEP` once they count against the restart budget.
+const FAST_RETRY_STEP: Duration = Duration::from_millis(100);
+const FAST_RETRIES_FOR: Duration = Duration::from_secs(3);
+const FREE_RETRY_STEP: Duration = Duration::from_millis(250);
+const CHARGED_RETRY_STEP: Duration = Duration::from_millis(1750);
 const FAILURE_WINDOW: Duration = Duration::from_secs(5);
 /// Within one run of failures (each under `FAILURE_WINDOW` after the last),
 /// only the first is charged to the restart budget for this long, so one
@@ -749,8 +751,8 @@ fn supervise(
                 starting = None;
             }
             // Failures that are not a kill (an interrupted capture service,
-            // a helper that could not start) back off, as the pipeline's own
-            // stream does: 0, 250 ms, then 1.75 s while they keep coming.
+            // a helper that could not start) are retried on a schedule; see
+            // `failure_retry_delay`.
             let mut free = false;
             if cause.starts_with("failed") || cause.starts_with("did not start") {
                 failures.retain(|at| now.duration_since(*at) < FAILURE_WINDOW);
@@ -760,7 +762,10 @@ fn supervise(
                 failures.push_back(now);
                 free = failures.len() > 1
                     && failure_run.is_some_and(|run| now.duration_since(run) < FREE_RETRIES_FOR);
-                let delay = FAILURE_BACKOFF[(failures.len() - 1).min(FAILURE_BACKOFF.len() - 1)];
+                let delay = failure_retry_delay(
+                    failures.len(),
+                    failure_run.map_or(Duration::ZERO, |run| now.duration_since(run)),
+                );
                 let at = now + delay;
                 launch_after = Some(launch_after.map_or(at, |after| after.max(at)));
             }
@@ -873,6 +878,20 @@ fn supervise(
 }
 
 /// Waits for a killed helper and its threads, so none is left a zombie.
+/// How long to wait before the next launch after the `run`th failure in a
+/// row, `age` after the first one.
+fn failure_retry_delay(run: usize, age: Duration) -> Duration {
+    if run <= 1 {
+        Duration::ZERO
+    } else if age < FAST_RETRIES_FOR {
+        FAST_RETRY_STEP
+    } else if age < FREE_RETRIES_FOR {
+        FREE_RETRY_STEP
+    } else {
+        CHARGED_RETRY_STEP
+    }
+}
+
 /// One loss per helper, with the first cause recorded for it. Messages are
 /// read before the polled checks, so a helper that reports a failure and then
 /// exits is handled as the failure, with its backoff and retry rules.
@@ -936,5 +955,17 @@ mod tests {
                 (3, "exited".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn standby_failures_retry_fast_then_slower_then_at_the_charged_pace() {
+        let ms = Duration::from_millis;
+        assert_eq!(failure_retry_delay(1, Duration::ZERO), Duration::ZERO);
+        assert_eq!(failure_retry_delay(2, ms(50)), FAST_RETRY_STEP);
+        assert_eq!(failure_retry_delay(20, ms(2_900)), FAST_RETRY_STEP);
+        assert_eq!(failure_retry_delay(21, ms(3_000)), FREE_RETRY_STEP);
+        assert_eq!(failure_retry_delay(40, ms(9_900)), FREE_RETRY_STEP);
+        assert_eq!(failure_retry_delay(41, ms(10_000)), CHARGED_RETRY_STEP);
+        assert_eq!(failure_retry_delay(60, ms(30_000)), CHARGED_RETRY_STEP);
     }
 }
