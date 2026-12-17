@@ -2962,8 +2962,6 @@ impl ActorBuilder {
         self
     }
 
-    /// Record a stereo microphone input in stereo instead of mixing it to
-    /// mono. Mono inputs are unaffected.
     pub fn with_stereo_mic(mut self, stereo_mic: bool) -> Self {
         self.stereo_mic = stereo_mic;
         self

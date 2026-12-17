@@ -115,8 +115,6 @@ pub struct RecordingBaseInputs {
     pub cursor_mode: CursorCaptureMode,
     pub capture_system_audio: bool,
     pub mic_feed: Option<Arc<MicrophoneFeedLock>>,
-    /// Studio only: record a stereo microphone input in stereo instead of
-    /// mixing it to mono.
     pub stereo_mic: bool,
     pub camera_feed: Option<Arc<CameraFeedLock>>,
     #[cfg(target_os = "macos")]

@@ -21,8 +21,6 @@ use tracing::{debug, info, warn};
 const MICROPHONE_TARGET_CHANNELS: u16 = 1;
 const STEREO_TARGET_CHANNELS: u16 = 2;
 
-/// Mono unless the recording asked for stereo and the input has at least two
-/// channels to give.
 fn studio_target_channels(stereo: bool, source_channels: usize) -> usize {
     if stereo && source_channels >= usize::from(STEREO_TARGET_CHANNELS) {
         usize::from(STEREO_TARGET_CHANNELS)
@@ -1380,8 +1378,6 @@ impl AudioSource for Microphone {
     }
 }
 
-/// The Studio microphone track. Records in mono like [`Microphone`], or in
-/// stereo when `stereo` is set and the input has two or more channels.
 pub struct StudioMicrophone(Microphone);
 
 pub struct StudioMicrophoneConfig {
