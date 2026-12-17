@@ -1463,6 +1463,46 @@ fn avassetreader_scrubbing_backwards_reuses_the_frames_below_each_seek() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn avassetreader_keeps_the_on_screen_frame_while_reading_ahead() {
+    let script = Script {
+        time_base: (1, 30),
+        frames: (0..300)
+            .map(|pts| scripted::ScriptFrame {
+                pts,
+                keyframe: pts % 30 == 0,
+            })
+            .collect(),
+        last_duration: 1,
+    };
+    let request = |frame: u32, initial: bool| Request {
+        time: frame as f32 / 30.0,
+        initial,
+    };
+    let case = Case {
+        name: "on-screen-read-ahead".into(),
+        seed_index: 0,
+        seed: 0,
+        decoder: Decoder::Avf,
+        mode: Mode::Playback,
+        fps: 30,
+        max_fallback_distance: 2,
+        script,
+        requests: std::iter::once(request(40, true))
+            .chain((41..=200).map(|frame| request(frame, false)))
+            .chain(std::iter::once(request(40, true)))
+            .collect(),
+    };
+    let outcome = run_case(&case, &runtime(), false);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.requests, case.requests.len());
+    assert_eq!(
+        outcome.starts, 1,
+        "the return to the on-screen frame seeked"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn avassetreader_stops_reading_only_once_every_request_is_abandoned() {
     let script = Script {
         time_base: (1, 30),

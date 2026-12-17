@@ -847,6 +847,8 @@ pub enum VideoDecoderMessage {
 pub struct FrameRequest {
     pub max_fallback_distance: u32,
     pub exact: Option<ExactFrame>,
+    /// The frame shown while paused or after a seek, which the cache keeps.
+    pub on_screen: bool,
 }
 
 impl FrameRequest {
@@ -854,6 +856,7 @@ impl FrameRequest {
         Self {
             max_fallback_distance,
             exact: None,
+            on_screen: false,
         }
     }
 }
@@ -1537,6 +1540,7 @@ impl AsyncVideoDecoderHandle {
                 FrameRequest {
                     max_fallback_distance,
                     exact: exact.clone(),
+                    on_screen: deadline == FrameDeadline::Initial,
                 },
                 tx,
             ))

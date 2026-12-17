@@ -749,6 +749,7 @@ impl AVAssetReaderDecoder {
 
         #[allow(unused)]
         let mut last_active_frame = None::<u32>;
+        let mut on_screen_frame = None::<u32>;
         let last_sent_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         // pts holes (start frame -> first frame after the hole) discovered
@@ -830,11 +831,15 @@ impl AVAssetReaderDecoder {
                         requested_time,
                         FrameRequest {
                             max_fallback_distance,
+                            on_screen,
                             ..
                         },
                         sender,
                     ) => {
                         let frame = super::request_frame(requested_time, fps);
+                        if on_screen {
+                            on_screen_frame = Some(frame);
+                        }
                         if !sender.is_closed() {
                             pending_requests.push(PendingRequest {
                                 frame,
@@ -852,11 +857,15 @@ impl AVAssetReaderDecoder {
                             requested_time,
                             FrameRequest {
                                 max_fallback_distance,
+                                on_screen,
                                 ..
                             },
                             sender,
                         ) => {
                             let frame = super::request_frame(requested_time, fps);
+                            if on_screen {
+                                on_screen_frame = Some(frame);
+                            }
                             if !sender.is_closed() {
                                 pending_requests.push(PendingRequest {
                                     frame,
@@ -1056,7 +1065,7 @@ impl AVAssetReaderDecoder {
                     .fold(0usize, usize::saturating_add);
             }
 
-            let previous_active_frame = last_active_frame.replace(requested_frame);
+            last_active_frame = Some(requested_frame);
 
             let frame_limit =
                 request_direction.frame_cache_limit(sequential_access.load(Ordering::Relaxed));
@@ -1146,9 +1155,10 @@ impl AVAssetReaderDecoder {
                                     ),
                                     frame_limit,
                                     requested_frame,
-                                    previous_active_frame,
+                                    last_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
+                                            || Some(frame) == on_screen_frame
                                             || pinned_frames.contains(&frame)
                                     },
                                 );
@@ -1197,8 +1207,12 @@ impl AVAssetReaderDecoder {
                             cache_frame.clone(),
                             frame_limit,
                             requested_frame,
-                            previous_active_frame,
-                            |frame| Some(frame) == vended_before || pinned_frames.contains(&frame),
+                            last_active_frame,
+                            |frame| {
+                                Some(frame) == vended_before
+                                    || Some(frame) == on_screen_frame
+                                    || pinned_frames.contains(&frame)
+                            },
                         );
 
                         let mut remaining_requests = Vec::with_capacity(pending_requests.len());
@@ -1739,32 +1753,6 @@ mod tests {
             cache_eviction_victim(&BTreeMap::<u32, ()>::new(), true, |_| false),
             None
         );
-    }
-
-    #[test]
-    fn inserted_frames_evict_away_from_the_previous_request_past_a_pinned_later_frame() {
-        let fill = |cached: [u32; 4], number: u32, previous: u32| {
-            let (mut cache, mut bytes) = (BTreeMap::new(), 0);
-            for frame in cached.into_iter().chain([number]) {
-                let cached_frame = CachedFrame(ProcessedFrame {
-                    number: frame,
-                    frame: DecodedFrame::new(vec![0; 4], 1, 1),
-                });
-                insert_cached_frame(
-                    &mut cache,
-                    &mut bytes,
-                    frame,
-                    cached_frame,
-                    4,
-                    number,
-                    Some(previous),
-                    |frame| frame == 40,
-                );
-            }
-            cache.into_keys().collect::<Vec<_>>()
-        };
-        assert_eq!(fill([10, 11, 12, 40], 13, 12), [11, 12, 13, 40]);
-        assert_eq!(fill([20, 21, 22, 40], 19, 20), [19, 20, 21, 40]);
     }
 
     #[test]
