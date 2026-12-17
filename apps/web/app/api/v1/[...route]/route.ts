@@ -108,6 +108,7 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
@@ -389,8 +390,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 

@@ -5,6 +5,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { AGENT_UPLOAD_PLAN_LIMIT_MESSAGE } from "./agent-upload-entitlement";
 import {
 	callAgentApi,
 	McpAgentApiError,
@@ -157,7 +158,12 @@ export const importVideoFromUrl = async (
 			confirmed: true,
 			idempotencyKey: input.idempotencyKey,
 		}).catch((error: unknown) => {
-			if (!probe && error instanceof McpAgentApiError && error.status === 403)
+			if (
+				!probe &&
+				error instanceof McpAgentApiError &&
+				error.code === "FORBIDDEN" &&
+				error.message === AGENT_UPLOAD_PLAN_LIMIT_MESSAGE
+			)
 				throw new McpAgentApiError(
 					503,
 					"TRY_AGAIN",

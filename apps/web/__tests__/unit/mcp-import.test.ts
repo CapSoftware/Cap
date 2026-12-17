@@ -25,6 +25,8 @@ const state = vi.hoisted(() => ({
 	probes: [] as (number | null)[],
 	probeCalls: 0,
 	freeAccount: false,
+	forbiddenMessage:
+		"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.",
 	uploadUrl: "",
 	created: [] as Record<string, unknown>[],
 	received: 0,
@@ -62,8 +64,7 @@ const handler = async (request: Request) => {
 			return Response.json(
 				{
 					code: "FORBIDDEN",
-					message:
-						"Free plan uploads require a recording duration of 5 minutes or less.",
+					message: state.forbiddenMessage,
 				},
 				{ status: 403 },
 			);
@@ -121,6 +122,8 @@ describe("hosted MCP URL import", () => {
 		state.probes = [];
 		state.probeCalls = 0;
 		state.freeAccount = false;
+		state.forbiddenMessage =
+			"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 		state.created = [];
 		state.received = 0;
 	});
@@ -170,5 +173,15 @@ describe("hosted MCP URL import", () => {
 			message: expect.stringContaining("Try the import again"),
 		});
 		expect(state.received).toBe(0);
+	});
+
+	it("keeps other refusals as they are", async () => {
+		state.configured = false;
+		state.freeAccount = true;
+		state.forbiddenMessage = "Access is not allowed";
+		await expect(run()).rejects.toMatchObject({
+			code: "FORBIDDEN",
+			message: "Access is not allowed",
+		});
 	});
 });
