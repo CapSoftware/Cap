@@ -143,36 +143,7 @@ fn build_native_menu(entries: &[Entry]) -> anyhow::Result<NativeMenu> {
         let item = build_native_item(entry, &mut actions)?;
         menu.append(item.as_ref())?;
     }
-    // One menu item per entry, so an entry's index is its item's position.
-    for (position, entry) in entries.iter().enumerate() {
-        if matches!(entry, Entry::SectionHeader { .. }) {
-            embolden(&menu, position as u32);
-        }
-    }
     Ok(NativeMenu { menu, actions })
-}
-
-/// A section header is a disabled row, which Windows draws in its grey text
-/// colour. Marked as a default item it is drawn bold too, so it reads as a
-/// heading; it stays disabled, so it never highlights or runs anything.
-fn embolden(menu: &Menu, position: u32) {
-    use tray_icon::menu::ContextMenu as _;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MENUITEMINFOW, MFS_DEFAULT, MFS_DISABLED, MIIM_STATE, SetMenuItemInfoW,
-    };
-
-    // SAFETY: the handle is the live popup menu `menu` owns, the struct is
-    // zeroed apart from its size, mask and state, and only the state is set.
-    let set = unsafe {
-        let mut info: MENUITEMINFOW = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
-        info.fMask = MIIM_STATE;
-        info.fState = MFS_DISABLED | MFS_DEFAULT;
-        SetMenuItemInfoW(menu.hpopupmenu() as _, position, 1, &info)
-    };
-    if set == 0 {
-        tracing::warn!(position, "could not draw a tray section header bold");
-    }
 }
 
 fn build_native_item(
@@ -223,6 +194,9 @@ fn build_native_item(
             }
             Ok(native_item)
         }
+        // A disabled row in the grey text colour. Windows draws only one
+        // item per menu bold (the default item), so every header stays plain
+        // rather than the first one alone standing out.
         Entry::SectionHeader { title } => {
             Ok(Box::new(MenuItem::new(menu_text(title), false, None)))
         }
