@@ -92,6 +92,11 @@ impl VideoSourceConfig {
     pub(crate) fn video_info(&self) -> VideoInfo {
         self.video_info
     }
+
+    /// Captured in helper processes (protected recording).
+    pub(crate) fn protected(&self) -> bool {
+        self.protected
+    }
 }
 
 enum LinuxInputConfig {
