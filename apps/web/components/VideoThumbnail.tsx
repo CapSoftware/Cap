@@ -329,7 +329,7 @@ const VideoThumbnailView = memo(
 					</div>
 				)}
 				{videoDuration && (
-					<p className="absolute bottom-2.5 left-2.5 z-30 px-1.5 py-[3px] text-[11px] font-medium tabular-nums leading-none rounded-md cap-media-badge">
+					<p className="inline-flex items-center absolute bottom-2.5 left-2.5 z-30 h-5 px-1.5 text-micro tabular-nums rounded-md cap-media-badge">
 						{formatDuration(videoDuration)}
 					</p>
 				)}

@@ -1081,24 +1081,25 @@ export const CapCard = ({
 							<span
 								aria-hidden
 								title="Screenshot"
-								className="flex absolute bottom-2 left-2 z-30 justify-center items-center rounded-full size-6 cap-media-badge"
+								className="flex absolute bottom-2.5 left-2.5 z-30 justify-center items-center rounded-md size-5 cap-media-badge"
 							>
-								<Icon icon={ImageIcon} size={14} />
+								<Icon icon={ImageIcon} size={12} />
 							</span>
 						)}
 						{((isOwner && expiryBadge && !hasVisibleUploadProgress) ||
 							effectivePasswordProtected) && (
-							<div className="flex absolute right-2 bottom-2 z-20 gap-1.5 items-center">
+							<div className="flex absolute right-2.5 bottom-2.5 z-20 gap-1.5 items-center">
 								{isOwner && expiryBadge && !hasVisibleUploadProgress && (
 									<span
 										aria-hidden
 										title={expiryTooltip ?? expiryBadge}
-										className="inline-flex gap-1 items-center px-2 h-6 rounded-full text-[11px] font-medium tabular-nums leading-none cap-media-badge"
+										className="inline-flex gap-1 items-center px-1.5 h-5 rounded-md text-micro tabular-nums cap-media-badge"
 									>
 										<Icon
 											icon={ExpiryIcon}
 											size={12}
 											className={clsx(
+												"shrink-0",
 												linkExpiryAction === "delete"
 													? "text-red-400"
 													: expiryUrgent
@@ -1106,20 +1107,20 @@ export const CapCard = ({
 														: "text-white/80",
 											)}
 										/>
-										{expiryBadge}
+										<span>{expiryBadge}</span>
 									</span>
 								)}
 								{effectivePasswordProtected && (
 									<div
 										aria-hidden
-										className="flex justify-center items-center rounded-full size-6 cap-media-badge"
+										className="flex justify-center items-center rounded-md size-5 cap-media-badge"
 										title={
 											cap.hasInheritedPassword
 												? "Password required by space"
 												: "Password protected"
 										}
 									>
-										<Icon icon={Lock} size={14} />
+										<Icon icon={Lock} size={12} />
 									</div>
 								)}
 							</div>
