@@ -109,7 +109,9 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: cap-android-release-${{ github.run_number }}
-          path: apps/mobile-android/app/build/outputs/bundle/release/app-release.aab
+          path: |
+            apps/mobile-android/app/build/outputs/bundle/release/app-release.aab
+            apps/mobile-android/app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
           retention-days: 30
 
