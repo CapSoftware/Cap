@@ -71,20 +71,9 @@ impl<'a> AudioFileDecoder<'a> {
             .best(ffmpeg::media::Type::Audio)
             .ok_or_else(|| "No Stream".to_string())?;
 
-        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
-            .map_err(|e| format!("AudioData Parameters / {e}"))?;
-        let mut decoder = decoder_ctx
-            .decoder()
-            .audio()
-            .map_err(|e| format!("Set Parameters / {e}"))?;
-
+        let decoder = Self::open_codec(&input_stream)?;
         let source_channels = decoder.channels().max(1);
-        if decoder.channel_layout().is_empty() {
-            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
-        }
         let stream_time_base = input_stream.time_base();
-        decoder.set_packet_time_base(stream_time_base);
-
         let target_channels = target_channels_for_source(source_channels);
         let target_channel_layout = ChannelLayout::default(target_channels as i32);
         let resampler = resampling::Context::get_with(
@@ -122,6 +111,25 @@ impl<'a> AudioFileDecoder<'a> {
         })
     }
 
+    fn open_codec(
+        input_stream: &avformat::stream::Stream<'_>,
+    ) -> Result<avcodec::decoder::Audio, String> {
+        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
+            .map_err(|e| format!("AudioData Parameters / {e}"))?;
+        let mut decoder = decoder_ctx
+            .decoder()
+            .audio()
+            .map_err(|e| format!("Set Parameters / {e}"))?;
+
+        let source_channels = decoder.channels().max(1);
+        if decoder.channel_layout().is_empty() {
+            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
+        }
+        decoder.set_packet_time_base(input_stream.time_base());
+
+        Ok(decoder)
+    }
+
     pub fn decode_range(&mut self, range: Range<usize>) -> Result<AudioData, String> {
         self.decode(Some(range.start..range.end.max(range.start)), true)
     }
@@ -140,12 +148,13 @@ impl<'a> AudioFileDecoder<'a> {
         let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
         let seek_sample = source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
         let use_timestamps = allow_seek && seek_sample > 0;
+        let rewind_aac = self.used && seek_sample == 0 && self.decoder.id() == avcodec::Id::AAC;
         if self.used || use_timestamps {
             let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
                 + self.stream_start_time as f64 * self.stream_time_base;
             let mut seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
             // A seek to timestamp zero skips the negative-PTS AAC priming packet in M4A.
-            if seek_sample == 0 && self.decoder.id() == avcodec::Id::AAC {
+            if rewind_aac {
                 seek_timestamp = seek_timestamp.saturating_sub(1_000_000);
             }
             if self
@@ -157,7 +166,13 @@ impl<'a> AudioFileDecoder<'a> {
             }
         }
         if self.used {
-            self.decoder.flush();
+            if rewind_aac {
+                // Flushing AAC leaves the noise substitution generator advanced across rewinds.
+                let stream = self.input_ctx.stream(self.index).ok_or("No Stream")?;
+                self.decoder = Self::open_codec(&stream)?;
+            } else {
+                self.decoder.flush();
+            }
             let result = unsafe { ffmpeg::ffi::swr_init(self.resampler.as_mut_ptr()) };
             if result < 0 {
                 return Err(format!("Reset Resampler / {}", ffmpeg::Error::from(result)));
@@ -1100,10 +1115,7 @@ mod tests {
         }
     }
 
-    fn check_compressed_seeks(extension: &str, codec: &str) {
-        ffmpeg::init().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(format!("tone.{extension}"));
+    fn encode_tone(path: &Path, codec: &str, options: &[&str]) -> bool {
         let status = std::process::Command::new("ffmpeg")
             .args([
                 "-v",
@@ -1113,36 +1125,72 @@ mod tests {
                 "-i",
                 "sine=frequency=997:sample_rate=44100:duration=8",
             ])
-            .args(["-ac", "2", "-c:a", codec, "-b:a", "192k"])
-            .arg(&path)
+            .args(["-ac", "2", "-c:a", codec])
+            .args(options)
+            .arg(path)
             .status();
         if !status.is_ok_and(|status| status.success()) {
             eprintln!("ffmpeg CLI with {codec} unavailable, skipping");
+            return false;
+        }
+        true
+    }
+
+    fn assert_window_matches(full: &AudioData, window: &AudioData, start: usize) {
+        let channels = usize::from(full.channels());
+        let expected = &full.samples()[start * channels..(start + 4096) * channels];
+        assert_eq!(window.samples().len(), expected.len());
+        for (index, (actual, expected)) in window.samples().iter().zip(expected).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "seek {start}, frame {}",
+                start + index / channels
+            );
+        }
+    }
+
+    fn check_compressed_seeks(extension: &str, codec: &str) {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("tone.{extension}"));
+        if !encode_tone(&path, codec, &["-b:a", "192k"]) {
             return;
         }
         let full = AudioData::from_file(&path).unwrap();
         let mut decoder = AudioFileDecoder::open(&path).unwrap();
         let rate = AudioData::SAMPLE_RATE as usize;
-        let channels = usize::from(full.channels());
         for start in [6 * rate + 137, 0, 3 * rate + 71, 50, 6 * rate + 137] {
-            let end = start + 4096;
-            let window = decoder.decode_range(start..end).unwrap();
-            let expected = &full.samples()[start * channels..end * channels];
-            assert_eq!(window.samples().len(), expected.len());
-            assert!(
-                window
-                    .samples()
-                    .iter()
-                    .zip(expected)
-                    .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{codec} at frame {start}"
-            );
+            let window = decoder.decode_range(start..start + 4096).unwrap();
+            assert_window_matches(&full, &window, start);
         }
     }
 
     #[test]
     fn shared_decoder_rewinds_to_aac_priming_packet() {
         check_compressed_seeks("m4a", "aac");
+    }
+
+    #[test]
+    fn shared_decoder_resets_aac_noise_substitution_on_rewind() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noise.m4a");
+        if !encode_tone(
+            &path,
+            "aac",
+            &["-b:a", "256k", "-aac_coder", "twoloop", "-aac_pns", "1"],
+        ) {
+            return;
+        }
+        let full = AudioData::from_file(&path).unwrap();
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        let rate = AudioData::SAMPLE_RATE as usize;
+        for (late, start) in [(6 * rate + 137, 0), (3 * rate + 71, 50)] {
+            decoder.decode_range(late..late + 4096).unwrap();
+            let window = decoder.decode_range(start..start + 4096).unwrap();
+            assert_window_matches(&full, &window, start);
+        }
     }
 
     #[test]
