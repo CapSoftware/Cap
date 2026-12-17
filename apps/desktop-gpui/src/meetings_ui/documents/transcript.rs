@@ -2037,14 +2037,13 @@ impl TranscriptView {
             }
         };
         self.renaming = None;
-        let speaker = rename_target(&from);
-        let undo = meetings.update(cx, |m, cx| m.merge_lines(&doc, &speaker, &ids, &into, cx));
-        if let Some(lines) = undo {
+        let undo = meetings.update(cx, |m, cx| m.merge_lines(&doc, &ids, &into, cx));
+        if let Some(undo) = undo {
             let action: super::window::ToastAction = Rc::new(move |_, cx| {
-                let lines = lines.clone();
+                let undo = undo.clone();
                 let doc = doc.clone();
                 if let Some(meetings) = Meetings::try_global(cx) {
-                    meetings.update(cx, |m, cx| m.restore_lines(&doc, lines, cx));
+                    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
                 }
             });
             self.root

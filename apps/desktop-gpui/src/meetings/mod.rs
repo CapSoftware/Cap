@@ -462,6 +462,14 @@ pub struct MergeTarget {
     pub label: String,
 }
 
+/// What undoes a merge: the lines as they were, and leaving the joined
+/// voice out if the merge did.
+#[derive(Clone, Debug)]
+pub struct MergeUndo {
+    lines: Vec<LogLine>,
+    choice: Option<ChoiceUndo>,
+}
+
 impl MergeTarget {
     pub(crate) fn take(&self, utterance: &Utterance) -> Utterance {
         let mut moved = utterance.clone();
@@ -6090,8 +6098,7 @@ impl Meetings {
         )
     }
 
-    /// Puts back lines [`Self::reassign_lines`] or [`Self::merge_lines`]
-    /// moved.
+    /// Puts back lines [`Self::reassign_lines`] moved.
     pub fn restore_lines(&mut self, doc_id: &str, lines: Vec<LogLine>, cx: &mut Context<Self>) {
         for line in lines {
             self.edit_transcript(doc_id, line, cx);
@@ -6106,55 +6113,58 @@ impl Meetings {
 
     /// "Same person as" on a finished meeting: the lines in `ids` become
     /// `into`'s, voice and all, so a later rename, colour or choice on that
-    /// voice covers them too. Returns the lines as they were, for undo.
+    /// voice covers them too. Lines left out of the notes stay out: the
+    /// joined voice is left out with them. Returns its undo.
     pub fn merge_lines(
         &mut self,
         doc_id: &str,
-        from: &SpeakerRef,
         ids: &[String],
         into: &MergeTarget,
         cx: &mut Context<Self>,
-    ) -> Option<Vec<LogLine>> {
-        let from_label = self.speaker_label(doc_id, from);
-        let into_label = self.speaker_label(doc_id, &into.speaker_ref());
-        let before: Vec<Utterance> = {
+    ) -> Option<MergeUndo> {
+        let (before, moved, keep_out) = {
             let transcript = self.transcript(doc_id)?;
-            ids.iter()
-                .filter_map(|id| transcript.get(id).cloned())
+            let left_out = |u: &Utterance| {
+                transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+            };
+            let (before, moved): (Vec<Utterance>, Vec<Utterance>) = ids
+                .iter()
+                .filter_map(|id| transcript.get(id))
                 .filter(|u| u.is_final)
-                .collect()
+                .map(|u| (u.clone(), into.take(u)))
+                .filter(|(was, now)| was != now)
+                .unzip();
+            let keep_out = before.iter().any(left_out) && !moved.iter().all(left_out);
+            (before, moved, keep_out)
         };
-        let moved: Vec<Utterance> = before
-            .iter()
-            .map(|utterance| into.take(utterance))
-            .collect();
-        let (before, moved): (Vec<Utterance>, Vec<Utterance>) = before
-            .into_iter()
-            .zip(moved)
-            .filter(|(was, now)| was != now)
-            .unzip();
         if moved.is_empty() {
             return None;
         }
         for utterance in moved {
             self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
         }
-        if let (Some(from), Some(to)) = (from_label, into_label)
-            && !from.is_empty()
-            && from != to
-        {
-            cx.emit(MeetingEvent::SpeakerRenamed {
-                doc_id: doc_id.to_string(),
-                from,
-                to,
-            });
-        }
-        Some(
-            before
+        let choice = keep_out
+            .then(|| self.leave_out_speaker(doc_id, into.speaker_ref(), true, cx))
+            .flatten();
+        self.notes_follow_left_out(doc_id, cx);
+        Some(MergeUndo {
+            lines: before
                 .into_iter()
                 .map(|utterance| LogLine::Upsert { utterance })
                 .collect(),
-        )
+            choice,
+        })
+    }
+
+    /// Takes back a merge [`Self::merge_lines`] made.
+    pub fn undo_merge(&mut self, doc_id: &str, undo: MergeUndo, cx: &mut Context<Self>) {
+        for line in undo.lines {
+            self.edit_transcript(doc_id, line, cx);
+        }
+        if let Some(choice) = undo.choice {
+            self.undo_speaker_choice(doc_id, choice, cx);
+        }
+        self.notes_follow_left_out(doc_id, cx);
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
