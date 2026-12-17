@@ -403,7 +403,7 @@ impl AudioStream {
                             })?;
                             self.phase = Phase::Draining;
                         }
-                        Err(_) => {
+                        Err(Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => {
                             if self.cancellation.is_cancelled() {
                                 return Err(Failure {
                                     stage: "cancelled",
@@ -417,6 +417,24 @@ impl AudioStream {
                                 });
                             }
                             continue;
+                        }
+                        Err(error) => {
+                            if self.cancellation.is_cancelled() {
+                                return Err(Failure {
+                                    stage: "cancelled",
+                                    detail: "Audio decoding cancelled".into(),
+                                });
+                            }
+                            if let Some(io_error) = self.input.io_error() {
+                                return Err(Failure {
+                                    stage: "input-read",
+                                    detail: io_error.to_string(),
+                                });
+                            }
+                            return Err(Failure {
+                                stage: "read-packet",
+                                detail: error.to_string(),
+                            });
                         }
                     }
                 }

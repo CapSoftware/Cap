@@ -176,11 +176,13 @@ impl GifEncoderWrapper {
     ) -> Result<(), GifEncodingError> {
         let w = self.width as usize;
         let h = self.height as usize;
-        let expected_bytes_per_row = w * 4;
+        let expected_bytes_per_row = w.checked_mul(4).ok_or(GifEncodingError::InvalidFrameData)?;
+        let required_len = bytes_per_row
+            .checked_mul(h.saturating_sub(1))
+            .and_then(|rows| rows.checked_add(expected_bytes_per_row))
+            .ok_or(GifEncodingError::InvalidFrameData)?;
 
-        if bytes_per_row < expected_bytes_per_row
-            || frame_len < bytes_per_row * h.saturating_sub(1) + expected_bytes_per_row
-        {
+        if bytes_per_row < expected_bytes_per_row || frame_len < required_len {
             return Err(GifEncodingError::InvalidFrameData);
         }
 
@@ -534,5 +536,17 @@ mod tests {
             encode_via_wrapper(true, bytes_per_row),
             encode_via_wrapper(false, bytes_per_row)
         );
+    }
+
+    #[test]
+    fn validate_frame_rejects_overflowing_stride() {
+        let path =
+            std::env::temp_dir().join(format!("cap-enc-gif-overflow-{}.gif", std::process::id()));
+        let encoder = GifEncoderWrapper::new(&path, 16, 16, 10).unwrap();
+        assert!(matches!(
+            encoder.validate_frame(1024, usize::MAX),
+            Err(GifEncodingError::InvalidFrameData)
+        ));
+        let _ = std::fs::remove_file(&path);
     }
 }

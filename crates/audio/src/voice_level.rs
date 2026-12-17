@@ -2,13 +2,20 @@ use crate::{AudioSampleSource, VoiceEnhancer, cast_bytes_to_f32_slice, cast_f32_
 use ffmpeg::{ChannelLayout, filter, format, frame::Audio};
 
 pub const VOICE_PROFILE_SAMPLES: usize = 16 * 48_000;
-fn compressor(channels: u16) -> String {
-    let threshold = if channels == 1 {
-        0.125 * std::f32::consts::SQRT_2
+fn db_to_rational(db: f32) -> String {
+    let linear = 10f64.powf(f64::from(db) / 20.0);
+    let num = (linear * 1_000_000.0).round().max(1.0) as u64;
+    format!("{num}/1000000")
+}
+
+fn compressor(channels: u16) -> &'static str {
+    // Integer rationals avoid '.' decimal literals that FFmpeg's strtod rejects
+    // under comma-decimal LC_NUMERIC locales on Linux (#2359).
+    if channels == 1 {
+        "acompressor=threshold=1767767/10000000:ratio=2:attack=15:release=180:knee=2828/1000:makeup=1"
     } else {
-        0.125
-    };
-    format!("acompressor=threshold={threshold}:ratio=2:attack=15:release=180:knee=2.828:makeup=1")
+        "acompressor=threshold=125/1000:ratio=2:attack=15:release=180:knee=2828/1000:makeup=1"
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -83,7 +90,11 @@ impl VoiceProfile {
             return Ok(Self::default());
         }
         let gain_db = (-16.0 - level).clamp(-12.0, 24.0);
-        let filter = format!("volume={gain_db}dB,{}", compressor(channels));
+        let filter = format!(
+            "volume={},{}",
+            db_to_rational(gain_db),
+            compressor(channels)
+        );
         let compressed = measure(&samples, channels, &filter)?.unwrap_or(-16.0);
         Ok(Self {
             gain_db,
@@ -93,10 +104,10 @@ impl VoiceProfile {
 
     pub(crate) fn filter(self, channels: u16) -> String {
         format!(
-            "volume={}dB,{},volume={}dB,aresample=192000,alimiter=limit=0.841395:attack=5:release=80:level=false:latency=true,aresample=48000",
-            self.gain_db,
+            "volume={},{},volume={},aresample=192000,alimiter=limit=841395/1000000:attack=5:release=80:level=false:latency=true,aresample=48000",
+            db_to_rational(self.gain_db),
             compressor(channels),
-            self.makeup_db,
+            db_to_rational(self.makeup_db),
         )
     }
 }
@@ -128,6 +139,7 @@ pub(crate) struct VoiceFilter {
     graph: filter::Graph,
     channels: usize,
     position: i64,
+    input: Option<Audio>,
     output: Audio,
 }
 
@@ -158,22 +170,32 @@ impl VoiceFilter {
             graph,
             channels: usize::from(channels),
             position: 0,
+            input: None,
             output: Audio::empty(),
         })
     }
 
     fn push(&mut self, samples: &[f32]) -> Result<(), ffmpeg::Error> {
         let frames = samples.len() / self.channels;
-        let mut frame = Audio::new(
-            format::Sample::F32(format::sample::Type::Packed),
-            frames,
-            ChannelLayout::default(self.channels as i32),
-        );
-        frame.set_rate(48_000);
+        let reusable = self.input.as_mut().is_some_and(|frame| {
+            frame.samples() == frames
+                && unsafe { ffmpeg::ffi::av_frame_is_writable(frame.as_mut_ptr()) } != 0
+        });
+        let frame = if reusable {
+            self.input.as_mut().unwrap()
+        } else {
+            let mut fresh = Audio::new(
+                format::Sample::F32(format::sample::Type::Packed),
+                frames,
+                ChannelLayout::default(self.channels as i32),
+            );
+            fresh.set_rate(48_000);
+            self.input.insert(fresh)
+        };
         frame.set_pts(Some(self.position));
         frame.data_mut(0)[..samples.len() * 4]
             .copy_from_slice(unsafe { cast_f32_slice_to_bytes(samples) });
-        self.graph.get("in").unwrap().source().add(&frame)?;
+        self.graph.get("in").unwrap().source().add(frame)?;
         self.position += frames as i64;
         Ok(())
     }
@@ -212,5 +234,30 @@ impl VoiceFilter {
             let bytes = &frame.data(0)[..frame.samples() * channels * 4];
             output.extend(unsafe { cast_bytes_to_f32_slice(bytes) });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_filter_strings_avoid_decimal_points_and_build() {
+        for channels in [1u16, 2] {
+            let profile = VoiceProfile {
+                gain_db: 4.25,
+                makeup_db: -1.75,
+            };
+            let spec = profile.filter(channels);
+            assert!(
+                !spec.contains('.'),
+                "decimal literal in filter spec would break comma-decimal LC_NUMERIC: {spec}"
+            );
+            let mut filter = VoiceFilter::new(channels, &spec).unwrap();
+            let mut out = std::collections::VecDeque::new();
+            let chunk = vec![0.1f32; 480 * usize::from(channels)];
+            filter.process(&chunk, &mut out).unwrap();
+            filter.process(&chunk, &mut out).unwrap();
+        }
     }
 }
