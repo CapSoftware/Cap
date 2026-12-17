@@ -1187,8 +1187,52 @@ pub fn run_helper_if_requested() {
     std::process::exit(code);
 }
 
+/// Frames from capture waiting for the helper loop. When the loop falls
+/// behind (the recording stopped reading), the oldest go, so a stuck app
+/// cannot make a helper hold frames without end.
+const FRAME_QUEUE_DEPTH: usize = 4;
+
+struct FrameQueue<T> {
+    frames: Mutex<std::collections::VecDeque<T>>,
+    dropped: AtomicU64,
+}
+
+impl<T> FrameQueue<T> {
+    fn new() -> Self {
+        Self {
+            frames: Mutex::new(std::collections::VecDeque::with_capacity(FRAME_QUEUE_DEPTH)),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    /// Queues a frame, dropping the oldest when full. `true` when the queue
+    /// was empty, so the loop needs a wake-up.
+    fn push(&self, frame: T) -> bool {
+        let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+        let was_empty = frames.is_empty();
+        if frames.len() >= FRAME_QUEUE_DEPTH {
+            frames.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        frames.push_back(frame);
+        was_empty
+    }
+
+    fn pop(&self) -> Option<T> {
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+}
+
+/// How long a helper waits on a recording that stopped reading its socket
+/// before it gives up and exits.
+const HELPER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
 enum HelperEvent {
-    Frame(FFmpegVideoFrame),
+    /// Frames are waiting in the frame queue.
+    Frames,
     /// The standby's capture holds a frame (monotonic ns) without copying it.
     Held(u64),
     Control(PipelineMessage),
@@ -1210,6 +1254,9 @@ fn helper_main() -> anyhow::Result<()> {
             .context("read helper spec")?;
     // SAFETY: the recording passes the control socket as fd 3.
     let control = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
+    control
+        .set_write_timeout(Some(HELPER_SEND_TIMEOUT))
+        .context("set the control socket's send timeout")?;
     let video = spec.video.info()?;
     let (events_tx, events) = std::sync::mpsc::channel::<HelperEvent>();
     let stop = CancellationToken::new();
@@ -1364,14 +1411,16 @@ fn helper_main() -> anyhow::Result<()> {
                 let _ = events_tx.send(HelperEvent::CaptureDone(result));
             })?;
     }
+    let frames = Arc::new(FrameQueue::new());
     {
         let events_tx = events_tx.clone();
+        let frames = frames.clone();
         std::thread::Builder::new()
             .name("helper-frames".into())
             .spawn(move || {
                 futures::executor::block_on(async {
                     while let Some(frame) = video_rx.next().await {
-                        if events_tx.send(HelperEvent::Frame(frame)).is_err() {
+                        if frames.push(frame) && events_tx.send(HelperEvent::Frames).is_err() {
                             return;
                         }
                     }
@@ -1395,6 +1444,7 @@ fn helper_main() -> anyhow::Result<()> {
         slot_frames: slot_frames.clone(),
         hold,
         pace: pace.clone(),
+        frames: frames.clone(),
         current: None,
         kept: Ring::default(),
         active: false,
@@ -1414,10 +1464,11 @@ fn helper_main() -> anyhow::Result<()> {
     stop.cancel();
     if trace_promotions() {
         eprintln!(
-            "Cap capture helper {}: {} frames sent in place, {} dropped for want of a slot",
+            "Cap capture helper {}: {} frames sent in place, {} dropped for want of a slot, {} dropped from the frame queue",
             std::process::id(),
             helper.in_place,
-            helper.no_slot
+            helper.no_slot,
+            frames.dropped.load(Ordering::Relaxed)
         );
     }
     result
@@ -1432,6 +1483,8 @@ struct HelperLoop<'a> {
     hold: Option<Arc<screen_capture::HeldPipewireFrames>>,
     /// How often the standby's capture keeps a frame.
     pace: Arc<HelperPace>,
+    /// Frames from capture, waiting for this loop.
+    frames: Arc<FrameQueue<FFmpegVideoFrame>>,
     current: Option<u32>,
     kept: Ring<ffmpeg::frame::Video>,
     active: bool,
@@ -1479,7 +1532,11 @@ impl HelperLoop<'_> {
     ) -> anyhow::Result<()> {
         loop {
             match events.recv_timeout(Duration::from_millis(10)) {
-                Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
+                Ok(HelperEvent::Frames) => {
+                    while let Some(frame) = self.frames.pop() {
+                        self.frame(frame)?;
+                    }
+                }
                 Ok(HelperEvent::Held(timestamp_ns)) => self.held(timestamp_ns)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
@@ -2981,6 +3038,25 @@ mod tests {
         // The writer seals its rings.
         let writer = RingWriter::new(good).unwrap();
         assert!(RingView::open(writer.fd.try_clone().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn the_frame_queue_drops_its_oldest_frames() {
+        let queue = FrameQueue::<i32>::new();
+        assert!(queue.push(0));
+        for n in 1..10 {
+            assert!(!queue.push(n));
+        }
+        assert_eq!(
+            queue.dropped.load(Ordering::Relaxed),
+            10 - FRAME_QUEUE_DEPTH as u64
+        );
+        let kept: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
+        assert_eq!(
+            kept,
+            (10 - FRAME_QUEUE_DEPTH as i32..10).collect::<Vec<_>>()
+        );
+        assert!(queue.push(99), "empty again");
     }
 
     #[test]
