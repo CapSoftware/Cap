@@ -2084,6 +2084,17 @@ fn shared_stall(active_silent_for: Option<Duration>, standby_silent_for: Option<
     first.max(second) >= standby::HEARTBEAT_TIMEOUT && first.min(second) >= standby::SILENT_AFTER
 }
 
+/// When a shared stall ends, the helper that has not spoken yet gets this
+/// long to speak before it counts as frozen. Short, so a helper that really
+/// froze during the stall is still caught soon.
+const STALL_END_GRACE: Duration = Duration::from_millis(300);
+
+/// The arrival time that leaves a helper `STALL_END_GRACE` before its
+/// watchdog runs out.
+fn stall_end_arrival(now_ns: u64) -> u64 {
+    now_ns.saturating_sub((standby::HEARTBEAT_TIMEOUT - STALL_END_GRACE).as_nanos() as u64)
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -2667,10 +2678,18 @@ pub(crate) fn run(
                 );
                 stalled_together = None;
                 // Both waited on the same source. The one that has not spoken
-                // yet gets a fresh watchdog window instead of being lost now,
-                // and neither counts as stalled behind the other just yet.
+                // yet gets `STALL_END_GRACE` to speak instead of being lost
+                // now, and neither counts as stalled behind the other just
+                // yet. The window goes into the arrival time, which every
+                // tick copies into the watchdog.
+                let fresh = stall_end_arrival(mono_now_ns());
                 for helper in active.iter_mut().chain(standby.iter_mut()) {
-                    helper.dog.seen(now);
+                    let arrived = helper
+                        .link
+                        .arrived_ns
+                        .fetch_max(fresh, Ordering::AcqRel)
+                        .max(fresh);
+                    helper.dog.seen(ns_to_instant(arrived));
                 }
                 last_stall_switch = Some(now);
             }
@@ -2989,6 +3008,15 @@ mod tests {
         assert!(!shared_stall(talking, expired), "active still talking");
         assert!(!shared_stall(expired, None), "no standby to compare with");
         assert!(!shared_stall(quiet, quiet), "neither past its watchdog");
+    }
+
+    #[test]
+    fn a_shared_stall_end_leaves_a_short_grace() {
+        let now = Instant::now();
+        let mut dog = Watchdog::new(now);
+        dog.seen(ns_to_instant(stall_end_arrival(instant_to_ns(now))));
+        assert!(!dog.expired(now + STALL_END_GRACE - Duration::from_millis(5)));
+        assert!(dog.expired(now + STALL_END_GRACE + Duration::from_millis(5)));
     }
 
     #[test]
