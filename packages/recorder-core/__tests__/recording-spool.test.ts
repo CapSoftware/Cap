@@ -2,13 +2,13 @@ import {
 	deleteRecoveredRecordingSpool,
 	holdRecordingSpoolLock,
 	listHeldRecordingSpoolLocks,
-	markRecoveredRecordingSpool,
 	RecordingSpool,
 	type RecordingSpoolBackend,
 	RecordingSpoolBackpressureError,
 	type RecordingSpoolSessionRecord,
 	recordingSpoolLockName,
 	recoverOrphanedRecordingSpools,
+	updateRecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 import { describe, expect, it } from "vitest";
 
@@ -569,7 +569,11 @@ describe("RecordingSpool", () => {
 			createdAt: 1,
 			updatedAt: 1,
 		});
-		await markRecoveredRecordingSpool("recovered", "uploaded", backend);
+		await updateRecoveredRecordingSpool(
+			"recovered",
+			{ uploaded: true },
+			backend,
+		);
 		const sessions = await backend.listSessions();
 		expect(
 			sessions.find((session) => session.sessionId === "recovered")?.uploaded,

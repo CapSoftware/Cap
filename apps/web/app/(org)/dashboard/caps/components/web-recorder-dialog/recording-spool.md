@@ -24,8 +24,8 @@ A recovered session with a saved upload target is uploaded to its original video
 
 - Still uploading: the whole spool is uploaded to the same subpath in a new multipart upload with the saved length and dimensions, then the spool is deleted. The share link the user already has keeps working.
 - Already processing, processed or failed in processing: the server has the recording, so the spool is deleted without uploading.
-- No upload row: aborting a multipart upload deletes the row, and so does finishing processing. The spool is deleted only if it records a confirmed upload (Stop and recovery mark it before deleting); otherwise it is uploaded.
-- Video gone, a recording the browser cut short, a completion that was never confirmed and whose row is now gone, or the server rejects the upload: the recording stays on the device as a download.
+- No upload row: aborting a multipart upload deletes the row, and so does finishing processing. Before finalizing, Stop and recovery mark the spool as possibly completed, clear that mark only after a definite failure, and mark it uploaded once the server confirms. A missing row deletes a spool marked uploaded, keeps a spool marked possibly completed on the device, and uploads any other spool.
+- Video gone, a recording the browser cut short, or the server rejects the upload: the recording stays on the device as a download.
 - Server state unavailable, or the upload fails: the recording stays on the device as a download and the next scans try again, up to five times.
 
 Sessions without an upload target (from older versions) are offered as downloads. Recovery retains disk data until it is uploaded or explicitly dismissed.

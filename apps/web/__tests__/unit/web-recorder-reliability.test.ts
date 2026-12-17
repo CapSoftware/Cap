@@ -197,7 +197,7 @@ const makeSpool = () => {
 		setDurationMs: vi.fn(),
 		markPartial: vi.fn(async () => {}),
 		markUploaded: vi.fn(async () => {}),
-		markCompletionUncertain: vi.fn(async () => {}),
+		setCompletionUncertain: vi.fn(async () => {}),
 		releaseLock: vi.fn(),
 	};
 };
@@ -330,6 +330,10 @@ describe("web recording upload recovery", () => {
 				await stopping;
 			});
 			expect(recorder.phase).toBe("completed");
+			expect(spool.setCompletionUncertain).toHaveBeenCalledWith(true);
+			expect(
+				spool.setCompletionUncertain.mock.invocationCallOrder[0] ?? 0,
+			).toBeLessThan(mocks.finalize.mock.invocationCallOrder[0] ?? 0);
 			expect(spool.markUploaded).toHaveBeenCalledOnce();
 			expect(spool.dispose).toHaveBeenCalledOnce();
 			expect(spool.markUploaded.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
@@ -478,6 +482,7 @@ describe("web recording upload recovery", () => {
 		mocks.finalize.mockRejectedValueOnce(new Error("Network failed"));
 		await act(async () => recorder.stopRecording());
 		expect(recorder.phase).toBe("error");
+		expect(spool.setCompletionUncertain).toHaveBeenLastCalledWith(false);
 		expect(recorder.canRetryUpload).toBe(true);
 		expect(spool.dispose).not.toHaveBeenCalled();
 		expect(mocks.delete).not.toHaveBeenCalled();
@@ -616,7 +621,8 @@ describe("web recording upload recovery", () => {
 		);
 		await act(async () => recorder.stopRecording());
 		expect(recorder.phase).toBe("error");
-		expect(spool.markCompletionUncertain).toHaveBeenCalledOnce();
+		expect(spool.setCompletionUncertain).toHaveBeenCalledWith(true);
+		expect(spool.setCompletionUncertain).not.toHaveBeenCalledWith(false);
 		await act(async () => {
 			window.dispatchEvent(new Event("online"));
 		});

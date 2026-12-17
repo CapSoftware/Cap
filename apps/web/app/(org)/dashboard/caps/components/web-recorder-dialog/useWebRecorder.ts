@@ -1465,6 +1465,12 @@ export const useWebRecorder = ({
 				instantUploaderRef.current = uploader;
 			}
 
+			// A completion can land on the server even if this tab never hears
+			// back, so the spool records that possibility before finalizing.
+			// Recovery then never uploads over a recording the server may hold.
+			await recordingSpoolRef.current
+				?.setCompletionUncertain(true)
+				.catch(() => {});
 			await uploader.finalize({
 				finalBlob:
 					recording.blob?.size === recording.totalBytes ? recording.blob : null,
@@ -1499,10 +1505,11 @@ export const useWebRecorder = ({
 			if (generation !== setupGenerationRef.current) return;
 			recording.completionUncertain =
 				error instanceof MultipartCompletionUncertainError;
-			if (recording.completionUncertain) {
-				void recordingSpoolRef.current
-					?.markCompletionUncertain()
+			if (!recording.completionUncertain) {
+				await recordingSpoolRef.current
+					?.setCompletionUncertain(false)
 					.catch(() => {});
+				if (generation !== setupGenerationRef.current) return;
 			}
 			if (!recording.completionUncertain && instantUploaderRef.current) {
 				uploadCancellationRef.current = instantUploaderRef.current.cancel();

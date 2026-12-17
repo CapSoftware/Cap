@@ -8,8 +8,8 @@ import {
 	canUseRecordingSpoolLocks,
 	deleteRecoveredRecordingSpool,
 	holdRecordingSpoolLock,
-	markRecoveredRecordingSpool,
 	type RecoveredRecordingSpool,
+	updateRecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 
 export type RecoveredRecordingServerState =
@@ -120,6 +120,9 @@ export const uploadRecoveredRecording = async (
 				onProgress(Math.min(1, uploaded / spool.blob.size));
 			},
 		});
+		await updateRecoveredRecordingSpool(spool.sessionId, {
+			completionUncertain: true,
+		}).catch(() => {});
 		await uploader.finalize({
 			finalBlob: spool.blob,
 			durationSeconds: Math.max(1, Math.round((spool.durationMs ?? 0) / 1000)),
@@ -130,9 +133,9 @@ export const uploadRecoveredRecording = async (
 		});
 		uploader = null;
 		onProgress?.(1);
-		await markRecoveredRecordingSpool(spool.sessionId, "uploaded").catch(
-			() => {},
-		);
+		await updateRecoveredRecordingSpool(spool.sessionId, {
+			uploaded: true,
+		}).catch(() => {});
 		await deleteRecoveredRecordingSpool(spool.sessionId).catch((error) => {
 			console.error(
 				"Failed to delete a recovered recording after upload",
@@ -141,12 +144,10 @@ export const uploadRecoveredRecording = async (
 		});
 		return { status: "uploaded", shareUrl: target.shareUrl };
 	} catch (error) {
-		if (error instanceof MultipartCompletionUncertainError) {
-			await markRecoveredRecordingSpool(
-				spool.sessionId,
-				"completionUncertain",
-			).catch(() => {});
-		} else if (uploader) {
+		if (uploader && !(error instanceof MultipartCompletionUncertainError)) {
+			await updateRecoveredRecordingSpool(spool.sessionId, {
+				completionUncertain: false,
+			}).catch(() => {});
 			await uploader.cancel().catch(() => {});
 		}
 		if (isRejectedByServer(error)) return { status: "keep-local" };
