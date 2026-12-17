@@ -352,7 +352,7 @@ mod tests {
         let step = STALL_AFTER.as_nanos() as u64;
         let behind = (Some(step), Some(2 * step + 1));
         assert!(active_frozen(behind.0, behind.1, SILENT_AFTER));
-        assert!(!active_frozen(behind.0, behind.1, SILENT_AFTER - Duration::from_millis(1)));
+        assert!(!active_frozen(behind.0, behind.1, SILENT_AFTER.saturating_sub(Duration::from_millis(1))));
         assert!(!active_frozen(Some(step), Some(2 * step), Duration::from_secs(10)));
         assert!(!active_frozen(None, Some(10 * step), Duration::from_secs(10)));
     }
@@ -368,7 +368,7 @@ mod tests {
     fn watchdog_expires_after_silence() {
         let start = Instant::now();
         let mut dog = Watchdog::new(start);
-        assert!(!dog.expired(start + (HEARTBEAT_TIMEOUT - Duration::from_millis(1))));
+        assert!(!dog.expired(start + HEARTBEAT_TIMEOUT.saturating_sub(Duration::from_millis(1))));
         assert!(dog.expired(start + HEARTBEAT_TIMEOUT));
         assert_eq!(dog.silent_for(start + SILENT_AFTER), SILENT_AFTER);
         dog.seen(start + HEARTBEAT_TIMEOUT);

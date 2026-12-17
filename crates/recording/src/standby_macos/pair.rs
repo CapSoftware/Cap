@@ -426,7 +426,7 @@ fn receive_frames(shared: Arc<Shared>, link: Arc<Link>) {
             Ok(None) => continue,
             Err(error) => {
                 failures += 1;
-                if failures == 1 || failures % 100 == 0 {
+                if failures == 1 || failures.is_multiple_of(100) {
                     warn!(%error, pid = link.pid, "Capture helper frame receive failed");
                 }
                 std::thread::sleep(TICK);
@@ -529,12 +529,10 @@ fn supervise(
                         }
                     }
                     Some(HelperMessage::Failed(why)) => {
-                        if TERMINAL.iter().any(|t| why.starts_with(t)) {
-                            if !terminal {
-                                terminal = true;
-                                warn!(%why, "Capture helper lost its target");
-                                let _ = pair_tx.send(PairEvent::TargetLost(why.clone()));
-                            }
+                        if TERMINAL.iter().any(|t| why.starts_with(t)) && !terminal {
+                            terminal = true;
+                            warn!(%why, "Capture helper lost its target");
+                            let _ = pair_tx.send(PairEvent::TargetLost(why.clone()));
                         }
                         lost.push((id, format!("failed: {why}")));
                     }

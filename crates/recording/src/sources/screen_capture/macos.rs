@@ -1397,29 +1397,29 @@ impl output_pipeline::VideoSource for VideoSource {
                 "display"
             };
             ctx.tasks().spawn("capture-helper-events", async move {
-                loop {
-                    let event = select! {
-                        _ = events_cancel.cancelled() => break Ok(()),
-                        event = events.recv() => event,
-                    };
-                    match event {
-                        None => break Ok(()),
-                        Some(crate::standby_macos::PairEvent::TargetLost(why)) => {
-                            warn!(%why, "Protected capture: target lost; keeping what was recorded");
-                            output_pipeline::emit_health(
-                                &health_tx,
-                                output_pipeline::PipelineHealthEvent::CaptureTargetLost {
-                                    target: target.to_string(),
-                                },
-                            );
-                            stop_signal.mark_user_stopped();
-                            pipeline_cancel.cancel();
-                            break Ok(());
-                        }
-                        Some(crate::standby_macos::PairEvent::Failed(why)) => {
-                            error!(%why, "Protected capture failed");
-                            break Err(anyhow!("Screen capture failed: {why}"));
-                        }
+                // The first event decides: target lost ends the take the
+                // usual way, too many failures fail it.
+                let event = select! {
+                    _ = events_cancel.cancelled() => return Ok(()),
+                    event = events.recv() => event,
+                };
+                match event {
+                    None => Ok(()),
+                    Some(crate::standby_macos::PairEvent::TargetLost(why)) => {
+                        warn!(%why, "Protected capture: target lost; keeping what was recorded");
+                        output_pipeline::emit_health(
+                            &health_tx,
+                            output_pipeline::PipelineHealthEvent::CaptureTargetLost {
+                                target: target.to_string(),
+                            },
+                        );
+                        stop_signal.mark_user_stopped();
+                        pipeline_cancel.cancel();
+                        Ok(())
+                    }
+                    Some(crate::standby_macos::PairEvent::Failed(why)) => {
+                        error!(%why, "Protected capture failed");
+                        Err(anyhow!("Screen capture failed: {why}"))
                     }
                 }
             });
