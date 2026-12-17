@@ -67,6 +67,10 @@ const TARGET_LOST: &str = "target-lost: ";
 /// A helper whose capture device was removed (a GPU reset or driver update)
 /// or sits on another adapter than the pipeline's.
 const DEVICE_LOST: &str = "device-lost: ";
+/// First wait before a standby that could not find the target tries again;
+/// doubles on each failure up to `STANDBY_RETRY_MAX`.
+const STANDBY_RETRY: Duration = Duration::from_secs(1);
+const STANDBY_RETRY_MAX: Duration = Duration::from_secs(30);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -98,6 +102,10 @@ pub struct HelperConfig {
     pub slots: u32,
     pub adapter_luid: (u32, i32),
     pub display_id: DisplayId,
+    /// The display's GDI device name and physical size when the recording
+    /// started. A display change hands out new monitor handles, so a helper
+    /// started later finds the display by name when the handle is gone.
+    pub display_device: Option<(String, u32, u32)>,
     pub window_id: Option<WindowId>,
     pub width: u32,
     pub height: u32,
@@ -360,11 +368,50 @@ fn capture_item(
             .ok_or_else(|| anyhow!("{TARGET_LOST}window not found"))?
             .raw_handle()
             .try_as_capture_item()?,
-        None => Display::from_id(&config.display_id)
+        None => find_display(config)
             .ok_or_else(|| anyhow!("{TARGET_LOST}display not found"))?
             .raw_handle()
             .try_as_capture_item()?,
     })
+}
+
+/// GDI device name and physical size of a display.
+fn display_device(display: &Display) -> Option<(String, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let found = unsafe {
+        GetMonitorInfoW(
+            display.raw_handle().inner(),
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+    };
+    if !found.as_bool() {
+        return None;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(info.szDevice.len());
+    let rect = info.monitorInfo.rcMonitor;
+    Some((
+        String::from_utf16_lossy(&info.szDevice[..len]),
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+/// The recorded display: by its handle, or after a display change gave it a
+/// new one, the display with the same device name and size.
+fn find_display(config: &HelperConfig) -> Option<Display> {
+    if let Some(display) = Display::from_id(&config.display_id) {
+        return Some(display);
+    }
+    let wanted = config.display_device.as_ref()?;
+    Display::list()
+        .into_iter()
+        .find(|display| display_device(display).as_ref() == Some(wanted))
 }
 
 fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
@@ -743,6 +790,9 @@ struct Helpers {
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     max_in_flight: usize,
     stalls: usize,
+    /// When a standby that could not find the target tries again, and the
+    /// wait after that.
+    standby_retry: Option<(Instant, Duration)>,
     /// The helpers stopped after a device loss and the in-app capture took
     /// the recording back.
     taken_back: bool,
@@ -946,6 +996,40 @@ impl Helpers {
         }
     }
 
+    /// A standby that could not find the target leaves without a stand-in,
+    /// and tries again later. The active keeps recording meanwhile.
+    fn standby_target_lost(&mut self, id: usize, why: &str) {
+        let Some(index) = self.index(id) else {
+            return;
+        };
+        let helper = self.helpers.remove(index);
+        end_helper(helper);
+        let wait = self
+            .standby_retry
+            .map(|(_, wait)| (wait * 2).min(STANDBY_RETRY_MAX))
+            .unwrap_or(STANDBY_RETRY);
+        self.standby_retry = Some((Instant::now() + wait, wait));
+        warn!(
+            helper = id,
+            why,
+            retry_ms = wait.as_millis() as u64,
+            "Standby capture helper could not find the target"
+        );
+        self.log_roles();
+    }
+
+    fn retry_standby(&mut self) {
+        let Some((at, _)) = self.standby_retry else {
+            return;
+        };
+        if Instant::now() < at || self.role(Role::Standby).is_some() {
+            return;
+        }
+        if let Err(error) = self.spawn(Role::Standby) {
+            warn!(%error, "Could not start a new standby capture helper");
+        }
+    }
+
     fn lost_role(&mut self, id: usize, role: Role, why: &str, now: Instant) {
         match role {
             Role::Standby => {
@@ -1059,7 +1143,12 @@ impl Helpers {
                     Err(error) => self.lost(id, &format!("{error:#}")),
                 }
             }
-            HelperMessage::Ready => self.helpers[index].ready = true,
+            HelperMessage::Ready => {
+                self.helpers[index].ready = true;
+                if self.helpers[index].role == Role::Standby {
+                    self.standby_retry = None;
+                }
+            }
             HelperMessage::Heartbeat => {}
             HelperMessage::Latest { timestamp_ns } => {
                 self.helpers[index].latest_ns = Some(timestamp_ns);
@@ -1069,7 +1158,12 @@ impl Helpers {
                 timestamp_ns, slot, ..
             } => self.frame(index, timestamp_ns, slot),
             HelperMessage::Failed(reason) => {
-                if let Some(target) = reason.strip_prefix(TARGET_LOST) {
+                let active = self.helpers[index].role == Role::Active;
+                if let Some(target) = reason.strip_prefix(TARGET_LOST)
+                    && !active
+                {
+                    self.standby_target_lost(id, target);
+                } else if let Some(target) = reason.strip_prefix(TARGET_LOST) {
                     warn!(message = target, "Windows capture target lost");
                     output_pipeline::emit_health(
                         &self.health_tx,
@@ -1189,6 +1283,9 @@ impl Helpers {
         {
             self.take_back("pipeline capture device removed");
             return;
+        }
+        if self.started && !self.stopping {
+            self.retry_standby();
         }
         if let Some(standby) = self.role(Role::Standby) {
             self.check_stall(standby);
@@ -1413,6 +1510,9 @@ pub(crate) fn begin(
         name_prefix: String::new(),
         slots: SLOTS,
         adapter_luid: adapter_luid(&d3d_device)?,
+        display_device: Display::from_id(&display_id)
+            .as_ref()
+            .and_then(display_device),
         display_id,
         window_id,
         width: video_info.width,
@@ -1463,6 +1563,7 @@ pub(crate) fn begin(
         in_flight: Default::default(),
         max_in_flight: 0,
         stalls: 0,
+        standby_retry: None,
         taken_back: false,
     };
     let capture_at_stop = ctx.screen_capture_at_stop();
