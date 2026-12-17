@@ -355,6 +355,67 @@ impl WindowsFrameScaler {
     }
 }
 
+/// Frames from tightly packed BGRA pixels, for tests that drive the Windows
+/// writers without Windows Graphics Capture. Writers read them through
+/// `as_ffmpeg`, like scaled capture frames.
+#[doc(hidden)]
+pub struct FramesFromPixels {
+    device: ID3D11Device,
+}
+
+// SAFETY: the D3D11 device is free-threaded.
+unsafe impl Send for FramesFromPixels {}
+
+impl FramesFromPixels {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            device: crate::capture_pipeline::create_d3d_device()?,
+        })
+    }
+
+    pub fn frame(
+        &self,
+        pixel_data: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<ScreenFrame> {
+        anyhow::ensure!(
+            pixel_data.len() >= width as usize * height as usize * 4,
+            "not enough pixels"
+        );
+        let device = &self.device;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixel_data.as_ptr() as *const _,
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))? };
+        Ok(ScreenFrame::Scaled(ScaledScreenFrame {
+            texture: texture.ok_or_else(|| anyhow!("no texture"))?,
+            pixel_data,
+            width,
+            height,
+            pixel_format: scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+        }))
+    }
+}
+
 pub struct VideoFrame {
     pub frame: ScreenFrame,
     pub timestamp: Timestamp,

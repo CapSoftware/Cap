@@ -4,6 +4,12 @@ use std::io::{self, Read, Write};
 pub const MAGIC: u32 = 0x434D5850;
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const OUTPUT_READY: &str = "cap-muxer:output-ready";
+/// Set in cap-muxer's environment to have it report `HEARTBEAT` on stderr
+/// every `HEARTBEAT_EVERY_MS` while it has work, so a slow disk is not
+/// mistaken for a frozen writer.
+pub const HEARTBEAT_ENV: &str = "CAP_MUXER_HEARTBEAT";
+pub const HEARTBEAT: &str = "cap-muxer:alive";
+pub const HEARTBEAT_EVERY_MS: u64 = 25;
 
 pub const FRAME_KIND_INIT_VIDEO: u8 = 0x10;
 pub const FRAME_KIND_INIT_AUDIO: u8 = 0x11;

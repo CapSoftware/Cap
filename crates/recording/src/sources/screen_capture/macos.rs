@@ -286,7 +286,7 @@ fn get_pixel_buffer_pool_size() -> usize {
         .unwrap_or(20)
 }
 
-fn create_pixel_buffer_pool(
+pub(crate) fn create_pixel_buffer_pool(
     width: usize,
     height: usize,
     min_count: usize,
@@ -330,14 +330,14 @@ fn get_screen_buffer_size() -> usize {
 }
 
 /// Set in a capture helper process: its stream keeps ScreenCaptureKit's
-/// deepest queue, so a standby holding `standby::RING_DEPTH` frames still
-/// has buffers for new ones.
+/// deepest queue, so a standby holding `standby::RING_MIN` capture buffers
+/// (older kept frames are copies) still has buffers for new ones.
 static CAPTURE_HELPER_PROCESS: AtomicBool = AtomicBool::new(false);
 const HELPER_QUEUE_DEPTH: isize = 8;
 
 pub(crate) fn capture_queue_depth(fps: f32) -> isize {
     if CAPTURE_HELPER_PROCESS.load(atomic::Ordering::Relaxed) {
-        return HELPER_QUEUE_DEPTH.max(crate::standby::RING_DEPTH as isize + 2);
+        return HELPER_QUEUE_DEPTH.max(crate::standby::RING_MIN as isize + 2);
     }
     let max_depth = std::env::var("CAP_MAX_QUEUE_DEPTH")
         .ok()
@@ -983,6 +983,10 @@ pub(crate) struct HelperSpec {
 impl HelperSpec {
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    pub(crate) fn fps(&self) -> u32 {
+        self.fps
     }
 
     fn new(config: &ScreenCaptureConfig<CMSampleBufferCapture>) -> Self {

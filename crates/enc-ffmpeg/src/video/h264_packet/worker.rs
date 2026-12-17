@@ -194,7 +194,10 @@ impl Config {
         if self.software {
             builder = builder.with_encoder_priority_override(&["libx264"]);
         }
-        let mut encoder = builder.build_standalone().map_err(io::Error::other)?;
+        let mut encoder = builder
+            .build_standalone()
+            .map_err(io::Error::other)?
+            .reporting_drain_errors();
         // The parent supplies timestamps relative to the first frame of the whole take.
         encoder.first_pts = Some(0);
         Ok(encoder)

@@ -3336,6 +3336,17 @@ async fn spawn_studio_recording_actor(
             .0
             .capture_helpers
             .load(std::sync::atomic::Ordering::Relaxed);
+        segment_pipeline_factory.protected = segment_pipeline_factory.capture_helpers;
+    }
+    // Every segment of this take uses what was decided here, whatever
+    // changes later.
+    #[cfg(target_os = "macos")]
+    {
+        segment_pipeline_factory.protected = crate::standby_macos::protected();
+    }
+    #[cfg(windows)]
+    {
+        segment_pipeline_factory.protected = crate::standby_windows::requested();
     }
 
     #[cfg(target_os = "macos")]
@@ -4102,6 +4113,8 @@ struct SegmentPipelineFactory {
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
     #[cfg(target_os = "linux")]
     capture_helpers: bool,
+    /// Protected recording, decided once when the take starts.
+    protected: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -4148,6 +4161,7 @@ impl SegmentPipelineFactory {
             screen_frames: Default::default(),
             #[cfg(target_os = "linux")]
             capture_helpers: false,
+            protected: false,
         }
     }
 
@@ -4190,6 +4204,7 @@ impl SegmentPipelineFactory {
             self.keyboard_capture,
             self.fragmented,
             self.use_oop_muxer,
+            self.protected,
             self.max_fps,
             self.quality,
             self.video_encoder,
@@ -4235,6 +4250,7 @@ impl SegmentPipelineFactory {
                 self.keyboard_capture,
                 self.fragmented,
                 self.use_oop_muxer,
+                self.protected,
                 self.max_fps,
                 self.quality,
                 self.video_encoder,
@@ -4414,6 +4430,7 @@ async fn create_segment_pipeline(
     keyboard_capture: bool,
     fragmented: bool,
     use_oop_muxer: bool,
+    protected: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
     video_encoder: VideoEncoderChoice,
@@ -4615,8 +4632,6 @@ async fn create_segment_pipeline(
         // Protected recording: capture helpers, the encoder worker and the
         // separate writer for the screen, whatever the other settings say.
         #[cfg(target_os = "macos")]
-        let protected = crate::standby_macos::protected();
-        #[cfg(target_os = "macos")]
         let screen_config = screen_config.with_protected(protected);
         #[cfg(target_os = "macos")]
         let (screen_fragmented, screen_oop_muxer) =
@@ -4643,8 +4658,7 @@ async fn create_segment_pipeline(
         #[cfg(not(target_os = "linux"))]
         let (capture_source, system_audio) = screen_config.to_sources().await?;
         #[cfg(windows)]
-        let capture_source =
-            capture_source.with_capture_helpers(crate::standby_windows::requested());
+        let capture_source = capture_source.with_capture_helpers(protected);
         #[cfg(target_os = "linux")]
         {
             start_time = Timestamps::now();
@@ -4665,6 +4679,7 @@ async fn create_segment_pipeline(
             start_gate.clone(),
             screen_fragmented,
             screen_oop_muxer,
+            protected,
             shared_pause_state.clone(),
             output_size,
             quality,

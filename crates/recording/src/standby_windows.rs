@@ -57,10 +57,11 @@ use windows::{
 
 /// The role argument that starts a capture helper.
 pub const HELPER_ARG: &str = "--capture-helper";
-/// Shared textures per helper: the standby ring, which reaches the encoder
-/// in one burst at a promotion, plus room for the next frame while the
-/// encoder reads that burst. Measured: never more than the ring in flight.
-const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
+/// Shared textures per helper beyond its ring (`standby::ring_depth` for
+/// the take's frame rate): the ring reaches the encoder in one burst at a
+/// promotion, plus room for the next frame while the encoder reads that
+/// burst. Measured: never more than the ring in flight.
+const SPARE_SLOTS: u32 = 2;
 const KEY: u64 = 0;
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const TARGET_LOST: &str = "target-lost: ";
@@ -453,7 +454,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
 
     let state = Arc::new(Mutex::new(HelperState {
         slots,
-        ring: Ring::default(),
+        ring: Ring::with_depth(config.slots.saturating_sub(SPARE_SLOTS) as usize),
         active: false,
         ready: false,
         stopping: false,
@@ -1200,7 +1201,7 @@ impl Helpers {
         // With every shared texture of the active still held by the encoder
         // the active has nowhere to put a frame: that is backpressure, not a
         // frozen helper.
-        if self.in_flight.load(Ordering::Relaxed) + 1 >= SLOTS as usize {
+        if self.in_flight.load(Ordering::Relaxed) + 1 >= self.template.slots as usize {
             return;
         }
         if standby::active_frozen(self.gate.last(), helper.latest_ns, silent_for) {
@@ -1512,7 +1513,7 @@ pub(crate) fn begin(
     };
     let template = HelperConfig {
         name_prefix: String::new(),
-        slots: SLOTS,
+        slots: standby::ring_depth(video_info.fps()) as u32 + SPARE_SLOTS,
         adapter_luid: adapter_luid(&d3d_device)?,
         display_device: Display::from_id(&display_id)
             .as_ref()
