@@ -213,6 +213,7 @@ describe("web recording upload recovery", () => {
 	let micEnabled: boolean;
 	let recordingMode: RecordingMode;
 	let systemAudioEnabled: boolean;
+	let isProUser: boolean;
 	let rerender: () => Promise<void>;
 
 	beforeEach(async () => {
@@ -221,6 +222,7 @@ describe("web recording upload recovery", () => {
 		micEnabled = false;
 		recordingMode = "camera";
 		systemAudioEnabled = false;
+		isProUser = true;
 		mocks.mic.mockReset();
 		mocks.uploaders.length = 0;
 		Recorder.instances = [];
@@ -264,7 +266,7 @@ describe("web recording upload recovery", () => {
 				systemAudioEnabled,
 				recordingMode,
 				selectedCameraId: "camera",
-				isProUser: true,
+				isProUser,
 			});
 			return recorder.isMicrophoneUnavailable
 				? createElement(MicrophoneUnavailablePrompt, {
@@ -1075,5 +1077,17 @@ describe("web recording upload recovery", () => {
 		expect(mocks.navigate).toHaveBeenCalledOnce();
 		expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
 		expect(prompts).toEqual([false]);
+	});
+
+	it("keeps the dashboard open when the free plan limit stops the recording", async () => {
+		isProUser = false;
+		await rerender();
+		await start();
+		await act(async () => vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000));
+		expect(recorder.phase).toBe("completed");
+		expect(recorder.stoppedAtFreeLimit).toBe(true);
+		expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(mocks.navigate).not.toHaveBeenCalled();
+		expect(mocks.refresh).toHaveBeenCalled();
 	});
 });
