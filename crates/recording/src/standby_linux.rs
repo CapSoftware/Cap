@@ -322,6 +322,49 @@ impl RingHeader {
         HEADER_LEN + self.slots as usize * self.slot_size as usize
     }
 
+    /// Checks a header read from another process against the ring's size:
+    /// every slot inside the file, every plane inside its slot.
+    fn check(&self, file_len: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(self.magic == MAGIC, "capture ring has a bad header");
+        anyhow::ensure!(
+            self.slots as usize == SLOTS && (1..=MAX_PLANES).contains(&(self.planes as usize)),
+            "capture ring layout is not supported"
+        );
+        anyhow::ensure!(
+            self.width > 0 && self.height > 0,
+            "capture ring has no picture size"
+        );
+        let total = u64::from(self.slots)
+            .checked_mul(self.slot_size)
+            .and_then(|slots| slots.checked_add(HEADER_LEN as u64))
+            .filter(|total| usize::try_from(*total).is_ok())
+            .ok_or_else(|| anyhow!("capture ring size overflows"))?;
+        anyhow::ensure!(
+            total <= file_len,
+            "capture ring is smaller than its header says"
+        );
+        let usable = self
+            .slot_size
+            .checked_sub(SLOT_PADDING as u64)
+            .ok_or_else(|| anyhow!("capture ring slots are too small"))?;
+        for plane in 0..self.planes as usize {
+            let linesize = u64::try_from(self.linesize[plane])
+                .ok()
+                .filter(|linesize| *linesize > 0)
+                .ok_or_else(|| anyhow!("capture ring plane {plane} has no rows"))?;
+            let end = linesize
+                .checked_mul(u64::from(self.rows[plane]))
+                .and_then(|bytes| bytes.checked_add(self.offset[plane]))
+                .ok_or_else(|| anyhow!("capture ring plane {plane} overflows"))?;
+            anyhow::ensure!(
+                end <= usable,
+                "capture ring plane {plane} does not fit its slot"
+            );
+        }
+        self.pixel()?;
+        Ok(())
+    }
+
     fn slot_start(&self, index: usize) -> usize {
         HEADER_LEN + index * self.slot_size as usize
     }
@@ -361,7 +404,9 @@ impl RingWriter {
     fn new(header: RingHeader) -> anyhow::Result<Self> {
         let name = CString::new(format!("cap-capture-ring-{}", header.generation))?;
         // SAFETY: creating an anonymous memory file.
-        let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        let raw = unsafe {
+            libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        };
         if raw < 0 {
             return Err(io::Error::last_os_error()).context("memfd_create");
         }
@@ -371,6 +416,18 @@ impl RingWriter {
         // SAFETY: sizing our own memfd.
         if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
             return Err(io::Error::last_os_error()).context("size the capture ring");
+        }
+        // The recording maps it: its size never changes from here.
+        // SAFETY: sealing our own memfd.
+        if unsafe {
+            libc::fcntl(
+                fd.as_raw_fd(),
+                libc::F_ADD_SEALS,
+                libc::F_SEAL_SHRINK | libc::F_SEAL_GROW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error()).context("seal the capture ring");
         }
         let map = Mapping::new(fd.as_raw_fd(), len).context("map the capture ring")?;
         // SAFETY: the header fits in the first page of the new mapping.
@@ -544,25 +601,32 @@ struct RingView {
 }
 
 impl RingView {
+    /// Everything in the ring comes from the helper process: it is checked
+    /// before any of it is used, and a ring that fails a check is refused.
     fn open(fd: OwnedFd) -> anyhow::Result<Self> {
-        let first = Mapping::new(fd.as_raw_fd(), HEADER_LEN).context("map the ring header")?;
-        // SAFETY: the header page is mapped and at least as large as RingHeader.
-        let header = unsafe { std::ptr::read_unaligned(first.ptr.cast::<RingHeader>()) };
-        drop(first);
-        anyhow::ensure!(header.magic == MAGIC, "capture ring has a bad header");
-        anyhow::ensure!(
-            header.slots as usize == SLOTS && header.planes as usize <= MAX_PLANES,
-            "capture ring layout is not supported"
-        );
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: fstat on an fd we own.
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
             return Err(io::Error::last_os_error()).context("read the ring size");
         }
+        let file_len = u64::try_from(stat.st_size).unwrap_or(0);
         anyhow::ensure!(
-            stat.st_size as usize >= header.total_len(),
-            "capture ring is smaller than its header says"
+            file_len >= HEADER_LEN as u64,
+            "capture ring is smaller than its header"
         );
+        // A ring that could shrink under the mapping would fault on read.
+        // SAFETY: reading the seals of an fd we own.
+        let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
+        let needed = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        anyhow::ensure!(
+            seals >= 0 && seals & needed == needed,
+            "capture ring is not sealed"
+        );
+        let first = Mapping::new(fd.as_raw_fd(), HEADER_LEN).context("map the ring header")?;
+        // SAFETY: the header page is mapped and at least as large as RingHeader.
+        let header = unsafe { std::ptr::read_unaligned(first.ptr.cast::<RingHeader>()) };
+        drop(first);
+        header.check(file_len)?;
         let map = Mapping::new(fd.as_raw_fd(), header.total_len()).context("map the ring")?;
         let pixel = header.pixel()?;
         Ok(Self {
@@ -1767,6 +1831,9 @@ struct Helper {
     ready: bool,
     spawned: Instant,
     exited_at: Option<Instant>,
+    /// It sent something no well-behaved helper sends (a slot past its
+    /// ring): treated as lost.
+    broken: bool,
 }
 
 impl Helper {
@@ -2130,6 +2197,7 @@ impl Protected {
             ready: false,
             spawned: now,
             exited_at: None,
+            broken: false,
         };
         tracing::info!("Capture helper {} started, pid {}", id, helper.pid());
         Ok(helper)
@@ -2308,6 +2376,18 @@ pub(crate) fn run(
                             handover = true;
                         }
                         let (generation, index) = split_slot(slot);
+                        if helper
+                            .rings
+                            .get(&generation)
+                            .is_some_and(|view| index >= view.header.slots as usize)
+                        {
+                            tracing::warn!(
+                                "Capture helper {id} sent slot {index}, past its ring; treating it as lost"
+                            );
+                            link.release(slot);
+                            helper.broken = true;
+                            continue;
+                        }
                         let Some(view) = helper.rings.get(&generation) else {
                             link.release(slot);
                             continue;
@@ -2460,7 +2540,9 @@ pub(crate) fn run(
             if matches!(helper.child.try_wait(), Ok(Some(_))) {
                 helper.exited_at.get_or_insert(now);
             }
-            if helper
+            if helper.broken {
+                Some("broken")
+            } else if helper
                 .exited_at
                 .is_some_and(|at| now.duration_since(at) >= EXIT_GRACE)
             {
@@ -2819,6 +2901,84 @@ mod tests {
             &mut child,
             Instant::now() + Duration::from_secs(5)
         ));
+    }
+
+    fn sealed_ring_with(header: &RingHeader, len: usize, seal: bool) -> OwnedFd {
+        let name = CString::new("cap-test-ring").unwrap();
+        // SAFETY: test memfd.
+        let fd = unsafe {
+            OwnedFd::from_raw_fd(libc::memfd_create(
+                name.as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            ))
+        };
+        // SAFETY: sizing and filling the test memfd.
+        unsafe {
+            assert_eq!(libc::ftruncate(fd.as_raw_fd(), len as libc::off_t), 0);
+            if len >= HEADER_LEN {
+                let map = Mapping::new(fd.as_raw_fd(), HEADER_LEN).unwrap();
+                std::ptr::write_unaligned(map.ptr.cast::<RingHeader>(), *header);
+            }
+            if seal {
+                assert_eq!(
+                    libc::fcntl(
+                        fd.as_raw_fd(),
+                        libc::F_ADD_SEALS,
+                        libc::F_SEAL_SHRINK | libc::F_SEAL_GROW
+                    ),
+                    0
+                );
+            }
+        }
+        fd
+    }
+
+    #[test]
+    fn a_ring_from_the_helper_is_checked_before_use() {
+        ffmpeg::init().ok();
+        let frame = test_frame(ffmpeg::format::Pixel::BGRZ, 64, 32);
+        let good = RingHeader::for_frame(&frame, 1).unwrap();
+        let len = good.total_len();
+        assert!(RingView::open(sealed_ring_with(&good, len, true)).is_ok());
+        assert!(
+            RingView::open(sealed_ring_with(&good, len, false)).is_err(),
+            "unsealed"
+        );
+        assert!(
+            RingView::open(sealed_ring_with(&good, 0, true)).is_err(),
+            "empty file"
+        );
+        assert!(
+            RingView::open(sealed_ring_with(&good, len - 1, true)).is_err(),
+            "too short"
+        );
+        let mut bad = good;
+        bad.slots = 200;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "slot count"
+        );
+        let mut bad = good;
+        bad.slot_size = u64::MAX / 4;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "size overflow"
+        );
+        let mut bad = good;
+        bad.rows[0] = bad.rows[0] * 4;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "plane past its slot"
+        );
+        let mut bad = good;
+        bad.linesize[0] = -64;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "negative rows"
+        );
+        // The writer seals its rings.
+        let writer = RingWriter::new(good).unwrap();
+        assert!(RingView::open(writer.fd.try_clone().unwrap()).is_ok());
     }
 
     #[test]
