@@ -45,6 +45,16 @@ fn single_video_track(streams: impl Iterator<Item = ffmpeg::media::Type>) -> boo
         == 1
 }
 
+// Edit lists can hide negative pre-roll from AVAssetReader while FFmpeg still indexes it.
+fn validated_sample_times(times: Vec<f64>) -> Vec<f64> {
+    if times.iter().any(|&time| !time.is_finite() || time < 0.0)
+        || !times.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return Vec::new();
+    }
+    times
+}
+
 fn container_keyframes(
     stream: &avformat::stream::Stream,
     fps: f64,
@@ -74,10 +84,11 @@ fn container_keyframes(
     }
 
     let last_secs = *sample_times.last()?;
-    if stream.frames() != i64::from(count) || !sample_times.windows(2).all(|pair| pair[0] < pair[1])
-    {
-        sample_times.clear();
-    }
+    let sample_times = if stream.frames() == i64::from(count) {
+        validated_sample_times(sample_times)
+    } else {
+        Vec::new()
+    };
     let covers_stream =
         duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
     (covers_stream && !keyframes.is_empty()).then_some(ContainerIndex {
@@ -330,11 +341,13 @@ impl KeyframeIndex {
             .collect();
         Self {
             keyframes,
-            sample_times: script
-                .frames
-                .iter()
-                .map(|frame| script.secs(frame.pts))
-                .collect(),
+            sample_times: validated_sample_times(
+                script
+                    .frames
+                    .iter()
+                    .map(|frame| script.secs(frame.pts))
+                    .collect(),
+            ),
             time_base: ffmpeg::Rational::new(script.time_base.0, script.time_base.1),
             fps,
             duration_secs: script.duration_secs(),
@@ -821,6 +834,13 @@ mod tests {
         assert!(single_video_track([Audio, Video, Audio].into_iter()));
         assert!(!single_video_track([Video, Audio, Video].into_iter()));
         assert!(!single_video_track([Audio].into_iter()));
+    }
+
+    #[test]
+    fn hidden_preroll_invalidates_the_entire_sample_index() {
+        assert!(validated_sample_times(vec![-0.5, 0.0, 0.5]).is_empty());
+        assert!(validated_sample_times(vec![0.0, -0.5, 0.5]).is_empty());
+        assert_eq!(validated_sample_times(vec![-0.0, 0.5]), vec![0.0, 0.5]);
     }
 
     type Keyframes = Vec<(u32, f64)>;
