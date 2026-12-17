@@ -428,8 +428,20 @@ fn pack_tap2(axis: &AxisSamples) -> Vec<Tap2> {
 fn quantize_channel(value: f32) -> u8 {
     // Doubling is exact. Truncate to half steps before rounding up so the
     // float just below a tie cannot round across it as it can with x + 0.5.
-    let half_steps = (value * 2.0) as u32;
-    ((half_steps.min(2 * 255) + 1) >> 1) as u8
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        // Use a signed conversion so x86 can truncate four channels at once.
+        let nonnegative = value.max(0.0);
+        let scaled = nonnegative.min(255.0) * 2.0;
+        // SAFETY: max maps NaN to zero and min caps infinity, so scaled is in 0..=510.
+        let half_steps = unsafe { scaled.to_int_unchecked::<i32>() };
+        ((half_steps + 1) >> 1) as u8
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let half_steps = (value * 2.0) as u32;
+        ((half_steps.min(2 * 255) + 1) >> 1) as u8
+    }
 }
 
 fn copy_region(
@@ -1799,7 +1811,7 @@ mod tests {
     #[test]
     fn quantize_channel_matches_clamped_round() {
         let expected = |value: f32| value.clamp(0.0, 255.0).round() as u8;
-        let mut values = Vec::new();
+        let mut values = vec![f32::NAN];
         for n in 0..255 {
             let half = n as f32 + 0.5;
             values.extend([half.next_down(), half, half.next_up()]);
