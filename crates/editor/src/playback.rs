@@ -69,15 +69,36 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
             offsets.system_audio,
         )
     };
+    fn music_settings(
+        clip: &cap_project::AudioTrackSegment,
+    ) -> (&str, bool, f64, f64, f64, f32, f64, f64) {
+        (
+            &clip.path,
+            clip.enabled,
+            clip.start,
+            clip.end,
+            clip.trim_start,
+            clip.volume_db,
+            clip.fade_in,
+            clip.fade_out,
+        )
+    }
     match (&previous.timeline, &next.timeline) {
-        (Some(previous_timeline), Some(next_timeline)) => !previous_timeline
-            .segments
-            .iter()
-            .map(|segment| settings(previous, segment))
-            .eq(next_timeline
-                .segments
+        (Some(previous_timeline), Some(next_timeline)) => {
+            !previous_timeline
+                .audio_segments
                 .iter()
-                .map(|segment| settings(next, segment))),
+                .map(music_settings)
+                .eq(next_timeline.audio_segments.iter().map(music_settings))
+                || !previous_timeline
+                    .segments
+                    .iter()
+                    .map(|segment| settings(previous, segment))
+                    .eq(next_timeline
+                        .segments
+                        .iter()
+                        .map(|segment| settings(next, segment)))
+        }
         (None, None) => false,
         _ => true,
     }
@@ -104,6 +125,19 @@ impl BuiltAudio {
     fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
         self.project = Arc::new(project.clone());
         self.sounds_stale = false;
+    }
+
+    fn poll_music(
+        &mut self,
+        rebuild: &mut BackgroundRebuild<u64, crate::audio::MusicTracks>,
+        start: impl FnOnce(&u64, std_mpsc::Sender<crate::audio::MusicTracks>),
+    ) -> Option<crate::audio::MusicTracks> {
+        let tracks = rebuild.poll(start)?;
+        if rebuild.is_pending() {
+            return None;
+        }
+        self.sounds_stale = true;
+        Some(tracks)
     }
 
     fn changed_by(&mut self, next: &Arc<ProjectConfiguration>) -> bool {
@@ -1841,7 +1875,7 @@ impl Playback {
                     continue;
                 }
 
-                if let Some(music) = music_rebuild.poll(|_, done| {
+                if let Some(music) = built_audio.poll_music(&mut music_rebuild, |_, done| {
                     if let Some(editor) = editor.upgrade() {
                         let project = Arc::clone(&cached_project);
                         runtime.spawn(async move {
@@ -1849,10 +1883,8 @@ impl Playback {
                             let _ = done.send(tracks);
                         });
                     }
-                }) && !music_rebuild.is_pending()
-                {
+                }) {
                     self.music = music;
-                    built_audio.sounds_stale = true;
                 }
 
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
@@ -1875,11 +1907,7 @@ impl Playback {
                     );
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if audio_enabled
-                        && adopted.is_none()
-                        && audio_changed
-                        && !music_rebuild.is_pending()
-                    {
+                    if audio_enabled && adopted.is_none() && audio_changed {
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {
@@ -2979,6 +3007,56 @@ mod tests {
         });
         project.cursor.click_sounds = false;
         project
+    }
+
+    #[test]
+    fn audio_edits_apply_while_music_loads_and_refresh_once_more_when_ready() {
+        let mut project = silent_input_project();
+        let mut built = BuiltAudio {
+            project: Arc::new(project.clone()),
+            sounds_stale: false,
+        };
+        let mut rebuild = BackgroundRebuild::new();
+        rebuild.request(1);
+        let mut pending = None;
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, done| pending = Some(done))
+                .is_none()
+        );
+        project.audio.mute = true;
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].volume = Some(0.5);
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].end = 1.5;
+        let live = Arc::new(project);
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+
+        pending.unwrap().send(Default::default()).unwrap();
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, _| unreachable!())
+                .is_some()
+        );
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+    }
+
+    #[test]
+    fn music_mix_edits_refresh_audio_without_changing_decode_ranges() {
+        let mut before = silent_input_project();
+        before.timeline.as_mut().unwrap().audio_segments.push(
+            serde_json::from_value(serde_json::json!({"path":"music", "start":0, "end":1}))
+                .unwrap(),
+        );
+        let mut after = before.clone();
+        after.timeline.as_mut().unwrap().audio_segments[0].volume_db = -6.;
+        assert_eq!(
+            crate::music_track_ranges(&before),
+            crate::music_track_ranges(&after)
+        );
+        assert!(clip_audio_changed(&before, &after));
     }
 
     #[test]
