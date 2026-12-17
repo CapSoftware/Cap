@@ -34,6 +34,7 @@ const PRICING_FAQ = [
 	"Do you offer team plans?",
 	"What about SOC 2, ISO 27001, GDPR, and HIPAA compliance?",
 	"How does Cap AI work?",
+	"Does Cap have an AI note taker?",
 ];
 
 const faqItems = PRICING_FAQ.map((question) =>
