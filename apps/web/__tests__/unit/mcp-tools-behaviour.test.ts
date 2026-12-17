@@ -215,4 +215,31 @@ describe("hosted MCP tool behaviour", () => {
 		});
 		expect(limits.downloads).toBe(1);
 	});
+
+	it("shows the plan notice only for real plan errors", async () => {
+		const { mcpToolFailure } = await import("@/lib/mcp-tools");
+		const { McpAgentApiError } = await import("@/lib/mcp-agent-api");
+		const text = (status: number, code: string, message: string) =>
+			mcpToolFailure(new McpAgentApiError(status, code, message)).content[0]
+				?.text;
+		expect(text(403, "FORBIDDEN", "Cap Pro is required for analytics")).toMatch(
+			/not available on your current plan/,
+		);
+		expect(
+			text(403, "FORBIDDEN", "Importing from Loom requires Cap Pro"),
+		).toMatch(/not available on your current plan/);
+		expect(
+			text(
+				400,
+				"REQUEST_FAILED",
+				'Expected "admin" | "member", actual "Admin" in "billing:read" | "developer:read"',
+			),
+		).toBe("Cap could not complete this request");
+		expect(
+			text(409, "CONFLICT", "An upgrade of this space is in progress"),
+		).toBe("An upgrade of this space is in progress");
+		expect(text(404, "NOT_FOUND", "No pro folder here")).toBe(
+			"No pro folder here",
+		);
+	});
 });

@@ -1619,18 +1619,17 @@ export const mcpToolResult = (value: unknown) => {
 	};
 };
 
+const planRequired =
+	/\b(Cap Pro is required|requires Cap Pro|Upgrade to Cap Pro)\b/i;
+
 const planMessage = () =>
 	`This is not available on your current plan. See ${mcpIssuer()}/pricing`;
 
 export const mcpToolFailure = (error: unknown) => {
 	let message = "Cap could not complete this request";
-	if (error instanceof McpAgentApiError) {
-		if (
-			/\b(plan|pro|upgrade|subscription|billing|checkout)\b/i.test(
-				error.message,
-			)
-		)
-			message = planMessage();
+	// REQUEST_FAILED is not one of Cap's agent errors, so its text is not for users.
+	if (error instanceof McpAgentApiError && error.code !== "REQUEST_FAILED") {
+		if (planRequired.test(error.message)) message = planMessage();
 		else if (error.status < 500 || error.code === "TRY_AGAIN")
 			message = error.message;
 	}
