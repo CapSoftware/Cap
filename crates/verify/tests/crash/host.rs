@@ -38,10 +38,15 @@ struct Synthetic {
     recording: Option<std::thread::JoinHandle<Result<Run>>>,
     paused: bool,
     armed_at: Option<Instant>,
+    segment: u32,
 }
 
 impl Capture for Synthetic {
     fn arm(&mut self) {
+        // A host that takes over a paused take records on resume, not on Arm.
+        if self.paused {
+            return;
+        }
         self.armed_at = Some(Instant::now());
         let stop = self.stop.clone();
         let path = self.path.clone();
@@ -51,6 +56,7 @@ impl Capture for Synthetic {
             std::fs::write(self.path.join("armed"), b"").unwrap();
         }
         let initial = self.continuation.is_none();
+        let second = self.segment == 1;
         let kill_workers = matches!(scenario.as_str(), "rejoin" | "unreaped-rejoin");
         let seconds = if scenario == "silent-controller" {
             15.0
@@ -75,7 +81,7 @@ impl Capture for Synthetic {
                             signal(std::process::id(), "KILL").unwrap();
                         }
                     }
-                    if !initial && index == 88 && scenario == "host-twice" {
+                    if second && index == 88 && scenario == "host-twice" {
                         std::fs::write(events.join("second-kill"), b"").unwrap();
                         signal(std::process::id(), "KILL").unwrap();
                     }
@@ -157,7 +163,7 @@ impl Capture for Synthetic {
             .join()
             .map_err(|_| anyhow!("capture died"))??;
         if self.continuation.is_some() {
-            studio_host::recover_continued(&self.project, 2)?;
+            studio_host::recover_continued(&self.project, self.segment + 1)?;
         }
         std::fs::write(self.project.join("saved"), run.handed.len().to_string())?;
         Ok(None)
@@ -187,24 +193,32 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         return studio_host::serve(
             |take, resume| {
                 ensure!(take.project == path, "wrong host project");
-                let (output, continuation) = if let Some(position) = resume {
+                let (output, continuation, index) = if let Some(position) = resume {
+                    // host-twice continues twice; every other scenario at most once.
+                    let marker = if scenario == "host-twice" && path.join("replacing").exists() {
+                        "replacing-2"
+                    } else {
+                        "replacing"
+                    };
                     std::fs::OpenOptions::new()
                         .create_new(true)
                         .write(true)
-                        .open(path.join("replacing"))?;
+                        .open(path.join(marker))?;
                     ensure!(
                         matches!(
                             scenario,
-                            "host-kill" | "host-stop" | "host-pause" | "host-twice"
+                            "host-kill" | "host-stop" | "host-pause" | "host-twice" | "host-paused"
                         ),
                         "unexpected replacement host"
                     );
+                    ensure!(position.paused == (scenario == "host-paused"));
                     let restart = studio_host::Continuation::reserve(path, position.markers)?;
-                    ensure!(restart.next_segment(path)? == 1);
+                    let index = restart.next_segment(path)?;
+                    ensure!(index == 1 || (scenario == "host-twice" && index == 2));
                     if matches!(scenario, "host-stop" | "host-pause") {
                         until(|| path.join("abort").is_file())?;
                     }
-                    (segment(path, 1), Some(restart))
+                    (segment(path, index), Some(restart), index)
                 } else {
                     std::fs::OpenOptions::new()
                         .create_new(true)
@@ -212,9 +226,9 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                         .open(path.join("one-host"))?;
                     if scenario.starts_with("host-") {
                         prepare_project(path)?;
-                        (segment(path, 0), None)
+                        (segment(path, 0), None, 0)
                     } else {
-                        (take.project.clone(), None)
+                        (take.project.clone(), None, 0)
                     }
                 };
                 Ok(Synthetic {
@@ -223,9 +237,10 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                     continuation,
                     stop: Arc::default(),
                     markers: AtomicUsize::new(resume.map_or(0, |p| p.markers)),
-                    paused: false,
+                    paused: resume.is_some_and(|p| p.paused),
                     armed_at: None,
                     recording: None,
+                    segment: index,
                 })
             },
             || {
@@ -249,7 +264,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                     id: "1".parse().map_err(|_| anyhow!("display id"))?,
                 },
                 system_audio: false,
-                display_identity: (scenario.starts_with("host-")
+                identity: (scenario.starts_with("host-")
                     || scenario == "silent-controller")
                     .then_some([0, 1, 2, 3]),
                 excluded_windows: Vec::new(),
@@ -312,17 +327,39 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         until(|| segment(path, 1).join("never-armed").is_file())?;
         return Ok(());
     }
-    if matches!(scenario, "host-paused" | "host-clean" | "host-twice") {
+    if matches!(scenario, "host-paused" | "host-twice") {
         if scenario == "host-paused" {
             until(|| frames(&segment(path, 0)) >= 15)?;
             rt.block_on(controls.set_paused(true))?;
             ensure!(rt.block_on(controls.position())?.paused);
+            until(|| segment(path, 0).join("boundary").is_file())?;
+        } else {
+            until(|| segment(path, 1).join("second-kill").is_file())?;
+        }
+        let started = Instant::now();
+        let target = if scenario == "host-twice" { 2 } else { 1 };
+        while !segment(path, target).is_dir() || !rt.block_on(controls.position())?.continued {
+            ensure!(
+                started.elapsed() < Duration::from_secs(15),
+                "no replacement host"
+            );
+            std::thread::sleep(studio_host::HEARTBEAT);
         }
         if scenario == "host-twice" {
-            until(|| segment(path, 1).join("second-kill").is_file())?;
+            until(|| frames(&segment(path, 2)) >= 16)?;
         } else {
-            until(|| segment(path, 0).join("boundary").is_file())?;
+            ensure!(
+                rt.block_on(controls.position())?.paused,
+                "paused take resumed by itself"
+            );
         }
+        let (stopped, result) = rt.block_on(controls.finish(false));
+        result?;
+        ensure!(stopped);
+        return Ok(());
+    }
+    if scenario == "host-clean" {
+        until(|| segment(path, 0).join("boundary").is_file())?;
         std::thread::sleep(studio_host::HEARTBEAT);
         ensure!(
             rt.block_on(controls.position()).is_err(),
@@ -424,6 +461,18 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
             frames(&segment(&path, 0)) == 89,
             "original frame log changed"
         );
+        if scenario == "host-twice" {
+            ensure!(segment(&path, 1).join("second-kill").is_file());
+            ensure!(frames(&segment(&path, 1)) == 89);
+            ensure!(frames(&segment(&path, 2)) >= 16);
+            ensure!(!segment(&path, 3).exists(), "third replacement launched");
+            ensure!(path.join("saved").is_file(), "continued take not saved");
+            case.note("second host failure continued in a third segment and saved");
+            if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+                std::fs::remove_dir_all(path)?;
+            }
+            return Ok(());
+        }
         ensure!(!segment(&path, 2).exists(), "second replacement launched");
         ensure!(!path.join("saved").exists(), "reported a clean save");
         match scenario {
@@ -432,10 +481,10 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
                 ensure!(!segment(&path, 1).join("armed").exists());
                 case.note("interrupted replacement never armed");
             }
-            "host-twice" => {
-                ensure!(segment(&path, 1).join("second-kill").is_file());
-                ensure!(frames(&segment(&path, 1)) == 89);
-                case.note("second host failure ended the attempt");
+            "host-paused" => {
+                ensure!(segment(&path, 1).join("never-armed").is_file());
+                ensure!(!segment(&path, 1).join("boundary").exists());
+                case.note("paused take continued paused and stopped");
             }
             _ => {
                 ensure!(!path.join("replacing").exists());
