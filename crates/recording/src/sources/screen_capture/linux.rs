@@ -762,6 +762,9 @@ struct PipewireCaptureState {
     slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// A capture helper's held frames, while it is the standby.
     hold: Option<Arc<HeldPipewireFrames>>,
+    /// A KWin capture helper: what changed in each frame, so the helper
+    /// copies only the changed rows into its ring.
+    damage: Option<DamageJournal>,
 }
 
 impl PipewireCaptureState {
@@ -1771,6 +1774,10 @@ fn capture_pipewire_node(
         imported: Vec::new(),
         slots: input.slots.clone(),
         hold: input.hold.clone(),
+        damage: input
+            .slots
+            .as_ref()
+            .and_then(|_| DamageJournal::for_session()),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -1792,6 +1799,9 @@ fn capture_pipewire_node(
             }
         })
         .param_changed(|stream, state, id, param| {
+            if let Some(damage) = &mut state.damage {
+                damage.reset();
+            }
             match update_pipewire_format(state, id, param) {
                 Ok(PipewireFormatChange::DmaBuf) if state.memfd_only => {
                     state.set_fatal_error("Display capture switched to a shared GPU buffer");
@@ -1805,6 +1815,7 @@ fn capture_pipewire_node(
                         state.cursor.is_some(),
                         change == PipewireFormatChange::DmaBuf,
                         state.hold.is_some(),
+                        state.damage.is_some(),
                     ) {
                         state.set_fatal_error(error.to_string());
                     }
@@ -2005,8 +2016,12 @@ fn request_buffer_meta(
     cursor: bool,
     dmabuf: bool,
     hold: bool,
+    damage: bool,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
+    if damage {
+        params.extend(damage_meta_params()?);
+    }
     if crop {
         let meta = spa::pod::object!(
             spa::utils::SpaTypes::ObjectParamMeta,
@@ -2419,6 +2434,9 @@ fn process_pipewire_frame(
     {
         return hold_pipewire_frame(stream, state, &hold);
     }
+    if state.damage.is_some() {
+        return damaged_active_pipewire_frame(stream, state);
+    }
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
@@ -2594,6 +2612,15 @@ fn send_pipewire_frame(
     } else {
         frame_from_pipewire_data(data, state.format, crop_bounds, state.slots.as_deref())?
     };
+    finish_pipewire_frame(raw_frame, state, captured_at)
+}
+
+/// Sends a frame read from a PipeWire buffer (`None`: the buffer had none).
+fn finish_pipewire_frame(
+    raw_frame: Option<ffmpeg::frame::Video>,
+    state: &mut PipewireCaptureState,
+    captured_at: Instant,
+) -> anyhow::Result<Option<StallSendOutcome>> {
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
@@ -2632,6 +2659,11 @@ fn hold_pipewire_frame(
         stream.queue_raw_buffer(raw.as_ptr());
     };
     let mut buffer = RawPipewireBuffer(raw);
+    // Every buffer the stream hands over goes in the journal, read or not.
+    let seq = match &mut state.damage {
+        Some(damage) => damage.record(&buffer),
+        None => None,
+    };
     let admitted = admit_pipewire_buffer(&mut buffer, state);
     let Ok(Some((crop_bounds, captured_at))) = admitted else {
         give_back(raw);
@@ -2640,8 +2672,20 @@ fn hold_pipewire_frame(
     let data = &mut buffer.datas_mut()[0];
     // The first frame is read so the helper can set up its ring and report
     // ready; a tiled frame needs this thread's GPU importer.
-    if !hold.first_read() || hold.depth() == 0 || pipewire_frame_tiled(data, &state.format) {
-        let outcome = send_pipewire_frame(data, state, crop_bounds, captured_at);
+    let first = !hold.first_read();
+    if first || hold.depth() == 0 || pipewire_frame_tiled(data, &state.format) {
+        // A standby that cannot hold copies: only what changed, when the
+        // slot it gets still holds an older frame of this stream.
+        let outcome = match (first, seq) {
+            (false, Some(seq)) if !pipewire_frame_tiled(data, &state.format) => {
+                match damaged_pipewire_frame(data, state, crop_bounds, seq) {
+                    Ok(Some(raw_frame)) => finish_pipewire_frame(raw_frame, state, captured_at),
+                    Ok(None) => send_pipewire_frame(data, state, crop_bounds, captured_at),
+                    Err(error) => Err(error),
+                }
+            }
+            _ => send_pipewire_frame(data, state, crop_bounds, captured_at),
+        };
         give_back(raw);
         return outcome;
     }
@@ -2654,6 +2698,346 @@ fn hold_pipewire_frame(
         give_back(old);
     }
     Ok(None)
+}
+
+/// An active KWin capture helper's frame: read into a slot of its ring,
+/// copying only what changed when the slot holds an older frame.
+fn damaged_active_pipewire_frame(
+    stream: &pw::stream::Stream,
+    state: &mut PipewireCaptureState,
+) -> anyhow::Result<Option<StallSendOutcome>> {
+    // SAFETY: the buffer goes back to the stream before this returns.
+    let Some(raw) = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() }) else {
+        return Ok(None);
+    };
+    // SAFETY: `raw` came from this stream.
+    let give_back = |raw: std::ptr::NonNull<pw::sys::pw_buffer>| unsafe {
+        stream.queue_raw_buffer(raw.as_ptr());
+    };
+    let mut buffer = RawPipewireBuffer(raw);
+    let seq = match &mut state.damage {
+        Some(damage) => damage.record(&buffer),
+        None => None,
+    };
+    let admitted = admit_pipewire_buffer(&mut buffer, state);
+    let Ok(Some((crop_bounds, captured_at))) = admitted else {
+        give_back(raw);
+        return admitted.map(|_| None);
+    };
+    let data = &mut buffer.datas_mut()[0];
+    let outcome = match seq {
+        Some(seq) if !pipewire_frame_tiled(data, &state.format) => {
+            match damaged_pipewire_frame(data, state, crop_bounds, seq) {
+                Ok(Some(raw_frame)) => finish_pipewire_frame(raw_frame, state, captured_at),
+                Ok(None) => send_pipewire_frame(data, state, crop_bounds, captured_at),
+                Err(error) => Err(error),
+            }
+        }
+        _ => send_pipewire_frame(data, state, crop_bounds, captured_at),
+    };
+    give_back(raw);
+    outcome
+}
+
+/// A rectangle of a frame that changed, in buffer pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DamageRect {
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+}
+
+/// Frames of history the journal keeps: more than a standby's ring.
+const DAMAGE_JOURNAL_LEN: usize = 32;
+/// Rectangles per frame asked for; KWin sends up to 16.
+const DAMAGE_REGIONS: i32 = 16;
+
+/// KWin stamps every buffer with a sequence number (`SPA_META_Header`) and
+/// the region that changed since the buffer before it
+/// (`SPA_META_VideoDamage`), and renders each buffer whole. A slot that still
+/// holds an older frame of the stream becomes the new frame by copying only
+/// what changed since, as long as no buffer was missed in between.
+struct DamageJournal {
+    entries: std::collections::VecDeque<(u64, Vec<DamageRect>)>,
+}
+
+impl DamageJournal {
+    /// Only KWin's damage is known to describe each buffer against the one
+    /// before it, so only a KWin session keeps a journal.
+    fn for_session() -> Option<Self> {
+        std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|desktop| {
+                desktop
+                    .split(':')
+                    .any(|part| part.eq_ignore_ascii_case("KDE"))
+            })
+            .then(|| Self {
+                entries: Default::default(),
+            })
+    }
+
+    fn reset(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Notes a buffer's sequence number and damage; returns the sequence
+    /// number, or `None` (and forgets everything) when either is missing.
+    fn record(&mut self, buffer: &RawPipewireBuffer) -> Option<u64> {
+        let (Some(seq), Some(rects)) = buffer_damage(buffer) else {
+            self.entries.clear();
+            return None;
+        };
+        if self
+            .entries
+            .back()
+            .is_some_and(|(last, _)| seq != last.wrapping_add(1))
+        {
+            self.entries.clear();
+        }
+        self.entries.push_back((seq, rects));
+        while self.entries.len() > DAMAGE_JOURNAL_LEN {
+            self.entries.pop_front();
+        }
+        Some(seq)
+    }
+
+    /// What changed after the frame a slot holds (`held`: its sequence
+    /// number + 1) up to the newest buffer; `None` unless that frame and
+    /// every buffer since are in the journal.
+    fn since(&self, held: u64) -> Option<Vec<DamageRect>> {
+        let from = held.checked_sub(1)?;
+        let (first, _) = self.entries.front()?;
+        let (last, _) = self.entries.back()?;
+        if from < *first || from >= *last {
+            return None;
+        }
+        Some(
+            self.entries
+                .iter()
+                .filter(|(seq, _)| *seq > from)
+                .flat_map(|(_, rects)| rects.iter().copied())
+                .collect(),
+        )
+    }
+}
+
+/// A buffer's sequence number (unless marked corrupted) and damage
+/// rectangles (an empty list: nothing changed).
+fn buffer_damage(buffer: &RawPipewireBuffer) -> (Option<u64>, Option<Vec<DamageRect>>) {
+    let spa = buffer.spa();
+    if spa.is_null() {
+        return (None, None);
+    }
+    // SAFETY: the stream keeps the buffer and its metadata alive while this
+    // thread holds it; the regions lie inside the meta's own size.
+    unsafe {
+        let header = spa::sys::spa_buffer_find_meta_data(
+            spa,
+            spa::sys::SPA_META_Header,
+            std::mem::size_of::<spa::sys::spa_meta_header>(),
+        )
+        .cast::<spa::sys::spa_meta_header>();
+        let seq = header
+            .as_ref()
+            .filter(|header| header.flags & spa::sys::SPA_META_HEADER_FLAG_CORRUPTED == 0)
+            .map(|header| header.seq);
+        let meta = spa::sys::spa_buffer_find_meta(spa, spa::sys::SPA_META_VideoDamage);
+        let rects = meta
+            .as_ref()
+            .filter(|meta| !meta.data.is_null())
+            .map(|meta| {
+                let count = meta.size as usize / std::mem::size_of::<spa::sys::spa_meta_region>();
+                std::slice::from_raw_parts(meta.data.cast::<spa::sys::spa_meta_region>(), count)
+                    .iter()
+                    .map(|region| region.region)
+                    .take_while(|region| region.size.width > 0 && region.size.height > 0)
+                    .map(|region| DamageRect {
+                        x: i64::from(region.position.x),
+                        y: i64::from(region.position.y),
+                        width: i64::from(region.size.width),
+                        height: i64::from(region.size.height),
+                    })
+                    .collect()
+            });
+        (seq, rects)
+    }
+}
+
+/// The sequence number and damage metadata a KWin capture helper asks for.
+fn damage_meta_params() -> anyhow::Result<Vec<Vec<u8>>> {
+    let region = std::mem::size_of::<spa::sys::spa_meta_region>() as i32;
+    let damage = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoDamage)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: region * DAMAGE_REGIONS,
+                    min: region,
+                    max: region * DAMAGE_REGIONS,
+                },
+            ))),
+        )
+    );
+    let header = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Header)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_header>() as i32),
+        )
+    );
+    Ok(vec![
+        serialize_pod(damage, "PipeWire damage metadata parameter")?,
+        serialize_pod(header, "PipeWire header metadata parameter")?,
+    ])
+}
+
+/// A KWin helper's copy of a shared-memory frame into a slot of its ring: only
+/// the changed rows when the slot holds an older frame of the stream the
+/// journal reaches back to, else the whole frame. `Ok(None)`: this frame
+/// takes the ordinary path. `Ok(Some(None))`: no frame in the buffer.
+fn damaged_pipewire_frame(
+    data: &mut spa::buffer::Data,
+    state: &mut PipewireCaptureState,
+    crop_bounds: Option<CropBounds>,
+    seq: u64,
+) -> anyhow::Result<Option<Option<ffmpeg::frame::Video>>> {
+    let (Some(damage), Some(slots)) = (state.damage.as_ref(), state.slots.as_deref()) else {
+        return Ok(None);
+    };
+    if crop_bounds.is_some()
+        || data.type_() == spa::buffer::DataType::DmaBuf
+        || !data.flags().contains(spa::buffer::DataFlags::READABLE)
+        || data
+            .chunk()
+            .flags()
+            .contains(spa::buffer::ChunkFlags::CORRUPTED)
+        || data.chunk().stride() < 0
+    {
+        return Ok(None);
+    }
+    let Some((pixel_format, bytes_per_pixel)) = pipewire_pixel_format(state.format.format()) else {
+        return Ok(None);
+    };
+    let size = state.format.size();
+    let (width, height) = (size.width as usize, size.height as usize);
+    let row_bytes = width * bytes_per_pixel;
+    let source_stride = match data.chunk().stride() as usize {
+        0 => row_bytes,
+        stride => stride,
+    };
+    let offset = data.chunk().offset() as usize;
+    let chunk_size = data.chunk().size() as usize;
+    if width == 0 || height == 0 || source_stride < row_bytes {
+        return Ok(None);
+    }
+    let Some(source) = data.data() else {
+        return Ok(None);
+    };
+    let limit = if chunk_size > 0 {
+        offset.saturating_add(chunk_size).min(source.len())
+    } else {
+        source.len()
+    };
+    let frame_end = offset + (height - 1) * source_stride + row_bytes;
+    if frame_end > limit {
+        return Ok(None);
+    }
+    let Some(mut target) = slots.frame_in_ring(pixel_format, width as u32, height as u32) else {
+        return Ok(None);
+    };
+    let target_stride = target.linesize;
+    if target_stride < row_bytes {
+        return Ok(None);
+    }
+    let changed = damage.since(target.held);
+    let area: i64 = changed
+        .iter()
+        .flatten()
+        .map(|rect| rect.width * rect.height)
+        .sum();
+    let target_bytes = target.frame.data_mut(0);
+    match changed {
+        Some(rects) if area * 2 < (width * height) as i64 => {
+            for rect in rects {
+                let x0 = rect.x.clamp(0, width as i64) as usize;
+                let x1 = (rect.x + rect.width).clamp(0, width as i64) as usize;
+                let y0 = rect.y.clamp(0, height as i64) as usize;
+                let y1 = (rect.y + rect.height).clamp(0, height as i64) as usize;
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let (start, len) = (x0 * bytes_per_pixel, (x1 - x0) * bytes_per_pixel);
+                for y in y0..y1 {
+                    let from = offset + y * source_stride + start;
+                    let to = y * target_stride + start;
+                    target_bytes[to..to + len].copy_from_slice(&source[from..from + len]);
+                }
+            }
+        }
+        _ => {
+            // One copy for the whole frame when the rows line up: large
+            // copies use the cache-bypassing path rows of 8 KB do not.
+            if source_stride == target_stride {
+                let len = (height - 1) * source_stride + row_bytes;
+                target_bytes[..len].copy_from_slice(&source[offset..offset + len]);
+            } else {
+                for y in 0..height {
+                    let from = offset + y * source_stride;
+                    let to = y * target_stride;
+                    target_bytes[to..to + row_bytes]
+                        .copy_from_slice(&source[from..from + row_bytes]);
+                }
+            }
+        }
+    }
+    target.set_held(seq.wrapping_add(1));
+    Ok(Some(Some(target.frame)))
+}
+
+#[cfg(test)]
+mod damage_journal_tests {
+    use super::{DamageJournal, DamageRect};
+
+    fn rect(x: i64) -> DamageRect {
+        DamageRect {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        }
+    }
+
+    #[test]
+    fn reaches_back_only_over_unbroken_buffers() {
+        let mut journal = DamageJournal {
+            entries: Default::default(),
+        };
+        for seq in 10..15 {
+            journal.entries.push_back((seq, vec![rect(seq as i64)]));
+        }
+        // A slot holding buffer 12 (tag 13) needs what buffers 13 and 14 changed.
+        assert_eq!(journal.since(13), Some(vec![rect(13), rect(14)]));
+        assert_eq!(journal.since(11), Some((11..15).map(rect).collect()));
+        // Unknown, older than the journal, or the newest buffer itself.
+        assert_eq!(journal.since(0), None);
+        assert_eq!(journal.since(10), None);
+        assert_eq!(journal.since(15), None);
+        journal.reset();
+        assert_eq!(journal.since(13), None);
+    }
 }
 
 /// A region that starts outside its buffer would end the recording when read,

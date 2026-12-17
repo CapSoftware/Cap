@@ -355,6 +355,10 @@ struct RingWriter {
     map: Mapping,
     fd: OwnedFd,
     states: [AtomicU32; SLOTS],
+    /// What each slot holds, as the capture code tagged it (0: unknown).
+    /// Taking a slot clears its tag, so a tag is only ever set by the code
+    /// that wrote the slot's pixels.
+    contents: [AtomicU64; SLOTS],
 }
 
 impl RingWriter {
@@ -380,12 +384,14 @@ impl RingWriter {
             map,
             fd,
             states: std::array::from_fn(|_| AtomicU32::new(SLOT_FREE)),
+            contents: std::array::from_fn(|_| AtomicU64::new(0)),
         })
     }
 
-    /// Takes a free slot for filling: its index and the word that marks this
-    /// use of it.
-    fn acquire(&self) -> Option<(usize, u32)> {
+    /// Takes a free slot for filling: its index, the word that marks this
+    /// use of it, and the tag of what it held (cleared: the slot is about to
+    /// be written).
+    fn acquire(&self) -> Option<(usize, u32, u64)> {
         for (index, state) in self.states.iter().enumerate() {
             let word = state.load(Ordering::Acquire);
             if word & SLOT_STATE != SLOT_FREE {
@@ -396,7 +402,8 @@ impl RingWriter {
                 .compare_exchange(word, filling, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                return Some((index, filling));
+                let held = self.contents[index].swap(0, Ordering::AcqRel);
+                return Some((index, filling, held));
             }
         }
         None
@@ -804,6 +811,9 @@ pub(crate) struct RingTarget {
     /// Where the first plane starts in the ring's memfd.
     pub(crate) offset: u32,
     pub(crate) linesize: usize,
+    /// The tag of what the slot held before it was taken (0: unknown).
+    pub(crate) held: u64,
+    index: usize,
     ring: Arc<RingWriter>,
 }
 
@@ -811,6 +821,11 @@ impl RingTarget {
     /// The ring's memfd, to share.
     pub(crate) fn fd(&self) -> io::Result<OwnedFd> {
         self.ring.fd.try_clone()
+    }
+
+    /// Tags what the slot now holds, once its pixels are written.
+    pub(crate) fn set_held(&self, tag: u64) {
+        self.ring.contents[self.index].store(tag, Ordering::Release);
     }
 }
 
@@ -847,7 +862,7 @@ impl SlotFrames {
             return None;
         }
         let offset = u32::try_from(header.offset[0] as usize).ok()?;
-        let (index, filling) = ring.acquire()?;
+        let (index, filling, held) = ring.acquire()?;
         let frame = ring.wrap_for_filling(index, filling)?;
         Some(RingTarget {
             frame,
@@ -856,6 +871,8 @@ impl SlotFrames {
                 .ok()?
                 .checked_add(offset)?,
             linesize: header.linesize[0] as usize,
+            held,
+            index,
             ring: ring.clone(),
         })
     }
@@ -1486,7 +1503,7 @@ impl HelperLoop<'_> {
                 index
             }
             _ => {
-                let Some((index, _)) = ring.acquire() else {
+                let Some((index, _, _)) = ring.acquire() else {
                     self.no_slot += 1;
                     return Ok(());
                 };
@@ -2642,6 +2659,36 @@ mod tests {
             drop(wrapped);
             assert_eq!(link.held.load(Ordering::Acquire), 0);
         }
+    }
+
+    #[test]
+    fn taking_a_slot_clears_what_it_held() {
+        ffmpeg::init().ok();
+        let format = ffmpeg::format::Pixel::BGRZ;
+        let source = test_frame(format, 98, 54);
+        let ring = Arc::new(RingWriter::new(RingHeader::for_frame(&source, 1).unwrap()).unwrap());
+        let slots = SlotFrames::default();
+        slots.set_current(ring.clone());
+
+        let target = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(target.held, 0, "a new ring holds nothing known");
+        target.set_held(7);
+        let index = ring.slot_of(&target.frame).unwrap();
+        drop(target);
+
+        // The slot comes back with its tag, and taking it clears the tag.
+        let again = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(ring.slot_of(&again.frame), Some(index));
+        assert_eq!(again.held, 7);
+        drop(again);
+        let other = slots.frame(format, 98, 54).unwrap();
+        assert_eq!(ring.slot_of(&other), Some(index));
+        drop(other);
+        let last = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(
+            last.held, 0,
+            "a slot taken by other code holds nothing known"
+        );
     }
 
     #[test]
