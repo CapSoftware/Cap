@@ -857,6 +857,9 @@ impl SharedFrame {
         source: &ID3D11Texture2D,
         mutex: Option<&IDXGIKeyedMutex>,
     ) -> Result<ffmpeg::frame::Video, windows::core::Error> {
+        // After a GPU reset every frame still queued would wait out the keyed
+        // mutex below, so a long queue would hold Stop for many seconds.
+        unsafe { self.reader.device.GetDeviceRemovedReason() }?;
         let timeout = || windows::core::Error::from(windows::core::HRESULT(0x8000_000Au32 as i32));
         let mut guard = self
             .reader
