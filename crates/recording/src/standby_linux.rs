@@ -2154,7 +2154,10 @@ impl Protected {
             None
         };
         let spec = serde_json::to_string(&self.source.spec(&self.video))?;
-        let exe = std::env::current_exe().context("find the app binary")?;
+        // The app's own image, even after a package upgrade replaced the file
+        // on disk mid-take (current_exe() would then name a deleted or newer
+        // binary).
+        let exe = std::path::PathBuf::from("/proc/self/exe");
         let mut command = Command::new(exe);
         command
             .arg(HELPER_ARG)
