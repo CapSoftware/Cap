@@ -35,8 +35,15 @@ const MAX_MESSAGE: usize = 128 * 1024;
 /// after that it stops and keeps what was recorded.
 const CONTINUATIONS: usize = 3;
 const CONTINUATION_WINDOW: Duration = Duration::from_secs(60);
-const TOO_MANY_RESTARTS: &str =
-    "Cap's recorder stopped too many times, so the recording was stopped. Everything recorded is kept.";
+
+/// The take ended because its recording host died more often than the
+/// restart budget allows. Everything recorded is saved, so the app stops the
+/// take like a normal stop and shows this message.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Cap's recorder stopped too many times, so the recording was stopped. Everything recorded is kept."
+)]
+pub struct RestartsExhausted;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Take {
@@ -496,7 +503,7 @@ impl Connection {
                 "Studio host exited {CONTINUATIONS} times in {CONTINUATION_WINDOW:?}. Stopping the take"
             );
             return Ok(reply.map(|status| Status {
-                ended: Some(Err(TOO_MANY_RESTARTS.into())),
+                ended: Some(Err(RestartsExhausted.to_string())),
                 ..status
             }));
         }
@@ -599,7 +606,13 @@ impl Controller {
                 .recv_async()
                 .await
                 .unwrap_or_else(|_| Err("Recording connection closed".into()))
-                .map_err(PipelineDoneError::from_message)
+                .map_err(|message| {
+                    if message == RestartsExhausted.to_string() {
+                        PipelineDoneError::from_error(RestartsExhausted.into())
+                    } else {
+                        PipelineDoneError::from_message(message)
+                    }
+                })
         }
         .boxed()
         .shared();
