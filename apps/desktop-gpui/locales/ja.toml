@@ -209,7 +209,7 @@ seconds_3 = "3秒"
 seconds_5 = "5秒"
 
 [settings.general.recording.confirm_without_mic]
-description = "マイクが選択されていないとき、または選択したマイクが使用できないときに確認します。"
+description = "マイクの設定をまだ選んでいないとき、または選択したマイクが使用できないときに確認します。"
 label = "マイクなしで録画する前に確認"
 
 [settings.general.recording.studio_sound]
@@ -1324,6 +1324,7 @@ personal = "個人"
 cancel = "録画をキャンセル"
 paused_notice = "録画を一時停止しました。再開前にCapは非表示になります。"
 resume = "再開"
+saving = "保存しています... {percent}%"
 starting = "開始しています..."
 starts_in = "{remaining}秒後に録画を開始します"
 stop = "録画を停止"
@@ -1455,6 +1456,7 @@ paused = "一時停止"
 pausing = "休止中…"
 resuming = "再開中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "開始中"
 
 [controls.disconnected]
@@ -3377,6 +3379,7 @@ draw = "描画"
 add_shot = "ショットを追加"
 add_shot_with_look = "ショットを追加 · {look} · {seconds}秒"
 paused = "一時停止中"
+saving = "保存中… {percent}%"
 title = "タイムライン"
 
 [editor.timeline.empty]
@@ -4419,6 +4422,7 @@ replace = "置き換える"
 [documents.toast]
 moved_line = "{name} に移動しました"
 renamed = "{name} に名前を変更しました"
+merged = "{name} と統合しました"
 copied = "コピーしました"
 nothing_to_copy = "コピーするものはまだありません"
 exported = "書き出しました"

@@ -2637,23 +2637,26 @@ pub fn clip_min_recorded_duration(
         .max(neighbouring * 2. * segment.timescale)
 }
 
-/// `availableTimelineDuration` (`TL/ClipTrack.tsx:1163-1167`): how much of the
-/// recording is not already on the timeline, plus this clip's own share of it.
-fn clip_available_timeline_duration(
+fn clip_available_source_duration(
     timeline: &TimelineConfiguration,
     index: usize,
+    clip_display_durations: &[f64],
     recording_duration: f64,
 ) -> f64 {
-    let total: f64 = timeline
+    let used: f64 = timeline
         .segments
         .iter()
-        .map(|segment| segment.duration())
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, segment)| {
+            let media_end = clip_display_durations
+                .get(segment.recording_clip as usize)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            (segment.end.min(media_end) - segment.start).max(0.)
+        })
         .sum();
-    let own = timeline
-        .segments
-        .get(index)
-        .map_or(0., |segment| segment.duration());
-    recording_duration - (total - own)
+    (recording_duration - used).max(0.)
 }
 
 /// The clip start handle's clamp (`TL/ClipTrack.tsx:1186-1196`).
@@ -2674,7 +2677,8 @@ pub fn clip_trim_start(
         .get(segment.recording_clip as usize)
         .copied()
         .unwrap_or(f64::INFINITY);
-    let available = clip_available_timeline_duration(timeline, index, recording_duration);
+    let available =
+        clip_available_source_duration(timeline, index, clip_display_durations, recording_duration);
     let max_duration = max_segment.min(available);
     // A clip whose end already runs past its media (a late-audio clip moved
     // by `cap_project::migrate_late_audio_alignment`) holds its last frame
@@ -2704,7 +2708,7 @@ pub fn clip_trim_start(
     Some(
         new_start
             .max(previous_floor)
-            .max(recorded_end - max_duration)
+            .max((recorded_end - max_duration).min(segment.start))
             .min(ceiling),
     )
 }
@@ -2724,7 +2728,8 @@ pub fn clip_trim_end(
         .get(segment.recording_clip as usize)
         .copied()
         .unwrap_or(f64::INFINITY);
-    let available = clip_available_timeline_duration(timeline, index, recording_duration);
+    let available =
+        clip_available_source_duration(timeline, index, clip_display_durations, recording_duration);
 
     // Mirror of the start handle's floor: the next clip's start is only a
     // ceiling when that clip really is the right-hand half of a split,
@@ -2742,7 +2747,7 @@ pub fn clip_trim_end(
     let floor = (segment.start + min_recorded).min(segment.end);
     Some(
         new_end
-            .min(segment.end + available * segment.timescale)
+            .min((segment.start + available).max(segment.end))
             .min(next_ceiling)
             .max(floor),
     )
@@ -4350,7 +4355,7 @@ mod tests {
     // and can still open the clip back to the footage before its start.
     #[test]
     fn clip_trim_keeps_a_migrated_held_tail() {
-        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
             "segments": [
                 { "recordingSegment": 0, "start": 4.0, "end": 14.0, "timescale": 1.0 }
             ],
@@ -4373,6 +4378,12 @@ mod tests {
         assert_eq!(
             clip_trim_start(&timeline, 0, 2.5, spp, &displays, recording),
             Some(2.5)
+        );
+        timeline.segments[0].start =
+            clip_trim_start(&timeline, 0, 0.0, spp, &displays, recording).unwrap();
+        assert_eq!(
+            clip_trim_end(&timeline, 0, 13.9, spp, &displays, recording),
+            Some(13.9)
         );
     }
 
@@ -4414,6 +4425,64 @@ mod tests {
             clip_trim_end(timeline, 0, 0.02, 0.001, &displays, recording),
             Some(0.1)
         );
+    }
+
+    #[test]
+    fn clip_trim_is_independent_of_other_clips_playback_speeds() {
+        for timescale in [0.25, 0.5, 1.0, 2.0, 8.0] {
+            let project = config(serde_json::json!({
+                "timeline": {
+                    "segments": [
+                        { "recordingSegment": 0, "timescale": timescale, "start": 0.0, "end": 10.0 },
+                        { "recordingSegment": 0, "timescale": 1.0, "start": 10.0, "end": 20.0 }
+                    ],
+                    "zoomSegments": []
+                }
+            }));
+            let timeline = project.timeline.as_ref().unwrap();
+            assert_eq!(
+                (
+                    clip_trim_start(timeline, 1, 12.0, 0.05, &[20.0], 20.0),
+                    clip_trim_end(timeline, 1, 18.0, 0.05, &[20.0], 20.0),
+                ),
+                (Some(12.0), Some(18.0)),
+                "previous clip at {timescale}x"
+            );
+            assert_eq!(
+                (
+                    clip_trim_start(timeline, 1, 0.0, 0.05, &[20.0], 20.0),
+                    clip_trim_end(timeline, 1, 30.0, 0.05, &[20.0], 20.0),
+                ),
+                (Some(10.0), Some(20.0)),
+                "source bounds with previous clip at {timescale}x"
+            );
+        }
+    }
+
+    #[test]
+    fn clip_trim_caps_extensions_at_the_remaining_source_budget() {
+        for timescale in [0.25, 0.5, 1.0, 2.0, 8.0] {
+            let project = config(serde_json::json!({
+                "timeline": {
+                    "segments": [
+                        { "recordingSegment": 0, "timescale": timescale, "start": 5.0, "end": 10.0 },
+                        { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 13.0 }
+                    ],
+                    "zoomSegments": []
+                }
+            }));
+            let timeline = project.timeline.as_ref().unwrap();
+            assert_eq!(
+                clip_trim_start(timeline, 0, 0.0, 0.001, &[20.0], 20.0),
+                Some(3.0),
+                "start at {timescale}x"
+            );
+            assert_eq!(
+                clip_trim_end(timeline, 0, 20.0, 0.001, &[20.0], 20.0),
+                Some(12.0),
+                "end at {timescale}x"
+            );
+        }
     }
 
     /// Clips whose source ranges *overlap* their same-clip neighbours --

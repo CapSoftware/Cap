@@ -24,6 +24,7 @@ pub fn windows_caption_controls(
 
             div()
                 .id(id)
+                .debug_selector(|| id.to_string())
                 .group(id)
                 .when(enabled, |button| button.tab_index(0))
                 .role(gpui::Role::Button)

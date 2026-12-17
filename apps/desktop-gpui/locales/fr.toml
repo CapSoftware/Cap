@@ -209,7 +209,7 @@ seconds_3 = "3 secondes"
 seconds_5 = "5 secondes"
 
 [settings.general.recording.confirm_without_mic]
-description = "Demander une confirmation si aucun micro n'est sélectionné ou si le micro sélectionné est indisponible."
+description = "Demander une confirmation si vous n'avez pas encore fait de choix de micro ou si le micro sélectionné est indisponible."
 label = "Confirmer avant d'enregistrer sans micro"
 
 [settings.general.recording.studio_sound]
@@ -1324,6 +1324,7 @@ personal = "Personnel"
 cancel = "Annuler l'enregistrement"
 paused_notice = "Enregistrement en pause. Cap se masquera avant de reprendre."
 resume = "Reprendre"
+saving = "Sauvegarde... {percent} %"
 starting = "Démarrage..."
 starts_in = "L'enregistrement commence dans {remaining}"
 stop = "Arrêter l'enregistrement"
@@ -1455,6 +1456,7 @@ paused = "En pause"
 pausing = "Pause…"
 resuming = "Reprise…"
 saving = "Arrêt…"
+saving_percent = "{percent} %"
 starting = "Début"
 
 [controls.disconnected]
@@ -3377,6 +3379,7 @@ draw = "Tracé"
 add_shot = "Ajouter un plan"
 add_shot_with_look = "Ajouter un plan · {look} · {seconds} s"
 paused = "En pause"
+saving = "Sauvegarde… {percent} %"
 title = "Timeline"
 
 [editor.timeline.empty]
@@ -4419,6 +4422,7 @@ replace = "Remplacer"
 [documents.toast]
 moved_line = "Attribuée à {name}"
 renamed = "Renommé en {name}"
+merged = "Fusionné avec {name}"
 copied = "Copié"
 nothing_to_copy = "Rien à copier pour l'instant"
 exported = "Exporté"
