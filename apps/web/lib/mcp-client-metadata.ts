@@ -1,60 +1,22 @@
 import "server-only";
 
-import { type LookupAddress, lookup } from "node:dns";
-import { request } from "node:https";
-import { BlockList, isIP, type LookupFunction } from "node:net";
+import { isIP } from "node:net";
+import { readPublicHttpsText } from "./public-https";
+import { isRateLimited, RATE_LIMIT_IDS } from "./rate-limit";
+
+export { isPublicAddress } from "./public-https";
 
 const maxDocumentBytes = 5_120;
 const fetchTimeoutMs = 5_000;
 const successTtlMs = 10 * 60_000;
 const failureTtlMs = 60_000;
 const maxCacheEntries = 500;
+const maxDownloadsInFlight = 16;
 
 export type McpClientMetadata = {
 	clientId: string;
 	clientName: string;
 	redirectUris: string[];
-};
-
-const blocked = new BlockList();
-for (const [address, prefix] of [
-	["0.0.0.0", 8],
-	["10.0.0.0", 8],
-	["100.64.0.0", 10],
-	["127.0.0.0", 8],
-	["169.254.0.0", 16],
-	["172.16.0.0", 12],
-	["192.0.0.0", 24],
-	["192.0.2.0", 24],
-	["192.88.99.0", 24],
-	["192.168.0.0", 16],
-	["198.18.0.0", 15],
-	["198.51.100.0", 24],
-	["203.0.113.0", 24],
-	["224.0.0.0", 4],
-	["240.0.0.0", 4],
-] as const)
-	blocked.addSubnet(address, prefix, "ipv4");
-for (const [address, prefix] of [
-	["::", 128],
-	["::1", 128],
-	["64:ff9b::", 96],
-	["64:ff9b:1::", 48],
-	["100::", 64],
-	["2001::", 23],
-	["2001:db8::", 32],
-	["2002::", 16],
-	["fc00::", 7],
-	["fe80::", 10],
-	["ff00::", 8],
-] as const)
-	blocked.addSubnet(address, prefix, "ipv6");
-
-export const isPublicAddress = (address: string) => {
-	const family = isIP(address);
-	if (family === 4) return !blocked.check(address, "ipv4");
-	if (family === 6) return !blocked.check(address, "ipv6");
-	return false;
 };
 
 export const isMcpClientMetadataUrl = (value: string) => {
@@ -78,75 +40,6 @@ export const isMcpClientMetadataUrl = (value: string) => {
 		return false;
 	}
 };
-
-const publicOnlyLookup: LookupFunction = (hostname, options, callback) => {
-	lookup(hostname, { ...options, all: true }, (error, addresses) => {
-		if (error) return callback(error, "", 0);
-		const list = addresses as LookupAddress[];
-		if (
-			list.length === 0 ||
-			list.some((entry) => !isPublicAddress(entry.address))
-		)
-			return callback(
-				Object.assign(new Error("Address not allowed"), { code: "EACCES" }),
-				"",
-				0,
-			);
-		if (options.all) return callback(null, list as never, 0);
-		const [first] = list;
-		if (!first) return callback(new Error("No address"), "", 0);
-		callback(null, first.address, first.family);
-	});
-};
-
-const download = (url: URL) =>
-	new Promise<string | null>((resolve) => {
-		let settled = false;
-		const finish = (value: string | null) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			resolve(value);
-		};
-		const req = request(
-			url,
-			{
-				method: "GET",
-				lookup: publicOnlyLookup,
-				headers: {
-					Accept: "application/json",
-					"User-Agent": "Cap-MCP-Client-Metadata",
-				},
-			},
-			(response) => {
-				if (response.statusCode !== 200) {
-					response.resume();
-					req.destroy();
-					return finish(null);
-				}
-				const chunks: Buffer[] = [];
-				let size = 0;
-				response.on("data", (chunk: Buffer) => {
-					size += chunk.length;
-					if (size > maxDocumentBytes) {
-						req.destroy();
-						return finish(null);
-					}
-					chunks.push(chunk);
-				});
-				response.on("end", () =>
-					finish(Buffer.concat(chunks).toString("utf8")),
-				);
-				response.on("error", () => finish(null));
-			},
-		);
-		const timer = setTimeout(() => {
-			req.destroy();
-			finish(null);
-		}, fetchTimeoutMs);
-		req.on("error", () => finish(null));
-		req.end();
-	});
 
 const allowsPublicClient = (document: Record<string, unknown>) => {
 	const supported = document.token_endpoint_auth_methods_supported;
@@ -216,9 +109,16 @@ export const getMcpClientMetadata = (
 		const oldest = cache.keys().next().value;
 		if (oldest !== undefined) cache.delete(oldest);
 	}
-	const entry = {
+	const entry: {
+		expiresAt: number;
+		value: Promise<McpClientMetadata | null>;
+	} = {
 		expiresAt: now + successTtlMs,
-		value: download(new URL(clientId)).then((body) => {
+		value: download(clientId).then((body) => {
+			if (body === undefined) {
+				if (cache.get(clientId) === entry) cache.delete(clientId);
+				return null;
+			}
 			const metadata =
 				body === null
 					? null
@@ -229,4 +129,22 @@ export const getMcpClientMetadata = (
 	};
 	cache.set(clientId, entry);
 	return entry.value;
+};
+
+let downloadsInFlight = 0;
+
+const download = async (clientId: string) => {
+	if (downloadsInFlight >= maxDownloadsInFlight) return undefined;
+	downloadsInFlight += 1;
+	try {
+		if (await isRateLimited(RATE_LIMIT_IDS.MCP_CLIENT_METADATA))
+			return undefined;
+		return await readPublicHttpsText(clientId, {
+			timeoutMs: fetchTimeoutMs,
+			maxBytes: maxDocumentBytes,
+			accept: "application/json",
+		});
+	} finally {
+		downloadsInFlight -= 1;
+	}
 };
