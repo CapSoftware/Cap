@@ -58,13 +58,13 @@ const LINK =
 const QUOTE_PICKS = [
 	"Olivia",
 	"Roger Mattos",
+	"JoséPablo*",
 	"Steven Tey",
-	"Geet Khosla",
+	"diana",
+	"Rohan",
 	"Minimal Nerd",
-	"CJ",
-	"Greg_Ld",
-	"Bilal Budhani",
-	"Hrushi",
+	"Christopher Sybico",
+	"Rohith Gilla",
 ] as const;
 
 const STEP_ICONS = [Link2, CloudDownload, Share2] as const;
@@ -123,7 +123,9 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 					anchor="pricing"
 					className="w-full shadow-[0_0_0_1px_rgba(17,17,17,0.06),0_1px_2px_rgba(17,17,17,0.04),0_40px_80px_-40px_rgba(30,58,110,0.4)]"
 				/>
-				<MigratePromoBadge sourcePage={SOURCE_PAGE} />
+				<div className="hidden sm:block">
+					<MigratePromoBadge sourcePage={SOURCE_PAGE} />
+				</div>
 			</div>
 		</div>
 		<ImportBox signedIn={signedIn} />
@@ -264,7 +266,11 @@ export const LoomLandingPage = ({ signedIn }: { signedIn: boolean }) => (
 					</LoomImportLink>
 				</>
 			}
-			footer={<MigratePromoBadge sourcePage={SOURCE_PAGE} className="mt-6" />}
+			footer={
+				<div className="mt-6 hidden sm:block">
+					<MigratePromoBadge sourcePage={SOURCE_PAGE} />
+				</div>
+			}
 		/>
 	</LandingShell>
 );

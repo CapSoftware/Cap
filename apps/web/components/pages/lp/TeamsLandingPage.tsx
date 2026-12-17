@@ -60,15 +60,15 @@ const LINK =
 	"text-[#111111] underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]";
 
 const QUOTE_PICKS = [
-	"Olivia",
-	"CJ",
+	"Rohan",
 	"Steven Tey",
-	"Roger Mattos",
-	"Greg_Ld",
 	"Rohith Gilla",
-	"Hrushi",
+	"Olivia",
 	"Bilal Budhani",
-	"diana",
+	"Roger Mattos",
+	"Jay Ghiya",
+	"Christopher Sybico",
+	"Omar McAdam",
 ] as const;
 
 const Hero = () => (
@@ -128,7 +128,7 @@ const TeamFeatures = () => (
 				{
 					lead: "Viewers need no account.",
 					icon: <Eye />,
-					body: "Anyone with the link watches in the browser. Viewers never need a seat.",
+					body: "Anyone with the link watches in the browser, and viewers never need a seat.",
 				},
 				{
 					lead: "Timestamped comments.",

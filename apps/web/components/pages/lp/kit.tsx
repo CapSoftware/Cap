@@ -148,8 +148,8 @@ export const HeroActions = ({
 );
 
 const PROOF = [
-	{ icon: Users, label: "Trusted by 100,000+ users" },
-	{ icon: Github, label: "Open source, 26k+ GitHub stars" },
+	{ icon: Users, label: "100,000+ users" },
+	{ icon: Github, label: "26k+ GitHub stars" },
 	{ icon: ShieldCheck, label: "SOC 2 Type II, ISO 27001, HIPAA" },
 ] as const;
 
