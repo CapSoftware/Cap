@@ -14,7 +14,13 @@ use std::{
     },
 };
 
-static ACTIVE: Mutex<Vec<(PathBuf, Option<PathBuf>, Arc<Progress>)>> = Mutex::new(Vec::new());
+static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+
+struct Active {
+    project: PathBuf,
+    canonical: Option<PathBuf>,
+    progress: Arc<Progress>,
+}
 
 #[derive(Default)]
 struct Progress {
@@ -48,11 +54,14 @@ impl Finalizing {
         let progress = Arc::new(Progress::default());
         progress.passes.store(passes, Ordering::Relaxed);
         let canonical = project.canonicalize().ok();
-        ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).push((
-            project.to_path_buf(),
-            canonical,
-            progress.clone(),
-        ));
+        ACTIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Active {
+                project: project.to_path_buf(),
+                canonical,
+                progress: progress.clone(),
+            });
         Self {
             project: project.to_path_buf(),
             progress,
@@ -88,8 +97,8 @@ impl Finalizing {
 impl Drop for Finalizing {
     fn drop(&mut self) {
         let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = active.iter().rposition(|(project, _, progress)| {
-            project == &self.project && Arc::ptr_eq(progress, &self.progress)
+        if let Some(index) = active.iter().rposition(|entry| {
+            entry.project == self.project && Arc::ptr_eq(&entry.progress, &self.progress)
         }) {
             active.remove(index);
         }
@@ -117,8 +126,8 @@ fn find_active(matches: impl Fn(&Path, Option<&Path>) -> bool) -> (bool, Option<
     let found = active
         .iter()
         .rev()
-        .find(|(path, canonical, _)| matches(path, canonical.as_deref()))
-        .map(|(_, _, progress)| progress.clone());
+        .find(|entry| matches(&entry.project, entry.canonical.as_deref()))
+        .map(|entry| entry.progress.clone());
     (active.is_empty(), found)
 }
 
