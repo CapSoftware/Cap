@@ -1,0 +1,256 @@
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -7554,3 +7554,252 @@
+         assert_eq!(seen.take(), Some(first));
+     }
+ }
++
++/// Captures just a text field's paint operations, so ordinary windows and
++/// unmirrored glyphs pay no per-primitive cost for mirroring.
++pub struct MirroredText {
++    scene: Scene,
++    mode: Rc<Cell<TextRenderingMode>>,
++}
++
++impl Default for MirroredText {
++    fn default() -> Self {
++        Self {
++            scene: Scene::default(),
++            mode: Rc::new(Cell::new(TextRenderingMode::Grayscale)),
++        }
++    }
++}
++
++impl MirroredText {
++    /// Paint a field about its horizontal centre. Only draw text and its
++    /// selection, caret and decorations here. Cached child views need the
++    /// original scene's operation indices, so they must stay outside.
++    pub fn paint(&mut self, axis: Pixels, window: &mut Window, draw: impl FnOnce(&mut Window)) {
++        use crate::scene::{PaintOperation, Primitive};
++
++        let span = ScaledPixels((axis.0 * 2. * window.scale_factor()).round());
++        let reflect = |bounds: &mut Bounds<ScaledPixels>| {
++            bounds.origin.x = span - bounds.origin.x - bounds.size.width;
++        };
++
++        self.scene.clear();
++        mem::swap(&mut window.next_frame.scene, &mut self.scene);
++        mem::swap(&mut window.text_rendering_mode, &mut self.mode);
++        draw(window);
++        mem::swap(&mut window.text_rendering_mode, &mut self.mode);
++        mem::swap(&mut window.next_frame.scene, &mut self.scene);
++
++        let scene = &mut window.next_frame.scene;
++        for op in self.scene.paint_operations.drain(..) {
++            match op {
++                PaintOperation::StartLayer(mut bounds) => {
++                    reflect(&mut bounds);
++                    scene.push_layer(bounds);
++                }
++                PaintOperation::EndLayer => scene.pop_layer(),
++                PaintOperation::BackdropBlur(blur) => scene.insert_backdrop_blur(blur),
++                PaintOperation::Primitive(mut primitive) => {
++                    match &mut primitive {
++                        Primitive::Quad(quad) => {
++                            reflect(&mut quad.bounds);
++                            let radii = &mut quad.corner_radii;
++                            mem::swap(&mut radii.top_left, &mut radii.top_right);
++                            mem::swap(&mut radii.bottom_left, &mut radii.bottom_right);
++                            mem::swap(&mut quad.border_widths.left, &mut quad.border_widths.right);
++                        }
++                        Primitive::Underline(line) => reflect(&mut line.bounds),
++                        Primitive::PolychromeSprite(emoji) => reflect(&mut emoji.bounds),
++                        Primitive::MonochromeSprite(glyph) => {
++                            reflect(&mut glyph.bounds);
++                            // The bounds tree and the replay cache must see the final
++                            // position. Only flip the texture inside the moved box.
++                            glyph.transformation = TransformationMatrix {
++                                rotation_scale: [[-1., 0.], [0., 1.]],
++                                translation: [
++                                    glyph.bounds.origin.x.0 * 2. + glyph.bounds.size.width.0,
++                                    0.,
++                                ],
++                            };
++                        }
++                        _ => {}
++                    }
++                    scene.insert_primitive(primitive);
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod mirror_tests {
++    use crate::{
++        Bounds, Corners, Edges, Hsla, Pixels, ScaledPixels, StrikethroughStyle, Styled as _,
++        TestAppContext, UnderlineStyle, Window, canvas, fill, point, px, size,
++    };
++    use std::{cell::RefCell, rc::Rc};
++
++    type Painted = (Vec<crate::Quad>, Vec<crate::Underline>, f32);
++
++    fn paint(cx: &mut TestAppContext, axis: Option<Pixels>) -> Painted {
++        let painted: Rc<RefCell<Option<Painted>>> = Rc::default();
++        let out = painted.clone();
++        let cx = cx.add_empty_window();
++        cx.simulate_resize(size(px(400.), px(200.)));
++        cx.draw(
++            point(px(0.), px(0.)),
++            size(px(400.), px(200.)),
++            move |_, _| {
++                canvas(
++                    |_, _, _| (),
++                    move |_, _, window: &mut Window, _| {
++                        let draw = |window: &mut Window| {
++                            let mut quad = fill(
++                                Bounds::new(point(px(10.), px(20.)), size(px(30.), px(40.))),
++                                Hsla::red(),
++                            );
++                            quad.corner_radii = Corners {
++                                top_left: px(1.),
++                                top_right: px(2.),
++                                bottom_right: px(3.),
++                                bottom_left: px(4.),
++                            };
++                            quad.border_widths = Edges {
++                                top: px(0.),
++                                right: px(3.),
++                                bottom: px(0.),
++                                left: px(1.),
++                            };
++                            window.paint_quad(quad);
++                            window.paint_underline(
++                                point(px(50.), px(80.)),
++                                px(60.),
++                                &UnderlineStyle {
++                                    thickness: px(1.),
++                                    ..Default::default()
++                                },
++                            );
++                            window.paint_strikethrough(
++                                point(px(50.), px(90.)),
++                                px(60.),
++                                &StrikethroughStyle {
++                                    thickness: px(1.),
++                                    ..Default::default()
++                                },
++                            );
++                        };
++                        if let Some(axis) = axis {
++                            crate::MirroredText::default().paint(axis, window, draw);
++                        } else {
++                            draw(window);
++                        }
++                        let scene = &window.next_frame.scene;
++                        *out.borrow_mut() = Some((
++                            scene.quads.clone(),
++                            scene.underlines.clone(),
++                            window.scale_factor(),
++                        ));
++                    },
++                )
++                .size_full()
++            },
++        );
++        painted.take().expect("the canvas painted")
++    }
++
++    #[crate::test]
++    fn mirror_reflects_quads_and_decorations_about_the_axis(cx: &mut TestAppContext) {
++        let (plain_quads, plain_lines, scale) = paint(cx, None);
++        let (quads, lines, _) = paint(cx, Some(px(100.)));
++        let s = |value: f32| ScaledPixels(value * scale);
++
++        let quad = &plain_quads[0];
++        assert_eq!(quad.bounds.origin.x, s(10.));
++        assert_eq!(quad.corner_radii.top_left, s(1.));
++
++        let quad = &quads[0];
++        assert_eq!(quad.bounds.origin.x, s(200. - 10. - 30.));
++        assert_eq!(quad.bounds.origin.y, s(20.));
++        assert_eq!(quad.bounds.size.width, s(30.));
++        assert_eq!(quad.corner_radii.top_left, s(2.));
++        assert_eq!(quad.corner_radii.top_right, s(1.));
++        assert_eq!(quad.corner_radii.bottom_left, s(3.));
++        assert_eq!(quad.corner_radii.bottom_right, s(4.));
++        assert_eq!(quad.border_widths.left.0.round(), s(3.).0.round());
++        assert_eq!(quad.border_widths.right.0.round(), s(1.).0.round());
++
++        assert_eq!(plain_lines.len(), 2);
++        for (plain, mirrored) in plain_lines.iter().zip(&lines) {
++            assert_eq!(plain.bounds.origin.x, s(50.));
++            assert_eq!(mirrored.bounds.origin.x, s(200. - 50. - 60.));
++            assert_eq!(mirrored.bounds.size, plain.bounds.size);
++        }
++    }
++
++    #[crate::test]
++    fn mirror_replays_the_flipped_glyph_and_leaves_other_paint_alone(cx: &mut TestAppContext) {
++        use crate::{
++            AtlasTile, DevicePixels, MirroredText, MonochromeSprite, Scene, TextRenderingMode,
++            TransformationMatrix,
++        };
++        let cx = cx.add_empty_window();
++        cx.simulate_resize(size(px(400.), px(200.)));
++        cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, _| {
++            canvas(
++                |_, _, _| (),
++                |_, _, window: &mut Window, _| {
++                    let previous = window.text_rendering_mode.clone();
++                    let mut mirror = MirroredText::default();
++                    let glyph = MonochromeSprite {
++                        order: 0,
++                        pad: 0,
++                        bounds: Bounds::new(
++                            point(ScaledPixels(10.), ScaledPixels(20.)),
++                            size(ScaledPixels(8.), ScaledPixels(12.)),
++                        ),
++                        content_mask: window.snapped_content_mask(),
++                        tile: AtlasTile::for_stream(0, size(DevicePixels(8), DevicePixels(12))),
++                        color: Hsla::red(),
++                        transformation: TransformationMatrix::unit(),
++                    };
++                    let start = window.next_frame.scene.len();
++                    window.next_frame.scene.insert_primitive(glyph);
++                    let span = (200. * window.scale_factor()).round();
++                    mirror.paint(px(100.), window, |window| {
++                        assert_eq!(
++                            window.text_rendering_mode.get(),
++                            TextRenderingMode::Grayscale
++                        );
++                        window.paint_layer(
++                            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(60.))),
++                            |window| {
++                                window.next_frame.scene.insert_primitive(glyph);
++                            },
++                        );
++                    });
++                    assert!(Rc::ptr_eq(&previous, &window.text_rendering_mode));
++                    mirror.paint(px(100.), window, |_| {});
++                    window.next_frame.scene.insert_primitive(glyph);
++                    let scene = &window.next_frame.scene;
++                    let mut replay = Scene::default();
++                    replay.replay(start..scene.len(), scene);
++                    let sprites = &replay.monochrome_sprites;
++                    assert_eq!(sprites.len(), 3);
++                    assert_eq!(sprites[0].transformation, TransformationMatrix::unit());
++                    assert_eq!(sprites[2].transformation, TransformationMatrix::unit());
++                    let flipped = &sprites[1];
++                    assert_eq!(flipped.bounds.origin.x.0, span - 18.);
++                    assert_eq!(
++                        flipped.transformation.apply(point(px(span - 18.), px(20.))),
++                        point(px(span - 10.), px(20.))
++                    );
++                    assert_eq!(
++                        flipped.transformation.apply(point(px(span - 10.), px(32.))),
++                        point(px(span - 18.), px(32.))
++                    );
++                },
++            )
++            .size_full()
++        });
++    }
++}

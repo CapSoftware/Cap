@@ -76,6 +76,7 @@ const FORMATTED: &[&str] = &[
     "editor.tabs.keyboard.load_failed",
     "editor.tabs.sync.clip",
     "editor.timeline.add_shot_with_look",
+    "editor.timeline.saving",
     "editor.timeline.segment.numbered_clip",
     "editor.window.audio_import.copy_failed",
     "editor.window.audio_import.directory_failed",
@@ -1946,6 +1947,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     for key in FORMATTED {
         assert!(KEYS.contains(key), "{key}");
     }
+    assert_eq!(tr::editor::timeline::saving(7), "Saving… 7%");
     assert_eq!(
         tr::editor::window::frame_image::capture_name("Demo", "1:05"),
         "Demo (1:05)"

@@ -252,6 +252,14 @@ impl TeleprompterWindow {
         Self::with_theme(theme, window, cx)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_task = None;
+        self.save.borrow_mut().flush();
+        cx.defer(crate::app_windows::teleprompter_closed);
+        window.remove_window();
+    }
+
     fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = TeleprompterState::load();
         let save = Rc::new(RefCell::new(PendingSave {
@@ -615,8 +623,10 @@ fn stepped(fraction: f32, minimum: f32, maximum: f32, step: f32) -> f32 {
 impl Render for TeleprompterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
+        let mirrored = self.state.mirror;
         self.script_input.update(cx, |input, _| {
-            input.set_placeholder(tr::dialog::teleprompter::placeholder())
+            input.set_placeholder(tr::dialog::teleprompter::placeholder());
+            input.set_mirrored(mirrored);
         });
         let theme = self.theme;
 
@@ -642,7 +652,7 @@ impl Render for TeleprompterWindow {
             .text_color(Hsla::from(theme.gray_12))
             .child(self.render_header(window))
             .child(self.render_body(window, cx))
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             // `z-30` on the popover, over a footer that makes no stacking
             // context of its own -- so it paints last.
             .children(self.render_settings_popover(cx))
@@ -685,6 +695,7 @@ impl TeleprompterWindow {
             ("icons/eye-off.svg", tr::dialog::teleprompter::hidden())
         };
 
+        let client_caption = ui::needs_client_caption_controls(_window);
         let header = div()
             .flex()
             .flex_row()
@@ -700,7 +711,7 @@ impl TeleprompterWindow {
                 div()
                     .ml_auto()
                     .mr(px(12.))
-                    .when(cfg!(target_os = "windows"), |note| {
+                    .when(client_caption, |note| {
                         note.flex_1()
                             .min_w_0()
                             .ml(px(12.))
@@ -728,16 +739,22 @@ impl TeleprompterWindow {
                     }),
             );
 
-        #[cfg(target_os = "windows")]
         let header = header
-            .window_control_area(gpui::WindowControlArea::Drag)
-            .child(ui::windows_caption_controls(
-                theme,
-                _window.is_window_active(),
-                _window.is_maximized(),
-                true,
-                true,
-            ));
+            .when(cfg!(target_os = "windows"), |header| {
+                header.window_control_area(gpui::WindowControlArea::Drag)
+            })
+            .when(cfg!(target_os = "linux") && client_caption, |header| {
+                ui::attach_client_titlebar_drag(header, true)
+            })
+            .when(client_caption, |header| {
+                header.child(ui::windows_caption_controls(
+                    theme,
+                    _window.is_window_active(),
+                    _window.is_maximized(),
+                    true,
+                    true,
+                ))
+            });
 
         header
     }
@@ -856,7 +873,7 @@ impl TeleprompterWindow {
     }
 
     /// `flex h-11 shrink-0 items-center px-3 pb-2`.
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let playing = self.playback_state.requested;
         let enabled = self.has_script();
@@ -907,13 +924,15 @@ impl TeleprompterWindow {
                 //  border border-gray-12/6 bg-gray-12/5 px-2`.
                 self.pill()
                     .ml(px(6.))
-                    .child(
-                        svg()
-                            .path("icons/gauge.svg")
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(Hsla::from(theme.gray_9)),
-                    )
+                    .when(window.viewport_size().width >= px(460.), |pill| {
+                        pill.child(
+                            svg()
+                                .path("icons/gauge.svg")
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .text_color(Hsla::from(theme.gray_9)),
+                        )
+                    })
                     .child(self.render_range(
                         "speed",
                         Slider::Speed,
@@ -922,9 +941,10 @@ impl TeleprompterWindow {
                         cx,
                     ))
                     .child(
-                        // `w-12 text-right text-[10px] tabular-nums text-gray-9`
                         div()
-                            .w(px(48.))
+                            .min_w(px(48.))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_right()
                             .text_size(px(10.))
                             .text_color(Hsla::from(theme.gray_9))
@@ -1086,6 +1106,9 @@ impl TeleprompterWindow {
             ui::Popover::glass(&theme, px(192.))
                 .bottom(px(48.))
                 .right(px(8.))
+                // It sits over the script: a click on a row must not also
+                // reach the field below and start a selection there.
+                .occlude()
                 .child(self.render_setting_toggle(
                     "cue-markers",
                     "icons/chevron-right.svg",
@@ -1103,9 +1126,6 @@ impl TeleprompterWindow {
                     tr::dialog::teleprompter::mirror(),
                     self.state.mirror,
                     cx.listener(|this, _, window, cx| {
-                        // Persisted, but inert: this gpui rev has no flip
-                        // transform (the camera window's mirror button is
-                        // disabled for the same reason). README deviation.
                         this.state.mirror = !this.state.mirror;
                         this.touch(TeleprompterState::MIRROR, window, cx);
                         cx.notify();
