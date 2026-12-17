@@ -248,16 +248,65 @@ fn frame_size_hint(frame: &Frame) -> usize {
     }
 }
 
+/// Protected recording's writer reports that it is alive while it has work:
+/// a frame taken from the queue, or the files being finished. A slow disk
+/// keeps it busy and reporting; a frozen process reports nothing. It is
+/// silent while it waits for input, when the parent's writes never block.
+struct Heartbeat {
+    busy: std::sync::atomic::AtomicBool,
+}
+
+impl Heartbeat {
+    fn start() -> Option<Arc<Self>> {
+        std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV)?;
+        let heartbeat = Arc::new(Self {
+            busy: std::sync::atomic::AtomicBool::new(true),
+        });
+        let beat = Arc::clone(&heartbeat);
+        std::thread::Builder::new()
+            .name("cap-muxer-heartbeat".to_string())
+            .spawn(move || {
+                let every =
+                    std::time::Duration::from_millis(cap_muxer_protocol::HEARTBEAT_EVERY_MS);
+                loop {
+                    std::thread::sleep(every);
+                    if beat.busy.load(std::sync::atomic::Ordering::Acquire) {
+                        report(format_args!("{}", cap_muxer_protocol::HEARTBEAT));
+                    }
+                }
+            })
+            .ok()?;
+        Some(heartbeat)
+    }
+
+    fn set_busy(heartbeat: &Option<Arc<Self>>, busy: bool) {
+        if let Some(heartbeat) = heartbeat {
+            heartbeat
+                .busy
+                .store(busy, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 fn cancel_reader(queue: &FrameQueue, reader_handle: std::thread::JoinHandle<()>) {
     queue.cancel();
     drop(reader_handle);
 }
 
 fn run() -> Result<(), MuxerError> {
+    // Protected recording's writer starts lean: it registers only FFmpeg's
+    // error strings and reads its input in small pieces. Every other writer
+    // starts as it always has.
+    let protected = std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some();
     #[cfg(any(target_os = "macos", windows))]
-    ffmpeg::util::error::register_all();
+    if protected {
+        ffmpeg::util::error::register_all();
+    } else {
+        ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
+    let read_buffer = if protected { 32 * 1024 } else { 1024 * 1024 };
 
     let capacity_bytes = resolve_queue_capacity();
     let queue = Arc::new(FrameQueue::new(capacity_bytes));
@@ -272,7 +321,7 @@ fn run() -> Result<(), MuxerError> {
             .name("cap-muxer-stdin-reader".to_string())
             .spawn(move || {
                 let stdin = io::stdin();
-                let mut reader = BufReader::with_capacity(32 * 1024, stdin.lock());
+                let mut reader = BufReader::with_capacity(read_buffer, stdin.lock());
                 loop {
                     match read_frame(&mut reader) {
                         Ok(frame) => {
@@ -298,9 +347,13 @@ fn run() -> Result<(), MuxerError> {
 
     let mut state = State::default();
     let mut result = Ok(());
+    let heartbeat = Heartbeat::start();
 
     loop {
-        match queue.pop() {
+        Heartbeat::set_busy(&heartbeat, false);
+        let popped = queue.pop();
+        Heartbeat::set_busy(&heartbeat, true);
+        match popped {
             PopResult::Frame(frame) => match handle_frame(&mut state, frame) {
                 Ok(Control::Continue) => {}
                 Ok(Control::Finish) => {
