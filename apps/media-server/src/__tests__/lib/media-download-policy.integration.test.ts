@@ -140,21 +140,22 @@ describe("localized media resources", () => {
 					: kind === "dash"
 						? `<MPD><Period><Representation><SegmentList>${["failed", "slow", "queued-1", "queued-2", "queued-3"].map((name) => `<SegmentURL media="${name}.m4s"/>`).join("")}</SegmentList></Representation></Period></MPD>`
 						: `<MPD mediaPresentationDuration="PT5S"><Period><AdaptationSet contentType="video"><Representation id="v"><SegmentTemplate initialization="init.mp4" duration="1" media="seg-$Number$.m4s"/></Representation></AdaptationSet></Period></MPD>`;
-			let releaseSlow = () => {};
-			const slowStarted = new Promise<void>((resolve) => {
-				releaseSlow = resolve;
-			});
+			const slowStarted = Promise.withResolvers<void>();
+			const cancelled = Promise.withResolvers<void>();
 			const target = serve(manifest, async (path) => {
 				if (path.includes("failed") || path === "/seg-1.m4s") {
-					await slowStarted;
+					await slowStarted.promise;
 					return new Response("missing", { status: 404 });
 				}
 				if (path.includes("slow") || path === "/seg-2.m4s") {
-					releaseSlow();
+					slowStarted.resolve();
 					return new Response(
 						new ReadableStream({
 							start(controller) {
 								controller.enqueue(new Uint8Array([1]));
+							},
+							cancel() {
+								cancelled.resolve();
 							},
 						}),
 					);
@@ -175,37 +176,14 @@ describe("localized media resources", () => {
 				materialize === materializeHlsPlaylist
 					? materializeHlsPlaylist(url, directory)
 					: materialize(url, directory);
-			const originalFetch = globalThis.fetch;
-			const slowSignals: AbortSignal[] = [];
-			let requestsStarted = 0;
-			globalThis.fetch = Object.assign(
-				(input: RequestInfo | URL, init?: RequestInit) => {
-					requestsStarted++;
-					const path = new URL(
-						input instanceof Request ? input.url : String(input),
-					).pathname;
-					if ((path === "/slow.m4s" || path === "/seg-2.m4s") && init?.signal)
-						slowSignals.push(init.signal);
-					return originalFetch(input, init);
-				},
-				{ preconnect: originalFetch.preconnect },
-			);
-			try {
-				await expect(operation()).rejects.toThrow("404");
-				expect(slowSignals).toHaveLength(1);
-				expect(slowSignals[0].aborted).toBe(true);
-				const completedFiles = await readdir(directory);
-				const requests = requestsStarted;
-				await new Promise((resolve) => setTimeout(resolve, 30));
-				expect(await readdir(directory)).toEqual(completedFiles);
-				expect(requestsStarted).toBe(requests);
-			} finally {
-				globalThis.fetch = originalFetch;
-			}
+			await expect(operation()).rejects.toThrow("404");
+			const completedFiles = await readdir(directory);
+			const requests = [...target.requests];
+			await cancelled.promise;
+			expect(await readdir(directory)).toEqual(completedFiles);
+			expect(target.requests).toEqual(requests);
 		},
-		2000,
 	);
-
 	test("bounds resource counts before expanding a huge template", async () => {
 		process.env.MEDIA_SERVER_MAX_PLAYLIST_RESOURCES = "5";
 		const target = serve(

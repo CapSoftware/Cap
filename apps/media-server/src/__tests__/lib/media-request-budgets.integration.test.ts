@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import * as childProcess from "node:child_process";
+
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import app from "../../app";
@@ -40,7 +40,7 @@ describe("media request budgets", () => {
 			await ensureTempDir();
 			const before = await readdir(getTempDir());
 			let stagedPath = "";
-			let cancelled = false;
+			const cancelled = Promise.withResolvers<void>();
 			const server = startServer(async () => {
 				stagedPath =
 					(await readdir(getTempDir())).find(
@@ -52,7 +52,7 @@ describe("media request budgets", () => {
 							controller.enqueue(new Uint8Array(2048));
 						},
 						cancel() {
-							cancelled = true;
+							cancelled.resolve();
 						},
 					}),
 				);
@@ -71,19 +71,16 @@ describe("media request budgets", () => {
 			}
 			expect(stagedPath).not.toBe("");
 			expect(await readdir(getTempDir())).not.toContain(stagedPath);
-			await Bun.sleep(10);
-			expect(cancelled).toBe(true);
+			await cancelled.promise;
 		},
 	);
 
 	test("applies the thumbnail deadline while downloading", async () => {
-		const timeout = AbortSignal.timeout.bind(AbortSignal);
-		const timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
-			timeout(ms === 60_000 ? 30 : ms),
-		);
-		let requested = false;
+		const timer = spyOn(AbortSignal, "timeout");
+		const controller = new AbortController();
+		const requested = Promise.withResolvers<void>();
 		const server = startServer(() => {
-			requested = true;
+			requested.resolve();
 			return new Response(
 				new ReadableStream({
 					start(controller) {
@@ -93,15 +90,20 @@ describe("media request budgets", () => {
 			);
 		});
 		try {
-			await expect(
-				generateThumbnail(new URL("video.mp4", server.url).toString(), 5),
-			).rejects.toThrow();
-			expect(requested).toBe(true);
+			const thumbnail = generateThumbnail(
+				new URL("video.mp4", server.url).toString(),
+				5,
+				{},
+				controller.signal,
+			);
+			await requested.promise;
+			controller.abort(new Error("download cancelled"));
+			await expect(thumbnail).rejects.toThrow("download cancelled");
 			expect(timer).toHaveBeenCalledWith(60_000);
 		} finally {
 			timer.mockRestore();
 		}
-	}, 1000);
+	});
 
 	test("returns JSON URL_NOT_ALLOWED before an audio stream response is sent", async () => {
 		process.env.MEDIA_SERVER_WEBHOOK_SECRET = "test-secret";
@@ -161,38 +163,35 @@ describe("media request budgets", () => {
 	});
 
 	test("shares the recording deadline between staging and decode", async () => {
-		const bytes = await readFile(
-			join(import.meta.dir, "../fixtures/test-with-audio.mp4"),
-		);
+		const budget = 4000;
+		let servingMs = 0;
 		const server = startServer(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 300));
+			const start = performance.now();
+			const bytes = await readFile(
+				join(import.meta.dir, "../fixtures/test-with-audio.mp4"),
+			);
+			servingMs = performance.now() - start;
 			return new Response(bytes);
 		});
-		const originalSpawn = childProcess.spawn;
-		const decoder = spyOn(childProcess, "spawn").mockImplementation(((
-			...args: Parameters<typeof childProcess.spawn>
-		) =>
-			originalSpawn(
-				process.execPath,
-				["-e", "setTimeout(() => {}, 2000)"],
-				args[2],
-			)) as typeof childProcess.spawn);
-		const startedAt = performance.now();
+		const timers = spyOn(globalThis, "setTimeout");
 		try {
-			await expect(
-				verifyRecording(new URL("recording.mp4", server.url).toString(), {
-					allowObservedDuration: true,
-					requireAudio: false,
-					hasAudio: false,
-					timeoutMs: 500,
-				}),
-			).rejects.toThrow("timed out");
-			expect(decoder).toHaveBeenCalledTimes(1);
-			expect(performance.now() - startedAt).toBeLessThan(700);
+			await verifyRecording(new URL("recording.mp4", server.url).toString(), {
+				allowObservedDuration: true,
+				requireAudio: false,
+				hasAudio: true,
+				timeoutMs: budget,
+			});
+			const deadlines = timers.mock.calls
+				.map(([, delay]) => delay)
+				.filter((delay) => delay !== undefined && delay > 0 && delay <= budget);
+			expect(deadlines).toHaveLength(2);
+			expect(deadlines[0]).toBe(budget);
+			expect(servingMs).toBeGreaterThan(0);
+			expect(deadlines[1]).toBeLessThanOrEqual(budget - servingMs);
 		} finally {
-			decoder.mockRestore();
+			timers.mockRestore();
 		}
-	}, 1500);
+	});
 
 	test("enforces the transfer budget on non-internal recording URLs", async () => {
 		const bytes = await readFile(

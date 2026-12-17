@@ -742,7 +742,7 @@ describe("media routes real-world integration tests", () => {
 				delete process.env.MEDIA_SERVER_ALLOWED_HOSTS;
 			else process.env.MEDIA_SERVER_ALLOWED_HOSTS = previousHosts;
 		}
-	}, 30_000);
+	});
 
 	test("uploads mux previews only after the recording output is verified", async () => {
 		const body = {
