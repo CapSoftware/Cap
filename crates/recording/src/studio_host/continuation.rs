@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     markers::RecordingMarkers,
-    recovery::{RecordingLockHolder, RecoveryManager, validate_recovery_paths},
+    recovery::{RecordingLockHolder, RecoveryManager, is_apple_double, validate_recovery_paths},
     studio_recording::CompletedRecording,
 };
 use cap_project::{RecordingMeta, StudioRecordingMeta, StudioRecordingStatus};
@@ -68,10 +68,15 @@ impl Continuation {
 }
 
 /// The number of recorded segments, which must be `segment-0` up to it.
+/// AppleDouble files (`._*`, written by macOS on exFAT and SMB volumes) are
+/// filesystem bookkeeping and do not count.
 fn segment_count(project: &Path) -> Result<u32> {
     let mut indexes = Vec::new();
     for entry in std::fs::read_dir(project.join("content/segments"))? {
         let entry = entry?;
+        if is_apple_double(&entry.file_name()) {
+            continue;
+        }
         ensure!(
             entry.file_type()?.is_dir(),
             "Unexpected file among recording segments"
@@ -247,5 +252,15 @@ mod tests {
         let other = project();
         let next = Continuation::reserve(other.path(), 0).unwrap();
         assert!(next.next_segment(path).is_err());
+    }
+
+    #[test]
+    fn apple_double_files_are_not_segments() {
+        let root = project();
+        let path = root.path();
+        std::fs::write(path.join("content/segments/._segment-0"), b"xattr").unwrap();
+        let next = Continuation::reserve(path, 0).unwrap();
+        assert_eq!(next.index, 1);
+        assert!(path.join("content/segments/._segment-0").exists());
     }
 }
