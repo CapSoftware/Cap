@@ -3713,8 +3713,10 @@ async fn start_attempt_with_upload(
     let settings = crate::store::GeneralSettings::load();
     // Protected recording turns on crash recovery and the separate writer
     // for the take, whatever those settings say.
+    // A continued take is protected whatever the setting says now: it was
+    // decided once, when the take started.
     #[cfg(target_os = "macos")]
-    let protected = capture_helper_macos::protected(&config, &settings);
+    let protected = continuation.is_some() || capture_helper_macos::protected(&config, &settings);
     #[cfg(not(target_os = "macos"))]
     let protected = false;
     #[cfg(target_os = "macos")]
