@@ -1382,6 +1382,7 @@ impl Render for EditorSectionView {
                 // The panel's Clips tab draws in the config sidebar's place; the
                 // config sidebar's state is kept, not destroyed.
                 EditorSection::Sidebar => {
+                    editor.camera3d_pose_marks_drawn.set(None);
                     if !editor.visual_ready() {
                         return editor.render_preparing_sidebar(!matches!(
                             editor.state,
@@ -2086,6 +2087,10 @@ pub struct EditorWindow {
     /// seconds, so most playhead ticks leave it as it is.
     transport_drawn: Cell<Option<TransportClock>>,
     sidebar_view: Entity<EditorSectionView>,
+    /// The 3D pose strip's marks as the sidebar last drew them. Playback
+    /// ticks never redraw the sidebar, so a scrub compares against this
+    /// rather than the playhead before the seek.
+    pub(crate) camera3d_pose_marks_drawn: Cell<Option<crate::editor_panels::Camera3dPoseMarks>>,
     pub(crate) sidebar_rail_view: Entity<EditorSectionView>,
     /// The blank slate a new blank project opens on, a section of its own so
     /// its hover fades repaint nothing else.
@@ -2985,6 +2990,7 @@ impl EditorWindow {
             toolbar,
             transport_controls,
             transport_drawn: Cell::new(None),
+            camera3d_pose_marks_drawn: Cell::new(None),
             sidebar_view,
             sidebar_rail_view,
             blank_start_view,
@@ -4779,39 +4785,31 @@ impl EditorWindow {
         cx.notify();
     }
 
-    /// One pointer move of a ruler scrub. While paused, the playhead is read
-    /// by the timeline, the transport clock and what the window itself renders
-    /// (the canvas overlay, the clip popover), so this invalidates those the
-    /// way [`Self::invalidate_playhead_chrome`] does instead of rebuilding the
-    /// header, toolbar and sidebar on every move. The one sidebar reader is
-    /// the 3D panel's "on the playhead" pose marker, which is only redrawn
-    /// when it changes. Playing and handoff seeks keep the full invalidation.
+    /// One pointer move of a ruler scrub, playing or paused. Notifying a child
+    /// view still re-runs this window's render, so what it draws inline (the
+    /// canvas overlay, the clip popover) stays current without a root notify,
+    /// which would also rebuild every cached section on every move. The
+    /// cached readers of the playhead are the playhead layer and transport
+    /// clock ([`Self::invalidate_playhead_chrome`]), the transcript, and the
+    /// 3D pose strip, which is redrawn only when the move changes the marks
+    /// the sidebar last drew. Handoff seeks keep the full invalidation.
     fn scrub_to_time(&mut self, time: f64, cx: &mut Context<Self>) {
-        let poses = self.camera3d_poses_at_playhead();
         if !self.apply_seek(time) {
             return;
         }
         self.transcript_sync_active(true, cx);
-        if self.playing || self.ordinary_handoff_frame.is_some() {
+        if self.ordinary_handoff_frame.is_some() {
             cx.notify();
             return;
         }
         self.invalidate_playhead_chrome(cx);
-        if self.camera3d_poses_at_playhead() != poses {
-            self.sidebar_view.update(cx, |_, cx| cx.notify());
+        if self
+            .camera3d_pose_marks_drawn
+            .get()
+            .is_some_and(|marks| marks.moved(self.playhead, EDITOR_PREVIEW_FPS))
+        {
+            self.invalidate_sidebar(cx);
         }
-    }
-
-    fn camera3d_poses_at_playhead(&self) -> Vec<(usize, bool)> {
-        crate::editor_panels::camera3d_poses_at(
-            self.project
-                .timeline
-                .as_ref()
-                .map(|timeline| timeline.camera3d_segments.as_slice())
-                .unwrap_or(&[]),
-            self.playhead_time(),
-            EDITOR_PREVIEW_FPS,
-        )
     }
 
     /// `seek_to_time` minus the invalidation. False when the seek went to the
@@ -20415,6 +20413,68 @@ mod tests {
 
         assert_eq!(editor_notifies.get(), 0);
         assert_eq!(sidebar_notifies.get(), 1);
+    }
+
+    // gpui's test windows have no platform window handle on macOS or Windows, which the editor needs.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_playing_ruler_scrub_redraws_the_playhead_chrome_not_the_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::editor_panels::Camera3dPoseMarks;
+        use std::cell::Cell;
+
+        let (editor, cx) = clip_transitions::split_clip(cx);
+        editor.update(cx, |editor, _| {
+            editor.playing = true;
+            editor.view.playing = true;
+        });
+        let (overlay, sidebar) = editor.read_with(cx, |editor, _| {
+            (
+                editor.timeline_overlay_view.clone(),
+                editor.sidebar_view.clone(),
+            )
+        });
+        let editor_notifies = Rc::new(Cell::new(0));
+        let overlay_notifies = Rc::new(Cell::new(0));
+        let sidebar_notifies = Rc::new(Cell::new(0));
+        let _subscriptions = cx.update(|_, cx| {
+            let editor_count = editor_notifies.clone();
+            let overlay_count = overlay_notifies.clone();
+            let sidebar_count = sidebar_notifies.clone();
+            [
+                cx.observe(&editor, move |_, _| {
+                    editor_count.set(editor_count.get() + 1)
+                }),
+                cx.observe(&overlay, move |_, _| {
+                    overlay_count.set(overlay_count.get() + 1)
+                }),
+                cx.observe(&sidebar, move |_, _| {
+                    sidebar_count.set(sidebar_count.get() + 1)
+                }),
+            ]
+        });
+        cx.run_until_parked();
+        let mut scrub = |marks: Option<Camera3dPoseMarks>, time: f64| {
+            editor_notifies.set(0);
+            overlay_notifies.set(0);
+            sidebar_notifies.set(0);
+            editor.update(cx, |editor, cx| {
+                editor.camera3d_pose_marks_drawn.set(marks);
+                editor.scrub_to_time(time, cx);
+            });
+            (
+                editor_notifies.get(),
+                overlay_notifies.get(),
+                sidebar_notifies.get(),
+            )
+        };
+
+        assert_eq!(scrub(None, 6.), (0, 1, 0));
+        let lit = Some(Camera3dPoseMarks::at([2., 3.], 2., EDITOR_PREVIEW_FPS));
+        assert_eq!(scrub(lit, 5.), (0, 1, 1));
+        assert_eq!(scrub(lit, 2.), (0, 1, 0));
+        editor.read_with(cx, |editor, _| assert_eq!(editor.playhead_time(), 2.));
     }
 
     // gpui's test windows have no platform window handle on macOS or Windows, which the editor needs.
