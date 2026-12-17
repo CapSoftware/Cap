@@ -1539,29 +1539,9 @@ impl RecordingSession {
                 {
                     tracing::error!(%error, "Could not arm Studio capture");
                 }
-                let generation = self.recording_generation;
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(cap_recording::studio_host::HEARTBEAT)
-                            .await;
-                        if !this
-                            .update(cx, |session, _| {
-                                session.recording_generation == generation
-                                    && matches!(session.phase, Phase::Recording { .. })
-                                    && session
-                                        .active
-                                        .as_ref()
-                                        .and_then(ActiveRecording::controller)
-                                        .is_some_and(|controller| controller.heartbeat().is_ok())
-                            })
-                            .unwrap_or(false)
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
+                // The host hears from the app every heartbeat from the
+                // recording controls thread, so a busy main thread does not
+                // end the take.
             }
             if let Some(position) = restored {
                 self.marker_count = position.markers;
