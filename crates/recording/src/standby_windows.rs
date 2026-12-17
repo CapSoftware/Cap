@@ -879,12 +879,9 @@ impl Helpers {
         let Some(index) = self.index(id) else {
             return;
         };
-        let mut helper = self.helpers.remove(index);
+        let helper = self.helpers.remove(index);
         let role = helper.role;
-        let _ = helper.child.kill();
-        std::thread::spawn(move || {
-            let _ = helper.child.wait();
-        });
+        end_helper(helper);
         if self.stopping {
             return;
         }
@@ -1198,15 +1195,16 @@ impl Helpers {
             let _ = helper.to_helper.send(PipelineMessage::Stop);
         }
         let deadline = Instant::now() + STOP_GRACE;
-        for helper in &mut self.helpers {
+        for mut helper in std::mem::take(&mut self.helpers) {
             while Instant::now() < deadline {
                 if matches!(helper.child.try_wait(), Ok(Some(_))) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let _ = helper.child.kill();
-            let _ = helper.child.wait();
+            // A helper stuck in the driver cannot finish terminating until
+            // the driver lets go; Stop does not wait for that.
+            end_helper(helper);
         }
         info!(
             helpers_started = self.spawned,
@@ -1264,6 +1262,15 @@ impl Helpers {
             }
         }
     }
+}
+
+/// Kills a helper and reaps it on a thread of its own, so nothing waits on a
+/// process the driver is still holding.
+fn end_helper(mut helper: HelperProcess) {
+    let _ = helper.child.kill();
+    std::thread::spawn(move || {
+        let _ = helper.child.wait();
+    });
 }
 
 pub(crate) struct SourceParts {
