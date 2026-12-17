@@ -179,26 +179,33 @@ pub(crate) fn mono_now_ns() -> u64 {
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
+/// One `Instant` and CLOCK_MONOTONIC reading per process, taken together.
+/// Converting relative to it, instead of reading both clocks per frame, keeps
+/// a preemption between two reads from moving a frame time (or sending two
+/// times backwards). Both read the same clock on Linux, so nothing drifts.
+fn clock_base() -> (Instant, u64) {
+    static BASE: std::sync::OnceLock<(Instant, u64)> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| (Instant::now(), mono_now_ns()))
+}
+
 /// `Instant` on Linux reads CLOCK_MONOTONIC, which every process shares, so
 /// a helper's frame times mean the same thing in the recording.
 pub(crate) fn instant_to_ns(at: Instant) -> u64 {
-    let now = Instant::now();
-    let mono = mono_now_ns();
-    if at <= now {
-        mono.saturating_sub((now - at).as_nanos() as u64)
+    let (base, mono) = clock_base();
+    if at >= base {
+        mono + (at - base).as_nanos() as u64
     } else {
-        mono + (at - now).as_nanos() as u64
+        mono.saturating_sub((base - at).as_nanos() as u64)
     }
 }
 
 fn ns_to_instant(ns: u64) -> Instant {
-    let now = Instant::now();
-    let mono = mono_now_ns();
-    if ns <= mono {
-        now.checked_sub(Duration::from_nanos(mono - ns))
-            .unwrap_or(now)
+    let (base, mono) = clock_base();
+    if ns >= mono {
+        base + Duration::from_nanos(ns - mono)
     } else {
-        now + Duration::from_nanos(ns - mono)
+        base.checked_sub(Duration::from_nanos(mono - ns))
+            .unwrap_or(base)
     }
 }
 
@@ -3057,6 +3064,19 @@ mod tests {
             (10 - FRAME_QUEUE_DEPTH as i32..10).collect::<Vec<_>>()
         );
         assert!(queue.push(99), "empty again");
+    }
+
+    #[test]
+    fn frame_times_never_go_backwards() {
+        let start = Instant::now();
+        let mut last = 0;
+        for step in 0..1000u64 {
+            let at = start + Duration::from_micros(step * 17);
+            let ns = instant_to_ns(at);
+            assert!(ns >= last);
+            last = ns;
+            assert_eq!(ns_to_instant(ns), at);
+        }
     }
 
     #[test]
