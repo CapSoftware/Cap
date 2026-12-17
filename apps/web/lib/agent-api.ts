@@ -512,6 +512,8 @@ export const agentCapComments = ({
 	const comments: (typeof Agent.AgentCapCommentEntry)["Type"][] = [];
 	for (const item of feedback) {
 		if (item.type === "emoji") continue;
+		// The web app stores top-level comments with an empty parent id.
+		const parentCommentId = item.parentCommentId || null;
 		comments.push({
 			id: item.id,
 			videoId: item.videoId,
@@ -520,12 +522,12 @@ export const agentCapComments = ({
 			timestampMs: toMilliseconds(item.timestamp),
 			durationMs:
 				item.type === "text" ? null : toMilliseconds(item.mediaDuration),
-			parentCommentId: item.parentCommentId,
+			parentCommentId,
 			url: agentCommentUrl(
 				webUrl,
 				item.videoId,
 				item.id,
-				item.parentCommentId !== null,
+				parentCommentId !== null,
 			),
 			createdAt: item.createdAt.toISOString(),
 			updatedAt: item.updatedAt.toISOString(),

@@ -94,6 +94,7 @@ const feedback = [
 	row("c_reply", "text", {
 		parentCommentId: Comment.CommentId.make("c_text"),
 	}),
+	row("c_web", "text", { parentCommentId: Comment.CommentId.make("") }),
 ];
 
 describe("agent Cap comments", () => {
@@ -112,6 +113,7 @@ describe("agent Cap comments", () => {
 			"c_audio",
 			"c_video",
 			"c_reply",
+			"c_web",
 		]);
 		expect(result.comments?.[0]).toEqual({
 			id: "c_text",
@@ -140,6 +142,10 @@ describe("agent Cap comments", () => {
 		expect(result.comments?.[3]).toMatchObject({
 			parentCommentId: "c_text",
 			url: `${webUrl}/s/${videoId}?reply=c_reply`,
+		});
+		expect(result.comments?.[4]).toMatchObject({
+			parentCommentId: null,
+			url: `${webUrl}/s/${videoId}?comment=c_web`,
 		});
 		expect(Schema.decodeUnknownSync(Agent.AgentCapComments)(result)).toEqual(
 			result,
