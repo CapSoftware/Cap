@@ -516,6 +516,7 @@ mod frame {
     pub struct Converted {
         pub buffer: arc::R<cv::PixelBuf>,
         pub dims: (usize, usize),
+        pub source_dims: (usize, usize),
         pub generation: u64,
         pub mirrored: bool,
     }
@@ -532,9 +533,6 @@ mod frame {
     /// row-copy into a `RenderImage` and the sprite-atlas re-upload
     /// (`camera-preview-convert-benchmark`: 196us -> 137us per 720p frame on
     /// the conversion alone, byte-identical output, before atlas savings).
-    /// The same transfer also downscales according to `Sizing`: blur caps its
-    /// input to fit inside 720p ([`crate::camera_blur::BLUR_MAX_DIMS`]), while
-    /// unblurred preview covers the bubble's quantized physical pixel size.
     ///
     /// Mirroring is a second hardware pass: the conversion lands in a single
     /// scratch buffer and a `VTPixelRotationSession` with
@@ -560,6 +558,7 @@ mod frame {
         next: usize,
         src_dims: (usize, usize),
         dst_dims: (usize, usize),
+        sizing: Sizing,
         mirrored: bool,
         generation: u64,
     }
@@ -596,19 +595,30 @@ mod frame {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Sizing {
         FitWithin((usize, usize)),
-        CoverAtLeast((usize, usize)),
+        Native,
+        CenterSquare,
     }
 
     impl Sizing {
         pub fn target_dims(self, src: (usize, usize)) -> (usize, usize) {
-            let scale = match self {
-                Self::FitWithin(max) => (max.0 as f64 / src.0.max(1) as f64)
-                    .min(max.1 as f64 / src.1.max(1) as f64)
-                    .min(1.0),
-                Self::CoverAtLeast(min) => (min.0 as f64 / src.0.max(1) as f64)
-                    .max(min.1 as f64 / src.1.max(1) as f64)
-                    .min(1.0),
+            let max = match self {
+                Self::Native => return src,
+                Self::CenterSquare => {
+                    // Trimming exactly to the square changes chroma at the boundary.
+                    // Leave four pixels per side outside GPUI's visible crop and
+                    // align the origin to the 4:2:0 chroma grid.
+                    let trim = (src.0.abs_diff(src.1) / 2).saturating_sub(4) & !1;
+                    return if src.0 > src.1 {
+                        (src.0 - 2 * trim, src.1)
+                    } else {
+                        (src.0, src.1 - 2 * trim)
+                    };
+                }
+                Self::FitWithin(max) => max,
             };
+            let scale = (max.0 as f64 / src.0.max(1) as f64)
+                .min(max.1 as f64 / src.1.max(1) as f64)
+                .min(1.0);
             if scale >= 1.0 {
                 return src;
             }
@@ -622,12 +632,19 @@ mod frame {
     impl FrameConverter {
         fn new(
             src_dims: (usize, usize),
-            dst_dims: (usize, usize),
+            sizing: Sizing,
             mirrored: bool,
             generation: u64,
         ) -> Option<Self> {
             let mut session = vt::PixelTransferSession::new().ok()?;
             session.set_realtime(true).ok()?;
+            let mut dst_dims = sizing.target_dims(src_dims);
+            if sizing == Sizing::CenterSquare
+                && dst_dims != src_dims
+                && session.set_scaling_trim().is_err()
+            {
+                dst_dims = src_dims;
+            }
 
             let flip_session = if mirrored {
                 let flip = FlipSession::new();
@@ -656,12 +673,13 @@ mod frame {
                 next: 0,
                 src_dims,
                 dst_dims,
+                sizing,
                 mirrored,
                 generation,
             })
         }
 
-        /// The frame as a BGRA IOSurface-backed pixel buffer, downscaled
+        /// The frame as a BGRA IOSurface-backed pixel buffer, cropped or scaled
         /// according to `sizing` and horizontally flipped when `mirrored`.
         /// Recreates the rings when the camera's frame size, the target size or
         /// the mirror toggle changes, or when `force_rebuild` asks for a fresh
@@ -670,22 +688,31 @@ mod frame {
         pub fn convert(
             this: &mut Option<Self>,
             frame: &cap_recording::NativeCameraFrame,
-            sizing: Sizing,
+            mut sizing: Sizing,
             mirrored: bool,
             force_rebuild: bool,
         ) -> Option<Converted> {
             let src = frame.sample_buf.image_buf()?;
             let src_dims = (src.width(), src.height());
-            let dst_dims = sizing.target_dims(src_dims);
+            if sizing == Sizing::CenterSquare {
+                let clean = src.clean_rect();
+                let encoded = src.encoded_size();
+                if clean.size != encoded
+                    || clean.origin != cidre::cg::Point::zero()
+                    || src.display_size() != encoded
+                {
+                    sizing = Sizing::Native;
+                }
+            }
             if force_rebuild
                 || this.as_ref().is_none_or(|converter| {
                     converter.src_dims != src_dims
-                        || converter.dst_dims != dst_dims
+                        || converter.sizing != sizing
                         || converter.mirrored != mirrored
                 })
             {
                 let generation = this.as_ref().map_or(0, |c| c.generation + 1);
-                *this = Self::new(src_dims, dst_dims, mirrored, generation);
+                *this = Self::new(src_dims, sizing, mirrored, generation);
             }
             let converter = this.as_mut()?;
 
@@ -710,6 +737,7 @@ mod frame {
             Some(Converted {
                 buffer: out,
                 dims: converter.dst_dims,
+                source_dims: src_dims,
                 generation: converter.generation,
                 mirrored: converter.flip_session.is_some(),
             })
@@ -1753,36 +1781,16 @@ struct ConvertSettings {
 
 #[cfg(target_os = "macos")]
 fn preview_sizing(
-    bubble_size: f32,
-    scale_factor: f32,
     shape: CameraShape,
-    inline: bool,
     blur_mode: Option<cap_camera_effects::BlurMode>,
 ) -> frame::Sizing {
     if blur_mode.is_some() {
         return frame::Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS);
     }
-    let scale = if scale_factor.is_finite() {
-        scale_factor
-    } else {
-        1.0
-    };
-    let scale = if inline { scale.max(2.0) } else { scale }.clamp(1.0, 3.0);
-    let size = if bubble_size.is_finite() {
-        clamp_size(bubble_size)
-    } else {
-        CAMERA_DEFAULT_SIZE
-    };
-    let min_h = ((size * scale).ceil() as usize)
-        .next_multiple_of(128)
-        .max(384);
-    let min_w = match shape {
-        CameraShape::Full => ((size * scale * WIDE_ASPECT).ceil() as usize)
-            .next_multiple_of(128)
-            .max(640),
-        CameraShape::Round | CameraShape::Square => min_h,
-    };
-    frame::Sizing::CoverAtLeast((min_w, min_h))
+    match shape {
+        CameraShape::Full => frame::Sizing::Native,
+        CameraShape::Round | CameraShape::Square => frame::Sizing::CenterSquare,
+    }
 }
 
 /// The `camera-preview-convert` thread. The VideoToolbox transfer (and the
@@ -2352,7 +2360,7 @@ impl CameraWindow {
             }
             let job = ConvertJob {
                 frame,
-                settings: self.convert_settings(epoch, window.scale_factor()),
+                settings: self.convert_settings(epoch),
             };
             match self.ensure_convert_bridge(window, cx).tx.try_send(job) {
                 // A full queue means the thread is mid-conversion; it picks up
@@ -2442,18 +2450,12 @@ impl CameraWindow {
     }
 
     #[cfg(target_os = "macos")]
-    fn convert_settings(&self, epoch: u64, scale_factor: f32) -> ConvertSettings {
+    fn convert_settings(&self, epoch: u64) -> ConvertSettings {
         let blur_mode = self.active_blur_mode();
         ConvertSettings {
             epoch,
             blur_mode,
-            sizing: preview_sizing(
-                self.state.size,
-                scale_factor,
-                self.state.shape,
-                self.inline,
-                blur_mode,
-            ),
+            sizing: preview_sizing(self.state.shape, blur_mode),
             mirrored: self.state.mirrored,
             rebuilds: self.convert_rebuilds,
         }
@@ -2470,7 +2472,7 @@ impl CameraWindow {
         let Some(epoch) = Feeds::global(cx).read(cx).camera_preview_epoch() else {
             return;
         };
-        if settings != self.convert_settings(epoch, window.scale_factor()) {
+        if settings != self.convert_settings(epoch) {
             return;
         }
         let blur_mode = settings.blur_mode;
@@ -2482,8 +2484,13 @@ impl CameraWindow {
             self.effect_failures.mirror = self.state.mirrored && !converted.mirrored;
             let first_frame = self.frame_dims.is_none();
             let dims = converted.dims;
-            let dims_changed = self.frame_dims != Some(dims);
-            self.frame_dims = Some(dims);
+            let layout_dims = if blur_mode.is_some() {
+                dims
+            } else {
+                converted.source_dims
+            };
+            let dims_changed = self.frame_dims != Some(layout_dims);
+            self.frame_dims = Some(layout_dims);
 
             let mut paint_raw = blur_mode.is_none();
             if let Some(mode) = blur_mode {
@@ -4336,94 +4343,35 @@ mod preview_sizing_tests {
     use super::{CameraShape, camera_blur, frame::Sizing, preview_sizing};
 
     #[test]
-    fn default_bubble_covers_retina_and_1x_without_upscaling() {
-        let retina_round = preview_sizing(230.0, 2.0, CameraShape::Round, false, None);
-        assert_eq!(retina_round, Sizing::CoverAtLeast((512, 512)));
-        assert_eq!(retina_round.target_dims((1920, 1080)), (910, 512));
-        assert_eq!(retina_round.target_dims((3840, 2160)), (910, 512));
-
-        let retina_full = preview_sizing(230.0, 2.0, CameraShape::Full, false, None);
-        assert_eq!(retina_full, Sizing::CoverAtLeast((896, 512)));
-        assert_eq!(retina_full.target_dims((1920, 1080)), (910, 512));
-
-        let standard_round = preview_sizing(230.0, 1.0, CameraShape::Round, false, None);
-        assert_eq!(standard_round, Sizing::CoverAtLeast((384, 384)));
-        assert_eq!(standard_round.target_dims((1920, 1080)), (683, 384));
-
-        let standard_full = preview_sizing(230.0, 1.0, CameraShape::Full, false, None);
-        assert_eq!(standard_full, Sizing::CoverAtLeast((640, 384)));
-        assert_eq!(standard_full.target_dims((1920, 1080)), (683, 384));
+    fn square_previews_trim_only_the_hidden_axis_at_native_resolution() {
+        for shape in [CameraShape::Round, CameraShape::Square] {
+            let sizing = preview_sizing(shape, None);
+            assert_eq!(sizing.target_dims((1920, 1080)), (1088, 1080));
+            assert_eq!(sizing.target_dims((3840, 2160)), (2168, 2160));
+            assert_eq!(sizing.target_dims((1080, 1920)), (1080, 1088));
+            assert_eq!(sizing.target_dims((640, 480)), (488, 480));
+            assert_eq!(sizing.target_dims((642, 480)), (490, 480));
+            assert_eq!(sizing.target_dims((480, 480)), (480, 480));
+            assert_eq!(sizing.target_dims((484, 480)), (484, 480));
+        }
     }
 
     #[test]
-    fn cover_sizing_preserves_sharpness_for_portrait_4_3_and_ultrawide_sources() {
-        let round = preview_sizing(230.0, 2.0, CameraShape::Round, false, None);
-        let full = preview_sizing(230.0, 2.0, CameraShape::Full, false, None);
-
-        assert_eq!(round.target_dims((1080, 1920)), (512, 910));
-        assert_eq!(full.target_dims((1080, 1920)), (896, 1593));
-
-        assert_eq!(round.target_dims((1440, 1080)), (683, 512));
-        assert_eq!(full.target_dims((1440, 1080)), (896, 672));
-
-        assert_eq!(round.target_dims((2560, 1080)), (1214, 512));
-        assert_eq!(full.target_dims((2560, 1080)), (1214, 512));
+    fn full_preview_keeps_the_entire_source() {
+        let sizing = preview_sizing(CameraShape::Full, None);
+        for src in [(1920, 1080), (3840, 2160), (1080, 1920), (2560, 1080)] {
+            assert_eq!(sizing.target_dims(src), src);
+        }
     }
 
     #[test]
-    fn large_bubbles_scale_above_720p_without_upscaling_source() {
-        let large = preview_sizing(400.0, 2.0, CameraShape::Round, false, None);
-        assert_eq!(large, Sizing::CoverAtLeast((896, 896)));
-        assert_eq!(large.target_dims((1920, 1080)), (1593, 896));
-        assert_eq!(large.target_dims((3840, 2160)), (1593, 896));
-
-        let max = preview_sizing(600.0, 2.0, CameraShape::Full, false, None);
-        assert_eq!(max, Sizing::CoverAtLeast((2176, 1280)));
-        assert_eq!(max.target_dims((1920, 1080)), (1920, 1080));
-        assert_eq!(max.target_dims((3840, 2160)), (2276, 1280));
-        assert_eq!(max.target_dims((640, 480)), (640, 480));
-    }
-
-    #[test]
-    fn quantizes_resize_steps_clamps_non_finite_and_handles_inline_dpi() {
-        assert_eq!(
-            preview_sizing(220.0, 2.0, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((512, 512))
-        );
-        assert_eq!(
-            preview_sizing(250.0, 2.0, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((512, 512))
-        );
-        assert_eq!(
-            preview_sizing(230.0, 0.5, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((384, 384))
-        );
-        assert_eq!(
-            preview_sizing(230.0, 4.0, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((768, 768))
-        );
-        assert_eq!(
-            preview_sizing(f32::NAN, f32::NAN, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((384, 384))
-        );
-        assert_eq!(
-            preview_sizing(230.0, f32::INFINITY, CameraShape::Round, false, None),
-            Sizing::CoverAtLeast((384, 384))
-        );
-        assert_eq!(
-            preview_sizing(230.0, 1.0, CameraShape::Round, true, None),
-            Sizing::CoverAtLeast((512, 512))
-        );
-    }
-
-    #[test]
-    fn blur_modes_always_use_blur_fit_within_limit() {
+    fn blur_preserves_fit_within_limit() {
         for mode in [
             cap_camera_effects::BlurMode::Light,
             cap_camera_effects::BlurMode::Heavy,
             cap_camera_effects::BlurMode::Remove,
         ] {
-            let sizing = preview_sizing(150.0, 1.0, CameraShape::Round, false, Some(mode));
+            let sizing = preview_sizing(CameraShape::Round, Some(mode));
             assert_eq!(sizing, Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS));
             assert_eq!(sizing.target_dims((1920, 1080)), (1280, 720));
             assert_eq!(sizing.target_dims((3840, 2160)), (1280, 720));
