@@ -401,7 +401,10 @@ export async function readMediaServerVideoJob(
 }
 
 export type MediaServerJobCancel =
-	"cancelled" | "finished" | "missing" | "failed";
+	| "cancelled"
+	| "finished"
+	| "missing"
+	| "failed";
 
 const JOB_CANCEL_TIMEOUT_MS = 5_000;
 

@@ -4018,6 +4018,14 @@ impl EditorWindow {
         window.refresh();
     }
 
+    /// The timeline selection, for the config sidebar's context-sensitive
+    /// panels. `editorState.timeline.selection` is what `ConfigSidebar` reads
+    /// to decide whether it is showing the project's settings or a selected
+    /// segment's, and the sidebar unit reads it from here.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
     fn visual_ready(&self) -> bool {
         self.project_ready()
             && self.latest_frame.is_some()

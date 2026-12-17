@@ -20,7 +20,11 @@ import {
 } from "@/lib/apns";
 
 export type PushNotificationType =
-	"view" | "comment" | "reply" | "reaction" | "anon_view";
+	| "view"
+	| "comment"
+	| "reply"
+	| "reaction"
+	| "anon_view";
 
 const VIEW_PUSH_WINDOW_MS = 10 * 60 * 1000;
 const BODY_MAX_LENGTH = 140;
