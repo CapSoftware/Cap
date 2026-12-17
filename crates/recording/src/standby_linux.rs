@@ -61,15 +61,22 @@ const MAX_HELD: usize = SLOTS - RING_MAX - 1;
 /// protection (the pipeline's video source channel): the copies also wait in
 /// the separate writer's own queue, and both helpers' rings hold frames, so
 /// those come off. Past it a frame is dropped.
-fn copy_budget_frames() -> usize {
+fn copy_budget_frames(ring_depth: usize) -> usize {
     crate::output_pipeline::get_video_source_channel_capacity()
         .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
-        .saturating_sub(2 * SLOTS)
+        .saturating_sub(2 * slots_in_use(ring_depth))
         .max(2 * standby::RING_MIN)
 }
 
-fn copy_budget_bytes(slot_size: u64) -> usize {
-    (slot_size as usize).saturating_mul(copy_budget_frames())
+/// Ring slots one helper can have in use at once: the standby's kept frames
+/// at the take's frame rate, the slots the recording holds, and the one being
+/// filled. Slots are taken lowest first, so the rest are never touched.
+fn slots_in_use(ring_depth: usize) -> usize {
+    ring_depth + MAX_HELD + 1
+}
+
+fn copy_budget_bytes(slot_size: u64, ring_depth: usize) -> usize {
+    (slot_size as usize).saturating_mul(copy_budget_frames(ring_depth))
 }
 const _: () = assert!(
     SLOTS > RING_MAX + 2,
@@ -1955,6 +1962,13 @@ pub(crate) enum HelperSource {
 }
 
 impl HelperSource {
+    fn fps(&self) -> u32 {
+        match self {
+            Self::X11(input) => input.fps,
+            Self::Wayland { input, .. } => input.fps,
+        }
+    }
+
     fn spec(&self, video: &VideoSpec) -> HelperSpec {
         let source = match self {
             Self::X11(input) => SourceSpec::X11 {
@@ -2370,6 +2384,7 @@ pub(crate) fn run(
         spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
     };
+    let copy_depth = standby::ring_depth(protected.source.fps());
     if let HelperSource::Wayland { input, .. } = &protected.source {
         input.finish_close_on_timeout();
     }
@@ -2502,7 +2517,7 @@ pub(crate) fn run(
                             continue;
                         };
                         let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
-                            let limit = copy_budget_bytes(view.header.slot_size);
+                            let limit = copy_budget_bytes(view.header.slot_size, copy_depth);
                             let copy = view.copy_counted(index, &protected.copies, limit);
                             link.release(slot);
                             let Some(frame) = copy else {
@@ -3241,14 +3256,22 @@ mod tests {
             view.copy_counted(0, &budget, limit).is_some(),
             "a freed copy gives its bytes back"
         );
+        let capacity = crate::output_pipeline::get_video_source_channel_capacity();
+        let muxer = crate::output_pipeline::get_muxer_buffer_size();
+        let depth = standby::ring_depth(60);
         assert_eq!(
-            copy_budget_bytes(header.slot_size),
-            per_copy * copy_budget_frames()
+            copy_budget_bytes(header.slot_size, depth),
+            per_copy * copy_budget_frames(depth)
         );
+        for depth in standby::RING_MIN..=RING_MAX {
+            assert!(
+                copy_budget_frames(depth) + muxer + 2 * slots_in_use(depth)
+                    <= capacity.max(copy_budget_frames(depth))
+            );
+        }
         assert!(
-            copy_budget_frames() + crate::output_pipeline::get_muxer_buffer_size() + 2 * SLOTS
-                <= crate::output_pipeline::get_video_source_channel_capacity()
-                    .max(copy_budget_frames())
+            copy_budget_frames(depth) > capacity.saturating_sub(muxer + 2 * SLOTS),
+            "only the slots a take can use come off"
         );
         drop(copies);
         assert!(budget.0.load(Ordering::Acquire) <= per_copy);
