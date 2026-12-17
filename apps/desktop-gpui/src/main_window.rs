@@ -6448,6 +6448,7 @@ impl MainWindow {
         let phase = self.session.read(cx).phase;
         let stopping = phase == Phase::Stopping;
         let starting = phase == Phase::Starting;
+        let saving_percent = self.session.read(cx).saving_percent.filter(|_| stopping);
         let countdown = self.session.read(cx).countdown_remaining();
         #[cfg(target_os = "linux")]
         let countdown = countdown.filter(|_| !self.session.read(cx).waiting_for_native_share());
@@ -6546,6 +6547,8 @@ impl MainWindow {
             .child(
                 div()
                     .id("stop-recording")
+                    .relative()
+                    .overflow_hidden()
                     .h(px(44.))
                     .w_full()
                     .flex()
@@ -6566,17 +6569,31 @@ impl MainWindow {
                                 this.session.update(cx, |session, cx| session.stop(cx));
                             }))
                     })
+                    .when_some(saving_percent, |this, percent| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(gpui::relative(f32::from(percent) / 100.))
+                                .bg(gpui::white().opacity(0.16)),
+                        )
+                    })
                     .child(
                         svg()
                             .path("icons/stop-circle.svg")
                             .size(px(16.))
                             .text_color(gpui::white()),
                     )
-                    .child(match phase {
-                        Phase::Starting if countdown.is_some() => tr::main::recording::cancel(),
-                        Phase::Starting => tr::main::recording::starting(),
-                        Phase::Stopping => tr::main::recording::stopping(),
-                        _ => tr::main::recording::stop(),
+                    .child(match (phase, saving_percent) {
+                        (Phase::Starting, _) if countdown.is_some() => {
+                            tr::main::recording::cancel().to_string()
+                        }
+                        (Phase::Starting, _) => tr::main::recording::starting().to_string(),
+                        (Phase::Stopping, Some(percent)) => tr::main::recording::saving(percent),
+                        (Phase::Stopping, None) => tr::main::recording::stopping().to_string(),
+                        _ => tr::main::recording::stop().to_string(),
                     }),
             )
     }

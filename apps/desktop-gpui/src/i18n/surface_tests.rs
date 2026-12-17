@@ -33,6 +33,7 @@ const FORMATTED: &[&str] = &[
     "main.link_start.instant",
     "main.link_start.microphone",
     "main.link_start.studio",
+    "main.recording.saving",
     "main.recording.starts_in",
     "main.recovery.duration_minutes",
     "main.recovery.duration_minutes_seconds",
@@ -1011,6 +1012,7 @@ fn main_surface_messages_format_like_the_code_they_replaced() {
             format!("Recording starts in {remaining}")
         );
     }
+    assert_eq!(tr::main::recording::saving(42), "Saving... 42%");
     for bytes in [0_u64, 549_755_813, 3_373_259_571, 1_073_741_824_000] {
         let available = bytes as f64 / 1_073_741_824.0;
         let shown = format!("{:.2}", available);
