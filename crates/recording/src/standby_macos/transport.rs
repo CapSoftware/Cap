@@ -80,6 +80,7 @@ unsafe extern "C" {
         notify: Port,
     ) -> i32;
     fn mach_port_deallocate(task: Port, name: Port) -> i32;
+    fn mach_msg_destroy(msg: *mut Header);
     fn mach_port_mod_refs(task: Port, name: Port, right: u32, delta: i32) -> i32;
     fn mach_port_set_attributes(
         task: Port,
@@ -151,10 +152,9 @@ impl Listener {
         if code != 0 {
             return Err(error("mach_msg receive", code));
         }
-        let received = unsafe { buffer.assume_init() };
+        let mut received = unsafe { buffer.assume_init() };
         let message = received.message;
         let surface_port = message.surface.name;
-        let guard = SendRight(surface_port);
         let header = message.header;
         let size = header.size as usize;
         let trailer_at = size.div_ceil(4);
@@ -165,16 +165,22 @@ impl Listener {
             .checked_sub(base)
             .and_then(|offset| received.trailer.get(offset + 5 + 5).copied());
         let descriptor = message.surface;
-        if header.bits & COMPLEX == 0
-            || size != std::mem::size_of::<FrameMessage>()
+        // A plain message carries no rights. Any complex message other than
+        // one surface port is released whole, so a name read from arbitrary
+        // bytes is never freed and nothing it carried is leaked.
+        if header.bits & COMPLEX == 0 {
+            return Ok(None);
+        }
+        if size != std::mem::size_of::<FrameMessage>()
             || message.descriptors != 1
             || descriptor.kind != PORT_DESCRIPTOR
             || descriptor.disposition != PORT_SEND
             || sender != Some(pid)
         {
-            drop(guard);
+            unsafe { mach_msg_destroy(std::ptr::addr_of_mut!(received.message.header)) };
             return Ok(None);
         }
+        let guard = SendRight(surface_port);
         let len = (message.len as usize).min(PAYLOAD);
         let payload = message.payload;
         let frame: HelperMessage = serde_json::from_slice(&payload[..len])

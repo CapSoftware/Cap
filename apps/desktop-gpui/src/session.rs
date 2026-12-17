@@ -1539,29 +1539,9 @@ impl RecordingSession {
                 {
                     tracing::error!(%error, "Could not arm Studio capture");
                 }
-                let generation = self.recording_generation;
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(cap_recording::studio_host::HEARTBEAT)
-                            .await;
-                        if !this
-                            .update(cx, |session, _| {
-                                session.recording_generation == generation
-                                    && matches!(session.phase, Phase::Recording { .. })
-                                    && session
-                                        .active
-                                        .as_ref()
-                                        .and_then(ActiveRecording::controller)
-                                        .is_some_and(|controller| controller.heartbeat().is_ok())
-                            })
-                            .unwrap_or(false)
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
+                // The host hears from the app every heartbeat from the
+                // recording controls thread, so a busy main thread does not
+                // end the take.
             }
             if let Some(position) = restored {
                 self.marker_count = position.markers;
@@ -1658,6 +1638,13 @@ impl RecordingSession {
         self.failure_monitor = Some(cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let source_lost = capture_ended_cleanly(&outcome);
+            // The recording host died too often, but every segment was saved:
+            // stop like a normal stop so the editor opens, and say why.
+            #[cfg(target_os = "macos")]
+            let restarts_exhausted = matches!(&outcome, Ok(Err(error))
+                if error.is_caused_by::<cap_recording::studio_host::RestartsExhausted>());
+            #[cfg(not(target_os = "macos"))]
+            let restarts_exhausted = false;
             let error = match outcome {
                 Ok(Ok(())) => "Recording ended unexpectedly.".to_string(),
                 Ok(Err(error)) => error.to_string(),
@@ -1667,6 +1654,13 @@ impl RecordingSession {
                 if !recording_failure_is_current(this.phase, this.recording_generation, generation)
                     || this.active.is_none()
                 {
+                    return;
+                }
+                if restarts_exhausted {
+                    tracing::warn!(%error, "recording host stopped too often; stopping and saving the recording");
+                    this.stop(cx);
+                    this.error = Some(error);
+                    cx.notify();
                     return;
                 }
                 if source_lost {

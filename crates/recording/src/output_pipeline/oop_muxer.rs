@@ -145,16 +145,90 @@ impl MuxerSubprocessConfig {
     }
 }
 
+/// Protected recording's writer: watched for freezes, restarted with replay.
+/// Without it the writer behaves exactly as it does without protection.
 pub(super) struct WriterGuard {
     #[cfg(target_os = "macos")]
     pub socket: UnixStream,
     pub startup_timeout: Duration,
 }
 
+/// How long a guarded write may stay blocked while cap-muxer says nothing
+/// before the writer counts as frozen. A writer that reports progress (a
+/// slow disk) is waited for, and frames are dropped in front of the encoder
+/// as they are without protection.
+#[cfg(target_os = "macos")]
+pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(120);
+#[cfg(target_os = "linux")]
+pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(500);
+#[cfg(windows)]
+pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_secs(1);
+/// At Stop, a writer still draining to disk is waited for as long as it
+/// reports progress; one silent for this long is stopped and replayed.
+const STOP_SILENT_LIMIT: Duration = Duration::from_millis(1500);
+
+/// When cap-muxer last said it is alive (see
+/// `cap_muxer_protocol::HEARTBEAT`).
+pub(super) struct Liveness {
+    base: Instant,
+    last_nanos: AtomicU64,
+}
+
+impl Liveness {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            last_nanos: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let nanos = u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.last_nanos.fetch_max(nanos, Ordering::AcqRel);
+    }
+
+    pub(super) fn silent_for(&self) -> Duration {
+        self.base.elapsed().saturating_sub(Duration::from_nanos(
+            self.last_nanos.load(Ordering::Acquire),
+        ))
+    }
+}
+
+/// A guarded writer's socket: a write blocked past the socket timeout is
+/// given up only once cap-muxer has also been silent for `silent_limit`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct PatientStream {
+    stream: UnixStream,
+    liveness: Arc<Liveness>,
+    silent_limit: Duration,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Write for PatientStream {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.stream.write(bytes) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) && self.liveness.silent_for() < self.silent_limit => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 pub struct MuxerSubprocess {
     child: Option<Child>,
     stdin: Option<BufWriter<Box<dyn Write + Send>>>,
     guarded: bool,
+    liveness: Option<Arc<Liveness>>,
     stderr_thread: Option<JoinHandle<Vec<String>>>,
     stderr_lines: Arc<parking_lot::Mutex<VecDeque<String>>>,
     bin_path: PathBuf,
@@ -223,37 +297,50 @@ impl MuxerSubprocess {
                 "CAP_MUXER_LOG",
                 std::env::var("CAP_MUXER_LOG").unwrap_or_else(|_| "info".to_string()),
             );
+        let liveness = guard.map(|_| Arc::new(Liveness::new()));
+        if liveness.is_some() {
+            command.env(cap_muxer_protocol::HEARTBEAT_ENV, "1");
+        }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let input: Option<Box<dyn Write + Send>> = None;
         #[cfg(target_os = "macos")]
-        let input: Option<Box<dyn Write + Send>> = if let Some(receiver) = guard {
-            let (local, remote) = cap_enc_ffmpeg::h264_packet::worker::packet_channel()
-                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
-            local
-                .set_write_timeout(Some(Duration::from_millis(120)))
-                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
-            command.stdin(Stdio::from(OwnedFd::from(remote)));
-            let socket = receiver
-                .socket
-                .try_clone()
-                .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
-            command
-                .env("MallocSpaceEfficient", "1")
-                .arg(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG)
-                .stdout(Stdio::from(OwnedFd::from(socket)));
-            Some(Box::new(local))
-        } else {
-            None
-        };
+        let input: Option<Box<dyn Write + Send>> =
+            if let (Some(receiver), Some(liveness)) = (guard, &liveness) {
+                let (local, remote) = cap_enc_ffmpeg::h264_packet::worker::packet_channel()
+                    .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+                local
+                    .set_write_timeout(Some(WRITER_SILENT_LIMIT))
+                    .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+                command.stdin(Stdio::from(OwnedFd::from(remote)));
+                let socket = receiver
+                    .socket
+                    .try_clone()
+                    .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+                command
+                    .env("MallocSpaceEfficient", "1")
+                    .arg(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG)
+                    .stdout(Stdio::from(OwnedFd::from(socket)));
+                Some(Box::new(PatientStream {
+                    stream: local,
+                    liveness: liveness.clone(),
+                    silent_limit: WRITER_SILENT_LIMIT,
+                }))
+            } else {
+                None
+            };
         #[cfg(target_os = "linux")]
-        let input: Option<Box<dyn Write + Send>> = if guard.is_some() {
+        let input: Option<Box<dyn Write + Send>> = if let Some(liveness) = &liveness {
             let (local, remote) =
                 UnixStream::pair().map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
             local
-                .set_write_timeout(Some(Duration::from_millis(500)))
+                .set_write_timeout(Some(WRITER_SILENT_LIMIT))
                 .map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
             command.stdin(Stdio::from(OwnedFd::from(remote)));
-            Some(Box::new(local))
+            Some(Box::new(PatientStream {
+                stream: local,
+                liveness: liveness.clone(),
+                silent_limit: WRITER_SILENT_LIMIT,
+            }))
         } else {
             None
         };
@@ -272,8 +359,8 @@ impl MuxerSubprocess {
                     MuxerSubprocessError::Spawn(anyhow!("subprocess stdin missing"))
                 })?;
                 #[cfg(windows)]
-                if guarded {
-                    match windows_pipe::WindowsPipe::new(&child, stdin) {
+                if let Some(liveness) = &liveness {
+                    match windows_pipe::WindowsPipe::new(&child, stdin, liveness.clone()) {
                         Ok(pipe) => Box::new(pipe) as Box<dyn Write + Send>,
                         Err(error) => {
                             let _ = child.kill();
@@ -295,19 +382,24 @@ impl MuxerSubprocess {
 
         let stderr_lines = Arc::new(parking_lot::Mutex::new(VecDeque::<String>::new()));
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let stderr_thread = match spawn_stderr_reader(stderr, stderr_lines.clone(), ready_tx) {
-            Ok(handle) => Some(handle),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e);
-            }
-        };
+        let stderr_thread =
+            match spawn_stderr_reader(stderr, stderr_lines.clone(), ready_tx, liveness.clone()) {
+                Ok(handle) => Some(handle),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+            };
 
+        // A guarded writer keeps its buffer small, so a frozen reader cannot
+        // hold much of a packet back.
+        let buffer = if guarded { 32 * 1024 } else { 1024 * 1024 };
         let mut subprocess = Self {
             child: Some(child),
-            stdin: Some(BufWriter::with_capacity(32 * 1024, stdin)),
+            stdin: Some(BufWriter::with_capacity(buffer, stdin)),
             guarded,
+            liveness,
             stderr_thread,
             stderr_lines,
             bin_path,
@@ -389,18 +481,20 @@ impl MuxerSubprocess {
             .flush()
             .map_err(|e| MuxerSubprocessError::Write(anyhow!("flush after start: {e}")))?;
 
+        if !self.guarded {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(child) = self.child.as_mut()
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                let reason = self.drain_stderr_reason(status);
+                return Err(MuxerSubprocessError::ExitDuringInit(reason));
+            }
+            return Ok(());
+        }
         if ready.recv_timeout(startup_timeout).is_ok() {
             return Ok(());
         }
-        if self.guarded
-            || self
-                .child
-                .as_mut()
-                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
-        {
-            return Err(self.failed_start());
-        }
-        Ok(())
+        Err(self.failed_start())
     }
 
     fn failed_start(&mut self) -> MuxerSubprocessError {
@@ -501,7 +595,7 @@ impl MuxerSubprocess {
                 self.packets_written.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
-            Err(e @ cap_muxer_protocol::ProtocolError::PayloadTooLarge(..)) => {
+            Err(e @ cap_muxer_protocol::ProtocolError::PayloadTooLarge(..)) if self.guarded => {
                 Err(MuxerSubprocessError::Write(e.into()))
             }
             Err(e) => {
@@ -642,14 +736,21 @@ impl MuxerSubprocess {
             .unwrap_or(MuxerSubprocessFinishError::Reaped(error))
     }
 
-    fn wait_for_exit(child: &mut Child, guarded: bool) -> std::io::Result<ExitStatus> {
-        if guarded {
+    /// A guarded writer gets `STOP_SILENT_LIMIT` to finish, extended for as
+    /// long as it reports progress (a backlog draining to a slow disk).
+    fn wait_for_exit(
+        child: &mut Child,
+        liveness: Option<&Liveness>,
+    ) -> std::io::Result<ExitStatus> {
+        if let Some(liveness) = liveness {
             let started = Instant::now();
             loop {
                 if let Some(status) = child.try_wait()? {
                     return Ok(status);
                 }
-                if started.elapsed() >= Duration::from_millis(1500) {
+                if started.elapsed() >= STOP_SILENT_LIMIT
+                    && liveness.silent_for() >= STOP_SILENT_LIMIT
+                {
                     warn!("cap-muxer did not finish, recovering the uncommitted packets");
                     child.kill()?;
                     break;
@@ -664,12 +765,17 @@ impl MuxerSubprocess {
         if let Some(mut stdin) = self.stdin.take() {
             let _ = write_frame(&mut stdin, &Frame::Finish);
             let _ = stdin.flush();
-            drop(stdin.into_parts());
+            if self.guarded {
+                // Never retry a flush into a writer that just failed one.
+                drop(stdin.into_parts());
+            } else {
+                drop(stdin);
+            }
         }
 
         let packets = self.packets_written.load(Ordering::Acquire);
         let status = match self.child.as_mut() {
-            Some(child) => match Self::wait_for_exit(child, self.guarded) {
+            Some(child) => match Self::wait_for_exit(child, self.liveness.as_deref()) {
                 Ok(status) => {
                     drop(self.child.take());
                     status
@@ -772,6 +878,7 @@ fn spawn_stderr_reader(
     stderr: ChildStderr,
     lines: Arc<parking_lot::Mutex<VecDeque<String>>>,
     ready: std::sync::mpsc::SyncSender<()>,
+    liveness: Option<Arc<Liveness>>,
 ) -> Result<JoinHandle<Vec<String>>, MuxerSubprocessError> {
     std::thread::Builder::new()
         .name("cap-muxer-stderr".into())
@@ -782,7 +889,15 @@ fn spawn_stderr_reader(
             for line_res in reader.lines() {
                 match line_res {
                     Ok(line) if line == cap_muxer_protocol::OUTPUT_READY => {
+                        if let Some(liveness) = &liveness {
+                            liveness.touch();
+                        }
                         let _ = ready.try_send(());
+                    }
+                    Ok(line) if line == cap_muxer_protocol::HEARTBEAT => {
+                        if let Some(liveness) = &liveness {
+                            liveness.touch();
+                        }
                     }
                     Ok(line) => {
                         debug!(target: "cap_muxer_stderr", "{line}");
@@ -810,11 +925,16 @@ fn spawn_stderr_reader(
         })
 }
 
+/// Restarts a writer that died. Without a `WriterGuard` this is the writer
+/// recordings use without protection, unchanged: a dead writer is replaced
+/// lazily in a fresh directory and nothing is replayed. With one (protected
+/// recording) a dead or frozen writer is reaped, replaced at once and fed
+/// every packet since its last complete segment.
 pub struct RespawningMuxerSubprocess {
     current: Option<MuxerSubprocess>,
     failed: Option<MuxerSubprocessFinishError>,
     replay: Option<VideoReplay>,
-
+    disk_full_reason: Option<String>,
     guard: Option<WriterGuard>,
     packets_written: u64,
     bin_path: PathBuf,
@@ -850,6 +970,29 @@ impl RespawningMuxerSubprocess {
         max_consecutive_fast_failures: u32,
         guard: Option<WriterGuard>,
     ) -> Result<Self, MuxerSubprocessError> {
+        if guard.is_none() {
+            let current = Some(MuxerSubprocess::spawn(
+                bin_path.clone(),
+                config.clone(),
+                health_tx.clone(),
+            )?);
+            return Ok(Self {
+                current,
+                failed: None,
+                replay: None,
+                disk_full_reason: None,
+                guard: None,
+                packets_written: 0,
+                bin_path,
+                config,
+                health_tx,
+                respawn_attempts: 0,
+                consecutive_fast_failures: 0,
+                max_consecutive_fast_failures,
+                last_crash_at: None,
+                current_spawned_at: Instant::now(),
+            });
+        }
         let replay = VideoReplay::for_config(&config).map_err(MuxerSubprocessError::Replay)?;
         if replay.is_some() {
             // A killed first writer may never create the parent for its replacement.
@@ -867,7 +1010,7 @@ impl RespawningMuxerSubprocess {
             current: None,
             failed: None,
             replay,
-
+            disk_full_reason: None,
             guard,
             packets_written: 0,
             bin_path,
@@ -882,9 +1025,7 @@ impl RespawningMuxerSubprocess {
         match first {
             Ok(child) => writer.current = Some(child),
 
-            Err(MuxerSubprocessError::ExitDuringInit(reason))
-                if writer.guard.is_some() && writer.replay.is_some() =>
-            {
+            Err(MuxerSubprocessError::ExitDuringInit(reason)) if writer.replay.is_some() => {
                 let failure =
                     MuxerSubprocessFinishError::Reaped(MuxerSubprocessError::Crashed(reason));
                 if let Err(error) = writer.restart(writer.config.output_directory.clone(), failure)
@@ -896,6 +1037,30 @@ impl RespawningMuxerSubprocess {
             Err(error) => return Err(error),
         }
         Ok(writer)
+    }
+
+    /// Protected recording's writer with this OS's guard, as the recording
+    /// sets it up (macOS: no encoder worker behind the tail socket).
+    #[doc(hidden)]
+    pub fn protected_for_testing(
+        bin_path: PathBuf,
+        config: MuxerSubprocessConfig,
+        max_consecutive_fast_failures: u32,
+    ) -> Result<Self, MuxerSubprocessError> {
+        #[cfg(target_os = "macos")]
+        let (_worker, socket) =
+            UnixStream::pair().map_err(|e| MuxerSubprocessError::Spawn(e.into()))?;
+        Self::with_guard(
+            bin_path,
+            config,
+            None,
+            max_consecutive_fast_failures,
+            Some(WriterGuard {
+                #[cfg(target_os = "macos")]
+                socket,
+                startup_timeout: Duration::from_secs(2),
+            }),
+        )
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -966,6 +1131,9 @@ impl RespawningMuxerSubprocess {
     where
         F: FnMut(&mut MuxerSubprocess) -> Result<(), MuxerSubprocessError>,
     {
+        if self.guard.is_none() {
+            return self.run_unguarded(op);
+        }
         loop {
             let Some(current) = self.current.as_mut() else {
                 return Err(self.write_failure());
@@ -988,6 +1156,94 @@ impl RespawningMuxerSubprocess {
                 }
             }
         }
+    }
+
+    /// The writer without protection, as it has always been.
+    fn run_unguarded<F>(&mut self, mut op: F) -> Result<(), MuxerSubprocessError>
+    where
+        F: FnMut(&mut MuxerSubprocess) -> Result<(), MuxerSubprocessError>,
+    {
+        if let Some(reason) = &self.disk_full_reason {
+            return Err(MuxerSubprocessError::DiskFull(reason.clone()));
+        }
+
+        loop {
+            let Some(current) = self.current.as_mut() else {
+                if self.consecutive_fast_failures > self.max_consecutive_fast_failures {
+                    return Err(MuxerSubprocessError::RespawnExhausted {
+                        attempts: self.respawn_attempts,
+                    });
+                }
+                self.spawn_new()?;
+                continue;
+            };
+
+            match op(current) {
+                Ok(()) => return Ok(()),
+                Err(MuxerSubprocessError::DiskFull(reason)) => {
+                    self.disk_full_reason = Some(reason.clone());
+                    return Err(MuxerSubprocessError::DiskFull(reason));
+                }
+                Err(MuxerSubprocessError::Crashed(reason)) => {
+                    let uptime = self.current_spawned_at.elapsed();
+                    if uptime > RESPAWN_STABILITY_WINDOW {
+                        if self.consecutive_fast_failures > 0 {
+                            info!(
+                                stable_uptime_secs = uptime.as_secs_f64(),
+                                previous_fast_failures = self.consecutive_fast_failures,
+                                "subprocess proved stable; resetting fast-failure counter"
+                            );
+                        }
+                        self.consecutive_fast_failures = 0;
+                    } else {
+                        self.consecutive_fast_failures += 1;
+                    }
+                    warn!(
+                        reason,
+                        uptime_secs = uptime.as_secs_f64(),
+                        consecutive_fast_failures = self.consecutive_fast_failures,
+                        max_consecutive_fast_failures = self.max_consecutive_fast_failures,
+                        "subprocess write failed; evaluating respawn"
+                    );
+                    self.current = None;
+                    if self.consecutive_fast_failures > self.max_consecutive_fast_failures {
+                        return Err(MuxerSubprocessError::RespawnExhausted {
+                            attempts: self.respawn_attempts,
+                        });
+                    }
+                    if let Some(last) = self.last_crash_at {
+                        let since = last.elapsed();
+                        if since < RESPAWN_COOLDOWN {
+                            std::thread::sleep(RESPAWN_COOLDOWN.saturating_sub(since));
+                        }
+                    }
+                    self.last_crash_at = Some(Instant::now());
+                }
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
+    fn spawn_new(&mut self) -> Result<(), MuxerSubprocessError> {
+        self.respawn_attempts += 1;
+        let mut respawned_config = self.config.clone();
+        let respawn_dir_name = format!("respawn-{}", self.respawn_attempts);
+        respawned_config.output_directory = self.config.output_directory.join(respawn_dir_name);
+
+        info!(
+            attempt = self.respawn_attempts,
+            output_dir = %respawned_config.output_directory.display(),
+            "respawning cap-muxer subprocess into isolated directory"
+        );
+
+        let new = MuxerSubprocess::spawn(
+            self.bin_path.clone(),
+            respawned_config,
+            self.health_tx.clone(),
+        )?;
+        self.current = Some(new);
+        self.current_spawned_at = Instant::now();
+        Ok(())
     }
 
     fn write_failure(&self) -> MuxerSubprocessError {
@@ -1092,6 +1348,15 @@ impl RespawningMuxerSubprocess {
 
     pub fn finish(mut self) -> Result<MuxerSubprocessReport, MuxerSubprocessFinishError> {
         use MuxerSubprocessFinishError::Reaped;
+        if self.guard.is_none() {
+            return if let Some(current) = self.current.take() {
+                current.finish()
+            } else {
+                Err(MuxerSubprocessFinishError::Unconfirmed(anyhow!(
+                    "no active subprocess at finish"
+                )))
+            };
+        }
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
@@ -1123,6 +1388,10 @@ impl RespawningMuxerSubprocess {
     }
 
     pub fn is_exhausted(&self) -> bool {
+        if self.guard.is_none() {
+            return self.current.is_none()
+                && self.consecutive_fast_failures > self.max_consecutive_fast_failures;
+        }
         matches!(
             self.failed,
             Some(MuxerSubprocessFinishError::Reaped(
@@ -1168,12 +1437,27 @@ mod tests {
         exit_code: u8,
         max_failures: u32,
     ) -> (tempfile::TempDir, RespawningMuxerSubprocess) {
+        exited_writer(exit_code, max_failures, false)
+    }
+
+    /// A writer whose first child has exited with `exit_code`; `guarded` is
+    /// the protected recording writer.
+    fn exited_writer(
+        exit_code: u8,
+        max_failures: u32,
+        guarded: bool,
+    ) -> (tempfile::TempDir, RespawningMuxerSubprocess) {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("muxer");
+        let ready = if guarded {
+            format!("echo '{}' >&2\n", cap_muxer_protocol::OUTPUT_READY)
+        } else {
+            String::new()
+        };
         std::fs::write(
             &binary,
             format!(
-                "#!/bin/sh\nwhile [ ! -f \"$0.exit\" ]; do sleep 0.01; done\nexit {exit_code}\n"
+                "#!/bin/sh\n{ready}while [ ! -f \"$0.exit\" ]; do sleep 0.01; done\nexit {exit_code}\n"
             ),
         )
         .unwrap();
@@ -1185,8 +1469,16 @@ mod tests {
             video_init: None,
             audio_init: None,
         };
+        #[cfg(target_os = "macos")]
+        let (_sender, receiver) = UnixStream::pair().unwrap();
+        let guard = guarded.then(|| WriterGuard {
+            #[cfg(target_os = "macos")]
+            socket: receiver,
+            startup_timeout: Duration::from_secs(2),
+        });
         let mut subprocess =
-            RespawningMuxerSubprocess::new(binary, config, None, max_failures).unwrap();
+            RespawningMuxerSubprocess::with_guard(binary, config, None, max_failures, guard)
+                .unwrap();
         std::fs::write(directory.path().join("muxer.exit"), b"").unwrap();
         let status = subprocess
             .current
@@ -1224,6 +1516,16 @@ mod tests {
         script: &str,
         attempts: u32,
     ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
+        guarded_writer_starting_within(root, script, attempts, Duration::from_millis(240))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn guarded_writer_starting_within(
+        root: &Path,
+        script: &str,
+        attempts: u32,
+        startup_timeout: Duration,
+    ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
         let binary = root.join("writer");
         std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1253,7 +1555,7 @@ mod tests {
             Some(WriterGuard {
                 #[cfg(target_os = "macos")]
                 socket: receiver,
-                startup_timeout: Duration::from_millis(240),
+                startup_timeout,
             }),
         )
     }
@@ -1348,6 +1650,90 @@ mod tests {
         ));
     }
 
+    /// A shell loop that reports progress for `ticks` x 25 ms.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn heartbeats(ticks: u32) -> String {
+        format!(
+            "i=0; while [ $i -lt {ticks} ]; do echo '{}' >&2; sleep 0.025; i=$((i+1)); done",
+            cap_muxer_protocol::HEARTBEAT
+        )
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_slow_writer_that_reports_progress_is_waited_for_not_killed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = guarded_writer_starting_within(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\n( {} ) &\nsleep 1.2\nexec cat >/dev/null",
+                cap_muxer_protocol::OUTPUT_READY,
+                heartbeats(60)
+            ),
+            0,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let started = Instant::now();
+        writer
+            .write_video_packet(0, 0, 3000, true, &vec![7; 2 * 1024 * 1024])
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(800));
+        assert_eq!(writer.respawn_attempts(), 0);
+        // The stand-in writes no media, so the replay check at Stop finds no
+        // segment for the packet; it exited by itself and was never killed.
+        assert!(matches!(
+            writer.finish(),
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::Replay(_)
+            ))
+        ));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn stop_waits_for_a_writer_still_draining_to_a_slow_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = guarded_writer_starting_within(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\ncat >/dev/null\n{}\nexit 0",
+                cap_muxer_protocol::OUTPUT_READY,
+                heartbeats(100)
+            ),
+            0,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let report = writer.finish().unwrap();
+        assert_eq!(report.exit_code, Some(0));
+        assert!(started.elapsed() >= Duration::from_secs(2));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_writer_that_stops_reporting_mid_write_is_killed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = guarded_writer_starting_within(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\n{}\nkill -STOP $$",
+                cap_muxer_protocol::OUTPUT_READY,
+                heartbeats(20)
+            ),
+            0,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let started = Instant::now();
+        assert!(matches!(
+            writer.write_video_packet(0, 0, 3000, true, &vec![7; 2 * 1024 * 1024]),
+            Err(MuxerSubprocessError::RespawnExhausted { attempts: 0 })
+        ));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
     fn every_packet_reaches_the_child_before_the_next_one_is_written() {
         let (directory, mut subprocess, received) =
@@ -1416,7 +1802,7 @@ mod tests {
 
     #[test]
     fn exhausted_restart_budget_stays_terminal_at_stop() {
-        let (_directory, mut subprocess) = exited_subprocess(3, 0);
+        let (_directory, mut subprocess) = exited_writer(3, 0, true);
         for _ in 0..2 {
             assert!(matches!(
                 subprocess.write_video_packet(0, 0, 1, true, &[7; 1000]),
@@ -1434,7 +1820,7 @@ mod tests {
 
     #[test]
     fn failed_replacement_leaves_the_interrupted_segment_available_for_recovery() {
-        let (directory, mut subprocess) = exited_subprocess(3, 2);
+        let (directory, mut subprocess) = exited_writer(3, 2, true);
         let video = directory.path().join("video");
         std::fs::create_dir(&video).unwrap();
         let pending = video.join("segment_001.m4s.tmp");
@@ -1452,7 +1838,7 @@ mod tests {
 
     #[test]
     fn never_reuses_an_occupied_replacement_directory() {
-        let (directory, mut subprocess) = exited_subprocess(3, 2);
+        let (directory, mut subprocess) = exited_writer(3, 2, true);
         let occupied = directory.path().join("video/respawn-1");
         std::fs::create_dir_all(&occupied).unwrap();
         let original = occupied.join("init.mp4");

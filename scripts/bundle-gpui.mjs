@@ -264,7 +264,7 @@ export async function stageCaptureHelper(target, mainBinary, env = process.env) 
 		captureHelperInfoPlist(version),
 	);
 	const identity = env.APPLE_SIGNING_IDENTITY || "-";
-	run("codesign", [
+	await signCaptureHelper([
 		"--force",
 		"--options",
 		"runtime",
@@ -277,6 +277,52 @@ export async function stageCaptureHelper(target, mainBinary, env = process.env) 
 	]);
 	run("codesign", ["--verify", "--strict", helper]);
 	return helper;
+}
+
+// Apple's timestamp service fails often enough that the main bundle's
+// signing retries it; the helper's signing waits and retries the same way.
+const captureHelperSignRetryDelays = [15_000, 30_000];
+
+export function isCodesignTimestampFailure(output) {
+	return output
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.some((line) =>
+			/^\/.+: (?:A timestamp was expected but was not found|The timestamp service is not available)\.$/.test(
+				line,
+			),
+		);
+}
+
+export async function signCaptureHelper(
+	args,
+	{
+		sign = (signArgs) =>
+			spawnSync("codesign", signArgs, {
+				encoding: "utf8",
+				stdio: ["ignore", "inherit", "pipe"],
+			}),
+		wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+		delays = captureHelperSignRetryDelays,
+		log = (line) => process.stderr.write(line),
+	} = {},
+) {
+	for (let attempt = 0; ; attempt++) {
+		const result = sign(args);
+		if (result.error) throw result.error;
+		const stderr = result.stderr ?? "";
+		if (stderr) log(stderr);
+		if (result.status === 0) return;
+		if (attempt >= delays.length || !isCodesignTimestampFailure(stderr)) {
+			throw new Error(
+				`codesign ${args.join(" ")} failed with ${result.signal ?? result.status}`,
+			);
+		}
+		log(
+			`Secure timestamp signing failed; retrying the capture helper in ${delays[attempt] / 1_000}s (${attempt + 1}/${delays.length}).\n`,
+		);
+		await wait(delays[attempt]);
+	}
 }
 
 export async function writePlatformConfig(platform, { files } = {}) {

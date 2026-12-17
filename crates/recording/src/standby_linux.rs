@@ -16,7 +16,7 @@ use crate::{
     output_pipeline::{self, StallSendOutcome, send_with_stall_budget_futures},
     sources::screen_capture::{self, CropBounds, X11InputConfig},
     standby::{
-        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
+        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_MAX, Ring,
         Supervisor, Watchdog, active_frozen,
     },
 };
@@ -49,20 +49,30 @@ const CONTROL_FD: RawFd = 3;
 const PIPEWIRE_FD: RawFd = 4;
 const CURSOR_FD: RawFd = 5;
 
-/// Slots per ring: the standby's kept frames plus frames the recording holds.
-const SLOTS: usize = 12;
+/// Slots per ring: the standby's kept frames (at most `RING_MAX`) plus frames
+/// the recording holds. Slots are taken lowest first, so a take whose ring
+/// is shorter never touches the pages of the rest.
+const SLOTS: usize = RING_MAX + 6;
 /// Past this many held slots the recording copies a frame out and releases
 /// its slot at once, so the helper never runs out of slots.
-const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
+const MAX_HELD: usize = SLOTS - RING_MAX - 1;
 /// Frames the recording may hold copied out of the rings while the encoder is
-/// behind: as many as the in-app capture may queue (the pipeline's video
-/// source channel). Past it a frame is dropped, so a protected recording
-/// buffers and drops as one without protection does.
+/// behind. In all a protected recording holds no more frames than one without
+/// protection (the pipeline's video source channel): the copies also wait in
+/// the separate writer's own queue, and both helpers' rings hold frames, so
+/// those come off. Past it a frame is dropped.
+fn copy_budget_frames() -> usize {
+    crate::output_pipeline::get_video_source_channel_capacity()
+        .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
+        .saturating_sub(2 * SLOTS)
+        .max(2 * standby::RING_MIN)
+}
+
 fn copy_budget_bytes(slot_size: u64) -> usize {
-    (slot_size as usize).saturating_mul(crate::output_pipeline::get_video_source_channel_capacity())
+    (slot_size as usize).saturating_mul(copy_budget_frames())
 }
 const _: () = assert!(
-    SLOTS > RING_DEPTH + 2,
+    SLOTS > RING_MAX + 2,
     "the ring needs slots beyond the standby's kept frames"
 );
 const HEADER_LEN: usize = 4096;
@@ -142,6 +152,14 @@ enum SourceSpec {
     },
 }
 
+impl SourceSpec {
+    fn fps(&self) -> u32 {
+        match self {
+            Self::X11 { fps, .. } | Self::Wayland { fps, .. } => *fps,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct HelperSpec {
     video: VideoSpec,
@@ -179,26 +197,33 @@ pub(crate) fn mono_now_ns() -> u64 {
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
+/// One `Instant` and CLOCK_MONOTONIC reading per process, taken together.
+/// Converting relative to it, instead of reading both clocks per frame, keeps
+/// a preemption between two reads from moving a frame time (or sending two
+/// times backwards). Both read the same clock on Linux, so nothing drifts.
+fn clock_base() -> (Instant, u64) {
+    static BASE: std::sync::OnceLock<(Instant, u64)> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| (Instant::now(), mono_now_ns()))
+}
+
 /// `Instant` on Linux reads CLOCK_MONOTONIC, which every process shares, so
 /// a helper's frame times mean the same thing in the recording.
 pub(crate) fn instant_to_ns(at: Instant) -> u64 {
-    let now = Instant::now();
-    let mono = mono_now_ns();
-    if at <= now {
-        mono.saturating_sub((now - at).as_nanos() as u64)
+    let (base, mono) = clock_base();
+    if at >= base {
+        mono + (at - base).as_nanos() as u64
     } else {
-        mono + (at - now).as_nanos() as u64
+        mono.saturating_sub((base - at).as_nanos() as u64)
     }
 }
 
 fn ns_to_instant(ns: u64) -> Instant {
-    let now = Instant::now();
-    let mono = mono_now_ns();
-    if ns <= mono {
-        now.checked_sub(Duration::from_nanos(mono - ns))
-            .unwrap_or(now)
+    let (base, mono) = clock_base();
+    if ns >= mono {
+        base + Duration::from_nanos(ns - mono)
     } else {
-        now + Duration::from_nanos(ns - mono)
+        base.checked_sub(Duration::from_nanos(mono - ns))
+            .unwrap_or(base)
     }
 }
 
@@ -322,6 +347,49 @@ impl RingHeader {
         HEADER_LEN + self.slots as usize * self.slot_size as usize
     }
 
+    /// Checks a header read from another process against the ring's size:
+    /// every slot inside the file, every plane inside its slot.
+    fn check(&self, file_len: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(self.magic == MAGIC, "capture ring has a bad header");
+        anyhow::ensure!(
+            self.slots as usize == SLOTS && (1..=MAX_PLANES).contains(&(self.planes as usize)),
+            "capture ring layout is not supported"
+        );
+        anyhow::ensure!(
+            self.width > 0 && self.height > 0,
+            "capture ring has no picture size"
+        );
+        let total = u64::from(self.slots)
+            .checked_mul(self.slot_size)
+            .and_then(|slots| slots.checked_add(HEADER_LEN as u64))
+            .filter(|total| usize::try_from(*total).is_ok())
+            .ok_or_else(|| anyhow!("capture ring size overflows"))?;
+        anyhow::ensure!(
+            total <= file_len,
+            "capture ring is smaller than its header says"
+        );
+        let usable = self
+            .slot_size
+            .checked_sub(SLOT_PADDING as u64)
+            .ok_or_else(|| anyhow!("capture ring slots are too small"))?;
+        for plane in 0..self.planes as usize {
+            let linesize = u64::try_from(self.linesize[plane])
+                .ok()
+                .filter(|linesize| *linesize > 0)
+                .ok_or_else(|| anyhow!("capture ring plane {plane} has no rows"))?;
+            let end = linesize
+                .checked_mul(u64::from(self.rows[plane]))
+                .and_then(|bytes| bytes.checked_add(self.offset[plane]))
+                .ok_or_else(|| anyhow!("capture ring plane {plane} overflows"))?;
+            anyhow::ensure!(
+                end <= usable,
+                "capture ring plane {plane} does not fit its slot"
+            );
+        }
+        self.pixel()?;
+        Ok(())
+    }
+
     fn slot_start(&self, index: usize) -> usize {
         HEADER_LEN + index * self.slot_size as usize
     }
@@ -365,7 +433,9 @@ impl RingWriter {
     fn new(header: RingHeader) -> anyhow::Result<Self> {
         let name = CString::new(format!("cap-capture-ring-{}", header.generation))?;
         // SAFETY: creating an anonymous memory file.
-        let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        let raw = unsafe {
+            libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        };
         if raw < 0 {
             return Err(io::Error::last_os_error()).context("memfd_create");
         }
@@ -375,6 +445,18 @@ impl RingWriter {
         // SAFETY: sizing our own memfd.
         if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
             return Err(io::Error::last_os_error()).context("size the capture ring");
+        }
+        // The recording maps it: its size never changes from here.
+        // SAFETY: sealing our own memfd.
+        if unsafe {
+            libc::fcntl(
+                fd.as_raw_fd(),
+                libc::F_ADD_SEALS,
+                libc::F_SEAL_SHRINK | libc::F_SEAL_GROW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error()).context("seal the capture ring");
         }
         let map = Mapping::new(fd.as_raw_fd(), len).context("map the capture ring")?;
         // SAFETY: the header fits in the first page of the new mapping.
@@ -551,25 +633,32 @@ struct RingView {
 }
 
 impl RingView {
+    /// Everything in the ring comes from the helper process: it is checked
+    /// before any of it is used, and a ring that fails a check is refused.
     fn open(fd: OwnedFd) -> anyhow::Result<Self> {
-        let first = Mapping::new(fd.as_raw_fd(), HEADER_LEN).context("map the ring header")?;
-        // SAFETY: the header page is mapped and at least as large as RingHeader.
-        let header = unsafe { std::ptr::read_unaligned(first.ptr.cast::<RingHeader>()) };
-        drop(first);
-        anyhow::ensure!(header.magic == MAGIC, "capture ring has a bad header");
-        anyhow::ensure!(
-            header.slots as usize == SLOTS && header.planes as usize <= MAX_PLANES,
-            "capture ring layout is not supported"
-        );
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: fstat on an fd we own.
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
             return Err(io::Error::last_os_error()).context("read the ring size");
         }
+        let file_len = u64::try_from(stat.st_size).unwrap_or(0);
         anyhow::ensure!(
-            stat.st_size as usize >= header.total_len(),
-            "capture ring is smaller than its header says"
+            file_len >= HEADER_LEN as u64,
+            "capture ring is smaller than its header"
         );
+        // A ring that could shrink under the mapping would fault on read.
+        // SAFETY: reading the seals of an fd we own.
+        let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
+        let needed = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        anyhow::ensure!(
+            seals >= 0 && seals & needed == needed,
+            "capture ring is not sealed"
+        );
+        let first = Mapping::new(fd.as_raw_fd(), HEADER_LEN).context("map the ring header")?;
+        // SAFETY: the header page is mapped and at least as large as RingHeader.
+        let header = unsafe { std::ptr::read_unaligned(first.ptr.cast::<RingHeader>()) };
+        drop(first);
+        header.check(file_len)?;
         let map = Mapping::new(fd.as_raw_fd(), header.total_len()).context("map the ring")?;
         let pixel = header.pixel()?;
         Ok(Self {
@@ -706,7 +795,7 @@ impl RingView {
 
 /// Bytes held in frames copied out of the rings.
 #[derive(Default)]
-struct CopyBudget(AtomicUsize);
+struct CopyBudget(AtomicUsize, AtomicUsize);
 
 impl CopyBudget {
     fn take(self: &Arc<Self>, bytes: usize, limit: usize) -> Option<CopyTicket> {
@@ -715,6 +804,7 @@ impl CopyBudget {
                 held.checked_add(bytes).filter(|total| *total <= limit)
             })
             .ok()?;
+        self.1.fetch_add(1, Ordering::AcqRel);
         Some(CopyTicket {
             budget: self.clone(),
             bytes,
@@ -730,6 +820,47 @@ struct CopyTicket {
 impl Drop for CopyTicket {
     fn drop(&mut self) {
         self.budget.0.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.budget.1.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl CopyBudget {
+    /// Frames copied out of the rings and not yet freed.
+    fn frames(&self) -> usize {
+        self.1.load(Ordering::Acquire)
+    }
+}
+
+/// A standby's pace: while the pipeline paces it, it captures only every
+/// `every`th frame. The active helper is never paced.
+pub(crate) struct HelperPace {
+    active: Arc<AtomicBool>,
+    every: AtomicU32,
+    ticks: AtomicU64,
+}
+
+impl HelperPace {
+    fn new(active: Arc<AtomicBool>) -> Self {
+        Self {
+            active,
+            every: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+        }
+    }
+
+    fn set(&self, every: u32) {
+        self.every.store(every.max(1), Ordering::Release);
+    }
+
+    /// Whether capture skips this frame. Counts every frame it is asked
+    /// about, so the first frame after a change is always kept.
+    pub(crate) fn skip(&self) -> bool {
+        if self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let every = u64::from(self.every.load(Ordering::Acquire));
+        let tick = self.ticks.fetch_add(1, Ordering::AcqRel);
+        every > 1 && tick % every != 0
     }
 }
 
@@ -1098,8 +1229,52 @@ pub fn run_helper_if_requested() {
     std::process::exit(code);
 }
 
+/// Frames from capture waiting for the helper loop. When the loop falls
+/// behind (the recording stopped reading), the oldest go, so a stuck app
+/// cannot make a helper hold frames without end.
+const FRAME_QUEUE_DEPTH: usize = 4;
+
+struct FrameQueue<T> {
+    frames: Mutex<std::collections::VecDeque<T>>,
+    dropped: AtomicU64,
+}
+
+impl<T> FrameQueue<T> {
+    fn new() -> Self {
+        Self {
+            frames: Mutex::new(std::collections::VecDeque::with_capacity(FRAME_QUEUE_DEPTH)),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    /// Queues a frame, dropping the oldest when full. `true` when the queue
+    /// was empty, so the loop needs a wake-up.
+    fn push(&self, frame: T) -> bool {
+        let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+        let was_empty = frames.is_empty();
+        if frames.len() >= FRAME_QUEUE_DEPTH {
+            frames.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        frames.push_back(frame);
+        was_empty
+    }
+
+    fn pop(&self) -> Option<T> {
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+}
+
+/// How long a helper waits on a recording that stopped reading its socket
+/// before it gives up and exits.
+const HELPER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
 enum HelperEvent {
-    Frame(FFmpegVideoFrame),
+    /// Frames are waiting in the frame queue.
+    Frames,
     /// The standby's capture holds a frame (monotonic ns) without copying it.
     Held(u64),
     Control(PipelineMessage),
@@ -1121,6 +1296,9 @@ fn helper_main() -> anyhow::Result<()> {
             .context("read helper spec")?;
     // SAFETY: the recording passes the control socket as fd 3.
     let control = unsafe { UnixStream::from_raw_fd(CONTROL_FD) };
+    control
+        .set_write_timeout(Some(HELPER_SEND_TIMEOUT))
+        .context("set the control socket's send timeout")?;
     let video = spec.video.info()?;
     let (events_tx, events) = std::sync::mpsc::channel::<HelperEvent>();
     let stop = CancellationToken::new();
@@ -1153,16 +1331,19 @@ fn helper_main() -> anyhow::Result<()> {
 
     let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
     let slot_frames = Arc::new(SlotFrames::default());
+    let ring_depth = standby::ring_depth(spec.source.fps());
+    let pace = Arc::new(HelperPace::new(active.clone()));
     let hold = matches!(spec.source, SourceSpec::Wayland { .. }).then(|| {
         let events_tx = std::sync::Mutex::new(events_tx.clone());
-        Arc::new(screen_capture::HeldPipewireFrames::new(Box::new(
-            move |timestamp_ns| {
+        Arc::new(screen_capture::HeldPipewireFrames::new(
+            Box::new(move |timestamp_ns| {
                 let _ = events_tx
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .send(HelperEvent::Held(timestamp_ns));
-            },
-        )))
+            }),
+            ring_depth,
+        ))
     });
     let (health_tx, health_rx) = tokio::sync::mpsc::channel(64);
     std::thread::Builder::new()
@@ -1196,6 +1377,7 @@ fn helper_main() -> anyhow::Result<()> {
             let stop = stop.clone();
             let liveness = liveness.clone();
             let slots = slot_frames.clone();
+            let pace = pace.clone();
             Box::new(move || {
                 screen_capture::capture_x11_for_helper(
                     video,
@@ -1205,8 +1387,9 @@ fn helper_main() -> anyhow::Result<()> {
                     health_tx,
                     screen_capture::X11HelperCapture {
                         liveness,
-                        publish_slots: RING_DEPTH + 4,
+                        publish_slots: ring_depth + 4,
                         ring: slots,
+                        pace,
                     },
                 )
             })
@@ -1238,6 +1421,7 @@ fn helper_main() -> anyhow::Result<()> {
             let liveness = liveness.clone();
             let slots = slot_frames.clone();
             let hold = hold.clone();
+            let pace = pace.clone();
             Box::new(move || {
                 screen_capture::capture_pipewire_for_helper(
                     video,
@@ -1252,6 +1436,7 @@ fn helper_main() -> anyhow::Result<()> {
                         liveness: Some(liveness),
                         slots: Some(slots),
                         hold,
+                        pace: Some(pace),
                     },
                     video_tx,
                     stop,
@@ -1270,14 +1455,16 @@ fn helper_main() -> anyhow::Result<()> {
                 let _ = events_tx.send(HelperEvent::CaptureDone(result));
             })?;
     }
+    let frames = Arc::new(FrameQueue::new());
     {
         let events_tx = events_tx.clone();
+        let frames = frames.clone();
         std::thread::Builder::new()
             .name("helper-frames".into())
             .spawn(move || {
                 futures::executor::block_on(async {
                     while let Some(frame) = video_rx.next().await {
-                        if events_tx.send(HelperEvent::Frame(frame)).is_err() {
+                        if frames.push(frame) && events_tx.send(HelperEvent::Frames).is_err() {
                             return;
                         }
                     }
@@ -1300,8 +1487,10 @@ fn helper_main() -> anyhow::Result<()> {
         rings: HashMap::new(),
         slot_frames: slot_frames.clone(),
         hold,
+        pace: pace.clone(),
+        frames: frames.clone(),
         current: None,
-        kept: Ring::default(),
+        kept: Ring::with_depth(ring_depth),
         active: false,
         active_flag: active,
         seq: 0,
@@ -1319,10 +1508,11 @@ fn helper_main() -> anyhow::Result<()> {
     stop.cancel();
     if trace_promotions() {
         eprintln!(
-            "Cap capture helper {}: {} frames sent in place, {} dropped for want of a slot",
+            "Cap capture helper {}: {} frames sent in place, {} dropped for want of a slot, {} dropped from the frame queue",
             std::process::id(),
             helper.in_place,
-            helper.no_slot
+            helper.no_slot,
+            frames.dropped.load(Ordering::Relaxed)
         );
     }
     result
@@ -1335,6 +1525,10 @@ struct HelperLoop<'a> {
     slot_frames: Arc<SlotFrames>,
     /// A Wayland standby's frames, held in their PipeWire buffers.
     hold: Option<Arc<screen_capture::HeldPipewireFrames>>,
+    /// How often the standby's capture keeps a frame.
+    pace: Arc<HelperPace>,
+    /// Frames from capture, waiting for this loop.
+    frames: Arc<FrameQueue<FFmpegVideoFrame>>,
     current: Option<u32>,
     kept: Ring<ffmpeg::frame::Video>,
     active: bool,
@@ -1382,12 +1576,17 @@ impl HelperLoop<'_> {
     ) -> anyhow::Result<()> {
         loop {
             match events.recv_timeout(Duration::from_millis(10)) {
-                Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
+                Ok(HelperEvent::Frames) => {
+                    while let Some(frame) = self.frames.pop() {
+                        self.frame(frame)?;
+                    }
+                }
                 Ok(HelperEvent::Held(timestamp_ns)) => self.held(timestamp_ns)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
                 }
                 Ok(HelperEvent::Control(PipelineMessage::Release { slot })) => self.free(slot),
+                Ok(HelperEvent::Control(PipelineMessage::Pace { every })) => self.pace.set(every),
                 Ok(HelperEvent::Control(PipelineMessage::Stop))
                 | Ok(HelperEvent::ControlClosed) => {
                     stop.cancel();
@@ -1733,6 +1932,9 @@ struct Helper {
     ready: bool,
     spawned: Instant,
     exited_at: Option<Instant>,
+    /// It sent something no well-behaved helper sends (a slot past its
+    /// ring): treated as lost.
+    broken: bool,
 }
 
 impl Helper {
@@ -1814,6 +2016,8 @@ struct Stats {
     copied: u64,
     /// Frames dropped because the copy budget was spent.
     dropped: u64,
+    /// Times the standby was paced.
+    paced: usize,
     late: u64,
     stall_switches: usize,
 }
@@ -1846,9 +2050,57 @@ pub(crate) struct Protected {
 const REMOTE_WAIT: Duration = Duration::from_secs(2);
 /// How long opening a spare remote in the background may take.
 const SPARE_WAIT: Duration = Duration::from_secs(10);
+/// How long Stop waits for killed helpers to end. A helper stuck in the
+/// kernel (uninterruptible sleep) ends on SIGKILL only once it leaves it, so
+/// Stop leaves such a helper behind instead of hanging on it.
+const REAP_LIMIT: Duration = Duration::from_secs(2);
+
+/// Waits until `until` at most for `child` to end. `false`: still running.
+fn wait_bounded(child: &mut Child, until: Instant) -> bool {
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) => {}
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Reaps killed helpers, waiting at most `REAP_LIMIT` in all.
+fn reap_bounded(children: impl IntoIterator<Item = Child>) {
+    let until = Instant::now() + REAP_LIMIT;
+    for mut child in children {
+        if !wait_bounded(&mut child, until) {
+            tracing::warn!(
+                pid = child.id(),
+                "Capture helper did not end after it was killed; leaving it behind"
+            );
+        }
+    }
+}
+
 /// How long after a helper process exits its closed socket may still be on
 /// the way.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
+/// The active and the standby fell quiet together: what they capture
+/// stalled (an X server that stopped answering), not a helper. Capture in the
+/// app waits in the same request, so both helpers are left to wait it out,
+/// with no replacement spent, for up to this long; after it the usual losses
+/// apply, so two helpers that really froze still get replaced.
+const SHARED_STALL_LIMIT: Duration = Duration::from_secs(20);
+
+/// Whether the helpers stalled together: one of them, either one, is past its
+/// watchdog and the other has also been quiet past `SILENT_AFTER`.
+fn shared_stall(active_silent_for: Option<Duration>, standby_silent_for: Option<Duration>) -> bool {
+    let (Some(first), Some(second)) = (active_silent_for, standby_silent_for) else {
+        return false;
+    };
+    first.max(second) >= standby::HEARTBEAT_TIMEOUT && first.min(second) >= standby::SILENT_AFTER
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -1942,7 +2194,10 @@ impl Protected {
             None
         };
         let spec = serde_json::to_string(&self.source.spec(&self.video))?;
-        let exe = std::env::current_exe().context("find the app binary")?;
+        // The app's own image, even after a package upgrade replaced the file
+        // on disk mid-take (current_exe() would then name a deleted or newer
+        // binary).
+        let exe = std::path::PathBuf::from("/proc/self/exe");
         let mut command = Command::new(exe);
         command
             .arg(HELPER_ARG)
@@ -2049,6 +2304,7 @@ impl Protected {
             ready: false,
             spawned: now,
             exited_at: None,
+            broken: false,
         };
         tracing::info!("Capture helper {} started, pid {}", id, helper.pid());
         Ok(helper)
@@ -2145,6 +2401,11 @@ pub(crate) fn run(
     // the Gate until the new active's first frame arrives, so a switch away
     // from a helper that was only slow loses nothing.
     let mut draining: Option<Helper> = None;
+    // The standby is paced while frames pile up for the encoder, so its
+    // capture stops competing with it; what it was last told, per helper.
+    let mut pacer = standby::PaceControl::default();
+    let mut stalled_together: Option<Instant> = None;
+    let mut pace_told: (u64, u32) = (0, 1);
     // Stall switches happen while the old active still runs (a busy machine
     // can delay a live helper past the rule): they are rate-limited instead
     // of spending the replacement budget.
@@ -2222,6 +2483,18 @@ pub(crate) fn run(
                             handover = true;
                         }
                         let (generation, index) = split_slot(slot);
+                        if helper
+                            .rings
+                            .get(&generation)
+                            .is_some_and(|view| index >= view.header.slots as usize)
+                        {
+                            tracing::warn!(
+                                "Capture helper {id} sent slot {index}, past its ring; treating it as lost"
+                            );
+                            link.release(slot);
+                            helper.broken = true;
+                            continue;
+                        }
                         let Some(view) = helper.rings.get(&generation) else {
                             link.release(slot);
                             continue;
@@ -2333,6 +2606,28 @@ pub(crate) fn run(
                 helper.spoke = true;
             }
         }
+        // Frames waiting for the encoder: slots the recording holds plus
+        // frames copied out of the rings.
+        let backlog = active
+            .as_ref()
+            .map_or(0, |helper| helper.link.held.load(Ordering::Acquire))
+            + protected.copies.frames();
+        if let Some(every) = pacer.update(backlog) {
+            tracing::info!(every, backlog, "Capture helper standby pace");
+            protected.stats.paced += usize::from(every > 1);
+        }
+        if let Some(helper) = standby.as_ref() {
+            let want = pacer.current();
+            let told = if pace_told.0 == helper.link.id {
+                pace_told.1
+            } else {
+                1
+            };
+            if want != told {
+                helper.link.send(&PipelineMessage::Pace { every: want });
+            }
+            pace_told = (helper.link.id, want);
+        }
         if (handover
             || drain_over
             || draining
@@ -2352,7 +2647,9 @@ pub(crate) fn run(
             if matches!(helper.child.try_wait(), Ok(Some(_))) {
                 helper.exited_at.get_or_insert(now);
             }
-            if helper
+            if helper.broken {
+                Some("broken")
+            } else if helper
                 .exited_at
                 .is_some_and(|at| now.duration_since(at) >= EXIT_GRACE)
             {
@@ -2365,13 +2662,48 @@ pub(crate) fn run(
                 None
             }
         };
+        let quiet_together = shared_stall(
+            active
+                .as_ref()
+                .filter(|helper| helper.spoke)
+                .map(|helper| helper.dog.silent_for(now)),
+            standby
+                .as_ref()
+                .filter(|helper| helper.spoke)
+                .map(|helper| helper.dog.silent_for(now)),
+        );
+        match (quiet_together, stalled_together) {
+            (true, None) => {
+                tracing::warn!("Capture helpers stalled together; waiting for the screen source");
+                stalled_together = Some(now);
+            }
+            (false, Some(since)) => {
+                tracing::info!(
+                    "Capture helpers came back after a shared stall of {} ms",
+                    now.duration_since(since).as_millis()
+                );
+                stalled_together = None;
+                // Both waited on the same source. The one that has not spoken
+                // yet gets a fresh watchdog window instead of being lost now,
+                // and neither counts as stalled behind the other just yet.
+                for helper in active.iter_mut().chain(standby.iter_mut()) {
+                    helper.dog.seen(now);
+                }
+                last_stall_switch = Some(now);
+            }
+            _ => {}
+        }
+        let waiting_out =
+            stalled_together.is_some_and(|since| now.duration_since(since) < SHARED_STALL_LIMIT);
+        let lost_unless_waiting =
+            |kind: Option<&'static str>| kind.filter(|kind| !(waiting_out && *kind == "frozen"));
         if lost_active.is_none()
             && let Some(helper) = active.as_mut()
         {
-            lost_active = unhealthy(helper);
+            lost_active = lost_unless_waiting(unhealthy(helper));
         }
         if !lost_standby && let Some(helper) = standby.as_mut() {
-            lost_standby = unhealthy(helper).is_some();
+            lost_standby = lost_unless_waiting(unhealthy(helper)).is_some();
         }
         // The standby sees screen changes the active has not delivered: the
         // active is frozen, so promote now instead of waiting for the watchdog.
@@ -2418,9 +2750,7 @@ pub(crate) fn run(
                 if let Some(helper) = standby.take() {
                     protected.retire(helper);
                 }
-                for mut child in protected.dead.drain(..) {
-                    let _ = child.wait();
-                }
+                reap_bounded(protected.dead.drain(..));
                 return fallback(protected.source, video_tx);
             }
             tracing::warn!(
@@ -2428,7 +2758,9 @@ pub(crate) fn run(
                 lost.link.id,
                 lost.pid()
             );
-            let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            // A standby found lost in this same tick is not promoted.
+            let standby_ready =
+                !lost_standby && standby.as_ref().is_some_and(|helper| helper.ready);
             if kind == "stalled" && standby_ready {
                 if let Some(old) = draining.replace(lost) {
                     protected.retire(old);
@@ -2566,9 +2898,7 @@ pub(crate) fn run(
     {
         protected.retire(helper);
     }
-    for mut child in protected.dead.drain(..) {
-        let _ = child.wait();
-    }
+    reap_bounded(protected.dead.drain(..));
     let stats = &protected.stats;
     let gaps = stats
         .gaps_ms
@@ -2577,7 +2907,7 @@ pub(crate) fn run(
         .collect::<Vec<_>>()
         .join(" ");
     tracing::info!(
-        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, dropped {}, late {}, switch gaps ms [{}], stall switches {}",
+        "Capture helpers stopped: helpers {}, promotions {}, cold restarts {}, standby replacements {}, frames {}, copied {}, dropped {}, paced {}, late {}, switch gaps ms [{}], stall switches {}",
         stats.started,
         protected.supervisor.promotions(),
         protected.supervisor.cold_restarts(),
@@ -2585,6 +2915,7 @@ pub(crate) fn run(
         stats.forwarded,
         stats.copied,
         stats.dropped,
+        stats.paced,
         stats.late,
         gaps,
         stats.stall_switches
@@ -2692,6 +3023,148 @@ mod tests {
     }
 
     #[test]
+    fn helpers_quiet_together_are_one_shared_stall() {
+        let expired = Some(standby::HEARTBEAT_TIMEOUT);
+        let quiet = Some(standby::SILENT_AFTER);
+        let talking = Some(Duration::from_millis(10));
+        assert!(shared_stall(expired, quiet));
+        assert!(
+            shared_stall(quiet, expired),
+            "the standby can run out first"
+        );
+        assert!(!shared_stall(expired, talking), "standby still talking");
+        assert!(!shared_stall(talking, expired), "active still talking");
+        assert!(!shared_stall(expired, None), "no standby to compare with");
+        assert!(!shared_stall(quiet, quiet), "neither past its watchdog");
+    }
+
+    #[test]
+    fn reaping_a_helper_that_will_not_end_is_bounded() {
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let started = Instant::now();
+        assert!(!wait_bounded(
+            &mut child,
+            Instant::now() + Duration::from_millis(100)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        child.kill().unwrap();
+        assert!(wait_bounded(
+            &mut child,
+            Instant::now() + Duration::from_secs(5)
+        ));
+    }
+
+    fn sealed_ring_with(header: &RingHeader, len: usize, seal: bool) -> OwnedFd {
+        let name = CString::new("cap-test-ring").unwrap();
+        // SAFETY: test memfd.
+        let fd = unsafe {
+            OwnedFd::from_raw_fd(libc::memfd_create(
+                name.as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            ))
+        };
+        // SAFETY: sizing and filling the test memfd.
+        unsafe {
+            assert_eq!(libc::ftruncate(fd.as_raw_fd(), len as libc::off_t), 0);
+            if len >= HEADER_LEN {
+                let map = Mapping::new(fd.as_raw_fd(), HEADER_LEN).unwrap();
+                std::ptr::write_unaligned(map.ptr.cast::<RingHeader>(), *header);
+            }
+            if seal {
+                assert_eq!(
+                    libc::fcntl(
+                        fd.as_raw_fd(),
+                        libc::F_ADD_SEALS,
+                        libc::F_SEAL_SHRINK | libc::F_SEAL_GROW
+                    ),
+                    0
+                );
+            }
+        }
+        fd
+    }
+
+    #[test]
+    fn a_ring_from_the_helper_is_checked_before_use() {
+        ffmpeg::init().ok();
+        let frame = test_frame(ffmpeg::format::Pixel::BGRZ, 64, 32);
+        let good = RingHeader::for_frame(&frame, 1).unwrap();
+        let len = good.total_len();
+        assert!(RingView::open(sealed_ring_with(&good, len, true)).is_ok());
+        assert!(
+            RingView::open(sealed_ring_with(&good, len, false)).is_err(),
+            "unsealed"
+        );
+        assert!(
+            RingView::open(sealed_ring_with(&good, 0, true)).is_err(),
+            "empty file"
+        );
+        assert!(
+            RingView::open(sealed_ring_with(&good, len - 1, true)).is_err(),
+            "too short"
+        );
+        let mut bad = good;
+        bad.slots = 200;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "slot count"
+        );
+        let mut bad = good;
+        bad.slot_size = u64::MAX / 4;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "size overflow"
+        );
+        let mut bad = good;
+        bad.rows[0] = bad.rows[0] * 4;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "plane past its slot"
+        );
+        let mut bad = good;
+        bad.linesize[0] = -64;
+        assert!(
+            RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
+            "negative rows"
+        );
+        // The writer seals its rings.
+        let writer = RingWriter::new(good).unwrap();
+        assert!(RingView::open(writer.fd.try_clone().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn the_frame_queue_drops_its_oldest_frames() {
+        let queue = FrameQueue::<i32>::new();
+        assert!(queue.push(0));
+        for n in 1..10 {
+            assert!(!queue.push(n));
+        }
+        assert_eq!(
+            queue.dropped.load(Ordering::Relaxed),
+            10 - FRAME_QUEUE_DEPTH as u64
+        );
+        let kept: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
+        assert_eq!(
+            kept,
+            (10 - FRAME_QUEUE_DEPTH as i32..10).collect::<Vec<_>>()
+        );
+        assert!(queue.push(99), "empty again");
+    }
+
+    #[test]
+    fn frame_times_never_go_backwards() {
+        let start = Instant::now();
+        let mut last = 0;
+        for step in 0..1000u64 {
+            let at = start + Duration::from_micros(step * 17);
+            let ns = instant_to_ns(at);
+            assert!(ns >= last);
+            last = ns;
+            assert_eq!(ns_to_instant(ns), at);
+        }
+    }
+
+    #[test]
     fn capture_code_fills_slots_in_place() {
         ffmpeg::init().ok();
         let format = ffmpeg::format::Pixel::BGRZ;
@@ -2772,7 +3245,12 @@ mod tests {
         );
         assert_eq!(
             copy_budget_bytes(header.slot_size),
-            per_copy * crate::output_pipeline::get_video_source_channel_capacity()
+            per_copy * copy_budget_frames()
+        );
+        assert!(
+            copy_budget_frames() + crate::output_pipeline::get_muxer_buffer_size() + 2 * SLOTS
+                <= crate::output_pipeline::get_video_source_channel_capacity()
+                    .max(copy_budget_frames())
         );
         drop(copies);
         assert!(budget.0.load(Ordering::Acquire) <= per_copy);

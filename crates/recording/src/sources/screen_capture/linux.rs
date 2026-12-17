@@ -92,6 +92,11 @@ impl VideoSourceConfig {
     pub(crate) fn video_info(&self) -> VideoInfo {
         self.video_info
     }
+
+    /// Captured in helper processes (protected recording).
+    pub(crate) fn protected(&self) -> bool {
+        self.protected
+    }
 }
 
 enum LinuxInputConfig {
@@ -765,6 +770,8 @@ struct PipewireCaptureState {
     /// A KWin capture helper: what changed in each frame, so the helper
     /// copies only the changed rows into its ring.
     damage: Option<DamageJournal>,
+    /// A capture helper's pace, while it is the standby.
+    pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 impl PipewireCaptureState {
@@ -1222,6 +1229,7 @@ fn capture_wayland(
             liveness: None,
             slots: None,
             hold: None,
+            pace: None,
         },
         video_tx,
         stop_token,
@@ -1289,12 +1297,16 @@ pub(crate) struct X11HelperCapture {
     pub(crate) publish_slots: usize,
     /// The helper's ring, for frames the X server writes straight into it.
     pub(crate) ring: Arc<crate::standby_linux::SlotFrames>,
+    /// A standby skips the readback of paced frames.
+    pub(crate) pace: Arc<crate::standby_linux::HelperPace>,
 }
 
 /// A standby capture helper's newest frames, kept in their PipeWire buffers
 /// instead of copied, and read into the helper's ring when it is promoted.
 pub(crate) struct HeldPipewireFrames {
     on_held: Box<dyn Fn(u64) + Send + Sync>,
+    /// The standby's ring depth (`standby::ring_depth`).
+    ring_depth: usize,
     /// Set while capture runs. Promotion holds it, so capture cannot stop
     /// while held buffers are read.
     capture: std::sync::Mutex<Option<HeldCapture>>,
@@ -1334,9 +1346,10 @@ unsafe impl Send for HeldBuffer {}
 
 impl HeldPipewireFrames {
     /// `on_held` hears the capture time of each frame held.
-    pub(crate) fn new(on_held: Box<dyn Fn(u64) + Send + Sync>) -> Self {
+    pub(crate) fn new(on_held: Box<dyn Fn(u64) + Send + Sync>, ring_depth: usize) -> Self {
         Self {
             on_held,
+            ring_depth,
             capture: std::sync::Mutex::new(None),
             held: std::sync::Mutex::new(HeldList::default()),
             holding: AtomicBool::new(true),
@@ -1361,8 +1374,8 @@ impl HeldPipewireFrames {
     /// buffers to fill. A stream with fewer buffers holds none: the standby
     /// copies its frames instead, so a promotion still has the whole ring.
     fn depth(&self) -> usize {
-        if self.list().buffers >= crate::standby::RING_DEPTH + 2 {
-            crate::standby::RING_DEPTH
+        if self.list().buffers >= self.ring_depth + 2 {
+            self.ring_depth
         } else {
             0
         }
@@ -1481,6 +1494,8 @@ pub(crate) struct HelperPipewireInput {
     pub(crate) slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// Where a standby keeps its frames uncopied.
     pub(crate) hold: Option<Arc<HeldPipewireFrames>>,
+    /// A standby gives paced frames straight back.
+    pub(crate) pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 /// A capture helper's PipeWire capture: the same stream the app reads in
@@ -1506,6 +1521,7 @@ pub(crate) fn capture_pipewire_for_helper(
             liveness: input.liveness,
             slots: input.slots,
             hold: input.hold,
+            pace: input.pace,
         },
         video_tx,
         stop_token,
@@ -1623,6 +1639,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     liveness: None,
                     slots: None,
                     hold: None,
+                    pace: None,
                 },
                 video_tx,
                 stop,
@@ -1709,6 +1726,8 @@ struct PipewireNodeInput {
     slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// A capture helper's held frames, while it is the standby.
     hold: Option<Arc<HeldPipewireFrames>>,
+    /// A capture helper's pace, while it is the standby.
+    pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 fn capture_pipewire_node(
@@ -1778,6 +1797,7 @@ fn capture_pipewire_node(
             .slots
             .as_ref()
             .and_then(|_| DamageJournal::for_session()),
+        pace: input.pace.clone(),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -1814,7 +1834,7 @@ fn capture_pipewire_node(
                         state.video_crop_meta,
                         state.cursor.is_some(),
                         change == PipewireFormatChange::DmaBuf,
-                        state.hold.is_some(),
+                        state.hold.as_ref().map(|hold| hold.ring_depth),
                         state.damage.is_some(),
                     ) {
                         state.set_fatal_error(error.to_string());
@@ -2015,7 +2035,7 @@ fn request_buffer_meta(
     crop: bool,
     cursor: bool,
     dmabuf: bool,
-    hold: bool,
+    hold: Option<usize>,
     damage: bool,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
@@ -2040,7 +2060,7 @@ fn request_buffer_meta(
     if cursor {
         params.push(cursor_meta_param()?);
     }
-    if dmabuf || hold {
+    if dmabuf || hold.is_some() {
         params.push(buffers_param(dmabuf, hold)?);
     }
     let mut pods = params
@@ -2283,17 +2303,14 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
 }
 
 fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
-    buffers_param(true, false)
+    buffers_param(true, None)
 }
 
-/// Buffers a capture helper asks for, so a standby can hold its newest
-/// frames and leave the producer two to fill. The range starts at 2 so the
-/// request never fails a negotiation that works without it.
-const HELPER_PIPEWIRE_BUFFERS: i32 = crate::standby::RING_DEPTH as i32 + 2;
-
 /// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
-/// (`hold`), more buffers.
-fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
+/// whose standby keeps `hold` frames, enough buffers to hold them and leave
+/// the producer two to fill. The range starts at 2 so the request never
+/// fails a negotiation that works without it.
+fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
     // The data types always come with the request: a Buffers parameter
     // without them would let a shared-memory stream switch to DMA-BUFs,
     // which are far slower to read on the CPU.
@@ -2312,15 +2329,16 @@ fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
             },
         ))),
     )];
-    if hold {
+    if let Some(depth) = hold {
+        let buffers = i32::try_from(depth + 2).unwrap_or(i32::MAX);
         properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_buffers,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
                 spa::utils::ChoiceFlags::empty(),
                 spa::utils::ChoiceEnum::Range {
-                    default: HELPER_PIPEWIRE_BUFFERS,
+                    default: buffers,
                     min: 2,
-                    max: 16,
+                    max: buffers.max(16),
                 },
             ))),
         ));
@@ -2429,6 +2447,21 @@ fn process_pipewire_frame(
     stream: &pw::stream::Stream,
     state: &mut PipewireCaptureState,
 ) -> anyhow::Result<Option<StallSendOutcome>> {
+    if state.pace.as_ref().is_some_and(|pace| pace.skip()) {
+        // A paced standby gives this frame straight back, after noting what
+        // changed in it, so the damage journal has no gap.
+        if let Some(damage) = &mut state.damage {
+            // SAFETY: the buffer goes back to the stream right after.
+            if let Some(raw) = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() }) {
+                damage.record(&RawPipewireBuffer(raw));
+                // SAFETY: `raw` came from this stream.
+                unsafe { stream.queue_raw_buffer(raw.as_ptr()) };
+            }
+            return Ok(None);
+        }
+        drop(stream.dequeue_buffer());
+        return Ok(None);
+    }
     if let Some(hold) = state.hold.clone()
         && hold.holding()
     {
@@ -5718,13 +5751,14 @@ fn capture_x11_ticking(
     health_tx: output_pipeline::HealthSender,
     helper: Option<X11HelperCapture>,
 ) -> anyhow::Result<()> {
-    let (liveness, publish_slots, ring) = match helper {
+    let (liveness, publish_slots, ring, pace) = match helper {
         Some(helper) => (
             Some(helper.liveness),
             Some(helper.publish_slots),
             Some(helper.ring),
+            Some(helper.pace),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     let tick = || {
         if let Some(liveness) = &liveness {
@@ -5758,48 +5792,52 @@ fn capture_x11_ticking(
     let mut dropped = 0u64;
 
     while !stop_token.is_cancelled() {
-        let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
-            (Ok(frame), _) => frame,
-            (Err(error), Some(output)) => {
-                output.mark_lost();
-                // Give the app's loss handler time to finalize the valid frames.
-                // Never switch to the root drawable while controls may be visible.
-                let lost = Instant::now();
-                while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
-                    if stop_token.is_cancelled() {
-                        return Ok(());
+        // A paced standby skips this frame's readback: the X server and the
+        // encoder share the machine.
+        if !pace.as_ref().is_some_and(|pace| pace.skip()) {
+            let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
+                (Ok(frame), _) => frame,
+                (Err(error), Some(output)) => {
+                    output.mark_lost();
+                    // Give the app's loss handler time to finalize the valid frames.
+                    // Never switch to the root drawable while controls may be visible.
+                    let lost = Instant::now();
+                    while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
+                        if stop_token.is_cancelled() {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    return Err(error);
                 }
-                return Err(error);
-            }
-            (Err(error), None) if input_config.window_id.is_some() => return Err(error),
-            (Err(error), None) => {
-                // X11 servers can transiently fail GetImage (e.g. while the
-                // root geometry changes). Log, back off one interval, retry.
-                // A capture helper that retries is still running, as the
-                // app's own capture keeps running here.
-                tracing::warn!(error = %error, "X11 frame capture failed");
-                std::thread::sleep(frame_interval);
-                tick();
-                continue;
-            }
-        };
-        frame.set_pts(Some(started.elapsed().as_micros() as i64));
+                (Err(error), None) if input_config.window_id.is_some() => return Err(error),
+                (Err(error), None) => {
+                    // X11 servers can transiently fail GetImage (e.g. while the
+                    // root geometry changes). Log, back off one interval, retry.
+                    // A capture helper that retries is still running, as the
+                    // app's own capture keeps running here.
+                    tracing::warn!(error = %error, "X11 frame capture failed");
+                    std::thread::sleep(frame_interval);
+                    tick();
+                    continue;
+                }
+            };
+            frame.set_pts(Some(started.elapsed().as_micros() as i64));
 
-        let timestamp = Timestamp::Instant(Instant::now());
-        match send_with_stall_budget_futures(
-            &mut video_tx,
-            FFmpegVideoFrame {
-                inner: frame,
-                timestamp,
-            },
-            "linux-screen-video",
-            &health_tx,
-        ) {
-            StallSendOutcome::Sent => sent += 1,
-            StallSendOutcome::StalledAndDropped { .. } => dropped += 1,
-            StallSendOutcome::Disconnected => return Ok(()),
+            let timestamp = Timestamp::Instant(Instant::now());
+            match send_with_stall_budget_futures(
+                &mut video_tx,
+                FFmpegVideoFrame {
+                    inner: frame,
+                    timestamp,
+                },
+                "linux-screen-video",
+                &health_tx,
+            ) {
+                StallSendOutcome::Sent => sent += 1,
+                StallSendOutcome::StalledAndDropped { .. } => dropped += 1,
+                StallSendOutcome::Disconnected => return Ok(()),
+            }
         }
 
         // Pace to the requested framerate without accumulating drift, while
@@ -7703,6 +7741,7 @@ mod pipewire_frame_tests {
                         liveness: None,
                         slots: None,
                         hold: None,
+                        pace: None,
                     },
                     video_tx,
                     stop,

@@ -231,6 +231,17 @@ pub(crate) fn fill_frame_from_sample_buf<'a>(
     Ok(())
 }
 
+pub(crate) fn ffmpeg_pixel_format_for_cap(
+    cap_pixel: cap_media_info::Pixel,
+) -> ffmpeg::format::Pixel {
+    match cap_pixel {
+        cap_media_info::Pixel::NV12 => ffmpeg::format::Pixel::NV12,
+        cap_media_info::Pixel::BGRA => ffmpeg::format::Pixel::BGRA,
+        cap_media_info::Pixel::UYVY422 => ffmpeg::format::Pixel::UYVY422,
+        _ => ffmpeg::format::Pixel::NV12,
+    }
+}
+
 fn clear_uncovered(frame: &mut WritableFrame<'_>, width: usize, height: usize) {
     for i in 0..frame.planes() {
         let (row_bytes, rows, black): (_, _, &[u8]) = match (frame.format(), i) {
@@ -261,6 +272,59 @@ mod tests {
 
     fn plane(rows: usize, stride: usize) -> Vec<u8> {
         (0..rows * stride).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// A window that shrinks mid-take hands the encoder a smaller picture
+    /// than the pooled frames it reuses. What the picture does not cover is
+    /// black, not what an earlier, larger picture left in the reused frame
+    /// (which is what the encoder got before).
+    #[test]
+    fn a_shrunken_window_leaves_nothing_of_an_earlier_picture() {
+        use cidre::{cm, cv::pixel_buffer::LockFlags};
+        let pool = crate::sources::screen_capture::create_pixel_buffer_pool(16, 4, 1).unwrap();
+        let mut image = pool.pixel_buf().unwrap();
+        unsafe { image.lock_base_addr(LockFlags::DEFAULT) }
+            .result()
+            .unwrap();
+        for (plane, value) in [(0, 200u8), (1, 60u8)] {
+            let rows = image.plane_height(plane);
+            let stride = image.plane_bytes_per_row(plane);
+            let base = image.plane_base_address(plane) as *mut u8;
+            unsafe { std::ptr::write_bytes(base, value, rows * stride) };
+        }
+        unsafe { image.unlock_lock_base_addr(LockFlags::DEFAULT) };
+        let desc = cm::VideoFormatDesc::with_image_buf(&image).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::invalid(),
+            pts: cm::Time::new(0, 1_000_000_000),
+            dts: cm::Time::invalid(),
+        };
+        let sample =
+            cm::SampleBuf::with_image_buf(&image, true, None, std::ptr::null(), &desc, &timing)
+                .unwrap();
+
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 32, 8);
+        for plane in 0..2 {
+            frame.data_mut(plane).fill(92);
+        }
+        super::fill_frame_from_sample_buf(&sample, &mut frame).unwrap();
+
+        for (plane, covered_bytes, covered_rows, picture, black) in
+            [(0, 16, 4, 200, 16), (1, 16, 2, 60, 128)]
+        {
+            let stride = frame.stride(plane);
+            for (y, row) in frame.data(plane).chunks_exact(stride).enumerate() {
+                let covered = if y < covered_rows { covered_bytes } else { 0 };
+                assert!(
+                    row[..covered].iter().all(|b| *b == picture),
+                    "plane {plane} row {y}"
+                );
+                assert!(
+                    row[covered..].iter().all(|b| *b == black),
+                    "plane {plane} row {y}"
+                );
+            }
+        }
     }
 
     #[test]

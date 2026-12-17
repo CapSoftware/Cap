@@ -1,9 +1,10 @@
 //! Capture failover for protected Studio recordings.
 //!
 //! Two capture helper processes watch the same target. The active helper
-//! feeds the pipeline. The standby keeps its newest `RING_DEPTH` frames and
-//! sends them only when it is promoted, so a helper that dies costs about one
-//! frame instead of a full capture restart. The platform modules own process
+//! feeds the pipeline. The standby keeps its newest frames, at least
+//! `RING_SPAN` of capture (`ring_depth`), and sends them only when it is
+//! promoted, so a helper that dies costs about one frame instead of a full
+//! capture restart. The platform modules own process
 //! launch and frame transport; this module owns the protocol and the rules.
 
 use serde::{Deserialize, Serialize};
@@ -13,13 +14,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Frames a standby keeps while it waits. Enough to cover `STALL_AFTER` of
-/// typical screen changes, so a frozen active helper loses nothing.
-pub const RING_DEPTH: usize = 6;
+/// The capture a standby keeps while it waits, whatever the frame rate. A
+/// frozen active helper is switched away from after `SILENT_AFTER` of
+/// silence, checked at least every `HEARTBEAT_INTERVAL`; the ring has to
+/// still hold the first frame after the freeze by then, with room for the
+/// hand-over, or those frames are lost.
+pub const RING_SPAN: Duration = Duration::from_millis(150);
+/// Fewest frames a standby keeps, at any frame rate.
+pub const RING_MIN: usize = 6;
+/// Most frames a standby keeps: `RING_SPAN` up to 133 fps. Fixed-size slot
+/// and texture pools are sized for this; pools sized at run time use
+/// `ring_depth` for the take's frame rate.
+pub const RING_MAX: usize = 20;
 /// The active helper looks frozen once the standby holds a frame this much
-/// newer than anything the active sent. It has to stay well under what
-/// `RING_DEPTH` frames span at 60 fps (100 ms), or the frames between the
-/// freeze and the switch are already gone from the standby's ring.
+/// newer than anything the active sent. It has to stay well under
+/// `RING_SPAN`, or the frames between the freeze and the switch are already
+/// gone from the standby's ring.
 pub const STALL_AFTER: Duration = Duration::from_millis(50);
 /// How often a helper reports in when it has nothing else to send. Sent from
 /// the thread that handles capture, so a stuck capture loop also goes quiet.
@@ -36,6 +46,66 @@ pub const RESPAWN_LIMIT: usize = 6;
 pub const RESPAWN_WINDOW: Duration = Duration::from_secs(60);
 /// Largest control message accepted from a helper.
 const MAX_MESSAGE: u32 = 64 * 1024;
+/// Frames waiting for the encoder at which the standby is paced, and at or
+/// below which it captures every frame again. The gap keeps it from flapping.
+pub const PACE_HIGH_WATER: usize = 30;
+pub const PACE_LOW_WATER: usize = 6;
+/// A paced standby keeps every this many frames.
+pub const PACE_EVERY: u32 = 3;
+
+/// When to pace the standby, from the encoder's backlog.
+#[derive(Debug)]
+pub struct PaceControl {
+    high: usize,
+    low: usize,
+    every: u32,
+    paced: bool,
+}
+
+impl Default for PaceControl {
+    fn default() -> Self {
+        Self::new(PACE_HIGH_WATER, PACE_LOW_WATER, PACE_EVERY)
+    }
+}
+
+impl PaceControl {
+    pub fn new(high: usize, low: usize, every: u32) -> Self {
+        Self {
+            high,
+            low: low.min(high),
+            every: every.max(1),
+            paced: false,
+        }
+    }
+
+    /// Feeds the frames waiting for the encoder. Returns the new pace when it
+    /// changes.
+    pub fn update(&mut self, backlog: usize) -> Option<u32> {
+        if !self.paced && backlog >= self.high {
+            self.paced = true;
+            return Some(self.every);
+        }
+        if self.paced && backlog <= self.low {
+            self.paced = false;
+            return Some(1);
+        }
+        None
+    }
+
+    /// The pace the standby should have now.
+    pub fn current(&self) -> u32 {
+        if self.paced { self.every } else { 1 }
+    }
+}
+
+/// Frames a standby keeps at `fps`: at least `RING_SPAN` of capture,
+/// between `RING_MIN` and `RING_MAX`.
+pub fn ring_depth(fps: u32) -> usize {
+    let frames = (u128::from(fps) * RING_SPAN.as_millis()).div_ceil(1000);
+    usize::try_from(frames)
+        .unwrap_or(RING_MAX)
+        .clamp(RING_MIN, RING_MAX)
+}
 
 /// Sent by a capture helper to the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +131,13 @@ pub enum PipelineMessage {
     Activate { after_ns: Option<u64> },
     /// The pipeline no longer reads this slot.
     Release { slot: u32 },
+    /// Standby only: capture and keep only every `every`th frame (1 is every
+    /// frame). The pipeline paces the standby while its encoder is behind, so
+    /// the standby's capture stops competing with the encoder. The stall rule
+    /// keeps working, since `Latest` still advances, only less often. The
+    /// cost: a freeze during overload can lose up to `every - 1` frames per
+    /// kept frame. The active helper ignores it.
+    Pace { every: u32 },
     Stop,
 }
 
@@ -123,25 +200,41 @@ impl Gate {
 #[derive(Debug)]
 pub struct Ring<F> {
     frames: VecDeque<(u64, F)>,
-}
-
-impl<F> Default for Ring<F> {
-    fn default() -> Self {
-        Self {
-            frames: VecDeque::with_capacity(RING_DEPTH),
-        }
-    }
+    depth: usize,
 }
 
 impl<F> Ring<F> {
+    /// A ring for a take at `fps` (see `ring_depth`).
+    pub fn for_fps(fps: u32) -> Self {
+        Self::with_depth(ring_depth(fps))
+    }
+
+    pub fn with_depth(depth: usize) -> Self {
+        let depth = depth.clamp(1, RING_MAX);
+        Self {
+            frames: VecDeque::with_capacity(depth),
+            depth,
+        }
+    }
+
+    /// Frames this ring keeps.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Keeps `frame` and returns the frame it pushed out, so the caller can
     /// give its buffer back to the capture API.
     pub fn push(&mut self, timestamp_ns: u64, frame: F) -> Option<F> {
-        let dropped = (self.frames.len() == RING_DEPTH)
+        let dropped = (self.frames.len() >= self.depth)
             .then(|| self.frames.pop_front().map(|(_, frame)| frame))
             .flatten();
         self.frames.push_back((timestamp_ns, frame));
         dropped
+    }
+
+    /// Kept frames, oldest first.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut (u64, F)> {
+        self.frames.iter_mut()
     }
 
     /// Kept frames newer than `after_ns`, oldest first. Older ones are
@@ -279,6 +372,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pace_round_trips_and_has_hysteresis() {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &PipelineMessage::Pace { every: 3 }).unwrap();
+        let mut reader = bytes.as_slice();
+        assert_eq!(
+            read_message::<_, PipelineMessage>(&mut reader).unwrap(),
+            Some(PipelineMessage::Pace { every: 3 })
+        );
+
+        let mut pace = PaceControl::new(30, 6, 3);
+        assert_eq!(pace.current(), 1);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(30), Some(3));
+        assert_eq!(pace.current(), 3);
+        // Between the marks nothing changes, either way.
+        assert_eq!(pace.update(31), None);
+        assert_eq!(pace.update(7), None);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(6), Some(1));
+        assert_eq!(pace.current(), 1);
+        assert_eq!(pace.update(7), None);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(40), Some(3));
+    }
+
+    #[test]
     fn messages_round_trip_and_eof_between_messages_is_clean() {
         let mut bytes = Vec::new();
         let sent = [
@@ -323,12 +442,12 @@ mod tests {
 
     #[test]
     fn ring_keeps_newest_and_drains_only_newer_frames() {
-        let mut ring = Ring::default();
-        for t in 0..RING_DEPTH as u64 {
+        let mut ring = Ring::with_depth(RING_MIN);
+        for t in 0..RING_MIN as u64 {
             assert_eq!(ring.push(t, t), None);
         }
-        assert_eq!(ring.push(RING_DEPTH as u64, RING_DEPTH as u64), Some(0));
-        let cut = RING_DEPTH as u64 - 2;
+        assert_eq!(ring.push(RING_MIN as u64, RING_MIN as u64), Some(0));
+        let cut = RING_MIN as u64 - 2;
         let (send, drop) = ring.drain_after(Some(cut));
         assert_eq!(send, vec![(cut + 1, cut + 1), (cut + 2, cut + 2)]);
         assert_eq!(drop, (1..=cut).collect::<Vec<_>>());
@@ -360,8 +479,54 @@ mod tests {
     #[test]
     fn silence_window_spans_several_heartbeats_and_fits_the_ring() {
         assert!(SILENT_AFTER >= HEARTBEAT_INTERVAL * 3);
-        let ring_span = Duration::from_nanos(1_000_000_000 / 60) * RING_DEPTH as u32;
-        assert!(STALL_AFTER.max(SILENT_AFTER) + HEARTBEAT_INTERVAL < ring_span);
+        // A switch needs `SILENT_AFTER` of silence, noticed within a
+        // heartbeat; the ring must still reach back to the freeze then, at
+        // every frame rate up to what `RING_MAX` covers.
+        let switch = STALL_AFTER.max(SILENT_AFTER) + HEARTBEAT_INTERVAL;
+        assert!(switch * 3 / 2 <= RING_SPAN);
+        for fps in [1, 10, 24, 30, 50, 60, 90, 100, 120, 133] {
+            let depth = u64::try_from(ring_depth(fps)).unwrap();
+            let span = Duration::from_nanos(depth * 1_000_000_000 / u64::from(fps));
+            assert!(span >= RING_SPAN, "{fps} fps keeps only {span:?}");
+            assert!(span > switch, "{fps} fps");
+        }
+    }
+
+    #[test]
+    fn ring_depth_follows_the_frame_rate_within_bounds() {
+        assert_eq!(ring_depth(0), RING_MIN);
+        assert_eq!(ring_depth(30), RING_MIN);
+        assert_eq!(ring_depth(40), RING_MIN);
+        assert_eq!(ring_depth(60), 9);
+        assert_eq!(ring_depth(120), 18);
+        assert_eq!(ring_depth(144), RING_MAX);
+        assert_eq!(ring_depth(u32::MAX), RING_MAX);
+        let mut ring = Ring::for_fps(120);
+        assert_eq!(ring.depth(), 18);
+        for t in 0..18 {
+            assert_eq!(ring.push(t, t), None);
+        }
+        assert_eq!(ring.push(18, 18), Some(0));
+        assert_eq!(ring.len(), 18);
+        assert_eq!(Ring::<u64>::with_depth(0).depth(), 1);
+        assert_eq!(Ring::<u64>::with_depth(RING_MAX + 5).depth(), RING_MAX);
+    }
+
+    /// A freeze at 120 fps: the active's last frame is at 0, the switch
+    /// happens as soon as the rules allow plus a heartbeat, and the ring
+    /// must still hold every frame after 0.
+    #[test]
+    fn a_freeze_at_120_fps_loses_no_frame() {
+        let step = 1_000_000_000 / 120;
+        let switch_at = (SILENT_AFTER + HEARTBEAT_INTERVAL).as_nanos() as u64;
+        let mut ring = Ring::for_fps(120);
+        let mut t = 0;
+        while t <= switch_at {
+            ring.push(t, t);
+            t += step;
+        }
+        let (send, _) = ring.drain_after(Some(0));
+        assert_eq!(send.first().map(|(t, _)| *t), Some(step));
     }
 
     #[test]

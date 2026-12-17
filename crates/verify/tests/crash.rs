@@ -3,13 +3,17 @@
 //! the disk fails.
 //!
 //! Synthetic marker frames go through the product's Studio display muxers.
-//! macOS: the in-process `MacOSFragmentedM4SMuxer` and the out-of-process
-//! `OutOfProcessFragmentedM4SMuxer` (a `cap-muxer` child), fed NV12 IOSurface
-//! sample buffers like ScreenCaptureKit delivers. Linux and Windows: the
-//! shared `SegmentedVideoEncoder` writer through `ffmpeg::SegmentedVideoMuxer`
-//! (the Linux Studio display muxer; on Windows the writer behind
-//! `WindowsFragmentedM4SMuxer`, whose Direct3D capture frames cannot be
-//! synthesized, so Windows has no out-of-process case here).
+//! macOS: the in-process `MacOSFragmentedM4SMuxer`, the out-of-process
+//! `OutOfProcessFragmentedM4SMuxer` (a `cap-muxer` child) and protected
+//! recording's `ProtectedFragmentedM4SMuxer` (encoder worker plus guarded,
+//! replayed `cap-muxer`), fed NV12 IOSurface sample buffers like
+//! ScreenCaptureKit delivers. Linux and Windows: the shared
+//! `SegmentedVideoEncoder` writer through `ffmpeg::SegmentedVideoMuxer` (the
+//! Linux Studio display muxer; on Windows the writer behind
+//! `WindowsFragmentedM4SMuxer`), and protected recording's writer: Linux
+//! `linux_studio::StudioMuxer`, Windows `WindowsOOPFragmentedM4SMuxer` with
+//! `protected` on, fed frames made from the same pixels (Direct3D capture
+//! frames cannot be made in a test; the writer reads both the same way).
 //!
 //! Every frame handed to the pipeline is logged (index, capture time) line by
 //! line, so the truth survives a SIGKILL of the recorder. Recovery is judged
@@ -109,6 +113,8 @@ enum Arm {
     InProcess,
     /// `out_of_process_muxer` on (macOS only here).
     OutOfProcess,
+    /// Protected recording's writer: guarded, restarted and replayed.
+    Protected,
 }
 
 impl Arm {
@@ -116,6 +122,7 @@ impl Arm {
         match self {
             Arm::InProcess => "inproc",
             Arm::OutOfProcess => "oop",
+            Arm::Protected => "protected",
         }
     }
 
@@ -123,6 +130,7 @@ impl Arm {
         match text {
             "inproc" => Some(Arm::InProcess),
             "oop" => Some(Arm::OutOfProcess),
+            "protected" => Some(Arm::Protected),
             _ => None,
         }
     }
@@ -130,9 +138,9 @@ impl Arm {
 
 fn arms() -> Vec<Arm> {
     if cfg!(target_os = "macos") {
-        vec![Arm::InProcess, Arm::OutOfProcess]
+        vec![Arm::InProcess, Arm::OutOfProcess, Arm::Protected]
     } else {
-        vec![Arm::InProcess]
+        vec![Arm::InProcess, Arm::Protected]
     }
 }
 
@@ -155,7 +163,7 @@ mod source {
     use super::*;
     use cap_recording::{
         MacOSFragmentedM4SMuxer, MacOSFragmentedM4SMuxerConfig, OutOfProcessFragmentedM4SMuxer,
-        OutOfProcessFragmentedM4SMuxerConfig, screen_capture,
+        OutOfProcessFragmentedM4SMuxerConfig, ProtectedFragmentedM4SMuxer, screen_capture,
     };
     use cidre::cm;
 
@@ -235,6 +243,13 @@ mod source {
                     )
                     .await
             }
+            Arm::Protected => {
+                builder
+                    .build::<ObservedMuxer<ProtectedFragmentedM4SMuxer>>(
+                        OutOfProcessFragmentedM4SMuxerConfig::default(),
+                    )
+                    .await
+            }
         }
     }
 }
@@ -280,18 +295,137 @@ mod source {
         rx: flume::Receiver<Frame>,
         timestamps: Timestamps,
     ) -> anyhow::Result<OutputPipeline> {
-        anyhow::ensure!(arm == Arm::InProcess, "no out-of-process muxer here");
-        OutputPipeline::builder(display.to_path_buf())
+        let builder = OutputPipeline::builder(display.to_path_buf())
             .with_video::<ChannelVideoSource<Frame>>(ChannelVideoSourceConfig::new(info(), rx))
-            .with_timestamps(timestamps)
-            // The Studio display config (capture_pipeline.rs, X11Capture):
-            // 2 s segments.
-            .build::<ObservedMuxer<SegmentedVideoMuxer>>(SegmentedVideoMuxerConfig {
-                timed_fragments: true,
-                segment_duration: Duration::from_secs(2),
-                ..Default::default()
-            })
-            .await
+            .with_timestamps(timestamps);
+        // The Studio display config (capture_pipeline.rs): 2 s segments.
+        match arm {
+            Arm::InProcess => {
+                builder
+                    .build::<ObservedMuxer<SegmentedVideoMuxer>>(SegmentedVideoMuxerConfig {
+                        timed_fragments: true,
+                        segment_duration: Duration::from_secs(2),
+                        ..Default::default()
+                    })
+                    .await
+            }
+            #[cfg(target_os = "linux")]
+            Arm::Protected => {
+                let binary = cap_recording::oop_muxer::resolve_muxer_binary()?;
+                builder
+                    .build::<ObservedMuxer<cap_recording::ffmpeg::linux_studio::StudioMuxer>>((
+                        SegmentedVideoMuxerConfig {
+                            timed_fragments: true,
+                            segment_duration: Duration::from_secs(2),
+                            ..Default::default()
+                        },
+                        binary,
+                    ))
+                    .await
+            }
+            #[cfg(windows)]
+            Arm::Protected => {
+                builder
+                    .build::<ObservedMuxer<windows_writer::FromPixels>>(
+                        cap_recording::WindowsOOPFragmentedM4SMuxerConfig {
+                            protected: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            }
+            _ => anyhow::bail!("no {} writer here", arm.label()),
+        }
+    }
+}
+
+/// Feeds the Windows separate writer: every picture becomes a frame from
+/// its pixels, which the writer reads like a captured one (`as_ffmpeg`).
+#[cfg(windows)]
+mod windows_writer {
+    use super::*;
+    use cap_recording::{
+        WindowsOOPFragmentedM4SMuxer, WindowsOOPFragmentedM4SMuxerConfig, ffmpeg::FFmpegVideoFrame,
+        screen_capture,
+    };
+
+    pub struct FromPixels(
+        WindowsOOPFragmentedM4SMuxer,
+        screen_capture::FramesFromPixels,
+    );
+
+    impl cap_recording::Muxer for FromPixels {
+        type Config = WindowsOOPFragmentedM4SMuxerConfig;
+
+        async fn setup(
+            config: Self::Config,
+            output_path: PathBuf,
+            video_config: Option<VideoInfo>,
+            audio_config: Option<cap_media_info::AudioInfo>,
+            pause_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            tasks: &mut cap_recording::TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self(
+                WindowsOOPFragmentedM4SMuxer::setup(
+                    config,
+                    output_path,
+                    video_config,
+                    audio_config,
+                    pause_flag,
+                    tasks,
+                )
+                .await?,
+                screen_capture::FramesFromPixels::new()?,
+            ))
+        }
+
+        fn stop(&mut self) {
+            self.0.stop();
+        }
+
+        fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            self.0.finish(timestamp)
+        }
+
+        fn set_health_sender(&mut self, tx: cap_recording::HealthSender) {
+            self.0.set_health_sender(tx);
+        }
+    }
+
+    impl cap_recording::VideoMuxer for FromPixels {
+        type VideoFrame = FFmpegVideoFrame;
+
+        fn send_video_frame(
+            &mut self,
+            frame: Self::VideoFrame,
+            timestamp: Duration,
+        ) -> anyhow::Result<()> {
+            let (width, height) = (frame.inner.width(), frame.inner.height());
+            let row = width as usize * 4;
+            let stride = frame.inner.stride(0);
+            let mut pixels = Vec::with_capacity(row * height as usize);
+            for line in frame.inner.data(0).chunks(stride).take(height as usize) {
+                pixels.extend_from_slice(&line[..row]);
+            }
+            let screen = self.1.frame(pixels, width, height)?;
+            self.0.send_video_frame(
+                screen_capture::VideoFrame {
+                    frame: screen,
+                    timestamp: frame.timestamp,
+                },
+                timestamp,
+            )
+        }
+    }
+
+    impl cap_recording::AudioMuxer for FromPixels {
+        fn send_audio_frame(
+            &mut self,
+            frame: cap_recording::AudioFrame,
+            timestamp: Duration,
+        ) -> anyhow::Result<()> {
+            self.0.send_audio_frame(frame, timestamp)
+        }
     }
 }
 
@@ -568,7 +702,7 @@ fn crash_child_recorder() {
         .try_init()
         .expect("capture recorder encoder selection");
     common::init();
-    if arm == Arm::OutOfProcess {
+    if arm != Arm::InProcess {
         cap_recording::oop_muxer::resolve_muxer_binary().expect("child recorder: cap-muxer binary");
     }
     let rt = common::runtime();
@@ -670,10 +804,39 @@ impl Drop for ChildRecorder {
 }
 
 /// `cap-muxer` processes whose parent is `pid`.
+#[cfg(windows)]
 fn muxer_children(pid: u32) -> Vec<u32> {
-    if cfg!(windows) {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
+    };
+    let mut children = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        let name = String::from_utf16_lossy(&entry.szExeFile);
+        let name = name.trim_end_matches('\0');
+        if entry.th32ParentProcessID == pid && name.eq_ignore_ascii_case("cap-muxer.exe") {
+            children.push(entry.th32ProcessID);
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
     }
+    let _ = unsafe { CloseHandle(snapshot) };
+    children
+}
+
+/// `cap-muxer` processes whose parent is `pid`.
+#[cfg(not(windows))]
+fn muxer_children(pid: u32) -> Vec<u32> {
     let Ok(out) = Command::new("pgrep")
         .args(["-P", &pid.to_string(), "-x", "cap-muxer"])
         .output()
@@ -686,6 +849,24 @@ fn muxer_children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let mut code = 0u32;
+    let running =
+        unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32;
+    let _ = unsafe { CloseHandle(process) };
+    running
+}
+
+#[cfg(not(windows))]
 fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -694,12 +875,63 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn signal(pid: u32, sig: &str) -> anyhow::Result<()> {
     let status = Command::new("kill")
         .args([&format!("-{sig}"), &pid.to_string()])
         .status()?;
     anyhow::ensure!(status.success(), "kill -{sig} {pid} failed");
+    Ok(())
+}
+
+/// `KILL` terminates the process; `STOP` suspends every thread in it, as a
+/// frozen process would be.
+#[cfg(windows)]
+fn signal(pid: u32, sig: &str) -> anyhow::Result<()> {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{
+                OpenProcess, OpenThread, PROCESS_TERMINATE, SuspendThread, THREAD_SUSPEND_RESUME,
+                TerminateProcess,
+            },
+        },
+    };
+    match sig {
+        "KILL" => unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, false, pid)?;
+            let result = TerminateProcess(process, 1);
+            let _ = CloseHandle(process);
+            result?;
+        },
+        "STOP" => unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?;
+            let mut entry = THREADENTRY32 {
+                dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut suspended = 0;
+            let mut more = Thread32First(snapshot, &mut entry).is_ok();
+            while more {
+                if entry.th32OwnerProcessID == pid
+                    && let Ok(thread) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID)
+                {
+                    if SuspendThread(thread) != u32::MAX {
+                        suspended += 1;
+                    }
+                    let _ = CloseHandle(thread);
+                }
+                more = Thread32Next(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+            anyhow::ensure!(suspended > 0, "no thread of {pid} suspended");
+        },
+        _ => bail!("unsupported signal {sig}"),
+    }
     Ok(())
 }
 
@@ -1054,6 +1286,30 @@ fn finalize(display: &Path, out: &Path) -> anyhow::Result<Vec<(u32, f64)>> {
 /// Checks `frames` (decoded index, pts) against the truth: no duplicates,
 /// increasing indices, each frame at its capture time relative to the first
 /// recovered frame. Returns the recovered index set.
+/// The Windows separate writer paces to a constant frame rate: while its
+/// source is quiet it repeats the last frame. Those repeats carry the marker
+/// of the frame before them; drop them before the order and timing checks.
+fn without_pacer_repeats(case: &mut Case, arm: Arm, frames: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
+    if !cfg!(windows) || arm != Arm::Protected {
+        return frames;
+    }
+    let total = frames.len();
+    let mut kept: Vec<(u32, f64)> = Vec::with_capacity(total);
+    for frame in frames {
+        if kept.last().is_some_and(|last| last.0 == frame.0) {
+            continue;
+        }
+        kept.push(frame);
+    }
+    if kept.len() != total {
+        case.note(format!(
+            "dropped {} pacer repeats of the previous frame",
+            total - kept.len()
+        ));
+    }
+    kept
+}
+
 fn check_timeline(case: &mut Case, label: &str, frames: &[(u32, f64)], handed: &[Handed]) {
     let truth: BTreeMap<u32, f64> = handed.iter().map(|h| (h.index, h.secs)).collect();
     let Some(&(first_index, first_pts)) = frames.first() else {
@@ -1421,7 +1677,7 @@ fn recorder_kill(
         handed.last().map(|h| h.index),
         if stopped { " while stopping" } else { "" }
     ));
-    if arm == Arm::OutOfProcess {
+    if arm != Arm::InProcess {
         check_open_fragment(case, &display);
     }
     let fragments = fragments_on_disk(&display, &scratch)?;
@@ -1433,7 +1689,7 @@ fn recorder_kill(
     let physical = fragments.concat();
     let pending = pending_fragment_frames(&display, &scratch)?;
     let recovered = match finalize(&display, &scratch.join("recovered.mp4")) {
-        Ok(frames) => frames,
+        Ok(frames) => without_pacer_repeats(case, arm, frames),
         Err(e) if physical.is_empty() => {
             case.note(format!("nothing complete on disk; recovery: {e:#}"));
             Vec::new()
@@ -1450,7 +1706,7 @@ fn recorder_kill(
         IN_FLIGHT
     };
     check_recovery(case, in_flight, &recovered, &physical, &handed, &pending);
-    if arm == Arm::OutOfProcess {
+    if arm != Arm::InProcess {
         let allowed = if stopped { 0 } else { IN_FLIGHT as usize };
         if recovered.len() + allowed < handed.len() {
             case.problem("loss", format!("worker handoff recovered {} of {} frames, at most {allowed} could still be on the recorder side", recovered.len(), handed.len()));
@@ -1462,11 +1718,22 @@ fn recorder_kill(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Worker {
+    /// The `--encode-video` worker (macOS).
     Encoder,
     Writer,
+}
+
+/// The protected writer is the only `cap-muxer` child off macOS.
+#[cfg(not(target_os = "macos"))]
+fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
+    if target != Worker::Writer {
+        return None;
+    }
+    muxer_children(owner)
+        .into_iter()
+        .find(|pid| signal(*pid, sig).is_ok())
 }
 
 #[cfg(target_os = "macos")]
@@ -1488,7 +1755,6 @@ fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
     })
 }
 
-#[cfg(target_os = "macos")]
 fn worker_failure(
     rt: &tokio::runtime::Runtime,
     case: &mut Case,
@@ -1519,7 +1785,7 @@ fn worker_failure(
     };
     let run = rt.block_on(record(
         &display,
-        Arm::OutOfProcess,
+        Arm::Protected,
         SECONDS,
         step,
         Some(&truth),
@@ -1563,7 +1829,11 @@ fn worker_failure(
         );
     }
     let physical = on_disk(&display, &scratch)?;
-    let recovered = finalize(&display, &scratch.join("recovered.mp4"))?;
+    let recovered = without_pacer_repeats(
+        case,
+        Arm::Protected,
+        finalize(&display, &scratch.join("recovered.mp4"))?,
+    );
     check_timeline(case, "recovered", &recovered, &run.handed);
     let recovered_set: std::collections::BTreeSet<u32> = recovered.iter().map(|f| f.0).collect();
     let dropped: Vec<u32> = physical
@@ -1795,7 +2065,6 @@ fn crash_safety() {
 
     #[cfg(target_os = "macos")]
     {
-        use Worker::{Encoder, Writer};
         for name in [
             "rejoin",
             "unreaped-rejoin",
@@ -1820,6 +2089,9 @@ fn crash_safety() {
                 settle(case);
             }
         }
+    }
+    {
+        use Worker::{Encoder, Writer};
         for (id, sig, step, faults) in [
             ("crash/muxer-kill/oop", "KILL", 1, &[(90, Writer)][..]),
             (
@@ -1899,6 +2171,16 @@ fn crash_safety() {
             ("crash/worker-last-writer/oop", "KILL", 1, &[(239, Writer)]),
             ("crash/worker-first-packet/oop", "KILL", 1, &[(0, Encoder)]),
         ] {
+            // Off macOS only the writer runs out of process.
+            if !cfg!(target_os = "macos") && faults.iter().any(|(_, kind)| *kind == Encoder) {
+                continue;
+            }
+            if report::selected(id) && oop_ready.is_err() {
+                let mut case = Case::new(id);
+                case.problem("harness", "cap-muxer not found");
+                settle(case);
+                continue;
+            }
             if report::selected(id) {
                 let mut case = Case::new(id);
                 if let Err(e) = worker_failure(&rt, &mut case, id, sig, step, faults) {
@@ -1917,7 +2199,7 @@ fn crash_safety() {
         let points = kill_points(seed);
         #[cfg(target_os = "macos")]
         let points = points.into_iter().chain(
-            (arm == Arm::OutOfProcess).then(|| ("after-restarts".into(), KillPoint::AfterRestarts)),
+            (arm == Arm::Protected).then(|| ("after-restarts".into(), KillPoint::AfterRestarts)),
         );
         for (name, point) in points {
             let id = format!("crash/recorder-kill/{}/{name}", arm.label());

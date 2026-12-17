@@ -57,13 +57,21 @@ use windows::{
 
 /// The role argument that starts a capture helper.
 pub const HELPER_ARG: &str = "--capture-helper";
-/// Shared textures per helper: the standby ring, which reaches the encoder
-/// in one burst at a promotion, plus room for the next frame while the
-/// encoder reads that burst. Measured: never more than the ring in flight.
-const SLOTS: u32 = standby::RING_DEPTH as u32 + 2;
+/// Shared textures per helper beyond its ring (`standby::ring_depth` for
+/// the take's frame rate): the ring reaches the encoder in one burst at a
+/// promotion, plus room for the next frame while the encoder reads that
+/// burst. Measured: never more than the ring in flight.
+const SPARE_SLOTS: u32 = 2;
 const KEY: u64 = 0;
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const TARGET_LOST: &str = "target-lost: ";
+/// A helper whose capture device was removed (a GPU reset or driver update)
+/// or sits on another adapter than the pipeline's.
+const DEVICE_LOST: &str = "device-lost: ";
+/// First wait before a standby that could not find the target tries again;
+/// doubles on each failure up to `STANDBY_RETRY_MAX`.
+const STANDBY_RETRY: Duration = Duration::from_secs(1);
+const STANDBY_RETRY_MAX: Duration = Duration::from_secs(30);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -95,6 +103,10 @@ pub struct HelperConfig {
     pub slots: u32,
     pub adapter_luid: (u32, i32),
     pub display_id: DisplayId,
+    /// The display's GDI device name and physical size when the recording
+    /// started. A display change hands out new monitor handles, so a helper
+    /// started later finds the display by name when the handle is gone.
+    pub display_device: Option<(String, u32, u32)>,
     pub window_id: Option<WindowId>,
     pub width: u32,
     pub height: u32,
@@ -357,11 +369,54 @@ fn capture_item(
             .ok_or_else(|| anyhow!("{TARGET_LOST}window not found"))?
             .raw_handle()
             .try_as_capture_item()?,
-        None => Display::from_id(&config.display_id)
+        None => find_display(config)
             .ok_or_else(|| anyhow!("{TARGET_LOST}display not found"))?
             .raw_handle()
             .try_as_capture_item()?,
     })
+}
+
+/// GDI device name and physical size of a display.
+pub(crate) fn display_device(display: &Display) -> Option<(String, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let found = unsafe {
+        GetMonitorInfoW(
+            display.raw_handle().inner(),
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+    };
+    if !found.as_bool() {
+        return None;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|c| *c == 0)
+        .unwrap_or(info.szDevice.len());
+    let rect = info.monitorInfo.rcMonitor;
+    Some((
+        String::from_utf16_lossy(&info.szDevice[..len]),
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+/// The recorded display: by its handle, or after a display change gave it a
+/// new one, the display with the same device name and size.
+fn find_display(config: &HelperConfig) -> Option<Display> {
+    if let Some(display) = Display::from_id(&config.display_id) {
+        return Some(display);
+    }
+    find_display_by_device(config.display_device.as_ref()?)
+}
+
+/// The attached display with this GDI device name and physical size.
+pub(crate) fn find_display_by_device(wanted: &(String, u32, u32)) -> Option<Display> {
+    Display::list()
+        .into_iter()
+        .find(|display| display_device(display).as_ref() == Some(wanted))
 }
 
 fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
@@ -380,7 +435,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
     let luid = adapter_luid(&device)?;
     if luid != config.adapter_luid {
         bail!(
-            "helper adapter {luid:?} differs from the pipeline's {:?}",
+            "{DEVICE_LOST}helper adapter {luid:?} differs from the pipeline's {:?}",
             config.adapter_luid
         );
     }
@@ -399,7 +454,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
 
     let state = Arc::new(Mutex::new(HelperState {
         slots,
-        ring: Ring::default(),
+        ring: Ring::with_depth(config.slots.saturating_sub(SPARE_SLOTS) as usize),
         active: false,
         ready: false,
         stopping: false,
@@ -474,7 +529,9 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
             let device = device.clone();
             move || {
                 let reason = match unsafe { device.GetDeviceRemovedReason() } {
-                    Err(error) => format!("device removed (0x{:08x})", error.code().0),
+                    Err(error) => {
+                        format!("{DEVICE_LOST}device removed (0x{:08x})", error.code().0)
+                    }
                     Ok(()) => format!("{TARGET_LOST}capture target lost"),
                 };
                 let _ = events_tx.send(HelperEvent::Closed(reason));
@@ -506,6 +563,8 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
                     Ok(Some(PipelineMessage::Release { slot })) => {
                         state.lock().unwrap_or_else(|e| e.into_inner()).free(slot)
                     }
+                    // Pacing is Linux only for now.
+                    Ok(Some(PipelineMessage::Pace { .. })) => {}
                     Ok(Some(PipelineMessage::Stop)) | Ok(None) | Err(_) => break,
                 }
             }
@@ -565,12 +624,28 @@ unsafe impl Sync for FrameReader {}
 
 /// A frame a capture helper wrote into one of its shared textures, opened on
 /// the pipeline's device. Dropping it hands the texture back to the helper.
+///
+/// When the encoder holds nearly every shared texture, the frame is copied
+/// into memory instead and its texture goes back to the helper at once, so
+/// the active helper always has one to write to.
 pub struct SharedFrame {
     slot: Arc<OpenedSlot>,
     reader: Arc<FrameReader>,
-    _release: SlotRelease,
+    _release: Option<SlotRelease>,
+    copied: Option<CopiedFrame>,
     width: u32,
     height: u32,
+}
+
+struct CopiedFrame {
+    frame: ffmpeg::frame::Video,
+    copies: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for CopiedFrame {
+    fn drop(&mut self) {
+        self.copies.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 unsafe impl Send for SharedFrame {}
@@ -591,6 +666,8 @@ impl Drop for SlotRelease {
 }
 
 impl SharedFrame {
+    /// The shared texture the frame arrived in. A copied frame's texture may
+    /// hold a newer picture since; read its pixels with `as_ffmpeg`.
     pub fn texture(&self) -> &ID3D11Texture2D {
         &self.slot.texture
     }
@@ -604,6 +681,30 @@ impl SharedFrame {
     }
 
     pub fn as_ffmpeg(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
+        if let Some(copied) = &self.copied {
+            return Ok(copied.frame.clone());
+        }
+        self.read_slot()
+    }
+
+    /// Copies the frame into memory and hands its shared texture back to the
+    /// helper. Unchanged when the read fails.
+    fn copy_out(&mut self, copies: &Arc<std::sync::atomic::AtomicUsize>) -> bool {
+        match self.read_slot() {
+            Ok(frame) => {
+                copies.fetch_add(1, Ordering::Relaxed);
+                self.copied = Some(CopiedFrame {
+                    frame,
+                    copies: copies.clone(),
+                });
+                self._release = None;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn read_slot(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
         let timeout = || windows::core::Error::from(windows::core::HRESULT(0x8000_000Au32 as i32));
         let mut guard = self
             .reader
@@ -737,7 +838,16 @@ struct Helpers {
     gaps_ms: Vec<f64>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     max_in_flight: usize,
+    /// Frames copied out of a shared texture and still queued for the encoder.
+    copies: Arc<std::sync::atomic::AtomicUsize>,
+    copied: u64,
     stalls: usize,
+    /// When a standby that could not find the target tries again, and the
+    /// wait after that.
+    standby_retry: Option<(Instant, Duration)>,
+    /// The helpers stopped after a device loss and the in-app capture took
+    /// the recording back.
+    taken_back: bool,
 }
 
 unsafe impl Send for Helpers {}
@@ -879,19 +989,97 @@ impl Helpers {
         let Some(index) = self.index(id) else {
             return;
         };
-        let mut helper = self.helpers.remove(index);
+        let helper = self.helpers.remove(index);
         let role = helper.role;
-        let _ = helper.child.kill();
-        std::thread::spawn(move || {
-            let _ = helper.child.wait();
-        });
+        end_helper(helper);
         if self.stopping {
+            return;
+        }
+        if self.device_lost(why) {
+            self.take_back(why);
             return;
         }
         let now = Instant::now();
         warn!(helper = id, ?role, why, "Capture helper lost");
         self.lost_role(id, role, why, now);
         self.log_roles();
+    }
+
+    /// The pipeline's device was removed, or a helper lost its own device or
+    /// came up on another adapter: every helper shares the fate, and only a
+    /// new device on the pipeline side can carry on.
+    fn device_lost(&self, why: &str) -> bool {
+        why.starts_with(DEVICE_LOST) || unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// Stops the helpers and hands the screen capture back to the in-app
+    /// capture, which recreates its device the way it does without
+    /// protection. Before the handover the in-app capture never stopped, so
+    /// the helpers just step aside.
+    fn take_back(&mut self, why: &str) {
+        if !self.started {
+            self.fail(anyhow!("{why}"));
+            return;
+        }
+        warn!(
+            why,
+            "Capture device lost; the in-app capture takes the recording back"
+        );
+        output_pipeline::emit_health(
+            &self.health_tx,
+            PipelineHealthEvent::DeviceLost {
+                subsystem: "d3d11".to_string(),
+            },
+        );
+        self.stopping = true;
+        self.taken_back = true;
+        self.fatal = None;
+        for helper in std::mem::take(&mut self.helpers) {
+            let _ = helper.to_helper.send(PipelineMessage::Stop);
+            end_helper(helper);
+        }
+        if let Err(std_mpsc::TrySendError::Full(control)) =
+            self.pipeline_ctrl.try_send(VideoControl::TakeBack)
+        {
+            let ctrl = self.pipeline_ctrl.clone();
+            std::thread::spawn(move || {
+                let _ = ctrl.send(control);
+            });
+        }
+    }
+
+    /// A standby that could not find the target leaves without a stand-in,
+    /// and tries again later. The active keeps recording meanwhile.
+    fn standby_target_lost(&mut self, id: usize, why: &str) {
+        let Some(index) = self.index(id) else {
+            return;
+        };
+        let helper = self.helpers.remove(index);
+        end_helper(helper);
+        let wait = self
+            .standby_retry
+            .map(|(_, wait)| (wait * 2).min(STANDBY_RETRY_MAX))
+            .unwrap_or(STANDBY_RETRY);
+        self.standby_retry = Some((Instant::now() + wait, wait));
+        warn!(
+            helper = id,
+            why,
+            retry_ms = wait.as_millis() as u64,
+            "Standby capture helper could not find the target"
+        );
+        self.log_roles();
+    }
+
+    fn retry_standby(&mut self) {
+        let Some((at, _)) = self.standby_retry else {
+            return;
+        };
+        if Instant::now() < at || self.role(Role::Standby).is_some() {
+            return;
+        }
+        if let Err(error) = self.spawn(Role::Standby) {
+            warn!(%error, "Could not start a new standby capture helper");
+        }
     }
 
     fn lost_role(&mut self, id: usize, role: Role, why: &str, now: Instant) {
@@ -1007,7 +1195,12 @@ impl Helpers {
                     Err(error) => self.lost(id, &format!("{error:#}")),
                 }
             }
-            HelperMessage::Ready => self.helpers[index].ready = true,
+            HelperMessage::Ready => {
+                self.helpers[index].ready = true;
+                if self.helpers[index].role == Role::Standby {
+                    self.standby_retry = None;
+                }
+            }
             HelperMessage::Heartbeat => {}
             HelperMessage::Latest { timestamp_ns } => {
                 self.helpers[index].latest_ns = Some(timestamp_ns);
@@ -1017,7 +1210,12 @@ impl Helpers {
                 timestamp_ns, slot, ..
             } => self.frame(index, timestamp_ns, slot),
             HelperMessage::Failed(reason) => {
-                if let Some(target) = reason.strip_prefix(TARGET_LOST) {
+                let active = self.helpers[index].role == Role::Active;
+                if let Some(target) = reason.strip_prefix(TARGET_LOST)
+                    && !active
+                {
+                    self.standby_target_lost(id, target);
+                } else if let Some(target) = reason.strip_prefix(TARGET_LOST) {
                     warn!(message = target, "Windows capture target lost");
                     output_pipeline::emit_health(
                         &self.health_tx,
@@ -1050,7 +1248,7 @@ impl Helpers {
         // With every shared texture of the active still held by the encoder
         // the active has nowhere to put a frame: that is backpressure, not a
         // frozen helper.
-        if self.in_flight.load(Ordering::Relaxed) + 1 >= SLOTS as usize {
+        if self.in_flight.load(Ordering::Relaxed) + 1 >= self.template.slots as usize {
             return;
         }
         if standby::active_frozen(self.gate.last(), helper.latest_ns, silent_for) {
@@ -1081,19 +1279,31 @@ impl Helpers {
             self.release(index, slot);
             return;
         }
-        let frame = SharedFrame {
+        let mut frame = SharedFrame {
             slot: helper.slots[slot as usize].clone(),
             reader: self.reader.clone(),
-            _release: SlotRelease {
+            _release: Some(SlotRelease {
                 to_helper: helper.to_helper.clone(),
                 slot,
                 in_flight: self.in_flight.clone(),
-            },
+            }),
+            copied: None,
             width: self.template.width,
             height: self.template.height,
         };
         let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
         self.max_in_flight = self.max_in_flight.max(in_flight);
+        // An encoder that has stopped draining (a frozen writer) would
+        // otherwise hold every shared texture and leave the active helper
+        // nowhere to write. Past this point frames wait in memory, as many as
+        // the in-app capture may queue.
+        if in_flight + 1 >= self.template.slots as usize
+            && self.copies.load(Ordering::Relaxed)
+                < output_pipeline::get_video_source_channel_capacity()
+            && frame.copy_out(&self.copies)
+        {
+            self.copied += 1;
+        }
         let timestamp = Timestamp::PerformanceCounter(PerformanceCounterTimestamp::from_100ns(
             (timestamp_ns / 100) as i64,
         ));
@@ -1131,6 +1341,16 @@ impl Helpers {
     }
 
     fn check(&mut self) {
+        if self.started
+            && !self.stopping
+            && unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+        {
+            self.take_back("pipeline capture device removed");
+            return;
+        }
+        if self.started && !self.stopping {
+            self.retry_standby();
+        }
         if let Some(standby) = self.role(Role::Standby) {
             self.check_stall(standby);
         }
@@ -1198,15 +1418,16 @@ impl Helpers {
             let _ = helper.to_helper.send(PipelineMessage::Stop);
         }
         let deadline = Instant::now() + STOP_GRACE;
-        for helper in &mut self.helpers {
+        for mut helper in std::mem::take(&mut self.helpers) {
             while Instant::now() < deadline {
                 if matches!(helper.child.try_wait(), Ok(Some(_))) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let _ = helper.child.kill();
-            let _ = helper.child.wait();
+            // A helper stuck in the driver cannot finish terminating until
+            // the driver lets go; Stop does not wait for that.
+            end_helper(helper);
         }
         info!(
             helpers_started = self.spawned,
@@ -1217,6 +1438,7 @@ impl Helpers {
             gaps_ms = ?self.gaps_ms,
             stalls = self.stalls,
             max_in_flight = self.max_in_flight,
+            copied = self.copied,
             "Capture helper summary"
         );
     }
@@ -1257,6 +1479,10 @@ impl Helpers {
                     return;
                 }
             }
+            if self.taken_back {
+                self.stop();
+                return;
+            }
             self.maybe_hand_over();
             if checked.elapsed() >= standby::HEARTBEAT_INTERVAL / 4 {
                 checked = Instant::now();
@@ -1264,6 +1490,15 @@ impl Helpers {
             }
         }
     }
+}
+
+/// Kills a helper and reaps it on a thread of its own, so nothing waits on a
+/// process the driver is still holding.
+fn end_helper(mut helper: HelperProcess) {
+    let _ = helper.child.kill();
+    std::thread::spawn(move || {
+        let _ = helper.child.wait();
+    });
 }
 
 pub(crate) struct SourceParts {
@@ -1338,8 +1573,11 @@ pub(crate) fn begin(
     };
     let template = HelperConfig {
         name_prefix: String::new(),
-        slots: SLOTS,
+        slots: standby::ring_depth(video_info.fps()) as u32 + SPARE_SLOTS,
         adapter_luid: adapter_luid(&d3d_device)?,
+        display_device: Display::from_id(&display_id)
+            .as_ref()
+            .and_then(display_device),
         display_id,
         window_id,
         width: video_info.width,
@@ -1389,7 +1627,11 @@ pub(crate) fn begin(
         gaps_ms: Vec::new(),
         in_flight: Default::default(),
         max_in_flight: 0,
+        copies: Default::default(),
+        copied: 0,
         stalls: 0,
+        standby_retry: None,
+        taken_back: false,
     };
     let capture_at_stop = ctx.screen_capture_at_stop();
     ctx.tasks().spawn_thread("capture-helpers", move || {

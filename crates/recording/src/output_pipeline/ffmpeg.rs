@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
-pub(crate) mod linux_studio;
+#[doc(hidden)]
+pub mod linux_studio;
 
 use crate::{
     SharedPauseState, TaskPool,
@@ -335,7 +336,8 @@ impl AudioMuxer for SegmentedAudioMuxer {
     }
 }
 
-fn get_muxer_buffer_size() -> usize {
+/// Frames a segmented writer may queue ahead of its encoder.
+pub(crate) fn get_muxer_buffer_size() -> usize {
     std::env::var("CAP_MUXER_BUFFER_SIZE")
         .ok()
         .and_then(|s| s.parse().ok())
